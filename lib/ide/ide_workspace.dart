@@ -62,6 +62,7 @@ class IdeDocument {
        openError = null,
        label = null,
        readRevision = null,
+       virtualDocument = null,
        diff = null,
        isMedia = false,
        view = null,
@@ -78,6 +79,7 @@ class IdeDocument {
       openError = null,
       label = null,
       readRevision = null,
+      virtualDocument = null,
       diff = null,
       isMedia = false,
       view = null,
@@ -95,6 +97,7 @@ class IdeDocument {
       openError = null,
       label = null,
       readRevision = null,
+      virtualDocument = null,
       diff = null,
       isMedia = true,
       isUntitled = false,
@@ -111,6 +114,7 @@ class IdeDocument {
        encodingGuessed = false,
        label = null,
        readRevision = null,
+       virtualDocument = null,
        diff = null,
        isMedia = false,
        view = null,
@@ -128,12 +132,33 @@ class IdeDocument {
   }) : model = EditorDocumentModel(text),
        encodingGuessed = false,
        openError = null,
+       virtualDocument = null,
        diff = null,
        isMedia = false,
        view = null,
        isUntitled = false,
        forced = false,
        isLocal = false;
+
+  /// Library source read from its language server, not from the file service.
+  IdeDocument.virtual(
+    LspVirtualDocument source,
+    LspVirtualDocumentContent content,
+  ) : path = source.path,
+      model = EditorDocumentModel(content.text),
+      virtualDocument = source,
+      virtualVersion = content.version,
+      encoding = TextEncodings.utf8Id,
+      encodingGuessed = false,
+      openError = null,
+      label = null,
+      readRevision = null,
+      diff = null,
+      isMedia = false,
+      view = null,
+      isUntitled = false,
+      forced = false,
+      isLocal = false;
 
   /// A diff tab: [diff]'s original against [model], [path]'s file (then
   /// shared with its other tabs) or, with [readRevision], its text at a
@@ -148,6 +173,7 @@ class IdeDocument {
     this.encodingGuessed = false,
   }) : encoding = TextEncodings.normalizeId(encoding),
        openError = null,
+       virtualDocument = null,
        isMedia = false,
        view = null,
        isUntitled = false,
@@ -162,6 +188,7 @@ class IdeDocument {
       openError = null,
       label = null,
       readRevision = null,
+      virtualDocument = null,
       diff = null,
       isMedia = false,
       view = null,
@@ -177,6 +204,7 @@ class IdeDocument {
       openError = null,
       label = null,
       readRevision = null,
+      virtualDocument = null,
       diff = null,
       isMedia = false,
       view = null,
@@ -193,6 +221,7 @@ class IdeDocument {
       openError = document.openError,
       label = document.label,
       readRevision = document.readRevision,
+      virtualDocument = document.virtualDocument,
       diff = document.diff,
       isMedia = document.isMedia,
       view = document.view,
@@ -203,6 +232,8 @@ class IdeDocument {
 
   final String path;
   final EditorDocumentModel model;
+  final LspVirtualDocument? virtualDocument;
+  int virtualVersion = -1;
 
   /// Canonical character encoding id for this document (e.g. `utf8`, `utf8bom`,
   /// `utf16le`, `gbk`, `shiftjis`, `windows1252`).
@@ -259,19 +290,24 @@ class IdeDocument {
   /// Whether the text is the file's: saved to it, and given to language
   /// servers.
   bool get isFile =>
-      readRevision == null && openError == null && !isMedia && !isUntitled;
+      readRevision == null &&
+      virtualDocument == null &&
+      openError == null &&
+      !isMedia &&
+      !isUntitled;
 
   /// Whether this document can be tailed (a real text file tab, not a diff
   /// or revision).
   bool get canTail => isFile && diff == null;
-  bool get readOnly => readRevision != null || tailing;
+  bool get readOnly =>
+      readRevision != null || virtualDocument != null || tailing;
 
   String get text => model.text;
   set text(String value) => model.replaceText(value);
   String get savedText => model.savedText;
   set savedText(String value) => model.markSaved(value);
 
-  String get name => hostBasename(path);
+  String get name => virtualDocument?.name ?? hostBasename(path);
 
   /// The tab's title: the name, and the [label].
   String get title => label?.isNotEmpty ?? false ? '$name ($label)' : name;
@@ -321,6 +357,7 @@ class IdeWorkspace extends ChangeNotifier
            },
        _watchLocalDirectory = watchLocal ?? watchDirectory {
     addListener(_watchOpenFiles);
+    _virtualChanges = _virtuals?.virtualDocumentChanges.listen(_sourceChanged);
     _setRoots(roots);
   }
 
@@ -690,6 +727,15 @@ class IdeWorkspace extends ChangeNotifier
     _ => null,
   };
 
+  LanguageVirtualDocuments? get _virtuals => switch (languages) {
+    final LanguageVirtualDocuments sources => sources,
+    _ => null,
+  };
+  StreamSubscription<String>? _virtualChanges;
+
+  /// The workbench reports source refresh failures in its current locale.
+  void Function(Object error)? onSourceError;
+
   /// Which of the workbench's parts show, for the window's header to toggle
   /// as well (see [IdeLayout]).
   final IdeLayout layout = IdeLayout();
@@ -801,6 +847,11 @@ class IdeWorkspace extends ChangeNotifier
   /// this machine even when this workspace is remote.
   Future<void> open(String path, {bool local = false}) async {
     if (_disposed) return;
+    if (!local) {
+      if (_virtuals?.virtualDocumentFor(path) case final source?) {
+        return openVirtualDocument(source);
+      }
+    }
     final isLocal = local && files is IdeHostFiles;
     final pathContext = isLocal ? p.context : paths;
     path = pathContext.normalize(pathContext.absolute(path));
@@ -840,6 +891,75 @@ class IdeWorkspace extends ChangeNotifier
       }
     }
     _add(doc, select: request == _selection);
+  }
+
+  /// Reads source into a dedicated read-only model. Failures are propagated,
+  /// leaving the current editor intact rather than creating an empty tab.
+  Future<void> openVirtualDocument(LspVirtualDocument source) async {
+    final provider = _virtuals;
+    if (_disposed || provider == null) return;
+    final path = source.path;
+    _dropReveal(path);
+    final request = ++_selection;
+    final existing = _documents.where((d) => d.key == path).firstOrNull;
+    if (existing != null) {
+      await _refreshSource(existing);
+      if (!_disposed &&
+          request == _selection &&
+          _documents.contains(existing)) {
+        select(path);
+      }
+      return;
+    }
+    final content = await provider.readVirtualDocument(path);
+    if (_disposed) return;
+    if (content.version != provider.virtualDocumentVersion(path)) {
+      return openVirtualDocument(source);
+    }
+    _add(IdeDocument.virtual(source, content), select: request == _selection);
+  }
+
+  Future<void> _refreshSource(IdeDocument doc) async {
+    final provider = _virtuals;
+    if (provider == null ||
+        doc.virtualVersion == provider.virtualDocumentVersion(doc.path)) {
+      return;
+    }
+    final content = await provider.readVirtualDocument(doc.path);
+    if (_disposed || !_documents.contains(doc)) return;
+    if (content.version != provider.virtualDocumentVersion(doc.path)) return;
+    if (doc.virtualVersion == content.version) return;
+    doc.virtualVersion = content.version;
+    if (content.text != doc.text) {
+      doc.text = content.text;
+      doc.savedText = content.text;
+    }
+    provider.openVirtualDocument(doc.path, content);
+    notifyListeners();
+  }
+
+  void _sourceChanged(String path) {
+    final doc = _documents.where((d) => d.path == path).firstOrNull;
+    if (_disposed || doc == null) return;
+    unawaited(
+      _refreshSource(doc).catchError((Object error) {
+        if (!_disposed && _documents.contains(doc)) onSourceError?.call(error);
+      }),
+    );
+  }
+
+  /// Source previews and navigation share the opened model when current.
+  /// Never pass a virtual source identity to the host file service.
+  Future<String> readDocumentText(String path) async {
+    final doc = _documents.where((d) => d.path == path).firstOrNull;
+    if (doc != null) {
+      if (doc.virtualDocument != null) await _refreshSource(doc);
+      return doc.text;
+    }
+    if (_virtuals?.virtualDocumentFor(path) != null) {
+      return (await _virtuals!.readVirtualDocument(path)).text;
+    }
+    return files.read(path);
   }
 
   /// Opens [path] as [open] does, for the workbench to reveal and select
@@ -1464,6 +1584,13 @@ class IdeWorkspace extends ChangeNotifier
 
   void _startSync(IdeDocument doc) {
     final sync = _sync;
+    if (doc.virtualDocument != null) {
+      _virtuals?.openVirtualDocument(
+        doc.path,
+        LspVirtualDocumentContent(doc.text, doc.virtualVersion),
+      );
+      return;
+    }
     if (sync == null ||
         !doc.isFile ||
         doc.isLocal ||
@@ -1495,6 +1622,10 @@ class IdeWorkspace extends ChangeNotifier
   /// Stops syncing [doc]'s file, once no other tab has it, or [force]d.
   void _stopSync(IdeDocument doc, {bool force = false}) {
     if (!force && _documents.any((d) => identical(d.model, doc.model))) {
+      return;
+    }
+    if (doc.virtualDocument != null) {
+      _virtuals?.closeVirtualDocument(doc.path);
       return;
     }
     final subscription = _syncing.remove(doc.model);
@@ -1775,6 +1906,7 @@ class IdeWorkspace extends ChangeNotifier
   @override
   void dispose() {
     _disposed = true;
+    unawaited(_virtualChanges?.cancel());
     _changesTimer?.cancel();
     _tailTimer?.cancel();
     _tailTimer = null;
