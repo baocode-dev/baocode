@@ -151,6 +151,7 @@ final class CefHost {
       name: "baocode/cef" + suffix, binaryMessenger: flutter.engine.binaryMessenger)
     container.isHidden = true
     router.container = container
+    router.flutter = flutter
     if let content = flutter.view.superview {
       content.addSubview(container, positioned: .below, relativeTo: flutter.view)
       router.frame = content.bounds
@@ -258,6 +259,7 @@ final class CefHost {
     else {
       container.isHidden = true
       router.interactive = false
+      takeKeyboard()
       return
     }
     let top = content.isFlipped ? y : content.bounds.height - y - height
@@ -265,6 +267,18 @@ final class CefHost {
     if container.frame != frame { container.frame = frame }
     container.isHidden = false
     router.interactive = args["interactive"] as? Bool ?? true
+    if !router.interactive { takeKeyboard() }
+  }
+
+  /// The keyboard back to Flutter from the page, once something of
+  /// Flutter's is over it (a menu, the search palette) or it is gone: what
+  /// is typed is for that, and AppKit gives no click to the Flutter view
+  /// while the page keeps the keyboard.
+  private func takeKeyboard() {
+    guard let window = container.window, let flutter,
+      let responder = window.firstResponder as? NSView, responder.isDescendant(of: container)
+    else { return }
+    window.makeFirstResponder(flutter.view)
   }
 }
 
@@ -288,21 +302,36 @@ final class CefContainer: NSView {
 /// page to it (CEF's view, under the Flutter view), and answers no other.
 final class CefRouter: NSView {
   weak var container: CefContainer?
+  weak var flutter: FlutterViewController?
 
+  /// The page's, where it shows and nothing of Flutter's is over it; this
+  /// one's, over the page otherwise, to hand to Flutter itself: AppKit
+  /// loses a press there on its way from the Flutter view up to its
+  /// controller (the page under it), so the menu over the page never hears
+  /// of it.
   override func hitTest(_ point: NSPoint) -> NSView? {
-    let page: NSView? =
-      if interactive, let container, !container.isHidden, container.frame.contains(point) {
-        container.hitTest(point)
-      } else {
-        nil
-      }
+    guard let container, !container.isHidden, container.frame.contains(point) else { return nil }
+    let page = interactive ? container.hitTest(point) : self
     #if DEBUG
-    if NSApp.currentEvent?.type == .leftMouseDown, let container, container.frame.contains(point) {
-      NSLog("[cef] press over the page, to %@", page.map { "\(type(of: $0))" } ?? "Flutter")
+    if NSApp.currentEvent?.type == .leftMouseDown {
+      NSLog("[cef] press over the page, to %@", page.map { "\(type(of: $0))" } ?? "nothing")
     }
     #endif
     return page
   }
+
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+  override func mouseDown(with event: NSEvent) { flutter?.mouseDown(with: event) }
+  override func mouseDragged(with event: NSEvent) { flutter?.mouseDragged(with: event) }
+  override func mouseUp(with event: NSEvent) { flutter?.mouseUp(with: event) }
+  override func rightMouseDown(with event: NSEvent) { flutter?.rightMouseDown(with: event) }
+  override func rightMouseDragged(with event: NSEvent) { flutter?.rightMouseDragged(with: event) }
+  override func rightMouseUp(with event: NSEvent) { flutter?.rightMouseUp(with: event) }
+  override func otherMouseDown(with event: NSEvent) { flutter?.otherMouseDown(with: event) }
+  override func otherMouseDragged(with event: NSEvent) { flutter?.otherMouseDragged(with: event) }
+  override func otherMouseUp(with event: NSEvent) { flutter?.otherMouseUp(with: event) }
+  override func scrollWheel(with event: NSEvent) { flutter?.scrollWheel(with: event) }
 
   var interactive = false {
     didSet {
