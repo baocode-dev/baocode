@@ -77,9 +77,16 @@ final class CefBrowsers {
     let helper = frameworks.appendingPathComponent(
       "BaoCode Helper.app/Contents/MacOS/BaoCode Helper"
     ).path
-    let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-    let cache = support.appendingPathComponent(Bundle.main.bundleIdentifier ?? "dev.baocode.desktop")
-      .appendingPathComponent("Browser").path
+    // The app's data folder's when it is moved (BAOCODE_DATA_DIR, as a
+    // second copy run beside the first has it): CEF takes one copy's.
+    let cache: String
+    if let data = ProcessInfo.processInfo.environment["BAOCODE_DATA_DIR"], !data.isEmpty {
+      cache = URL(fileURLWithPath: data).appendingPathComponent("Browser").path
+    } else {
+      let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+      cache = support.appendingPathComponent(Bundle.main.bundleIdentifier ?? "dev.baocode.desktop")
+        .appendingPathComponent("Browser").path
+    }
     let locale = Locale.preferredLanguages.first ?? "en-US"
     let event: Event = { json in
       guard let json else { return }
