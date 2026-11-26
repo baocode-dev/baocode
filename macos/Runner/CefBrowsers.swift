@@ -144,6 +144,9 @@ final class CefHost {
   /// What to load once the browser is made, if asked meanwhile.
   private var pendingUrl: String?
   private var opening = false
+  private var mouseMonitor: Any?
+  /// The press (down to up) began on the Flutter view.
+  private var flutterPressed = false
 
   init(flutter: FlutterViewController, suffix: String) {
     self.flutter = flutter
@@ -151,7 +154,6 @@ final class CefHost {
       name: "baocode/cef" + suffix, binaryMessenger: flutter.engine.binaryMessenger)
     container.isHidden = true
     router.container = container
-    router.flutter = flutter
     if let content = flutter.view.superview {
       content.addSubview(container, positioned: .below, relativeTo: flutter.view)
       router.frame = content.bounds
@@ -159,6 +161,9 @@ final class CefHost {
       content.addSubview(router, positioned: .above, relativeTo: flutter.view)
     }
     CefBrowsers.shared.register(self)
+    mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: Self.mouseEvents) { [weak self] event in
+      self?.route(event) ?? event
+    }
     channel.setMethodCallHandler { [weak self] call, result in
       self?.handle(call, result: result) ?? result(nil)
     }
@@ -205,6 +210,8 @@ final class CefHost {
 
   func tearDown() {
     channel.setMethodCallHandler(nil)
+    if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+    mouseMonitor = nil
     if let browserId { CefBrowsers.shared.close(browserId) }
     CefBrowsers.shared.unregister(self)
   }
@@ -248,6 +255,50 @@ final class CefHost {
     default:
       result(FlutterMethodNotImplemented)
     }
+  }
+
+  private static let mouseEvents: NSEvent.EventTypeMask = [
+    .leftMouseDown, .leftMouseDragged, .leftMouseUp,
+    .rightMouseDown, .rightMouseDragged, .rightMouseUp,
+    .otherMouseDown, .otherMouseDragged, .otherMouseUp, .scrollWheel,
+  ]
+
+  /// The Flutter view's mouse events over the page, given to its controller
+  /// here: AppKit loses them on their way up from the view (the page under
+  /// it), so a press there would not close the menu over the page, nor a
+  /// sash dragged over it follow. The page's own, and all elsewhere, as
+  /// they are.
+  private func route(_ event: NSEvent) -> NSEvent? {
+    guard NSApp.isActive, let flutter, let window = container.window, event.window === window,
+      let content = container.superview
+    else { return event }
+    let overPage =
+      !container.isHidden && container.frame.contains(content.convert(event.locationInWindow, from: nil))
+    switch event.type {
+    case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+      let hit = content.superview.flatMap { content.hitTest($0.convert(event.locationInWindow, from: nil)) }
+      flutterPressed = hit?.isDescendant(of: flutter.view) ?? false
+    case .scrollWheel:
+      guard overPage, !router.interactive else { return event }
+      flutter.scrollWheel(with: event)
+      return nil
+    default:
+      break
+    }
+    guard flutterPressed, overPage else { return event }
+    switch event.type {
+    case .leftMouseDown: flutter.mouseDown(with: event)
+    case .leftMouseDragged: flutter.mouseDragged(with: event)
+    case .leftMouseUp: flutter.mouseUp(with: event)
+    case .rightMouseDown: flutter.rightMouseDown(with: event)
+    case .rightMouseDragged: flutter.rightMouseDragged(with: event)
+    case .rightMouseUp: flutter.rightMouseUp(with: event)
+    case .otherMouseDown: flutter.otherMouseDown(with: event)
+    case .otherMouseDragged: flutter.otherMouseDragged(with: event)
+    case .otherMouseUp: flutter.otherMouseUp(with: event)
+    default: return event
+    }
+    return nil
   }
 
   /// Where the page shows, in the window's points from its top left, and
@@ -299,39 +350,16 @@ final class CefContainer: NSView {
 }
 
 /// Over the Flutter view, as FileDropView is: hands the clicks over the
-/// page to it (CEF's view, under the Flutter view), and answers no other.
+/// page to it (CEF's view, under the Flutter view) while nothing of
+/// Flutter's is over it, and answers no other.
 final class CefRouter: NSView {
   weak var container: CefContainer?
-  weak var flutter: FlutterViewController?
 
-  /// The page's, where it shows and nothing of Flutter's is over it; this
-  /// one's, over the page otherwise, to hand to Flutter itself: AppKit
-  /// loses a press there on its way from the Flutter view up to its
-  /// controller (the page under it), so the menu over the page never hears
-  /// of it.
   override func hitTest(_ point: NSPoint) -> NSView? {
-    guard let container, !container.isHidden, container.frame.contains(point) else { return nil }
-    let page = interactive ? container.hitTest(point) : self
-    #if DEBUG
-    if NSApp.currentEvent?.type == .leftMouseDown {
-      NSLog("[cef] press over the page, to %@", page.map { "\(type(of: $0))" } ?? "nothing")
-    }
-    #endif
-    return page
+    guard interactive, let container, !container.isHidden, container.frame.contains(point)
+    else { return nil }
+    return container.hitTest(point)
   }
-
-  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-  override func mouseDown(with event: NSEvent) { flutter?.mouseDown(with: event) }
-  override func mouseDragged(with event: NSEvent) { flutter?.mouseDragged(with: event) }
-  override func mouseUp(with event: NSEvent) { flutter?.mouseUp(with: event) }
-  override func rightMouseDown(with event: NSEvent) { flutter?.rightMouseDown(with: event) }
-  override func rightMouseDragged(with event: NSEvent) { flutter?.rightMouseDragged(with: event) }
-  override func rightMouseUp(with event: NSEvent) { flutter?.rightMouseUp(with: event) }
-  override func otherMouseDown(with event: NSEvent) { flutter?.otherMouseDown(with: event) }
-  override func otherMouseDragged(with event: NSEvent) { flutter?.otherMouseDragged(with: event) }
-  override func otherMouseUp(with event: NSEvent) { flutter?.otherMouseUp(with: event) }
-  override func scrollWheel(with event: NSEvent) { flutter?.scrollWheel(with: event) }
 
   var interactive = false {
     didSet {
