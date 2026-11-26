@@ -270,6 +270,16 @@ void AdoptAppProtocol() {
                            }));
 }
 
+/// The page's view lets itself be drawn vibrant (allowsVibrancy), which in
+/// the app's window, an NSVisualEffectView, blends it with the material:
+/// its colors came out washed out. Drawn as it is instead.
+void RefuseVibrancy() {
+  Class cls = NSClassFromString(@"WebContentsViewCocoa");
+  if (!cls) return;
+  class_replaceMethod(cls, @selector(allowsVibrancy),
+                      imp_implementationWithBlock(^BOOL(id) { return NO; }), "B@:");
+}
+
 CefRefPtr<CefBrowser> Find(int id) {
   auto it = g_browsers.find(id);
   return it == g_browsers.end() ? nullptr : it->second;
@@ -292,6 +302,7 @@ __attribute__((visibility("default"))) bool baocef_start(const char* framework_d
   std::string library = std::string(framework_dir) + "/Chromium Embedded Framework";
   if (!cef_load_library(library.c_str())) return false;
   AdoptAppProtocol();
+  RefuseVibrancy();
   g_event = event;
   g_key = key;
 
