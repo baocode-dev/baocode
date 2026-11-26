@@ -110,23 +110,59 @@ class EmbeddedBrowser extends EmbeddedSurface {
 
   final MethodChannel _channel;
 
-  /// Whether this build and system have it: false until [init] says.
-  bool get available => _available;
-  bool _available = false;
+  /// Whether this build and system can have it (the build's part of it
+  /// there, see macos/BaoCef): false until [init] says. CEF's framework is
+  /// the browser plugin's (browser_plugin.dart), [available] once it is
+  /// given.
+  bool get supported => _supported;
+  bool _supported = false;
+
+  /// Whether it is there to use: [supported], and the plugin's framework
+  /// given ([useFramework]).
+  bool get available => _supported && _framework;
+  bool _framework = false;
+
+  /// Whether CEF was started this run: it stays on its framework, and its
+  /// processes stay, until the app quits.
+  bool get running => _running;
+  bool _running = false;
 
   /// Asks the window whether it has a browser to offer, once.
-  Future<void> init() async {
-    if (kIsWeb || !Platform.isMacOS || _inited) return;
-    _inited = true;
+  Future<void> init() => _inited ??= _init();
+  Future<void>? _inited;
+
+  Future<void> _init() async {
+    if (kIsWeb || !Platform.isMacOS) return;
     try {
-      _available = await _channel.invokeMethod<bool>('available') ?? false;
+      _supported = await _channel.invokeMethod<bool>('available') ?? false;
     } on MissingPluginException {
-      _available = false;
+      _supported = false;
     }
-    if (_available) notifyListeners();
+    if (_supported) notifyListeners();
   }
 
-  bool _inited = false;
+  /// Gives the window CEF's framework at [path] (the plugin's), or takes
+  /// it away (none: turned off), its tabs closed: whether it is
+  /// [available] now.
+  Future<bool> useFramework(String? path) async {
+    if (!_supported) return false;
+    final state = await _channel.invokeMapMethod<String, Object?>('framework', {
+      'path': path,
+    });
+    _running = state?['running'] == true;
+    final framework = path != null && state?['ready'] == true;
+    if (!framework) {
+      for (final tab in [..._tabs]) {
+        close(tab);
+      }
+      _failed = false;
+    }
+    if (framework != _framework) {
+      _framework = framework;
+      notifyListeners();
+    }
+    return framework;
+  }
 
   List<EmbeddedBrowserTab> get tabs => List.unmodifiable(_tabs);
   final _tabs = <EmbeddedBrowserTab>[];
@@ -203,7 +239,9 @@ class EmbeddedBrowser extends EmbeddedSurface {
         'surface': surface,
         'url': url,
       });
-      if (ok != true) {
+      if (ok == true) {
+        _running = true;
+      } else {
         _failed = true;
         tab._opened = false;
         notifyListeners();

@@ -5,7 +5,9 @@ import FlutterMacOS
 /// window's Flutter view, which leaves its place see-through, so whatever
 /// Flutter shows over it (menus, dialogs, their dimming) is over the page.
 /// CEF comes from libbaocef.dylib (macos/BaoCef), loaded the first time a
-/// browser opens; without it, none is offered.
+/// browser opens; without it, none is offered. Its framework is the
+/// browser plugin's, downloaded where Flutter says (`framework`), or one in
+/// the app's (a build of one's own with it inside).
 final class CefBrowsers {
   static let shared = CefBrowsers()
 
@@ -40,15 +42,32 @@ final class CefBrowsers {
 
   private var frameworks: URL? { Bundle.main.privateFrameworksURL }
 
-  /// Whether this build has CEF in it (see embed.sh), and the system is
-  /// one CEF runs on.
-  var available: Bool {
+  /// Whether this build has the browser in it (libbaocef.dylib and the
+  /// helpers: see embed.sh), and the system is one CEF runs on: the
+  /// framework is a plugin's.
+  var supported: Bool {
     guard #available(macOS 13, *), let frameworks else { return false }
     let files = FileManager.default
     return files.fileExists(atPath: frameworks.appendingPathComponent("libbaocef.dylib").path)
-      && files.fileExists(
-        atPath: frameworks.appendingPathComponent("Chromium Embedded Framework.framework").path)
+      && files.fileExists(atPath: frameworks.appendingPathComponent("BaoCode Helper.app").path)
   }
+
+  /// The framework (`Chromium Embedded Framework.framework`): the plugin's,
+  /// as Flutter says, else one in the app.
+  var framework: String? {
+    get {
+      if let pluginFramework { return pluginFramework }
+      guard let frameworks else { return nil }
+      let inside = frameworks.appendingPathComponent("Chromium Embedded Framework.framework").path
+      return FileManager.default.fileExists(atPath: inside) ? inside : nil
+    }
+    set { pluginFramework = newValue }
+  }
+  private var pluginFramework: String?
+
+  /// Whether CEF was started this run: once it is, its framework stays
+  /// the one it was started with until the app quits.
+  var running: Bool { started }
 
   func register(_ host: CefHost) { hosts[ObjectIdentifier(host)] = host }
   func unregister(_ host: CefHost) { hosts[ObjectIdentifier(host)] = nil }
@@ -56,7 +75,7 @@ final class CefBrowsers {
   /// Loads the library and starts CEF, once: false if that failed.
   private func start() -> Bool {
     if started { return true }
-    guard available, let frameworks else { return false }
+    guard supported, let frameworks, let framework else { return false }
     guard let library = dlopen(frameworks.appendingPathComponent("libbaocef.dylib").path, RTLD_NOW)
     else {
       NSLog("[cef] %@", String(cString: dlerror()))
@@ -76,7 +95,6 @@ final class CefBrowsers {
     snapshot = symbol("baocef_snapshot", Snapshot.self)
     shutdown = symbol("baocef_shutdown", Shutdown.self)
 
-    let framework = frameworks.appendingPathComponent("Chromium Embedded Framework.framework").path
     let helper = frameworks.appendingPathComponent(
       "BaoCode Helper.app/Contents/MacOS/BaoCode Helper"
     ).path
@@ -280,7 +298,17 @@ final class CefHost {
     let tab = key.flatMap { tabs[$0] }
     switch call.method {
     case "available":
-      result(CefBrowsers.shared.available)
+      result(CefBrowsers.shared.supported)
+    case "framework":
+      // The plugin's framework, or none (turned off): whether there is
+      // one now, and whether CEF already runs (on the one before).
+      let path = args["path"] as? String
+      let shared = CefBrowsers.shared
+      if !shared.running {
+        shared.framework =
+          path.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
+      }
+      result(["ready": shared.framework != nil, "running": shared.running])
     case "open":
       guard let key, let surfaceId = args["surface"] as? Int, let surface = surface(surfaceId)
       else { return result(false) }

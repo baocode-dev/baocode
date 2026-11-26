@@ -100,6 +100,10 @@ const _required = [
   'Contents/Frameworks/bao_pty.framework',
   // The phones' link: iroh (bao_iroh's hook/build.dart builds it).
   'Contents/Frameworks/bao_iroh.framework',
+  // The built-in browser's part (macos/BaoCef/build.sh makes it, before
+  // this): its plugin, CEF's framework, is downloaded.
+  'Contents/Frameworks/libbaocef.dylib',
+  'Contents/Frameworks/BaoCode Helper.app',
   // Finder's context menu (macos/FinderExtension), which Settings → General
   // turns on.
   'Contents/PlugIns/FinderExtension.appex',
@@ -439,6 +443,17 @@ class _Signing {
     for (final entry in frameworks.listSync()) {
       if (entry.path.endsWith('.framework') || entry.path.endsWith('.dylib')) {
         await sign(entry.path);
+      }
+    }
+    // The built-in browser's helpers (macos/BaoCef): Chromium's renderers
+    // run JIT code, and load the framework the browser plugin downloaded.
+    for (final entry in frameworks.listSync()) {
+      final name = entry.path.split('/').last;
+      if (name.startsWith('BaoCode Helper') && name.endsWith('.app')) {
+        await sign(
+          entry.path,
+          entitlements: 'macos/BaoCef/helper.entitlements',
+        );
       }
     }
     await sign('${app.path}/Contents/MacOS/$_browserHost');

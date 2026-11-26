@@ -14643,4 +14643,79 @@ class AppLocalizationsEn extends AppLocalizations {
   String remoteBrowserReplace(String name) {
     return '“$name” already exists. Replace it?';
   }
+
+  @override
+  String get settingsSectionPlugins => 'Plugins';
+
+  @override
+  String get settingsPluginsKeywords =>
+      'browser built-in chromium cef web page preview html download add-on';
+
+  @override
+  String get pluginsDescription =>
+      'Features BaoCode doesn\'t come with, downloaded when you want them.';
+
+  @override
+  String get pluginsNone => 'No plugins are available on this system yet.';
+
+  @override
+  String get browserPluginName => 'Built-in Browser';
+
+  @override
+  String browserPluginDescription(String version) {
+    return 'Browse the web and preview HTML files in the side panel; links in chats open there too. Built on Chromium (CEF $version), kept in the data directory once downloaded.';
+  }
+
+  @override
+  String get browserPluginUnsupported =>
+      'Not available in this build or on this system (it needs macOS 13 or later).';
+
+  @override
+  String browserPluginDownloading(int percent) {
+    return 'Downloading… $percent%';
+  }
+
+  @override
+  String get browserPluginInstalled => 'Downloaded';
+
+  @override
+  String get browserPluginNotInstalled => 'Not downloaded';
+
+  @override
+  String get browserPluginRestart =>
+      'The memory it takes is freed once BaoCode restarts.';
+
+  @override
+  String browserPluginFailed(String error) {
+    return 'Failed: $error';
+  }
+
+  @override
+  String get browserPluginInstall => 'Download and Turn On';
+
+  @override
+  String browserPluginInstallSize(String size) {
+    return 'Download and Turn On ($size)';
+  }
+
+  @override
+  String get browserPluginDelete => 'Delete';
+
+  @override
+  String get browserPluginDeleteDescription =>
+      'Removes the downloaded files; download them again to use it.';
+
+  @override
+  String get browserPluginDeleteConfirm => 'Delete the built-in browser?';
+
+  @override
+  String get browserPluginDeleteDetail =>
+      'Its open tabs close. Sites\' sign-ins and cache are kept.';
+
+  @override
+  String get browserPluginOff =>
+      'The built-in browser is a plugin: download and turn it on to browse the web and preview HTML files here.';
+
+  @override
+  String get browserPluginOpenSettings => 'Turn On Built-in Browser';
 }

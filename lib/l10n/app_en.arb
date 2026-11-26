@@ -9230,5 +9230,53 @@
   "remoteBrowserSaveName": "Save As:",
   "remoteBrowserSave": "Save",
   "remoteBrowserReplace": "“{name}” already exists. Replace it?",
-  "@remoteBrowserReplace": {"placeholders": {"name": {"type": "String"}}}
+  "@remoteBrowserReplace": {"placeholders": {"name": {"type": "String"}}},
+  "settingsSectionPlugins": "Plugins",
+  "settingsPluginsKeywords": "browser built-in chromium cef web page preview html download add-on",
+  "pluginsDescription": "Features BaoCode doesn't come with, downloaded when you want them.",
+  "pluginsNone": "No plugins are available on this system yet.",
+  "browserPluginName": "Built-in Browser",
+  "browserPluginDescription": "Browse the web and preview HTML files in the side panel; links in chats open there too. Built on Chromium (CEF {version}), kept in the data directory once downloaded.",
+  "@browserPluginDescription": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "browserPluginUnsupported": "Not available in this build or on this system (it needs macOS 13 or later).",
+  "browserPluginDownloading": "Downloading… {percent}%",
+  "@browserPluginDownloading": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "browserPluginInstalled": "Downloaded",
+  "browserPluginNotInstalled": "Not downloaded",
+  "browserPluginRestart": "The memory it takes is freed once BaoCode restarts.",
+  "browserPluginFailed": "Failed: {error}",
+  "@browserPluginFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "browserPluginInstall": "Download and Turn On",
+  "browserPluginInstallSize": "Download and Turn On ({size})",
+  "@browserPluginInstallSize": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "browserPluginDelete": "Delete",
+  "browserPluginDeleteDescription": "Removes the downloaded files; download them again to use it.",
+  "browserPluginDeleteConfirm": "Delete the built-in browser?",
+  "browserPluginDeleteDetail": "Its open tabs close. Sites' sign-ins and cache are kept.",
+  "browserPluginOff": "The built-in browser is a plugin: download and turn it on to browse the web and preview HTML files here.",
+  "browserPluginOpenSettings": "Turn On Built-in Browser"
 }

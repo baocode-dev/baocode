@@ -23724,6 +23724,126 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'“{name}” already exists. Replace it?'**
   String remoteBrowserReplace(String name);
+
+  /// No description provided for @settingsSectionPlugins.
+  ///
+  /// In en, this message translates to:
+  /// **'Plugins'**
+  String get settingsSectionPlugins;
+
+  /// No description provided for @settingsPluginsKeywords.
+  ///
+  /// In en, this message translates to:
+  /// **'browser built-in chromium cef web page preview html download add-on'**
+  String get settingsPluginsKeywords;
+
+  /// No description provided for @pluginsDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Features BaoCode doesn\'t come with, downloaded when you want them.'**
+  String get pluginsDescription;
+
+  /// No description provided for @pluginsNone.
+  ///
+  /// In en, this message translates to:
+  /// **'No plugins are available on this system yet.'**
+  String get pluginsNone;
+
+  /// No description provided for @browserPluginName.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in Browser'**
+  String get browserPluginName;
+
+  /// No description provided for @browserPluginDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Browse the web and preview HTML files in the side panel; links in chats open there too. Built on Chromium (CEF {version}), kept in the data directory once downloaded.'**
+  String browserPluginDescription(String version);
+
+  /// No description provided for @browserPluginUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Not available in this build or on this system (it needs macOS 13 or later).'**
+  String get browserPluginUnsupported;
+
+  /// No description provided for @browserPluginDownloading.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading… {percent}%'**
+  String browserPluginDownloading(int percent);
+
+  /// No description provided for @browserPluginInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloaded'**
+  String get browserPluginInstalled;
+
+  /// No description provided for @browserPluginNotInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Not downloaded'**
+  String get browserPluginNotInstalled;
+
+  /// No description provided for @browserPluginRestart.
+  ///
+  /// In en, this message translates to:
+  /// **'The memory it takes is freed once BaoCode restarts.'**
+  String get browserPluginRestart;
+
+  /// No description provided for @browserPluginFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed: {error}'**
+  String browserPluginFailed(String error);
+
+  /// No description provided for @browserPluginInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Download and Turn On'**
+  String get browserPluginInstall;
+
+  /// No description provided for @browserPluginInstallSize.
+  ///
+  /// In en, this message translates to:
+  /// **'Download and Turn On ({size})'**
+  String browserPluginInstallSize(String size);
+
+  /// No description provided for @browserPluginDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get browserPluginDelete;
+
+  /// No description provided for @browserPluginDeleteDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Removes the downloaded files; download them again to use it.'**
+  String get browserPluginDeleteDescription;
+
+  /// No description provided for @browserPluginDeleteConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete the built-in browser?'**
+  String get browserPluginDeleteConfirm;
+
+  /// No description provided for @browserPluginDeleteDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Its open tabs close. Sites\' sign-ins and cache are kept.'**
+  String get browserPluginDeleteDetail;
+
+  /// No description provided for @browserPluginOff.
+  ///
+  /// In en, this message translates to:
+  /// **'The built-in browser is a plugin: download and turn it on to browse the web and preview HTML files here.'**
+  String get browserPluginOff;
+
+  /// No description provided for @browserPluginOpenSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn On Built-in Browser'**
+  String get browserPluginOpenSettings;
 }
 
 class _AppLocalizationsDelegate

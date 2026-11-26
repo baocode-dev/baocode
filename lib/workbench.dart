@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import 'base/mouse_navigation.dart';
+import 'browser/embedded/browser_plugin.dart';
 import 'browser/embedded/embedded_browser.dart';
 import 'browser/browser_bridge.dart';
 import 'browser/browser_tools.dart';
@@ -679,8 +680,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       };
       // The user's browsers, for agents (see browser_bridge.dart).
       unawaited(BrowserTools.start());
-      // The side panel's own browser, where the build has CEF.
-      unawaited(EmbeddedBrowser.instance.init());
+      // The side panel's own browser, where the build has CEF: on once
+      // its plugin is downloaded and turned on.
+      unawaited(BrowserPlugin.current?.init());
       // Pictures, for agents, while an image model is turned on.
       ImageTools.start();
       // The calls kept and the models' prices, for agents.

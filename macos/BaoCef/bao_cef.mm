@@ -32,6 +32,8 @@ namespace {
 baocef_event_fn g_event = nullptr;
 baocef_key_fn g_key = nullptr;
 bool g_started = false;
+/// The framework's folder, for the helpers too (helper.mm).
+std::string g_framework_dir;
 bool g_handling_send_event = false;
 NSTimer* g_pump_timer = nil;
 bool g_in_work = false;
@@ -105,6 +107,12 @@ class App : public CefApp, public CefBrowserProcessHandler {
   }
 
   void OnScheduleMessagePumpWork(int64_t delay_ms) override { ScheduleWork(delay_ms); }
+
+  /// Where the framework is, to the helpers: not beside them where it is
+  /// the browser plugin's, downloaded.
+  void OnBeforeChildProcessLaunch(CefRefPtr<CefCommandLine> command_line) override {
+    command_line->AppendSwitchWithValue("baocode-cef-framework", g_framework_dir);
+  }
 
  private:
   IMPLEMENT_REFCOUNTING(App);
@@ -328,6 +336,7 @@ __attribute__((visibility("default"))) bool baocef_start(const char* framework_d
   if (g_started) return true;
   std::string library = std::string(framework_dir) + "/Chromium Embedded Framework";
   if (!cef_load_library(library.c_str())) return false;
+  g_framework_dir = framework_dir;
   AdoptAppProtocol();
   RefuseVibrancy();
   g_event = event;

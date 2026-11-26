@@ -13837,4 +13837,73 @@ class AppLocalizationsZh extends AppLocalizations {
   String remoteBrowserReplace(String name) {
     return '“$name”已存在，要替换它吗？';
   }
+
+  @override
+  String get settingsSectionPlugins => '插件';
+
+  @override
+  String get settingsPluginsKeywords =>
+      '浏览器 内置浏览器 chromium cef 网页 预览 html 下载 扩展';
+
+  @override
+  String get pluginsDescription => 'BaoCode 默认不带、用到时再下载的功能。';
+
+  @override
+  String get pluginsNone => '这个系统上暂时没有可用的插件。';
+
+  @override
+  String get browserPluginName => '内置浏览器';
+
+  @override
+  String browserPluginDescription(String version) {
+    return '在侧边栏里浏览网页、预览 HTML 文件，对话里的网址也会在这里打开。基于 Chromium（CEF $version），下载后放在数据目录里。';
+  }
+
+  @override
+  String get browserPluginUnsupported => '这个版本或系统暂不支持（需要 macOS 13 或更高版本）。';
+
+  @override
+  String browserPluginDownloading(int percent) {
+    return '下载中… $percent%';
+  }
+
+  @override
+  String get browserPluginInstalled => '已下载';
+
+  @override
+  String get browserPluginNotInstalled => '未下载';
+
+  @override
+  String get browserPluginRestart => '重启 BaoCode 后才会释放它占用的内存。';
+
+  @override
+  String browserPluginFailed(String error) {
+    return '出错了：$error';
+  }
+
+  @override
+  String get browserPluginInstall => '下载并开启';
+
+  @override
+  String browserPluginInstallSize(String size) {
+    return '下载并开启（$size）';
+  }
+
+  @override
+  String get browserPluginDelete => '删除';
+
+  @override
+  String get browserPluginDeleteDescription => '删掉下载的文件，以后要用再重新下载。';
+
+  @override
+  String get browserPluginDeleteConfirm => '删除内置浏览器？';
+
+  @override
+  String get browserPluginDeleteDetail => '打开的标签页会关闭。网站的登录状态和缓存会保留。';
+
+  @override
+  String get browserPluginOff => '内置浏览器是一个插件，下载并开启后就能在这里浏览网页、预览 HTML 文件。';
+
+  @override
+  String get browserPluginOpenSettings => '开启内置浏览器';
 }

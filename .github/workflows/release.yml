@@ -219,6 +219,17 @@ jobs:
         uses: ./.github/actions/bao-iroh-prebuilt
       - if: steps.iroh.outputs.hit != 'true'
         uses: ./.github/actions/setup-rust
+      # The built-in browser's part (macos/BaoCef: libbaocef.dylib and the
+      # helpers, which Xcode's Embed CEF phase puts in the app). CEF's
+      # framework is not in the app: it is the browser plugin, downloaded
+      # (cef-plugin.yml publishes it). CEF's distribution and its wrapper,
+      # once per version.
+      - uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/baocode-cef
+          key: baocode-cef-${{ hashFiles('macos/BaoCef/cef.sh') }}
+      - name: Build the browser's part
+        run: sh macos/BaoCef/build.sh
       - name: Build
         run: dart run tool/build_macos.dart --build-only ${{ matrix.edition == 'channel' && '--channel' || '' }}
       - uses: ./.github/actions/wait-for-artifact

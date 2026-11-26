@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 
 import '../bash_exe/bao_bash.dart';
+import '../browser/embedded/browser_plugin.dart';
 import '../channel/channel_gate.dart';
 import '../channel/channel_setup.dart' show ChannelSetup;
 import '../diagnostics/diagnostics_upload.dart';
@@ -38,6 +39,7 @@ import 'pages/data_dir_page.dart';
 import 'pages/general_page.dart';
 import 'pages/keybindings_page.dart';
 import 'pages/mobile_page.dart';
+import 'pages/plugins_page.dart';
 import 'pages/models_page.dart';
 import 'pages/language_page.dart';
 import 'pages/network_page.dart';
@@ -204,6 +206,8 @@ class AppSettings {
         };
       case SettingsSection.browser:
         return BrowserSettingsPage(settings: files?.settings);
+      case SettingsSection.plugins:
+        return PluginsSettingsPage(browser: BrowserPlugin.current);
       case SettingsSection.notifications:
         return NotificationsSettingsPage(settings: files?.settings);
       case SettingsSection.stash:

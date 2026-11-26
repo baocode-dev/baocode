@@ -52,6 +52,8 @@ import '../chat_models.dart' show CommandStatus;
 import '../../keybindings/chat_keybindings.dart';
 import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
+import '../../settings/settings_dialog.dart'
+    show SettingsOpener, SettingsSection;
 import '../../sidebar/sidebar.dart' show SidebarIconButton;
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
@@ -1124,6 +1126,7 @@ class AgentSidePanelView extends StatelessWidget {
   Widget _browserPage(BuildContext context) {
     final l10n = context.l10n;
     final browser = EmbeddedBrowser.instance;
+    if (!browser.available) return _browserOff(context);
     final current = browser.current;
     final list = browser.tabs;
     return Column(
@@ -1161,6 +1164,38 @@ class AgentSidePanelView extends StatelessWidget {
           ),
         Expanded(child: EmbeddedBrowserView(browser: browser)),
       ],
+    );
+  }
+
+  /// The browser's page while its plugin is not downloaded or turned on:
+  /// what it is, and the way to Settings → Plugins to turn it on.
+  Widget _browserOff(BuildContext context) {
+    final l10n = context.l10n;
+    final open = SettingsOpener.maybeOf(context);
+    return Center(
+      key: const ValueKey(('page', SidePanelSection.browser, 'off')),
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Codicons.globe, size: 32, color: AppColors.textMuted),
+            const SizedBox(height: 12),
+            Text(
+              l10n.browserPluginOff,
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+            ),
+            if (open != null) ...[
+              const SizedBox(height: 12),
+              IdeButton(
+                label: l10n.browserPluginOpenSettings,
+                onPressed: () => open(SettingsSection.plugins),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 
@@ -1677,7 +1712,7 @@ class SidePanelRail extends StatelessWidget {
               if (section != SidePanelSection.usage || _usageOffered(session))
                 section,
             if (_portsHost(session) != null) SidePanelSection.ports,
-            if (EmbeddedBrowser.instance.available) SidePanelSection.browser,
+            if (EmbeddedBrowser.instance.supported) SidePanelSection.browser,
           ].indexed) ...[
             if (i > 0) const SizedBox(height: _gap),
             Stack(
@@ -1757,7 +1792,7 @@ class _SectionBar extends StatelessWidget {
         section,
     if (tabs.plan != null) SidePanelSection.plan,
     if (_portsHost(session) != null) SidePanelSection.ports,
-    if (EmbeddedBrowser.instance.available) SidePanelSection.browser,
+    if (EmbeddedBrowser.instance.supported) SidePanelSection.browser,
   ];
 
   /// What the tabs of [sections] take with their names (see

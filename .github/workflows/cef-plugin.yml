@@ -1,0 +1,140 @@
+# Makes the built-in browser's plugin (macos/BaoCef/package.sh): CEF's
+# framework, the version macos/BaoCef/cef.sh pins, for arm64 and x64,
+# signed with the Developer ID and notarised, as the app takes it (its
+# hardened runtime loads only what its team signed). The app does not
+# carry it: Settings → Plugins downloads it from dl.baocode.dev/tools/cef/
+# <version>/ (lib/browser/embedded/browser_plugin.dart), as manifest.json
+# there names it.
+#
+#   git tag cef-plugin-156.0.31 && git push origin cef-plugin-156.0.31
+#                                      make it for cef.sh's version (it
+#                                      has to be 156.0.31), and publish it
+#   Actions → Browser plugin → Run workflow
+#                                      make it, to try it: kept with the run
+name: Browser plugin
+
+on:
+  push:
+    tags: ['cef-plugin-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Make it (${{ matrix.arch }})
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x64]
+    # The Developer ID certificate and the notary key: the release
+    # environment's (it has to let cef-plugin-* tags in).
+    environment: release
+    env:
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Its version
+        id: version
+        run: |
+          . macos/BaoCef/cef.sh
+          version="${CEF_VERSION%%+*}"
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "cef-plugin-$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::$GITHUB_REF_NAME, but cef.sh pins $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Put the Developer ID certificate in a keychain
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -hex 24)
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/certificate.p12"
+          echo "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+      - name: Make, sign and notarise it
+        env:
+          SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: NOTARY_KEY="$RUNNER_TEMP/notary.p8" sh macos/BaoCef/package.sh ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v6
+        with:
+          name: cef-macos-${{ matrix.arch }}
+          if-no-files-found: error
+          compression-level: 0
+          path: dist/cef-macos-${{ matrix.arch }}.zip
+      - name: Forget the certificate and the key
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/notary.p8"
+
+  publish:
+    name: Publish to dl.baocode.dev/tools/cef/
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: release
+    concurrency:
+      group: cef-plugin-publish
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      R2_BUCKET: ${{ vars.R2_BUCKET }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+      # R2 does not take every checksum newer AWS CLIs send by default.
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: cef-macos-*
+          merge-multiple: true
+          path: dist
+      - name: Upload it
+        run: |
+          # Named by the version, so never changed once there.
+          aws s3 cp dist "s3://$R2_BUCKET/tools/cef/$VERSION/" \
+            --recursive --cache-control 'public, max-age=31536000, immutable'
+      - name: Check it is served
+        run: |
+          for file in dist/*; do
+            url="https://dl.baocode.dev/tools/cef/$VERSION/$(basename "$file")"
+            expected=$(stat -c %s "$file")
+            served=$(curl -fsSI "$url" | tr -d '\r' | awk 'tolower($1) == "content-length:" { print $2 }')
+            echo "$url: $served bytes (expected $expected)"
+            [ "$served" = "$expected" ] || { echo "::error::$url is not served as uploaded"; exit 1; }
+          done
+      - name: Name it in manifest.json, last
+        run: |
+          files='{}'
+          for arch in arm64 x64; do
+            zip="dist/cef-macos-$arch.zip"
+            files=$(jq --arg arch "$arch" \
+              --arg url "https://dl.baocode.dev/tools/cef/$VERSION/$(basename "$zip")" \
+              --argjson size "$(stat -c %s "$zip")" \
+              --arg sha256 "$(sha256sum "$zip" | cut -d' ' -f1)" \
+              '.[$arch] = {url: $url, size: $size, sha256: $sha256}' <<< "$files")
+          done
+          jq -n --arg version "$VERSION" --argjson files "$files" \
+            '{version: $version, files: $files}' > manifest.json
+          cat manifest.json
+          aws s3 cp manifest.json "s3://$R2_BUCKET/tools/cef/$VERSION/manifest.json" \
+            --cache-control 'public, max-age=300' --content-type application/json
+          echo "## Browser plugin \`$VERSION\`" >> "$GITHUB_STEP_SUMMARY"
