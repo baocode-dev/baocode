@@ -13452,6 +13452,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get browserUnavailable => '浏览器没能启动。';
 
   @override
+  String get browserShownElsewhere => '网页正在另一个侧边栏里显示，点击移到这里。';
+
+  @override
   String portsEmpty(String host) {
     return '还没有转发的端口。$host 上的服务打印出 http://localhost 地址时，会自动转发到本机。';
   }

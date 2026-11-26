@@ -23083,6 +23083,12 @@ abstract class AppLocalizations {
   /// **'The browser could not start.'**
   String get browserUnavailable;
 
+  /// No description provided for @browserShownElsewhere.
+  ///
+  /// In en, this message translates to:
+  /// **'The page is open in another panel. Click to show it here.'**
+  String get browserShownElsewhere;
+
   /// No description provided for @portsEmpty.
   ///
   /// In en, this message translates to:

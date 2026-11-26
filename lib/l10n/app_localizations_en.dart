@@ -14220,6 +14220,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get browserUnavailable => 'The browser could not start.';
 
   @override
+  String get browserShownElsewhere =>
+      'The page is open in another panel. Click to show it here.';
+
+  @override
   String portsEmpty(String host) {
     return 'No ports are forwarded. A server on $host that prints its http://localhost address is forwarded here on its own.';
   }

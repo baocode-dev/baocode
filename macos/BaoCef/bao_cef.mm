@@ -15,6 +15,7 @@
 #include "include/cef_application_mac.h"
 #include "include/cef_browser.h"
 #include "include/cef_client.h"
+#include "include/cef_devtools_message_observer.h"
 #include "include/cef_keyboard_handler.h"
 #include "include/wrapper/cef_library_loader.h"
 
@@ -116,7 +117,8 @@ class Client : public CefClient,
                public CefLifeSpanHandler,
                public CefDisplayHandler,
                public CefLoadHandler,
-               public CefKeyboardHandler {
+               public CefKeyboardHandler,
+               public CefDevToolsMessageObserver {
  public:
   CefRefPtr<CefKeyboardHandler> GetKeyboardHandler() override { return this; }
 
@@ -152,6 +154,7 @@ class Client : public CefClient,
 
   void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
     g_browsers[browser->GetIdentifier()] = browser;
+    devtools_[browser->GetIdentifier()] = browser->GetHost()->AddDevToolsMessageObserver(this);
     // Sized with the view it was put in, which Swift moves and sizes.
     NSView* view = (__bridge NSView*)browser->GetHost()->GetWindowHandle();
     if (view.superview) {
@@ -164,6 +167,7 @@ class Client : public CefClient,
 
   void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
     g_browsers.erase(browser->GetIdentifier());
+    devtools_.erase(browser->GetIdentifier());
     Send(browser, "closed");
   }
 
@@ -217,6 +221,23 @@ class Client : public CefClient,
     if (g_event) g_event(json.c_str());
   }
 
+  /// A DevTools method's result (baocef_snapshot's), as it came: its JSON
+  /// in "result", null if it failed.
+  void OnDevToolsMethodResult(CefRefPtr<CefBrowser> browser,
+                              int message_id,
+                              bool success,
+                              const void* result,
+                              size_t result_size) override {
+    if (!g_event) return;
+    std::string json = "{\"event\":\"devtools\",\"id\":" +
+                       std::to_string(browser->GetIdentifier()) + ",\"message\":" +
+                       std::to_string(message_id) + ",\"result\":" +
+                       (success ? std::string(static_cast<const char*>(result), result_size)
+                                : std::string("null")) +
+                       "}";
+    g_event(json.c_str());
+  }
+
  private:
   /// [parent]: the view it was made in, once it is ("created").
   void Send(CefRefPtr<CefBrowser> browser, const char* event, const std::string& parent = "") {
@@ -239,6 +260,7 @@ class Client : public CefClient,
   }
 
   std::map<int, bool> loading_;
+  std::map<int, CefRefPtr<CefRegistration>> devtools_;
   std::set<unsigned short> forwarded_;
 
   IMPLEMENT_REFCOUNTING(Client);
@@ -373,6 +395,17 @@ __attribute__((visibility("default"))) void baocef_edit(int id, const char* comm
   else if (name == "copy") frame->Copy();
   else if (name == "paste") frame->Paste();
   else if (name == "selectAll") frame->SelectAll();
+}
+
+/// A picture of what the page shows (JPEG), as a "devtools" event's
+/// result: `{"data": base64}`.
+__attribute__((visibility("default"))) void baocef_snapshot(int id) {
+  auto browser = Find(id);
+  if (!browser) return;
+  auto params = CefDictionaryValue::Create();
+  params->SetString("format", "jpeg");
+  params->SetInt("quality", 90);
+  browser->GetHost()->ExecuteDevToolsMethod(0, "Page.captureScreenshot", params);
 }
 
 __attribute__((visibility("default"))) void baocef_close(int id) {

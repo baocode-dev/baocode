@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io' show Platform;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
@@ -10,7 +12,9 @@ import 'package:flutter/services.dart';
 /// Flutter view (macos/Runner/CefBrowsers.swift) where [EmbeddedBrowserHole]
 /// leaves it see-through, so Flutter's menus and dialogs are over it as
 /// over anything else. One for the main window; macOS only, in builds with
-/// CEF (macos/BaoCef).
+/// CEF (macos/BaoCef). Shown in one view at a time (an [EmbeddedBrowserSlot]
+/// each, as two side panels have), the one last used; the others show a
+/// picture of it, taken as it left them.
 class EmbeddedBrowser extends ChangeNotifier {
   EmbeddedBrowser._(String channel) : _channel = MethodChannel(channel) {
     _channel.setMethodCallHandler(_handle);
@@ -143,32 +147,108 @@ class EmbeddedBrowser extends ChangeNotifier {
     return null;
   }
 
-  // Where the page shows: the hole shown, checked after each frame.
+  // Where the page shows: the hole of the slot it is shown in, checked
+  // after each frame.
 
-  RenderEmbeddedBrowserHole? _hole;
+  /// The holes there are, the one shown in last at the end.
+  final _holes = <RenderEmbeddedBrowserHole>[];
+  EmbeddedBrowserSlot? _shownIn;
+  int _moves = 0;
   bool _watching = false;
   ({Rect rect, bool interactive})? _placed;
 
+  /// What the page showed when it last left a view, for the views it is not
+  /// in.
+  ui.Image? get picture => _picture;
+  ui.Image? _picture;
+
+  /// Whether the page is in [slot]'s view now.
+  bool showsIn(EmbeddedBrowserSlot slot) => _shownIn == slot;
+
+  /// Moves the page to [slot]'s view (as it is used), a picture of it left
+  /// where it was.
+  Future<void> showIn(EmbeddedBrowserSlot slot) async {
+    if (_shownIn == slot) return;
+    final move = ++_moves;
+    if (_opened && _holeOf(_shownIn) != null) {
+      final picture = await _takePicture();
+      if (move != _moves) {
+        picture?.dispose();
+        return;
+      }
+      if (picture != null) {
+        _picture?.dispose();
+        _picture = picture;
+      }
+    }
+    _shownIn = slot;
+    notifyListeners();
+    SchedulerBinding.instance.scheduleFrame();
+  }
+
+  Future<ui.Image?> _takePicture() async {
+    try {
+      final bytes = await _channel
+          .invokeMethod<Uint8List>('snapshot')
+          .timeout(const Duration(milliseconds: 500));
+      if (bytes == null) return null;
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      codec.dispose();
+      return frame.image;
+    } on Object {
+      return null;
+    }
+  }
+
+  RenderEmbeddedBrowserHole? _holeOf(EmbeddedBrowserSlot? slot) {
+    for (final hole in _holes.reversed) {
+      if (hole.slot == slot) return hole;
+    }
+    return null;
+  }
+
   void _attach(RenderEmbeddedBrowserHole hole) {
-    _hole = hole;
+    _holes.add(hole);
     if (!_watching) {
       _watching = true;
       // After the pipeline's own (layout, paint), every frame.
       SchedulerBinding.instance.addPersistentFrameCallback((_) => _check());
     }
-    SchedulerBinding.instance.scheduleFrame();
+    // A view shown is one used: the page comes to it.
+    if (_holeOf(_shownIn) == hole || _holeOf(_shownIn) == null) {
+      _shownIn = hole.slot;
+      _moves++;
+      SchedulerBinding.instance.addPostFrameCallback((_) => notifyListeners());
+      SchedulerBinding.instance.scheduleFrame();
+    } else {
+      final slot = hole.slot;
+      SchedulerBinding.instance.addPostFrameCallback(
+        (_) => unawaited(showIn(slot)),
+      );
+    }
   }
 
   void _detach(RenderEmbeddedBrowserHole hole) {
-    if (_hole != hole) return;
-    _hole = null;
+    _holes.remove(hole);
+    // To the view used before it, if there is one.
+    if (hole.slot == _shownIn && _holeOf(_shownIn) == null) {
+      final last = _holes.lastOrNull;
+      _shownIn = last?.slot;
+      _moves++;
+      if (last != null) {
+        SchedulerBinding.instance.addPostFrameCallback(
+          (_) => notifyListeners(),
+        );
+      }
+    }
     // Gone after this frame, unless another takes its place.
     SchedulerBinding.instance.addPostFrameCallback((_) => _check());
     SchedulerBinding.instance.scheduleFrame();
   }
 
   void _check() {
-    final hole = _hole;
+    final hole = _holeOf(_shownIn);
     final placed = hole == null || !hole.attached || !hole.hasSize
         ? null
         : (rect: hole.globalRect, interactive: hole.uncovered());
@@ -189,31 +269,87 @@ class EmbeddedBrowser extends ChangeNotifier {
   }
 }
 
-/// Where the page shows: see-through, the page under it; as big as it is
-/// let be. Whatever is painted after it (over it) shows over the page.
+/// A view the page can be shown in (a side panel's browser page): its
+/// [EmbeddedBrowserHole]'s.
+class EmbeddedBrowserSlot {}
+
+/// Where the page shows: see-through, the page under it, if it is shown in
+/// [slot]; its picture otherwise. As big as it is let be. Whatever is
+/// painted after it (over it) shows over the page.
 class EmbeddedBrowserHole extends LeafRenderObjectWidget {
-  const EmbeddedBrowserHole({super.key, required this.browser});
+  const EmbeddedBrowserHole({
+    super.key,
+    required this.browser,
+    required this.slot,
+    required this.color,
+  });
 
   final EmbeddedBrowser browser;
+  final EmbeddedBrowserSlot slot;
+
+  /// Under the picture, where it does not reach.
+  final Color color;
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      RenderEmbeddedBrowserHole(browser, View.of(context).viewId);
+      RenderEmbeddedBrowserHole(browser, slot, View.of(context).viewId)
+        ..shown = browser.showsIn(slot)
+        ..picture = browser.picture
+        ..color = color
+        ..devicePixelRatio = View.of(context).devicePixelRatio;
 
   @override
   void updateRenderObject(
     BuildContext context,
     RenderEmbeddedBrowserHole renderObject,
   ) {
-    renderObject.viewId = View.of(context).viewId;
+    renderObject
+      ..viewId = View.of(context).viewId
+      ..shown = browser.showsIn(slot)
+      ..picture = browser.picture
+      ..color = color
+      ..devicePixelRatio = View.of(context).devicePixelRatio;
   }
 }
 
 class RenderEmbeddedBrowserHole extends RenderBox {
-  RenderEmbeddedBrowserHole(this.browser, this.viewId);
+  RenderEmbeddedBrowserHole(this.browser, this.slot, this.viewId);
 
   final EmbeddedBrowser browser;
+  final EmbeddedBrowserSlot slot;
   int viewId;
+
+  bool get shown => _shown;
+  bool _shown = true;
+  set shown(bool value) {
+    if (value == _shown) return;
+    _shown = value;
+    markNeedsPaint();
+  }
+
+  ui.Image? get picture => _picture;
+  ui.Image? _picture;
+  set picture(ui.Image? value) {
+    if (value == _picture) return;
+    _picture = value;
+    if (!_shown) markNeedsPaint();
+  }
+
+  Color get color => _color;
+  Color _color = const Color(0x00000000);
+  set color(Color value) {
+    if (value == _color) return;
+    _color = value;
+    if (!_shown) markNeedsPaint();
+  }
+
+  double get devicePixelRatio => _devicePixelRatio;
+  double _devicePixelRatio = 1;
+  set devicePixelRatio(double value) {
+    if (value == _devicePixelRatio) return;
+    _devicePixelRatio = value;
+    if (!_shown) markNeedsPaint();
+  }
 
   @override
   bool get sizedByParent => true;
@@ -228,6 +364,7 @@ class RenderEmbeddedBrowserHole extends RenderBox {
   void attach(PipelineOwner owner) {
     super.attach(owner);
     browser._attach(this);
+    shown = browser.showsIn(slot);
   }
 
   @override
@@ -249,9 +386,32 @@ class RenderEmbeddedBrowserHole extends RenderBox {
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    context.canvas.drawRect(
-      offset & size,
-      Paint()..blendMode = BlendMode.clear,
-    );
+    final rect = offset & size;
+    final canvas = context.canvas;
+    if (_shown) {
+      canvas.drawRect(rect, Paint()..blendMode = BlendMode.clear);
+      return;
+    }
+    canvas.drawRect(rect, Paint()..color = _color);
+    final picture = _picture;
+    if (picture == null) return;
+    // As it showed: its pixels the screen's, from the top left.
+    final width = picture.width / _devicePixelRatio;
+    final height = picture.height / _devicePixelRatio;
+    canvas
+      ..save()
+      ..clipRect(rect)
+      ..drawImageRect(
+        picture,
+        Rect.fromLTWH(
+          0,
+          0,
+          picture.width.toDouble(),
+          picture.height.toDouble(),
+        ),
+        Rect.fromLTWH(rect.left, rect.top, width, height),
+        Paint()..filterQuality = FilterQuality.medium,
+      )
+      ..restore();
   }
 }

@@ -8,7 +8,8 @@ import '../../theme/codicons.dart';
 import 'embedded_browser.dart';
 
 /// The side panel's browser page: its address bar (back, forward, reload,
-/// the address), the page under it.
+/// the address), the page under it; or, while the page shows in another
+/// (another side panel's), a picture of it, a press anywhere bringing it.
 class EmbeddedBrowserView extends StatefulWidget {
   const EmbeddedBrowserView({super.key, required this.browser});
 
@@ -21,6 +22,7 @@ class EmbeddedBrowserView extends StatefulWidget {
 class _EmbeddedBrowserViewState extends State<EmbeddedBrowserView> {
   final _address = TextEditingController();
   final _addressFocus = FocusNode();
+  final _slot = EmbeddedBrowserSlot();
 
   EmbeddedBrowser get _browser => widget.browser;
 
@@ -68,67 +70,97 @@ class _EmbeddedBrowserViewState extends State<EmbeddedBrowserView> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final browser = _browser;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(6, 5, 8, 5),
-          child: Row(
-            children: [
-              IdeActionButton(
-                icon: Codicons.arrowLeft,
-                tooltip: l10n.browserBack,
-                onPressed: browser.canGoBack ? browser.back : null,
-              ),
-              IdeActionButton(
-                icon: Codicons.arrowRight,
-                tooltip: l10n.browserForward,
-                onPressed: browser.canGoForward ? browser.forward : null,
-              ),
-              IdeActionButton(
-                icon: browser.loading ? Codicons.close : Codicons.refresh,
-                tooltip: browser.loading
-                    ? l10n.browserStop
-                    : l10n.browserReload,
-                onPressed: !browser.opened
-                    ? null
-                    : browser.loading
-                    ? browser.stop
-                    : browser.reload,
-              ),
-              const SizedBox(width: 4),
-              Expanded(
-                child: IdeInputBox(
-                  controller: _address,
-                  focusNode: _addressFocus,
-                  placeholder: l10n.browserAddressHint,
-                  autofocus: !browser.opened,
-                  onSubmitted: _submit,
-                ),
-              ),
-            ],
-          ),
-        ),
-        if (browser.failed || browser.error != null)
+    final shown = browser.showsIn(_slot);
+    return Listener(
+      onPointerDown: (_) => browser.showIn(_slot),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
-            child: Text(
-              browser.failed ? l10n.browserUnavailable : browser.error!,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+            padding: const EdgeInsets.fromLTRB(6, 5, 8, 5),
+            child: Row(
+              children: [
+                IdeActionButton(
+                  icon: Codicons.arrowLeft,
+                  tooltip: l10n.browserBack,
+                  onPressed: browser.canGoBack ? browser.back : null,
+                ),
+                IdeActionButton(
+                  icon: Codicons.arrowRight,
+                  tooltip: l10n.browserForward,
+                  onPressed: browser.canGoForward ? browser.forward : null,
+                ),
+                IdeActionButton(
+                  icon: browser.loading ? Codicons.close : Codicons.refresh,
+                  tooltip: browser.loading
+                      ? l10n.browserStop
+                      : l10n.browserReload,
+                  onPressed: !browser.opened
+                      ? null
+                      : browser.loading
+                      ? browser.stop
+                      : browser.reload,
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: IdeInputBox(
+                    controller: _address,
+                    focusNode: _addressFocus,
+                    placeholder: l10n.browserAddressHint,
+                    autofocus: !browser.opened,
+                    onSubmitted: _submit,
+                  ),
+                ),
+              ],
             ),
           ),
-        Expanded(
-          child: browser.opened
-              ? MouseRegion(
-                  // The page sets its own (a hand on links, a bar in text).
-                  cursor: MouseCursor.uncontrolled,
-                  child: EmbeddedBrowserHole(browser: browser),
-                )
-              : const SizedBox.expand(),
-        ),
-      ],
+          if (browser.failed || browser.error != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+              child: Text(
+                browser.failed ? l10n.browserUnavailable : browser.error!,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, color: AppColors.textMuted),
+              ),
+            ),
+          Expanded(
+            child: !browser.opened
+                ? const SizedBox.expand()
+                : Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      MouseRegion(
+                        // The page sets its own (a hand on links, a bar in
+                        // text); none while it is elsewhere.
+                        cursor: shown
+                            ? MouseCursor.uncontrolled
+                            : SystemMouseCursors.basic,
+                        child: EmbeddedBrowserHole(
+                          browser: browser,
+                          slot: _slot,
+                          color: AppColors.background,
+                        ),
+                      ),
+                      if (!shown && browser.picture == null)
+                        Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Text(
+                              l10n.browserShownElsewhere,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: AppColors.textMuted,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+          ),
+        ],
+      ),
     );
   }
 }

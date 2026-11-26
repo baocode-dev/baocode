@@ -21,6 +21,7 @@ final class CefBrowsers {
   private typealias Focus = @convention(c) (Int32, Bool) -> Void
   private typealias Close = @convention(c) (Int32) -> Void
   private typealias Edit = @convention(c) (Int32, UnsafePointer<CChar>) -> Void
+  private typealias Snapshot = @convention(c) (Int32) -> Void
   private typealias Shutdown = @convention(c) () -> Void
 
   private var library: UnsafeMutableRawPointer?
@@ -31,6 +32,7 @@ final class CefBrowsers {
   private var focus: Focus?
   private var close: Close?
   private var edit: Edit?
+  private var snapshot: Snapshot?
   private var shutdown: Shutdown?
 
   /// Each window's browser host, while it has one.
@@ -71,6 +73,7 @@ final class CefBrowsers {
     focus = symbol("baocef_focus", Focus.self)
     close = symbol("baocef_close", Close.self)
     edit = symbol("baocef_edit", Edit.self)
+    snapshot = symbol("baocef_snapshot", Snapshot.self)
     shutdown = symbol("baocef_shutdown", Shutdown.self)
 
     let framework = frameworks.appendingPathComponent("Chromium Embedded Framework.framework").path
@@ -115,7 +118,12 @@ final class CefBrowsers {
     if event["event"] as? String == "created", let parent = event["parent"] as? UInt {
       hosts.values.first { $0.owns(parentAddress: parent) }?.created(id: id)
     }
-    hosts.values.first { $0.browserId == id }?.send(event)
+    let host = hosts.values.first { $0.browserId == id }
+    if event["event"] as? String == "devtools" {
+      host?.snapshotted((event["result"] as? [String: Any])?["data"] as? String)
+    } else {
+      host?.send(event)
+    }
   }
 
   func open(in view: NSView, url: String) -> Bool {
@@ -129,6 +137,7 @@ final class CefBrowsers {
   func focus(_ id: Int, _ focused: Bool) { focus?(Int32(id), focused) }
   func close(_ id: Int) { close?(Int32(id)) }
   func edit(_ id: Int, _ command: String) { command.withCString { edit?(Int32(id), $0) } }
+  func snapshot(_ id: Int) { snapshot?(Int32(id)) }
 }
 
 /// A window's browser: its view (CEF's, in [container]) under the Flutter
@@ -145,6 +154,8 @@ final class CefHost {
   private var pendingUrl: String?
   private var opening = false
   private var mouseMonitor: Any?
+  /// Waiting on the picture of the page being taken.
+  private var snapshots: [FlutterResult] = []
   /// The press (down to up) began on the Flutter view.
   private var flutterPressed = false
 
@@ -183,7 +194,10 @@ final class CefHost {
   }
 
   func send(_ event: [String: Any]) {
-    if event["event"] as? String == "closed" { browserId = nil }
+    if event["event"] as? String == "closed" {
+      browserId = nil
+      snapshotted(nil)
+    }
     channel.invokeMethod("event", arguments: event)
   }
 
@@ -206,6 +220,14 @@ final class CefHost {
     else { return false }
     CefBrowsers.shared.edit(browserId, command)
     return true
+  }
+
+  /// The picture of the page asked for (base64 JPEG), none if it failed.
+  func snapshotted(_ base64: String?) {
+    let waiting = snapshots
+    snapshots = []
+    let picture = base64.flatMap { Data(base64Encoded: $0) }.map { FlutterStandardTypedData(bytes: $0) }
+    for result in waiting { result(picture) }
   }
 
   func tearDown() {
@@ -249,6 +271,10 @@ final class CefHost {
     case "frame":
       place(args)
       result(nil)
+    case "snapshot":
+      guard let browserId else { return result(nil) }
+      snapshots.append(result)
+      if snapshots.count == 1 { CefBrowsers.shared.snapshot(browserId) }
     case "close":
       if let browserId { CefBrowsers.shared.close(browserId) }
       result(nil)
