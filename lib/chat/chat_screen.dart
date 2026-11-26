@@ -54,6 +54,7 @@ import 'panels/reply_suggestion_bar.dart';
 import 'panels/reset_credits_hint.dart';
 import 'side_panel/file_link.dart';
 import 'side_panel/file_open.dart';
+import 'side_panel/web_page_opener.dart';
 import 'stop_confirmation.dart';
 import 'widgets/agent_step.dart';
 import 'widgets/chat_minimap.dart';
@@ -1097,7 +1098,7 @@ class _ChatScreenState extends State<ChatScreen>
           if (extension == '.html' || extension == '.htm')
             IdeMenuAction(
               l10n.fileLinkOpenInBrowser,
-              onSelected: () => unawaited(openExternal(path)),
+              onSelected: () => unawaited(webPageOpener.open(path)),
             ),
           if (WindowControls.canOpenInDefaultApp)
             IdeMenuAction(

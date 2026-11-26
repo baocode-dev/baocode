@@ -19,6 +19,7 @@ import 'quick_input.dart';
 import 'scm.dart';
 import 'search.dart';
 import 'terminal.dart';
+import 'web_page_preview.dart';
 import 'window.dart';
 
 List<WorkbenchContribution> createWorkbenchContributions(
@@ -30,6 +31,7 @@ List<WorkbenchContribution> createWorkbenchContributions(
   EditorPanesContribution(services),
   EditorStatusContribution(services),
   MarkdownContribution(services),
+  WebPagePreviewContribution(services),
   DebugContribution(services),
   LanguageContribution(services),
   ListsContribution(services),

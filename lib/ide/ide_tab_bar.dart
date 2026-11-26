@@ -102,6 +102,7 @@ class IdeTabBar extends StatefulWidget {
     required this.onAction,
     this.local = true,
     this.markdownPreview,
+    this.previewSourceLabel,
     this.onMarkdownPreview,
     this.page,
     this.actions,
@@ -129,6 +130,10 @@ class IdeTabBar extends StatefulWidget {
   /// Whether the active tab, a markdown file's, shows its preview (true)
   /// or its source (false); null for other tabs, which have no switch.
   final bool? markdownPreview;
+
+  /// The switch's source side, for a tab that is not a markdown file's (a
+  /// web page's: "HTML").
+  final String? previewSourceLabel;
 
   /// Shows the active markdown file's preview (true) or source (false).
   final ValueChanged<bool>? onMarkdownPreview;
@@ -369,7 +374,11 @@ class _IdeTabBarState extends State<IdeTabBar>
             final preview?,
             final onChanged?,
           ))
-            MarkdownSwitch(preview: preview, onChanged: onChanged),
+            MarkdownSwitch(
+              preview: preview,
+              onChanged: onChanged,
+              sourceLabel: widget.previewSourceLabel,
+            ),
           if (widget.active case final active?)
             Builder(
               builder: (context) => _TabBarAction(
@@ -397,11 +406,15 @@ class MarkdownSwitch extends StatelessWidget {
     required this.preview,
     required this.onChanged,
     this.padding = const EdgeInsets.only(left: 6, right: 2),
+    this.sourceLabel,
   });
 
   final bool preview;
   final ValueChanged<bool> onChanged;
   final EdgeInsets padding;
+
+  /// Its source side's name: "Markdown" without one.
+  final String? sourceLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -446,7 +459,7 @@ class MarkdownSwitch extends StatelessWidget {
         children: [
           option(l10n.markdownShowPreview, true),
           const SizedBox(width: 2),
-          option(l10n.markdownShowSource, false),
+          option(sourceLabel ?? l10n.markdownShowSource, false),
         ],
       ),
     );

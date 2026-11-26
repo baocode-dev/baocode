@@ -26,10 +26,14 @@ class _EmbeddedBrowserViewState extends State<EmbeddedBrowserView> {
 
   EmbeddedBrowser get _browser => widget.browser;
 
+  /// The tab the address bar shows.
+  EmbeddedBrowserTab? _tab;
+
   @override
   void initState() {
     super.initState();
     _address.text = _browser.url;
+    _tab = _browser.current;
     _browser.addListener(_changed);
     _addressFocus.addListener(_focusChanged);
   }
@@ -43,8 +47,14 @@ class _EmbeddedBrowserViewState extends State<EmbeddedBrowserView> {
   }
 
   void _changed() {
-    // The page's address, but not over what is being typed.
-    if (!_addressFocus.hasFocus && _address.text != _browser.url) {
+    final tab = _browser.current;
+    if (tab != _tab) {
+      // Another tab's: its address, typed into at once if it has none yet.
+      _tab = tab;
+      _address.text = _browser.url;
+      if (tab != null && tab.url.isEmpty) _addressFocus.requestFocus();
+    } else if (!_addressFocus.hasFocus && _address.text != _browser.url) {
+      // The page's address, but not over what is being typed.
       _address.text = _browser.url;
     }
     setState(() {});
@@ -137,7 +147,7 @@ class _EmbeddedBrowserViewState extends State<EmbeddedBrowserView> {
                             ? MouseCursor.uncontrolled
                             : SystemMouseCursors.basic,
                         child: EmbeddedBrowserHole(
-                          browser: browser,
+                          surface: browser,
                           slot: _slot,
                           color: AppColors.background,
                         ),

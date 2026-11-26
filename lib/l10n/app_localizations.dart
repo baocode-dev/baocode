@@ -23083,6 +23083,30 @@ abstract class AppLocalizations {
   /// **'The browser could not start.'**
   String get browserUnavailable;
 
+  /// No description provided for @browserNewTab.
+  ///
+  /// In en, this message translates to:
+  /// **'New Tab'**
+  String get browserNewTab;
+
+  /// No description provided for @browserCopyAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Address'**
+  String get browserCopyAddress;
+
+  /// No description provided for @browserOpenExternal.
+  ///
+  /// In en, this message translates to:
+  /// **'Open in Default Browser'**
+  String get browserOpenExternal;
+
+  /// No description provided for @explorerPreviewInBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Preview in Browser'**
+  String get explorerPreviewInBrowser;
+
   /// No description provided for @browserShownElsewhere.
   ///
   /// In en, this message translates to:

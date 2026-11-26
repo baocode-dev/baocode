@@ -13,6 +13,7 @@ import '../side_panel/file_link.dart';
 import '../side_panel/file_link_menu.dart';
 import '../composer/composer_embeds.dart' show FileImageChip;
 import '../side_panel/file_open.dart';
+import '../side_panel/web_page_opener.dart';
 import 'code_citation.dart';
 import 'content_image.dart';
 import 'hover_scrollbar.dart';
@@ -1157,15 +1158,18 @@ InlineSpan _inline(md.Node node, MarkdownOptions options) {
   };
 }
 
-/// Opens [href] in the default browser (or mail app). Only web and mail
-/// links: the text is the agent's, and `open` would as well run a local
-/// file or app.
+/// Opens [href]: a web link in the side panel's browser (else the default
+/// one), a mail link in the mail app. Only web and mail links: the text is
+/// the agent's, and `open` would as well run a local file or app.
 GestureRecognizer? _linkRecognizer(String? href) {
   final uri = href == null ? null : Uri.tryParse(href.trim());
   if (uri == null || !const {'http', 'https', 'mailto'}.contains(uri.scheme)) {
     return null;
   }
-  return TapGestureRecognizer()..onTap = () => openExternal(uri.toString());
+  return TapGestureRecognizer()
+    ..onTap = () => uri.scheme == 'mailto'
+        ? openExternal(uri.toString())
+        : openWebLink(uri.toString());
 }
 
 /// Whether [text] is HTML comments alone (`<!-- note -->`), which do not

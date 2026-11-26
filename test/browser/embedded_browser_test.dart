@@ -14,5 +14,6 @@ void main() {
     expect(of('127.0.0.1:8080'), 'http://127.0.0.1:8080');
     expect(of('flutter cef'), 'https://www.google.com/search?q=flutter+cef');
     expect(of('cef'), 'https://www.google.com/search?q=cef');
+    expect(of('/tmp/a b/index.html'), 'file:///tmp/a%20b/index.html');
   });
 }

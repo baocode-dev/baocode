@@ -171,7 +171,7 @@ class Client : public CefClient,
     Send(browser, "closed");
   }
 
-  /// Links to new windows open in the same browser: the side panel has one.
+  /// Links to new windows: a tab of the app's own each ("popup").
   bool OnBeforePopup(CefRefPtr<CefBrowser> browser,
                      CefRefPtr<CefFrame> frame,
                      int popup_id,
@@ -185,7 +185,12 @@ class Client : public CefClient,
                      CefBrowserSettings& settings,
                      CefRefPtr<CefDictionaryValue>& extra_info,
                      bool* no_javascript_access) override {
-    if (!target_url.empty()) browser->GetMainFrame()->LoadURL(target_url);
+    if (g_event && !target_url.empty()) {
+      std::string json = "{\"event\":\"popup\",\"id\":" +
+                         std::to_string(browser->GetIdentifier()) + ",\"url\":\"" +
+                         Escape(target_url.ToString()) + "\"}";
+      g_event(json.c_str());
+    }
     return true;
   }
 

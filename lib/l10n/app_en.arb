@@ -9020,6 +9020,10 @@
   "browserReload": "Reload",
   "browserStop": "Stop",
   "browserUnavailable": "The browser could not start.",
+  "browserNewTab": "New Tab",
+  "browserCopyAddress": "Copy Address",
+  "browserOpenExternal": "Open in Default Browser",
+  "explorerPreviewInBrowser": "Preview in Browser",
   "browserShownElsewhere": "The page is open in another panel. Click to show it here.",
   "portsEmpty": "No ports are forwarded. A server on {host} that prints its http://localhost address is forwarded here on its own.",
   "@portsEmpty": {

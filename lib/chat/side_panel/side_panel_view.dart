@@ -73,6 +73,7 @@ import 'side_panel_controller.dart';
 import '../../theme/svg_icons.dart';
 import '../../remote/remote_location.dart';
 import '../../remote/ports_view.dart';
+import '../../workspace/editor_launcher.dart';
 import 'chat_layout_picker.dart';
 
 /// [child] (the conversations) and, at its right (its left, as [panel] is
@@ -705,9 +706,7 @@ class AgentSidePanelView extends StatelessWidget {
             session: session,
           ),
           SidePanelSection.plan => _planPage(context, tabs.plan!),
-          SidePanelSection.browser => EmbeddedBrowserView(
-            browser: EmbeddedBrowser.instance,
-          ),
+          SidePanelSection.browser => _browserPage(context),
           SidePanelSection.ports => switch (_portsHost(session)) {
             final host? => PortsView(
               key: ValueKey(('page', SidePanelSection.ports, host)),
@@ -841,6 +840,13 @@ class AgentSidePanelView extends StatelessWidget {
                           onOpenInTerminal: terminals == null
                               ? null
                               : _openInTerminal,
+                          onPreviewInBrowser:
+                              local && EmbeddedBrowser.instance.available
+                              ? (path) => panel.openInBrowser(
+                                  session,
+                                  Uri.file(path).toString(),
+                                )
+                              : null,
                         ),
                 ),
               ],
@@ -1111,6 +1117,86 @@ class AgentSidePanelView extends StatelessWidget {
     (terminalHosts ?? _pageHosts).claim(shell, session);
     panel.openTerminal(session, shell);
     WidgetsBinding.instance.addPostFrameCallback((_) => shell.focus());
+  }
+
+  /// The browser's tabs over the one in front (its address bar, its page);
+  /// a new one's button after them.
+  Widget _browserPage(BuildContext context) {
+    final l10n = context.l10n;
+    final browser = EmbeddedBrowser.instance;
+    final current = browser.current;
+    final list = browser.tabs;
+    return Column(
+      key: const ValueKey(('page', SidePanelSection.browser)),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (list.isNotEmpty)
+          _TabStrip(
+            key: ValueKey(('browser', session)),
+            selected: current,
+            onMove: (tab, index) =>
+                browser.move(tab as EmbeddedBrowserTab, index),
+            trailing: IdeActionButton(
+              icon: Codicons.add,
+              tooltip: l10n.browserNewTab,
+              onPressed: () => unawaited(browser.newTab()),
+            ),
+            entries: [
+              for (final tab in list)
+                (
+                  id: tab,
+                  child: _Tab(
+                    active: identical(tab, current),
+                    icon: _TabIcon(
+                      tab.loading ? Codicons.loading : Codicons.globe,
+                    ),
+                    label: tab.label ?? l10n.browserNewTab,
+                    tooltip: tab.url.isEmpty ? null : tab.url,
+                    onTap: () => browser.select(tab),
+                    onClose: () => browser.close(tab),
+                    menu: () => _browserTabMenu(context, list, tab),
+                  ),
+                ),
+            ],
+          ),
+        Expanded(child: EmbeddedBrowserView(browser: browser)),
+      ],
+    );
+  }
+
+  /// A browser tab's menu: closing it and the others, then its address.
+  List<IdeMenuEntry> _browserTabMenu(
+    BuildContext context,
+    List<EmbeddedBrowserTab> list,
+    EmbeddedBrowserTab tab,
+  ) {
+    final l10n = context.l10n;
+    final browser = EmbeddedBrowser.instance;
+    return ideMenuGroups([
+      _closeItems(
+        context,
+        id: tab,
+        index: list.indexOf(tab),
+        count: list.length,
+        close: (which) {
+          for (final other in which([...list])) {
+            browser.close(other);
+          }
+        },
+      ),
+      if (tab.url.isNotEmpty)
+        [
+          IdeMenuAction(
+            l10n.browserCopyAddress,
+            onSelected: () =>
+                unawaited(Clipboard.setData(ClipboardData(text: tab.url))),
+          ),
+          IdeMenuAction(
+            l10n.browserOpenExternal,
+            onSelected: () => unawaited(openExternal(tab.url)),
+          ),
+        ],
+    ]);
   }
 
   /// The plan the agent wrote, on its own: no list, its tab over it.
@@ -2036,6 +2122,7 @@ class _TabStrip extends StatefulWidget {
     required this.selected,
     required this.entries,
     this.leading,
+    this.trailing,
     this.onMove,
   });
   final Object? selected;
@@ -2046,6 +2133,9 @@ class _TabStrip extends StatefulWidget {
 
   /// Before the tabs, not scrolled with them.
   final Widget? leading;
+
+  /// After the tabs, at the strip's end, not scrolled with them.
+  final Widget? trailing;
 
   @override
   State<_TabStrip> createState() => _TabStripState();
@@ -2135,21 +2225,29 @@ class _TabStripState extends State<_TabStrip>
         ],
       ),
     );
+    final leading = widget.leading;
+    final trailing = widget.trailing;
     return IdeTabStrip(
       line: AppColors.partBorder,
       flat: true,
-      child: switch (widget.leading) {
-        final leading? => Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // The gap after it, as after a tab.
-            Center(child: leading),
-            const SizedBox(width: IdeTabStrip.flatGap),
-            Expanded(child: tabs),
-          ],
-        ),
-        null => tabs,
-      },
+      child: leading == null && trailing == null
+          ? tabs
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (leading != null) ...[
+                  // The gap after it, as after a tab.
+                  Center(child: leading),
+                  const SizedBox(width: IdeTabStrip.flatGap),
+                ],
+                Expanded(child: tabs),
+                if (trailing != null) ...[
+                  const SizedBox(width: IdeTabStrip.flatGap),
+                  Center(child: trailing),
+                  const SizedBox(width: 4),
+                ],
+              ],
+            ),
     );
   }
 }

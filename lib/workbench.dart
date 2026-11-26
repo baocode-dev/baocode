@@ -670,6 +670,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       }
       // A web page a chat links to opens in the browser.
       FileViews.registerOpener(webPageOpener);
+      showInSidePanelBrowser = _showInSidePanelBrowser;
+      // A preview's link to a new window: on the side panel's browser.
+      EmbeddedBrowser.instance.openElsewhere = (url) async {
+        if (!await _showInSidePanelBrowser(url)) {
+          await EmbeddedBrowser.instance.newTab(url);
+        }
+      };
       // The user's browsers, for agents (see browser_bridge.dart).
       unawaited(BrowserTools.start());
       // The side panel's own browser, where the build has CEF.
@@ -933,6 +940,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     }
     if (SshHosts.instance.passwords.ask == _askSshPassword) {
       SshHosts.instance.passwords.ask = null;
+    }
+    if (showInSidePanelBrowser == _showInSidePanelBrowser) {
+      showInSidePanelBrowser = null;
     }
     if (StashController.current case final stash?
         when stash.showPage == _showStash) {
@@ -4068,6 +4078,15 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         ),
       ),
     );
+  }
+
+  /// [url] in the side panel's browser beside the conversation in front:
+  /// whether it could.
+  Future<bool> _showInSidePanelBrowser(String url) async {
+    final thread = _agentThread ?? _workspace.current;
+    if (!EmbeddedBrowser.instance.available || thread == null) return false;
+    _sidePanel.openInBrowser(thread.session, url);
+    return true;
   }
 
   void _showSidePanelSection(SidePanelSection section) {

@@ -13452,6 +13452,18 @@ class AppLocalizationsZh extends AppLocalizations {
   String get browserUnavailable => '浏览器没能启动。';
 
   @override
+  String get browserNewTab => '新标签页';
+
+  @override
+  String get browserCopyAddress => '复制地址';
+
+  @override
+  String get browserOpenExternal => '在默认浏览器中打开';
+
+  @override
+  String get explorerPreviewInBrowser => '在浏览器中预览';
+
+  @override
   String get browserShownElsewhere => '网页正在另一个侧边栏里显示，点击移到这里。';
 
   @override

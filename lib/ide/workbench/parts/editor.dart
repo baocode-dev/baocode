@@ -9,6 +9,7 @@ import 'dart:collection';
 
 import 'package:flutter/widgets.dart';
 
+import '../../../browser/embedded/embedded_browser.dart';
 import '../../../debug/ui/debug_toolbar.dart';
 import '../../../keybindings/keybinding_service.dart';
 import '../../../theme/workbench_theme.dart';
@@ -31,6 +32,7 @@ import '../../services/language.dart';
 import '../../services/markdown_preview.dart';
 import '../../services/quick_input.dart';
 import '../../services/references.dart';
+import '../../services/web_page_preview.dart';
 import '../../services/scm_service.dart';
 import '../contributions.dart';
 import '../editor_panes.dart';
@@ -53,6 +55,8 @@ class EditorPart extends StatelessWidget {
         services.get<EditorService>(),
         services.get<ExtensionsViewService>(),
         services.get<MarkdownPreviewService>(),
+        services.get<WebPagePreviewService>(),
+        EmbeddedBrowser.instance,
         services.get<DebugViewService>(),
         services.get<ConfigurationService>(),
         KeybindingService.instance,
@@ -67,6 +71,7 @@ class EditorPart extends StatelessWidget {
     final editors = services.get<EditorService>();
     final extensions = services.get<ExtensionsViewService>();
     final markdown = services.get<MarkdownPreviewService>();
+    final webPages = services.get<WebPagePreviewService>();
     final config = services.get<ConfigurationService>();
     final scm = services.get<ScmService>();
     final language = services.get<LanguageService>();
@@ -108,12 +113,21 @@ class EditorPart extends StatelessWidget {
                 onAction: editors.tabAction,
                 onMove: workspace.moveDocument,
                 local: local,
-                markdownPreview:
-                    !pageShown && active != null && markdown.hasPreview(active)
+                markdownPreview: pageShown || active == null
+                    ? null
+                    : markdown.hasPreview(active)
                     ? markdown.previewing(active)
+                    : webPages.hasPreview(active)
+                    ? webPages.previewing(active)
+                    : null,
+                previewSourceLabel:
+                    active != null && webPages.hasPreview(active)
+                    ? 'HTML'
                     : null,
                 onMarkdownPreview: (preview) =>
-                    unawaited(markdown.setPreview(preview)),
+                    active != null && webPages.hasPreview(active)
+                    ? webPages.setPreview(active, preview)
+                    : unawaited(markdown.setPreview(preview)),
                 page: page == null
                     ? null
                     : ExtensionPageTab(service: extensions),

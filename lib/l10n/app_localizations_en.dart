@@ -14220,6 +14220,18 @@ class AppLocalizationsEn extends AppLocalizations {
   String get browserUnavailable => 'The browser could not start.';
 
   @override
+  String get browserNewTab => 'New Tab';
+
+  @override
+  String get browserCopyAddress => 'Copy Address';
+
+  @override
+  String get browserOpenExternal => 'Open in Default Browser';
+
+  @override
+  String get explorerPreviewInBrowser => 'Preview in Browser';
+
+  @override
   String get browserShownElsewhere =>
       'The page is open in another panel. Click to show it here.';
 

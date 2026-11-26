@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 
+import '../../browser/embedded/embedded_browser.dart';
 import '../../ide/file_service.dart';
 import '../../ide/git/git_branch_tree.dart' show IdeGitFavoriteBranches;
 import '../../ide/git/git_repository.dart';
@@ -597,6 +598,14 @@ class AgentSidePanel extends ChangeNotifier {
   void showSection(Object conversation, SidePanelSection section) {
     tabsOf(conversation).section = section;
     _showFor(conversation);
+  }
+
+  /// Shows [url] for [conversation] on the browser page: in the tab
+  /// already on it (loaded again), else a new one.
+  void openInBrowser(Object conversation, String url) {
+    unawaited(EmbeddedBrowser.instance.show(url));
+    tabsOf(conversation).section = SidePanelSection.browser;
+    _showAsked(conversation);
   }
 
   /// Shows [id] on the terminal page: a terminal (its instance), or a

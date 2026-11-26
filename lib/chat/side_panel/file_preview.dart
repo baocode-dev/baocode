@@ -12,6 +12,9 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:path/path.dart' as p;
 import 'package:super_sliver_list/super_sliver_list.dart';
 
+import '../../browser/embedded/embedded_browser.dart';
+import '../../browser/embedded/embedded_page_view.dart';
+import '../../ide/services/web_page_preview.dart' show WebPagePreviewService;
 import '../../base/shown_when_ready.dart';
 import '../../base/smooth_scroll.dart';
 import '../../ide/editor_word_wrap.dart';
@@ -196,6 +199,9 @@ class _FilePreviewState extends State<FilePreview> {
   /// A markdown file's text rather than it rendered.
   bool _source = false;
 
+  /// A web page shown as its page rather than its text (switched to it).
+  bool _page = false;
+
   /// A markdown file's text, rendered: its edit's, as it is edited.
   EditorDocumentModel? _markdown;
   int _load = 0;
@@ -234,6 +240,20 @@ class _FilePreviewState extends State<FilePreview> {
         _Text() || _Diff(deleted: false) => true,
         _ => false,
       };
+
+  /// A web page of this machine's, which can show as its page: the file as
+  /// it is (not its changes, nor another version), where the build has
+  /// the browser.
+  bool get _isWebPage =>
+      EmbeddedBrowser.instance.available &&
+      WebPagePreviewService.isWebPage(_request.path) &&
+      widget.files is! IdeHostFiles &&
+      !_request.diff &&
+      _request.modified == null &&
+      _loaded is _Text;
+
+  /// Its page shows, in the text's place.
+  bool get _showsPage => _page && _isWebPage;
 
   /// The file's own text shows, to edit: not its changes, nor the index's,
   /// nor what is only shown ([FileOpenRequest.readOnly]).
@@ -287,6 +307,7 @@ class _FilePreviewState extends State<FilePreview> {
         old.original != _request.original ||
         old.modified != _request.modified ||
         oldWidget.files != widget.files) {
+      if (old.path != _request.path) _page = false;
       _dropMarkdown();
       _detach();
       if (widget.edit case final edit? when _editable) _attach(edit);
@@ -593,12 +614,20 @@ class _FilePreviewState extends State<FilePreview> {
                   : l10n.sidePanelSource,
               onPressed: () => setState(() => _source = !_source),
             ),
+          if (_isWebPage)
+            _TextButton(
+              label: _page ? l10n.sidePanelSource : l10n.sidePanelPreview,
+              onPressed: () => setState(() => _page = !_page),
+            ),
           if ((widget.agentEdit, _agent) case (final edit?, _?)
               when !_isMarkdown || _source)
             IdeAgentEditActions(edit: edit, hunks: _hunks),
           // Its lines, the editor's or only shown, wrapped or not: the
           // editors' one setting.
-          if (_loaded is _Text && !_image && (_markdown == null || _source))
+          if (_loaded is _Text &&
+              !_image &&
+              !_showsPage &&
+              (_markdown == null || _source))
             IdeActionButton(
               icon: Codicons.wordWrap,
               tooltip: l10n.menuWordWrap,
@@ -633,6 +662,12 @@ class _FilePreviewState extends State<FilePreview> {
   }
 
   Widget _body(BuildContext context) {
+    if (_showsPage) {
+      return EmbeddedPageView(
+        key: ValueKey(('page', _request.path)),
+        url: Uri.file(_request.path).toString(),
+      );
+    }
     if (_image) {
       return IdeImagePreview(path: _request.path, read: widget.readBytes);
     }
@@ -797,6 +832,7 @@ class _FilePreviewState extends State<FilePreview> {
         ),
     ];
 
+    if (_showsPage) return const [];
     switch (_loaded) {
       case _Text() || _Diff() when _markdown != null && !_source:
         return const [];

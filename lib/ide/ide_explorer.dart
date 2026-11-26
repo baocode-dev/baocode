@@ -532,6 +532,7 @@ class IdeExplorer extends StatefulWidget {
     this.onShowLocalHistory,
     this.onCompareFiles,
     this.onOpenInTerminal,
+    this.onPreviewInBrowser,
     this.isBound,
     this.local = true,
     this.repositories = const [],
@@ -599,6 +600,10 @@ class IdeExplorer extends StatefulWidget {
   /// Open in Terminal: opens a terminal in the folder, or in the one
   /// holding the file; null where there are no terminals.
   final ValueChanged<String>? onOpenInTerminal;
+
+  /// Preview in Browser, on a web page (`.html`): opens it in the side
+  /// panel's browser; null where there is none (a remote project's files).
+  final ValueChanged<String>? onPreviewInBrowser;
 
   /// Whether a keybinding has a key: the explorer leaves it to the
   /// workbench, which runs its command (see [IdeExplorerState.contextKey]).
@@ -1790,6 +1795,11 @@ class IdeExplorerState extends State<IdeExplorer>
       .relative(path, from: _controller.rootOf(path))
       .replaceAll(r'\', '/');
 
+  static bool _isWebPage(String path) {
+    final name = path.toLowerCase();
+    return name.endsWith('.html') || name.endsWith('.htm');
+  }
+
   /// [command]'s keybinding, for the menu: the one that applies with the
   /// focus here.
   String? _keybinding(String command) =>
@@ -1851,6 +1861,12 @@ class IdeExplorerState extends State<IdeExplorer>
               ]),
               onSelected: () =>
                   unawaited(WindowControls.revealInFileManager(path)),
+            ),
+          if (widget.onPreviewInBrowser case final preview?
+              when !multiple && !isFolder && _isWebPage(path))
+            IdeMenuAction(
+              l10n.explorerPreviewInBrowser,
+              onSelected: () => preview(path),
             ),
           if (widget.onOpenInDefaultApp case final open?
               when targets.any((target) => !target.isDirectory))

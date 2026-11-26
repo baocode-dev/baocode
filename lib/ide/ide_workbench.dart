@@ -52,6 +52,7 @@ import 'services/language.dart';
 import 'services/layout.dart';
 import 'services/lists.dart';
 import 'services/markdown_preview.dart';
+import 'services/web_page_preview.dart';
 import 'services/navigation_history.dart';
 import 'services/problems.dart';
 import 'services/quick_input.dart';
@@ -432,6 +433,7 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
       ),
     );
     _storage.register(_markdown);
+    _services.add(WebPagePreviewService(workspace: () => widget.workspace));
     _debugView = _services.add(
       DebugViewService(
         host: _host,
