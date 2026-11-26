@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import 'base/mouse_navigation.dart';
+import 'browser/embedded/embedded_browser.dart';
 import 'browser/browser_bridge.dart';
 import 'browser/browser_tools.dart';
 import 'browser/browser_welcome.dart';
@@ -671,6 +672,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       FileViews.registerOpener(webPageOpener);
       // The user's browsers, for agents (see browser_bridge.dart).
       unawaited(BrowserTools.start());
+      // The side panel's own browser, where the build has CEF.
+      unawaited(EmbeddedBrowser.instance.init());
       // Pictures, for agents, while an image model is turned on.
       ImageTools.start();
       // The calls kept and the models' prices, for agents.
@@ -5503,6 +5506,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       SidePanelSection.terminal ||
       SidePanelSection.usage ||
       SidePanelSection.ports ||
+      SidePanelSection.browser ||
       SidePanelSection.plan => null,
     };
   }

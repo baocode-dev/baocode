@@ -85,6 +85,9 @@ class BaoWindow: NSWindow {
       drops, positioned: .above, relativeTo: flutterViewController.view)
     self.drops = drops
 
+    // The side panel's browser, under the Flutter view (see CefBrowsers.swift).
+    cef = CefHost(flutter: flutterViewController, suffix: suffix)
+
     // Window controls the Flutter side asks for (see window_controls.dart).
     let channel = FlutterMethodChannel(
       name: "baocode/window" + suffix, binaryMessenger: messenger)
@@ -212,6 +215,8 @@ class BaoWindow: NSWindow {
 
   private var drops: FileDropView?
 
+  private var cef: CefHost?
+
   /// The press under way, for Flutter's dragWindow: by the time Flutter has
   /// seen it move, the current event is a later one.
   private var press: NSEvent?
@@ -283,6 +288,7 @@ class BaoWindow: NSWindow {
   func tearDown() {
     channel?.setMethodCallHandler(nil)
     drops?.stop()
+    cef?.tearDown()
   }
 
   /// The window controls Flutter asks this window for.
@@ -585,6 +591,8 @@ class BaoWindow: NSWindow {
   @objc func baocodeSelectAll(_ sender: Any?) { editCommand("selectAll") }
 
   private func editCommand(_ command: String) {
+    // The side panel's page, while it has the keyboard.
+    if cef?.edit(command) ?? false { return }
     channel?.invokeMethod("editCommand", arguments: command)
   }
 

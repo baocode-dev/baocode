@@ -14199,6 +14199,27 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidePanelPorts => 'Ports';
 
   @override
+  String get sidePanelBrowser => 'Browser';
+
+  @override
+  String get browserAddressHint => 'Search or enter address';
+
+  @override
+  String get browserBack => 'Back';
+
+  @override
+  String get browserForward => 'Forward';
+
+  @override
+  String get browserReload => 'Reload';
+
+  @override
+  String get browserStop => 'Stop';
+
+  @override
+  String get browserUnavailable => 'The browser could not start.';
+
+  @override
   String portsEmpty(String host) {
     return 'No ports are forwarded. A server on $host that prints its http://localhost address is forwarded here on its own.';
   }

@@ -13431,6 +13431,27 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidePanelPorts => '端口';
 
   @override
+  String get sidePanelBrowser => '浏览器';
+
+  @override
+  String get browserAddressHint => '搜索或输入网址';
+
+  @override
+  String get browserBack => '后退';
+
+  @override
+  String get browserForward => '前进';
+
+  @override
+  String get browserReload => '刷新';
+
+  @override
+  String get browserStop => '停止';
+
+  @override
+  String get browserUnavailable => '浏览器没能启动。';
+
+  @override
   String portsEmpty(String host) {
     return '还没有转发的端口。$host 上的服务打印出 http://localhost 地址时，会自动转发到本机。';
   }

@@ -80,6 +80,9 @@ enum SidePanelSection {
 
   /// An SSH project's ports forwarded (see PortsView).
   ports,
+
+  /// A web page (see EmbeddedBrowser), where the build has a browser.
+  browser,
 }
 
 /// How the agent window lays out, from its left: the sidebar (the
@@ -161,7 +164,8 @@ class SidePanelTabs {
     SidePanelSection.changes => activeDiff,
     SidePanelSection.terminal ||
     SidePanelSection.usage ||
-    SidePanelSection.ports => null,
+    SidePanelSection.ports ||
+    SidePanelSection.browser => null,
     SidePanelSection.plan => plan,
   };
 }
@@ -883,7 +887,8 @@ class AgentSidePanel extends ChangeNotifier {
       // Its tabs are the terminals themselves, killed by their own Close.
       case SidePanelSection.terminal ||
           SidePanelSection.usage ||
-          SidePanelSection.ports:
+          SidePanelSection.ports ||
+          SidePanelSection.browser:
         break;
     }
     hide();

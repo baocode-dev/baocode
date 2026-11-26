@@ -8,6 +8,8 @@ import 'package:path/path.dart' as p;
 
 import '../../base/shown_when_ready.dart';
 import '../../browser/browser_bridge.dart';
+import '../../browser/embedded/embedded_browser.dart';
+import '../../browser/embedded/embedded_browser_view.dart';
 import '../../ide/file_service.dart';
 import '../../ide/git/git_model.dart';
 import '../../ide/git/commit_message.dart';
@@ -672,6 +674,7 @@ class AgentSidePanelView extends StatelessWidget {
       ..._gits,
       ?terminals,
       BrowserBridge.instance,
+      EmbeddedBrowser.instance,
       // Its first call kept: its usage page offered.
       UsageLedger.current,
     ]),
@@ -702,6 +705,9 @@ class AgentSidePanelView extends StatelessWidget {
             session: session,
           ),
           SidePanelSection.plan => _planPage(context, tabs.plan!),
+          SidePanelSection.browser => EmbeddedBrowserView(
+            browser: EmbeddedBrowser.instance,
+          ),
           SidePanelSection.ports => switch (_portsHost(session)) {
             final host? => PortsView(
               key: ValueKey(('page', SidePanelSection.ports, host)),
@@ -1478,6 +1484,7 @@ extension SidePanelSectionUi on SidePanelSection {
     SidePanelSection.usage => SvgIcons.usage,
     SidePanelSection.plan => Codicons.checklist,
     SidePanelSection.ports => Codicons.plug,
+    SidePanelSection.browser => Codicons.globe,
   };
 
   /// The command that shows it; none for the plan's, there only at times.
@@ -1486,7 +1493,9 @@ extension SidePanelSectionUi on SidePanelSection {
     SidePanelSection.changes => ChatCommandIds.sidePanelChanges,
     SidePanelSection.terminal => ChatCommandIds.sidePanelTerminal,
     SidePanelSection.usage => ChatCommandIds.sidePanelUsage,
-    SidePanelSection.plan || SidePanelSection.ports => null,
+    SidePanelSection.plan ||
+    SidePanelSection.ports ||
+    SidePanelSection.browser => null,
   };
 
   String label(BuildContext context) => switch (this) {
@@ -1496,6 +1505,7 @@ extension SidePanelSectionUi on SidePanelSection {
     SidePanelSection.usage => context.l10n.sidePanelUsage,
     SidePanelSection.plan => context.l10n.sidePanelPlan,
     SidePanelSection.ports => context.l10n.sidePanelPorts,
+    SidePanelSection.browser => context.l10n.sidePanelBrowser,
   };
 }
 
@@ -1550,7 +1560,8 @@ class SidePanelRail extends StatelessWidget {
     SidePanelSection.files ||
     SidePanelSection.usage ||
     SidePanelSection.plan ||
-    SidePanelSection.ports => 0,
+    SidePanelSection.ports ||
+    SidePanelSection.browser => 0,
   };
 
   static const _button = 26.0;
@@ -1580,6 +1591,7 @@ class SidePanelRail extends StatelessWidget {
               if (section != SidePanelSection.usage || _usageOffered(session))
                 section,
             if (_portsHost(session) != null) SidePanelSection.ports,
+            if (EmbeddedBrowser.instance.available) SidePanelSection.browser,
           ].indexed) ...[
             if (i > 0) const SizedBox(height: _gap),
             Stack(
@@ -1659,6 +1671,7 @@ class _SectionBar extends StatelessWidget {
         section,
     if (tabs.plan != null) SidePanelSection.plan,
     if (_portsHost(session) != null) SidePanelSection.ports,
+    if (EmbeddedBrowser.instance.available) SidePanelSection.browser,
   ];
 
   /// What the tabs of [sections] take with their names (see
@@ -1756,7 +1769,8 @@ class _SectionBar extends StatelessWidget {
                     SidePanelSection.files ||
                     SidePanelSection.usage ||
                     SidePanelSection.plan ||
-                    SidePanelSection.ports => 0,
+                    SidePanelSection.ports ||
+                    SidePanelSection.browser => 0,
                     SidePanelSection.changes => changes,
                     SidePanelSection.terminal => running,
                   },

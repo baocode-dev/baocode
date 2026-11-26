@@ -23041,6 +23041,48 @@ abstract class AppLocalizations {
   /// **'Ports'**
   String get sidePanelPorts;
 
+  /// No description provided for @sidePanelBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Browser'**
+  String get sidePanelBrowser;
+
+  /// No description provided for @browserAddressHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Search or enter address'**
+  String get browserAddressHint;
+
+  /// No description provided for @browserBack.
+  ///
+  /// In en, this message translates to:
+  /// **'Back'**
+  String get browserBack;
+
+  /// No description provided for @browserForward.
+  ///
+  /// In en, this message translates to:
+  /// **'Forward'**
+  String get browserForward;
+
+  /// No description provided for @browserReload.
+  ///
+  /// In en, this message translates to:
+  /// **'Reload'**
+  String get browserReload;
+
+  /// No description provided for @browserStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop'**
+  String get browserStop;
+
+  /// No description provided for @browserUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The browser could not start.'**
+  String get browserUnavailable;
+
   /// No description provided for @portsEmpty.
   ///
   /// In en, this message translates to:
