@@ -288,12 +288,27 @@ final class CefContainer: NSView {
 /// page to it (CEF's view, under the Flutter view), and answers no other.
 final class CefRouter: NSView {
   weak var container: CefContainer?
-  var interactive = false
 
   override func hitTest(_ point: NSPoint) -> NSView? {
-    guard interactive, let container, !container.isHidden,
-      container.frame.contains(point)
-    else { return nil }
-    return container.hitTest(point)
+    let page: NSView? =
+      if interactive, let container, !container.isHidden, container.frame.contains(point) {
+        container.hitTest(point)
+      } else {
+        nil
+      }
+    #if DEBUG
+    if NSApp.currentEvent?.type == .leftMouseDown, let container, container.frame.contains(point) {
+      NSLog("[cef] press over the page, to %@", page.map { "\(type(of: $0))" } ?? "Flutter")
+    }
+    #endif
+    return page
+  }
+
+  var interactive = false {
+    didSet {
+      #if DEBUG
+      if interactive != oldValue { NSLog("[cef] clicks over the page go to %@", interactive ? "the page" : "Flutter") }
+      #endif
+    }
   }
 }
