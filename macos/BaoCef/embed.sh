@@ -4,7 +4,7 @@
 # Xcode, a build phase of Runner's. Without them (build.sh not run), the
 # app goes without the side panel's browser.
 set -e
-CEF_VERSION="158.0.6+g23f1736+chromium-158.0.8127.89"
+. "$PROJECT_DIR/BaoCef/cef.sh"
 arch="${NATIVE_ARCH_ACTUAL:-arm64}"
 src="${BAOCODE_CEF_OUT:-$HOME/Library/Caches/baocode-cef/out-$CEF_VERSION-$arch}"
 dest="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"

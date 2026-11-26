@@ -1,11 +1,11 @@
 #!/bin/sh
 # Makes what the side panel's browser needs (see bao_cef.mm): fetches CEF
-# ($CEF_VERSION, once, into ~/Library/Caches/baocode-cef), builds its C++
+# (cef.sh's, once, into ~/Library/Caches/baocode-cef), builds its C++
 # wrapper, libbaocef.dylib and the helpers, into $OUT
 # (~/Library/Caches/baocode-cef/out-<version>). Run by hand once; Xcode's
 # "Embed CEF" phase (embed.sh) copies them into the app when they are there.
 set -e
-CEF_VERSION="158.0.6+g23f1736+chromium-158.0.8127.89"
+. "$(dirname "$0")/cef.sh"
 ARCH="${ARCH:-arm64}"
 case "$ARCH" in
   arm64) platform=macosarm64 ;;
@@ -20,9 +20,16 @@ out="${OUT:-$cache/out-$CEF_VERSION-$ARCH}"
 
 if [ ! -d "$cef" ]; then
   mkdir -p "$cache"
-  url="https://cef-builds.spotifycdn.com/$(printf %s "$name" | sed 's/+/%2B/g').tar.bz2"
+  url="$CEF_URL/$(printf %s "$name" | sed 's/+/%2B/g').tar.bz2"
   echo "Fetching $url"
   curl -fL --progress-bar -o "$cache/$name.tar.bz2" "$url"
+  expected=$(eval echo "\$CEF_SHA256_$platform")
+  actual=$(shasum -a 256 "$cache/$name.tar.bz2" | cut -d' ' -f1)
+  if [ "$actual" != "$expected" ]; then
+    echo "$name.tar.bz2: SHA-256 $actual, not $expected" >&2
+    rm "$cache/$name.tar.bz2"
+    exit 1
+  fi
   tar xjf "$cache/$name.tar.bz2" -C "$cache"
   rm "$cache/$name.tar.bz2"
 fi
