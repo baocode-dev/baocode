@@ -109,6 +109,7 @@ class BaoScreenPlugin : public flutter::Plugin {
   std::atomic<bool> hook_anchor_valid_{false};
   std::atomic<int32_t> hook_anchor_x_{0};
   std::atomic<int32_t> hook_anchor_y_{0};
+  std::atomic<uint64_t> hook_anchor_ms_{0};
   bool local_yield_notified_ = false;
 
   std::mutex displays_mutex_;
