@@ -112,6 +112,7 @@ class SideBarPart extends StatelessWidget {
         key: search.viewKey,
         session: search.session,
         root: workspace.root,
+        roots: workspace.roots,
         // The workspace's own: replacing writes into its documents.
         replaceBackend: workspace,
         onOpen: (path, range, {required focusEditor}) => editors.open(
