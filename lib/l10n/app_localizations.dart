@@ -11943,6 +11943,12 @@ abstract class AppLocalizations {
   /// **'Signed in: {count} models'**
   String agySignedIn(int count);
 
+  /// No description provided for @agySignedInAs.
+  ///
+  /// In en, this message translates to:
+  /// **'Signed in as {account} · {count} models'**
+  String agySignedInAs(String account, int count);
+
   /// No description provided for @agyNotSignedIn.
   ///
   /// In en, this message translates to:

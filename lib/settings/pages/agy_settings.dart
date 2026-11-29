@@ -38,6 +38,7 @@ class _AgySettingsGroupState extends State<AgySettingsGroup> {
 
   /// Whether signed in, as listing the models said; null when not known.
   bool? _signedIn;
+  String? _account;
   int _models = 0;
   bool _busy = false;
   String? _error;
@@ -85,6 +86,7 @@ class _AgySettingsGroupState extends State<AgySettingsGroup> {
       if (!mounted) return;
       setState(() {
         _signedIn = true;
+        _account = _runtime.signedInAccount;
         _models = models.length;
         _error = null;
       });
@@ -101,6 +103,7 @@ class _AgySettingsGroupState extends State<AgySettingsGroup> {
       if (!mounted) return;
       setState(() {
         _signedIn = error.signIn ? false : _signedIn;
+        if (error.signIn) _account = null;
         _error = error.signIn ? null : '$error';
       });
     }
@@ -141,7 +144,12 @@ class _AgySettingsGroupState extends State<AgySettingsGroup> {
         await _list();
       } else {
         await _runtime.signOut();
-        if (mounted) setState(() => _signedIn = false);
+        if (mounted) {
+          setState(() {
+            _signedIn = false;
+            _account = null;
+          });
+        }
       }
     } on Object catch (error) {
       // Given up: nothing went wrong.
@@ -216,7 +224,11 @@ class _AgySettingsGroupState extends State<AgySettingsGroup> {
                 Text(l10n.agySigningIn, style: SettingsText.description)
               else if (_signedIn case final signedIn?)
                 Text(
-                  signedIn ? l10n.agySignedIn(_models) : l10n.agyNotSignedIn,
+                  signedIn
+                      ? (_account != null && _account!.isNotEmpty
+                            ? l10n.agySignedInAs(_account!, _models)
+                            : l10n.agySignedIn(_models))
+                      : l10n.agyNotSignedIn,
                   style: SettingsText.description.copyWith(
                     color: signedIn ? AppColors.added : null,
                   ),

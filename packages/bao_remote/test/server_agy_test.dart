@@ -938,4 +938,85 @@ done
       skip: Platform.isWindows ? 'POSIX shell/tar test' : false,
     );
   });
+
+  group('parseAgyAccountFromLog & runAgyModels', () {
+    test('extracts email from applyAuthResult and OAuth success lines', () {
+      const log = '''
+I1129 23:35:22.152389 1 server_oauth.go:221] applyAuthResult: email=alice@gmail.com, authMethod=consumer, quotaProject=
+I1129 23:35:22.152395 1 server_oauth.go:226] OAuth: authenticated successfully as alice@gmail.com
+''';
+      expect(parseAgyAccountFromLog(log), 'alice@gmail.com');
+
+      const oauthOnly = '''
+I1129 23:35:22.152395 1 server_oauth.go:226] OAuth: authenticated successfully as bob@example.org.
+''';
+      expect(parseAgyAccountFromLog(oauthOnly), 'bob@example.org');
+
+      const refreshed = '''
+I1129 23:35:22.152389 1 server_oauth.go:221] applyAuthResult: email=old@gmail.com, authMethod=consumer, quotaProject=
+I1129 23:35:23.152389 1 server_oauth.go:221] applyAuthResult: email=new@gmail.com, authMethod=consumer, quotaProject=
+''';
+      expect(parseAgyAccountFromLog(refreshed), 'new@gmail.com');
+
+      const noEmail = '''
+I1129 23:35:22.152389 1 server_oauth.go:221] applyAuthResult: email=, authMethod=api_key, quotaProject=
+''';
+      expect(parseAgyAccountFromLog(noEmail), isNull);
+      expect(parseAgyAccountFromLog('unrelated log line'), isNull);
+    });
+
+    test(
+      'runAgyModels reads signed-in account from --log-file and falls back when unsupported',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('agy-models-probe-');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+
+        final withLog = File(p.join(tmp.path, 'agy-with-log'))
+          ..writeAsStringSync('''#!/bin/sh
+if [ "\$1" = "--log-file" ] && [ "\$3" = "models" ]; then
+  printf 'I1129 23:35:22.152389 1 server_oauth.go:221] applyAuthResult: email=carol@gmail.com, authMethod=consumer, quotaProject=\\n' > "\$2"
+  printf 'gemini-4-neon-low\\tGemini 4 Neon (Low)\\n'
+  printf 'gemini-4-neon-high\\tGemini 4 Neon (High)\\n'
+  exit 0
+fi
+exit 1
+''');
+        Process.runSync('chmod', ['+x', withLog.path]);
+
+        final res1 = await runAgyModels(
+          executable: withLog.path,
+          environment: const {},
+        );
+        expect(res1.account, 'carol@gmail.com');
+        expect(res1.models, [
+          const AgyModel(
+            'gemini-4-neon',
+            'Gemini 4 Neon',
+            efforts: ['low', 'high'],
+          ),
+        ]);
+
+        final legacy = File(p.join(tmp.path, 'agy-legacy'))
+          ..writeAsStringSync('''#!/bin/sh
+if [ "\$1" = "models" ]; then
+  printf 'claude-sonnet-5-5\\tClaude Sonnet 5.5\\n'
+  exit 0
+fi
+echo "flag provided but not defined: -log-file" >&2
+exit 2
+''');
+        Process.runSync('chmod', ['+x', legacy.path]);
+
+        final res2 = await runAgyModels(
+          executable: legacy.path,
+          environment: const {},
+        );
+        expect(res2.account, isNull);
+        expect(res2.models, [
+          const AgyModel('claude-sonnet-5-5', 'Claude Sonnet 5.5'),
+        ]);
+      },
+      skip: Platform.isWindows ? 'POSIX shell test' : false,
+    );
+  });
 }

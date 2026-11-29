@@ -6960,6 +6960,11 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String agySignedInAs(String account, int count) {
+    return '已登录：$account · $count 个模型';
+  }
+
+  @override
   String get agyNotSignedIn => '未登录';
 
   @override

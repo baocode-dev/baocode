@@ -33,6 +33,9 @@ class _NoAgy implements AgyRuntime {
   Future<List<AgyModel>> models() => Future.error(_unavailable);
 
   @override
+  String? get signedInAccount => null;
+
+  @override
   Future<void> signIn({Future<void>? cancel}) => Future.error(_unavailable);
 
   @override

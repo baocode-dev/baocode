@@ -5237,6 +5237,13 @@
   "agySigningIn": "Waiting for the browser…",
   "agySignedIn": "Signed in: {count} models",
   "@agySignedIn": {"placeholders": {"count": {"type": "int"}}},
+  "agySignedInAs": "Signed in as {account} · {count} models",
+  "@agySignedInAs": {
+    "placeholders": {
+      "account": {"type": "String"},
+      "count": {"type": "int"}
+    }
+  },
   "agyNotSignedIn": "Not signed in",
   "agyRemoteInstallTitle": "Install Antigravity CLI on {host}",
   "@agyRemoteInstallTitle": {"placeholders": {"host": {"type": "String"}}},

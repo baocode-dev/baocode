@@ -7382,6 +7382,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String agySignedInAs(String account, int count) {
+    return 'Signed in as $account · $count models';
+  }
+
+  @override
   String get agyNotSignedIn => 'Not signed in';
 
   @override

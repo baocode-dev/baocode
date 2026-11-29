@@ -7,6 +7,7 @@ export 'src/acp/acp_process_transport.dart';
 export 'src/acp/acp_to_claude.dart';
 export 'src/acp/agy_cli.dart';
 export 'src/acp/agy_context.dart';
+export 'src/acp/agy_models.dart';
 export 'src/acp/agy_release.dart';
 export 'src/acp/agy_runtime.dart';
 export 'src/acp/agy_transport_core.dart';
