@@ -59,8 +59,9 @@ const modelTestPrompt =
     'Output the numbers 1 through 120 separated by a single space. '
     'No commas, no newlines, no explanation.';
 
-/// Tests [model] through Claude Code, as a session reaches it: the
-/// provider's environment, the proxy, the upstream.
+/// Tests [model] as a session reaches it: through Claude Code (the
+/// provider's environment, the proxy, the upstream), or over ACP for
+/// [ProviderProtocol.agy] models.
 Future<ClaudeTimedAnswer> testModelThroughClaudeCode(
   ModelProvider provider,
   ProviderModel model, {
