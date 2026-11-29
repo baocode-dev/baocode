@@ -111,6 +111,16 @@ class SearchContribution extends WorkbenchRegistrations {
               session.results.isNotEmpty && !session.anyExpanded,
           run: (_, _) => session.expandAll(),
         ),
+        WorkbenchAction.catalog(
+          'search.action.viewAsTree',
+          precondition: (_) => !session.viewAsTree,
+          run: (_, _) => session.viewAsTree = true,
+        ),
+        WorkbenchAction.catalog(
+          'search.action.viewAsList',
+          precondition: (_) => session.viewAsTree,
+          run: (_, _) => session.viewAsTree = false,
+        ),
         toggle('toggleSearchCaseSensitive', (s) => s.matchCase = !s.matchCase),
         toggle('toggleSearchWholeWord', (s) => s.wholeWord = !s.wholeWord),
         toggle('toggleSearchRegex', (s) => s.useRegExp = !s.useRegExp),

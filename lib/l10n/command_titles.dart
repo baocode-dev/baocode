@@ -290,6 +290,8 @@ String localizedCommandLabel(AppLocalizations l10n, String id, String english) {
     'search.action.clearSearchResults' => l10n.searchClearResults,
     'search.action.collapseSearchResults' => l10n.commonCollapseAll,
     'search.action.expandSearchResults' => l10n.commonExpandAll,
+    'search.action.viewAsTree' => l10n.scmViewAsTree,
+    'search.action.viewAsList' => l10n.scmViewAsList,
     'search.action.copyMatch' => l10n.commonCopy,
     'search.action.copyPath' => l10n.tabCopyPath,
     'search.action.copyAll' => l10n.searchCopyAll,
