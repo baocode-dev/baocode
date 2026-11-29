@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:markdown/markdown.dart' as md;
@@ -13,10 +15,8 @@ import '../side_panel/file_link.dart';
 import '../side_panel/file_link_menu.dart';
 import '../composer/composer_embeds.dart' show FileImageChip;
 import '../side_panel/file_open.dart';
-import '../selection/chat_selection.dart' show ChatUnselectable;
 import 'code_citation.dart';
 import 'content_image.dart';
-import 'hover_builder.dart';
 import 'hover_scrollbar.dart';
 import 'inline_code.dart';
 import 'lazy_segment.dart';
@@ -958,13 +958,8 @@ class _Table extends StatefulWidget {
 }
 
 class _TableState extends State<_Table> with SidewaysWrap {
-  final _scroll = ScrollController();
-
-  @override
-  void dispose() {
-    _scroll.dispose();
-    super.dispose();
-  }
+  /// Keeps the table's cells (and any selection in them) across wrap toggles.
+  final _table = GlobalKey();
 
   @override
   Widget build(BuildContext context) {
@@ -990,10 +985,12 @@ class _TableState extends State<_Table> with SidewaysWrap {
     final line = BorderSide(color: themeColors['chat.requestBorder']);
     final wrap = wrapped;
     final table = Table(
-      // Wrapped, the columns give up width, down to their longest word's,
-      // to fit in the width there is: their text wraps.
+      key: _table,
+      // Wrapped, columns shrink to fit the available width so cells wrap,
+      // capping each column's minimum width so long unbreakable tokens wrap
+      // instead of clipping columns off the right edge.
       defaultColumnWidth: wrap
-          ? const IntrinsicColumnWidth(flex: 1)
+          ? _WrappedColumnWidth(columns)
           : const IntrinsicColumnWidth(),
       // The card draws the edge.
       border: TableBorder.symmetric(inside: line),
@@ -1031,22 +1028,19 @@ class _TableState extends State<_Table> with SidewaysWrap {
           ),
       ],
     );
-    Widget scroll(Widget table) =>
-        NotificationListener<ScrollMetricsNotification>(
-          onNotification: onScrollMetrics,
-          child: SingleChildScrollView(
-            controller: _scroll,
-            scrollDirection: Axis.horizontal,
-            child: TableSelection(
-              registrar: SelectionContainer.maybeOf(context),
-              child: WillChangePaint(child: table),
-            ),
-          ),
-        );
+    Widget scroll(Widget table) => SingleChildScrollView(
+      controller: wrapScroll,
+      scrollDirection: Axis.horizontal,
+      child: TableSelection(
+        registrar: SelectionContainer.maybeOf(context),
+        child: WillChangePaint(child: table),
+      ),
+    );
     return Align(
       alignment: AlignmentDirectional.centerStart,
-      child: HoverBuilder(
-        builder: (context, hovered) => Container(
+      child: wrapContextMenu(
+        context,
+        child: Container(
           // The edge over the cells, the header's color clipped to the
           // corners.
           foregroundDecoration: BoxDecoration(
@@ -1055,52 +1049,46 @@ class _TableState extends State<_Table> with SidewaysWrap {
           ),
           decoration: BoxDecoration(borderRadius: BorderRadius.circular(8)),
           clipBehavior: Clip.antiAlias,
-          child: Stack(
-            children: [
-              HoverScrollbar(
-                controller: _scroll,
-                // The table's selection is its own, not the scroll view's.
-                child: SelectionContainer.disabled(
-                  child: wrap
-                      // No wider than there is room for.
-                      ? LayoutBuilder(
-                          builder: (_, constraints) => scroll(
-                            ConstrainedBox(
-                              constraints: BoxConstraints(
-                                maxWidth: constraints.maxWidth,
-                              ),
-                              child: table,
-                            ),
+          child: HoverScrollbar(
+            controller: wrapScroll,
+            // The table's selection is its own, not the scroll view's.
+            child: SelectionContainer.disabled(
+              child: wrap
+                  // No wider than there is room for.
+                  ? LayoutBuilder(
+                      builder: (_, constraints) => scroll(
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: constraints.maxWidth,
                           ),
-                        )
-                      : scroll(table),
-                ),
-              ),
-              // Over the header's corner, only while hovered: no title
-              // row to keep it in, as a code card has.
-              if (canWrap && hovered)
-                Positioned(
-                  top: 3,
-                  right: 4,
-                  child: ChatUnselectable(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        // Opaque, to hide the header under it.
-                        color: Color.alphaBlend(
-                          AppColors.surfaceRaised,
-                          themeColors['editor.background'],
+                          child: table,
                         ),
-                        borderRadius: BorderRadius.circular(5),
                       ),
-                      child: wrapButton(context),
-                    ),
-                  ),
-                ),
-            ],
+                    )
+                  : scroll(table),
+            ),
           ),
         ),
       ),
     );
+  }
+}
+
+/// Like [IntrinsicColumnWidth] with `flex: 1`, but caps each column's minimum
+/// width at an equal share of the table's max width so long unbreakable tokens
+/// (URLs, paths) wrap inside their cell instead of overflowing and clipping
+/// columns off the right edge.
+class _WrappedColumnWidth extends IntrinsicColumnWidth {
+  const _WrappedColumnWidth(this.columns) : super(flex: 1);
+
+  final int columns;
+
+  @override
+  double minIntrinsicWidth(Iterable<RenderBox> cells, double containerWidth) {
+    final min = super.minIntrinsicWidth(cells, containerWidth);
+    return containerWidth.isFinite
+        ? math.min(min, containerWidth / columns)
+        : min;
   }
 }
 

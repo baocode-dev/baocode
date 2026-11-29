@@ -3,12 +3,14 @@ import 'dart:math' as math;
 
 import 'package:bao_editor/textmate/textmate_syntax.dart' show TextMateSyntax;
 import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:markdown/markdown.dart' as md;
 
 import '../../ide/ide_hover.dart';
+import '../../ide/ide_menu.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
@@ -16,6 +18,7 @@ import '../../theme/material_file_icons.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_find.dart' show ChatFindMarks;
 import '../side_panel/file_link.dart' show FileLineRange, FileLink;
+import '../side_panel/file_link_menu.dart' show ChatMenuActionsRegion;
 import '../side_panel/file_open.dart' show FileOpenScope;
 import 'hover_builder.dart';
 import 'table_selection.dart';
@@ -324,8 +327,6 @@ class _CodeCard extends StatefulWidget {
 }
 
 class _CodeCardState extends State<_CodeCard> with SidewaysWrap {
-  final _horizontal = ScrollController();
-
   /// The code's, to keep its paragraphs (their boxes, the selection in them)
   /// while wrapping moves them to another place in the tree.
   final _code = GlobalKey();
@@ -378,7 +379,6 @@ class _CodeCardState extends State<_CodeCard> with SidewaysWrap {
   @override
   void dispose() {
     _copiedTimer?.cancel();
-    _horizontal.dispose();
     super.dispose();
   }
 
@@ -462,57 +462,52 @@ class _CodeCardState extends State<_CodeCard> with SidewaysWrap {
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: Container(
-        decoration: BoxDecoration(
-          color: background,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: line),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: _plain
-            // No title to fold it by: the text, the copy button over its
-            // corner.
-            ? Stack(
-                children: [
-                  _body(),
-                  Positioned(
-                    top: 5,
-                    right: 6,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        // Opaque, to hide the text under it: the card's
-                        // color is often a see-through one.
-                        color: Color.alphaBlend(
-                          background,
-                          colors['editor.background'],
+      child: wrapContextMenu(
+        context,
+        enabled: _expanded,
+        child: Container(
+          decoration: BoxDecoration(
+            color: background,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: line),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: _plain
+              // No title to fold it by: the text, the copy button over its
+              // corner.
+              ? Stack(
+                  children: [
+                    _body(),
+                    Positioned(
+                      top: 5,
+                      right: 6,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          // Opaque, to hide the text under it: the card's
+                          // color is often a see-through one.
+                          color: Color.alphaBlend(
+                            background,
+                            colors['editor.background'],
+                          ),
+                          borderRadius: BorderRadius.circular(5),
                         ),
-                        borderRadius: BorderRadius.circular(5),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          // Only while hovered, not to hide more of the
-                          // text under it the rest of the time.
-                          if (canWrap && _hovered)
-                            ChatUnselectable(child: wrapButton(context)),
-                          _copyButton(context),
-                        ],
+                        child: _copyButton(context),
                       ),
                     ),
-                  ),
-                ],
-              )
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _title(context),
-                  if (_expanded) ...[
-                    Divider(height: 1, thickness: 1, color: line),
-                    _body(),
                   ],
-                ],
-              ),
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _title(context),
+                    if (_expanded) ...[
+                      Divider(height: 1, thickness: 1, color: line),
+                      _body(),
+                    ],
+                  ],
+                ),
+        ),
       ),
     );
   }
@@ -579,7 +574,6 @@ class _CodeCardState extends State<_CodeCard> with SidewaysWrap {
                     tooltip: l10n.sidePanelPreview,
                     onTap: onPreview,
                   ),
-                if (canWrap && _expanded) wrapButton(context),
                 _copyButton(context),
               ],
             ),
@@ -722,13 +716,15 @@ class _CodeCardState extends State<_CodeCard> with SidewaysWrap {
       _numbersOf = (citation.start, numberStyle);
       _numbers = const [];
     }
-    _numbers = _numbers.length >= lines.length
-        ? _numbers.sublist(0, lines.length)
-        : [
-            ..._numbers,
-            for (var i = _numbers.length; i < lines.length; i++)
-              _number(citation.start + i, numberStyle),
-          ];
+    if (_numbers.length > lines.length) {
+      _numbers = _numbers.sublist(0, lines.length);
+    } else if (_numbers.length < lines.length) {
+      _numbers = [
+        ..._numbers,
+        for (var i = _numbers.length; i < lines.length; i++)
+          _number(citation.start + i, numberStyle),
+      ];
+    }
     return _LineNumbers(
       // The numbers' column's width, its padding on the left (the card's
       // edge here) left out.
@@ -825,27 +821,23 @@ class _CodeCardState extends State<_CodeCard> with SidewaysWrap {
     if (wrap && citation != null) {
       code = _numbered(code, lines, citation, style);
     }
-    Widget scroll(Widget code) =>
-        NotificationListener<ScrollMetricsNotification>(
-          onNotification: onScrollMetrics,
-          child: SingleChildScrollView(
-            controller: _horizontal,
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.only(right: 12),
-            // Copied a line to a line, as one paragraph was.
-            child: TableSelection.lines(
-              registrar: SelectionContainer.maybeOf(context),
-              child: WillChangePaint(child: code),
-            ),
-          ),
-        );
+    Widget scroll(Widget code) => SingleChildScrollView(
+      controller: wrapScroll,
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.only(right: 12),
+      // Copied a line to a line, as one paragraph was.
+      child: TableSelection.lines(
+        registrar: SelectionContainer.maybeOf(context),
+        child: WillChangePaint(child: code),
+      ),
+    );
     // As tall as its lines, so nothing scrolls down in it: the page does.
     return MediaQuery(
       // The scrollbar's padding is the media's.
       data: MediaQuery.of(context)
           .copyWith(padding: EdgeInsets.only(left: gutter)),
       child: Scrollbar(
-        controller: _horizontal,
+        controller: wrapScroll,
         thumbVisibility: _hovered,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
@@ -1098,6 +1090,7 @@ class _LaidParagraph {
     this.paragraph,
     this.text,
     this.constraints,
+    this.textScaler,
     this.offsets,
     this.tops,
   );
@@ -1107,6 +1100,7 @@ class _LaidParagraph {
         paragraph,
         paragraph.text,
         paragraph.constraints,
+        paragraph.textScaler,
         offsets,
         [
           for (final offset in offsets)
@@ -1119,6 +1113,7 @@ class _LaidParagraph {
   final RenderParagraph paragraph;
   final InlineSpan text;
   final BoxConstraints constraints;
+  final TextScaler textScaler;
   final List<int> offsets;
   final List<double> tops;
 
@@ -1128,41 +1123,108 @@ class _LaidParagraph {
       identical(paragraph, this.paragraph) &&
       identical(paragraph.text, text) &&
       paragraph.constraints == constraints &&
+      paragraph.textScaler == textScaler &&
       listEquals(offsets, this.offsets);
 }
 
 /// Content that scrolls sideways when wider than there is room for (a code
 /// card's lines, a table), which the reader may wrap to the width there is
-/// instead: the button to, shown once it is wider ([canWrap]).
-///
-/// [onScrollMetrics] listens to the sideways scroll view's metrics.
+/// instead via the right-click context menu once it overflows ([canWrap]).
 mixin SidewaysWrap<T extends StatefulWidget> on State<T> {
+  /// The horizontal scroll view's controller, checked on right-click to tell
+  /// whether the content overflows.
+  final ScrollController wrapScroll = ScrollController();
+
   /// Wrapped to the width there is, rather than scrolling sideways.
   bool wrapped = false;
 
-  /// Wider than there is room for, as last laid out unwrapped.
-  bool _overflows = false;
-
   /// Whether there is anything to wrap, or it is wrapped: when to offer
-  /// the button.
-  bool get canWrap => _overflows || wrapped;
+  /// Word Wrap in the context menu.
+  bool get canWrap =>
+      wrapped ||
+      (wrapScroll.hasClients && wrapScroll.position.maxScrollExtent > 0);
 
-  bool onScrollMetrics(ScrollMetricsNotification notification) {
-    if (notification.depth != 0) return false;
-    final overflows = notification.metrics.maxScrollExtent > 0;
-    // Wrapped, nothing overflows: whether it would unwrapped is kept.
-    if (!wrapped && overflows != _overflows) {
-      setState(() => _overflows = overflows);
-    }
-    return false;
+  void toggleWrap() => setState(() => wrapped = !wrapped);
+
+  @override
+  void dispose() {
+    wrapScroll.dispose();
+    super.dispose();
   }
 
-  Widget wrapButton(BuildContext context) => CodeBlockIconButton(
-    icon: Codicons.wordWrap,
-    tooltip: context.l10n.cmdToggleWordWrap,
-    selected: wrapped,
-    onTap: () => setState(() => wrapped = !wrapped),
-  );
+  /// Wraps [child] so right-clicking it offers Word Wrap when [canWrap]
+  /// (and [enabled]).
+  ///
+  /// Inside a chat history ([ChatSelectionItemScope]), adds the action as a
+  /// group in the chat's selection context menu ([ChatMenuActionsRegion]) so
+  /// Copy, Quote and Select All stay intact. Elsewhere (e.g. standalone
+  /// markdown views or interaction previews), opens a context menu directly.
+  Widget wrapContextMenu(
+    BuildContext context, {
+    required Widget child,
+    bool enabled = true,
+  }) {
+    bool canShow() => enabled && canWrap;
+    List<IdeMenuEntry> actions(BuildContext context) => canShow()
+        ? [
+            IdeMenuAction(
+              context.l10n.menuWordWrap,
+              checked: wrapped,
+              onSelected: toggleWrap,
+            ),
+          ]
+        : const [];
+    if (ChatSelectionItemScope.maybeOf(context) != null) {
+      return ChatMenuActionsRegion(actions: actions, child: child);
+    }
+    return RawGestureDetector(
+      behavior: HitTestBehavior.translucent,
+      gestures: {
+        _ConditionalSecondaryTapRecognizer:
+            GestureRecognizerFactoryWithHandlers<
+              _ConditionalSecondaryTapRecognizer
+            >(() => _ConditionalSecondaryTapRecognizer(canShow), (recognizer) {
+              recognizer
+                ..canHandle = canShow
+                ..onSecondaryTapDown = (details) {
+                  final entries = actions(context);
+                  if (entries.isEmpty) return;
+                  unawaited(
+                    showIdeMenu(
+                      context,
+                      position: details.globalPosition,
+                      entries: entries,
+                    ),
+                  );
+                };
+            }),
+      },
+      child: child,
+    );
+  }
+}
+
+/// A secondary-tap recognizer that only enters the gesture arena when
+/// [canHandle] is true, accepting immediately so an enclosing [SelectionArea]
+/// does not also open its default toolbar.
+class _ConditionalSecondaryTapRecognizer extends TapGestureRecognizer {
+  _ConditionalSecondaryTapRecognizer(this.canHandle);
+
+  bool Function() canHandle;
+
+  @override
+  bool isPointerAllowed(PointerDownEvent event) =>
+      event.buttons == kSecondaryButton &&
+      canHandle() &&
+      super.isPointerAllowed(event);
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    if (primaryPointer == event.pointer) {
+      resolve(GestureDisposition.accepted);
+    }
+  }
 }
 
 /// A small icon button of a code card's title, or a diagram's toolbar.
@@ -1172,15 +1234,11 @@ class CodeBlockIconButton extends StatelessWidget {
     required this.icon,
     required this.tooltip,
     required this.onTap,
-    this.selected = false,
   });
 
   final IconData icon;
   final String tooltip;
   final VoidCallback onTap;
-
-  /// On (a toggle's): in the accent's color.
-  final bool selected;
 
   @override
   Widget build(BuildContext context) => IdeHover(
@@ -1188,7 +1246,6 @@ class CodeBlockIconButton extends StatelessWidget {
     excludeFromSemantics: true,
     child: Semantics(
       button: true,
-      toggled: selected ? true : null,
       label: tooltip,
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
@@ -1206,11 +1263,7 @@ class CodeBlockIconButton extends StatelessWidget {
             child: Icon(
               icon,
               size: 14,
-              color: selected
-                  ? AppColors.accent
-                  : hovered
-                  ? AppColors.text
-                  : AppColors.textMuted,
+              color: hovered ? AppColors.text : AppColors.textMuted,
             ),
           ),
         ),

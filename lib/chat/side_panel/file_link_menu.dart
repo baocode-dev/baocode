@@ -155,18 +155,49 @@ class FileLinkMenuRegion extends StatelessWidget {
         );
 }
 
-/// The menu of the file link at [position] (global) in [context]'s view:
-/// a link's text, its icon, a step naming a file, or an image; null where
-/// there is none. For a selection's right click, which takes it over its
-/// own.
-ChatItemMenu? fileLinkMenuAt(BuildContext context, Offset position) {
+/// Extra actions added as their own group to the chat's selection right-click
+/// menu (rather than replacing it, as [ChatItemMenu] does): e.g. Word Wrap on
+/// an overflowing code block or table.
+class ChatMenuActionsRegion extends StatelessWidget {
+  const ChatMenuActionsRegion({
+    super.key,
+    required this.actions,
+    required this.child,
+  });
+
+  final List<IdeMenuEntry> Function(BuildContext context) actions;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => MetaData(
+    metaData: _ChatMenuActions(actions),
+    behavior: HitTestBehavior.translucent,
+    child: child,
+  );
+}
+
+class _ChatMenuActions {
+  const _ChatMenuActions(this.build);
+
+  final List<IdeMenuEntry> Function(BuildContext context) build;
+}
+
+HitTestResult _hitTestAt(BuildContext context, Offset position) {
   final result = HitTestResult();
   WidgetsBinding.instance.hitTestInView(
     result,
     position,
     View.of(context).viewId,
   );
-  for (final entry in result.path) {
+  return result;
+}
+
+/// The menu of the file link at [position] (global) in [context]'s view:
+/// a link's text, its icon, a step naming a file, or an image; null where
+/// there is none. For a selection's right click, which takes it over its
+/// own.
+ChatItemMenu? fileLinkMenuAt(BuildContext context, Offset position) {
+  for (final entry in _hitTestAt(context, position).path) {
     switch (entry.target) {
       case TextSpan(recognizer: FileLinkRecognizer(:final menu)):
         return menu;
@@ -175,4 +206,22 @@ ChatItemMenu? fileLinkMenuAt(BuildContext context, Offset position) {
     }
   }
   return null;
+}
+
+/// Extra menu action groups at [position] (global) in [context]'s view,
+/// innermost first (see [ChatMenuActionsRegion]).
+List<List<IdeMenuEntry>> chatMenuActionsAt(
+  BuildContext context,
+  Offset position,
+) {
+  final groups = <List<IdeMenuEntry>>[];
+  for (final entry in _hitTestAt(context, position).path) {
+    if (entry.target case RenderMetaData(
+      metaData: final _ChatMenuActions menu,
+    )) {
+      final group = menu.build(context);
+      if (group.isNotEmpty) groups.add(group);
+    }
+  }
+  return groups;
 }
