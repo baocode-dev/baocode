@@ -4046,5 +4046,8 @@
   "remoteHostSearchPlaceholder": "筛选主机，或直接输入 user@host[:port]",
   "remoteNoMatchingHosts": "没有匹配的主机",
   "remoteDirectConnectSubtitle": "直接通过 SSH 连接",
-  "remoteClearSearch": "清空"
+  "remoteClearSearch": "清空",
+  "terminalCopyOnSelectionSetting": "终端选中时自动复制",
+  "terminalCopyOnSelectionSettingDescription": "在终端中选中文本时自动复制到剪贴板。",
+  "termCopyOnSelection": "选中时自动复制"
 }

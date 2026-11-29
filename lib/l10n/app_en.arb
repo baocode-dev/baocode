@@ -9480,5 +9480,17 @@
   "remoteHostSearchPlaceholder": "Filter hosts or enter user@host[:port]",
   "remoteNoMatchingHosts": "No matching hosts",
   "remoteDirectConnectSubtitle": "Connect directly via SSH",
-  "remoteClearSearch": "Clear"
+  "remoteClearSearch": "Clear",
+  "terminalCopyOnSelectionSetting": "Terminal: Copy on Selection",
+  "@terminalCopyOnSelectionSetting": {
+    "description": "Settings label for terminal.integrated.copyOnSelection."
+  },
+  "terminalCopyOnSelectionSettingDescription": "Copy text selected in the terminal to the clipboard automatically.",
+  "@terminalCopyOnSelectionSettingDescription": {
+    "description": "Settings description for terminal.integrated.copyOnSelection."
+  },
+  "termCopyOnSelection": "Copy on Selection",
+  "@termCopyOnSelection": {
+    "description": "Terminal context menu toggle for copying selected text automatically."
+  }
 }

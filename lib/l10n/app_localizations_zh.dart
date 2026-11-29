@@ -14203,4 +14203,13 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get remoteClearSearch => '清空';
+
+  @override
+  String get terminalCopyOnSelectionSetting => '终端选中时自动复制';
+
+  @override
+  String get terminalCopyOnSelectionSettingDescription => '在终端中选中文本时自动复制到剪贴板。';
+
+  @override
+  String get termCopyOnSelection => '选中时自动复制';
 }
