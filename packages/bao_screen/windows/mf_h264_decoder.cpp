@@ -51,14 +51,21 @@ bool MfH264Viewer::Initialize() {
   return true;
 }
 
-void MfH264Viewer::Dispose() {
-  if (registrar_ && texture_id_ >= 0) {
-    // Keep texture_variant_ alive until Flutter confirms unregistration.
-    auto variant_keepalive =
-        std::shared_ptr<flutter::TextureVariant>(std::move(texture_variant_));
-    registrar_->UnregisterTexture(texture_id_,
-                                  [variant_keepalive]() { /* released */ });
+void MfH264Viewer::Dispose(bool unregister_texture) {
+  if (texture_id_ >= 0) {
+    if (unregister_texture && registrar_) {
+      // Keep texture_variant_ alive until Flutter confirms unregistration.
+      auto variant_keepalive =
+          std::shared_ptr<flutter::TextureVariant>(std::move(texture_variant_));
+      registrar_->UnregisterTexture(texture_id_,
+                                    [variant_keepalive]() { /* released */ });
+    } else {
+      texture_variant_.reset();
+    }
     texture_id_ = -1;
+  }
+  if (!unregister_texture) {
+    registrar_ = nullptr;
   }
 
   std::lock_guard<std::mutex> lock(decode_mutex_);

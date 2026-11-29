@@ -163,21 +163,23 @@ BaoScreenPlugin::~BaoScreenPlugin() {
     ui_dispatch_->msg_hwnd = nullptr;
     ui_dispatch_->callbacks.clear();
   }
-  StopLocalInputMonitor(/*notify_dart=*/false);
-  StopCaptureInternal();
+  // On Windows, PluginRegistrarWindows destroys registered plugins during
+  // FlutterDesktopViewControllerDestroy after the engine has already torn down
+  // its messenger and texture registrar. Do not call SetMessageHandler,
+  // SetMethodCallHandler, InvokeMethod, or UnregisterTexture here: calling
+  // FlutterDesktopMessengerSetCallback on the shut-down messenger dereferences
+  // a null engine pointer (flutter_windows.dll+0x1551f, 0xc0000005).
+  messenger_ = nullptr;
+  registrar_ = nullptr;
 
-  if (messenger_) {
-    messenger_->SetMessageHandler(kDecodeFrameChannelName, nullptr);
-  }
-  if (control_channel_) {
-    control_channel_->SetMethodCallHandler(nullptr);
-  }
+  StopLocalInputMonitor(/*notify_dart=*/false);
+  StopCaptureInternal(/*notify_dart=*/false);
 
   {
     std::lock_guard<std::mutex> lock(viewers_mutex_);
     for (auto& kv : viewers_) {
       if (kv.second) {
-        kv.second->Dispose();
+        kv.second->Dispose(/*unregister_texture=*/false);
       }
     }
     viewers_.clear();
@@ -474,7 +476,7 @@ void BaoScreenPlugin::OnLocalYieldTimer() {
 }
 
 void BaoScreenPlugin::NotifyLocalInputYieldToDart(bool active) {
-  if (!control_channel_) return;
+  if (!messenger_ || !control_channel_) return;
   flutter::EncodableMap args;
   args[flutter::EncodableValue("active")] = flutter::EncodableValue(active);
   control_channel_->InvokeMethod(
@@ -666,10 +668,10 @@ bool BaoScreenPlugin::StartCaptureInternal(const CaptureConfig& cfg,
   return true;
 }
 
-void BaoScreenPlugin::StopCaptureInternal() {
+void BaoScreenPlugin::StopCaptureInternal(bool notify_dart) {
   capture_running_.store(false);
   SetThreadExecutionState(ES_CONTINUOUS);
-  StopLocalInputMonitor();
+  StopLocalInputMonitor(notify_dart);
   std::thread to_join;
   {
     std::lock_guard<std::mutex> lock(capture_mutex_);
