@@ -463,6 +463,8 @@ class RemoteServer {
           turns: turns,
           before: args['before'] as String?,
           bytes: args['bytes'] as int? ?? ClaudeSessions.pageBytes,
+          maxSingleTurnBytes:
+              args['maxSingleTurnBytes'] as int? ?? ClaudeSessions.maxTurnBytes,
         );
         return page.toJson();
       }

@@ -919,12 +919,22 @@ printf '%s\n' "$line"
         for (final entry in page.entries) entry['uuid'],
       ];
 
-      // Past the size, at the first line of a message: not between a
-      // message's lines.
+      // A single turn over `bytes` but under `maxSingleTurnBytes` stays whole.
+      final whole = await client().claudeHistoryPage(
+        path,
+        turns: 10,
+        bytes: 2000,
+      );
+      expect(whole.earlier, isNull);
+      expect(ids(whole), [for (final line in lines) line['uuid']]);
+
+      // Past `maxSingleTurnBytes`, cut within the turn at the first line of a
+      // message: not between a message's lines.
       final last2 = await client().claudeHistoryPage(
         path,
         turns: 10,
         bytes: 2000,
+        maxSingleTurnBytes: 2000,
       );
       expect(ids(last2), [
         'a3a',

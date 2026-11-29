@@ -751,7 +751,8 @@ class RemoteClient {
     final result = _map(
       await peer.request(RemoteProtocol.claudeStageSkills, {
         'hash': hash,
-        if (skills != null) 'skills': [for (final skill in skills) skill.toJson()],
+        if (skills != null)
+          'skills': [for (final skill in skills) skill.toJson()],
       }),
     );
     return (
@@ -826,12 +827,14 @@ class RemoteClient {
     required int turns,
     String? before,
     int? bytes,
+    int? maxSingleTurnBytes,
   }) async {
     final read = await _call<Object?>(RemoteProtocol.claudeRead, {
       'path': path,
       'turns': turns,
       'before': ?before,
       'bytes': ?bytes,
+      'maxSingleTurnBytes': ?maxSingleTurnBytes,
     });
     if (read is List) {
       // Asked for the turns before some: it sent them all already.
