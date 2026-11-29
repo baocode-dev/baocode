@@ -118,6 +118,111 @@ enum DisplayCatalog {
         }
     }
 
+    static func listDisplayModes(displayId: Int) -> [[String: Any]] {
+        let cgId = resolveCGDisplayID(displayId)
+        let currentMode = CGDisplayCopyDisplayMode(cgId)
+        let options = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue] as CFDictionary
+        guard let allModes = CGDisplayCopyAllDisplayModes(cgId, options) as? [CGDisplayMode] else {
+            return []
+        }
+
+        let preferHiDPI = currentMode.map { $0.pixelWidth > $0.width } ?? true
+        struct Candidate {
+            let mode: CGDisplayMode
+            let isHiDPI: Bool
+            let refreshHz: Int
+            let scale: Double
+        }
+
+        var bySize: [String: Candidate] = [:]
+        for mode in allModes {
+            guard mode.isUsableForDesktopGUI() else { continue }
+            guard mode.width >= 640 && mode.height >= 480 else { continue }
+            let isHiDPI = mode.pixelWidth > mode.width
+            let scale = mode.width > 0 ? Double(mode.pixelWidth) / Double(mode.width) : 1.0
+            let refreshHz = max(0, Int(mode.refreshRate.rounded()))
+            let key = "\(mode.width)x\(mode.height)"
+            let cand = Candidate(mode: mode, isHiDPI: isHiDPI, refreshHz: refreshHz, scale: scale)
+
+            if let prev = bySize[key] {
+                let candMatchesHiDPI = (cand.isHiDPI == preferHiDPI)
+                let prevMatchesHiDPI = (prev.isHiDPI == preferHiDPI)
+                if candMatchesHiDPI != prevMatchesHiDPI {
+                    if candMatchesHiDPI { bySize[key] = cand }
+                } else if cand.refreshHz > prev.refreshHz {
+                    bySize[key] = cand
+                }
+            } else {
+                bySize[key] = cand
+            }
+        }
+
+        let sorted = bySize.values.sorted { a, b in
+            let areaA = a.mode.width * a.mode.height
+            let areaB = b.mode.width * b.mode.height
+            if areaA != areaB { return areaA > areaB }
+            return a.mode.width > b.mode.width
+        }
+
+        return sorted.map { cand in
+            let isCurrent = currentMode.map {
+                $0.width == cand.mode.width && $0.height == cand.mode.height
+            } ?? false
+            return [
+                "width": cand.mode.width,
+                "height": cand.mode.height,
+                "scale": cand.scale,
+                "refreshHz": cand.refreshHz,
+                "current": isCurrent,
+            ]
+        }
+    }
+
+    static func setDisplayResolution(displayId: Int, width: Int, height: Int) -> Bool {
+        guard width >= 640 && height >= 480 else { return false }
+        let cgId = resolveCGDisplayID(displayId)
+        let currentMode = CGDisplayCopyDisplayMode(cgId)
+        if let cur = currentMode, cur.width == width && cur.height == height {
+            return true
+        }
+        let options = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue] as CFDictionary
+        guard let allModes = CGDisplayCopyAllDisplayModes(cgId, options) as? [CGDisplayMode] else {
+            return false
+        }
+        let preferHiDPI = currentMode.map { $0.pixelWidth > $0.width } ?? true
+        let curRefresh = currentMode?.refreshRate ?? 60.0
+
+        var bestMode: CGDisplayMode?
+        var bestScore = -1
+        for mode in allModes {
+            guard mode.isUsableForDesktopGUI() else { continue }
+            guard mode.width == width && mode.height == height else { continue }
+            let isHiDPI = mode.pixelWidth > mode.width
+            var score = 0
+            if isHiDPI == preferHiDPI { score += 10000 }
+            if abs(mode.refreshRate - curRefresh) < 1.0 {
+                score += 5000
+            } else {
+                score += max(0, Int(mode.refreshRate.rounded()))
+            }
+            if score > bestScore {
+                bestScore = score
+                bestMode = mode
+            }
+        }
+        guard let target = bestMode else { return false }
+
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success, let cfg = config else {
+            return false
+        }
+        guard CGConfigureDisplayWithDisplayMode(cfg, cgId, target, nil) == .success else {
+            CGCancelDisplayConfiguration(cfg)
+            return false
+        }
+        return CGCompleteDisplayConfiguration(cfg, .forSession) == .success
+    }
+
     static func computeScaleFallback(cgId: CGDirectDisplayID, bounds: CGRect) -> CGFloat {
         guard bounds.size.width > 0, let mode = CGDisplayCopyDisplayMode(cgId) else {
             return 1.0

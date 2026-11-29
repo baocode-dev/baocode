@@ -49,6 +49,19 @@ abstract class BaoScreenHost {
   /// Lists available displays on the host machine.
   Future<List<ScreenDisplay>> listDisplays();
 
+  /// Lists supported OS resolution modes for [displayId].
+  /// Platforms without resolution switching return an empty list.
+  Future<List<ScreenDisplayMode>> listDisplayModes(int displayId) async =>
+      const [];
+
+  /// Switches [displayId] to [width]×[height] using the OS display API
+  /// (session-only / non-persistent where supported). Returns `true` on success.
+  Future<bool> setDisplayResolution({
+    required int displayId,
+    required int width,
+    required int height,
+  }) async => false;
+
   /// Starts native screen capture and H.264 encoding on [displayId].
   Future<ScreenCaptureResult> startCapture({
     required int displayId,
@@ -446,6 +459,41 @@ class MethodChannelBaoScreenHost extends BaoScreenHost {
       return VirtualDisplayActionResult.fromMap(result);
     } on MissingPluginException {
       return VirtualDisplayActionResult.unsupported;
+    }
+  }
+
+  @override
+  Future<List<ScreenDisplayMode>> listDisplayModes(int displayId) async {
+    try {
+      final result = await _control.invokeListMethod<Object?>(
+        'listDisplayModes',
+        {'displayId': displayId},
+      );
+      if (result == null) return const [];
+      return [
+        for (final entry in result)
+          if (entry is Map) ScreenDisplayMode.fromMap(entry),
+      ];
+    } on MissingPluginException {
+      return const [];
+    }
+  }
+
+  @override
+  Future<bool> setDisplayResolution({
+    required int displayId,
+    required int width,
+    required int height,
+  }) async {
+    try {
+      final ok = await _control.invokeMethod<bool>('setDisplayResolution', {
+        'displayId': displayId,
+        'width': width,
+        'height': height,
+      });
+      return ok ?? false;
+    } on MissingPluginException {
+      return false;
     }
   }
 

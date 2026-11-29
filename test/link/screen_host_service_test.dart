@@ -59,6 +59,47 @@ class _FakeBaoScreenHost extends BaoScreenHost {
   int virtualDisplayUninstallCalls = 0;
   void Function(bool enabled)? onSetVirtualDisplayEnabled;
 
+  List<ScreenDisplayMode> displayModes = const [
+    ScreenDisplayMode(width: 2560, height: 1440, refreshHz: 60, current: true),
+    ScreenDisplayMode(width: 1920, height: 1080, refreshHz: 60),
+    ScreenDisplayMode(width: 1366, height: 768, refreshHz: 60),
+  ];
+  final List<({int displayId, int width, int height})> setResolutionCalls = [];
+  bool setResolutionResult = true;
+
+  @override
+  Future<List<ScreenDisplayMode>> listDisplayModes(int displayId) async =>
+      displayModes;
+
+  @override
+  Future<bool> setDisplayResolution({
+    required int displayId,
+    required int width,
+    required int height,
+  }) async {
+    setResolutionCalls.add((
+      displayId: displayId,
+      width: width,
+      height: height,
+    ));
+    if (!setResolutionResult) return false;
+    displayModes = [
+      for (final m in displayModes)
+        ScreenDisplayMode(
+          width: m.width,
+          height: m.height,
+          scale: m.scale,
+          refreshHz: m.refreshHz,
+          current: m.width == width && m.height == height,
+        ),
+    ];
+    displays = [
+      for (final d in displays)
+        if (d.id == displayId) d.copyWith(width: width, height: height) else d,
+    ];
+    return true;
+  }
+
   @override
   Future<VirtualDisplayStatus> getVirtualDisplayStatus() async =>
       virtualDisplayStatus;
@@ -1045,4 +1086,56 @@ void main() {
       expect(service.virtualDisplayOwned, isFalse);
     },
   );
+
+  test('lists and switches physical display resolution, restarting capture and '
+      'restoring original resolution when session closes', () async {
+    final host = _FakeBaoScreenHost();
+    final service = ScreenHostService(
+      host: host,
+      resolutionSettleDelay: Duration.zero,
+    )..configure(allowView: true, allowControl: true);
+    addTearDown(() async {
+      service.dispose();
+      await host.dispose();
+    });
+
+    final (client, server, _, _) = await _peerPair();
+    addTearDown(() async {
+      await client.close();
+      await server.close();
+    });
+
+    server.onChannel = (method, params, channel) =>
+        service.handleChannel(server, 'iPhone', params, channel);
+
+    final channel = await client.openChannel(LinkMethods.screenStream, {
+      'mode': 'control',
+    });
+    final sub = channel.incoming.listen((_) {}, onError: (Object _) {});
+    addTearDown(sub.cancel);
+
+    final modesResp = await service.listDisplayModes();
+    expect(modesResp['displayId'], 1);
+    final modes = modesResp['modes'] as List<Object?>;
+    expect(modes, hasLength(3));
+
+    // Switch from 2560x1440 to 1920x1080, then to 1366x768.
+    final res1 = await service.setDisplayResolution(width: 1920, height: 1080);
+    expect(res1['ok'], isTrue);
+    expect(host.startCalls, hasLength(2));
+
+    final res2 = await service.setDisplayResolution(width: 1366, height: 768);
+    expect(res2['ok'], isTrue);
+    expect(host.startCalls, hasLength(3));
+
+    // Closing the session restores the ORIGINAL 2560x1440 (not 1920x1080).
+    await channel.close();
+    await pumpEventQueue();
+
+    expect(host.setResolutionCalls, [
+      (displayId: 1, width: 1920, height: 1080),
+      (displayId: 1, width: 1366, height: 768),
+      (displayId: 1, width: 2560, height: 1440),
+    ]);
+  });
 }

@@ -94,6 +94,18 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
             let displays = DisplayCatalog.listDisplays().map { $0.toDictionary() }
             result(displays)
 
+        case "listDisplayModes":
+            let args = call.arguments as? [String: Any] ?? [:]
+            let displayId = (args["displayId"] as? NSNumber)?.intValue ?? 0
+            result(DisplayCatalog.listDisplayModes(displayId: displayId))
+
+        case "setDisplayResolution":
+            let args = call.arguments as? [String: Any] ?? [:]
+            let displayId = (args["displayId"] as? NSNumber)?.intValue ?? 0
+            let width = (args["width"] as? NSNumber)?.intValue ?? 0
+            let height = (args["height"] as? NSNumber)?.intValue ?? 0
+            result(DisplayCatalog.setDisplayResolution(displayId: displayId, width: width, height: height))
+
         case "startCapture":
             let args = call.arguments as? [String: Any] ?? [:]
             let displayId = (args["displayId"] as? NSNumber)?.intValue ?? 0

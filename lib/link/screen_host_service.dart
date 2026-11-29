@@ -67,6 +67,7 @@ class ScreenHostService extends ChangeNotifier {
     this.virtualDisplayPollInterval = const Duration(milliseconds: 250),
     this.virtualDisplayReadyTimeout = const Duration(seconds: 4),
     this.virtualDisplayIdleDisableDelay = const Duration(seconds: 2),
+    this.resolutionSettleDelay = const Duration(milliseconds: 250),
   }) : _host = host,
        _ownsHost = host == null,
        _driverFetcher = driverFetcher ?? VirtualDisplayDriverFetcher();
@@ -77,6 +78,7 @@ class ScreenHostService extends ChangeNotifier {
   final Duration virtualDisplayPollInterval;
   final Duration virtualDisplayReadyTimeout;
   final Duration virtualDisplayIdleDisableDelay;
+  final Duration resolutionSettleDelay;
 
   bool _allowView = false;
   bool _allowControl = false;
@@ -87,6 +89,7 @@ class ScreenHostService extends ChangeNotifier {
   String? _virtualDisplayError;
   bool _virtualDisplayOwned = false;
   Timer? _virtualDisplayDisableTimer;
+  final Map<int, ({int width, int height})> _savedResolutions = {};
   bool _disposed = false;
   int _generation = 0;
 
@@ -412,6 +415,113 @@ class ScreenHostService extends ChangeNotifier {
     return wrote;
   }
 
+  /// Lists supported OS resolution modes for [displayId] (or the active
+  /// display) for [LinkMethods.screenListModes].
+  Future<Map<String, Object?>> listDisplayModes({int? displayId}) async {
+    if (!_allowView) {
+      throw const LinkRemoteException(
+        'disabled',
+        'Remote screen viewing is disabled on desktop',
+      );
+    }
+    final host = _ensureHost();
+    if (host == null) {
+      return {'displayId': displayId ?? 0, 'modes': const <Object?>[]};
+    }
+    var targetId = displayId ?? _activeSession?.activeDisplay.id;
+    if (targetId == null) {
+      final displays = await host.listDisplays();
+      if (displays.isEmpty) {
+        return {'displayId': 0, 'modes': const <Object?>[]};
+      }
+      targetId = _pickDisplay(displays, null).id;
+    }
+    final modes = await host.listDisplayModes(targetId);
+    return {
+      'displayId': targetId,
+      'modes': [for (final m in modes) m.toJson()],
+    };
+  }
+
+  /// Switches the given (or active) desktop monitor to [width]×[height] for
+  /// [LinkMethods.screenSetResolution]. Physical displays are saved before the
+  /// first change and restored automatically when the remote session closes.
+  Future<Map<String, Object?>> setDisplayResolution({
+    int? displayId,
+    required int width,
+    required int height,
+  }) async {
+    if (!allowControl) {
+      throw const LinkRemoteException(
+        'disabled',
+        'Remote control is disabled on desktop',
+      );
+    }
+    if (width < 640 || height < 480) {
+      return {'ok': false};
+    }
+    final host = _ensureHost();
+    if (host == null) return {'ok': false};
+
+    var targetId = displayId ?? _activeSession?.activeDisplay.id;
+    ScreenDisplay? targetDisplay = _activeSession?.activeDisplay;
+    if (targetId == null || targetDisplay?.id != targetId) {
+      final displays = await host.listDisplays();
+      if (displays.isEmpty) return {'ok': false};
+      targetDisplay = _pickDisplay(displays, targetId);
+      targetId = targetDisplay.id;
+    }
+
+    // Record the original resolution of physical (non-auto-VDD) monitors before
+    // the first remote change so we can restore it on disconnect/dispose.
+    var savedHere = false;
+    if (!_virtualDisplayOwned && !_savedResolutions.containsKey(targetId)) {
+      int origW = targetDisplay?.width ?? 0;
+      int origH = targetDisplay?.height ?? 0;
+      final modes = await host.listDisplayModes(targetId);
+      for (final m in modes) {
+        if (m.current && m.width > 0 && m.height > 0) {
+          origW = m.width;
+          origH = m.height;
+          break;
+        }
+      }
+      if (origW > 0 && origH > 0 && (origW != width || origH != height)) {
+        _savedResolutions[targetId] = (width: origW, height: origH);
+        savedHere = true;
+      }
+    }
+
+    final ok = await host.setDisplayResolution(
+      displayId: targetId,
+      width: width,
+      height: height,
+    );
+    if (!ok) {
+      if (savedHere) {
+        _savedResolutions.remove(targetId);
+      }
+      return {'ok': false};
+    }
+
+    final activeSession = _activeSession;
+    if (activeSession != null && activeSession.activeDisplay.id == targetId) {
+      if (resolutionSettleDelay > Duration.zero) {
+        await Future<void>.delayed(resolutionSettleDelay);
+      }
+      if (!_disposed && identical(_activeSession, activeSession)) {
+        await activeSession.reloadAfterResolutionChange();
+      }
+    }
+
+    return {
+      'ok': true,
+      'displayId': targetId,
+      'width': width,
+      'height': height,
+    };
+  }
+
   /// Handles an incoming [LinkMethods.screenStream] duplex binary channel from
   /// a paired phone.
   Future<Map<String, Object?>> handleChannel(
@@ -624,8 +734,33 @@ class ScreenHostService extends ChangeNotifier {
     if (_activeBanner.value != null) {
       _activeBanner.value = null;
     }
+    if (_virtualDisplayOwned) {
+      _savedResolutions.clear();
+    } else {
+      final host = _host;
+      if (host != null && _savedResolutions.isNotEmpty) {
+        unawaited(_restoreSavedResolutions(host));
+      }
+    }
     _scheduleVirtualDisplayDisable();
     _notify();
+  }
+
+  Future<void> _restoreSavedResolutions(BaoScreenHost host) async {
+    if (_savedResolutions.isEmpty) return;
+    final entries = Map<int, ({int width, int height})>.of(_savedResolutions);
+    _savedResolutions.clear();
+    for (final entry in entries.entries) {
+      try {
+        await host.setDisplayResolution(
+          displayId: entry.key,
+          width: entry.value.width,
+          height: entry.value.height,
+        );
+      } on Object {
+        // Best-effort restore on teardown.
+      }
+    }
   }
 
   Future<List<ScreenDisplay>> _waitForDisplays(BaoScreenHost host) async {
@@ -730,17 +865,44 @@ class ScreenHostService extends ChangeNotifier {
     _virtualDisplayDisableTimer = null;
     final disableVdd = _virtualDisplayOwned;
     _virtualDisplayOwned = false;
+    final savedResolutions = Map<int, ({int width, int height})>.of(
+      _savedResolutions,
+    );
+    _savedResolutions.clear();
     final session = _activeSession;
     _activeSession = null;
     _activeBanner.value = null;
     if (session != null) {
       unawaited(session.close());
     }
-    if (disableVdd && _host != null) {
-      unawaited(_host!.setVirtualDisplayEnabled(false));
-    }
-    if (_ownsHost && _host != null) {
-      unawaited(_host!.dispose());
+    final host = _host;
+    if (host != null) {
+      if (disableVdd) {
+        unawaited(host.setVirtualDisplayEnabled(false));
+      } else if (savedResolutions.isNotEmpty) {
+        unawaited(() async {
+          for (final entry in savedResolutions.entries) {
+            try {
+              await host.setDisplayResolution(
+                displayId: entry.key,
+                width: entry.value.width,
+                height: entry.value.height,
+              );
+            } on Object {
+              // Best-effort restore on dispose.
+            }
+          }
+          if (_ownsHost) {
+            await host.dispose();
+          }
+        }());
+        _activeBanner.dispose();
+        super.dispose();
+        return;
+      }
+      if (_ownsHost) {
+        unawaited(host.dispose());
+      }
     }
     _activeBanner.dispose();
     super.dispose();
@@ -962,6 +1124,36 @@ class _ActiveScreenSession {
     );
     if (_closed) return;
 
+    service._syncBanner(this);
+    sendStatus();
+  }
+
+  /// Refreshes display metadata and restarts native capture after an OS
+  /// resolution change so the encoder and mobile aspect ratio update cleanly.
+  Future<void> reloadAfterResolutionChange() async {
+    if (_closed) return;
+    final refreshed = await host.listDisplays();
+    if (_closed) return;
+    if (refreshed.isNotEmpty) {
+      _displays = refreshed;
+      final matched = _findDisplay(_displays, activeDisplay.id);
+      if (matched != null) {
+        activeDisplay = matched;
+      }
+    }
+    final profile = rateController.currentProfile;
+    final res = await host.startCapture(
+      displayId: activeDisplay.id,
+      maxWidth: profile.maxWidth,
+      maxHeight: profile.maxHeight,
+      fps: profile.fps,
+      bitrateKbps: profile.bitrateKbps,
+    );
+    if (_closed) return;
+    if (res.ok) {
+      if (res.width > 0) _lastWidth = res.width;
+      if (res.height > 0) _lastHeight = res.height;
+    }
     service._syncBanner(this);
     sendStatus();
   }

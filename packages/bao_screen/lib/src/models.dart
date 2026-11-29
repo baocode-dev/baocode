@@ -117,6 +117,60 @@ class ScreenDisplay {
       'origin: ($x,$y), primary: $primary, active: $active)';
 }
 
+/// A supported OS display resolution mode for a desktop monitor.
+@immutable
+class ScreenDisplayMode {
+  const ScreenDisplayMode({
+    required this.width,
+    required this.height,
+    this.scale = 1.0,
+    this.refreshHz = 0,
+    this.current = false,
+  });
+
+  final int width;
+  final int height;
+  final double scale;
+  final int refreshHz;
+  final bool current;
+
+  String get label => '$width×$height';
+
+  factory ScreenDisplayMode.fromMap(Map<Object?, Object?> map) {
+    return ScreenDisplayMode(
+      width: (map['width'] as num?)?.toInt() ?? 0,
+      height: (map['height'] as num?)?.toInt() ?? 0,
+      scale: (map['scale'] as num?)?.toDouble() ?? 1.0,
+      refreshHz: (map['refreshHz'] as num?)?.toInt() ?? 0,
+      current: map['current'] as bool? ?? false,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'width': width,
+    'height': height,
+    'scale': scale,
+    'refreshHz': refreshHz,
+    'current': current,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is ScreenDisplayMode &&
+      other.width == width &&
+      other.height == height &&
+      other.scale == scale &&
+      other.refreshHz == refreshHz &&
+      other.current == current;
+
+  @override
+  int get hashCode => Object.hash(width, height, scale, refreshHz, current);
+
+  @override
+  String toString() =>
+      'ScreenDisplayMode(${width}x$height@${refreshHz}Hz, scale: $scale, current: $current)';
+}
+
 /// OS-level permissions needed by the desktop host for screen capture and input.
 @immutable
 class ScreenPermissions {

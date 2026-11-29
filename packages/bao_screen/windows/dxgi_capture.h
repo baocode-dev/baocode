@@ -26,12 +26,29 @@ struct WinDisplayInfo {
   uint32_t adapter_index = 0;
   uint32_t output_index = 0;
   HMONITOR monitor = nullptr;
+  std::wstring device_name;
+};
+
+struct WinDisplayMode {
+  int32_t width = 0;
+  int32_t height = 0;
+  double scale = 1.0;
+  int32_t refresh_hz = 0;
+  bool current = false;
 };
 
 // Enumerates all attached desktop outputs. Uses Win32 EnumDisplayMonitors (GDI)
 // in RDP sessions (SM_REMOTESESSION) or whenever DXGI returns 0 outputs;
 // otherwise enumerates all DXGI adapters and outputs (multi-GPU safe).
 std::vector<WinDisplayInfo> EnumerateDisplays(HWND active_hwnd);
+
+// Lists deduplicated OS display resolution modes for |display|.
+std::vector<WinDisplayMode> ListDisplayModes(const WinDisplayInfo& display);
+
+// Applies a temporary (non-persistent) OS resolution change on |display|.
+bool SetDisplayResolution(const WinDisplayInfo& display,
+                          int32_t width,
+                          int32_t height);
 
 class DxgiCapture {
  public:
