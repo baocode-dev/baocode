@@ -11,6 +11,7 @@ import 'package:bao_markdown/bao_markdown.dart';
 import '../../kernel/agent_kernel.dart';
 import '../../kernel/kernel_types.dart';
 import '../../keybindings/chat_keybindings.dart';
+import '../../keybindings/key_chord.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/workbench_theme.dart' show WorkbenchColors, themeColors;
@@ -1106,7 +1107,7 @@ class ChatComposerState extends State<ChatComposer>
   /// whitespace or atom delimiters that would end the `@` trigger).
   static String? _expandedFolderQuery(Suggestion suggestion, String query) {
     if (suggestion.kind != SuggestionKind.folder) return null;
-    final sep = query.contains(r'\') && !query.contains('/') ? r'\' : '/';
+    final querySep = query.contains(r'\') && !query.contains('/') ? r'\' : '/';
     final browsingPath =
         query.startsWith('/') ||
         query.startsWith('~/') ||
@@ -1121,11 +1122,12 @@ class ChatComposerState extends State<ChatComposer>
       final parent = suggestion.detail;
       path = parent.endsWith('/') || parent.endsWith(r'\')
           ? '$parent${suggestion.label}'
-          : '$parent$sep${suggestion.label}';
+          : '$parent$querySep${suggestion.label}';
     } else {
       path = suggestion.value;
     }
     if (path.isEmpty) return null;
+    final sep = path.contains(r'\') && !path.contains('/') ? r'\' : querySep;
     final expanded = path.endsWith('/') || path.endsWith(r'\')
         ? path
         : '$path$sep';
@@ -1152,7 +1154,7 @@ class ChatComposerState extends State<ChatComposer>
       _matches[index].suggestion,
       trigger.query,
     );
-    if (expanded == null) return false;
+    if (expanded == null || expanded == trigger.query) return false;
     final caret = _controller.selection.baseOffset;
     final replacement = '@$expanded';
     _controller
@@ -1172,6 +1174,11 @@ class ChatComposerState extends State<ChatComposer>
 
   // --- Keyboard ------------------------------------------------------------
 
+  /// True while dispatching an unmodified Tab key event, so
+  /// [ChatCommandIds.acceptSelectedSuggestion] drills into a highlighted
+  /// folder instead of closing the menu.
+  bool _acceptingByTab = false;
+
   KeyEventResult _handleKey(KeyEvent event) {
     if (event is! KeyUpEvent) _lag.begin('key');
     if (event is KeyUpEvent || _isComposing) return KeyEventResult.ignored;
@@ -1179,19 +1186,14 @@ class ChatComposerState extends State<ChatComposer>
     if (ChatKeys.isHandled(event)) return KeyEventResult.handled;
     // An open picker menu (or tooltip) takes arrows, Enter and Esc first.
     if (FloatingRegistry.handleKey(event) case final result?) return result;
-    // Tab on a highlighted folder drills into it instead of closing the menu.
-    if (_trigger != null &&
-        event.logicalKey == LogicalKeyboardKey.tab &&
-        !HardwareKeyboard.instance.isControlPressed &&
-        !HardwareKeyboard.instance.isMetaPressed &&
-        !HardwareKeyboard.instance.isAltPressed &&
-        !HardwareKeyboard.instance.isShiftPressed &&
-        _expandFolder(_highlighted)) {
-      ChatKeys.markHandled(event);
-      return KeyEventResult.handled;
-    }
     // Then the keybindings: Enter sends, the menu's keys…
-    return ChatKeys.dispatch(event) ?? KeyEventResult.ignored;
+    _acceptingByTab =
+        KeyChord.fromEvent(event) == const KeyChord(LogicalKeyboardKey.tab);
+    try {
+      return ChatKeys.dispatch(event) ?? KeyEventResult.ignored;
+    } finally {
+      _acceptingByTab = false;
+    }
   }
 
   bool get _caretAtStart {
@@ -1247,7 +1249,11 @@ class ChatComposerState extends State<ChatComposer>
         ChatCommandIds.selectNextSuggestion: () => _moveHighlight(1),
         ChatCommandIds.selectPrevSuggestion: () => _moveHighlight(-1),
         if (_matches.isNotEmpty)
-          ChatCommandIds.acceptSelectedSuggestion: () => _accept(_highlighted),
+          ChatCommandIds.acceptSelectedSuggestion: () {
+            if (!_acceptingByTab || !_expandFolder(_highlighted)) {
+              _accept(_highlighted);
+            }
+          },
         ChatCommandIds.hideSuggestWidget: () => setState(_closeMenu),
       },
     };

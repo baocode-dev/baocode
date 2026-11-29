@@ -292,6 +292,83 @@ void main() {
     expect(composerMessage(tester), '@/home/me/notes/');
   });
 
+  testWidgets('Tab folder drill-down highlights last segment, accepts folders '
+      'with spaces, and respects keybinding overrides', (tester) async {
+    final paths = p.Context(style: p.Style.posix);
+    final files = TreeFiles({
+      '/code/app/pages/order/todo.md': '',
+      '/code/app/my docs/note.md': '',
+    });
+    final index = IdeFileIndex(
+      files,
+      '/code/app',
+      pathContext: paths,
+      lister: (_, _) async => IdeFileListing([
+        '/code/app/pages/order/todo.md',
+        '/code/app/my docs/note.md',
+      ]),
+    );
+    addTearDown(index.dispose);
+    final mentions = FileMentions(
+      files: files,
+      paths: paths,
+      index: index,
+      home: () => '/home/me',
+    );
+    await pumpChat(
+      tester,
+      kernelContext: const KernelContext(cwd: '/code/app'),
+      historyCount: 0,
+      fileMentions: mentions,
+    );
+
+    // Fuzzy highlight matches against the last segment when browsing a path.
+    await typeText(tester, '@pages/order/to');
+    await tester.pump(const Duration(milliseconds: 300));
+    SuggestionMenu menu() => tester.widget(find.byType(SuggestionMenu));
+    expect(menu().matches.first.suggestion.label, 'todo.md');
+    expect(menu().matches.first.matched, [0, 1]);
+
+    // Tab on a folder with whitespace accepts the quoted folder tag instead of
+    // inserting a space that would break the @ trigger.
+    composer(tester).clear();
+    await typeText(tester, '@./');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(menu().matches.first.suggestion.label, 'my docs');
+    await press(tester, LogicalKeyboardKey.tab);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(SuggestionMenu), findsNothing);
+    expect(composerMessage(tester), '@"my docs/"');
+
+    // Tab on a relative folder drills into it and keeps the menu open.
+    composer(tester).clear();
+    await typeText(tester, '@ord');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(menu().matches.first.suggestion.label, 'order');
+    await press(tester, LogicalKeyboardKey.tab);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(SuggestionMenu), findsOneWidget);
+    expect(composerText(tester), '@pages/order/');
+    expect(menu().matches.first.suggestion.label, 'todo.md');
+
+    // Unbinding Tab from acceptSelectedSuggestion leaves Tab to the editor
+    // instead of drilling in.
+    KeybindingService.instance.userEntries = const [
+      KeybindingEntry(
+        key: 'tab',
+        command: '-${ChatCommandIds.acceptSelectedSuggestion}',
+      ),
+    ];
+    addTearDown(() => KeybindingService.instance.userEntries = const []);
+    composer(tester).clear();
+    await typeText(tester, '@pages/');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(menu().matches.first.suggestion.label, 'order');
+    await press(tester, LogicalKeyboardKey.tab);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(composerText(tester), '@pages/\t');
+  });
+
   testWidgets('a / starting a word within the message opens the menu too; '
       'one starting no command, or within a word, stays text', (tester) async {
     await pumpChat(tester);

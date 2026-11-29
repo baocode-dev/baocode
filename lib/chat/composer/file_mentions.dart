@@ -55,6 +55,7 @@ class FileMentions {
       return await _inDirectory(direct.directory, direct.prefix, query, root) ??
           const [];
     }
+    if (_isRooted(query)) return const [];
     if (_relativeDirectory(query, root) case final dir?) {
       if (await _inDirectory(dir, '', query, root) case final entries?) {
         return entries;
@@ -84,11 +85,19 @@ class FileMentions {
       onTimeout: () => const [],
     );
     final merged = await _merge(query, root, kernelFiles);
-    if (merged.isNotEmpty) return merged;
-    if (_relativePrefix(query, root) case final rel?) {
+    if (_relativePrefix(query, root) case final rel?
+        when merged.isEmpty ||
+            rel.prefix.startsWith('.') ||
+            query.startsWith('.')) {
       if (await _inDirectory(rel.directory, rel.prefix, query, root)
-          case final entries?) {
-        return entries;
+          case final entries? when entries.isNotEmpty) {
+        if (merged.isEmpty) return entries;
+        final seen = {for (final s in entries) _key(s.value)};
+        return [
+          ...entries,
+          for (final s in merged)
+            if (seen.add(_key(s.value))) s,
+        ].take(_limit).toList();
       }
     }
     return merged;
@@ -205,18 +214,24 @@ class FileMentions {
     String query,
     String? root,
   ) {
+    final windows = paths.style == p.Style.windows;
     if (_isRooted(query)) {
       final cut = _lastSeparator(query);
       var directory = query.substring(0, cut + 1);
       if (directory.startsWith('~')) {
         final home = this.home?.call();
         if (home == null || home.isEmpty) return null;
-        directory = paths.join(home, directory.substring(2));
+        final rest = directory
+            .substring(2)
+            .replaceFirst(windows ? RegExp(r'^[\\/]+') : RegExp(r'^/+'), '');
+        directory = rest.isEmpty ? home : paths.join(home, rest);
       }
-      return (directory: directory, prefix: query.substring(cut + 1));
+      return (
+        directory: paths.normalize(directory),
+        prefix: query.substring(cut + 1),
+      );
     }
     if (root == null) return null;
-    final windows = paths.style == p.Style.windows;
     final dotRelative =
         query.startsWith('./') ||
         query.startsWith('../') ||
@@ -232,7 +247,12 @@ class FileMentions {
   /// A relative folder path ending in a separator (e.g. `lib/chat/`), resolved
   /// from [root], to list its direct entries when browsing folders.
   String? _relativeDirectory(String query, String? root) {
-    if (root == null || query.isEmpty || _isRooted(query)) return null;
+    if (root == null ||
+        query.isEmpty ||
+        _isRooted(query) ||
+        _isSeparator(query[0])) {
+      return null;
+    }
     if (!_isSeparator(query[query.length - 1])) return null;
     return paths.normalize(paths.join(root, query));
   }
@@ -243,7 +263,12 @@ class FileMentions {
     String query,
     String? root,
   ) {
-    if (root == null || query.isEmpty || _isRooted(query)) return null;
+    if (root == null ||
+        query.isEmpty ||
+        _isRooted(query) ||
+        _isSeparator(query[0])) {
+      return null;
+    }
     final cut = _lastSeparator(query);
     if (cut <= 0 || cut == query.length - 1) return null;
     return (
