@@ -33,6 +33,7 @@
 #include <softpub.h>
 #include <wincrypt.h>
 #include <wintrust.h>
+#include <wtsapi32.h>
 
 #include <atomic>
 #include <cstdint>
@@ -347,15 +348,48 @@ bool StopAndDeleteService() {
   return true;
 }
 
+void StopServiceIfRunning(SC_HANDLE svc) {
+  if (!svc) return;
+  SERVICE_STATUS status = {};
+  if (!QueryServiceStatus(svc, &status) ||
+      status.dwCurrentState == SERVICE_STOPPED) {
+    return;
+  }
+  ControlService(svc, SERVICE_CONTROL_STOP, &status);
+  for (int i = 0; i < 40; ++i) {
+    if (!QueryServiceStatus(svc, &status) ||
+        status.dwCurrentState == SERVICE_STOPPED) {
+      break;
+    }
+    Sleep(100);
+  }
+}
+
 bool InstallAndStartService() {
-  const std::wstring exe = GetSelfExePath();
-  if (exe.empty()) return false;
-  const std::wstring bin_path = L"\"" + exe + L"\" --service";
+  const std::wstring self_exe = GetSelfExePath();
+  if (self_exe.empty()) return false;
 
   SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ALL_ACCESS);
   if (!scm) return false;
 
   SC_HANDLE svc = OpenServiceW(scm, kServiceName, SERVICE_ALL_ACCESS);
+  if (svc) {
+    StopServiceIfRunning(svc);
+  }
+
+  // Stage the service binary in C:\VirtualDisplayDriver so the running
+  // LocalSystem service never locks BaoCode's per-user install folder during
+  // unprivileged app updates.
+  CreateDirectoryW(kVddDir, nullptr);
+  const std::wstring staged_exe =
+      std::wstring(kVddDir) + L"\\baocode-vdd-helper.exe";
+  std::wstring service_exe = self_exe;
+  if (_wcsicmp(self_exe.c_str(), staged_exe.c_str()) == 0 ||
+      CopyFileW(self_exe.c_str(), staged_exe.c_str(), FALSE)) {
+    service_exe = staged_exe;
+  }
+  const std::wstring bin_path = L"\"" + service_exe + L"\" --service";
+
   if (svc) {
     ChangeServiceConfigW(svc, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START,
                          SERVICE_ERROR_NORMAL, bin_path.c_str(), nullptr,
@@ -378,7 +412,7 @@ bool InstallAndStartService() {
   desc.lpDescription = const_cast<LPWSTR>(kServiceDescription);
   ChangeServiceConfig2W(svc, SERVICE_CONFIG_DESCRIPTION, &desc);
 
-  // Start the service if not already running.
+  // Start the service cleanly with the newly staged binary.
   SERVICE_STATUS status = {};
   bool running = QueryServiceStatus(svc, &status) &&
                  status.dwCurrentState == SERVICE_RUNNING;
@@ -440,7 +474,7 @@ int RunUninstall() {
   RemoveExtraVddNodes(/*remove_all=*/true);
 
   const wchar_t* files[] = {L"MttVDD.inf", L"MttVDD.dll", L"mttvdd.cat",
-                            L"vdd_settings.xml"};
+                            L"vdd_settings.xml", L"baocode-vdd-helper.exe"};
   for (const wchar_t* name : files) {
     std::wstring p = std::wstring(kVddDir) + L"\\" + name;
     DeleteFileW(p.c_str());
@@ -548,6 +582,56 @@ void OwnerWatchdogLoop() {
   }
 }
 
+// If the BaoCode client is running inside a disconnected RDP session (e.g. the
+// user closed their RDP window on a headless PC), enabling the virtual display
+// attaches the monitor to the console session while the user's session stays
+// detached. Reattach that disconnected session to the console when no other
+// user is logged in on the console.
+void ReattachDisconnectedSessionToConsole(DWORD client_pid) {
+  if (client_pid == 0) return;
+
+  DWORD client_session = 0;
+  if (!ProcessIdToSessionId(client_pid, &client_session) ||
+      client_session == 0) {
+    return;
+  }
+
+  LPWSTR state_buf = nullptr;
+  DWORD state_bytes = 0;
+  if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, client_session,
+                                   WTSConnectState, &state_buf, &state_bytes) ||
+      !state_buf || state_bytes < sizeof(WTS_CONNECTSTATE_CLASS)) {
+    if (state_buf) WTSFreeMemory(state_buf);
+    return;
+  }
+  const auto state =
+      *reinterpret_cast<const WTS_CONNECTSTATE_CLASS*>(state_buf);
+  WTSFreeMemory(state_buf);
+  if (state != WTSDisconnected) return;
+
+  const DWORD console_session = WTSGetActiveConsoleSessionId();
+  if (console_session == 0xFFFFFFFF || console_session == client_session) {
+    return;
+  }
+
+  // Never evict another logged-in user from the active console.
+  LPWSTR user_buf = nullptr;
+  DWORD user_bytes = 0;
+  if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, console_session,
+                                  WTSUserName, &user_buf, &user_bytes) &&
+      user_buf) {
+    const bool console_occupied = (user_buf[0] != L'\0');
+    WTSFreeMemory(user_buf);
+    if (console_occupied) return;
+  }
+
+  // Wait briefly for the newly enabled MttVDD node to finish starting before
+  // switching the session onto console.
+  Sleep(250);
+  wchar_t empty_pw[1] = {L'\0'};
+  WTSConnectSessionW(client_session, console_session, empty_pw, TRUE);
+}
+
 std::string HandlePipeCommand(const std::string& cmd, DWORD client_pid) {
   if (cmd == "STATUS") {
     auto nodes = FindMttVddNodes();
@@ -561,6 +645,7 @@ std::string HandlePipeCommand(const std::string& cmd, DWORD client_pid) {
   if (cmd == "ENABLE") {
     if (EnableVddNode()) {
       SetOwnerPid(client_pid);
+      ReattachDisconnectedSessionToConsole(client_pid);
       return "OK enabled=1\n";
     }
     return "ERR enable_failed\n";
