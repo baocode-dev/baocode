@@ -12912,6 +12912,9 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get ustatCacheUnreported => '未回报';
+
+  @override
   String get ustatFirstToken => '首字耗时';
 
   @override

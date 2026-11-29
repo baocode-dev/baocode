@@ -13609,6 +13609,9 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get ustatCacheUnreported => 'Not reported';
+
+  @override
   String get ustatFirstToken => 'Time to first token';
 
   @override

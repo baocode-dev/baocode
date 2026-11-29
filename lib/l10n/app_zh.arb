@@ -3687,6 +3687,7 @@
   "ustatCallsShort": "{count} 次",
   "ustatCacheHit": "缓存命中率",
   "ustatCacheDetail": "读 {read} · 写 {written}",
+  "ustatCacheUnreported": "未回报",
   "ustatFirstToken": "首字耗时",
   "ustatDurationDetail": "平均每次 {duration}",
   "ustatSpeed": "输出速度",
