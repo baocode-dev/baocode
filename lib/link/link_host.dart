@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import '../bots/bots.dart';
 import '../customize/customization_store.dart';
+import '../platform/event_log.dart';
 import '../workspace/workspace.dart';
 import 'link_platform.dart';
 import 'link_quota.dart';
@@ -228,6 +229,7 @@ class LinkHost extends ChangeNotifier {
     this.pathSettle = const Duration(seconds: 15),
     this.relayFailover = const Duration(seconds: 5),
     this.relayRecheck = const Duration(minutes: 2),
+    this.relayHeal = const Duration(seconds: 30),
   }) : platform = platform ?? LinkPlatform.current(),
        screenHost = screenHost ?? ScreenHostService(),
        _ownsScreenHost = screenHost == null {
@@ -272,6 +274,11 @@ class LinkHost extends ChangeNotifier {
   /// How often the ones listed before the relay kept to are looked at
   /// again, and, while it is out of reach, the others.
   final Duration relayRecheck;
+
+  /// How long the relay may stay disconnected (when there is no secondary
+  /// pinned relay to fail over to) before probing and rebinding a wedged
+  /// endpoint (e.g. after sleep/wake or VPN/TUN changes).
+  final Duration relayHeal;
 
   bool get supported => platform != null;
 
@@ -327,6 +334,12 @@ class LinkHost extends ChangeNotifier {
   /// [_recheck] is for the relay kept to being out of reach.
   bool _recheckDown = false;
   bool _rechecking = false;
+
+  /// Self-healing timer for auto mode or single-relay pinned mode when the
+  /// endpoint loses its relay connection while the relay itself is reachable.
+  Timer? _healTimer;
+  bool _healing = false;
+  int _healStep = 0;
 
   int _linkPort = defaultLinkPort;
 
@@ -720,6 +733,7 @@ class LinkHost extends ChangeNotifier {
     if (!listEquals(before, relays)) {
       _active = 0;
       _turnedAway.clear();
+      _healStep = 0;
     }
     unawaited(_save());
     notifyListeners();
@@ -736,13 +750,17 @@ class LinkHost extends ChangeNotifier {
   /// not kept to; never with one alone, or none listed.
   void _scheduleRecheck() {
     final relay = activeRelay;
-    if (relay == null ||
-        relays.length < 2 ||
-        _status != LinkHostStatus.listening ||
-        _disposed) {
+    if (_status != LinkHostStatus.listening || _disposed) {
       _cancelRecheck();
+      _cancelHeal();
       return;
     }
+    if (relay == null || relays.length < 2) {
+      _cancelRecheck();
+      _scheduleHeal();
+      return;
+    }
+    _cancelHeal();
     if (_info?.denied != null) _turnedAway.add(relay);
     final down = _down(relay);
     if (!down && _active == 0) {
@@ -752,6 +770,83 @@ class LinkHost extends ChangeNotifier {
     // Already looked at for this; out of reach, sooner than to go back.
     if (_recheck != null && (!down || _recheckDown)) return;
     _recheckIn(down ? relayFailover : relayRecheck, down: down);
+  }
+
+  /// Schedules a relay health probe when in auto mode (or single-relay pinned
+  /// mode) and the endpoint is not connected to its home relay.
+  void _scheduleHeal() {
+    if (_relayMode == LinkRelayMode.direct ||
+        relays.isEmpty ||
+        _status != LinkHostStatus.listening ||
+        _disposed) {
+      _cancelHeal();
+      return;
+    }
+    if (_info?.online == true) {
+      _healStep = 0;
+      _cancelHeal();
+      return;
+    }
+    if (_info?.denied != null) {
+      _cancelHeal();
+      return;
+    }
+    if (_healTimer != null || _healing) return;
+    final wait = relayHeal * (1 << _healStep.clamp(0, 2));
+    _healTimer = Timer(wait, () {
+      _healTimer = null;
+      unawaited(_healRelay());
+    });
+  }
+
+  void _cancelHeal() {
+    _healTimer?.cancel();
+    _healTimer = null;
+  }
+
+  Future<void> _healRelay() async {
+    final platform = this.platform;
+    if (platform == null ||
+        _healing ||
+        _disposed ||
+        !_enabled ||
+        _status != LinkHostStatus.listening ||
+        _relayMode == LinkRelayMode.direct) {
+      return;
+    }
+    if (_info?.online == true) {
+      _healStep = 0;
+      return;
+    }
+    final list = relays;
+    if (list.isEmpty) return;
+    _healing = true;
+    try {
+      var reachable = false;
+      for (final url in list) {
+        if (await platform.probeRelay(url)) {
+          reachable = true;
+          break;
+        }
+      }
+      if (_disposed ||
+          !_enabled ||
+          _status != LinkHostStatus.listening ||
+          _info?.online == true) {
+        return;
+      }
+      _healStep = (_healStep + 1).clamp(0, 2);
+      if (reachable) {
+        appEvent('link', 'relay offline while reachable; rebinding endpoint');
+        debugPrint('link: relay offline while reachable, rebinding endpoint');
+        await _stop();
+        if (_enabled && !_disposed) await _start();
+        return;
+      }
+    } finally {
+      _healing = false;
+    }
+    _scheduleHeal();
   }
 
   /// [relay], the one kept to, cannot be kept to now.
@@ -863,6 +958,7 @@ class LinkHost extends ChangeNotifier {
     final node = _node;
     _node = null;
     _cancelRecheck();
+    _cancelHeal();
     await _accepting?.cancel();
     _accepting = null;
     await _watching?.cancel();
