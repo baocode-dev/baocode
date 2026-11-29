@@ -234,11 +234,12 @@ for (const reel of document.querySelectorAll('.reel')) {
   });
 })();
 
-// A block's Copy button: copies its text, and says so for a moment.
+// A block's Copy button: copies its text (or its data-copy value), and says so for a moment.
 for (const button of document.querySelectorAll('[data-copy]')) {
   const label = button.textContent;
   button.addEventListener('click', async () => {
-    const text = button.parentElement.querySelector('pre').innerText;
+    const text = button.dataset.copy || button.parentElement.querySelector('pre')?.innerText;
+    if (!text) return;
     try { await navigator.clipboard.writeText(text); } catch { return; }
     button.textContent = button.dataset.done;
     clearTimeout(button.reset);

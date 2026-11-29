@@ -44,6 +44,22 @@ a:hover { text-decoration-color: var(--ink); }
 .grid { display: none; }
 .sprite { position: absolute; width: 0; height: 0; }
 
+/* Top announcement banner above the header. */
+.top-banner { position: relative; z-index: 41; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px 10px;
+  min-height: 40px; padding: 8px 20px; background: linear-gradient(90deg, #1648b8 0%, #2563eb 52%, #1a54d8 100%);
+  border-bottom: 1px solid rgba(255, 255, 255, .14); color: #ffffff; font: 13px/1.45 var(--sans); text-align: center; text-decoration: none;
+  transition: filter .16s ease; }
+.top-banner:hover { filter: brightness(1.07); color: #ffffff; text-decoration: none; }
+.top-banner-tag { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px;
+  background: rgba(255, 255, 255, .18); border: 1px solid rgba(255, 255, 255, .28);
+  font-size: 11.5px; font-weight: 600; letter-spacing: .01em; color: #ffffff; white-space: nowrap; flex-shrink: 0; }
+.top-banner-text { color: rgba(255, 255, 255, .96); }
+.top-banner-cta { display: inline-flex; align-items: center; gap: 3px; font-weight: 600; color: #ffffff; white-space: nowrap;
+  text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgba(255, 255, 255, .55);
+  transition: text-decoration-color .15s ease; }
+.top-banner:hover .top-banner-cta { text-decoration-color: #ffffff; }
+@media (max-width: 640px) { .top-banner { padding: 8px 14px; font-size: 12.5px; gap: 4px 8px; } }
+
 /* The header: the home page's bar, the mark and wordmark at the left, the
    pages and the language at the right, Download as its white pill. */
 .top { position: sticky; top: 0; z-index: 40; display: flex; align-items: center; gap: 22px; height: 64px;
@@ -291,6 +307,31 @@ dl.import dd[data-field="url"], dl.import dd[data-field="key"] { font-family: va
 @media (max-width: 760px) { .mock { margin-left: 0; margin-right: 0; } }
 @media (max-width: 600px) { .mock .win { --focus: 32% 29%; } .mock .side { display: none; } .mock .main { padding: 18px 16px 20px; } }
 
+/* /sponsor: exclusive public relay sponsor landing page. */
+.sponsor-badge { display: inline-flex; align-items: center; gap: 7px; justify-self: start; width: fit-content; margin: 0 0 16px; padding: 4px 12px; border-radius: 999px;
+  background: rgba(37, 99, 235, .16); border: 1px solid rgba(96, 165, 250, .35); color: #93c5fd;
+  font: 600 12.5px/1.4 var(--sans); letter-spacing: .01em; }
+.sponsor-badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #60a5fa; box-shadow: 0 0 0 3px rgba(96, 165, 250, .24); }
+:root[data-theme="light"] .sponsor-badge { background: rgba(37, 99, 235, .09); border-color: rgba(37, 99, 235, .26); color: #1d4ed8; }
+:root[data-theme="light"] .sponsor-badge::before { background: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, .16); }
+.button.blue { background: #2563eb; border-color: #2563eb; color: #ffffff; }
+.button.blue:hover { background: #1d4ed8; border-color: #1d4ed8; color: #ffffff; }
+.sponsor-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 24px 0 12px; }
+.sponsor-card { padding: 20px 22px; border: 1px solid var(--rule); border-radius: 16px; background: var(--card); transition: border-color .18s ease; }
+.sponsor-card:hover { border-color: var(--rule-hi); }
+.sponsor-card h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 16px; color: var(--head); }
+.sponsor-card h3 svg.ic { width: 17px; height: 17px; color: #60a5fa; }
+:root[data-theme="light"] .sponsor-card h3 svg.ic { color: #2563eb; }
+.sponsor-card p { margin: 0; font-size: 14px; line-height: 1.6; color: var(--muted); }
+.sponsor-cta { margin: 36px 0 0; padding: 24px 26px; border: 1px solid rgba(96, 165, 250, .28); border-radius: 18px;
+  background: linear-gradient(135deg, rgba(37, 99, 235, .12) 0%, rgba(37, 99, 235, .03) 100%); }
+:root[data-theme="light"] .sponsor-cta { border-color: rgba(37, 99, 235, .22);
+  background: linear-gradient(135deg, rgba(37, 99, 235, .07) 0%, rgba(37, 99, 235, .015) 100%); }
+.sponsor-cta h2 { margin: 0 0 8px; font-size: 21px; }
+.sponsor-cta p { margin: 0 0 18px; font-size: 14.5px; line-height: 1.65; color: var(--muted); }
+.sponsor-cta .actions { margin-top: 0; }
+@media (max-width: 640px) { .sponsor-grid { grid-template-columns: 1fr; } .sponsor-cta { padding: 20px; } }
+
 @media (max-width: 640px) {
   body { font-size: 15.5px; }
   .page { padding-top: 40px; }
@@ -298,6 +339,6 @@ dl.import dd[data-field="url"], dl.import dd[data-field="key"] { font-family: va
   th, td { padding-right: 8px; font-size: 13.5px; }
 }
 @media print {
-  .top { display: none; }
+  .top-banner, .top { display: none; }
   html, body { background: #ffffff; color: #111110; }
 }

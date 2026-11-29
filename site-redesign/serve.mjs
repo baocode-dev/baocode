@@ -54,7 +54,7 @@ addEventListener("load", () => {
   }
   if (path === "/__shot.css") {
     res.writeHead(200, { "content-type": TYPES[".css"], "cache-control": "no-store" });
-    return res.end(`.hdr { display: none !important; }
+    return res.end(`.top-banner, .hdr { display: none !important; }
 #baocodeWindowMount { opacity: 1 !important; transform: none !important; filter: none !important; transition: none !important; }
 html { scroll-behavior: auto !important; }
 `);

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exclusive Public Relay Sponsor · BaoCode</title>
+<meta name="description" content="BaoCode is looking for an exclusive sponsor to provide public relay servers. Once accepted, you will be named our Exclusive Sponsor across every surface.">
+<link rel="icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
+<script src="/head.js"></script>
+<link rel="alternate" hreflang="en" href="https://baocode.dev/sponsor">
+<link rel="alternate" hreflang="zh" href="https://baocode.dev/zh/sponsor">
+</head>
+<body>
+<canvas class="grid" aria-hidden="true"></canvas>
+<svg class="sprite" aria-hidden="true">
+  <!-- Lucide (ISC), https://lucide.dev -->
+  <symbol id="ic-github" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5c.08-1.25-.27-2.48-1-3.5c.28-1.15.28-2.35 0-3.5c0 0-1 0-3 1.5c-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.4 5.4 0 0 0 4 9c0 3.5 3 5.5 6 5.5c-.39.49-.68 1.05-.85 1.65S8.93 17.38 9 18v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></g></symbol>
+  <symbol id="ic-mail" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></g></symbol>
+  <symbol id="ic-globe" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20a14.5 14.5 0 0 0 0-20M2 12h20"/></g></symbol>
+  <symbol id="ic-monitor" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8m-4-4v4"/></g></symbol>
+  <symbol id="ic-smartphone" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></g></symbol>
+</svg>
+<header class="top">
+  <a class="brand" href="/"><img src="/icon.png" alt="">BaoCode</a>
+  <a href="/download">Download</a>
+  <a href="/changelog">Changelog</a>
+  <a href="https://github.com/baocode-dev/baocode"><svg class="ic" aria-hidden="true"><use href="#ic-github"/></svg>GitHub</a>
+  <button class="theme" type="button" data-theme-toggle aria-label="Appearance: system" data-tip="Appearance: system"></button>
+  <a class="lang" href="/zh/sponsor" hreflang="zh" lang="zh-CN">中文</a>
+</header>
+
+<main class="page">
+  <div class="sponsor-badge">Exclusive Sponsor · Open</div>
+  <h1>Looking for a Public Relay Server Sponsor</h1>
+  <p class="subtitle">BaoCode is free and open source, and so are our public relays for mobile control and cross-device links. We are looking for a single infrastructure sponsor — once accepted, you will be named our <strong>Exclusive Sponsor</strong> and featured across every placement.</p>
+
+  <div class="actions">
+    <a class="button blue" href="mailto:hi@baocode.dev?subject=BaoCode%20Public%20Relay%20Exclusive%20Sponsor"><svg class="ic" aria-hidden="true"><use href="#ic-mail"/></svg>Email hi@baocode.dev</a>
+    <button class="button" type="button" data-copy="hi@baocode.dev" data-done="Copied hi@baocode.dev">Copy email</button>
+  </div>
+
+  <h2>What you get: Exclusive placement everywhere</h2>
+  <p>We only accept <strong>one</strong> exclusive sponsor for the public relay program — no crowded sponsor walls, no competing logos. Your brand, logo, and link are highlighted wherever BaoCode meets developers:</p>
+  <div class="sponsor-grid">
+    <section class="sponsor-card">
+      <h3><svg class="ic" aria-hidden="true"><use href="#ic-globe"/></svg>baocode.dev website</h3>
+      <p>Top site-wide banner, home page highlight, download page, changelog, and dedicated sponsor credit with your logo and direct link.</p>
+    </section>
+    <section class="sponsor-card">
+      <h3><svg class="ic" aria-hidden="true"><use href="#ic-monitor"/></svg>Desktop app</h3>
+      <p>Displayed in the native macOS, Windows, and Linux clients — inside connection &amp; relay settings, status indicators, and About.</p>
+    </section>
+    <section class="sponsor-card">
+      <h3><svg class="ic" aria-hidden="true"><use href="#ic-smartphone"/></svg>Mobile app</h3>
+      <p>Credited in the iOS and Android companion apps wherever users pair devices and connect through public relays.</p>
+    </section>
+    <section class="sponsor-card">
+      <h3><svg class="ic" aria-hidden="true"><use href="#ic-github"/></svg>GitHub &amp; releases</h3>
+      <p>Top of the main GitHub repository README (EN / ZH / multilingual), release notes, and relay documentation.</p>
+    </section>
+  </div>
+
+  <h2>What the public relay does</h2>
+  <p>BaoCode lets developers control Claude Code and agents on their computers from their phone — and link machines across networks. Devices speak QUIC over <a href="https://github.com/n0-computer/iroh">iroh</a>, end-to-end encrypted:</p>
+  <ul>
+    <li><strong>Direct first, relay as fallback</strong>: devices connect straight to each other on LAN or via NAT hole punching. The relay only assists initial discovery and carries traffic when strict NATs or mobile networks block direct UDP.</li>
+    <li><strong>Zero-knowledge forwarding</strong>: the relay only forwards encrypted packets between device keys. It cannot read conversations and stores no user content.</li>
+    <li><strong>Fully open source and lightweight</strong>: powered by a single Rust binary (<a href="https://github.com/baocode-dev/relay">baocode-dev/relay</a>, MIT), with built-in per-device rate limiting, ban lists, and identity-free Prometheus metrics.</li>
+  </ul>
+
+  <h2>What server resources we need</h2>
+  <p>CPU and RAM usage are very light — clean, reliable public bandwidth is what matters most. Either dedicated cloud/VPS instances or equivalent cloud credits work well.</p>
+  <div class="table"><table>
+    <thead><tr><th>Item</th><th>Recommended</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Nodes</strong></td><td>2 or more Linux servers in different regions for automatic failover.</td></tr>
+      <tr><td><strong>Regions</strong></td><td>Low-latency hubs such as Hong Kong, Singapore, Tokyo, US West, or Europe (good routes to mainland China are a big plus).</td></tr>
+      <tr><td><strong>Compute</strong></td><td>1–2 vCPU, 1–2 GB RAM per node is plenty; minimal disk needed.</td></tr>
+      <tr><td><strong>Network</strong></td><td>Direct public IPv4 (IPv6 welcome), stable bandwidth, TCP 80/443 and UDP 7842 open, no CDN proxy in front.</td></tr>
+      <tr><td><strong>Operations</strong></td><td>Deployed and maintained by the BaoCode team, with per-device rate limits and abuse controls enabled from day one.</td></tr>
+    </tbody>
+  </table></div>
+
+  <section class="sponsor-cta">
+    <h2 class="plain">Get in touch</h2>
+    <p>Send a short note to <a href="mailto:hi@baocode.dev">hi@baocode.dev</a> with your brand or cloud platform, the regions and bandwidth you can provide, and the logo/link you would like displayed. We will reply quickly to coordinate testing and launch.</p>
+    <div class="actions">
+      <a class="button blue" href="mailto:hi@baocode.dev?subject=BaoCode%20Public%20Relay%20Exclusive%20Sponsor"><svg class="ic" aria-hidden="true"><use href="#ic-mail"/></svg>hi@baocode.dev</a>
+      <button class="button" type="button" data-copy="hi@baocode.dev" data-done="Copied">Copy address</button>
+    </div>
+  </section>
+</main>
+
+<script src="/site.js"></script>
+</body>
+</html>

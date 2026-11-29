@@ -73,6 +73,9 @@ enum _Page {
     download: 'Download',
     theme: 'Appearance: system',
     empty: 'No versions yet.',
+    bannerTag: 'Exclusive Sponsor',
+    bannerText: 'Looking for a public relay server sponsor — once accepted, named Exclusive Sponsor with placement across every surface',
+    bannerCta: 'Learn more →',
   ),
   zh(
     path: 'site/zh/changelog.html',
@@ -85,6 +88,9 @@ enum _Page {
     download: '下载',
     theme: '外观：跟随系统',
     empty: '还没有版本。',
+    bannerTag: '独家赞助招募',
+    bannerText: '正在寻找公益中继服务器赞助商 —— 一旦接受将标记独家赞助，并在官网与全端所有位置曝光',
+    bannerCta: '了解详情 →',
   );
 
   const _Page({
@@ -98,6 +104,9 @@ enum _Page {
     required this.download,
     required this.theme,
     required this.empty,
+    required this.bannerTag,
+    required this.bannerText,
+    required this.bannerCta,
   });
 
   final String path;
@@ -115,6 +124,9 @@ enum _Page {
   /// it to the one picked).
   final String theme;
   final String empty;
+  final String bannerTag;
+  final String bannerText;
+  final String bannerCta;
 
   /// The page in the other language, which the header links to.
   _Page get other => this == en ? zh : en;
@@ -156,6 +168,11 @@ String _html(_Page page, List<(AppVersion, String?)> releases) {
   <!-- Lucide (ISC), https://lucide.dev -->
   <symbol id="ic-github" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5c.08-1.25-.27-2.48-1-3.5c.28-1.15.28-2.35 0-3.5c0 0-1 0-3 1.5c-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.4 5.4 0 0 0 4 9c0 3.5 3 5.5 6 5.5c-.39.49-.68 1.05-.85 1.65S8.93 17.38 9 18v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></g></symbol>
 </svg>
+<a class="top-banner" href="${page.home}sponsor">
+  <span class="top-banner-tag">${page.bannerTag}</span>
+  <span class="top-banner-text">${page.bannerText}</span>
+  <span class="top-banner-cta">${page.bannerCta}</span>
+</a>
 <header class="top">
   <a class="brand" href="${page.home}"><img src="/icon.png" alt="">BaoCode</a>
   <a href="${page.home}download">${page.download}</a>

@@ -150,6 +150,36 @@
 
     .wrap { max-width: 1200px; margin: 0 auto; padding: 0 32px; }
 
+    /* Top Announcement Banner (above header) */
+    .top-banner {
+      position: relative; z-index: 41;
+      display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px 10px;
+      min-height: 40px; padding: 8px 20px;
+      background: linear-gradient(90deg, #1648b8 0%, #2563eb 52%, #1a54d8 100%);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+      color: #ffffff; font-size: 13px; line-height: 1.45; text-align: center;
+      transition: filter 0.16s ease;
+    }
+    .top-banner:hover { filter: brightness(1.07); }
+    .top-banner-tag {
+      display: inline-flex; align-items: center;
+      padding: 1px 8px; border-radius: 999px;
+      background: rgba(255, 255, 255, 0.18); border: 1px solid rgba(255, 255, 255, 0.28);
+      font-size: 11.5px; font-weight: 600; letter-spacing: 0.01em; color: #ffffff;
+      white-space: nowrap; flex-shrink: 0;
+    }
+    .top-banner-text { color: rgba(255, 255, 255, 0.96); }
+    .top-banner-cta {
+      display: inline-flex; align-items: center; gap: 3px;
+      font-weight: 600; color: #ffffff; white-space: nowrap;
+      text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgba(255, 255, 255, 0.55);
+      transition: text-decoration-color 0.15s ease;
+    }
+    .top-banner:hover .top-banner-cta { text-decoration-color: #ffffff; }
+    @media (max-width: 640px) {
+      .top-banner { padding: 8px 14px; font-size: 12.5px; gap: 4px 8px; }
+    }
+
     /* Ultra-Clean Top Header */
     /* At the top the hero's sky shows through; once there's page to scroll
        under it the bar takes a plain backing. */
