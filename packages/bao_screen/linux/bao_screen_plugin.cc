@@ -331,8 +331,8 @@ bool StartCaptureInternal(PluginState* state,
   if (!bao_screen::LinuxH264Encoder::IsRuntimeAvailable()) {
     if (error_out) {
       *error_out =
-          "OpenH264 runtime library not found (install libopenh264.so.7 or "
-          "libopenh264.so.6)";
+          "OpenH264 runtime library not found (bundled libopenh264.so or "
+          "system libopenh264.so.{8,7,6} missing)";
     }
     return false;
   }

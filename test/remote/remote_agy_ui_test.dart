@@ -3,8 +3,16 @@ import 'dart:io';
 
 import 'package:bao_remote/acp.dart' show AgyRelease, ManagedAgy;
 import 'package:bao_remote/local.dart' show ClaudeEnvironment;
+import 'package:baocode/chat/chat_screen.dart';
+import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/chat/panels/health_banner.dart';
 import 'package:baocode/ide/ide_input.dart';
+import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
+import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/l10n/l10n.dart';
+import 'package:baocode/models/model_provider.dart';
+import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/network/network_proxy_io.dart';
 import 'package:baocode/network/proxy_settings.dart';
 import 'package:baocode/remote/remote_agy.dart';
@@ -12,6 +20,7 @@ import 'package:baocode/remote/remote_agy_card.dart';
 import 'package:baocode/remote/remote_location.dart';
 import 'package:baocode/remote/remote_status.dart';
 import 'package:baocode/remote/ssh_host.dart';
+import 'package:baocode/theme/app_theme.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -68,10 +77,7 @@ void main() {
         await tester.pump();
         expect(find.byType(LinearProgressIndicator), findsNothing);
         final unsizedItem = SshStatusIndicator(host).item(context);
-        expect(
-          unsizedItem.text,
-          'SSH: dev (installing Antigravity CLI...)',
-        );
+        expect(unsizedItem.text, 'SSH: dev (installing Antigravity CLI...)');
         expect(unsizedItem.tooltip, 'Installing Antigravity CLI on dev…');
 
         // 2. Downloading 42%.
@@ -95,14 +101,8 @@ void main() {
         );
         await tester.pump();
         final uploadingItem = SshStatusIndicator(host).item(context);
-        expect(
-          uploadingItem.text,
-          'SSH: dev (installing Antigravity CLI 75%)',
-        );
-        expect(
-          uploadingItem.tooltip,
-          'Sending Antigravity CLI to dev… 75%',
-        );
+        expect(uploadingItem.text, 'SSH: dev (installing Antigravity CLI 75%)');
+        expect(uploadingItem.tooltip, 'Sending Antigravity CLI to dev… 75%');
       },
     );
   });
@@ -312,6 +312,187 @@ exit 0
         expect(controller.stage, RemoteAgySetupStage.ready);
         expect(readyCalls, 1);
         expect(find.text('Sign in to Antigravity on dev'), findsNothing);
+      },
+    );
+  });
+
+  group('ChatScreen HealthBanner & RemoteAgySetupCard mutual exclusion', () {
+    late Directory dataDir;
+    late MemoryConnector connector;
+    late SshHosts hosts;
+    late ModelProviders previousProviders;
+
+    const agyProvider = ModelProvider(
+      id: 'agy',
+      name: 'Antigravity',
+      protocol: ProviderProtocol.agy,
+      models: [ProviderModel(id: 'gemini-3-pro', label: 'Gemini 3 Pro')],
+    );
+
+    setUp(() async {
+      dataDir = Directory.systemTemp.createTempSync('baocode-agy-mutex-');
+      connector = MemoryConnector(dataDir.path);
+      hosts = SshHosts(connect: connector.call);
+      await hosts['dev'].ready;
+      RemoteAgySetups.instance.reset();
+      RemoteAgySetups.instance = RemoteAgySetups(hosts: hosts);
+      previousProviders = ModelProviders.current;
+      ModelProviders.current = ModelProviders.memory(providers: [agyProvider]);
+    });
+
+    tearDown(() async {
+      ModelProviders.current = previousProviders;
+      RemoteAgySetups.instance.reset();
+      RemoteAgySetups.instance = RemoteAgySetups();
+      await hosts.closeAll();
+      if (dataDir.existsSync()) dataDir.deleteSync(recursive: true);
+    });
+
+    Future<ChatSession> pumpRemoteAgyChat(
+      WidgetTester tester, {
+      required Future<ClaudeCodeTransport> Function(ClaudeLaunch launch) start,
+    }) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (context) => ClaudeCodeKernel(
+          descriptor,
+          context,
+          start: start,
+          providers: ModelProviders.current,
+        ),
+      );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: KernelContext(
+          cwd: RemoteLocation.of('dev', '/work/app'),
+          settings: {
+            KernelChoiceKind.model.name: modelRef(
+              agyProvider.id,
+              'gemini-3-pro',
+            ),
+          },
+        ),
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: ChatScreen(session: session, embedded: true),
+        ),
+      );
+      await tester.pump();
+      return session;
+    }
+
+    testWidgets(
+      'suppresses red HealthBanner while RemoteAgySetupCard shows needsInstall and restores it on Cancel',
+      (tester) async {
+        final session = await pumpRemoteAgyChat(
+          tester,
+          start: (_) async {
+            RemoteAgySetups.instance.of('dev').markNeedsInstall();
+            throw const ClaudeUnavailable(
+              'Antigravity is not installed on dev',
+              detail: 'Confirm installation in the card above the input box.',
+            );
+          },
+        );
+
+        session.send(const ComposerMessage(text: 'hello'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // Only the setup card is visible; the redundant red error banner is suppressed.
+        expect(find.byType(RemoteAgySetupCard), findsOneWidget);
+        expect(find.text('Install Antigravity CLI on dev'), findsOneWidget);
+        expect(find.byType(HealthBanner), findsNothing);
+
+        // Dismissing the setup card via Cancel restores the HealthBanner normally.
+        await tester.tap(find.text('Cancel'));
+        await tester.pump();
+
+        expect(find.text('Install Antigravity CLI on dev'), findsNothing);
+        expect(find.byType(HealthBanner), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(HealthBanner),
+            matching: find.text('Antigravity is not installed on dev'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'suppresses red HealthBanner while RemoteAgySetupCard shows needsSignIn',
+      (tester) async {
+        final session = await pumpRemoteAgyChat(
+          tester,
+          start: (_) async {
+            RemoteAgySetups.instance.of('dev').markNeedsSignIn();
+            throw const ClaudeUnavailable(
+              'Sign in to Antigravity on dev',
+              detail: 'Complete sign-in in the card above the input box.',
+            );
+          },
+        );
+
+        session.send(const ComposerMessage(text: 'hello'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(find.byType(RemoteAgySetupCard), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(RemoteAgySetupCard),
+            matching: find.text('Sign in to Antigravity on dev'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.byType(HealthBanner), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'shows HealthBanner and hides RemoteAgySetupCard for unrelated real errors',
+      (tester) async {
+        final controller = RemoteAgySetups.instance.of('dev');
+        controller.markNeedsInstall();
+
+        final session = await pumpRemoteAgyChat(
+          tester,
+          start: (_) async {
+            throw const ClaudeUnavailable('The connection to dev was lost');
+          },
+        );
+
+        session.send(const ComposerMessage(text: 'hello'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // Unrelated real error shows HealthBanner, never stacked with RemoteAgySetupCard.
+        expect(find.byType(HealthBanner), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(HealthBanner),
+            matching: find.text('The connection to dev was lost'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.byType(RemoteAgySetupCard), findsNothing);
       },
     );
   });

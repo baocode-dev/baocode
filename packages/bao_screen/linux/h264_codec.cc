@@ -1,3 +1,7 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
 #include "h264_codec.h"
 
 #include <dlfcn.h>
@@ -12,8 +16,9 @@ namespace bao_screen {
 namespace {
 
 // Exact Cisco OpenH264 v2.x ABI declarations (codec_def.h, codec_app_def.h,
-// codec_api.h) so we can dlopen libopenh264.so.{7,6,5} cleanly on Ubuntu 20.04+
-// x64 & arm64 with zero compile-time header dependencies.
+// codec_api.h) so we can dlopen libopenh264.so (bundled v2.6.0 or system
+// v2.0-v2.6) cleanly on Ubuntu 20.04+ x64 & arm64 with zero compile-time
+// header dependencies.
 constexpr int kMaxLayerNumOfFrame = 128;
 
 enum WelsVideoFormatType : int {
@@ -74,6 +79,13 @@ enum WelsDecodingState : int {
   kDsErrorFree = 0x00,
 };
 
+struct WelsOpenH264Version {
+  unsigned int uMajor;
+  unsigned int uMinor;
+  unsigned int uRevision;
+  unsigned int uReserved;
+};
+
 struct WelsEncParamBase {
   WelsUsageType iUsageType;
   int iPicWidth;
@@ -90,9 +102,13 @@ struct WelsSourcePicture {
   int iPicWidth;
   int iPicHeight;
   long long uiTimeStamp;
+  bool bPsnrY;
+  bool bPsnrU;
+  bool bPsnrV;
 };
 
-struct WelsLayerBSInfo {
+// OpenH264 v2.0 - v2.5 (libopenh264.so.5 / .6 / .7): no rPsnr field.
+struct WelsLayerBSInfoV25 {
   unsigned char uiTemporalId;
   unsigned char uiSpatialId;
   unsigned char uiQualityId;
@@ -104,9 +120,31 @@ struct WelsLayerBSInfo {
   unsigned char* pBsBuf;
 };
 
-struct WelsFrameBSInfo {
+struct WelsFrameBSInfoV25 {
   int iLayerNum;
-  WelsLayerBSInfo sLayerInfo[kMaxLayerNumOfFrame];
+  WelsLayerBSInfoV25 sLayerInfo[kMaxLayerNumOfFrame];
+  WelsVideoFrameType eFrameType;
+  int iFrameSizeInBytes;
+  long long uiTimeStamp;
+};
+
+// OpenH264 v2.6+ (libopenh264.so.8): added float rPsnr[3] to SLayerBSInfo.
+struct WelsLayerBSInfoV26 {
+  unsigned char uiTemporalId;
+  unsigned char uiSpatialId;
+  unsigned char uiQualityId;
+  WelsVideoFrameType eFrameType;
+  unsigned char uiLayerType;
+  int iSubSeqId;
+  int iNalCount;
+  int* pNalLengthInByte;
+  unsigned char* pBsBuf;
+  float rPsnr[3];
+};
+
+struct WelsFrameBSInfoV26 {
+  int iLayerNum;
+  WelsLayerBSInfoV26 sLayerInfo[kMaxLayerNumOfFrame];
   WelsVideoFrameType eFrameType;
   int iFrameSizeInBytes;
   long long uiTimeStamp;
@@ -156,8 +194,8 @@ class WelsISVCEncoder {
   virtual int GetDefaultParams(void* pParam) = 0;
   virtual int Uninitialize() = 0;
   virtual int EncodeFrame(const WelsSourcePicture* kpSrcPic,
-                          WelsFrameBSInfo* pBsInfo) = 0;
-  virtual int EncodeParameterSets(WelsFrameBSInfo* pBsInfo) = 0;
+                          void* pBsInfo) = 0;
+  virtual int EncodeParameterSets(void* pBsInfo) = 0;
   virtual int ForceIntraFrame(bool bIDR, int iLayerId = -1) = 0;
   virtual int SetOption(WelsEncoderOption eOptionId, void* pOption) = 0;
   virtual int GetOption(WelsEncoderOption eOptionId, void* pOption) = 0;
@@ -206,37 +244,53 @@ struct OpenH264Api {
   using DestroyEncoderFn = void (*)(WelsISVCEncoder*);
   using CreateDecoderFn = long (*)(WelsISVCDecoder**);
   using DestroyDecoderFn = void (*)(WelsISVCDecoder*);
+  using GetCodecVersionExFn = void (*)(WelsOpenH264Version*);
+  using GetCodecVersionFn = WelsOpenH264Version (*)();
 
   void* handle = nullptr;
   CreateEncoderFn create_encoder = nullptr;
   DestroyEncoderFn destroy_encoder = nullptr;
   CreateDecoderFn create_decoder = nullptr;
   DestroyDecoderFn destroy_decoder = nullptr;
+  bool has_layer_psnr = false;  // True for OpenH264 >= 2.6.0 (SO major >= 8).
   bool loaded = false;
   bool attempted = false;
 };
 
-OpenH264Api& GetOpenH264() {
-  static OpenH264Api api;
-  static std::mutex mu;
-  std::lock_guard<std::mutex> lock(mu);
-  if (api.attempted) {
-    return api;
-  }
-  api.attempted = true;
-
+void LoadOpenH264(OpenH264Api* api) {
   std::vector<std::string> candidates;
+
+  // 1. First check beside libbao_screen_plugin.so ($ORIGIN, i.e. bundle/lib/).
+  Dl_info dl_info = {};
+  if (dladdr(reinterpret_cast<const void*>(&LoadOpenH264), &dl_info) != 0 &&
+      dl_info.dli_fname && *dl_info.dli_fname) {
+    std::string self_path(dl_info.dli_fname);
+    const size_t slash = self_path.find_last_of('/');
+    if (slash != std::string::npos) {
+      const std::string plugin_dir = self_path.substr(0, slash);
+      candidates.emplace_back(plugin_dir + "/libopenh264.so");
+      candidates.emplace_back(plugin_dir + "/libopenh264.so.8");
+      candidates.emplace_back(plugin_dir + "/libopenh264.so.7");
+      candidates.emplace_back(plugin_dir + "/libopenh264.so.6");
+      candidates.emplace_back(plugin_dir + "/libopenh264.so.5");
+    }
+  }
+
+  // 2. Explicit user/environment override.
   if (const char* env_path = std::getenv("BAO_OPENH264_PATH");
       env_path && *env_path) {
     candidates.emplace_back(env_path);
   }
+
+  // 3. System-installed OpenH264 shared libraries.
+  candidates.emplace_back("libopenh264.so.8");
   candidates.emplace_back("libopenh264.so.7");
   candidates.emplace_back("libopenh264.so.6");
   candidates.emplace_back("libopenh264.so.5");
   candidates.emplace_back("libopenh264.so");
 
   for (const auto& name : candidates) {
-    void* h = dlopen(name.c_str(), RTLD_LAZY | RTLD_LOCAL);
+    void* h = dlopen(name.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!h) continue;
     auto ce = reinterpret_cast<OpenH264Api::CreateEncoderFn>(
         dlsym(h, "WelsCreateSVCEncoder"));
@@ -247,17 +301,75 @@ OpenH264Api& GetOpenH264() {
     auto dd = reinterpret_cast<OpenH264Api::DestroyDecoderFn>(
         dlsym(h, "WelsDestroyDecoder"));
     if (ce && de && cd && dd) {
-      api.handle = h;
-      api.create_encoder = ce;
-      api.destroy_encoder = de;
-      api.create_decoder = cd;
-      api.destroy_decoder = dd;
-      api.loaded = true;
-      break;
+      WelsOpenH264Version ver = {};
+      auto get_ver_ex = reinterpret_cast<OpenH264Api::GetCodecVersionExFn>(
+          dlsym(h, "WelsGetCodecVersionEx"));
+      auto get_ver = reinterpret_cast<OpenH264Api::GetCodecVersionFn>(
+          dlsym(h, "WelsGetCodecVersion"));
+      if (get_ver_ex) {
+        get_ver_ex(&ver);
+      } else if (get_ver) {
+        ver = get_ver();
+      }
+      api->handle = h;
+      api->create_encoder = ce;
+      api->destroy_encoder = de;
+      api->create_decoder = cd;
+      api->destroy_decoder = dd;
+      api->has_layer_psnr =
+          (ver.uMajor > 2U) || (ver.uMajor == 2U && ver.uMinor >= 6U);
+      api->loaded = true;
+      return;
     }
     dlclose(h);
   }
+}
+
+OpenH264Api& GetOpenH264() {
+  static OpenH264Api api;
+  static std::mutex mu;
+  std::lock_guard<std::mutex> lock(mu);
+  if (api.attempted) {
+    return api;
+  }
+  api.attempted = true;
+  LoadOpenH264(&api);
   return api;
+}
+
+template <typename FrameBsInfoT>
+bool EncodeAndExtractLayers(WelsISVCEncoder* enc,
+                            const WelsSourcePicture& pic,
+                            std::vector<uint8_t>* raw_out,
+                            bool* is_idr_out,
+                            bool* skipped_out) {
+  FrameBsInfoT bs_info = {};
+  if (enc->EncodeFrame(&pic, &bs_info) != 0) {
+    return false;
+  }
+  if (bs_info.eFrameType == kVideoFrameTypeSkip ||
+      bs_info.eFrameType == kVideoFrameTypeInvalid) {
+    *skipped_out = true;
+    return true;
+  }
+  *skipped_out = false;
+  *is_idr_out = (bs_info.eFrameType == kVideoFrameTypeIDR);
+  for (int i = 0; i < bs_info.iLayerNum && i < kMaxLayerNumOfFrame; ++i) {
+    const auto& layer = bs_info.sLayerInfo[i];
+    if (!layer.pBsBuf || !layer.pNalLengthInByte || layer.iNalCount <= 0) {
+      continue;
+    }
+    size_t layer_bytes = 0;
+    for (int j = 0; j < layer.iNalCount; ++j) {
+      if (layer.pNalLengthInByte[j] > 0) {
+        layer_bytes += static_cast<size_t>(layer.pNalLengthInByte[j]);
+      }
+    }
+    if (layer_bytes > 0) {
+      raw_out->insert(raw_out->end(), layer.pBsBuf, layer.pBsBuf + layer_bytes);
+    }
+  }
+  return true;
 }
 
 inline uint8_t ClampU8(int v) {
@@ -419,8 +531,8 @@ bool LinuxH264Encoder::Initialize(int32_t width,
   if (!api.loaded) {
     if (error_out) {
       *error_out =
-          "OpenH264 runtime library not found (install libopenh264.so.7 or "
-          "libopenh264.so.6)";
+          "OpenH264 runtime library not found (bundled libopenh264.so or "
+          "system libopenh264.so.{8,7,6} missing)";
     }
     return false;
   }
@@ -527,37 +639,21 @@ bool LinuxH264Encoder::EncodeI420(const uint8_t* i420_data,
   pic.pData[2] = const_cast<unsigned char*>(i420_data + y_size + uv_size);
   pic.uiTimeStamp = timestamp_ms;
 
-  WelsFrameBSInfo bs_info = {};
-  if (enc->EncodeFrame(&pic, &bs_info) != 0) {
+  std::vector<uint8_t> raw;
+  bool skipped = false;
+  const bool encode_ok =
+      GetOpenH264().has_layer_psnr
+          ? EncodeAndExtractLayers<WelsFrameBSInfoV26>(enc, pic, &raw,
+                                                       out_is_idr, &skipped)
+          : EncodeAndExtractLayers<WelsFrameBSInfoV25>(enc, pic, &raw,
+                                                       out_is_idr, &skipped);
+  if (!encode_ok) {
     if (error_out) *error_out = "OpenH264 EncodeFrame failed";
     return false;
   }
   ++frame_index_;
 
-  if (bs_info.eFrameType == kVideoFrameTypeSkip ||
-      bs_info.eFrameType == kVideoFrameTypeInvalid) {
-    return true;
-  }
-
-  *out_is_idr = (bs_info.eFrameType == kVideoFrameTypeIDR);
-  std::vector<uint8_t> raw;
-  for (int i = 0; i < bs_info.iLayerNum && i < kMaxLayerNumOfFrame; ++i) {
-    const WelsLayerBSInfo& layer = bs_info.sLayerInfo[i];
-    if (!layer.pBsBuf || !layer.pNalLengthInByte || layer.iNalCount <= 0) {
-      continue;
-    }
-    size_t layer_bytes = 0;
-    for (int j = 0; j < layer.iNalCount; ++j) {
-      if (layer.pNalLengthInByte[j] > 0) {
-        layer_bytes += static_cast<size_t>(layer.pNalLengthInByte[j]);
-      }
-    }
-    if (layer_bytes > 0) {
-      raw.insert(raw.end(), layer.pBsBuf, layer.pBsBuf + layer_bytes);
-    }
-  }
-
-  if (raw.empty()) {
+  if (skipped || raw.empty()) {
     return true;
   }
 
@@ -570,7 +666,8 @@ bool LinuxH264Encoder::EncodeI420(const uint8_t* i420_data,
     if (sc_pos >= raw.size() || sc_len == 0) break;
     size_t nal_start = sc_pos + sc_len;
     size_t next_sc_len = 0;
-    size_t next_sc = FindStartCode(raw.data(), raw.size(), nal_start, &next_sc_len);
+    size_t next_sc =
+        FindStartCode(raw.data(), raw.size(), nal_start, &next_sc_len);
     if (nal_start < next_sc) {
       uint8_t nal_type = raw[nal_start] & 0x1F;
       if (nal_type == 7) {
@@ -626,8 +723,8 @@ bool LinuxH264Decoder::Initialize(std::string* error_out) {
   if (!api.loaded) {
     if (error_out) {
       *error_out =
-          "OpenH264 runtime library not found (install libopenh264.so.7 or "
-          "libopenh264.so.6)";
+          "OpenH264 runtime library not found (bundled libopenh264.so or "
+          "system libopenh264.so.{8,7,6} missing)";
     }
     return false;
   }

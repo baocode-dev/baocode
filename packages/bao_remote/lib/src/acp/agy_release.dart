@@ -58,8 +58,7 @@ class AgyBuild {
       other.sha512.toLowerCase() == sha512.toLowerCase();
 
   @override
-  int get hashCode =>
-      Object.hash(version, target, url, sha512.toLowerCase());
+  int get hashCode => Object.hash(version, target, url, sha512.toLowerCase());
 
   @override
   String toString() => 'AgyBuild($version, $target, $url)';
@@ -76,9 +75,7 @@ class AgyRelease {
     this.probeTimeout,
   }) : feed = feed ?? feedOverride ?? defaultFeed,
        downloadsPrefix =
-           downloadsPrefix ??
-           downloadsPrefixOverride ??
-           defaultDownloadsPrefix,
+           downloadsPrefix ?? downloadsPrefixOverride ?? defaultDownloadsPrefix,
        _clientFactory = clientFactory ?? HttpClient.new;
 
   /// Official release feed base URL.
@@ -158,11 +155,12 @@ class AgyRelease {
             detail: error.message,
           );
         }
-        if (decoded case {
-          'version': final String version,
-          'url': final String url,
-          'sha512': final String sha,
-        }
+        if (decoded
+            case {
+              'version': final String version,
+              'url': final String url,
+              'sha512': final String sha,
+            }
             when versionPattern.hasMatch(version) &&
                 url.startsWith(downloadsPrefix) &&
                 sha512Pattern.hasMatch(sha)) {
@@ -277,9 +275,7 @@ class AgyRelease {
     try {
       return await use(client);
     } on TimeoutException {
-      throw const AgyUnavailable(
-        'Antigravity’s release feed timed out',
-      );
+      throw const AgyUnavailable('Antigravity’s release feed timed out');
     } on SocketException catch (error) {
       if (cancelled) {
         throw const AgyUnavailable('Installing Antigravity was cancelled');
@@ -428,13 +424,9 @@ class ManagedAgy {
             final mounts = File('/proc/mounts').readAsStringSync();
             return [
               for (final line in mounts.split('\n'))
-                if (line.split(' ') case [
-                  _,
-                  final at,
-                  final type,
-                  final options,
-                  ...,
-                ] when type == 'drvfs' || options.contains('aname=drvfs'))
+                if (line.split(' ')
+                    case [_, final at, final type, final options, ...]
+                    when type == 'drvfs' || options.contains('aname=drvfs'))
                   at,
             ];
           } on FileSystemException {
@@ -637,6 +629,209 @@ class ManagedAgy {
         // Gone already or held.
       }
     }
+  }
+}
+
+/// Resolves the BaoCode GUI's user data directory using the same precedence as
+/// `DataDirectory` (`lib/platform/data_dir.dart`):
+/// 1. Non-empty `BAOCODE_DATA_DIR` environment variable.
+/// 2. Valid non-empty `dataDir` in `~/.baocode/config-dir.json`.
+/// 3. Platform default from [AppPaths.dataDir].
+String resolveGuiDataDir(Map<String, String> environment) {
+  final home = AppPaths.home(environment);
+  final envDir = environment['BAOCODE_DATA_DIR']?.trim();
+  if (envDir != null && envDir.isNotEmpty) {
+    final expanded = _expandLeadingTilde(envDir, home);
+    return p.isAbsolute(expanded)
+        ? p.normalize(expanded)
+        : p.normalize(p.absolute(expanded));
+  }
+  if (home.isNotEmpty) {
+    final pointerFile = File(p.join(home, '.baocode', 'config-dir.json'));
+    try {
+      if (pointerFile.existsSync()) {
+        final decoded = jsonDecode(pointerFile.readAsStringSync());
+        if (decoded is Map) {
+          final raw = decoded['dataDir'];
+          if (raw is String && raw.trim().isNotEmpty) {
+            final expanded = _expandLeadingTilde(raw.trim(), home);
+            if (p.isAbsolute(expanded)) {
+              return p.normalize(expanded);
+            }
+          }
+        }
+      }
+    } on Object {
+      // Malformed or unreadable pointer falls back to the platform default.
+    }
+  }
+  return AppPaths.dataDir(environment);
+}
+
+/// Resolves the `ManagedAgy` root directory for `baocode-server`.
+///
+/// When [serverDataDir] is a custom directory (e.g. `--data /tmp/...` in tests)
+/// different from [defaultServerDataDir], returns `<serverDataDir>/antigravity`
+/// to keep it isolated. Otherwise shares `<guiDataDir>/antigravity` with the
+/// local BaoCode GUI and performs a safe one-time adoption from the legacy
+/// `<serverDataDir>/antigravity` folder.
+String resolveSharedAgyRoot({
+  required String serverDataDir,
+  required String defaultServerDataDir,
+  required Map<String, String> environment,
+  String? guiDataDir,
+}) {
+  if (!p.equals(
+    p.normalize(serverDataDir),
+    p.normalize(defaultServerDataDir),
+  )) {
+    return p.join(serverDataDir, 'antigravity');
+  }
+  final resolvedGui = guiDataDir ?? resolveGuiDataDir(environment);
+  if (resolvedGui.isEmpty) {
+    return p.join(serverDataDir, 'antigravity');
+  }
+  final sharedRoot = p.join(resolvedGui, 'antigravity');
+  adoptLegacyAgyRoot(
+    legacyRoot: p.join(serverDataDir, 'antigravity'),
+    targetRoot: sharedRoot,
+  );
+  return sharedRoot;
+}
+
+/// Safely adopts legacy `ManagedAgy` binaries (`bin/`), CLI/login state
+/// (`home/`), and any top-level metadata files from [legacyRoot] into
+/// [targetRoot] without ever overwriting existing files in [targetRoot].
+///
+/// Each top-level entry (`bin`, `home`, and regular top-level files) is
+/// considered independently so partial states (e.g. target has `bin` but no
+/// `home`) are handled cleanly. Failures (such as cross-volume locks or
+/// permission errors) are ignored gracefully so startup never crashes.
+void adoptLegacyAgyRoot({
+  required String legacyRoot,
+  required String targetRoot,
+}) {
+  try {
+    if (p.equals(p.normalize(legacyRoot), p.normalize(targetRoot))) return;
+    final legacyDir = Directory(legacyRoot);
+    if (!legacyDir.existsSync()) return;
+
+    final entries = legacyDir.listSync(followLinks: false);
+    if (entries.isEmpty) return;
+
+    for (final subDir in const ['bin', 'home']) {
+      final src = Directory(p.join(legacyRoot, subDir));
+      if (!src.existsSync() || !_dirHasAnyFile(src)) continue;
+      final dst = Directory(p.join(targetRoot, subDir));
+      if (dst.existsSync() && _dirHasAnyFile(dst)) continue;
+      _adoptDirectory(src, dst, targetRoot);
+    }
+
+    for (final entity in entries) {
+      if (entity is! File) continue;
+      final name = p.basename(entity.path);
+      final dstFile = File(p.join(targetRoot, name));
+      if (dstFile.existsSync()) continue;
+      try {
+        Directory(targetRoot).createSync(recursive: true);
+        _moveOrCopyFile(entity, dstFile.path);
+      } on Object {
+        // Ignore individual file errors; never crash startup.
+      }
+    }
+  } on Object {
+    // Best-effort migration only; never crash startup.
+  }
+}
+
+String _expandLeadingTilde(String path, String home) {
+  if (home.isEmpty) return path;
+  if (path == '~') return home;
+  if (path.startsWith('~/') || path.startsWith(r'~\')) {
+    return p.join(home, path.substring(2));
+  }
+  return path;
+}
+
+bool _dirHasAnyFile(Directory dir) {
+  try {
+    for (final entity in dir.listSync(recursive: true, followLinks: false)) {
+      if (entity is File || entity is Link) return true;
+    }
+  } on FileSystemException {
+    return false;
+  }
+  return false;
+}
+
+void _adoptDirectory(Directory src, Directory dst, String targetRoot) {
+  try {
+    Directory(targetRoot).createSync(recursive: true);
+    if (dst.existsSync()) {
+      // Target directory exists but contains no files; remove empty skeleton
+      // so renameSync can move the legacy directory atomically.
+      try {
+        dst.deleteSync(recursive: true);
+      } on FileSystemException {
+        // Fall through to non-overwriting recursive copy below.
+      }
+    }
+    if (!dst.existsSync()) {
+      try {
+        src.renameSync(dst.path);
+        return;
+      } on FileSystemException {
+        // Cross-volume or locked file: fall back to recursive copy.
+      }
+    }
+    _copyDirectoryNonOverwriting(src, dst);
+  } on Object {
+    // Ignore errors gracefully.
+  }
+}
+
+void _copyDirectoryNonOverwriting(Directory src, Directory dst) {
+  dst.createSync(recursive: true);
+  for (final entity in src.listSync(followLinks: false)) {
+    final destPath = p.join(dst.path, p.basename(entity.path));
+    try {
+      if (entity is Directory) {
+        _copyDirectoryNonOverwriting(entity, Directory(destPath));
+      } else if (entity is File) {
+        if (!File(destPath).existsSync()) {
+          entity.copySync(destPath);
+          _preserveExecutableBits(entity, destPath);
+        }
+      } else if (entity is Link) {
+        if (FileSystemEntity.typeSync(destPath, followLinks: false) ==
+            FileSystemEntityType.notFound) {
+          Link(destPath).createSync(entity.targetSync());
+        }
+      }
+    } on Object {
+      // Skip locked or unreadable entries without aborting migration.
+    }
+  }
+}
+
+void _moveOrCopyFile(File src, String destPath) {
+  try {
+    src.renameSync(destPath);
+  } on FileSystemException {
+    src.copySync(destPath);
+    _preserveExecutableBits(src, destPath);
+  }
+}
+
+void _preserveExecutableBits(File src, String destPath) {
+  if (Platform.isWindows) return;
+  try {
+    final mode = src.statSync().mode & 0x1FF;
+    if ((mode & 0x49) != 0) {
+      Process.runSync('chmod', [mode.toRadixString(8), destPath]);
+    }
+  } on Object {
+    // Best-effort mode preservation.
   }
 }
 

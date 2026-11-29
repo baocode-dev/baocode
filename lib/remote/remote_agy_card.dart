@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 
 import '../ide/ide_button.dart';
 import '../ide/ide_input.dart';
+import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
 import '../models/model_provider.dart';
 import '../models/model_providers.dart';
@@ -51,6 +52,54 @@ class RemoteAgySetupCard extends StatefulWidget {
   /// Providers registry override under test.
   final ModelProviders? providers;
 
+  /// Resolves the [RemoteAgySetupController] for a conversation at [location]
+  /// using [model], or `null` when the conversation is not a remote SSH
+  /// Antigravity session.
+  static RemoteAgySetupController? resolveController({
+    required String? location,
+    required String? model,
+    RemoteAgySetupController? controller,
+    ModelProviders? providers,
+  }) {
+    if (controller != null) return controller;
+    final host = switch (location) {
+      final path? => RemoteLocation.hostOf(path),
+      null => null,
+    };
+    if (host == null || !_isAgyModelRef(model, providers: providers)) {
+      return null;
+    }
+    return RemoteAgySetups.instance.of(host);
+  }
+
+  static bool _isAgyModelRef(String? ref, {ModelProviders? providers}) {
+    if (ref == null || ref.isEmpty) return false;
+    final resolved = (providers ?? ModelProviders.current).resolve(ref);
+    if (resolved == null) return false;
+    final (provider, info) = resolved;
+    return provider.protocolOf(info) == ProviderProtocol.agy;
+  }
+
+  /// Whether [health] is the remote Antigravity install/sign-in failure that
+  /// [RemoteAgySetupCard] already presents inline.
+  static bool isSetupHealth(KernelHealth health) {
+    if (health.status != KernelHealthStatus.failed) return false;
+    if (health.missingFolder != null || health.noModel) return false;
+    final message = health.message ?? '';
+    return message.startsWith('Antigravity is not installed on ') ||
+        message.startsWith('Sign in to Antigravity on ');
+  }
+
+  /// Whether an active [RemoteAgySetupCard] takes over for [health], so the
+  /// adjacent red `HealthBanner` should be suppressed.
+  static bool suppressesHealthBanner(
+    KernelHealth health,
+    RemoteAgySetupController? controller,
+  ) {
+    if (controller == null || !controller.showsCard) return false;
+    return isSetupHealth(health);
+  }
+
   @override
   State<RemoteAgySetupCard> createState() => _RemoteAgySetupCardState();
 }
@@ -61,21 +110,6 @@ class _RemoteAgySetupCardState extends State<RemoteAgySetupCard> {
   int _lastReadyEpoch = 0;
   bool _copied = false;
   Timer? _copiedTimer;
-
-  String? get _host => switch (widget.location) {
-    final location? => RemoteLocation.hostOf(location),
-    null => null,
-  };
-
-  bool get _isAgyModel {
-    if (widget.controller != null) return true;
-    final ref = widget.model;
-    if (ref == null || ref.isEmpty) return false;
-    final resolved = (widget.providers ?? ModelProviders.current).resolve(ref);
-    if (resolved == null) return false;
-    final (provider, info) = resolved;
-    return provider.protocolOf(info) == ProviderProtocol.agy;
-  }
 
   @override
   void initState() {
@@ -88,7 +122,8 @@ class _RemoteAgySetupCardState extends State<RemoteAgySetupCard> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.location != widget.location ||
         oldWidget.model != widget.model ||
-        oldWidget.controller != widget.controller) {
+        oldWidget.controller != widget.controller ||
+        oldWidget.providers != widget.providers) {
       _syncController();
     }
   }
@@ -102,16 +137,24 @@ class _RemoteAgySetupCardState extends State<RemoteAgySetupCard> {
       _controller?.addListener(_onControllerChanged);
     }
     if (next != null) {
-      next.ensureChecked();
+      // Defer probing out of initState/didUpdateWidget so synchronous
+      // notifyListeners() in check() cannot mark an ancestor ListenableBuilder
+      // dirty mid-build.
+      scheduleMicrotask(() {
+        if (mounted && identical(_controller, next)) {
+          next.ensureChecked();
+        }
+      });
     }
   }
 
-  RemoteAgySetupController? _resolveController() {
-    if (widget.controller case final explicit?) return explicit;
-    final host = _host;
-    if (host == null || !_isAgyModel) return null;
-    return RemoteAgySetups.instance.of(host);
-  }
+  RemoteAgySetupController? _resolveController() =>
+      RemoteAgySetupCard.resolveController(
+        location: widget.location,
+        model: widget.model,
+        controller: widget.controller,
+        providers: widget.providers,
+      );
 
   void _onControllerChanged() {
     final controller = _controller;
@@ -252,8 +295,8 @@ class _RemoteAgySetupCardState extends State<RemoteAgySetupCard> {
         final progress = controller.installProgress;
         final percent = progress == null ? null : (progress * 100).round();
         final statusText = switch (controller.installPhase) {
-          RemoteAgyInstallPhase.probing || null =>
-            l10n.agyRemoteInstallProbing(hostName),
+          RemoteAgyInstallPhase.probing ||
+          null => l10n.agyRemoteInstallProbing(hostName),
           RemoteAgyInstallPhase.remoteDownloading =>
             percent == null
                 ? l10n.agyRemoteInstallDirect(hostName)
@@ -262,8 +305,10 @@ class _RemoteAgySetupCardState extends State<RemoteAgySetupCard> {
             percent == null
                 ? l10n.agyRemoteInstallLocal(hostName)
                 : l10n.agyRemoteInstallLocalProgress(hostName, percent),
-          RemoteAgyInstallPhase.uploading =>
-            l10n.agyRemoteInstallUploading(hostName, percent ?? 0),
+          RemoteAgyInstallPhase.uploading => l10n.agyRemoteInstallUploading(
+            hostName,
+            percent ?? 0,
+          ),
         };
         return [
           Text(statusText, style: muted),
@@ -419,10 +464,7 @@ class _RemoteAgySetupCardState extends State<RemoteAgySetupCard> {
     padding: EdgeInsets.only(top: topPadding),
     child: SelectableText(
       message,
-      style: TextStyle(
-        color: themeColors['errorForeground'],
-        fontSize: 12,
-      ),
+      style: TextStyle(color: themeColors['errorForeground'], fontSize: 12),
     ),
   );
 }

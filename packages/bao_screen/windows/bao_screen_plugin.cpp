@@ -327,12 +327,11 @@ bool BaoScreenPlugin::StartCaptureInternal(const CaptureConfig& cfg,
   force_idr_.store(true);
   capture_running_.store(true);
 
-  const uint32_t adapter_idx = target->adapter_index;
-  const uint32_t output_idx = target->output_index;
+  const WinDisplayInfo target_display = *target;
 
   std::lock_guard<std::mutex> lock(capture_mutex_);
-  capture_thread_ = std::thread([this, resolved, adapter_idx, output_idx]() {
-    CaptureLoop(resolved, adapter_idx, output_idx);
+  capture_thread_ = std::thread([this, resolved, target_display]() {
+    CaptureLoop(resolved, target_display);
   });
   return true;
 }
@@ -354,8 +353,7 @@ void BaoScreenPlugin::StopCaptureInternal() {
 }
 
 void BaoScreenPlugin::CaptureLoop(CaptureConfig cfg,
-                                  uint32_t adapter_index,
-                                  uint32_t output_index) {
+                                  WinDisplayInfo target_display) {
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   struct CoGuard {
     ~CoGuard() { CoUninitialize(); }
@@ -367,11 +365,19 @@ void BaoScreenPlugin::CaptureLoop(CaptureConfig cfg,
   std::vector<uint8_t> annexb_buf;
 
   const auto start_tp = std::chrono::steady_clock::now();
+  bool force_gdi = target_display.use_gdi;
+  int consecutive_dxgi_failures = 0;
 
   while (capture_running_.load()) {
     std::string err;
-    if (!capture.Initialize(adapter_index, output_index, cfg.max_width,
-                            cfg.max_height, &err)) {
+    if (!capture.Initialize(target_display, cfg.max_width, cfg.max_height,
+                            force_gdi, &err)) {
+      if (!force_gdi) {
+        ++consecutive_dxgi_failures;
+        if (consecutive_dxgi_failures >= 3) {
+          force_gdi = true;
+        }
+      }
       // Wait briefly before retrying (e.g. during UAC/lock screen transition).
       for (int i = 0; i < 20 && capture_running_.load(); ++i) {
         Sleep(25);
@@ -389,7 +395,10 @@ void BaoScreenPlugin::CaptureLoop(CaptureConfig cfg,
       }
       continue;
     }
+
     force_idr_.store(true);
+    bool emitted_first_idr = false;
+    int64_t last_ts_ms = -1;
 
     auto last_frame_tp = std::chrono::steady_clock::now() -
                          std::chrono::seconds(1);
@@ -420,35 +429,81 @@ void BaoScreenPlugin::CaptureLoop(CaptureConfig cfg,
       if (!capture.AcquireFrameNV12(timeout_ms, &nv12_buf, &had_update,
                                     &access_lost, &err)) {
         if (access_lost) {
-          break;  // Break inner loop to cleanly recreate DXGI duplication.
+          if (!capture.is_gdi()) {
+            ++consecutive_dxgi_failures;
+            if (consecutive_dxgi_failures >= 3) {
+              force_gdi = true;
+            }
+          }
+          break;  // Break inner loop to cleanly recreate capture.
         }
         Sleep(50);
         continue;
       }
 
-      if (!had_update) {
-        // Static desktop: emit nothing unless an IDR was explicitly requested
-        // and we have a cached NV12 frame to re-encode.
-        if (!force_idr_.load() || nv12_buf.empty()) {
+      if (had_update) {
+        consecutive_dxgi_failures = 0;
+      } else {
+        // Static desktop: emit nothing once initial IDR is out, unless a new
+        // IDR was explicitly requested and we have a cached NV12 frame.
+        if ((!force_idr_.load() && emitted_first_idr) || nv12_buf.empty()) {
+          // Pace GDI polling to target fps (unlike DXGI, BitBlt does not block
+          // for timeout_ms).
+          if (capture.is_gdi()) {
+            last_frame_tp = std::chrono::steady_clock::now();
+          }
           continue;
         }
       }
 
       last_frame_tp = std::chrono::steady_clock::now();
-      const uint32_t ts_ms = static_cast<uint32_t>(
-          std::chrono::duration_cast<std::chrono::milliseconds>(
-              last_frame_tp - start_tp)
-              .count());
+      int64_t ts_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          last_frame_tp - start_tp)
+                          .count();
+      if (ts_ms <= last_ts_ms) {
+        ts_ms = last_ts_ms + 1;
+      }
 
-      const bool want_idr = force_idr_.exchange(false);
+      const bool want_idr = force_idr_.exchange(false) || !emitted_first_idr;
       bool is_idr = false;
       bool has_sps_pps = false;
-      if (!encoder.EncodeNV12(nv12_buf.data(), nv12_buf.size(), ts_ms, want_idr,
-                              &annexb_buf, &is_idr, &has_sps_pps, &err)) {
+      bool encode_ok = true;
+      const int max_attempts = (want_idr || !emitted_first_idr) ? 9 : 1;
+      const int64_t prime_step_ms = std::max<int64_t>(16, 1000 / fps);
+
+      for (int attempt = 0; attempt < max_attempts; ++attempt) {
+        if (attempt > 0) {
+          ts_ms += prime_step_ms;
+          Sleep(10);
+          if (!capture_running_.load()) break;
+        }
+        last_ts_ms = ts_ms;
+        const bool frame_force_idr = (attempt == 0) && want_idr;
+        if (!encoder.EncodeNV12(nv12_buf.data(), nv12_buf.size(), ts_ms,
+                                frame_force_idr, &annexb_buf, &is_idr,
+                                &has_sps_pps, &err)) {
+          encode_ok = false;
+          break;
+        }
+        if (!annexb_buf.empty() && (!want_idr || is_idr)) {
+          break;
+        }
+      }
+
+      if (!encode_ok) {
         break;  // Re-initialize encoder/capture on error.
       }
       if (annexb_buf.empty()) {
+        if (want_idr || !emitted_first_idr) {
+          force_idr_.store(true);
+        }
         continue;
+      }
+
+      if (is_idr) {
+        emitted_first_idr = true;
+      } else if (want_idr || !emitted_first_idr) {
+        force_idr_.store(true);
       }
 
       // BinaryChannel payload:
@@ -460,7 +515,7 @@ void BaoScreenPlugin::CaptureLoop(CaptureConfig cfg,
       packet[0] = flags;
       WriteU16LE(packet.data() + 1, static_cast<uint16_t>(enc_w));
       WriteU16LE(packet.data() + 3, static_cast<uint16_t>(enc_h));
-      WriteU32LE(packet.data() + 5, ts_ms);
+      WriteU32LE(packet.data() + 5, static_cast<uint32_t>(ts_ms));
       std::memcpy(packet.data() + 9, annexb_buf.data(), annexb_buf.size());
 
       PostEncodedFrameToUiThread(std::move(packet), is_idr);

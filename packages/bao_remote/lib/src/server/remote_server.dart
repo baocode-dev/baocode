@@ -48,10 +48,12 @@ class RemoteServer {
   RemoteServer(
     this.peer, {
     required this.dataDir,
+    String? agyRoot,
     this.version = '',
     String? cliExecutable,
     void Function(String message)? log,
-  }) : _log = log ?? ((_) {}) {
+  }) : agyRoot = agyRoot ?? p.join(dataDir, 'antigravity'),
+       _log = log ?? ((_) {}) {
     _streams = ServerStreams(peer);
     _cli = ServerCli(
       peer,
@@ -80,7 +82,7 @@ class RemoteServer {
     _agy = ServerAgy(
       peer,
       _streams,
-      managed: ManagedAgy(p.join(dataDir, 'antigravity')),
+      managed: ManagedAgy(this.agyRoot),
       platform: currentPlatform(),
     );
     _register();
@@ -91,6 +93,9 @@ class RemoteServer {
 
   /// Where the server keeps its state: `~/.baocode-server/data`.
   final String dataDir;
+
+  /// Where `ManagedAgy` keeps its binaries and `--gemini-dir` home.
+  final String agyRoot;
 
   /// The build of the server, said in [RemoteHello.version].
   final String version;
