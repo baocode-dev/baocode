@@ -751,6 +751,7 @@ class ClaudeCodeKernel
               : [?PasteStore.directory],
           instructions: workspace?.instructions,
           ownPrompt: workspace?.ownPrompt ?? false,
+          approvesAll: workspace?.approvesAll ?? false,
           tools: workspace?.tools,
           userServers: workspace?.userServers ?? false,
           allowed: workspace?.allowedTools ?? const [],
@@ -3724,10 +3725,9 @@ class ClaudeCodeKernel
 
   String get _activeKernelId => _kernelIdOf(_model);
 
-  /// Whether Antigravity's models are offered here: on both local and SSH
-  /// projects, excluding unwatched bots.
-  bool get _agyOffered =>
-      _workspace?.tools == null && !(_workspace?.approvesAll ?? false);
+  /// Whether Antigravity's models are offered here: on local projects, SSH
+  /// projects, and bots alike.
+  bool get _agyOffered => true;
 
   /// What a session on [model] is started on: '' for Claude Code as the
   /// user set it up, else the provider and its setup.

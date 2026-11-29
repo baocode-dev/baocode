@@ -24,6 +24,18 @@ class AgyTransport implements ClaudeCodeTransport {
   // ignore_for_file: invalid_use_of_visible_for_testing_member
 
   @visibleForTesting
+  static Duration get botIdleFor => acp.AgyTransportCore.botIdleFor;
+  @visibleForTesting
+  static set botIdleFor(Duration value) =>
+      acp.AgyTransportCore.botIdleFor = value;
+
+  @visibleForTesting
+  static int get maxLiveProcesses => acp.AgyTransportCore.maxLiveProcesses;
+  @visibleForTesting
+  static set maxLiveProcesses(int value) =>
+      acp.AgyTransportCore.maxLiveProcesses = value;
+
+  @visibleForTesting
   static Duration get stallAfter => acp.AgyTransportCore.stallAfter;
   @visibleForTesting
   static set stallAfter(Duration value) =>
@@ -105,6 +117,8 @@ class AgyTransport implements ClaudeCodeTransport {
         directories: launch.directories,
         folderInstructions: launch.folderInstructions,
         instructions: launch.instructions,
+        ownPrompt: launch.ownPrompt,
+        approvesAll: launch.approvesAll,
         sdkServers: launch.sdkServers,
         flagSettings: launch.settings,
         brainDir: resolvedBrainDir,

@@ -175,6 +175,7 @@ class AgyCommandLine {
         instructions: instructionParts.isEmpty
             ? null
             : instructionParts.join('\n\n'),
+        ownPrompt: systemPrompt != null,
         sdkServers: sdkServers,
         flagSettings: flagSettings,
         baseEnvironment: environment,
@@ -239,11 +240,7 @@ Future<int> runAgyCommandLine(
 }) async {
   final AgyCommandLine line;
   try {
-    line = AgyCommandLine.parse(
-      arguments,
-      cwd: cwd,
-      environment: environment,
-    );
+    line = AgyCommandLine.parse(arguments, cwd: cwd, environment: environment);
   } on Object catch (error) {
     errors.writeln('$error');
     await _flushQuietly(errors);
@@ -253,7 +250,12 @@ Future<int> runAgyCommandLine(
   final ownedRuntime = runtime == null;
   final managed = ManagedAgy(
     line.agyRoot ??
-        p.join(AppPaths.home(environment), '.baocode-server', 'data', 'antigravity'),
+        p.join(
+          AppPaths.home(environment),
+          '.baocode-server',
+          'data',
+          'antigravity',
+        ),
   );
   final agyRuntime =
       runtime ??

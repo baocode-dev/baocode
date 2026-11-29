@@ -68,6 +68,7 @@ class ClaudeLaunch {
     this.readable = const [],
     this.instructions,
     this.ownPrompt = false,
+    this.approvesAll = false,
     this.models = const [],
     this.additionalModels = const [],
     this.sdkServers = const [],
@@ -124,6 +125,10 @@ class ClaudeLaunch {
   /// in place of Claude Code's own and [appendedSystemPrompt]: an agent
   /// that does not code (a bot's).
   final bool ownPrompt;
+
+  /// Whether this session runs unattended (a bot: approvals and interactive
+  /// questions are answered automatically without desktop prompts).
+  final bool approvesAll;
 
   /// The session id to continue.
   final String? resume;
@@ -249,6 +254,7 @@ class ClaudeLaunch {
     readable: readable,
     instructions: instructions ?? this.instructions,
     ownPrompt: ownPrompt,
+    approvesAll: approvesAll,
     models: models,
     additionalModels: additionalModels,
     sdkServers: sdkServers,
