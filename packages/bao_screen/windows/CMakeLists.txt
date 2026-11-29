@@ -34,6 +34,7 @@ target_compile_definitions(baocode-vdd-helper PRIVATE
   NOMINMAX
   WIN32_LEAN_AND_MEAN
 )
+target_compile_options(baocode-vdd-helper PRIVATE /utf-8)
 target_link_options(baocode-vdd-helper PRIVATE "/ENTRY:wmainCRTStartup")
 target_link_libraries(baocode-vdd-helper PRIVATE
   advapi32
@@ -61,6 +62,7 @@ target_compile_definitions(${PLUGIN_NAME} PRIVATE
   NOMINMAX
   WIN32_LEAN_AND_MEAN
 )
+target_compile_options(${PLUGIN_NAME} PRIVATE /utf-8)
 
 target_include_directories(${PLUGIN_NAME} INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/include")
