@@ -1,3 +1,4 @@
+import 'package:baocode/chat/widgets/web_step_icons.dart';
 import 'package:baocode/kernel/antigravity/acp_to_claude.dart';
 import 'package:baocode/kernel/antigravity/agy_runtime.dart';
 import 'package:baocode/kernel/antigravity/handoff.dart';
@@ -723,29 +724,95 @@ void main() {
       });
     });
 
-    test('extracts structured rawOutput and uses fallbackOutput when empty', () {
-      final mapCall = call({
-        'name': 'manage_task',
-        'status': 'completed',
-        'rawOutput': {'result': 'Input sent to task-1'},
-      });
-      expect(mapCall.output, 'Input sent to task-1');
+    test(
+      'extracts structured rawOutput and uses fallbackOutput when empty',
+      () {
+        final mapCall = call({
+          'name': 'manage_task',
+          'status': 'completed',
+          'rawOutput': {'result': 'Input sent to task-1'},
+        });
+        expect(mapCall.output, 'Input sent to task-1');
 
-      final exitOnly = call({
-        'name': 'run_command',
-        'status': 'completed',
-        'rawOutput': {'exit_code': 0},
-      });
-      expect(exitOnly.output, isNull);
+        final exitOnly = call({
+          'name': 'run_command',
+          'status': 'completed',
+          'rawOutput': {'exit_code': 0},
+        });
+        expect(exitOnly.output, isNull);
 
-      final empty = call({'name': 'manage_task', 'status': 'completed'});
+        final empty = call({'name': 'manage_task', 'status': 'completed'});
+        final res = claudeToolResult(
+          empty,
+          'ManageTask',
+          fallbackOutput: 'You have 2 background task(s) currently running',
+        );
+        expect(res.content, 'You have 2 background task(s) currently running');
+        expect(res.isError, isFalse);
+      },
+    );
+
+    test('converts search_web fallback Sources into Links parsed by webSearchResultSites', () {
+      final search = call({
+        'name': 'search_web',
+        'kind': 'search',
+        'status': 'completed',
+        'rawInput': {'query': 'flutter'},
+      });
+      const fallback = '''
+The search for "flutter" returned the following summary:
+Flutter is a UI toolkit[1][2].
+
+Sources:
+[1] [github.com](https://vertexaisearch.cloud.google.com/grounding-api-redirect/AAA)
+[2] [flutter.dev](https://vertexaisearch.cloud.google.com/grounding-api-redirect/BBB)
+[3] [Dart Docs](https://dart.dev/guides)
+
+Note: Source URLs are HTTP redirects; check where they resolve if you need the direct link.''';
+
       final res = claudeToolResult(
-        empty,
-        'ManageTask',
-        fallbackOutput: 'You have 2 background task(s) currently running',
+        search,
+        'WebSearch',
+        fallbackOutput: fallback,
       );
-      expect(res.content, 'You have 2 background task(s) currently running');
       expect(res.isError, isFalse);
+      final text = res.content as String;
+      expect(text, contains('Flutter is a UI toolkit'));
+      expect(text, isNot(contains('Note: Source URLs are HTTP redirects')));
+      expect(text, contains('\n\nLinks: ['));
+      expect(webSearchResultSites(text).map((u) => u.host).toList(), [
+        'github.com',
+        'flutter.dev',
+        'dart.dev',
+      ]);
+    });
+
+    test('extracts trailing search_web citations even when Sources header was truncated and keeps Links under maxResultChars', () {
+      final search = call({
+        'name': 'search_web',
+        'kind': 'search',
+        'status': 'completed',
+        'rawInput': {'query': 'long'},
+      });
+      final longBody = 'x' * (maxResultChars + 500);
+      final truncatedFallback =
+          '$longBody\n'
+          '<truncated 2298 bytes>\n'
+          'aisearch.cloud.google.com/grounding-api-redirect/PARTIAL\n'
+          '[4] [augmentcode.com](https://vertexaisearch.cloud.google.com/grounding-api-redirect/CCC)\n'
+          '[5] [reddit.com](https://vertexaisearch.cloud.google.com/grounding-api-redirect/DDD)\n\n'
+          'Note: Source URLs are HTTP redirects; check where they resolve if you need the direct link.';
+
+      final res = claudeToolResult(
+        search,
+        'WebSearch',
+        fallbackOutput: truncatedFallback,
+      );
+      final text = res.content as String;
+      expect(webSearchResultSites(text).map((u) => u.host).toList(), [
+        'augmentcode.com',
+        'reddit.com',
+      ]);
     });
   });
 

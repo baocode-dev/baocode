@@ -3681,5 +3681,195 @@ void main() {
           (smallStructured['structuredPatch'] as List).single as Map;
       expect(smallPatch['oldStart'], 5);
     });
+
+    test('search_web recovers Sources asynchronously (with step output on truncation) and preserves strict event ordering', () async {
+      final origRetry = acp.AgyTransportCore.fallbackTranscriptRetryDelay;
+      acp.AgyTransportCore.fallbackTranscriptRetryDelay = const Duration(
+        milliseconds: 30,
+      );
+      addTearDown(() {
+        acp.AgyTransportCore.fallbackTranscriptRetryDelay = origRetry;
+      });
+
+      final brainDir = Directory.systemTemp.createTempSync('agy-web-search-');
+      addTearDown(() => brainDir.deleteSync(recursive: true));
+      const agySession = 'agy-web-search-1';
+      final transcript = File(
+        '${brainDir.path}/$agySession/.system_generated/logs/transcript.jsonl',
+      )..parent.createSync(recursive: true);
+      final step3Output = File(
+        '${brainDir.path}/$agySession/.system_generated/steps/3/output.txt',
+      )..parent.createSync(recursive: true);
+
+      // Step 3 is truncated in transcript.jsonl (missing [1]), while
+      // steps/3/output.txt holds all citations.
+      step3Output.writeAsStringSync(
+        'Created At: 2026-11-29T17:45:14+08:00\n'
+        'Completed At: 2026-11-29T17:45:22+08:00\n'
+        'The search for "query alpha" returned the following summary:\n'
+        'Alpha full summary[1][2].\n\n'
+        'Sources:\n'
+        '[1] [github.com](https://vertexaisearch.cloud.google.com/grounding-api-redirect/ALPHA1)\n'
+        '[2] [augmentcode.com](https://vertexaisearch.cloud.google.com/grounding-api-redirect/ALPHA2)\n\n'
+        'Note: Source URLs are HTTP redirects; check where they resolve if you need the direct link.',
+      );
+
+      // Pre-create transcript so the delayed-flush retry exercises async wait
+      // while subsequent notifications and prompt completion arrive immediately.
+      transcript.writeAsStringSync(
+        '${jsonEncode({
+          'step_index': 1,
+          'type': 'PLANNER_RESPONSE',
+          'status': 'DONE',
+          'tool_calls': [
+            {
+              'name': 'search_web',
+              'args': {'query': '"query alpha"'},
+            },
+            {
+              'name': 'search_web',
+              'args': {'query': '"query beta"'},
+            },
+          ],
+        })}\n',
+      );
+
+      final runtime = FakeRuntime(
+        () => FakeAgent((agent, method, params) async {
+          switch (method) {
+            case 'initialize':
+              return {'protocolVersion': 1};
+            case 'session/new':
+              return {'sessionId': agySession};
+            case 'session/prompt':
+              final session = params['sessionId'] as String;
+              agent.say(session, {
+                'sessionUpdate': 'tool_call',
+                'toolCallId': 'sw-beta',
+                'name': 'search_web',
+                'kind': 'search',
+                'status': 'in_progress',
+                'rawInput': {'query': 'query beta'},
+              });
+              agent.say(session, {
+                'sessionUpdate': 'tool_call',
+                'toolCallId': 'sw-alpha',
+                'name': 'search_web',
+                'kind': 'search',
+                'status': 'in_progress',
+                'rawInput': {'query': 'query alpha'},
+              });
+              // Write beta first (out of PLANNER_RESPONSE order) and flush
+              // alpha slightly after completed arrives to verify async retry +
+              // serialized notification queue ordering.
+              transcript.writeAsStringSync(
+                '${jsonEncode({'step_index': 2, 'type': 'GENERIC', 'status': 'DONE', 'content': 'Created At: 2026-11-29T17:45:14+08:00\n'
+                    'Completed At: 2026-11-29T17:45:17+08:00\n'
+                    'The search for "query beta" returned the following summary:\n'
+                    'Beta summary[1].\n\n'
+                    'Sources:\n'
+                    '[1] [latent.space](https://vertexaisearch.cloud.google.com/grounding-api-redirect/BETA1)\n'})}\n',
+                mode: FileMode.append,
+              );
+              agent.say(session, {
+                'sessionUpdate': 'tool_call_update',
+                'toolCallId': 'sw-beta',
+                'status': 'completed',
+              });
+              // Delay writing step 3 until after sw-alpha completes, while
+              // immediately emitting the assistant reply and ending the turn.
+              Future<void>.delayed(const Duration(milliseconds: 10), () {
+                transcript.writeAsStringSync(
+                  '${jsonEncode({
+                    'step_index': 3,
+                    'type': 'GENERIC',
+                    'status': 'DONE',
+                    'truncated_fields': ['content'],
+                    'content': 'Created At: 2026-11-29T17:45:14+08:00\n'
+                        'Completed At: 2026-11-29T17:45:22+08:00\n'
+                        'The search for "query alpha" returned the following summary:\n'
+                        'Alpha truncated\n<truncated 999 bytes>\n'
+                        '[2] [augmentcode.com](https://vertexaisearch.cloud.google.com/grounding-api-redirect/ALPHA2)\n',
+                  })}\n',
+                  mode: FileMode.append,
+                );
+              });
+              agent.say(session, {
+                'sessionUpdate': 'tool_call_update',
+                'toolCallId': 'sw-alpha',
+                'status': 'completed',
+              });
+              agent.say(session, {
+                'sessionUpdate': 'agent_message_chunk',
+                'content': {'type': 'text', 'text': 'Done searching.'},
+              });
+              return {'stopReason': 'end_turn'};
+          }
+          return {};
+        }),
+      );
+
+      final core = await acp.AgyTransportCore.start(
+        acp.AgyLaunchOptions(cwd: cwd, brainDir: brainDir.path),
+        runtime: runtime,
+        brainDir: brainDir.path,
+      );
+      addTearDown(core.close);
+
+      final seen = <Map<String, Object?>>[];
+      final done = Completer<void>();
+      core.messages.listen((m) {
+        seen.add(m);
+        if (m['type'] == 'result' && !done.isCompleted) done.complete();
+      });
+
+      core.write({
+        'type': 'user',
+        'uuid': 'u-web-1',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'search both'},
+          ],
+        },
+      });
+      await done.future.timeout(const Duration(seconds: 5));
+
+      int indexOfToolResult(String toolId) => seen.indexWhere(
+        (m) => m['type'] == 'user' && jsonEncode(m['message']).contains(toolId),
+      );
+      final betaIdx = indexOfToolResult('toolu_agy_sw-beta');
+      final alphaIdx = indexOfToolResult('toolu_agy_sw-alpha');
+      final replyIdx = seen.indexWhere(
+        (m) =>
+            m['type'] == 'assistant' &&
+            jsonEncode(m['message']).contains('Done searching.'),
+      );
+      final resultIdx = seen.indexWhere((m) => m['type'] == 'result');
+
+      // Both tool_results must land in order before the assistant text & turn result.
+      expect(betaIdx, greaterThanOrEqualTo(0));
+      expect(alphaIdx, greaterThan(betaIdx));
+      expect(replyIdx, greaterThan(alphaIdx));
+      expect(resultIdx, greaterThan(replyIdx));
+
+      final betaContent =
+          (((seen[betaIdx]['message'] as Map)['content'] as List).single
+                  as Map)['content']
+              as String;
+      final alphaContent =
+          (((seen[alphaIdx]['message'] as Map)['content'] as List).single
+                  as Map)['content']
+              as String;
+
+      // Beta matched by query from content header despite out-of-order completion.
+      expect(betaContent, contains('Beta summary'));
+      expect(betaContent, contains('"title":"latent.space"'));
+
+      // Alpha recovered full step output on truncation (including [1] github.com).
+      expect(alphaContent, contains('Alpha full summary'));
+      expect(alphaContent, contains('"title":"github.com"'));
+      expect(alphaContent, contains('"title":"augmentcode.com"'));
+    });
   });
 }

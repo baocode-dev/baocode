@@ -531,7 +531,8 @@ class AgyTransportCore {
         !_open ||
         connection == null ||
         session == null ||
-        _asked.isNotEmpty) {
+        _asked.isNotEmpty ||
+        _notificationDrain != null) {
       return false;
     }
     final uuid = message['uuid'] as String? ?? newUuid();
@@ -706,6 +707,11 @@ class AgyTransportCore {
       if (isCompact) {
         _emit({'type': 'system', 'subtype': 'status', 'status': null});
       }
+    }
+    await _drainNotifications();
+    if (_closed) {
+      _turn = null;
+      return;
     }
     _closeOpen();
     final interrupted = turn.cancelled || stopReason == 'cancelled';
@@ -930,14 +936,39 @@ class AgyTransportCore {
   @visibleForTesting
   static int mainTranscriptIsolateThresholdBytes = 128 * 1024;
 
-  /// All `CHECKPOINT` compaction summaries written by `agy` in the current
-  /// session's local `transcript.jsonl`, read incrementally by byte offset and
-  /// offloaded to [Isolate.run] when the unread delta exceeds
-  /// [mainTranscriptIsolateThresholdBytes].
-  Future<List<String>> _readMainCheckpointsAsync() async {
+  Future<void>? _mainTranscriptSync;
+
+  /// Incrementally synchronizes [_mainTranscript] with the session's local
+  /// `transcript.jsonl` without blocking the UI isolate: small deltas use async
+  /// file I/O, while deltas at or above [mainTranscriptIsolateThresholdBytes]
+  /// offload reading and JSONL decoding to [Isolate.run]. Concurrent callers
+  /// serialize behind the active sync so byte offsets never race.
+  Future<void> _syncMainTranscriptAsync() {
+    final previous = _mainTranscriptSync ?? Future<void>.value();
+    late final Future<void> current;
+    current = previous
+        .catchError((Object _) {})
+        .then((_) => _doSyncMainTranscriptAsync())
+        .whenComplete(() {
+          if (identical(_mainTranscriptSync, current)) {
+            _mainTranscriptSync = null;
+          }
+        });
+    return _mainTranscriptSync = current;
+  }
+
+  Future<void> _doSyncMainTranscriptAsync() async {
+    if (_closed) return;
     final file = _mainTranscriptFile();
-    if (file == null) return const [];
-    final pendingBytes = _mainTranscript.pendingBytesFor(file);
+    if (file == null) return;
+    final FileStat stat;
+    try {
+      stat = await file.stat();
+    } on FileSystemException {
+      return;
+    }
+    if (_closed || _mainTranscriptFile()?.path != file.path) return;
+    final pendingBytes = _mainTranscript.pendingBytesForStat(file, stat);
     if (pendingBytes >= mainTranscriptIsolateThresholdBytes) {
       final startPath = _mainTranscript.path;
       final startOffset = _mainTranscript.offset;
@@ -947,22 +978,31 @@ class AgyTransportCore {
       _mainTranscriptIsolateOffloadCount++;
       try {
         final res = await _syncMainTranscriptAsideAsync(filePath, stateCopy);
-        if (_closed) return const [];
+        if (_closed) return;
         if (_mainTranscript.path == startPath &&
             _mainTranscript.offset == startOffset &&
             _mainTranscript.size == startSize &&
             _mainTranscriptFile()?.path == filePath) {
           _mainTranscript = res.state;
           if (res.wasReset) _claimedTranscriptSteps.clear();
-          return _mainTranscript.effectiveCheckpoints();
+          return;
         }
       } on Object {
-        if (_closed) return const [];
+        if (_closed) return;
       }
     }
-    if (_mainTranscript.syncFromFile(file)) {
+    if (await _mainTranscript.syncFromFileAsync(file, stat: stat)) {
       _claimedTranscriptSteps.clear();
     }
+  }
+
+  /// All `CHECKPOINT` compaction summaries written by `agy` in the current
+  /// session's local `transcript.jsonl`, read incrementally by byte offset and
+  /// offloaded to [Isolate.run] when the unread delta exceeds
+  /// [mainTranscriptIsolateThresholdBytes].
+  Future<List<String>> _readMainCheckpointsAsync() async {
+    await _syncMainTranscriptAsync();
+    if (_closed) return const [];
     return _mainTranscript.effectiveCheckpoints();
   }
 
@@ -1196,11 +1236,23 @@ class AgyTransportCore {
   @visibleForTesting
   static int subagentIsolateThresholdBytes = 64 * 1024;
 
-  /// Maximum file size read synchronously in [_finish] to compute Edit patch
-  /// line offsets or capture plan artifact text. Larger files skip the sync
-  /// read and fall back cleanly.
+  /// Maximum file size read asynchronously in [_finish] to compute Edit patch
+  /// line offsets or capture plan artifact text. Larger files skip the read
+  /// and fall back cleanly.
   @visibleForTesting
   static int maxFinishReadBytes = 512 * 1024;
+
+  /// Maximum file size read asynchronously from `.system_generated/steps/<n>/output.txt`
+  /// when a `search_web` entry in `transcript.jsonl` was truncated.
+  @visibleForTesting
+  static int maxSearchStepOutputBytes = 128 * 1024;
+
+  /// Short retry delay when a completed tool's fallback entry has not yet
+  /// flushed into an existing `transcript.jsonl`.
+  @visibleForTesting
+  static Duration fallbackTranscriptRetryDelay = const Duration(
+    milliseconds: 40,
+  );
 
   /// Consecutive unchanged polls after a subagent stops working before its
   /// watcher is torn down.
@@ -1335,10 +1387,34 @@ class AgyTransportCore {
     return lines.sublist(start).join('\n').trim();
   }
 
+  static final _searchWebSummaryHeaderPattern = RegExp(
+    r'^The search for "(.+)" returned the following summary:',
+  );
+
+  static String? _searchWebQueryFromContent(String cleanContent) {
+    final nl = cleanContent.indexOf('\n');
+    final firstLine = nl >= 0 ? cleanContent.substring(0, nl) : cleanContent;
+    return _searchWebSummaryHeaderPattern
+        .firstMatch(firstLine.trim())
+        ?.group(1)
+        ?.trim();
+  }
+
   static bool _entryMatchesCall(_MainTranscriptEntry entry, _Call call) {
     final acpName = call.acp.name ?? '';
     if (acpName.isEmpty || entry.toolName != acpName) return false;
     switch (acpName) {
+      case 'search_web':
+        final expected =
+            '${call.acp.input['query'] ?? call.acp.input['Query'] ?? ''}'
+                .trim();
+        final actual =
+            _searchWebQueryFromContent(entry.cleanContent) ??
+            '${entry.args['query'] ?? entry.args['Query'] ?? ''}'.trim();
+        if (expected.isNotEmpty && actual.isNotEmpty) {
+          return expected == actual;
+        }
+        return true;
       case 'run_command':
         final expected =
             '${call.acp.input['CommandLine'] ?? call.acp.input['command'] ?? ''}'
@@ -1383,11 +1459,29 @@ class AgyTransportCore {
     }
   }
 
-  _MainTranscriptEntry? _claimMainTranscriptEntry(
+  static const _mainTranscriptFallbackTools = {
+    'search_web',
+    'manage_task',
+    'manage_subagents',
+    'define_subagent',
+    'schedule',
+    'invoke_subagent',
+    'start_subagent',
+    'list_resources',
+    'read_resource',
+  };
+
+  bool _needsMainTranscriptFallback(_Call call) =>
+      call.parentToolUseId == null &&
+      (call.acp.output ?? '').isEmpty &&
+      _mainTranscriptFallbackTools.contains(call.acp.name ?? '') &&
+      _mainTranscriptFile() != null;
+
+  _MainTranscriptEntry? _claimMainTranscriptEntryFrom(
+    List<_MainTranscriptEntry> entries,
     _Call call, {
     bool requireNonEmpty = true,
   }) {
-    final entries = _readMainTranscript();
     for (var i = entries.length - 1; i >= 0; i--) {
       final entry = entries[i];
       if (entry.stepIndex >= 0 &&
@@ -1402,21 +1496,91 @@ class AgyTransportCore {
     return null;
   }
 
-  String? _fallbackOutputFromMainTranscript(_Call call) {
-    final acpName = call.acp.name ?? '';
-    const supported = {
-      'manage_task',
-      'manage_subagents',
-      'define_subagent',
-      'schedule',
-      'invoke_subagent',
-      'start_subagent',
-      'list_resources',
-      'read_resource',
-    };
-    if (!supported.contains(acpName)) return null;
-    final entry = _claimMainTranscriptEntry(call);
-    return entry?.cleanContent;
+  File? _stepOutputFile(int stepIndex) {
+    final brainDir = _brainDir;
+    final session = _agySession;
+    if (brainDir == null || session == null || stepIndex < 0) return null;
+    return File(
+      p.join(
+        brainDir,
+        session,
+        '.system_generated',
+        'steps',
+        '$stepIndex',
+        'output.txt',
+      ),
+    );
+  }
+
+  Future<String?> _readSearchStepOutputAsync(int stepIndex) async {
+    final file = _stepOutputFile(stepIndex);
+    if (file == null) return null;
+    try {
+      final stat = await file.stat();
+      if (stat.type != FileSystemEntityType.file ||
+          stat.size == 0 ||
+          stat.size > maxSearchStepOutputBytes) {
+        return null;
+      }
+      final raw = await file.readAsString();
+      final cleaned = _stripTranscriptTimestamps(raw);
+      return cleaned.isEmpty ? null : cleaned;
+    } on Object {
+      return null;
+    }
+  }
+
+  Future<String?> _fallbackOutputFromMainTranscriptAsync(
+    _Call call,
+    AcpConnection? connection, {
+    _MainTranscriptEntry? preClaimed,
+  }) async {
+    var entry = preClaimed;
+    if (entry == null) {
+      if (!_needsMainTranscriptFallback(call)) return null;
+      await _syncMainTranscriptAsync();
+      if (_closed || !identical(_connection, connection)) return null;
+      entry = _claimMainTranscriptEntryFrom(
+        _mainTranscript.effectiveEntries(),
+        call,
+      );
+      if (entry == null &&
+          _mainTranscript.size >= 0 &&
+          fallbackTranscriptRetryDelay > Duration.zero &&
+          _turn?.cancelled != true) {
+        await Future<void>.delayed(fallbackTranscriptRetryDelay);
+        if (_closed || !identical(_connection, connection)) return null;
+        await _syncMainTranscriptAsync();
+        if (_closed || !identical(_connection, connection)) return null;
+        entry = _claimMainTranscriptEntryFrom(
+          _mainTranscript.effectiveEntries(),
+          call,
+        );
+      }
+    }
+    if (entry == null) return null;
+    if (call.acp.name == 'search_web' &&
+        entry.truncated &&
+        entry.stepIndex >= 0) {
+      final full = await _readSearchStepOutputAsync(entry.stepIndex);
+      if (_closed || !identical(_connection, connection)) return null;
+      if (full != null) return full;
+    }
+    return entry.cleanContent;
+  }
+
+  Future<String?> _readFinishFileAsync(String readPath) async {
+    try {
+      final file = File(readPath);
+      final stat = await file.stat();
+      if (stat.type == FileSystemEntityType.file &&
+          stat.size <= maxFinishReadBytes) {
+        return await file.readAsString();
+      }
+    } on Object {
+      // Gone, oversized, or not text: the patch numbered from its start.
+    }
+    return null;
   }
 
   /// Resolves the parent subagent / swarm worker `tool_use_id` for an
@@ -1963,10 +2127,12 @@ class AgyTransportCore {
     _evictIfNeeded();
     _processBornAt = DateTime.now();
     final transport = await _runtime.start(options.cwd);
-    final connection = _connection = AcpConnection(
+    late final AcpConnection connection;
+    connection = _connection = AcpConnection(
       transport,
       onRequest: _agentRequest,
-      onNotification: _notification,
+      onNotification: (method, params) =>
+          _notification(connection, method, params),
     );
     unawaited(
       connection.exited.then((_) {
@@ -2407,6 +2573,7 @@ class AgyTransportCore {
     _open = false;
     _currentAcpMode = null;
     _pendingAcpMode = null;
+    _pendingNotifications.clear();
     _bgPollTimer?.cancel();
     _bgPollTimer = null;
     for (final watch in _subagentWatches.values) {
@@ -2480,6 +2647,7 @@ class AgyTransportCore {
         : {
             'outcome': {'outcome': 'selected', 'optionId': id},
           };
+    await _drainNotifications();
     final update = (params['toolCall'] as Map?)?.cast<String, Object?>();
     // Not a tool to approve: a question (a subagent's), its options the
     // answers.
@@ -2745,6 +2913,7 @@ class AgyTransportCore {
   /// as Claude Code's AskUserQuestion; what they picked given back as the
   /// form has it.
   Future<Map<String, Object?>> _elicit(Map<String, Object?> params) async {
+    await _drainNotifications();
     final schema = params['requestedSchema'];
     final form = AgyQuestionForm.of(schema);
     if (_turn?.cancelled != false) return const {'action': 'cancel'};
@@ -2818,19 +2987,80 @@ class AgyTransportCore {
 
   // --- What agy tells ---------------------------------------------------------------
 
-  void _notification(String method, Map<String, Object?> params) {
-    if (method != 'session/update') return;
+  final List<
+    ({AcpConnection connection, String method, Map<String, Object?> params})
+  >
+  _pendingNotifications = [];
+  Future<void>? _notificationDrain;
+
+  Future<void> _drainNotifications() async {
+    while (_notificationDrain != null) {
+      await _notificationDrain;
+    }
+  }
+
+  void _notification(
+    AcpConnection connection,
+    String method,
+    Map<String, Object?> params,
+  ) {
+    if (_closed || !identical(_connection, connection)) return;
+    if (_notificationDrain != null) {
+      _pendingNotifications.add((
+        connection: connection,
+        method: method,
+        params: params,
+      ));
+      return;
+    }
+    final pending = _handleNotification(connection, method, params);
+    if (pending != null) {
+      _notificationDrain = _drainNotificationsLoop(pending);
+    }
+  }
+
+  Future<void> _drainNotificationsLoop(Future<void> first) async {
+    try {
+      await first;
+      while (!_closed && _pendingNotifications.isNotEmpty) {
+        final next = _pendingNotifications.removeAt(0);
+        if (!identical(_connection, next.connection)) continue;
+        final pending = _handleNotification(
+          next.connection,
+          next.method,
+          next.params,
+        );
+        if (pending != null) await pending;
+      }
+    } finally {
+      _notificationDrain = null;
+      if (_closed) {
+        _pendingNotifications.clear();
+      } else {
+        _drainSteerableQueued();
+      }
+    }
+  }
+
+  Future<void>? _handleNotification(
+    AcpConnection connection,
+    String method,
+    Map<String, Object?> params,
+  ) {
+    if (method != 'session/update') return null;
     final update = (params['update'] as Map?)?.cast<String, Object?>();
-    if (update == null) return;
+    if (update == null) return null;
     // agy sends `available_commands_update` while `session/new` is still
     // completing, before `_agySession` is populated on this side: accept it
     // when no session id is bound yet, or when it matches our session.
     if (update['sessionUpdate'] == 'available_commands_update') {
-      if (_agySession != null && params['sessionId'] != _agySession) return;
+      if (_agySession != null && params['sessionId'] != _agySession) {
+        return null;
+      }
       _updateCommands(update);
-      return;
+      return null;
     }
-    if (params['sessionId'] != _agySession) return;
+    if (params['sessionId'] != _agySession) return null;
     _turn?.heard = DateTime.now();
     switch (update['sessionUpdate']) {
       case 'agent_message_chunk':
@@ -2840,7 +3070,7 @@ class AgyTransportCore {
       case 'tool_call' || 'tool_call_update':
         if (!_isChildCallId(update['toolCallId'] as String?)) _closeOpen();
         final call = _toolCall(update);
-        if (call != null) _progress(call);
+        if (call != null) return _progress(call, connection);
       case 'plan':
         _closeOpen();
         _todos(update);
@@ -2866,6 +3096,7 @@ class AgyTransportCore {
           }
         }
     }
+    return null;
   }
 
   static String _text(Object? content) => switch (content) {
@@ -3224,8 +3455,9 @@ class AgyTransportCore {
   }
 
   /// [call] as it goes: told once it is known what it does (an edit once
-  /// its change is), its result once done.
-  void _progress(_Call call) {
+  /// its change is), its result once done. Returns a future only when finishing
+  /// [call] needs asynchronous disk I/O (transcript fallback or file read).
+  Future<void>? _progress(_Call call, AcpConnection connection) {
     if (!call.told &&
         (!call.edits || call.acp.diff != null || !call.acp.running)) {
       _tell(call);
@@ -3243,11 +3475,15 @@ class AgyTransportCore {
       _syncBackgroundCommands();
       _ensureBgCommandPolling();
     }
-    if (call.told && !call.acp.running && !call.done) _finish(call);
+    Future<void>? pending;
+    if (call.told && !call.acp.running && !call.done) {
+      pending = _finish(call, connection);
+    }
     if (call.acp.name
         case 'swarm' || 'post_message' || 'read_board' || 'swarm_wait') {
       _swarmWatcher?.checkNow();
     }
+    return pending;
   }
 
   void _tell(_Call call) {
@@ -3292,12 +3528,11 @@ class AgyTransportCore {
     );
   }
 
-  void _finish(_Call call) {
+  Future<void>? _finish(_Call call, AcpConnection connection) {
     call.done = true;
     final targetPath = _targetPathOf(call);
     final isBrainArtifact = _isBrainArtifactPath(targetPath);
     final isPlanArtifact = _isPlanArtifactPath(targetPath);
-    String? fileText;
     final diff = call.edits ? call.acp.diff : null;
     final needPlanText =
         call.edits &&
@@ -3310,22 +3545,86 @@ class AgyTransportCore {
     final readPath = needPlanText
         ? targetPath
         : (needEditOffsetText ? diff.path : null);
-    if (readPath != null) {
-      try {
-        final file = File(readPath);
-        final stat = file.statSync();
-        if (stat.type == FileSystemEntityType.file &&
-            stat.size <= maxFinishReadBytes) {
-          fileText = file.readAsStringSync();
-        }
-      } on Object {
-        // Gone, oversized, or not text: the patch numbered from its start.
-      }
+    final needsFallback = _needsMainTranscriptFallback(call);
+    _MainTranscriptEntry? cachedEntry;
+    if (needsFallback) {
+      cachedEntry = _claimMainTranscriptEntryFrom(
+        _mainTranscript.effectiveEntries(),
+        call,
+      );
     }
+    final needsStepOutput =
+        cachedEntry != null &&
+        call.acp.name == 'search_web' &&
+        cachedEntry.truncated &&
+        cachedEntry.stepIndex >= 0;
+    final needsAsyncFallback =
+        needsFallback && (cachedEntry == null || needsStepOutput);
+    if (readPath == null && !needsAsyncFallback) {
+      _completeFinish(
+        call,
+        targetPath: targetPath,
+        isBrainArtifact: isBrainArtifact,
+        isPlanArtifact: isPlanArtifact,
+        fallbackOutput: cachedEntry?.cleanContent,
+      );
+      return null;
+    }
+    return _finishAsync(
+      call,
+      connection: connection,
+      targetPath: targetPath,
+      isBrainArtifact: isBrainArtifact,
+      isPlanArtifact: isPlanArtifact,
+      readPath: readPath,
+      needsFallback: needsFallback,
+      preClaimed: cachedEntry,
+    );
+  }
+
+  Future<void> _finishAsync(
+    _Call call, {
+    required AcpConnection connection,
+    required String? targetPath,
+    required bool isBrainArtifact,
+    required bool isPlanArtifact,
+    required String? readPath,
+    required bool needsFallback,
+    _MainTranscriptEntry? preClaimed,
+  }) async {
+    String? fileText;
+    if (readPath != null) {
+      fileText = await _readFinishFileAsync(readPath);
+      if (_closed || !identical(_connection, connection)) return;
+    }
+    String? fallbackOutput;
+    if (needsFallback) {
+      fallbackOutput = await _fallbackOutputFromMainTranscriptAsync(
+        call,
+        connection,
+        preClaimed: preClaimed,
+      );
+      if (_closed || !identical(_connection, connection)) return;
+    }
+    _completeFinish(
+      call,
+      targetPath: targetPath,
+      isBrainArtifact: isBrainArtifact,
+      isPlanArtifact: isPlanArtifact,
+      fileText: fileText,
+      fallbackOutput: fallbackOutput,
+    );
+  }
+
+  void _completeFinish(
+    _Call call, {
+    required String? targetPath,
+    required bool isBrainArtifact,
+    required bool isPlanArtifact,
+    String? fileText,
+    String? fallbackOutput,
+  }) {
     final isMain = call.parentToolUseId == null;
-    final fallbackOutput = isMain && (call.acp.output ?? '').isEmpty
-        ? _fallbackOutputFromMainTranscript(call)
-        : null;
     if (isMain &&
         (call.acp.name == 'invoke_subagent' ||
             call.acp.name == 'start_subagent')) {
@@ -3715,6 +4014,7 @@ class _MainTranscriptEntry {
     required this.toolName,
     required this.args,
     required this.cleanContent,
+    this.truncated = false,
   });
 
   final int stepIndex;
@@ -3722,6 +4022,7 @@ class _MainTranscriptEntry {
   final String toolName;
   final Map<String, Object?> args;
   final String cleanContent;
+  final bool truncated;
 }
 
 /// Incremental byte-offset reader and parser state for the main session's
@@ -3754,6 +4055,17 @@ class _MainTranscriptState {
     completedTextPlannerContent = null;
   }
 
+  /// Estimates how many bytes a sync against [file] with [stat] would read.
+  int pendingBytesForStat(File file, FileStat stat) {
+    if (stat.type == FileSystemEntityType.notFound) return 0;
+    if (path != file.path) return stat.size;
+    if (mtime == stat.modified && size == stat.size) return 0;
+    if (stat.size < offset || (stat.size == offset && trailingLine == null)) {
+      return stat.size;
+    }
+    return stat.size > offset ? stat.size - offset : 0;
+  }
+
   /// Estimates how many bytes [syncFromFile] would read from disk.
   int pendingBytesFor(File file) {
     final FileStat stat;
@@ -3762,13 +4074,39 @@ class _MainTranscriptState {
     } on FileSystemException {
       return 0;
     }
-    if (stat.type == FileSystemEntityType.notFound) return 0;
-    if (path != file.path) return stat.size;
-    if (mtime == stat.modified && size == stat.size) return 0;
-    if (stat.size < offset || (stat.size == offset && trailingLine == null)) {
-      return stat.size;
+    return pendingBytesForStat(file, stat);
+  }
+
+  void _ingestBytes(List<int> bytes) {
+    totalBytesRead += bytes.length;
+    var lastNl = -1;
+    for (var i = bytes.length - 1; i >= 0; i--) {
+      if (bytes[i] == 0x0A) {
+        lastNl = i;
+        break;
+      }
     }
-    return stat.size > offset ? stat.size - offset : 0;
+    if (lastNl >= 0) {
+      final committed = utf8.decode(
+        bytes.sublist(0, lastNl + 1),
+        allowMalformed: true,
+      );
+      offset += lastNl + 1;
+      for (final rawLine in const LineSplitter().convert(committed)) {
+        _ingestLine(rawLine);
+      }
+    }
+    final tailStart = lastNl + 1;
+    if (tailStart < bytes.length) {
+      try {
+        trailingLine = utf8.decode(bytes.sublist(tailStart));
+      } on FormatException {
+        // Incomplete multi-byte UTF-8 sequence at EOF; retry next read.
+        trailingLine = null;
+      }
+    } else {
+      trailingLine = null;
+    }
   }
 
   /// Synchronizes with [file] incrementally from [offset], resetting only if
@@ -3813,36 +4151,7 @@ class _MainTranscriptState {
       }
       try {
         raf.setPositionSync(offset);
-        final bytes = raf.readSync(stat.size - offset);
-        totalBytesRead += bytes.length;
-        var lastNl = -1;
-        for (var i = bytes.length - 1; i >= 0; i--) {
-          if (bytes[i] == 0x0A) {
-            lastNl = i;
-            break;
-          }
-        }
-        if (lastNl >= 0) {
-          final committed = utf8.decode(
-            bytes.sublist(0, lastNl + 1),
-            allowMalformed: true,
-          );
-          offset += lastNl + 1;
-          for (final rawLine in const LineSplitter().convert(committed)) {
-            _ingestLine(rawLine);
-          }
-        }
-        final tailStart = lastNl + 1;
-        if (tailStart < bytes.length) {
-          try {
-            trailingLine = utf8.decode(bytes.sublist(tailStart));
-          } on FormatException {
-            // Incomplete multi-byte UTF-8 sequence at EOF; retry next read.
-            trailingLine = null;
-          }
-        } else {
-          trailingLine = null;
-        }
+        _ingestBytes(raf.readSync(stat.size - offset));
       } on FileSystemException {
         return wasReset;
       } finally {
@@ -3855,6 +4164,71 @@ class _MainTranscriptState {
     size = stat.size;
     return wasReset;
   }
+
+  /// Asynchronous counterpart of [syncFromFile] so small deltas never block
+  /// the UI isolate with synchronous disk I/O.
+  Future<bool> syncFromFileAsync(File file, {FileStat? stat}) async {
+    var wasReset = false;
+    if (path != file.path) {
+      reset(newPath: file.path);
+      wasReset = true;
+    }
+    final FileStat resolved;
+    if (stat != null) {
+      resolved = stat;
+    } else {
+      try {
+        resolved = await file.stat();
+      } on FileSystemException {
+        return wasReset;
+      }
+    }
+    if (resolved.type == FileSystemEntityType.notFound) {
+      if (size >= 0 ||
+          offset > 0 ||
+          entries.isNotEmpty ||
+          checkpoints.isNotEmpty) {
+        reset(newPath: file.path);
+        wasReset = true;
+      }
+      return wasReset;
+    }
+    if (mtime == resolved.modified && size == resolved.size) {
+      return wasReset;
+    }
+    if (resolved.size < offset ||
+        (resolved.size == offset && trailingLine == null)) {
+      reset(newPath: file.path);
+      wasReset = true;
+    }
+    if (resolved.size > offset) {
+      final RandomAccessFile raf;
+      try {
+        raf = await file.open(mode: FileMode.read);
+      } on FileSystemException {
+        return wasReset;
+      }
+      try {
+        await raf.setPosition(offset);
+        _ingestBytes(await raf.read(resolved.size - offset));
+      } on FileSystemException {
+        return wasReset;
+      } finally {
+        await raf.close();
+      }
+    } else {
+      trailingLine = null;
+    }
+    mtime = resolved.modified;
+    size = resolved.size;
+    return wasReset;
+  }
+
+  static bool _isContentTruncated(Map<Object?, Object?> decoded) =>
+      switch (decoded['truncated_fields']) {
+        final List<Object?> fields => fields.contains('content'),
+        _ => false,
+      };
 
   void _ingestLine(String rawLine) {
     final line = rawLine.trim();
@@ -3909,6 +4283,7 @@ class _MainTranscriptState {
           toolName: paired?.name ?? '',
           args: paired?.args ?? const {},
           cleanContent: AgyTransportCore._stripTranscriptTimestamps(rawText),
+          truncated: _isContentTruncated(decoded),
         ),
       );
     } else if (type == 'CHECKPOINT') {
@@ -3945,6 +4320,7 @@ class _MainTranscriptState {
         toolName: paired?.name ?? '',
         args: paired?.args ?? const {},
         cleanContent: AgyTransportCore._stripTranscriptTimestamps(rawText),
+        truncated: _isContentTruncated(decoded),
       ),
     ];
   }

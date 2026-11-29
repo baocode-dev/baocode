@@ -494,9 +494,18 @@ claudeToolResult(
         isError: false,
         structured: {'answers': answers},
       );
-    // agy keeps a search's results to itself: nothing to show.
-    case 'WebSearch' when output.isEmpty && !call.failed:
-      return (content: '', isError: false, structured: null);
+    // agy omits search_web results over ACP; when recovered from its local
+    // transcript/step output, convert trailing `Sources:` links into a
+    // standard `Links: [...]` line so web icons parse them uniformly.
+    case 'WebSearch' when !call.failed:
+      if (output.isEmpty) {
+        return (content: '', isError: false, structured: null);
+      }
+      return (
+        content: _webSearchOutput(output),
+        isError: false,
+        structured: null,
+      );
     case 'Bash':
       final text = _commandOutput(output);
       final exit = switch (call.rawOutput) {
@@ -594,6 +603,96 @@ claudeToolResult(
       ],
     },
   );
+}
+
+/// Matches a Markdown citation line in Antigravity's `search_web` output, e.g.
+/// `[1] [github.com](https://vertexaisearch.cloud.google.com/...)`.
+final _agyWebSourcePattern = RegExp(
+  r'^\[\d+\]\s*\[([^\]]+)\]\((https?://[^\s)]+)\)\s*$',
+);
+
+/// Formats Antigravity's `search_web` output into Claude Code's `WebSearch`
+/// convention by appending a `Links: [...]` JSON line parsed from its trailing
+/// `Sources:` section (keeping `Links:` intact even when the summary is long).
+String _webSearchOutput(String output) {
+  final lines = const LineSplitter().convert(output);
+  if (lines.any((line) {
+    final trimmed = line.trimLeft();
+    return trimmed.startsWith('Links:') || trimmed.startsWith('Results:');
+  })) {
+    return _cut(output);
+  }
+
+  // Trim trailing empty lines and agy's redirect disclaimer note so we can
+  // locate the trailing citation block cleanly.
+  var end = lines.length;
+  while (end > 0) {
+    final trimmed = lines[end - 1].trim();
+    if (trimmed.isEmpty ||
+        trimmed.startsWith('Note: Source URLs are HTTP redirects')) {
+      end--;
+      continue;
+    }
+    break;
+  }
+
+  final links = <Map<String, String>>[];
+  int? sourcesHeader;
+  for (var i = end - 1; i >= 0; i--) {
+    if (lines[i].trim() == 'Sources:') {
+      sourcesHeader = i;
+      break;
+    }
+  }
+
+  var bodyEnd = end;
+  if (sourcesHeader != null) {
+    for (var i = sourcesHeader + 1; i < end; i++) {
+      final match = _agyWebSourcePattern.firstMatch(lines[i].trim());
+      if (match != null) {
+        links.add({'title': match.group(1)!.trim(), 'url': match.group(2)!});
+      }
+    }
+    if (links.isNotEmpty) {
+      bodyEnd = sourcesHeader;
+    }
+  } else {
+    // Fallback when transcript truncation cut out the `Sources:` header line
+    // itself while leaving trailing `[n] [host](url)` lines intact.
+    var start = end;
+    while (start > 0) {
+      final trimmed = lines[start - 1].trim();
+      if (trimmed.isEmpty) {
+        start--;
+        continue;
+      }
+      if (_agyWebSourcePattern.hasMatch(trimmed)) {
+        start--;
+        continue;
+      }
+      break;
+    }
+    for (var i = start; i < end; i++) {
+      final match = _agyWebSourcePattern.firstMatch(lines[i].trim());
+      if (match != null) {
+        links.add({'title': match.group(1)!.trim(), 'url': match.group(2)!});
+      }
+    }
+    if (links.isNotEmpty) {
+      bodyEnd = start;
+    }
+  }
+
+  if (links.isEmpty) return _cut(output);
+
+  final body = lines.sublist(0, bodyEnd).join('\n').trimRight();
+  final linksLine = 'Links: ${jsonEncode(links)}';
+  if (body.isEmpty) return linksLine;
+  final budget = maxResultChars - linksLine.length - 2;
+  final keptBody = budget > 0 && body.length > budget
+      ? '${body.substring(0, budget)}\n… (${body.length - budget} more characters)'
+      : body;
+  return '$keptBody\n\n$linksLine';
 }
 
 /// What agy prints before a command's output (when it ran, its exit code)
