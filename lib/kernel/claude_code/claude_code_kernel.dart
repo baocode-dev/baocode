@@ -309,6 +309,20 @@ class ClaudeCodeKernel
   /// with goes on past it, and is timed to where it ends.
   ({DateTime? until, bool stopped})? _readHead;
 
+  /// Restored Antigravity swarm snapshot for history pagination: cached on
+  /// first discovery so [loadEarlier] interleaves earlier pages' board posts
+  /// and populates earlier worker cards in place.
+  SwarmSnapshot? _restoredSwarm;
+
+  /// Earliest entry UTC timestamp loaded so far, used as the upper bound when
+  /// interleaving swarm board posts into an earlier page.
+  DateTime? _replayedEarliestUtc;
+
+  /// Swarm board post sequences and worker card ids already emitted across
+  /// replayed history pages, preventing duplicates across page boundaries.
+  final Set<int> _replayedSwarmSeqs = {};
+  final Set<String> _replayedSwarmWorkers = {};
+
   /// Ordered `(promptId, kernelId)` history of turns observed (replayed or
   /// sent) in this conversation, oldest first: detects live kernel switches
   /// and restores the prior kernel on rewind.
@@ -3232,6 +3246,37 @@ class ClaudeCodeKernel
     }
   }
 
+  static String? _findAgySessionId(List<Map<String, Object?>> entries) {
+    String? agySessionId;
+    for (final line in entries) {
+      if (line case {
+        'type': 'antigravity-session',
+        'agySessionId': final String id,
+      }) {
+        agySessionId = id;
+      }
+    }
+    return agySessionId;
+  }
+
+  Future<SwarmSnapshot?> _loadSwarmSnapshot(String agySessionId) async {
+    if (RemoteLocation.hostOf(_cwd) case final host?) {
+      try {
+        final client = await SshHosts.instance[host].ready;
+        if (_disposed) return null;
+        final restored = await client.agySwarmSnapshot(agySessionId);
+        if (_disposed) return null;
+        return restored;
+      } on Object {
+        // Remote host unreachable or older server: do not block history.
+        return null;
+      }
+    }
+    final brainDir = agyLocalBrainDir();
+    if (brainDir == null) return null;
+    return readSwarmSnapshotSync(brainDir, agySessionId);
+  }
+
   Future<void> _replay(ClaudeHistoryPager read, SessionRecord session) async {
     // Read in the constructor, before anyone listens: seen when asked.
     _loadingHistory = true;
@@ -3240,49 +3285,53 @@ class ClaudeCodeKernel
       final keptTurns = _keptTurns(session);
       final page = await read(session, turns: _firstTurns);
       final kept = await keptTurns;
+      if (_disposed) return;
       _earlier = page.earlier;
+      final agySessionId = _findAgySessionId(page.entries);
+      SwarmSnapshot? restoredSwarm;
+      if (agySessionId != null) {
+        restoredSwarm = await _loadSwarmSnapshot(agySessionId);
+        if (_disposed) return;
+        _restoredSwarm = restoredSwarm;
+      }
       _translator
         ..replaying = true
         ..keptTurns = kept
         ..prepareReplayKernels(page.entries);
       var counted = false;
       var whole = page.earlier == null;
-      String? agySessionId;
       final agentToolUseIds = <String>{};
       final subagentConvIds = <String, String>{};
-      for (final line in page.entries) {
-        if (line['type'] == 'assistant') {
-          counted |= _countRequest(line);
-          _collectAgentToolUseIds(line, agentToolUseIds);
-        } else if (line['type'] == 'user') {
-          _collectSubagentConvIds(line, agentToolUseIds, subagentConvIds);
-        }
-        if (line case {
-          'type': 'antigravity-session',
-          'agySessionId': final String id,
-        }) {
-          agySessionId = id;
-        }
-        _results.add(line);
-        // What the model told before it is no longer what it holds.
-        if (line case {'type': 'system', 'subtype': 'compact_boundary'}) {
-          _toldContext = null;
-          whole = true;
-        }
-        _translator.translate(line);
+      _replayedEarliestUtc = _translator.replayEntriesWithSwarm(
+        page.entries,
+        swarm: restoredSwarm,
+        hasEarlier: page.earlier != null,
+        emittedSwarmSeqs: _replayedSwarmSeqs,
+        seenSwarmWorkers: _replayedSwarmWorkers,
+        onEntry: (line) {
+          if (line['type'] == 'assistant') {
+            counted |= _countRequest(line);
+            _collectAgentToolUseIds(line, agentToolUseIds);
+          } else if (line['type'] == 'user') {
+            _collectSubagentConvIds(line, agentToolUseIds, subagentConvIds);
+          }
+          _results.add(line);
+          // What the model told before it is no longer what it holds.
+          if (line case {'type': 'system', 'subtype': 'compact_boundary'}) {
+            _toldContext = null;
+            whole = true;
+          }
+        },
+      );
+      if (restoredSwarm != null) {
+        emit(SwarmReported(nextSeq, restoredSwarm));
       }
-      if (agySessionId != null) {
+      if (agySessionId != null && subagentConvIds.isNotEmpty) {
         const maxSteps = 120;
         if (RemoteLocation.hostOf(_cwd) case final host?) {
           try {
             final client = await SshHosts.instance[host].ready;
             if (_disposed) return;
-            final restored = await client.agySwarmSnapshot(agySessionId);
-            if (_disposed) return;
-            if (restored != null) {
-              _translator.applySwarm(restored);
-              emit(SwarmReported(nextSeq, restored));
-            }
             for (final MapEntry(key: toolUseId, value: convId)
                 in subagentConvIds.entries) {
               final steps = await client.agySwarmTranscript(convId);
@@ -3300,11 +3349,6 @@ class ClaudeCodeKernel
         } else {
           final brainDir = agyLocalBrainDir();
           if (brainDir != null) {
-            final restored = readSwarmSnapshotSync(brainDir, agySessionId);
-            if (restored != null) {
-              _translator.applySwarm(restored);
-              emit(SwarmReported(nextSeq, restored));
-            }
             for (final MapEntry(key: toolUseId, value: convId)
                 in subagentConvIds.entries) {
               final steps = await readSwarmWorkerTranscript(brainDir, convId);
@@ -3429,6 +3473,18 @@ class ClaudeCodeKernel
             );
       final kept = await keptTurns;
       if (_disposed) return;
+      var discoveredSwarm = false;
+      if (_restoredSwarm == null) {
+        if (_findAgySessionId(page.entries) case final agyId?) {
+          final restored = await _loadSwarmSnapshot(agyId);
+          if (_disposed) return;
+          if (restored != null) {
+            _restoredSwarm = restored;
+            _translator.recordSwarmHistory(restored);
+            discoveredSwarm = true;
+          }
+        }
+      }
       // Told apart from the live one: it only gathers the items, and its
       // events never reach the stream.
       var seq = 0;
@@ -3443,14 +3499,27 @@ class ClaudeCodeKernel
             ..keptTurns = kept
             ..prepareReplayKernels(page.entries);
       var counted = false;
-      for (final line in page.entries) {
-        if (line['uuid'] case final String id) _loadedEntryIds.add(id);
-        if (line['type'] == 'assistant') {
-          counted |= _countRequest(line, earlier: true);
-        }
-        translator.translate(line);
+      final pageStartUtc = translator.replayEntriesWithSwarm(
+        page.entries,
+        swarm: _restoredSwarm,
+        pageEndUtc: _replayedEarliestUtc,
+        hasEarlier: page.earlier != null,
+        emittedSwarmSeqs: _replayedSwarmSeqs,
+        seenSwarmWorkers: _replayedSwarmWorkers,
+        onEntry: (line) {
+          if (line['uuid'] case final String id) _loadedEntryIds.add(id);
+          if (line['type'] == 'assistant') {
+            counted |= _countRequest(line, earlier: true);
+          }
+        },
+      );
+      if (pageStartUtc != null) {
+        _replayedEarliestUtc = pageStartUtc;
       }
       translator.endPage(after: _readHead);
+      if (discoveredSwarm && _restoredSwarm != null) {
+        emit(SwarmReported(nextSeq, _restoredSwarm!));
+      }
       if (counted) _reportStats();
       _earlier = page.earlier;
       _readHead = translator.head;

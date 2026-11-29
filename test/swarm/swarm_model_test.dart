@@ -977,6 +977,321 @@ void main() {
       final embed = ComposerTokenEmbed.fromSuggestion(suggestion);
       expect(embed.plainText, '@model-auditor');
     });
+
+    test('paged swarm replay interleaves board posts chronologically without appending earlier workers/posts at the bottom, and live resume respects high-water mark', () {
+      final snapshot = SwarmSnapshot(
+        swarmId: 'swarm-paged',
+        title: 'Remote screen fixes',
+        members: [
+          const SwarmMember(
+            name: 'coordinator',
+            conversationId: 'c-coord',
+            role: SwarmMemberRole.coordinator,
+            status: SwarmMemberStatus.working,
+          ),
+          SwarmMember(
+            name: 'win-linux',
+            conversationId: 'c-wl',
+            role: SwarmMemberRole.worker,
+            status: SwarmMemberStatus.waiting,
+            model: 'gemini-4-neon',
+            brief: 'Fix Windows & Linux capture',
+            stepsCount: 4,
+            totalTokens: 1200,
+            steps: const [
+              SwarmWorkerStep(
+                index: 1,
+                kind: 'tool',
+                title: 'Edit dxgi_capture.cpp',
+                toolName: 'edit_file',
+              ),
+            ],
+          ),
+          const SwarmMember(
+            name: 'verifier',
+            conversationId: 'c-ver',
+            role: SwarmMemberRole.worker,
+            status: SwarmMemberStatus.waiting,
+            model: 'gemini-4-neon',
+            brief: 'Verify fixes',
+          ),
+        ],
+        messages: [
+          SwarmMessage(
+            seq: 1,
+            agent: 'coordinator',
+            text: '@win-linux Fix Windows & Linux capture',
+            kind: 'brief',
+            timestamp: DateTime.utc(2026, 11, 29, 4, 45, 0),
+            mentions: const ['win-linux'],
+          ),
+          SwarmMessage(
+            seq: 2,
+            agent: 'win-linux',
+            text: '@coordinator [done] Phase 1 complete',
+            timestamp: DateTime.utc(2026, 11, 29, 5, 10, 0),
+            mentions: const ['coordinator'],
+          ),
+          SwarmMessage(
+            seq: 3,
+            agent: 'verifier',
+            text: '@coordinator [done] Verified all 4 fixes PASS',
+            timestamp: DateTime.utc(2026, 11, 29, 7, 53, 38),
+            mentions: const ['coordinator'],
+          ),
+        ],
+      );
+
+      // Page 2 (latest page loaded first on open): starts at 07:53:00, ends
+      // with a user follow-up and final assistant reply at 08:09:40.
+      // Neither worker was added on this page.
+      final latestPage = <Map<String, Object?>>[
+        {
+          'type': 'user',
+          'uuid': 'u-check',
+          'timestamp': '2026-11-29T07:53:00.000Z',
+          'message': {
+            'role': 'user',
+            'content': [
+              {'type': 'text', 'text': '修完合进 main'},
+            ],
+          },
+        },
+        {
+          'type': 'assistant',
+          'uuid': 'a-read',
+          'timestamp': '2026-11-29T07:53:44.000Z',
+          'message': {
+            'id': 'msg_agy_1',
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 'toolu_board_1',
+                'name': 'SwarmBoard',
+                'input': {'since': '2'},
+              },
+            ],
+          },
+        },
+        {
+          'type': 'assistant',
+          'uuid': 'a-merged',
+          'timestamp': '2026-11-29T07:55:17.000Z',
+          'message': {
+            'id': 'msg_agy_2',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': 'PR #1382 merged.'},
+            ],
+          },
+        },
+        {
+          'type': 'user',
+          'uuid': 'u-test',
+          'timestamp': '2026-11-29T07:55:43.000Z',
+          'message': {
+            'role': 'user',
+            'content': [
+              {'type': 'text', 'text': '发测试包我看下'},
+            ],
+          },
+        },
+        {
+          'type': 'assistant',
+          'uuid': 'a-final',
+          'timestamp': '2026-11-29T08:09:40.000Z',
+          'message': {
+            'id': 'msg_agy_3',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': '测试包已经全部出好了'},
+            ],
+          },
+        },
+      ];
+
+      final transcript = Transcript();
+      var seq = 0;
+      final translator = ClaudeTranslator(
+        emit: transcript.apply,
+        nextSeq: () => ++seq,
+      )..replaying = true;
+      final emittedSeqs = <int>{};
+      final seenWorkers = <String>{};
+
+      final latestStart = translator.replayEntriesWithSwarm(
+        latestPage,
+        swarm: snapshot,
+        hasEarlier: true,
+        emittedSwarmSeqs: emittedSeqs,
+        seenSwarmWorkers: seenWorkers,
+      );
+      translator.endReplay();
+      translator.replaying = false;
+
+      final items = [
+        for (var i = 0; i < transcript.length; i++) transcript.itemAt(i),
+      ];
+
+      // Final item MUST be the final assistant reply, never trailing swarm cards/messages!
+      expect(items.last, isA<AssistantTextItem>());
+      expect((items.last as AssistantTextItem).text, '测试包已经全部出好了');
+
+      // Earlier page's workers were NOT appended to the latest page.
+      expect(items.whereType<AgentItem>(), isEmpty);
+
+      // Only seq 3 (07:53:38) falls inside the latest page, placed BEFORE
+      // the 07:53:44 SwarmBoard call and well before the final reply.
+      final swarmBubbles = items
+          .whereType<UserMessageItem>()
+          .where((m) => m.fromAgent != null)
+          .toList();
+      expect(swarmBubbles, hasLength(1));
+      expect(swarmBubbles.single.fromAgent, '@verifier');
+      final verifierIdx = items.indexOf(swarmBubbles.single);
+      final finalIdx = items.length - 1;
+      expect(verifierIdx, lessThan(finalIdx));
+      expect(
+        items.indexWhere((i) => i is UserMessageItem && i.text == '发测试包我看下'),
+        greaterThan(verifierIdx),
+      );
+
+      // Now simulate loading Page 1 (earlier page) when the user scrolls up.
+      final earlierPage = <Map<String, Object?>>[
+        {
+          'type': 'user',
+          'uuid': 'u-init',
+          'timestamp': '2026-11-29T04:44:00.000Z',
+          'message': {
+            'role': 'user',
+            'content': [
+              {'type': 'text', 'text': '/swarm fix screen'},
+            ],
+          },
+        },
+        {
+          'type': 'assistant',
+          'uuid': 'a-add',
+          'timestamp': '2026-11-29T04:45:00.000Z',
+          'message': {
+            'id': 'msg_agy_0',
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 'toolu_add_wl',
+                'name': 'Swarm',
+                'input': {
+                  'action': 'add',
+                  'name': 'win-linux',
+                  'brief': 'Fix Windows & Linux capture',
+                },
+              },
+              {
+                'type': 'tool_use',
+                'id': 'toolu_add_ver',
+                'name': 'Swarm',
+                'input': {
+                  'action': 'add',
+                  'name': 'verifier',
+                  'brief': 'Verify fixes',
+                },
+              },
+            ],
+          },
+        },
+        {
+          'type': 'assistant',
+          'uuid': 'a-p1',
+          'timestamp': '2026-11-29T05:15:00.000Z',
+          'message': {
+            'id': 'msg_agy_0b',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': 'Phase 1 done.'},
+            ],
+          },
+        },
+      ];
+
+      final earlierTranscript = Transcript();
+      var earlierSeq = 0;
+      final earlierTranslator = ClaudeTranslator(
+        emit: earlierTranscript.apply,
+        nextSeq: () => ++earlierSeq,
+      )..replaying = true;
+      earlierTranslator.replayEntriesWithSwarm(
+        earlierPage,
+        swarm: snapshot,
+        pageEndUtc: latestStart,
+        hasEarlier: false,
+        emittedSwarmSeqs: emittedSeqs,
+        seenSwarmWorkers: seenWorkers,
+      );
+      earlierTranslator.endPage();
+
+      final earlierItems = [
+        for (var i = 0; i < earlierTranscript.length; i++)
+          earlierTranscript.itemAt(i),
+      ];
+      // Both worker cards exist in place on Page 1 with populated steps/result.
+      final p1Agents = earlierItems.whereType<AgentItem>().toList();
+      expect(p1Agents, hasLength(2));
+      final wlCard = p1Agents.firstWhere((a) => a.description == '@win-linux');
+      expect(wlCard.children, hasLength(1));
+      expect(wlCard.result, contains('Phase 1 complete'));
+
+      // seq 2 (05:10) appears BEFORE 'Phase 1 done.' (05:15), and seq 3 is NOT duplicated.
+      final p1Bubbles = earlierItems
+          .whereType<UserMessageItem>()
+          .where((m) => m.fromAgent != null)
+          .toList();
+      expect(p1Bubbles, hasLength(1));
+      expect(p1Bubbles.single.fromAgent, '@win-linux');
+      expect(
+        earlierItems.indexOf(p1Bubbles.single),
+        lessThan(
+          earlierItems.indexWhere(
+            (i) => i is AssistantTextItem && i.text == 'Phase 1 done.',
+          ),
+        ),
+      );
+
+      // Live resume: SwarmWatcher emits the full snapshot + a new post #4.
+      // Old idle workers and old posts <= seq 3 must NOT be appended at the bottom!
+      final liveSnapshot = SwarmSnapshot(
+        swarmId: snapshot.swarmId,
+        title: snapshot.title,
+        members: snapshot.members,
+        messages: [
+          ...snapshot.messages,
+          SwarmMessage(
+            seq: 4,
+            agent: 'verifier',
+            text: '@coordinator New post after resume',
+            timestamp: DateTime.utc(2026, 11, 29, 8, 15, 0),
+            mentions: const ['coordinator'],
+          ),
+        ],
+      );
+      translator.applySwarm(liveSnapshot);
+
+      final liveItems = [
+        for (var i = 0; i < transcript.length; i++) transcript.itemAt(i),
+      ];
+      // Idle historical workers still not appended to the tail.
+      expect(liveItems.whereType<AgentItem>(), isEmpty);
+      // Only the new post #4 was appended after the final reply; #2 was NOT.
+      final liveBubbles = liveItems
+          .whereType<UserMessageItem>()
+          .where((m) => m.fromAgent != null)
+          .toList();
+      expect(liveBubbles.map((b) => b.text).toList(), [
+        '@coordinator [done] Verified all 4 fixes PASS',
+        '@coordinator New post after resume',
+      ]);
+    });
   });
 
   // Real end-to-end ACP test against the locally installed `antigravity acp`

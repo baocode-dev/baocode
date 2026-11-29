@@ -1116,8 +1116,47 @@ class AgyTransportCore {
   @visibleForTesting
   static Duration bgTaskPollInterval = const Duration(milliseconds: 600);
 
+  /// Idle flush delay for an open text/thinking block while background tasks
+  /// keep the current `session/prompt` open without emitting `message_stop`.
+  @visibleForTesting
+  static Duration bgBlockIdleFlushDelay = const Duration(milliseconds: 1500);
+
   Timer? _bgPollTimer;
+  Timer? _blockIdleTimer;
+  int _flushedTextPlannerStep = -1;
   _MainTranscriptState _mainTranscript = _MainTranscriptState();
+
+  bool get _hasBackgroundWork =>
+      _bgCommands.isNotEmpty || _activeSubagentTasks.isNotEmpty;
+
+  void _scheduleBgBlockIdleFlush() {
+    _blockIdleTimer?.cancel();
+    _blockIdleTimer = null;
+    if (_closed || _block == null || !_hasBackgroundWork) return;
+    _blockIdleTimer = Timer(bgBlockIdleFlushDelay, () {
+      _blockIdleTimer = null;
+      if (!_closed && _block != null && _hasBackgroundWork) {
+        _closeOpen();
+      }
+    });
+  }
+
+  void _flushCompletedPlannerBlock() {
+    final block = _block;
+    if (block == null || block.kind != _BlockKind.text || !_hasBackgroundWork) {
+      return;
+    }
+    final step = _mainTranscript.completedTextPlannerStep;
+    final content = _mainTranscript.completedTextPlannerContent;
+    if (step <= _flushedTextPlannerStep || content == null) return;
+    final buffered = block.text.toString().trim();
+    if (buffered.isEmpty) return;
+    if (content.trim() == buffered || content.contains(buffered)) {
+      _flushedTextPlannerStep = step;
+      _closeOpen();
+    }
+  }
+
   final Set<int> _claimedTranscriptSteps = {};
   int _mainTranscriptIsolateOffloadCount = 0;
   int _subagentIsolateOffloadCount = 0;
@@ -1461,6 +1500,7 @@ class AgyTransportCore {
       });
     }
     _watchSubagentTranscript(call.claudeId, convId);
+    _scheduleBgBlockIdleFlush();
   }
 
   void _settleSubagentTask(
@@ -1548,6 +1588,7 @@ class AgyTransportCore {
       if (agyTaskId == null && !isDaemon) continue;
       _registerBgCommand(call, agyTaskId: agyTaskId, logPath: logPath);
     }
+    _flushCompletedPlannerBlock();
   }
 
   void _registerBgCommand(_Call call, {String? agyTaskId, String? logPath}) {
@@ -1581,6 +1622,20 @@ class AgyTransportCore {
     );
     _bgCommands[call.claudeId] = bg;
     if (agyTaskId != null) _agyBgTaskIdToCall[agyTaskId] = call.claudeId;
+    if (!call.done && !call.bgResultSent) {
+      call
+        ..bgResultSent = true
+        ..bgTaskId = taskId;
+      final bgContent = logPath != null
+          ? 'Command running in background with ID: $taskId. '
+                'Output is being written to: $logPath'
+          : 'Command running in background with ID: $taskId.';
+      _result(
+        call,
+        bgContent,
+        structured: {'backgroundTaskId': taskId, 'outputFile': ?logPath},
+      );
+    }
     _emit({
       'type': 'system',
       'subtype': 'task_started',
@@ -1592,7 +1647,27 @@ class AgyTransportCore {
       'stoppable': false,
       'output_file': ?logPath,
     });
+    _scheduleBgBlockIdleFlush();
     _drainSteerableQueued();
+  }
+
+  void _persistBgTaskNotification({
+    required String taskId,
+    required String toolUseId,
+    required String status,
+    String? summary,
+  }) {
+    final safeResult = (summary ?? '').replaceAll('</result>', '<\\/result>');
+    final buf = StringBuffer()
+      ..writeln('<task-notification>')
+      ..writeln('<task-id>$taskId</task-id>')
+      ..writeln('<tool-use-id>$toolUseId</tool-use-id>')
+      ..writeln('<status>$status</status>');
+    if (safeResult.isNotEmpty) {
+      buf.writeln('<result>$safeResult</result>');
+    }
+    buf.write('</task-notification>');
+    _appendUser(buf.toString());
   }
 
   void _settleBgCommand(
@@ -3039,12 +3114,15 @@ class AgyTransportCore {
           ? {'type': 'text_delta', 'text': text}
           : {'type': 'thinking_delta', 'thinking': text, 'timed': true},
     });
+    if (_hasBackgroundWork) _scheduleBgBlockIdleFlush();
   }
 
   /// Ends the text or thought being written: the text kept, the thought
   /// shown only (unsigned, a thought would be turned away by Anthropic's
   /// API as the conversation goes on there).
   void _closeOpen() {
+    _blockIdleTimer?.cancel();
+    _blockIdleTimer = null;
     final block = _block;
     if (block == null) return;
     _block = null;
@@ -3274,20 +3352,38 @@ class AgyTransportCore {
         };
       }
     }
-    _result(
-      call,
-      result.content,
-      isError: result.isError,
-      structured: structured,
-    );
-    if (isMain && call.name == 'Bash') {
-      _settleBgCommand(
-        call.claudeId,
-        status: result.isError ? 'failed' : 'completed',
-        summary: result.content is String ? result.content as String : null,
+    final bgSummary = result.content is String
+        ? result.content as String
+        : null;
+    if (call.bgResultSent) {
+      if (isMain && call.name == 'Bash') {
+        final status = result.isError ? 'failed' : 'completed';
+        _persistBgTaskNotification(
+          taskId: call.bgTaskId ?? call.claudeId,
+          toolUseId: call.claudeId,
+          status: status,
+          summary: bgSummary,
+        );
+        _settleBgCommand(call.claudeId, status: status, summary: bgSummary);
+        _ensureBgCommandPolling();
+      }
+    } else {
+      _result(
+        call,
+        result.content,
+        isError: result.isError,
+        structured: structured,
       );
-      _ensureBgCommandPolling();
-    } else if (isMain &&
+      if (isMain && call.name == 'Bash') {
+        _settleBgCommand(
+          call.claudeId,
+          status: result.isError ? 'failed' : 'completed',
+          summary: bgSummary,
+        );
+        _ensureBgCommandPolling();
+      }
+    }
+    if (isMain &&
         call.acp.name == 'manage_task' &&
         call.acp.input['Action'] == 'kill') {
       final killedId = '${call.acp.input['TaskId'] ?? ''}'.trim();
@@ -3457,13 +3553,22 @@ class AgyTransportCore {
       final content = interrupted
           ? 'The user interrupted this tool call.'
           : call.acp.output ?? '(no output)';
-      _result(call, content, isError: interrupted);
-      if (call.parentToolUseId == null && call.name == 'Bash') {
-        _settleBgCommand(
-          call.claudeId,
-          status: interrupted ? 'stopped' : 'completed',
-          summary: content,
-        );
+      final status = interrupted ? 'stopped' : 'completed';
+      if (call.bgResultSent) {
+        if (call.parentToolUseId == null && call.name == 'Bash') {
+          _persistBgTaskNotification(
+            taskId: call.bgTaskId ?? call.claudeId,
+            toolUseId: call.claudeId,
+            status: status,
+            summary: content,
+          );
+          _settleBgCommand(call.claudeId, status: status, summary: content);
+        }
+      } else {
+        _result(call, content, isError: interrupted);
+        if (call.parentToolUseId == null && call.name == 'Bash') {
+          _settleBgCommand(call.claudeId, status: status, summary: content);
+        }
       }
     }
     if (interrupted) {
@@ -3510,6 +3615,8 @@ class AgyTransportCore {
     _swarmWatcher = null;
     _bgPollTimer?.cancel();
     _bgPollTimer = null;
+    _blockIdleTimer?.cancel();
+    _blockIdleTimer = null;
     _stopAllSubagentWatches();
     _interrupt();
     _dropConnection();
@@ -3575,6 +3682,8 @@ class _Call {
   /// Told as a tool_use; answered with its result.
   bool told = false;
   bool done = false;
+  bool bgResultSent = false;
+  String? bgTaskId;
   bool preHooked = false;
   bool requestsFeedback = false;
   String name = '';
@@ -3624,6 +3733,8 @@ class _MainTranscriptState {
   final List<_MainTranscriptEntry> entries = [];
   final List<({String name, Map<String, Object?> args})> pending = [];
   final List<String> checkpoints = [];
+  int completedTextPlannerStep = -1;
+  String? completedTextPlannerContent;
 
   void reset({String? newPath}) {
     path = newPath;
@@ -3634,6 +3745,8 @@ class _MainTranscriptState {
     entries.clear();
     pending.clear();
     checkpoints.clear();
+    completedTextPlannerStep = -1;
+    completedTextPlannerContent = null;
   }
 
   /// Estimates how many bytes [syncFromFile] would read from disk.
@@ -3756,7 +3869,7 @@ class _MainTranscriptState {
     final type = decoded['type'] as String? ?? '';
     if (type == 'PLANNER_RESPONSE') {
       final calls = decoded['tool_calls'];
-      if (calls is List) {
+      if (calls is List && calls.isNotEmpty) {
         for (final rawCall in calls) {
           if (rawCall is! Map<Object?, Object?>) continue;
           final name = rawCall['name'] as String? ?? '';
@@ -3768,6 +3881,15 @@ class _MainTranscriptState {
             }
           }
           pending.add((name: name, args: args));
+        }
+      } else if (decoded['status'] == 'DONE') {
+        final content = decoded['content'];
+        final step = (decoded['step_index'] as num?)?.toInt() ?? -1;
+        if (content is String &&
+            content.trim().isNotEmpty &&
+            step > completedTextPlannerStep) {
+          completedTextPlannerStep = step;
+          completedTextPlannerContent = content;
         }
       }
     } else if (type == 'GENERIC') {
