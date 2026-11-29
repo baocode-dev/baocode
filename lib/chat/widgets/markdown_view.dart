@@ -276,7 +276,9 @@ class _MarkdownViewState extends State<MarkdownView> {
   /// scrolled out of the history and back (the minimap scrubbed through
   /// it, back and forth) is not parsed again. Its nodes are only read.
   static final Map<String, List<md.Node>> _parsed = {};
-  static const _parsedKept = 160;
+  static const _parsedKept = 480;
+  static const _parsedMaxChars = 2 * 1024 * 1024;
+  static int _parsedChars = 0;
 
   /// [text] parsed, as lately if it was; kept for later if [keep] (not as a
   /// reply streams in: each would be kept a moment, the others pushed out).
@@ -284,9 +286,14 @@ class _MarkdownViewState extends State<MarkdownView> {
     if (_parsed.remove(text) case final nodes?) return _parsed[text] = nodes;
     final nodes = MarkdownView._document.parse(text);
     if (endsInOpenFence(text)) _markWriting(nodes);
-    if (keep) {
+    if (keep && text.length <= _parsedMaxChars ~/ 4) {
       _parsed[text] = nodes;
-      if (_parsed.length > _parsedKept) _parsed.remove(_parsed.keys.first);
+      _parsedChars += text.length;
+      while (_parsed.length > _parsedKept || _parsedChars > _parsedMaxChars) {
+        final oldest = _parsed.keys.first;
+        _parsed.remove(oldest);
+        _parsedChars -= oldest.length;
+      }
     }
     return nodes;
   }
@@ -1100,7 +1107,10 @@ InlineSpan _inline(md.Node node, TextStyle style, MarkdownOptions options) {
         color: AppColors.textPrimary,
       ),
       children: inner(
-        style.copyWith(fontWeight: FontWeight.w600, color: AppColors.textPrimary),
+        style.copyWith(
+          fontWeight: FontWeight.w600,
+          color: AppColors.textPrimary,
+        ),
       ),
     ),
     'em' || 'i' => TextSpan(

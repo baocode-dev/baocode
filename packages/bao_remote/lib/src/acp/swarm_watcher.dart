@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
+import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import 'swarm_model.dart';
@@ -240,6 +242,219 @@ class _CachedWorkerTranscript {
   bool? lastStale;
 }
 
+/// Persistent incremental disk state for one `(brainDir, swarmId)` so
+/// reopening a previously viewed swarm conversation only runs `statSync`
+/// checks instead of re-reading and re-decoding every JSONL log from byte 0.
+class _SwarmDiskState {
+  _FileStamp? membersStamp;
+  DateTime? membersMtime;
+  String title = '';
+  Map<String, Object?>? rawRoster;
+  Set<String> rosterNames = const {};
+  RosterMentionIndex mentionIndex = RosterMentionIndex(const {});
+
+  final _IncrementalJsonlReader boardReader = _IncrementalJsonlReader();
+  final SwarmBoardAccumulator board = SwarmBoardAccumulator();
+
+  _FileStamp? planStamp;
+  SwarmPlan? plan;
+
+  _FileStamp? viewStamp;
+  SwarmOverviewData? overview;
+
+  final Map<String, _CachedWorkerTranscript> workers = {};
+
+  void reset() {
+    membersStamp = null;
+    membersMtime = null;
+    title = '';
+    rawRoster = null;
+    rosterNames = const {};
+    mentionIndex = RosterMentionIndex(const {});
+    boardReader.reset();
+    board.reset();
+    planStamp = null;
+    plan = null;
+    viewStamp = null;
+    overview = null;
+    workers.clear();
+  }
+
+  /// Syncs all swarm files under [brainDir]/[swarmId] incrementally. Returns
+  /// `true` if any on-disk file changed (or disappeared).
+  bool syncFromDisk(String brainDir, String swarmId) {
+    final swarmDirPath = p.join(
+      brainDir,
+      swarmId,
+      '.system_generated',
+      'swarm',
+    );
+    final membersFile = File(p.join(swarmDirPath, 'members.json'));
+    final membersStat = membersFile.statSync();
+    final nextMembersStamp = _stampOf(membersStat);
+    if (nextMembersStamp == null) {
+      if (membersStamp != null) reset();
+      return false;
+    }
+
+    var anyChanged = false;
+    var rosterNamesChanged = false;
+
+    // 1. members.json
+    if (nextMembersStamp != membersStamp) {
+      try {
+        final membersJson = membersFile.readAsStringSync();
+        final decoded = jsonDecode(membersJson);
+        if (decoded is! Map) return false;
+        final parsedMembers = decoded.cast<String, Object?>();
+        final nextTitle = '${parsedMembers['title'] ?? ''}'.trim();
+        final nextRoster = (parsedMembers['members'] as Map? ?? const {})
+            .cast<String, Object?>();
+        final nextNames = nextRoster.keys.toSet();
+        rosterNamesChanged = !_sameStringSet(rosterNames, nextNames);
+        title = nextTitle;
+        rawRoster = nextRoster;
+        if (rosterNamesChanged) {
+          rosterNames = nextNames;
+          mentionIndex = RosterMentionIndex(nextNames);
+        }
+        membersStamp = nextMembersStamp;
+        membersMtime = membersStat.modified;
+        anyChanged = true;
+
+        final activeConvIds = <String>{};
+        for (final entry in nextRoster.values) {
+          if (entry is Map) {
+            final convId = entry['conversation_id'];
+            if (convId is String && convId.isNotEmpty) {
+              activeConvIds.add(convId);
+            }
+          }
+        }
+        workers.removeWhere((convId, _) => !activeConvIds.contains(convId));
+      } on Object {
+        // Half-written members.json; retry next poll.
+        return false;
+      }
+    }
+
+    final roster = rawRoster;
+    if (roster == null || membersMtime == null) return false;
+
+    // 2. board.jsonl
+    final boardFile = File(p.join(swarmDirPath, 'board.jsonl'));
+    if (rosterNamesChanged) {
+      boardReader.reset();
+      board.reset();
+    }
+    try {
+      if (boardReader.sync(
+        boardFile,
+        onReset: board.reset,
+        onCommittedChunk: (chunk) => board.addContent(chunk, mentionIndex),
+      )) {
+        anyChanged = true;
+      }
+    } on FileSystemException {
+      // Being written; retry next poll.
+    }
+
+    // 3. plan.json
+    final planFile = File(p.join(swarmDirPath, 'plan.json'));
+    final nextPlanStamp = _stampOf(planFile.statSync());
+    if (nextPlanStamp != planStamp) {
+      if (nextPlanStamp == null) {
+        plan = null;
+        planStamp = null;
+        anyChanged = true;
+      } else {
+        try {
+          final raw = planFile.readAsStringSync();
+          if (raw.trim().isEmpty) {
+            plan = null;
+          } else if (jsonDecode(raw) case final Map pMap) {
+            plan = SwarmPlan.fromJson(pMap.cast<String, Object?>());
+          }
+          planStamp = nextPlanStamp;
+          anyChanged = true;
+        } on Object {
+          // Ignore half-written plan.json; retry next poll.
+        }
+      }
+    }
+
+    // 4. view.json
+    final viewFile = File(p.join(swarmDirPath, 'view.json'));
+    final nextViewStamp = _stampOf(viewFile.statSync());
+    if (nextViewStamp != viewStamp) {
+      if (nextViewStamp == null) {
+        overview = null;
+        viewStamp = null;
+        anyChanged = true;
+      } else {
+        try {
+          final raw = viewFile.readAsStringSync();
+          if (raw.trim().isEmpty) {
+            overview = null;
+          } else if (jsonDecode(raw) case final Map vMap) {
+            overview = SwarmOverviewData.fromJson(vMap.cast<String, Object?>());
+          }
+          viewStamp = nextViewStamp;
+          anyChanged = true;
+        } on Object {
+          // Ignore half-written view.json; retry next poll.
+        }
+      }
+    }
+
+    // 5. Worker transcripts
+    for (final entry in roster.values) {
+      if (entry is! Map) continue;
+      final convId = entry['conversation_id'];
+      if (convId is! String || convId.isEmpty) continue;
+      final tFile = File(
+        p.join(
+          brainDir,
+          convId,
+          '.system_generated',
+          'logs',
+          'transcript.jsonl',
+        ),
+      );
+      final cached = workers.putIfAbsent(convId, _CachedWorkerTranscript.new);
+      try {
+        if (cached.reader.sync(
+          tFile,
+          onReset: cached.accumulator.reset,
+          onCommittedChunk: cached.accumulator.addContent,
+        )) {
+          // Invalidate cached summary so the watcher rebuilds it with the
+          // current activeSince/stoppedUntil state.
+          cached.summary = null;
+          anyChanged = true;
+        }
+      } on FileSystemException {
+        // Being written; reuse previous summary and retry next poll.
+      }
+    }
+
+    return anyChanged;
+  }
+}
+
+/// Top-level helper for [Isolate.run] to cold-load a swarm's JSONL files off
+/// the UI isolate without capturing [SwarmWatcher] instance state.
+Future<_SwarmDiskState> _loadSwarmDiskStateAsideAsync(
+  String brainDir,
+  String swarmId,
+) => Isolate.run(() => _loadSwarmDiskStateAside(brainDir, swarmId));
+
+_SwarmDiskState _loadSwarmDiskStateAside(String brainDir, String swarmId) {
+  final state = _SwarmDiskState();
+  state.syncFromDisk(brainDir, swarmId);
+  return state;
+}
+
 bool _sameStringSet(Set<String> a, Set<String> b) =>
     a.length == b.length && a.containsAll(b);
 
@@ -256,6 +471,43 @@ class SwarmWatcher {
   });
 
   static const _fsDebounce = Duration(milliseconds: 50);
+
+  /// Bounded process-wide LRU cache of parsed incremental swarm disk states,
+  /// keyed by `(brainDir, swarmId)` so switching conversations does not
+  /// re-read and re-decode unchanged JSONL logs from byte 0.
+  static final Map<String, _SwarmDiskState> _diskCache = {};
+  static const _maxCachedSwarms = 16;
+
+  /// Clears cached incremental disk states (e.g. between tests).
+  @visibleForTesting
+  static void clearDiskCache() => _diskCache.clear();
+
+  static String _cacheKey(String brainDir, String swarmId) =>
+      '$brainDir\x00$swarmId';
+
+  static _SwarmDiskState _acquireDiskState(String brainDir, String swarmId) {
+    final key = _cacheKey(brainDir, swarmId);
+    final existing = _diskCache.remove(key);
+    final state = existing ?? _SwarmDiskState();
+    _diskCache[key] = state;
+    while (_diskCache.length > _maxCachedSwarms) {
+      _diskCache.remove(_diskCache.keys.first);
+    }
+    return state;
+  }
+
+  static void _storeDiskState(
+    String brainDir,
+    String swarmId,
+    _SwarmDiskState state,
+  ) {
+    final key = _cacheKey(brainDir, swarmId);
+    _diskCache.remove(key);
+    _diskCache[key] = state;
+    while (_diskCache.length > _maxCachedSwarms) {
+      _diskCache.remove(_diskCache.keys.first);
+    }
+  }
 
   final String brainDir;
   final String swarmId;
@@ -276,23 +528,7 @@ class SwarmWatcher {
   int _lastPolledStateVersion = -1;
   bool _hasBuiltSnapshot = false;
 
-  _FileStamp? _membersStamp;
-  DateTime? _membersMtime;
-  String _title = '';
-  Map<String, Object?>? _rawRoster;
-  Set<String> _rosterNames = const {};
-  RosterMentionIndex _mentionIndex = RosterMentionIndex(const {});
-
-  final _IncrementalJsonlReader _boardReader = _IncrementalJsonlReader();
-  final SwarmBoardAccumulator _board = SwarmBoardAccumulator();
-
-  _FileStamp? _planStamp;
-  SwarmPlan? _plan;
-
-  _FileStamp? _viewStamp;
-  SwarmOverviewData? _overview;
-
-  final Map<String, _CachedWorkerTranscript> _workers = {};
+  late _SwarmDiskState _disk = _acquireDiskState(brainDir, swarmId);
 
   /// Marks [memberName] as stopped so the UI settles immediately and ignores
   /// any trailing flush written while `session/cancel` unwinds; if the member
@@ -318,6 +554,46 @@ class SwarmWatcher {
     if (_disposed || _timer != null) return;
     _poll();
     _timer = Timer.periodic(pollInterval, (_) => _poll());
+  }
+
+  /// Like [start], but when this swarm has not been parsed in this process yet
+  /// and exists on disk, parses its initial JSONL logs inside [Isolate.run] so
+  /// switching into a large swarm conversation does not stall the UI thread.
+  void startAsync() {
+    if (_disposed || _timer != null) return;
+    if (_disk.membersStamp != null) {
+      _poll();
+      _timer = Timer.periodic(pollInterval, (_) => _poll());
+      return;
+    }
+    final membersFile = File(
+      p.join(brainDir, swarmId, '.system_generated', 'swarm', 'members.json'),
+    );
+    if (!membersFile.existsSync()) {
+      _timer = Timer.periodic(pollInterval, (_) => _poll());
+      return;
+    }
+    _attachDirWatch();
+    final dir = brainDir;
+    final id = swarmId;
+    unawaited(
+      _loadSwarmDiskStateAsideAsync(dir, id).then(
+        (loaded) {
+          if (_disposed) return;
+          if (_disk.membersStamp == null && loaded.membersStamp != null) {
+            _disk = loaded;
+            _storeDiskState(dir, id, loaded);
+          }
+          _poll();
+          _timer ??= Timer.periodic(pollInterval, (_) => _poll());
+        },
+        onError: (Object _) {
+          if (_disposed) return;
+          _poll();
+          _timer ??= Timer.periodic(pollInterval, (_) => _poll());
+        },
+      ),
+    );
   }
 
   void _attachDirWatch() {
@@ -352,156 +628,21 @@ class SwarmWatcher {
     _poll();
   }
 
-  void _resetCaches() {
-    _hasBuiltSnapshot = false;
-    _membersStamp = null;
-    _membersMtime = null;
-    _title = '';
-    _rawRoster = null;
-    _rosterNames = const {};
-    _mentionIndex = RosterMentionIndex(const {});
-    _boardReader.reset();
-    _board.reset();
-    _planStamp = null;
-    _plan = null;
-    _viewStamp = null;
-    _overview = null;
-    _workers.clear();
-  }
-
   void _poll() {
     if (_disposed) return;
-    final swarmDirPath = p.join(
-      brainDir,
-      swarmId,
-      '.system_generated',
-      'swarm',
-    );
-    final membersFile = File(p.join(swarmDirPath, 'members.json'));
-    final membersStat = membersFile.statSync();
-    final nextMembersStamp = _stampOf(membersStat);
-    if (nextMembersStamp == null) {
-      if (_membersStamp != null) _resetCaches();
+    var anyChanged = _lastPolledStateVersion != _stateVersion;
+    if (_disk.syncFromDisk(brainDir, swarmId)) {
+      anyChanged = true;
+    }
+
+    final rawRoster = _disk.rawRoster;
+    final membersMtime = _disk.membersMtime;
+    if (rawRoster == null || membersMtime == null) {
+      _hasBuiltSnapshot = false;
       return;
     }
     _attachDirWatch();
 
-    var anyChanged = _lastPolledStateVersion != _stateVersion;
-    var rosterNamesChanged = false;
-
-    // 1. members.json
-    if (nextMembersStamp != _membersStamp) {
-      try {
-        final membersJson = membersFile.readAsStringSync();
-        final decoded = jsonDecode(membersJson);
-        if (decoded is! Map) return;
-        final parsedMembers = decoded.cast<String, Object?>();
-        final nextTitle = '${parsedMembers['title'] ?? ''}'.trim();
-        final nextRoster = (parsedMembers['members'] as Map? ?? const {})
-            .cast<String, Object?>();
-        final nextNames = nextRoster.keys.toSet();
-        rosterNamesChanged = !_sameStringSet(_rosterNames, nextNames);
-        _title = nextTitle;
-        _rawRoster = nextRoster;
-        if (rosterNamesChanged) {
-          _rosterNames = nextNames;
-          _mentionIndex = RosterMentionIndex(nextNames);
-        }
-        _membersStamp = nextMembersStamp;
-        _membersMtime = membersStat.modified;
-        anyChanged = true;
-
-        // Drop cached transcripts for removed conversations.
-        final activeConvIds = <String>{};
-        for (final entry in nextRoster.values) {
-          if (entry is Map) {
-            final convId = entry['conversation_id'];
-            if (convId is String && convId.isNotEmpty) {
-              activeConvIds.add(convId);
-            }
-          }
-        }
-        _workers.removeWhere((convId, _) => !activeConvIds.contains(convId));
-      } on Object {
-        // Half-written members.json; retry next poll.
-        return;
-      }
-    }
-
-    final rawRoster = _rawRoster;
-    final membersMtime = _membersMtime;
-    if (rawRoster == null || membersMtime == null) return;
-
-    // 2. board.jsonl (incremental append-only read; full re-read only if roster
-    // names changed so @mentions resolve against new members).
-    final boardFile = File(p.join(swarmDirPath, 'board.jsonl'));
-    if (rosterNamesChanged) {
-      _boardReader.reset();
-      _board.reset();
-    }
-    try {
-      if (_boardReader.sync(
-        boardFile,
-        onReset: _board.reset,
-        onCommittedChunk: (chunk) => _board.addContent(chunk, _mentionIndex),
-      )) {
-        anyChanged = true;
-      }
-    } on FileSystemException {
-      // Being written; retry next poll.
-    }
-
-    // 3. plan.json
-    final planFile = File(p.join(swarmDirPath, 'plan.json'));
-    final nextPlanStamp = _stampOf(planFile.statSync());
-    if (nextPlanStamp != _planStamp) {
-      if (nextPlanStamp == null) {
-        _plan = null;
-        _planStamp = null;
-        anyChanged = true;
-      } else {
-        try {
-          final raw = planFile.readAsStringSync();
-          if (raw.trim().isEmpty) {
-            _plan = null;
-          } else if (jsonDecode(raw) case final Map pMap) {
-            _plan = SwarmPlan.fromJson(pMap.cast<String, Object?>());
-          }
-          _planStamp = nextPlanStamp;
-          anyChanged = true;
-        } on Object {
-          // Ignore half-written plan.json; retry next poll.
-        }
-      }
-    }
-
-    // 4. view.json
-    final viewFile = File(p.join(swarmDirPath, 'view.json'));
-    final nextViewStamp = _stampOf(viewFile.statSync());
-    if (nextViewStamp != _viewStamp) {
-      if (nextViewStamp == null) {
-        _overview = null;
-        _viewStamp = null;
-        anyChanged = true;
-      } else {
-        try {
-          final raw = viewFile.readAsStringSync();
-          if (raw.trim().isEmpty) {
-            _overview = null;
-          } else if (jsonDecode(raw) case final Map vMap) {
-            _overview = SwarmOverviewData.fromJson(
-              vMap.cast<String, Object?>(),
-            );
-          }
-          _viewStamp = nextViewStamp;
-          anyChanged = true;
-        } on Object {
-          // Ignore half-written view.json; retry next poll.
-        }
-      }
-    }
-
-    // 5. Worker transcripts (stat-cached + byte-offset incremental read).
     final transcripts = <String, MemberTranscriptSummary>{};
     final stoppedMembers = <String>{};
     for (final MapEntry(key: memberKey, value: entry) in rawRoster.entries) {
@@ -509,32 +650,12 @@ class SwarmWatcher {
       final name = memberKey;
       final convId = entry['conversation_id'];
       if (convId is! String || convId.isEmpty) continue;
-      final tFile = File(
-        p.join(
-          brainDir,
-          convId,
-          '.system_generated',
-          'logs',
-          'transcript.jsonl',
-        ),
-      );
-      final cached = _workers.putIfAbsent(convId, _CachedWorkerTranscript.new);
-      var workerChanged = false;
-      try {
-        workerChanged = cached.reader.sync(
-          tFile,
-          onReset: cached.accumulator.reset,
-          onCommittedChunk: cached.accumulator.addContent,
-        );
-      } on FileSystemException {
-        // Being written; reuse previous summary and retry next poll.
-      }
-
+      final cached = _disk.workers[convId];
       final stopCutoff = _stoppedUntil[name];
-      final mtime = cached.reader.lastMtime;
-      if (!cached.reader.exists || mtime == null) {
+      final mtime = cached?.reader.lastMtime;
+      if (cached == null || !cached.reader.exists || mtime == null) {
         if (stopCutoff != null) stoppedMembers.add(name);
-        if (workerChanged) {
+        if (cached != null && cached.summary != null) {
           cached.summary = null;
           cached.lastStale = null;
           anyChanged = true;
@@ -546,9 +667,7 @@ class SwarmWatcher {
         stoppedMembers.add(name);
       }
       final stale = activeSince != null && mtime.isBefore(activeSince!);
-      if (workerChanged ||
-          cached.summary == null ||
-          cached.lastStale != stale) {
+      if (cached.summary == null || cached.lastStale != stale) {
         cached.summary = cached.accumulator.buildSummary(
           stale: stale,
           trailingLine: cached.reader.trailingLine,
@@ -569,18 +688,18 @@ class SwarmWatcher {
 
     final allowUnwrittenWorking =
         activeSince == null || !membersMtime.isBefore(activeSince!);
-    final effectiveBoard = _board.cloneWithTrailingLine(
-      _boardReader.trailingLine,
-      _mentionIndex,
+    final effectiveBoard = _disk.board.cloneWithTrailingLine(
+      _disk.boardReader.trailingLine,
+      _disk.mentionIndex,
     );
     final snapshot = buildSwarmSnapshotFromParsed(
       swarmId: swarmId,
-      title: _title,
+      title: _disk.title,
       rawRoster: rawRoster,
       board: effectiveBoard,
       brainDir: brainDir,
-      plan: _plan,
-      overview: _overview,
+      plan: _disk.plan,
+      overview: _disk.overview,
       transcripts: transcripts,
       stoppedMembers: stoppedMembers,
       allowUnwrittenWorking: allowUnwrittenWorking,
@@ -627,6 +746,6 @@ class SwarmWatcher {
     _fsDebounceTimer = null;
     unawaited(_fsWatch?.cancel());
     _fsWatch = null;
-    _resetCaches();
+    _hasBuiltSnapshot = false;
   }
 }

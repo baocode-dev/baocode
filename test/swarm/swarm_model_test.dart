@@ -434,6 +434,62 @@ void main() {
       expect(summary.steps.last.detail, 'output 260');
     });
 
+    test('SwarmWatcher.startAsync cold-loads off isolate and reuses cached disk state on reopen', () async {
+      final tmp = await Directory.systemTemp.createTemp('swarm-async-test-');
+      addTearDown(() => tmp.delete(recursive: true));
+      const swarmId = 'swarm-async-coord';
+      final swarmDir = Directory(
+        p.join(tmp.path, swarmId, '.system_generated', 'swarm'),
+      )..createSync(recursive: true);
+      File(p.join(swarmDir.path, 'members.json')).writeAsStringSync(
+        jsonEncode({
+          'title': 'Async Swarm',
+          'members': {
+            'coordinator': {
+              'conversation_id': swarmId,
+              'role': 'coordinator',
+              'phase': 'RUNNING',
+              'wake_mode': 'working',
+              'killed': false,
+            },
+          },
+        }),
+      );
+      File(p.join(swarmDir.path, 'board.jsonl')).writeAsStringSync(
+        '${jsonEncode({'seq': 1, 'agent': 'coordinator', 'text': '@all ready'})}\n',
+      );
+
+      final first = <SwarmSnapshot>[];
+      final ready = Completer<void>();
+      final watcher1 = SwarmWatcher(
+        brainDir: tmp.path,
+        swarmId: swarmId,
+        pollInterval: const Duration(hours: 1),
+        onSnapshot: (snap) {
+          first.add(snap);
+          if (!ready.isCompleted) ready.complete();
+        },
+      )..startAsync();
+      await ready.future.timeout(const Duration(seconds: 5));
+      expect(first, hasLength(1));
+      expect(first.single.title, 'Async Swarm');
+      expect(first.single.messages, hasLength(1));
+      watcher1.dispose();
+
+      // Reopening the same swarm hits the warm disk cache immediately.
+      final reopened = <SwarmSnapshot>[];
+      final watcher2 = SwarmWatcher(
+        brainDir: tmp.path,
+        swarmId: swarmId,
+        pollInterval: const Duration(hours: 1),
+        onSnapshot: reopened.add,
+      )..startAsync();
+      addTearDown(watcher2.dispose);
+      expect(reopened, hasLength(1));
+      expect(reopened.single.title, 'Async Swarm');
+      expect(reopened.single.messages, hasLength(1));
+    });
+
     test('ClaudeTranslator projects swarm workers into native AgentItem, KernelTask, and AgentMessageCard bubbles', () {
       final transcript = Transcript();
       var seq = 0;

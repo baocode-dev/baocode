@@ -19,6 +19,24 @@ import 'image_thumbnails.dart' show ImageMenu, showImagePreview;
 import 'mermaid_theme.dart';
 import '../selection/chat_selection.dart';
 
+typedef _MermaidCacheKey = (
+  String code,
+  bool dark,
+  int background,
+  int foreground,
+  int surface,
+  int surfaceRaised,
+  int accent,
+  int partBorder,
+  int textFaint,
+  String? fontFamily,
+);
+
+typedef _MermaidCachedScene = ({
+  mermaid.RenderScene? scene,
+  mermaid.RenderScene? across,
+});
+
 /// Native, offline Mermaid rendering, with the ordinary code block as fallback.
 /// Shown whole, a right click's menu and its copy are a picture's.
 class MermaidCodeBlock extends StatefulWidget {
@@ -93,19 +111,33 @@ class _MermaidCodeBlockState extends State<MermaidCodeBlock> {
     _pending = Timer(const Duration(milliseconds: 180), () {
       if (!mounted) return;
       setState(() {
-        if (_theme case final theme?) _render(theme);
+        _theme = null;
       });
     });
   }
 
-  void _render(mermaid.MermaidTheme theme) {
+  static const _sceneCacheLimit = 32;
+  static final Map<_MermaidCacheKey, _MermaidCachedScene> _sceneCache = {};
+
+  void _render(mermaid.MermaidTheme theme, _MermaidCacheKey key) {
     _theme = theme;
+    if (_sceneCache.remove(key) case final cached?) {
+      _sceneCache[key] = cached;
+      _scene = cached.scene;
+      _across = cached.across;
+      return;
+    }
     _scene = _layout(widget.code, theme);
     _across = null;
     final size = _scene?.size;
-    if (size == null || size.height <= size.width || size.height < 240) return;
-    if (mermaidAcross(widget.code) case final across?) {
-      _across = _layout(across, theme);
+    if (size != null && size.height > size.width && size.height >= 240) {
+      if (mermaidAcross(widget.code) case final across?) {
+        _across = _layout(across, theme);
+      }
+    }
+    _sceneCache[key] = (scene: _scene, across: _across);
+    if (_sceneCache.length > _sceneCacheLimit) {
+      _sceneCache.remove(_sceneCache.keys.first);
     }
   }
 
@@ -205,6 +237,19 @@ class _MermaidCodeBlockState extends State<MermaidCodeBlock> {
     // The conversation's, which shapes filled "with the background" match.
     final background = colors['editor.background'];
     final foreground = colors['editor.foreground'];
+    final fontFamily = DefaultTextStyle.of(context).style.fontFamily;
+    final cacheKey = (
+      widget.code,
+      colors.dark,
+      background.toARGB32(),
+      foreground.toARGB32(),
+      AppColors.surface.toARGB32(),
+      AppColors.surfaceRaised.toARGB32(),
+      AppColors.accent.toARGB32(),
+      AppColors.partBorder.toARGB32(),
+      AppColors.textFaint.toARGB32(),
+      fontFamily,
+    );
     final theme =
         (colors.dark
                 ? mermaid.MermaidTheme.darkTheme
@@ -223,7 +268,7 @@ class _MermaidCodeBlockState extends State<MermaidCodeBlock> {
               clusterBkg: color(background),
               clusterBorder: color(AppColors.partBorder),
               edgeLabelBackground: color(background),
-              fontFamily: DefaultTextStyle.of(context).style.fontFamily,
+              fontFamily: fontFamily,
               fontSize: 13,
             )
             // A sequence's actors, boxes and notes as a flowchart's nodes.
@@ -250,7 +295,7 @@ class _MermaidCodeBlockState extends State<MermaidCodeBlock> {
         child: ContentImagePlaceholder(aspectRatio: 16 / 9),
       );
     }
-    if (_theme != theme) _render(theme);
+    if (_theme != theme) _render(theme, cacheKey);
     final scene = _scene;
     if (scene == null || _showSource) {
       return MarkdownCodeBlock(

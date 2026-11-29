@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -1732,7 +1733,7 @@ exit 2
             prompted: prompted,
           );
         }
-        final payload = hasGzip ? GZipCodec(level: 6).encode(binary) : binary;
+        final payload = hasGzip ? await _gzipLevel6Aside(binary) : binary;
         if (!hasHeadC) {
           // Rare fallback for hosts without `head -c`.
           await abortProcess();
@@ -2428,3 +2429,11 @@ String? findSsh(Map<String, String> environment) {
   }
   return null;
 }
+
+/// Top-level helper so [SshLauncher.connect] can gzip-compress the remote
+/// server binary inside [Isolate.run] without capturing `connect`'s local
+/// [Process] context.
+Future<List<int>> _gzipLevel6Aside(List<int> bytes) =>
+    Isolate.run(() => _gzipLevel6(bytes));
+
+List<int> _gzipLevel6(List<int> bytes) => GZipCodec(level: 6).encode(bytes);

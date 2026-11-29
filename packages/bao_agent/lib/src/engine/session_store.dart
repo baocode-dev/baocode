@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:path/path.dart' as p;
 
@@ -39,7 +40,30 @@ class SessionStore {
       file: persist ? file : null,
       gitBranch: gitBranch,
     );
-    store._load(file, sidechain: sidechain);
+    store._applyParsed(_parseSessionFile(file, sidechain: sidechain));
+    return store;
+  }
+
+  /// Continues the session kept in [file], parsing the JSONL off the caller's
+  /// isolate so resuming a large transcript does not block the UI thread.
+  static Future<SessionStore> resumeAsync({
+    required String sessionId,
+    required String cwd,
+    required String file,
+    String? gitBranch,
+    bool persist = true,
+    bool sidechain = false,
+  }) async {
+    final parsed = await Isolate.run(
+      () => _parseSessionFile(file, sidechain: sidechain),
+    );
+    final store = SessionStore(
+      sessionId: sessionId,
+      cwd: cwd,
+      file: persist ? file : null,
+      gitBranch: gitBranch,
+    );
+    store._applyParsed(parsed);
     return store;
   }
 
@@ -65,57 +89,10 @@ class SessionStore {
 
   bool contains(String uuid) => _byUuid.containsKey(uuid);
 
-  /// Reads [path]: a session's file, or a subagent's ([sidechain]), whose
-  /// every message is of its side chain.
-  void _load(String path, {bool sidechain = false}) {
-    final entries = <Map<String, Object?>>[];
-    try {
-      for (final line in const LineSplitter().convert(
-        File(path).readAsStringSync(),
-      )) {
-        if (line.trim().isEmpty) continue;
-        try {
-          final decoded = jsonDecode(line);
-          if (decoded is Map) entries.add(decoded.cast<String, Object?>());
-        } on FormatException {
-          continue;
-        }
-      }
-    } on FileSystemException {
-      return;
-    }
-    final indexByUuid = <String, int>{};
-    for (var i = 0; i < entries.length; i++) {
-      final entry = entries[i];
-      if (entry['uuid'] case final String uuid) {
-        _byUuid[uuid] = entry;
-        indexByUuid[uuid] = i;
-      }
-      if (!_kept(entry)) extras.add(entry);
-    }
-    final branch = <Map<String, Object?>>[];
-    final seen = <String>{};
-    int? previousKept(int before) {
-      for (var i = before - 1; i >= 0; i--) {
-        final entry = entries[i];
-        if (_kept(entry) && (sidechain || entry['isSidechain'] != true)) {
-          final uuid = entry['uuid'];
-          if (uuid is String && !seen.contains(uuid)) return i;
-        }
-      }
-      return null;
-    }
-
-    for (var row = previousKept(entries.length); row != null;) {
-      final entry = entries[row];
-      final uuid = entry['uuid'] as String;
-      if (!seen.add(uuid)) break;
-      branch.add(entry);
-      final parent =
-          (entry['parentUuid'] ?? entry['logicalParentUuid']) as String?;
-      row = parent == null ? null : (indexByUuid[parent] ?? previousKept(row));
-    }
-    chain.addAll(branch.reversed.where(_kept));
+  void _applyParsed(_ParsedSession parsed) {
+    _byUuid.addAll(parsed.byUuid);
+    extras.addAll(parsed.extras);
+    chain.addAll(parsed.chain);
   }
 
   /// Whether [entry] is part of the conversation (read back), not a line
@@ -401,3 +378,68 @@ String sidechainFile(String sessionFile, String agentId) => p.join(
   'subagents',
   'agent-$agentId.jsonl',
 );
+
+typedef _ParsedSession = ({
+  Map<String, Map<String, Object?>> byUuid,
+  List<Map<String, Object?>> chain,
+  List<Map<String, Object?>> extras,
+});
+
+/// Reads and resolves [path] into its UUID index, active branch chain, and
+/// non-message extra lines. Top-level so [SessionStore.resumeAsync] can run it
+/// inside [Isolate.run] without capturing instance state.
+_ParsedSession _parseSessionFile(String path, {required bool sidechain}) {
+  final byUuid = <String, Map<String, Object?>>{};
+  final extras = <Map<String, Object?>>[];
+  final chain = <Map<String, Object?>>[];
+  final entries = <Map<String, Object?>>[];
+  try {
+    for (final line in const LineSplitter().convert(
+      File(path).readAsStringSync(),
+    )) {
+      if (line.trim().isEmpty) continue;
+      try {
+        final decoded = jsonDecode(line);
+        if (decoded is Map) entries.add(decoded.cast<String, Object?>());
+      } on FormatException {
+        continue;
+      }
+    }
+  } on FileSystemException {
+    return (byUuid: byUuid, chain: chain, extras: extras);
+  }
+  final indexByUuid = <String, int>{};
+  for (var i = 0; i < entries.length; i++) {
+    final entry = entries[i];
+    if (entry['uuid'] case final String uuid) {
+      byUuid[uuid] = entry;
+      indexByUuid[uuid] = i;
+    }
+    if (!SessionStore._kept(entry)) extras.add(entry);
+  }
+  final branch = <Map<String, Object?>>[];
+  final seen = <String>{};
+  int? previousKept(int before) {
+    for (var i = before - 1; i >= 0; i--) {
+      final entry = entries[i];
+      if (SessionStore._kept(entry) &&
+          (sidechain || entry['isSidechain'] != true)) {
+        final uuid = entry['uuid'];
+        if (uuid is String && !seen.contains(uuid)) return i;
+      }
+    }
+    return null;
+  }
+
+  for (var row = previousKept(entries.length); row != null;) {
+    final entry = entries[row];
+    final uuid = entry['uuid'] as String;
+    if (!seen.add(uuid)) break;
+    branch.add(entry);
+    final parent =
+        (entry['parentUuid'] ?? entry['logicalParentUuid']) as String?;
+    row = parent == null ? null : (indexByUuid[parent] ?? previousKept(row));
+  }
+  chain.addAll(branch.reversed.where(SessionStore._kept));
+  return (byUuid: byUuid, chain: chain, extras: extras);
+}

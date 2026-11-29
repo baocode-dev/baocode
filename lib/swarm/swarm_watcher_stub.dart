@@ -27,12 +27,15 @@ class SwarmWatcher {
   DateTime? activeSince;
   final Duration pollInterval;
 
+  static void clearDiskCache() {}
+
   void markStopped(
     String memberName, [
     Duration grace = const Duration(seconds: 2),
   ]) {}
   void updateActiveSince(DateTime time) {}
   void start() {}
+  void startAsync() {}
   void checkNow() {}
   void dispose() {}
 }
