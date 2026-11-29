@@ -39,7 +39,7 @@ target_include_directories(${PLUGIN_NAME} INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11 xext xdamage xtst xrandr)
+pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11 xext xdamage xtst xrandr xfixes)
 
 find_package(Threads REQUIRED)
 

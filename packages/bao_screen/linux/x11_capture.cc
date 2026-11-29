@@ -5,6 +5,7 @@
 #include <X11/extensions/XTest.h>
 #include <X11/extensions/XShm.h>
 #include <X11/extensions/Xdamage.h>
+#include <X11/extensions/Xfixes.h>
 #include <X11/extensions/Xrandr.h>
 #include <X11/keysym.h>
 #include <poll.h>
@@ -12,6 +13,7 @@
 #include <sys/shm.h>
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstring>
 
@@ -287,8 +289,204 @@ struct X11Capture::Impl {
   bool use_damage = false;
   int damage_event_base = 0;
   Damage damage = None;
+  bool use_xfixes = false;
+  int xfixes_event_base = 0;
+  int last_cursor_x = INT_MIN;
+  int last_cursor_y = INT_MIN;
   bool first_frame = true;
 };
+
+namespace {
+
+bool CursorNearCapture(int x,
+                       int y,
+                       int32_t cap_x,
+                       int32_t cap_y,
+                       int32_t cap_w,
+                       int32_t cap_h) {
+  constexpr int kMargin = 96;
+  return x >= cap_x - kMargin && x < cap_x + cap_w + kMargin &&
+         y >= cap_y - kMargin && y < cap_y + cap_h + kMargin;
+}
+
+bool QueryRootPointer(Display* dpy, Window root, int* out_x, int* out_y) {
+  Window root_ret = None;
+  Window child_ret = None;
+  int rx = 0;
+  int ry = 0;
+  int wx = 0;
+  int wy = 0;
+  unsigned int mask = 0;
+  if (!XQueryPointer(dpy, root, &root_ret, &child_ret, &rx, &ry, &wx, &wy,
+                     &mask)) {
+    return false;
+  }
+  *out_x = rx;
+  *out_y = ry;
+  return true;
+}
+
+void DrawFallbackArrowCursor(XImage* img,
+                             int rel_x,
+                             int rel_y,
+                             bool swap_rb) {
+  // 12x18 standard pointer bitmap: '#' = black outline, 'W' = white fill.
+  static constexpr const char* kArrow[] = {
+      "#...........",
+      "##..........",
+      "#W#.........",
+      "#WW#........",
+      "#WWW#.......",
+      "#WWWW#......",
+      "#WWWWW#.....",
+      "#WWWWWW#....",
+      "#WWWWWWW#...",
+      "#WWWWWWWW#..",
+      "#WWWWWW####.",
+      "#WWW#WW#....",
+      "#WW#.#WW#...",
+      "#W#..#WW#...",
+      "##....#WW#..",
+      "......#WW#..",
+      ".......##...",
+      "............",
+  };
+  constexpr int kH = static_cast<int>(sizeof(kArrow) / sizeof(kArrow[0]));
+  constexpr int kW = 12;
+
+  auto* base = reinterpret_cast<uint8_t*>(img->data);
+  const int stride = img->bytes_per_line;
+  for (int cy = 0; cy < kH; ++cy) {
+    const int dy = rel_y + cy;
+    if (dy < 0 || dy >= img->height) continue;
+    uint8_t* row = base + static_cast<size_t>(dy) * static_cast<size_t>(stride);
+    const char* line = kArrow[cy];
+    for (int cx = 0; cx < kW; ++cx) {
+      const char ch = line[cx];
+      if (ch == '.') continue;
+      const int dx = rel_x + cx;
+      if (dx < 0 || dx >= img->width) continue;
+      const uint8_t v = (ch == 'W') ? 255 : 0;
+      uint8_t* px = row + static_cast<size_t>(dx) * 4;
+      px[0] = v;
+      px[1] = v;
+      px[2] = v;
+      (void)swap_rb;
+    }
+  }
+}
+
+void CompositeCursorOntoImage(Display* dpy,
+                              Window root,
+                              bool use_xfixes,
+                              int32_t cap_x,
+                              int32_t cap_y,
+                              XImage* img,
+                              bool swap_rb,
+                              int* last_cursor_x,
+                              int* last_cursor_y) {
+  if (!dpy || !img || !img->data || img->bits_per_pixel != 32) return;
+
+  if (use_xfixes) {
+    XFixesCursorImage* cur = XFixesGetCursorImage(dpy);
+    if (cur) {
+      *last_cursor_x = cur->x;
+      *last_cursor_y = cur->y;
+
+      bool drew_pixels = false;
+      if (cur->pixels && cur->width > 0 && cur->height > 0) {
+        const int dst_x0 =
+            static_cast<int>(cur->x) - static_cast<int>(cur->xhot) - cap_x;
+        const int dst_y0 =
+            static_cast<int>(cur->y) - static_cast<int>(cur->yhot) - cap_y;
+        const int cw = static_cast<int>(cur->width);
+        const int ch = static_cast<int>(cur->height);
+
+        const int start_x = std::max(0, -dst_x0);
+        const int start_y = std::max(0, -dst_y0);
+        const int end_x = std::min(cw, img->width - dst_x0);
+        const int end_y = std::min(ch, img->height - dst_y0);
+
+        auto* base = reinterpret_cast<uint8_t*>(img->data);
+        const int stride = img->bytes_per_line;
+
+        for (int cy = start_y; cy < end_y; ++cy) {
+          uint8_t* row = base + static_cast<size_t>(dst_y0 + cy) *
+                                    static_cast<size_t>(stride);
+          const unsigned long* src_row = cur->pixels + static_cast<size_t>(cy) *
+                                                           static_cast<size_t>(cw);
+          for (int cx = start_x; cx < end_x; ++cx) {
+            const uint32_t argb =
+                static_cast<uint32_t>(src_row[cx] & 0xFFFFFFFFUL);
+            const uint32_t a = (argb >> 24) & 0xFFU;
+            if (a == 0) continue;
+            drew_pixels = true;
+            const uint32_t sr = (argb >> 16) & 0xFFU;
+            const uint32_t sg = (argb >> 8) & 0xFFU;
+            const uint32_t sb = argb & 0xFFU;
+
+            uint8_t* dst = row + static_cast<size_t>(dst_x0 + cx) * 4;
+            if (a == 255) {
+              if (!swap_rb) {
+                dst[0] = static_cast<uint8_t>(sb);
+                dst[1] = static_cast<uint8_t>(sg);
+                dst[2] = static_cast<uint8_t>(sr);
+              } else {
+                dst[0] = static_cast<uint8_t>(sr);
+                dst[1] = static_cast<uint8_t>(sg);
+                dst[2] = static_cast<uint8_t>(sb);
+              }
+            } else {
+              // XFixes cursor pixels are premultiplied ARGB.
+              const uint32_t inv_a = 255U - a;
+              const uint32_t db = swap_rb ? dst[2] : dst[0];
+              const uint32_t dg = dst[1];
+              const uint32_t dr = swap_rb ? dst[0] : dst[2];
+              const uint32_t out_r =
+                  std::min<uint32_t>(255U, sr + (dr * inv_a + 127U) / 255U);
+              const uint32_t out_g =
+                  std::min<uint32_t>(255U, sg + (dg * inv_a + 127U) / 255U);
+              const uint32_t out_b =
+                  std::min<uint32_t>(255U, sb + (db * inv_a + 127U) / 255U);
+              if (!swap_rb) {
+                dst[0] = static_cast<uint8_t>(out_b);
+                dst[1] = static_cast<uint8_t>(out_g);
+                dst[2] = static_cast<uint8_t>(out_r);
+              } else {
+                dst[0] = static_cast<uint8_t>(out_r);
+                dst[1] = static_cast<uint8_t>(out_g);
+                dst[2] = static_cast<uint8_t>(out_b);
+              }
+            }
+          }
+        }
+      }
+      XFree(cur);
+      if (drew_pixels) return;
+      // Cursor existed in XFixes (might be outside capture bounds or blank);
+      // only draw fallback when cursor is inside bounds and completely empty.
+      if (*last_cursor_x >= cap_x && *last_cursor_x < cap_x + img->width &&
+          *last_cursor_y >= cap_y && *last_cursor_y < cap_y + img->height) {
+        // Check if cursor sprite was genuinely empty/invisible; if so, still
+        // keep pointer visible for remote control usability.
+        DrawFallbackArrowCursor(img, *last_cursor_x - cap_x,
+                                *last_cursor_y - cap_y, swap_rb);
+      }
+      return;
+    }
+  }
+
+  // Fallback when XFixes is unavailable or returned null.
+  int rx = 0;
+  int ry = 0;
+  if (QueryRootPointer(dpy, root, &rx, &ry)) {
+    *last_cursor_x = rx;
+    *last_cursor_y = ry;
+    DrawFallbackArrowCursor(img, rx - cap_x, ry - cap_y, swap_rb);
+  }
+}
+
+}  // namespace
 
 X11Capture::~X11Capture() { Shutdown(); }
 
@@ -420,6 +618,15 @@ bool X11Capture::Initialize(const LinuxDisplayInfo& display,
     }
   }
 
+  // Try XFixes for real hardware cursor compositing and shape-change events.
+  int xfixes_err = 0;
+  if (XFixesQueryExtension(impl->dpy, &impl->xfixes_event_base, &xfixes_err)) {
+    impl->use_xfixes = true;
+    XFixesSelectCursorInput(impl->dpy, impl->root,
+                            XFixesDisplayCursorNotifyMask);
+    XFlush(impl->dpy);
+  }
+
   impl->first_frame = true;
   impl_ = impl;
   return true;
@@ -438,12 +645,41 @@ bool X11Capture::GrabFrameI420(int32_t timeout_ms,
 
   if (impl_->use_damage && !impl_->first_frame && !force_grab) {
     bool damaged = false;
-    while (XPending(impl_->dpy) > 0) {
-      XEvent ev;
-      XNextEvent(impl_->dpy, &ev);
-      if (ev.type == impl_->damage_event_base + XDamageNotify) {
-        damaged = true;
+    bool had_x_damage = false;
+
+    auto drain_events = [&]() {
+      while (XPending(impl_->dpy) > 0) {
+        XEvent ev;
+        XNextEvent(impl_->dpy, &ev);
+        if (ev.type == impl_->damage_event_base + XDamageNotify) {
+          damaged = true;
+          had_x_damage = true;
+        } else if (impl_->use_xfixes &&
+                   ev.type == impl_->xfixes_event_base + XFixesCursorNotify) {
+          damaged = true;
+        }
       }
+    };
+
+    auto check_cursor_moved = [&]() -> bool {
+      int rx = 0;
+      int ry = 0;
+      if (!QueryRootPointer(impl_->dpy, impl_->root, &rx, &ry)) {
+        return false;
+      }
+      if (rx == impl_->last_cursor_x && ry == impl_->last_cursor_y) {
+        return false;
+      }
+      return CursorNearCapture(rx, ry, impl_->cap_x, impl_->cap_y, impl_->cap_w,
+                               impl_->cap_h) ||
+             CursorNearCapture(impl_->last_cursor_x, impl_->last_cursor_y,
+                               impl_->cap_x, impl_->cap_y, impl_->cap_w,
+                               impl_->cap_h);
+    };
+
+    drain_events();
+    if (!damaged && check_cursor_moved()) {
+      damaged = true;
     }
 
     if (!damaged && timeout_ms > 0) {
@@ -451,21 +687,20 @@ bool X11Capture::GrabFrameI420(int32_t timeout_ms,
       pfd.fd = ConnectionNumber(impl_->dpy);
       pfd.events = POLLIN;
       if (poll(&pfd, 1, timeout_ms) > 0 && (pfd.revents & POLLIN)) {
-        while (XPending(impl_->dpy) > 0) {
-          XEvent ev;
-          XNextEvent(impl_->dpy, &ev);
-          if (ev.type == impl_->damage_event_base + XDamageNotify) {
-            damaged = true;
-          }
-        }
+        drain_events();
+      }
+      if (!damaged && check_cursor_moved()) {
+        damaged = true;
       }
     }
 
     if (!damaged) {
       return true;
     }
-    XDamageSubtract(impl_->dpy, impl_->damage, None, None);
-    XFlush(impl_->dpy);
+    if (had_x_damage) {
+      XDamageSubtract(impl_->dpy, impl_->damage, None, None);
+      XFlush(impl_->dpy);
+    }
   } else if (impl_->use_damage) {
     while (XPending(impl_->dpy) > 0) {
       XEvent ev;
@@ -504,6 +739,10 @@ bool X11Capture::GrabFrameI420(int32_t timeout_ms,
   // On little-endian X11, red_mask == 0x00FF0000 is BGRX (swap_rb=false),
   // red_mask == 0x000000FF is RGBX (swap_rb=true).
   const bool swap_rb = (img->red_mask == 0x000000FFUL);
+  CompositeCursorOntoImage(impl_->dpy, impl_->root, impl_->use_xfixes,
+                           impl_->cap_x, impl_->cap_y, img, swap_rb,
+                           &impl_->last_cursor_x, &impl_->last_cursor_y);
+
   ScaleAndConvertBgraToI420(reinterpret_cast<const uint8_t*>(img->data),
                             img->width, img->height, img->bytes_per_line,
                             swap_rb, out_width_, out_height_, out_i420);
