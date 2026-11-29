@@ -160,11 +160,11 @@
 
       /* 5-up Mobile Lightbox */
       const shots = [
-        { src: "/assets/mobile-5.webp", cap: "01 LIVE CHAT" },
-        { src: "/assets/mobile-4.webp", cap: "02 CONTEXT 400K" },
-        { src: "/assets/mobile-3.webp", cap: "03 MODELS & QUOTA" },
-        { src: "/assets/mobile-1.webp", cap: "04 HOST & SSH" },
-        { src: "/assets/mobile-2.webp", cap: "05 REMOTE FILES" }
+        { src: "/assets/mobile-devices.webp", cap: "01 MULTI-DEVICE" },
+        { src: "/assets/mobile-desktop.webp", cap: "02 REMOTE DESKTOP" },
+        { src: "/assets/mobile-chat.webp", cap: "03 LIVE CHAT" },
+        { src: "/assets/mobile-4.webp", cap: "04 CONTEXT 400K" },
+        { src: "/assets/mobile-3.webp", cap: "05 MODELS & QUOTA" }
       ];
       let shotIdx = 0;
       const lb = document.getElementById("lightbox");
