@@ -29,6 +29,8 @@ class AppWindows;
 //   requestAttention          the taskbar button flashes
 //   setBadge (count)          a count over the taskbar button; 0 for none
 //   setTray (state | null)    the system tray icon and its menu, or none
+//   ensureTray                tries to put the tray icon up if missing;
+//                             whether it is up now
 //   pickSound                 a sound file the user picked, or null
 //   quit                      quits as the tray's Quit: the app asks first
 //
@@ -95,6 +97,7 @@ class Attention {
 
   // Adds the icon to the tray, or updates it (its picture and tooltip).
   void ShowIcon();
+  bool EnsureTrayIcon();
   void RemoveIcon();
   void ShowMenu();
 

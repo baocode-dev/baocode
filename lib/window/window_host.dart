@@ -105,6 +105,10 @@ abstract class WindowHost {
   /// Hides [viewId]'s window (the main one, closed).
   Future<void> hide(int viewId);
 
+  /// Minimizes [viewId]'s window, leaving its taskbar button (Windows: fallback
+  /// when closing to tray without a tray icon).
+  Future<void> minimize(int viewId) async {}
+
   /// Whether the main window shows when the app next starts (macOS reads
   /// it before Dart runs).
   Future<void> setMainShownAtLaunch(bool shown);
@@ -266,6 +270,7 @@ class ChannelWindowHost extends WindowHost {
     'leaveFullScreen',
     'focus',
     'hide',
+    'minimize',
     'quit',
     'createStash',
     'showStash',
@@ -324,6 +329,9 @@ class ChannelWindowHost extends WindowHost {
 
   @override
   Future<void> hide(int viewId) => _invoke('hide', viewId);
+
+  @override
+  Future<void> minimize(int viewId) => _invoke('minimize', viewId);
 
   @override
   Future<void> setMainShownAtLaunch(bool shown) =>

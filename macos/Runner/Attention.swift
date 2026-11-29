@@ -63,6 +63,8 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate, NSSoundDelega
     case "setTray":
       setTray(arguments)
       result(nil)
+    case "ensureTray":
+      result(statusItem != nil)
     case "pickSound":
       pickSound(result: result)
     case "quit":

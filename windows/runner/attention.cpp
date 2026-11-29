@@ -719,6 +719,10 @@ void Attention::HandleMethodCall(
     result->Success();
     return;
   }
+  if (method == "ensureTray") {
+    result->Success(flutter::EncodableValue(EnsureTrayIcon()));
+    return;
+  }
   if (method == "quit") {
     Quit();
     result->Success();
@@ -767,11 +771,7 @@ std::optional<LRESULT> Attention::HandleMessage(HWND window, UINT message,
     if (tray_) {
       // Hidden only with the icon up to bring it back: with none (it could
       // not go up), minimized, its taskbar button left (#1107).
-      if (!icon_added_ || !IconThere()) {
-        icon_added_ = false;
-        ShowIcon();
-      }
-      ::ShowWindow(window, icon_added_ ? SW_HIDE : SW_MINIMIZE);
+      ::ShowWindow(window, EnsureTrayIcon() ? SW_HIDE : SW_MINIMIZE);
       return 0;
     }
     return std::nullopt;
@@ -904,7 +904,10 @@ void Attention::ShowIcon() {
     } else {
       const DWORD error = ::GetLastError();
       shown = ::Shell_NotifyIconW(NIM_MODIFY, &data) != FALSE;
-      if (!shown && tray_ && !told_tray_failed_) {
+      if (shown) {
+        data.uVersion = NOTIFYICON_VERSION_4;
+        ::Shell_NotifyIconW(NIM_SETVERSION, &data);
+      } else if (tray_ && !told_tray_failed_) {
         // In events.log, to find why (#1107).
         told_tray_failed_ = true;
         channel_->InvokeMethod(
@@ -924,6 +927,17 @@ void Attention::ShowIcon() {
     ::DestroyIcon(icon_);
   }
   icon_ = icon;
+}
+
+bool Attention::EnsureTrayIcon() {
+  if (!tray_) {
+    return false;
+  }
+  if (!icon_added_ || !IconThere()) {
+    icon_added_ = false;
+    ShowIcon();
+  }
+  return icon_added_;
 }
 
 bool Attention::IconThere() const {
