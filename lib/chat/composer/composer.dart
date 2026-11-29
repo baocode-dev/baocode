@@ -14,6 +14,7 @@ import '../../kernel/kernel_types.dart';
 import '../../keybindings/chat_keybindings.dart';
 import '../../keybindings/key_chord.dart';
 import '../../l10n/l10n.dart';
+import '../../remote/remote_location.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/workbench_theme.dart' show WorkbenchColors, themeColors;
 import '../chat_keys.dart';
@@ -26,6 +27,7 @@ import '../floating/floating_placement.dart';
 import '../floating/floating_registry.dart';
 import '../../diagnostics/input_lag.dart';
 import '../../workspace/window_controls.dart';
+import '../panels/plugin_slot_bar.dart';
 import '../widgets/context_meter.dart';
 import '../widgets/hover_builder.dart';
 import 'composer_caret.dart';
@@ -1812,6 +1814,7 @@ class ChatComposerState extends State<ChatComposer>
     final model = session.models;
     return [
       session,
+      _localPluginProject(session),
       widget.onSubmit == null,
       widget.tapRegionGroupId,
       widget.contextPanelOpen,
@@ -2102,6 +2105,12 @@ class ChatComposerState extends State<ChatComposer>
     );
   }
 
+  String? _localPluginProject(ChatSession session) {
+    final cwd = session.kernelContext.cwd;
+    if (cwd != null && RemoteLocation.isRemote(cwd)) return null;
+    return session.root;
+  }
+
   Widget _buildToolbar() {
     final session = widget.session;
     // Only the dock's composer picks the kernel, and only until it starts.
@@ -2119,100 +2128,122 @@ class ChatComposerState extends State<ChatComposer>
     );
     return Padding(
       padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
-      child: Row(
-        children: [
-          // Takes the room left, so the actions sit at the far end; the
-          // model's label cut short to fit, scrolls when even that does not.
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, constraints) => SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: PickersRow(
-                  maxWidth: constraints.maxWidth,
-                  children: [
-                    if (kernel != null) ...[
-                      ComposerPicker(
-                        options: kernel.options,
-                        selected: kernel.selected,
-                        tapRegionGroupId: widget.tapRegionGroupId,
-                        focusNode: _focusNode,
-                        onSelected: kernel.onSelected,
-                      ),
-                      const SizedBox(width: 2),
-                    ],
-                    if (mode != null) ...[
-                      ComposerPicker(
-                        key: _modePickerKey,
-                        options: mode.options,
-                        selected: mode.selected,
-                        emphasized: true,
-                        tooltip: _hovers.mode,
-                        tapRegionGroupId: widget.tapRegionGroupId,
-                        focusNode: _focusNode,
-                        onSelected: mode.onSelected,
-                      ),
-                      const SizedBox(width: 2),
-                    ],
-                    if (permission != null) ...[
-                      ComposerPicker(
-                        options: [
-                          for (final option in permission.options)
-                            localized(option),
+      child: LayoutBuilder(
+        builder: (layoutContext, toolbarConstraints) {
+          final slotMaxWidth = toolbarConstraints.hasBoundedWidth
+              ? math.max(
+                  0.0,
+                  math.min(
+                    toolbarConstraints.maxWidth * 0.45,
+                    toolbarConstraints.maxWidth - 180,
+                  ),
+                )
+              : null;
+          return Row(
+            children: [
+              // Takes the room left, so the actions sit at the far end; the
+              // model's label cut short to fit, scrolls when even that does not.
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) => SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: PickersRow(
+                      maxWidth: constraints.maxWidth,
+                      children: [
+                        if (kernel != null) ...[
+                          ComposerPicker(
+                            options: kernel.options,
+                            selected: kernel.selected,
+                            tapRegionGroupId: widget.tapRegionGroupId,
+                            focusNode: _focusNode,
+                            onSelected: kernel.onSelected,
+                          ),
+                          const SizedBox(width: 2),
                         ],
-                        selected: localized(permission.selected),
-                        // `context` is the session's here.
-                        title: l10n.composerApprovalTitle(session.kernel.label),
-                        menuWidth: 290,
-                        tapRegionGroupId: widget.tapRegionGroupId,
-                        focusNode: _focusNode,
-                        onSelected: permission.onSelected,
-                      ),
-                      const SizedBox(width: 2),
-                    ],
-                    // With none to pick, one to set up.
-                    if (model != null || session.health.noModel)
-                      SessionModelPicker(
-                        session: session,
-                        pickerKey: _modelPickerKey,
-                        tooltip: _hovers.model,
-                        tapRegionGroupId: widget.tapRegionGroupId,
-                        focusNode: _focusNode,
-                      ),
-                  ],
+                        if (mode != null) ...[
+                          ComposerPicker(
+                            key: _modePickerKey,
+                            options: mode.options,
+                            selected: mode.selected,
+                            emphasized: true,
+                            tooltip: _hovers.mode,
+                            tapRegionGroupId: widget.tapRegionGroupId,
+                            focusNode: _focusNode,
+                            onSelected: mode.onSelected,
+                          ),
+                          const SizedBox(width: 2),
+                        ],
+                        if (permission != null) ...[
+                          ComposerPicker(
+                            options: [
+                              for (final option in permission.options)
+                                localized(option),
+                            ],
+                            selected: localized(permission.selected),
+                            // `context` is the session's here.
+                            title: l10n.composerApprovalTitle(
+                              session.kernel.label,
+                            ),
+                            menuWidth: 290,
+                            tapRegionGroupId: widget.tapRegionGroupId,
+                            focusNode: _focusNode,
+                            onSelected: permission.onSelected,
+                          ),
+                          const SizedBox(width: 2),
+                        ],
+                        // With none to pick, one to set up.
+                        if (model != null || session.health.noModel)
+                          SessionModelPicker(
+                            session: session,
+                            pickerKey: _modelPickerKey,
+                            tooltip: _hovers.model,
+                            tapRegionGroupId: widget.tapRegionGroupId,
+                            focusNode: _focusNode,
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          if (ComposerPolishSetting.current()) ...[
-            _PolishButton(
-              busy: _polishing,
-              enabled: _polishing || _shownBuilt!.polishable,
-              onTap: _polishing ? _cancelPolish : () => unawaited(_polish()),
-            ),
-            const SizedBox(width: 2),
-          ],
-          if ((widget.onToggleContextPanel, context) case (
-            final onToggle?,
-            final usage?,
-          )) ...[
-            ContextMeter(
-              usage: usage,
-              active: widget.contextPanelOpen,
-              // Toggle Context Panel's, which has none by default.
-              tooltip: _hovers.ring,
-              onTap: onToggle,
-            ),
-            const SizedBox(width: 2),
-          ],
-          const SizedBox(width: 2),
-          _SendButton(
-            streaming: _showsStop,
-            enabled: _canSend,
-            onSend: _submit,
-            onStop: () => stopTurn(this.context, session),
-          ),
-        ],
+              const SizedBox(width: 8),
+              if (widget.onSubmit == null)
+                PluginSlotBar(
+                  project: _localPluginProject(session),
+                  maxWidth: slotMaxWidth,
+                ),
+              if (ComposerPolishSetting.current()) ...[
+                _PolishButton(
+                  busy: _polishing,
+                  enabled: _polishing || _shownBuilt!.polishable,
+                  onTap: _polishing
+                      ? _cancelPolish
+                      : () => unawaited(_polish()),
+                ),
+                const SizedBox(width: 2),
+              ],
+              if ((widget.onToggleContextPanel, context) case (
+                final onToggle?,
+                final usage?,
+              )) ...[
+                ContextMeter(
+                  usage: usage,
+                  active: widget.contextPanelOpen,
+                  // Toggle Context Panel's, which has none by default.
+                  tooltip: _hovers.ring,
+                  onTap: onToggle,
+                ),
+                const SizedBox(width: 2),
+              ],
+              const SizedBox(width: 2),
+              _SendButton(
+                streaming: _showsStop,
+                enabled: _canSend,
+                onSend: _submit,
+                onStop: () => stopTurn(this.context, session),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
