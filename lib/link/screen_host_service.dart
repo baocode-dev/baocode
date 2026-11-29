@@ -249,7 +249,9 @@ class ScreenHostService extends ChangeNotifier {
     final wrote = await host.writeClipboard(text);
     if (wrote && paste) {
       final perms = _permissions ?? await refreshPermissions();
-      if (perms.input && allowControl) {
+      if (perms.input &&
+          allowControl &&
+          !(_activeSession?.localInputActive ?? false)) {
         await host.injectInputEvent(
           const ShortcutEvent(shortcut: ScreenShortcut.paste),
         );
@@ -546,11 +548,13 @@ class _ActiveScreenSession {
   StreamSubscription<EncodedVideoFrame>? _framesSub;
   StreamSubscription<Uint8List>? _incomingSub;
   StreamSubscription<LinkPath>? _pathsSub;
+  StreamSubscription<bool>? _localInputSub;
 
   int _seq = 0;
   int _lastWidth = 0;
   int _lastHeight = 0;
   bool _idrRequestedWhileIdle = false;
+  bool _localInputActive = false;
   bool _closed = false;
   Future<void>? _closing;
 
@@ -558,6 +562,8 @@ class _ActiveScreenSession {
   /// (milliseconds) for RTT calculation from `FrameAckPacket`.
   final Map<int, int> _sentAtMs = {};
   final Stopwatch _clock = Stopwatch()..start();
+
+  bool get localInputActive => _localInputActive;
 
   bool get canControlNow =>
       service.allowView &&
@@ -575,8 +581,18 @@ class _ActiveScreenSession {
       onDone: () => unawaited(close()),
     );
     _pathsSub = peer.connection.paths.listen(_onPathChanged);
+    _localInputSub = host.localInputYielding.listen(
+      _onLocalInputYieldChanged,
+      onError: (Object _) {},
+    );
     unawaited(channel.done.then((_) => close()));
     unawaited(peer.done.then((_) => close()));
+  }
+
+  void _onLocalInputYieldChanged(bool active) {
+    if (_closed || _localInputActive == active) return;
+    _localInputActive = active;
+    sendStatus();
   }
 
   void onPermissionsOrPolicyChanged() {
@@ -670,6 +686,9 @@ class _ActiveScreenSession {
     switch (packet) {
       case InputEventPacket(:final event):
         if (canControlNow) {
+          if (_localInputActive && !_isReleaseOnlyEvent(event)) {
+            break;
+          }
           unawaited(host.injectInput(event.toNativePayload()));
         }
       case StreamConfigPacket(:final config):
@@ -744,6 +763,7 @@ class _ActiveScreenSession {
       activeDisplay: activeDisplay.id,
       locked: locked,
       canControl: canControlNow,
+      localInputActive: _localInputActive,
       mode: rateController.mode,
       stats: ScreenStreamStats(
         fps: rateController.currentProfile.fps.toDouble(),
@@ -766,12 +786,16 @@ class _ActiveScreenSession {
       final framesSub = _framesSub;
       final incomingSub = _incomingSub;
       final pathsSub = _pathsSub;
+      final localInputSub = _localInputSub;
       _framesSub = null;
       _incomingSub = null;
       _pathsSub = null;
+      _localInputSub = null;
+      _localInputActive = false;
       unawaited(framesSub?.cancel());
       unawaited(incomingSub?.cancel());
       unawaited(pathsSub?.cancel());
+      unawaited(localInputSub?.cancel());
       unawaited(channel.close());
       try {
         await host.stopCapture();
@@ -782,6 +806,11 @@ class _ActiveScreenSession {
     }();
     return _closing = future;
   }
+
+  static bool _isReleaseOnlyEvent(ScreenInputEvent event) => switch (event) {
+    KeyCodeEvent(:final down) => !down,
+    _ => false,
+  };
 
   static ScreenDisplay? _findDisplay(List<ScreenDisplay> displays, int id) {
     for (final d in displays) {

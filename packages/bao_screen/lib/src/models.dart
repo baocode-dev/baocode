@@ -433,6 +433,7 @@ class ScreenHostStatus {
     required this.activeDisplay,
     this.locked = false,
     this.canControl = false,
+    this.localInputActive = false,
     this.stats,
     this.cursor,
     this.mode,
@@ -442,6 +443,11 @@ class ScreenHostStatus {
   final int activeDisplay;
   final bool locked;
   final bool canControl;
+
+  /// Whether the local desktop user recently moved the mouse or pressed a key,
+  /// causing remote input injection to yield temporarily.
+  final bool localInputActive;
+
   final ScreenStreamStats? stats;
   final ScreenCursorState? cursor;
   final ScreenMode? mode;
@@ -461,6 +467,7 @@ class ScreenHostStatus {
       activeDisplay: (map['activeDisplay'] as num?)?.toInt() ?? 0,
       locked: map['locked'] as bool? ?? false,
       canControl: map['canControl'] as bool? ?? false,
+      localInputActive: map['localInputActive'] as bool? ?? false,
       stats: rawStats is Map ? ScreenStreamStats.fromJson(rawStats) : null,
       cursor: rawCursor is Map ? ScreenCursorState.fromJson(rawCursor) : null,
       mode: rawMode == null ? null : ScreenMode.fromName(rawMode),
@@ -472,6 +479,7 @@ class ScreenHostStatus {
     'activeDisplay': activeDisplay,
     'locked': locked,
     'canControl': canControl,
+    if (localInputActive) 'localInputActive': true,
     if (stats != null) 'stats': stats!.toJson(),
     if (cursor != null) 'cursor': cursor!.toJson(),
     if (mode != null) 'mode': mode!.name,
@@ -482,6 +490,7 @@ class ScreenHostStatus {
     int? activeDisplay,
     bool? locked,
     bool? canControl,
+    bool? localInputActive,
     ScreenStreamStats? stats,
     ScreenCursorState? cursor,
     ScreenMode? mode,
@@ -491,6 +500,7 @@ class ScreenHostStatus {
       activeDisplay: activeDisplay ?? this.activeDisplay,
       locked: locked ?? this.locked,
       canControl: canControl ?? this.canControl,
+      localInputActive: localInputActive ?? this.localInputActive,
       stats: stats ?? this.stats,
       cursor: cursor ?? this.cursor,
       mode: mode ?? this.mode,
@@ -504,6 +514,7 @@ class ScreenHostStatus {
       other.activeDisplay == activeDisplay &&
       other.locked == locked &&
       other.canControl == canControl &&
+      other.localInputActive == localInputActive &&
       other.stats == stats &&
       other.cursor == cursor &&
       other.mode == mode;
@@ -514,6 +525,7 @@ class ScreenHostStatus {
     activeDisplay,
     locked,
     canControl,
+    localInputActive,
     stats,
     cursor,
     mode,

@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 
 #include "mf_h264_encoder.h"
@@ -20,8 +22,14 @@ constexpr char kDecodeFrameChannelName[] =
     "dev.baocode.bao_screen/decode_frame";
 
 constexpr UINT kWmDrainEncodedFrames = WM_APP + 0x201;
+constexpr UINT kWmLocalInputYield = WM_APP + 0x202;
+constexpr UINT_PTR kTimerLocalYieldCheck = 0xBA01;
+constexpr uint64_t kLocalYieldDurationMs = 3000;
+constexpr int32_t kMouseMoveJitterPx = 4;
 constexpr wchar_t kMsgWindowClassName[] = L"BaoScreenMsgWindowClass";
 constexpr size_t kMaxPendingFrames = 4;
+
+std::atomic<BaoScreenPlugin*> g_active_hook_owner{nullptr};
 
 int32_t GetIntArg(const flutter::EncodableMap& map,
                   const char* key,
@@ -125,6 +133,7 @@ BaoScreenPlugin::BaoScreenPlugin(flutter::PluginRegistrarWindows* registrar)
 }
 
 BaoScreenPlugin::~BaoScreenPlugin() {
+  StopLocalInputMonitor(/*notify_dart=*/false);
   StopCaptureInternal();
 
   if (messenger_) {
@@ -192,7 +201,233 @@ LRESULT CALLBACK BaoScreenPlugin::MessageWndProc(HWND hwnd,
     self->DrainEncodedFramesOnUiThread();
     return 0;
   }
+  if (self && msg == kWmLocalInputYield) {
+    self->OnLocalYieldMessage(wparam != 0);
+    return 0;
+  }
+  if (self && msg == WM_TIMER && wparam == kTimerLocalYieldCheck) {
+    self->OnLocalYieldTimer();
+    return 0;
+  }
   return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+LRESULT CALLBACK BaoScreenPlugin::LowLevelMouseProc(int n_code,
+                                                    WPARAM wparam,
+                                                    LPARAM lparam) {
+  if (n_code == HC_ACTION && lparam != 0) {
+    auto* self = g_active_hook_owner.load(std::memory_order_acquire);
+    if (self) {
+      const auto* info = reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
+      if (info->dwExtraInfo == static_cast<ULONG_PTR>(kBaoInjectExtraInfo)) {
+        // Keep move anchor synced with our own synthetic pointer moves so a
+        // subsequent tiny physical sensor jitter does not look like a jump.
+        self->hook_anchor_x_.store(info->pt.x, std::memory_order_relaxed);
+        self->hook_anchor_y_.store(info->pt.y, std::memory_order_relaxed);
+        self->hook_anchor_valid_.store(true, std::memory_order_release);
+      } else {
+        if (wparam == WM_MOUSEMOVE) {
+          if (!self->hook_anchor_valid_.load(std::memory_order_acquire)) {
+            self->hook_anchor_x_.store(info->pt.x, std::memory_order_relaxed);
+            self->hook_anchor_y_.store(info->pt.y, std::memory_order_relaxed);
+            self->hook_anchor_valid_.store(true, std::memory_order_release);
+          } else {
+            const int32_t px = static_cast<int32_t>(info->pt.x);
+            const int32_t py = static_cast<int32_t>(info->pt.y);
+            const int32_t dx = std::abs(
+                px - self->hook_anchor_x_.load(std::memory_order_relaxed));
+            const int32_t dy = std::abs(
+                py - self->hook_anchor_y_.load(std::memory_order_relaxed));
+            if (dx >= kMouseMoveJitterPx || dy >= kMouseMoveJitterPx) {
+              self->hook_anchor_x_.store(px, std::memory_order_relaxed);
+              self->hook_anchor_y_.store(py, std::memory_order_relaxed);
+              self->OnLocalInputDetectedFromHook();
+            }
+          }
+        } else if (wparam == WM_LBUTTONDOWN || wparam == WM_RBUTTONDOWN ||
+                   wparam == WM_MBUTTONDOWN || wparam == WM_XBUTTONDOWN ||
+                   wparam == WM_MOUSEWHEEL || wparam == WM_MOUSEHWHEEL) {
+          self->OnLocalInputDetectedFromHook();
+        }
+      }
+    }
+  }
+  return CallNextHookEx(nullptr, n_code, wparam, lparam);
+}
+
+LRESULT CALLBACK BaoScreenPlugin::LowLevelKeyboardProc(int n_code,
+                                                       WPARAM wparam,
+                                                       LPARAM lparam) {
+  if (n_code == HC_ACTION && lparam != 0 &&
+      (wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN)) {
+    auto* self = g_active_hook_owner.load(std::memory_order_acquire);
+    if (self) {
+      const auto* info = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lparam);
+      if (info->dwExtraInfo != static_cast<ULONG_PTR>(kBaoInjectExtraInfo)) {
+        self->OnLocalInputDetectedFromHook();
+      }
+    }
+  }
+  return CallNextHookEx(nullptr, n_code, wparam, lparam);
+}
+
+void BaoScreenPlugin::OnLocalInputDetectedFromHook() {
+  last_local_input_ms_.store(GetTickCount64(), std::memory_order_release);
+  if (!local_yield_active_.exchange(true, std::memory_order_acq_rel)) {
+    if (msg_hwnd_) {
+      PostMessageW(msg_hwnd_, kWmLocalInputYield, 1, 0);
+    }
+  }
+}
+
+void BaoScreenPlugin::StartLocalInputMonitor() {
+  StopLocalInputMonitor();
+
+  POINT pt = {};
+  if (GetCursorPos(&pt)) {
+    hook_anchor_x_.store(pt.x, std::memory_order_relaxed);
+    hook_anchor_y_.store(pt.y, std::memory_order_relaxed);
+    hook_anchor_valid_.store(true, std::memory_order_release);
+  } else {
+    hook_anchor_valid_.store(false, std::memory_order_release);
+  }
+  last_local_input_ms_.store(0, std::memory_order_release);
+  local_yield_active_.store(false, std::memory_order_release);
+  local_yield_notified_ = false;
+  g_active_hook_owner.store(this, std::memory_order_release);
+
+  std::mutex ready_mu;
+  std::condition_variable ready_cv;
+  bool ready = false;
+
+  input_hook_thread_ = std::thread([this, &ready_mu, &ready_cv, &ready]() {
+    MSG msg = {};
+    // Force message queue creation before signaling thread readiness.
+    PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+    input_hook_thread_id_.store(GetCurrentThreadId(),
+                                std::memory_order_release);
+
+    HHOOK mouse_hook = SetWindowsHookExW(
+        WH_MOUSE_LL, &BaoScreenPlugin::LowLevelMouseProc, nullptr, 0);
+    HHOOK kb_hook = SetWindowsHookExW(
+        WH_KEYBOARD_LL, &BaoScreenPlugin::LowLevelKeyboardProc, nullptr, 0);
+
+    {
+      std::lock_guard<std::mutex> lk(ready_mu);
+      ready = true;
+    }
+    ready_cv.notify_one();
+
+    if (mouse_hook || kb_hook) {
+      while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+      }
+    }
+
+    if (mouse_hook) UnhookWindowsHookEx(mouse_hook);
+    if (kb_hook) UnhookWindowsHookEx(kb_hook);
+  });
+
+  std::unique_lock<std::mutex> lk(ready_mu);
+  ready_cv.wait(lk, [&]() { return ready; });
+}
+
+void BaoScreenPlugin::StopLocalInputMonitor(bool notify_dart) {
+  BaoScreenPlugin* expected = this;
+  g_active_hook_owner.compare_exchange_strong(expected, nullptr,
+                                              std::memory_order_acq_rel);
+
+  const DWORD tid = input_hook_thread_id_.exchange(0, std::memory_order_acq_rel);
+  if (tid != 0) {
+    PostThreadMessageW(tid, WM_QUIT, 0, 0);
+  }
+  if (input_hook_thread_.joinable()) {
+    input_hook_thread_.join();
+  }
+  if (msg_hwnd_) {
+    KillTimer(msg_hwnd_, kTimerLocalYieldCheck);
+  }
+  input_injector_.ReleaseHeldButtons();
+  local_yield_active_.store(false, std::memory_order_release);
+  last_local_input_ms_.store(0, std::memory_order_release);
+  hook_anchor_valid_.store(false, std::memory_order_release);
+  if (local_yield_notified_) {
+    local_yield_notified_ = false;
+    if (notify_dart) {
+      NotifyLocalInputYieldToDart(false);
+    }
+  }
+}
+
+bool BaoScreenPlugin::IsLocalInputYielding() const {
+  if (!local_yield_active_.load(std::memory_order_acquire)) {
+    return false;
+  }
+  const uint64_t last = last_local_input_ms_.load(std::memory_order_acquire);
+  const uint64_t now = GetTickCount64();
+  return now >= last && (now - last) < kLocalYieldDurationMs;
+}
+
+void BaoScreenPlugin::OnLocalYieldMessage(bool active) {
+  if (!capture_running_.load()) return;
+  if (active) {
+    input_injector_.ReleaseHeldButtons();
+    if (msg_hwnd_) {
+      SetTimer(msg_hwnd_, kTimerLocalYieldCheck, 400, nullptr);
+    }
+    if (!local_yield_notified_) {
+      local_yield_notified_ = true;
+      NotifyLocalInputYieldToDart(true);
+    }
+  }
+}
+
+void BaoScreenPlugin::OnLocalYieldTimer() {
+  if (!capture_running_.load()) {
+    if (msg_hwnd_) KillTimer(msg_hwnd_, kTimerLocalYieldCheck);
+    local_yield_active_.store(false, std::memory_order_release);
+    if (local_yield_notified_) {
+      local_yield_notified_ = false;
+      NotifyLocalInputYieldToDart(false);
+    }
+    return;
+  }
+
+  const uint64_t now = GetTickCount64();
+  const uint64_t last = last_local_input_ms_.load(std::memory_order_acquire);
+  if (now >= last && (now - last) < kLocalYieldDurationMs) {
+    return;
+  }
+
+  // Clear yield flag and re-check to close any race with a concurrent hook
+  // event arriving right at expiration.
+  local_yield_active_.store(false, std::memory_order_release);
+  const uint64_t recheck =
+      last_local_input_ms_.load(std::memory_order_acquire);
+  const uint64_t now2 = GetTickCount64();
+  if (recheck != last && now2 >= recheck &&
+      (now2 - recheck) < kLocalYieldDurationMs) {
+    local_yield_active_.store(true, std::memory_order_release);
+    return;
+  }
+
+  if (msg_hwnd_) {
+    KillTimer(msg_hwnd_, kTimerLocalYieldCheck);
+  }
+  if (local_yield_notified_) {
+    local_yield_notified_ = false;
+    NotifyLocalInputYieldToDart(false);
+  }
+}
+
+void BaoScreenPlugin::NotifyLocalInputYieldToDart(bool active) {
+  if (!control_channel_) return;
+  flutter::EncodableMap args;
+  args[flutter::EncodableValue("active")] = flutter::EncodableValue(active);
+  control_channel_->InvokeMethod(
+      "onLocalInputYield",
+      std::make_unique<flutter::EncodableValue>(std::move(args)));
 }
 
 void BaoScreenPlugin::PostEncodedFrameToUiThread(std::vector<uint8_t> packet,
@@ -329,6 +564,8 @@ bool BaoScreenPlugin::StartCaptureInternal(const CaptureConfig& cfg,
 
   const WinDisplayInfo target_display = *target;
 
+  StartLocalInputMonitor();
+
   std::lock_guard<std::mutex> lock(capture_mutex_);
   capture_thread_ = std::thread([this, resolved, target_display]() {
     CaptureLoop(resolved, target_display);
@@ -338,6 +575,7 @@ bool BaoScreenPlugin::StartCaptureInternal(const CaptureConfig& cfg,
 
 void BaoScreenPlugin::StopCaptureInternal() {
   capture_running_.store(false);
+  StopLocalInputMonitor();
   std::thread to_join;
   {
     std::lock_guard<std::mutex> lock(capture_mutex_);
@@ -689,7 +927,8 @@ void BaoScreenPlugin::HandleMethodCall(
       cached_displays_ = displays;
     }
 
-    const bool ok = input_injector_.Inject(bytes->data(), bytes->size(), displays);
+    const bool ok = input_injector_.Inject(
+        bytes->data(), bytes->size(), displays, IsLocalInputYielding());
     result->Success(flutter::EncodableValue(ok));
     return;
   }

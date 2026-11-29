@@ -67,6 +67,20 @@ class BaoScreenPlugin : public flutter::Plugin {
                                          WPARAM wparam,
                                          LPARAM lparam);
 
+  void StartLocalInputMonitor();
+  void StopLocalInputMonitor(bool notify_dart = true);
+  bool IsLocalInputYielding() const;
+  void OnLocalInputDetectedFromHook();
+  void OnLocalYieldMessage(bool active);
+  void OnLocalYieldTimer();
+  void NotifyLocalInputYieldToDart(bool active);
+  static LRESULT CALLBACK LowLevelMouseProc(int n_code,
+                                            WPARAM wparam,
+                                            LPARAM lparam);
+  static LRESULT CALLBACK LowLevelKeyboardProc(int n_code,
+                                               WPARAM wparam,
+                                               LPARAM lparam);
+
   HWND GetFlutterViewHwnd() const;
 
   flutter::PluginRegistrarWindows* registrar_ = nullptr;
@@ -86,6 +100,16 @@ class BaoScreenPlugin : public flutter::Plugin {
   std::atomic<int32_t> target_bitrate_kbps_{1500};
   std::atomic<bool> bitrate_dirty_{false};
   CaptureConfig active_config_;
+
+  // Local-first input yield monitor (runs only while capture is active).
+  std::thread input_hook_thread_;
+  std::atomic<DWORD> input_hook_thread_id_{0};
+  std::atomic<uint64_t> last_local_input_ms_{0};
+  std::atomic<bool> local_yield_active_{false};
+  std::atomic<bool> hook_anchor_valid_{false};
+  std::atomic<int32_t> hook_anchor_x_{0};
+  std::atomic<int32_t> hook_anchor_y_{0};
+  bool local_yield_notified_ = false;
 
   std::mutex displays_mutex_;
   std::vector<WinDisplayInfo> cached_displays_;
