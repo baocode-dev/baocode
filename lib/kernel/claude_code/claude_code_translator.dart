@@ -325,6 +325,19 @@ class ClaudeTranslator {
   /// When each swarm worker was first seen active, by worker item id.
   final Map<String, DateTime> _swarmStartedAt = {};
 
+  /// Highest board sequence seen in replayed swarm history: live `swarm_update`
+  /// snapshots skip older board posts so resuming a session never appends
+  /// earlier pages' posts at the bottom of the chat.
+  int _swarmHistoryMaxSeq = 0;
+
+  /// Non-coordinator worker names present in replayed swarm history: live
+  /// `swarm_update` snapshots do not append idle historical workers at the
+  /// bottom when their `Swarm(action: add)` lived on an earlier page.
+  final Set<String> _swarmHistoryWorkers = {};
+
+  /// Board message sequences already emitted into the main transcript.
+  final Set<int> _emittedSwarmMsgSeqs = {};
+
   /// The card of each skill run from a slash command in a subagent of its
   /// own (`context: fork`), by the id its messages give as their parent
   /// (`forked-command-<name>`): no call started it (see [_forkedSkill]).
@@ -2752,7 +2765,7 @@ class ClaudeTranslator {
         TerminalItem(
           command: _string(tool.input['command']) ?? '',
           description: _string(tool.input['description']),
-          output: summary ?? '',
+          output: _tail(summary ?? ''),
           status: status,
           background: true,
           startedAt: tool.startedAt,
@@ -2764,13 +2777,294 @@ class ClaudeTranslator {
 
   void _reportTasks() => emit(TasksReported(nextSeq(), [..._tasks.values]));
 
+  /// Records the high-water mark of a replayed [SwarmSnapshot] so subsequent
+  /// live `swarm_update` snapshots after resuming a session do not re-append
+  /// historical workers or board posts at the end of the conversation.
+  void recordSwarmHistory(SwarmSnapshot snapshot) {
+    for (final member in snapshot.members) {
+      if (member.role != SwarmMemberRole.coordinator) {
+        _swarmHistoryWorkers.add(member.name);
+      }
+    }
+    for (final msg in snapshot.messages) {
+      if (msg.seq > _swarmHistoryMaxSeq) _swarmHistoryMaxSeq = msg.seq;
+    }
+  }
+
+  /// Emits a single non-brief worker board post into the main conversation if
+  /// not already emitted.
+  bool emitSwarmMessage(String swarmId, SwarmMessage msg) {
+    if (msg.isBrief || msg.agent == 'coordinator' || msg.text.trim().isEmpty) {
+      return false;
+    }
+    if (!_emittedSwarmMsgSeqs.add(msg.seq)) return false;
+    _put(
+      'swarm-msg:$swarmId:${msg.seq}',
+      UserMessageItem(
+        text: msg.text.trim(),
+        sentAt: msg.timestamp,
+        fromAgent: '@${msg.agent}',
+      ),
+    );
+    return true;
+  }
+
+  static final _boardResultSeqPattern = RegExp(r'"seq"\s*:\s*(\d+)');
+
+  /// Replays a history page of [entries] while interleaving [swarm] worker
+  /// board posts at their chronological positions and populating in-page
+  /// worker cards without appending earlier pages' swarm items at the bottom.
+  ///
+  /// Returns the earliest entry UTC timestamp seen in [entries], if any.
+  DateTime? replayEntriesWithSwarm(
+    List<Map<String, Object?>> entries, {
+    SwarmSnapshot? swarm,
+    DateTime? pageEndUtc,
+    bool hasEarlier = false,
+    Set<int>? emittedSwarmSeqs,
+    Set<String>? seenSwarmWorkers,
+    void Function(Map<String, Object?> entry)? onEntry,
+  }) {
+    DateTime? pageStartUtc;
+    DateTime? pageLastUtc;
+    for (final line in entries) {
+      final ts = _entryTimestampUtc(line);
+      if (ts != null) {
+        pageStartUtc ??= ts;
+        pageLastUtc = ts;
+      }
+    }
+
+    if (swarm == null) {
+      for (final line in entries) {
+        onEntry?.call(line);
+        translate(line);
+      }
+      return pageStartUtc;
+    }
+
+    recordSwarmHistory(swarm);
+    final seenSeqs = emittedSwarmSeqs ?? <int>{};
+
+    // Pages with no entry timestamps at all (e.g. minimal fixtures) fall back
+    // to emitting swarm items only on the earliest page so nothing is appended
+    // across paged boundaries.
+    if (pageStartUtc == null) {
+      for (final line in entries) {
+        onEntry?.call(line);
+        translate(line);
+      }
+      applySwarm(
+        swarm,
+        createMissingWorkers: !hasEarlier,
+        emitBoardMessages: !hasEarlier,
+      );
+      if (!hasEarlier) {
+        for (final msg in swarm.messages) {
+          if (!msg.isBrief &&
+              msg.agent != 'coordinator' &&
+              msg.text.trim().isNotEmpty) {
+            seenSeqs.add(msg.seq);
+          }
+        }
+      }
+      return null;
+    }
+
+    final timeOffset = _estimateBoardTimeOffset(entries, swarm);
+    DateTime? adjustedTime(SwarmMessage msg) =>
+        msg.timestamp?.toUtc().add(timeOffset);
+
+    final pending = <SwarmMessage>[
+      for (final msg in swarm.messages)
+        if (!msg.isBrief &&
+            msg.agent != 'coordinator' &&
+            msg.text.trim().isNotEmpty &&
+            !seenSeqs.contains(msg.seq))
+          if (adjustedTime(msg) case final ts?)
+            if ((!hasEarlier || !ts.isBefore(pageStartUtc)) &&
+                (pageEndUtc == null || ts.isBefore(pageEndUtc)))
+              msg
+            else if (!hasEarlier)
+              msg,
+    ]..sort((a, b) => a.seq.compareTo(b.seq));
+
+    void flushEligible({DateTime? upToUtc, int? upToSeq}) {
+      if (pending.isEmpty) return;
+      final remaining = <SwarmMessage>[];
+      for (final msg in pending) {
+        final ts = adjustedTime(msg);
+        final byTime = upToUtc != null && ts != null && !ts.isAfter(upToUtc);
+        final bySeq = upToSeq != null && msg.seq <= upToSeq;
+        if (byTime || bySeq) {
+          if (emitSwarmMessage(swarm.swarmId, msg)) {
+            seenSeqs.add(msg.seq);
+          }
+        } else {
+          remaining.add(msg);
+        }
+      }
+      pending
+        ..clear()
+        ..addAll(remaining);
+    }
+
+    final swarmBoardToolIds = <String>{};
+    for (final line in entries) {
+      final entryTs = _entryTimestampUtc(line);
+      final anchorSeq = _swarmBoardAnchorSeq(line, swarmBoardToolIds);
+      flushEligible(upToUtc: entryTs, upToSeq: anchorSeq);
+      onEntry?.call(line);
+      translate(line);
+    }
+
+    // Flush any remaining messages strictly after the last entry in this page
+    // (still within [pageStartUtc, pageEndUtc)), or timeless posts on the
+    // earliest page.
+    for (final msg in pending) {
+      final ts = adjustedTime(msg);
+      if (ts == null && !hasEarlier) {
+        if (emitSwarmMessage(swarm.swarmId, msg)) seenSeqs.add(msg.seq);
+      } else if (ts != null &&
+          (pageLastUtc == null || ts.isAfter(pageLastUtc)) &&
+          (pageEndUtc == null || ts.isBefore(pageEndUtc))) {
+        if (emitSwarmMessage(swarm.swarmId, msg)) seenSeqs.add(msg.seq);
+      }
+    }
+
+    // Populate in-page worker cards in place. Earlier pages' workers are left
+    // for their own page when scrolling up; on the earliest page, only
+    // synthesize workers that never appeared in any later page either.
+    for (final id in _agents.keys) {
+      if (isSwarmWorkerId(id)) seenSwarmWorkers?.add(id);
+    }
+    applySwarm(
+      swarm,
+      createMissingWorkers: !hasEarlier,
+      emitBoardMessages: false,
+      skipMissingWorkers: seenSwarmWorkers,
+    );
+    for (final id in _agents.keys) {
+      if (isSwarmWorkerId(id)) seenSwarmWorkers?.add(id);
+    }
+    return pageStartUtc;
+  }
+
+  static DateTime? _entryTimestampUtc(Map<String, Object?> entry) {
+    final raw = entry['timestamp'];
+    if (raw is! String || raw.isEmpty) return null;
+    return DateTime.tryParse(raw)?.toUtc();
+  }
+
+  /// Extracts a board sequence anchor when [entry] is a `SwarmBoard` call
+  /// (`since` input) or its result (JSON `"seq": N` entries), so board posts
+  /// read by the coordinator always appear before the read even under remote
+  /// clock skew.
+  static int? _swarmBoardAnchorSeq(
+    Map<String, Object?> entry,
+    Set<String> swarmBoardToolIds,
+  ) {
+    final body = _map(entry['message']);
+    final content = body['content'];
+    if (content is! List) return null;
+    int? maxSeq;
+    for (final raw in content) {
+      final block = _map(raw);
+      switch (block['type']) {
+        case 'tool_use' when block['name'] == 'SwarmBoard':
+          if (block['id'] case final String id) swarmBoardToolIds.add(id);
+          final since = _map(block['input'])['since'];
+          final parsed = switch (since) {
+            final num n => n.toInt(),
+            final String s => int.tryParse(s.trim()),
+            _ => null,
+          };
+          if (parsed != null && (maxSeq == null || parsed > maxSeq)) {
+            maxSeq = parsed;
+          }
+        case 'tool_result':
+          final id = block['tool_use_id'] as String?;
+          if (id == null || !swarmBoardToolIds.contains(id)) continue;
+          final text = _toolResultPlainText(block['content']);
+          for (final m in _boardResultSeqPattern.allMatches(text)) {
+            final seq = int.tryParse(m.group(1)!);
+            if (seq != null && (maxSeq == null || seq > maxSeq)) {
+              maxSeq = seq;
+            }
+          }
+      }
+    }
+    return maxSeq;
+  }
+
+  static String _toolResultPlainText(Object? content) => switch (content) {
+    final String s => s,
+    final List list => [
+      for (final raw in list)
+        if (raw is Map && raw['type'] == 'text' && raw['text'] is String)
+          raw['text'] as String,
+    ].join('\n'),
+    _ => '',
+  };
+
+  /// Estimates whole-timezone offset between `board.jsonl` local timestamps
+  /// (parsed in this host's local timezone) and session `.jsonl` UTC
+  /// timestamps using atomic `Swarm(action: add)` <-> `brief` pairs, returning
+  /// [Duration.zero] when clocks/timezones match.
+  static Duration _estimateBoardTimeOffset(
+    List<Map<String, Object?>> entries,
+    SwarmSnapshot swarm,
+  ) {
+    final briefByWorker = <String, DateTime>{};
+    for (final m in swarm.messages) {
+      if (!m.isBrief || m.timestamp == null) continue;
+      for (final target in m.mentions) {
+        briefByWorker.putIfAbsent(target, () => m.timestamp!.toUtc());
+      }
+    }
+    if (briefByWorker.isEmpty) return Duration.zero;
+    final samplesMinutes = <int>[];
+    for (final line in entries) {
+      final entryTs = _entryTimestampUtc(line);
+      if (entryTs == null) continue;
+      final content = _map(line['message'])['content'];
+      if (content is! List) continue;
+      for (final raw in content) {
+        final block = _map(raw);
+        if (block['type'] != 'tool_use' || block['name'] != 'Swarm') continue;
+        final input = _map(block['input']);
+        if (_string(input['action']) != 'add') continue;
+        for (final worker in _swarmAddedWorkers(input)) {
+          final briefTs = briefByWorker[worker.name];
+          if (briefTs == null) continue;
+          final diffSec = entryTs.difference(briefTs).inSeconds;
+          if (diffSec.abs() <= 20 * 60 || diffSec.abs() > 15 * 3600) continue;
+          // Real timezone offsets are multiples of 15/30 minutes and atomic
+          // `add` -> `brief` writes happen within seconds of each other.
+          final nearestHalfHour = (diffSec / 1800).round() * 30;
+          if ((diffSec - nearestHalfHour * 60).abs() <= 120) {
+            samplesMinutes.add(nearestHalfHour);
+          }
+        }
+      }
+    }
+    if (samplesMinutes.isEmpty) return Duration.zero;
+    samplesMinutes.sort();
+    return Duration(minutes: samplesMinutes[samplesMinutes.length ~/ 2]);
+  }
+
   /// Projects an Antigravity native [SwarmSnapshot] onto BaoCode's native
   /// subagent primitives: each worker becomes an [AgentItem] card (opening into
   /// a [SubagentFeed] with its `brief`, live `transcript.jsonl` steps, and
   /// board report), running workers appear in [ActivityStrip] as background
   /// agent [KernelTask]s, and non-brief worker board posts appear in the chat
   /// as [AgentMessageCard] bubbles (`UserMessageItem(fromAgent: ...)`).
-  void applySwarm(SwarmSnapshot snapshot) {
+  void applySwarm(
+    SwarmSnapshot snapshot, {
+    bool createMissingWorkers = true,
+    bool emitBoardMessages = true,
+    Set<String>? skipMissingWorkers,
+  }) {
     final now = DateTime.now();
     final activeWorkerIds = <String>{};
     var tasksChanged = false;
@@ -2787,6 +3081,18 @@ class ClaudeTranslator {
       if (member.role == SwarmMemberRole.coordinator) continue;
       final workerId = '$swarmWorkerPrefix${member.name}';
       final existing = _agents[workerId];
+      if (existing == null) {
+        if (!createMissingWorkers) continue;
+        if (skipMissingWorkers != null &&
+            skipMissingWorkers.contains(workerId)) {
+          continue;
+        }
+        if (!replaying &&
+            _swarmHistoryWorkers.contains(member.name) &&
+            member.status != SwarmMemberStatus.working) {
+          continue;
+        }
+      }
       final status = switch (member.status) {
         SwarmMemberStatus.working when !replaying => CommandStatus.running,
         _ when member.failure != null && !member.isKilled =>
@@ -2906,20 +3212,20 @@ class ClaudeTranslator {
 
     // Surface non-brief worker board posts in the main conversation as native
     // AgentMessageCard bubbles.
-    for (final msg in snapshot.messages) {
-      if (msg.isBrief ||
-          msg.agent == 'coordinator' ||
-          msg.text.trim().isEmpty) {
-        continue;
+    if (emitBoardMessages) {
+      for (final msg in snapshot.messages) {
+        if (msg.isBrief ||
+            msg.agent == 'coordinator' ||
+            msg.text.trim().isEmpty) {
+          continue;
+        }
+        if (!replaying &&
+            msg.seq <= _swarmHistoryMaxSeq &&
+            !_emittedSwarmMsgSeqs.contains(msg.seq)) {
+          continue;
+        }
+        emitSwarmMessage(snapshot.swarmId, msg);
       }
-      _put(
-        'swarm-msg:${snapshot.swarmId}:${msg.seq}',
-        UserMessageItem(
-          text: msg.text.trim(),
-          sentAt: msg.timestamp,
-          fromAgent: '@${msg.agent}',
-        ),
-      );
     }
   }
 
@@ -3134,24 +3440,46 @@ class ClaudeTranslator {
 
   static String? _string(Object? value) => value is String ? value : null;
 
-  /// A background subagent stopped, as the CLI tells its agent: how, and
-  /// its report.
+  /// A background subagent or shell command stopped, as the CLI/ACP tells its
+  /// agent: how, and its report. Updates the originating card in place.
   void _agentNotified(String notification) {
-    final id = _agentCard(
-      _tag(notification, 'task-id'),
-      _tag(notification, 'tool-use-id'),
-    );
-    final agent = id == null ? null : _agents[id];
-    if (agent == null) return;
+    final taskId = _tag(notification, 'task-id');
+    final toolUseId = _tag(notification, 'tool-use-id');
     final status = _taskStatus(_tag(notification, 'status'));
     final failed = status == CommandStatus.failed;
-    agent.item = agent.item.copyWith(
-      status: status,
-      result:
-          _tag(notification, 'result')?.trim() ??
-          (failed ? _tag(notification, 'summary') : null),
-    );
-    _putAgent(id!);
+    final id = _agentCard(taskId, toolUseId);
+    final agent = id == null ? null : _agents[id];
+    if (agent != null) {
+      agent.item = agent.item.copyWith(
+        status: status,
+        result:
+            _tag(notification, 'result')?.trim() ??
+            (failed ? _tag(notification, 'summary') : null),
+      );
+      _putAgent(id!);
+      return;
+    }
+    if (toolUseId != null) {
+      final tool = _tools[toolUseId];
+      if (tool != null && tool.name == 'Bash') {
+        final output =
+            _tag(notification, 'result')?.trim() ??
+            _tag(notification, 'summary')?.trim() ??
+            '';
+        _put(
+          toolUseId,
+          TerminalItem(
+            command: _string(tool.input['command']) ?? '',
+            description: _string(tool.input['description']),
+            output: _tail(output),
+            status: status ?? CommandStatus.succeeded,
+            background: true,
+            startedAt: tool.startedAt,
+          ),
+          parent: tool.parent,
+        );
+      }
+    }
   }
 
   // --- Goal ------------------------------------------------------------------------

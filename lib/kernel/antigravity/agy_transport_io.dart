@@ -82,6 +82,13 @@ class AgyTransport implements ClaudeCodeTransport {
       acp.AgyTransportCore.bgTaskPollInterval = value;
 
   @visibleForTesting
+  static Duration get bgBlockIdleFlushDelay =>
+      acp.AgyTransportCore.bgBlockIdleFlushDelay;
+  @visibleForTesting
+  static set bgBlockIdleFlushDelay(Duration value) =>
+      acp.AgyTransportCore.bgBlockIdleFlushDelay = value;
+
+  @visibleForTesting
   int get activeSubagentWatchCount => _core.activeSubagentWatchCount;
 
   static Future<void> forget(
