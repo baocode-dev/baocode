@@ -1,57 +1,93 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
 const defaultServerBuildsKeep = 3;
 
-/// Prunes sibling builds only when [executable] is in a server install.
-void pruneServerBuildsForExecutable(
-  String executable, {
-  int keep = defaultServerBuildsKeep,
-}) {
-  final currentDir = File(executable).parent;
-  final root = currentDir.parent;
-  if (p.basename(root.path) != '.baocode-server') return;
-  pruneServerBuilds(root: root, currentDir: currentDir, keep: keep);
+const _installRootName = '.baocode-server';
+const _reservedNames = ['data', 'run'];
+const _serverBinaryNames = ['baocode-server', 'baocode-server.exe'];
+
+bool _sameName(String a, String b) =>
+    Platform.isWindows ? a.toLowerCase() == b.toLowerCase() : a == b;
+
+bool _isReservedName(String name) =>
+    _reservedNames.any((reserved) => _sameName(name, reserved));
+
+bool _isServerBinaryName(String name) =>
+    _serverBinaryNames.any((binary) => _sameName(name, binary));
+
+Future<String?> _tryResolvePath(FileSystemEntity entity) async {
+  try {
+    return await entity.resolveSymbolicLinks();
+  } on FileSystemException {
+    return null;
+  }
 }
 
-/// Keeps the running build and fills the remaining slots with the newest binaries.
-void pruneServerBuilds({
+/// Prunes sibling builds only when [executable] is a server binary inside a
+/// `.baocode-server` install root.
+Future<void> pruneServerBuildsForExecutable(
+  String executable, {
+  int keep = defaultServerBuildsKeep,
+}) async {
+  if (executable.isEmpty) return;
+  final normalized = p.normalize(p.absolute(executable));
+  if (!_isServerBinaryName(p.basename(normalized))) return;
+  final currentDir = Directory(p.dirname(normalized));
+  if (_isReservedName(p.basename(currentDir.path))) return;
+  final root = currentDir.parent;
+  if (!_sameName(p.basename(root.path), _installRootName)) return;
+  await pruneServerBuilds(root: root, currentDir: currentDir, keep: keep);
+}
+
+/// Keeps the running build and fills the remaining slots with the newest
+/// binaries.
+Future<void> pruneServerBuilds({
   required Directory root,
   required Directory currentDir,
   int keep = defaultServerBuildsKeep,
-  void Function(Directory dir)? delete,
-}) {
-  delete ??= (dir) => dir.deleteSync(recursive: true);
+  FutureOr<void> Function(Directory dir)? delete,
+}) async {
+  delete ??= (dir) => dir.delete(recursive: true);
   try {
-    final builds = <({Directory dir, DateTime modified})>[];
-    for (final entry in root.listSync(followLinks: false)) {
-      if (entry is! Directory || p.equals(entry.path, currentDir.path)) {
+    final resolvedCurrentPath = await _tryResolvePath(currentDir);
+    final resolvedRootPath = await _tryResolvePath(root);
+    final builds = <({Directory dir, String name, DateTime modified})>[];
+    await for (final entry in root.list(followLinks: false)) {
+      if (entry is! Directory) continue;
+      final name = p.basename(entry.path);
+      if (p.equals(entry.path, currentDir.path)) continue;
+      if (resolvedRootPath != null &&
+          resolvedCurrentPath != null &&
+          p.equals(p.join(resolvedRootPath, name), resolvedCurrentPath)) {
         continue;
       }
-      final name = p.basename(entry.path);
-      if (name == 'data' || name == 'run') continue;
-      for (final binary in ['baocode-server', 'baocode-server.exe']) {
+      if (_isReservedName(name)) continue;
+      for (final binary in _serverBinaryNames) {
         final path = p.join(entry.path, binary);
-        if (FileSystemEntity.typeSync(path, followLinks: false) !=
-            FileSystemEntityType.file) {
-          continue;
+        try {
+          if (await FileSystemEntity.type(path, followLinks: false) !=
+              FileSystemEntityType.file) {
+            continue;
+          }
+          final stat = await File(path).stat();
+          if (stat.type != FileSystemEntityType.file) continue;
+          builds.add((dir: entry, name: name, modified: stat.modified));
+          break;
+        } on FileSystemException {
+          // Unreadable or removed concurrently; keep checking other entries.
         }
-        final stat = File(path).statSync();
-        if (stat.type != FileSystemEntityType.file) continue;
-        builds.add((dir: entry, modified: stat.modified));
-        break;
       }
     }
     builds.sort((a, b) {
       final byTime = b.modified.compareTo(a.modified);
-      return byTime != 0
-          ? byTime
-          : p.basename(b.dir.path).compareTo(p.basename(a.dir.path));
+      return byTime != 0 ? byTime : b.name.compareTo(a.name);
     });
     for (final build in builds.skip(keep > 1 ? keep - 1 : 0)) {
       try {
-        delete(build.dir);
+        await delete(build.dir);
       } on FileSystemException {
         // Still running or already removed by another server.
       }
