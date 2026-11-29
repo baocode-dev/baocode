@@ -2,6 +2,12 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:bao_remote/protocol.dart';
+import 'package:bao_remote/server.dart'
+    show
+        FlagStreamCoalescer,
+        GitWatchCoalescer,
+        ServerStreams,
+        TreeWatchCoalescer;
 import 'package:flutter_test/flutter_test.dart';
 
 /// Two ends of a link in memory: [cut] as a network would (each side's
@@ -105,6 +111,95 @@ void main() {
     unawaited(server.attach(second.b));
     await until(() => atServer.length == 6);
     expect(atServer, [for (var i = 0; i < 6; i++) 'message-$i']);
+    client.close();
+    server.close();
+  });
+
+  test('onOverflow reports privacy-safe RPC method breakdown without params', () async {
+    String? summary;
+    final channel = ResumableChannel(
+      maxUnlinked: 350,
+      onOverflow: (text) => summary = text,
+    );
+    channel.send(
+      '{"jsonrpc":"2.0","method":"process/output","params":{"secret":"top-secret","data":"${'a' * 220}"}}',
+    );
+    channel.send(
+      '{"jsonrpc":"2.0","method":"stream/data","params":{"path":"/private/file","data":"${'b' * 60}"}}',
+    );
+    expect(await channel.ended, ChannelEnd.overflow);
+    expect(summary, isNotNull);
+    expect(summary, contains('top=process/output'));
+    expect(summary, contains('process/output='));
+    expect(summary, contains('stream/data='));
+    expect(summary, isNot(contains('top-secret')));
+    expect(summary, isNot(contains('/private/file')));
+  });
+
+  test('large messages trigger byte-based ACKs and drain listeners without '
+      'waiting for heartbeat or 64 messages', () async {
+    final client = ResumableChannel(heartbeat: const Duration(seconds: 30));
+    final server = ResumableChannel(heartbeat: const Duration(seconds: 30));
+    final atClient = <String>[];
+    client.messages.listen(atClient.add);
+    var drained = 0;
+    server.addDrainListener(() => drained++);
+    final pipe = MemoryPipe();
+    unawaited(client.attach(pipe.a));
+    unawaited(server.attach(pipe.b));
+    await until(() => client.linked && server.linked);
+
+    // A single >1 MB message exceeds the byte ACK threshold immediately.
+    server.send('x' * ((1 << 20) + 1024));
+    await until(() => server.unackedLength == 0);
+    expect(atClient, hasLength(1));
+    expect(drained, greaterThanOrEqualTo(1));
+    client.close();
+    server.close();
+  });
+
+  test('ServerStreams coalesces watch events while unlinked and flushes on '
+      'reconnect', () async {
+    final client = ResumableChannel();
+    final server = ResumableChannel();
+    final received = <String>[];
+    client.messages.listen(received.add);
+    final serverPeer = RpcPeer(server.messages, server.send);
+    final streams = ServerStreams(serverPeer)..attachChannel(server);
+
+    final dirEvents = StreamController<Object?>();
+    final gitEvents = StreamController<Object?>();
+    final treeEvents = StreamController<Object?>();
+    streams.open(dirEvents.stream, coalesce: FlagStreamCoalescer());
+    streams.open(gitEvents.stream, coalesce: GitWatchCoalescer(maxPaths: 3));
+    streams.open(treeEvents.stream, coalesce: TreeWatchCoalescer(maxPaths: 2));
+
+    // Unlinked: flood hundreds of watch events; none should bloat _unacked.
+    for (var i = 0; i < 200; i++) {
+      dirEvents.add(null);
+      gitEvents.add('/repo/file-$i.dart');
+      treeEvents.add(['/repo/a.dart', i % 3]);
+      treeEvents.add(['/repo/b.dart', 1]);
+      treeEvents.add(['/repo/c.dart', 1]);
+    }
+    await settle();
+    expect(server.unackedLength, 0);
+
+    // Reconnect: coalesced summary flushes once.
+    final pipe = MemoryPipe();
+    unawaited(client.attach(pipe.a));
+    unawaited(server.attach(pipe.b));
+    await until(() => received.length == 4);
+    expect(received.where((m) => m.contains('"data":null')), hasLength(1));
+    expect(received.where((m) => m.contains('"data":""')), hasLength(1));
+    expect(received.where((m) => m.contains('/repo/a.dart')), hasLength(1));
+    expect(received.where((m) => m.contains('/repo/b.dart')), hasLength(1));
+    expect(received.where((m) => m.contains('/repo/c.dart')), isEmpty);
+
+    await dirEvents.close();
+    await gitEvents.close();
+    await treeEvents.close();
+    await streams.closeAll();
     client.close();
     server.close();
   });

@@ -61,15 +61,19 @@ import 'ide/file_service.dart'
         IdeHostFiles,
         ideIsImagePath,
         fileByteSize,
+        fileStamp,
+        isLocalFileService,
         localizedFileError,
         readBytesThrough,
         readFileBytes;
+import 'kernel/antigravity/agy_runtime.dart' show agyLocalBrainDir;
 import 'ide/ide_agent_edits.dart';
 import 'ide/ide_chat_history.dart';
 import 'ide/ide_chat_title.dart';
 import 'ide/ide_color_theme_picker.dart';
 import 'ide/ide_commands.dart';
 import 'ide/ide_dialog.dart';
+import 'ide/ide_hover.dart';
 import 'ide/ide_menu.dart';
 import 'models/model_welcome.dart';
 import 'models/upstream_import.dart';
@@ -95,6 +99,7 @@ import 'keybindings/keybinding_service.dart';
 import 'keybindings/window_keybindings.dart';
 import 'l10n/command_titles.dart';
 import 'l10n/l10n.dart';
+import 'link/screen_host_service.dart';
 import 'notifications/attention_host.dart';
 import 'notifications/attention_service.dart';
 import 'notifications/attention_settings.dart';
@@ -445,6 +450,15 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     return defaultTargetPlatform == TargetPlatform.macOS
         ? keyboard.isMetaPressed
         : keyboard.isControlPressed;
+  }
+
+  /// Whether this window is the one in front of the app's windows.
+  bool get _windowInFront {
+    if (!_multi) return true;
+    if (widget.window case final window?) {
+      return identical(_windows?.active, window);
+    }
+    return WindowControls.activeViewId == _viewId;
   }
 
   /// Whether the keyboard is in this window (each window's workbench sees
@@ -2912,6 +2926,15 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                 ),
               ),
               ChatDragLayer(drag: _drag),
+              if (widget.settings?.link?.screenHost case final screenHost?)
+                Positioned(
+                  top: WindowControls.drawsHeader
+                      ? AppMetrics.headerHeight + 6
+                      : 6,
+                  left: AppMetrics.trafficLightsWidth + 12,
+                  right: 12,
+                  child: _RemoteScreenTopBanner(screenHost: screenHost),
+                ),
               // As the IDE's toasts: above its status bar.
               Positioned(
                 right: 8,
@@ -4582,14 +4605,36 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       readBytes: _projectByteReaders[thread.project.path] ??= (path) =>
           readBytesThrough(files, path),
       sizeOf: (path) async => await byteSizeThrough(files, path) ?? 0,
+      fileStamp: isLocalFileService(files) ? fileStamp : null,
       paths: paths,
       roots: () =>
           _workspace.multiRootAt(thread.project.path)?.folders ?? const [],
+      shownRoots: () => _shownImageRoots(thread.project.path, paths),
       home: () => ProjectHost.of(thread.project.path).home,
       existsHere: _existsHere,
       openOnHost: (host, path, range) =>
           unawaited(_openOnHost(thread, embedded, host, path, range)),
     );
+  }
+
+  /// Managed folders on [location]'s host whose images may render inline in
+  /// chat messages even when created by a shell command rather than a tracked
+  /// file tool (Antigravity's `brain/` artifact directory and BaoCode's
+  /// `images/` directory).
+  static List<String> _shownImageRoots(String location, p.Context paths) {
+    final host = ProjectHost.of(location);
+    if (host is LocalHost) {
+      return [
+        if (agyLocalBrainDir() case final brain? when brain.isNotEmpty) brain,
+        DataDirectory.current.imagesDir,
+      ];
+    }
+    final dataDir = host.dataDir;
+    if (dataDir == null || dataDir.isEmpty) return const [];
+    return [
+      paths.join(dataDir, 'antigravity', 'home', 'antigravity-cli', 'brain'),
+      paths.join(dataDir, 'images'),
+    ];
   }
 
   /// Opens [request] in the side panel of the agent shown, as a file its
@@ -5230,6 +5275,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             _openChange(thread, change, original),
         onOpenCode: (path, start, end) => _openCode(thread, path, start, end),
         fileLinks: _fileLinks(thread, embedded: embedded),
+        followPlan: () => _windowInFront,
         onOpenTerminalTask: embedded
             ? (task) => _ide?.showTerminalTask(task.id)
             : (task) => _sidePanel.openTerminal(thread.session, task.id),
@@ -5548,10 +5594,17 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   /// Shows [thread] in the IDE (its project's window, with the IDE's
   /// windows), the tab of its chat there, then [open]s in its workspace.
+  /// Already in that IDE here, opens directly without switching windows or
+  /// stealing focus.
   void _inIdeOf(
     AgentThread thread,
     Future<Object?> Function(IdeWorkspace ide) open,
   ) {
+    if (_showsIde &&
+        (_ideFolder == thread.project.path || _ideFolder == _noFolder)) {
+      unawaited(open(_ideSpace(_ideFolder)));
+      return;
+    }
     if (_windows case final windows? when _multi) {
       unawaited(() async {
         final window = await windows.showFolder(
@@ -5968,6 +6021,146 @@ class _EmptyWorkspace extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Non-intrusive top status pill displayed whenever a paired phone is actively
+/// viewing or controlling this computer's screen, with a one-click Stop button.
+class _RemoteScreenTopBanner extends StatelessWidget {
+  const _RemoteScreenTopBanner({required this.screenHost});
+
+  final ScreenHostService screenHost;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<RemoteScreenSessionBanner?>(
+      valueListenable: screenHost.activeBanner,
+      builder: (context, banner, _) {
+        if (banner == null) return const SizedBox.shrink();
+        final l10n = context.l10n;
+        final deviceName = banner.deviceName.isNotEmpty
+            ? banner.deviceName
+            : l10n.mobileScreenDefaultDevice;
+        final message = banner.displayName.isNotEmpty
+            ? (banner.controlling
+                  ? l10n.mobileScreenBannerControllingDisplay(
+                      deviceName,
+                      banner.displayName,
+                    )
+                  : l10n.mobileScreenBannerViewingDisplay(
+                      deviceName,
+                      banner.displayName,
+                    ))
+            : (banner.controlling
+                  ? l10n.mobileScreenBannerControlling(deviceName)
+                  : l10n.mobileScreenBannerViewing(deviceName));
+        final accent = banner.controlling ? AppColors.caution : AppColors.added;
+        final fill = Color.alphaBlend(
+          accent.withValues(alpha: 0.14),
+          AppColors.surfaceRaised,
+        );
+
+        return Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(10, 4, 4, 4),
+              decoration: BoxDecoration(
+                color: fill,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: accent.withValues(alpha: 0.45)),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.16),
+                    blurRadius: 10,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      color: accent,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Icon(
+                    banner.controlling
+                        ? Codicons.remote
+                        : Codicons.deviceDesktop,
+                    size: 13,
+                    color: accent,
+                  ),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      message,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: AppColors.textPrimary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        height: 1.2,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IdeHover(
+                    message: l10n.mobileScreenBannerStopTooltip,
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        onTap: () => unawaited(screenHost.stopAll()),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.removed.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: AppColors.removed.withValues(alpha: 0.4),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Codicons.debugStop,
+                                size: 12,
+                                color: AppColors.removed,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                l10n.mobileScreenBannerStop,
+                                style: TextStyle(
+                                  color: AppColors.removed,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.2,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

@@ -30,7 +30,11 @@ void main() {
   late IrohAddr serverAddr;
 
   setUp(() async {
-    server = await IrohEndpoint.bind(secret: secret(), alpn: alpn, accept: true);
+    server = await IrohEndpoint.bind(
+      secret: secret(),
+      alpn: alpn,
+      accept: true,
+    );
     client = await IrohEndpoint.bind(secret: secret(), alpn: alpn);
     final info = await server.info();
     serverAddr = IrohAddr(server.id, addrs: loopback(info));
@@ -85,6 +89,50 @@ void main() {
 
     await incoming.finish();
     expect(await stream.receive(), isNull);
+    connection.close();
+  });
+
+  test('sendRaw delivers raw frames in order alongside send', () async {
+    final accepted = server.incoming.first;
+    final connection = await client.connect(serverAddr);
+    final theirs = await accepted;
+
+    final stream = await connection.open();
+    final empty = Uint8List(0);
+    final compressible = Uint8List.fromList(
+      utf8.encode('{"frame":"${'A' * 65536}"}'),
+    );
+    final videoLike = Uint8List.fromList(
+      List.generate(256 * 1024, (i) => (i * 1103515245 + 12345) >> 16 & 0xff),
+    );
+    final regular = utf8.encode('control-json');
+
+    await stream.sendRaw(empty);
+    await stream.sendRaw(compressible);
+    await stream.send(regular);
+    await stream.sendRaw(videoLike);
+
+    final incoming = await theirs.incoming.first;
+    expect(await incoming.receive(), empty);
+    expect(await incoming.receive(), compressible);
+    expect(await incoming.receive(), regular);
+    expect(await incoming.receive(), videoLike);
+
+    // Duplex raw frames back to the opener, then reset.
+    final reply = Uint8List.fromList([
+      0x01,
+      0x00,
+      0x00,
+      0x00,
+      0x01,
+      0x67,
+      0x42,
+    ]);
+    await incoming.sendRaw(reply);
+    expect(await stream.receive(), reply);
+
+    stream.reset();
+    await expectLater(incoming.receive(), throwsA(isA<IrohClosedException>()));
     connection.close();
   });
 
@@ -185,24 +233,27 @@ void main() {
     expect(theirs.isClosed, isTrue);
   });
 
-  test('no longer listening to what comes: let go at once, none waited for', () async {
-    final accepted = server.incoming.first;
-    final connection = await client.connect(serverAddr);
-    final theirs = await accepted;
-    // Nothing more comes: cancelling does not wait for a stream, nor for
-    // another connection.
-    final streams = theirs.incoming.listen((_) {});
-    await streams.cancel().timeout(const Duration(seconds: 2));
-    final other = await IrohEndpoint.bind(
-      secret: secret(),
-      alpn: alpn,
-      accept: true,
-    );
-    final connections = other.incoming.listen((_) {});
-    await connections.cancel().timeout(const Duration(seconds: 2));
-    await other.close();
-    connection.close();
-  });
+  test(
+    'no longer listening to what comes: let go at once, none waited for',
+    () async {
+      final accepted = server.incoming.first;
+      final connection = await client.connect(serverAddr);
+      final theirs = await accepted;
+      // Nothing more comes: cancelling does not wait for a stream, nor for
+      // another connection.
+      final streams = theirs.incoming.listen((_) {});
+      await streams.cancel().timeout(const Duration(seconds: 2));
+      final other = await IrohEndpoint.bind(
+        secret: secret(),
+        alpn: alpn,
+        accept: true,
+      );
+      final connections = other.incoming.listen((_) {});
+      await connections.cancel().timeout(const Duration(seconds: 2));
+      await other.close();
+      connection.close();
+    },
+  );
 
   test('a wrong key is not reached', () async {
     final other = await IrohEndpoint.bind(secret: secret(), alpn: alpn);
@@ -215,45 +266,56 @@ void main() {
   });
 
   test('a port asked for is taken, another if busy', () async {
-    final a = await IrohEndpoint.bind(secret: secret(), alpn: alpn, port: 47123);
-    final b = await IrohEndpoint.bind(secret: secret(), alpn: alpn, port: 47123);
+    final a = await IrohEndpoint.bind(
+      secret: secret(),
+      alpn: alpn,
+      port: 47123,
+    );
+    final b = await IrohEndpoint.bind(
+      secret: secret(),
+      alpn: alpn,
+      port: 47123,
+    );
     expect((await a.info()).bound, contains('0.0.0.0:47123'));
     expect((await b.info()).bound, isNot(contains('0.0.0.0:47123')));
     await a.close();
     await b.close();
   });
 
-  test('watching tells what there is, then only what changed, until closed', () async {
-    final seen = <IrohEndpointInfo>[];
-    final done = server.watch().forEach(seen.add);
-    await Future<void>.delayed(const Duration(seconds: 1));
-    // Nothing changed: what there was, once.
-    expect([for (final info in seen) info.id], [server.id]);
-    await server.close();
-    await done.timeout(const Duration(seconds: 5));
-  });
+  test(
+    'watching tells what there is, then only what changed, until closed',
+    () async {
+      final seen = <IrohEndpointInfo>[];
+      final done = server.watch().forEach(seen.add);
+      await Future<void>.delayed(const Duration(seconds: 1));
+      // Nothing changed: what there was, once.
+      expect([for (final info in seen) info.id], [server.id]);
+      await server.close();
+      await done.timeout(const Duration(seconds: 5));
+    },
+  );
 
   // Once on a relay its watchers had changed: the endpoint was seen as
   // ever changing, tens of thousands of times a second.
   final relay = Platform.environment['BAO_IROH_RELAY'];
-  test(
-    'on a relay, its info is told only when it changed',
-    () async {
-      final endpoint = await IrohEndpoint.bind(secret: secret(), alpn: alpn, relays: [relay!]);
-      final seen = <IrohEndpointInfo>[];
-      final done = endpoint.watch().forEach(seen.add);
-      final deadline = DateTime.now().add(const Duration(seconds: 15));
-      while (!(seen.lastOrNull?.home.any((home) => home.connected) ?? false)) {
-        if (DateTime.now().isAfter(deadline)) fail('not on the relay');
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-      }
-      final onRelay = seen.length;
-      await Future<void>.delayed(const Duration(seconds: 3));
-      expect(onRelay, lessThan(10));
-      expect(seen.length - onRelay, lessThan(3));
-      await endpoint.close();
-      await done.timeout(const Duration(seconds: 5));
-    },
-    skip: relay == null ? 'BAO_IROH_RELAY is not set' : false,
-  );
+  test('on a relay, its info is told only when it changed', () async {
+    final endpoint = await IrohEndpoint.bind(
+      secret: secret(),
+      alpn: alpn,
+      relays: [relay!],
+    );
+    final seen = <IrohEndpointInfo>[];
+    final done = endpoint.watch().forEach(seen.add);
+    final deadline = DateTime.now().add(const Duration(seconds: 15));
+    while (!(seen.lastOrNull?.home.any((home) => home.connected) ?? false)) {
+      if (DateTime.now().isAfter(deadline)) fail('not on the relay');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    final onRelay = seen.length;
+    await Future<void>.delayed(const Duration(seconds: 3));
+    expect(onRelay, lessThan(10));
+    expect(seen.length - onRelay, lessThan(3));
+    await endpoint.close();
+    await done.timeout(const Duration(seconds: 5));
+  }, skip: relay == null ? 'BAO_IROH_RELAY is not set' : false);
 }

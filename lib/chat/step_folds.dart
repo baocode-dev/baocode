@@ -129,7 +129,8 @@ class StepFolds {
       final worked = message.worked;
       if (worked == null) continue;
       var last = t + 1 < prompts.length ? prompts[t + 1] - 1 : count - 1;
-      while (last > prompt && items[last] is UserMessageItem) {
+      while (last > prompt &&
+          (items[last] is UserMessageItem || _isDivider(items[last]))) {
         last--;
       }
       // Ending in thoughts, it ends at the row they show in.
@@ -288,10 +289,18 @@ bool isQuickStep(ChatItem item) => switch (item) {
   _ => false,
 };
 
+/// Whether [item] is a conversation divider (a kernel handoff or compaction
+/// boundary) rather than part of a turn's output.
+bool _isDivider(ChatItem item) => switch (item) {
+  KernelSwitchItem() || NoticeItem(kind: NoticeKind.compaction) => true,
+  _ => false,
+};
+
 /// Whether [item] shows though its turn's work is folded: pictures an
 /// image model made, which are what the user asked for; questions the user
 /// answered, and what they said.
 bool standsOutOfWork(ChatItem item) => switch (item) {
+  KernelSwitchItem() || NoticeItem(kind: NoticeKind.compaction) => true,
   ToolCallItem(kind: ToolKind.image, :final status, :final images) =>
     status == ToolStatus.succeeded && images.isNotEmpty,
   ToolCallItem(kind: ToolKind.question, :final status) =>
@@ -333,24 +342,30 @@ enum StepAction { read, search, list, fetch, run, browse, use }
 
 /// The steps of a run, counted by what they did.
 class StepTally {
-  StepTally(Iterable<ChatItem> items) {
+  StepTally([Iterable<ChatItem> items = const []]) {
     for (final item in items) {
-      final action = switch (item) {
-        ToolCallItem(:final kind) => switch (kind) {
-          ToolKind.read => StepAction.read,
-          ToolKind.grep || ToolKind.search => StepAction.search,
-          ToolKind.listDir => StepAction.list,
-          ToolKind.web => StepAction.fetch,
-          ToolKind.command => StepAction.run,
-          ToolKind.browser => StepAction.browse,
-          _ => StepAction.use,
-        },
-        TerminalItem(:final command) => commandAction(command),
-        _ => null,
-      };
-      if (action != null) counts[action] = (counts[action] ?? 0) + 1;
-      if (item case ThinkingItem(:final seconds?)) thought += seconds;
+      add(item);
     }
+  }
+
+  /// Counts [item] when it is a quick step.
+  void add(ChatItem item) {
+    if (!isQuickStep(item)) return;
+    final action = switch (item) {
+      ToolCallItem(:final kind) => switch (kind) {
+        ToolKind.read => StepAction.read,
+        ToolKind.grep || ToolKind.search => StepAction.search,
+        ToolKind.listDir => StepAction.list,
+        ToolKind.web => StepAction.fetch,
+        ToolKind.command => StepAction.run,
+        ToolKind.browser => StepAction.browse,
+        _ => StepAction.use,
+      },
+      TerminalItem(:final command) => commandAction(command),
+      _ => null,
+    };
+    if (action != null) counts[action] = (counts[action] ?? 0) + 1;
+    if (item case ThinkingItem(:final seconds?)) thought += seconds;
   }
 
   /// By action, in the order the line says them.
@@ -358,6 +373,9 @@ class StepTally {
 
   /// Seconds spent thinking, all thoughts together.
   int thought = 0;
+
+  /// Whether nothing was counted.
+  bool get isEmpty => counts.isEmpty && thought == 0;
 }
 
 /// What a shell command does, as far as its words tell: one that only

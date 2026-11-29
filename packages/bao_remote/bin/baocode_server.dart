@@ -44,6 +44,18 @@ Future<void> main(List<String> arguments) async {
       ),
     );
   }
+  if (arguments.firstOrNull == ServerAgy.agyCommand) {
+    exit(
+      await runAgyCommandLine(
+        arguments.sublist(1),
+        input: stdin,
+        output: stdout,
+        errors: stderr,
+        cwd: Directory.current.path,
+        environment: Platform.environment,
+      ),
+    );
+  }
   if (arguments.firstOrNull == ServerCli.cliArgument) {
     final code = await runCodeCommand(
       arguments.sublist(1),
@@ -76,39 +88,73 @@ Future<void> main(List<String> arguments) async {
   if (ServerSession.fromArguments(arguments, home) case final session?) {
     if (arguments.contains('--daemon')) {
       // Where the log cannot be (a folder of the user's alone, refused
-      // there), none is kept.
-      IOSink? log;
+      // there), none is kept. Writes are synchronous appends so critical
+      // lifecycle lines survive SIGKILL / OOM kills.
+      File? logFile;
       try {
         Directory(File(session.logPath).parent.path)
             .createSync(recursive: true);
-        log = File(session.logPath).openWrite(mode: FileMode.append);
-        unawaited(log.done.then((_) {}, onError: (Object _) {}));
+        logFile = File(session.logPath);
       } on FileSystemException {
-        log = null;
+        logFile = null;
       }
       void say(String message) {
         try {
-          log?.writeln('${DateTime.now()} $message');
+          logFile?.writeAsStringSync(
+            '${DateTime.now()} $message\n',
+            mode: FileMode.append,
+            flush: true,
+          );
         } on Object {
           // Gone with its file.
         }
       }
 
-      if (_cliExecutable case final executable?) {
-        pruneServerBuildsForExecutable(executable);
-      }
-      final clean = await session.runDaemon(
-        serve: (peer) => RemoteServer(
-          peer,
-          dataDir: dataDir,
-          version: _version,
-          cliExecutable: _cliExecutable,
-          log: say,
-        ),
-        log: say,
+      var hadUncaught = false;
+      final done = Completer<bool>();
+      runZonedGuarded(
+        () {
+          unawaited(
+            session
+                .runDaemon(
+                  serve: (peer) => RemoteServer(
+                    peer,
+                    dataDir: dataDir,
+                    version: _version,
+                    cliExecutable: _cliExecutable,
+                    log: say,
+                  ),
+                  log: say,
+                )
+                .then(
+                  (clean) {
+                    if (!done.isCompleted) done.complete(clean);
+                  },
+                  onError: (Object error, StackTrace stack) {
+                    hadUncaught = true;
+                    final top = stack
+                        .toString()
+                        .split('\n')
+                        .take(12)
+                        .join('\n');
+                    say('uncaught: ${error.runtimeType}: $error\n$top');
+                    if (!done.isCompleted) done.complete(false);
+                  },
+                ),
+          );
+          if (_cliExecutable case final executable?) {
+            pruneServerBuildsForExecutable(executable);
+          }
+        },
+        (error, stack) {
+          hadUncaught = true;
+          final top = stack.toString().split('\n').take(12).join('\n');
+          say('uncaught: ${error.runtimeType}: $error\n$top');
+        },
       );
-      await log?.close().then((_) {}, onError: (Object _) {});
-      if (clean) {
+
+      final clean = await done.future;
+      if (clean && !hadUncaught) {
         try {
           await File(session.logPath).delete();
         } on FileSystemException {
@@ -137,9 +183,6 @@ Future<void> main(List<String> arguments) async {
     stdin.transform(utf8.decoder).transform(const LineSplitter()),
     stdout.writeln,
   );
-  if (_cliExecutable case final executable?) {
-    pruneServerBuildsForExecutable(executable);
-  }
   final server = RemoteServer(
     peer,
     dataDir: dataDir,
@@ -147,6 +190,9 @@ Future<void> main(List<String> arguments) async {
     cliExecutable: _cliExecutable,
     log: log,
   );
+  if (_cliExecutable case final executable?) {
+    pruneServerBuildsForExecutable(executable);
+  }
   Future<void> exitWith(int code) async {
     await server.shutdown();
     await stdout.flush();

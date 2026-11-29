@@ -49,6 +49,10 @@ void main() {
       ]),
       user('<command-name>/clear</command-name>'),
       user('caveat only in a note', meta: true),
+      user(
+        '<agent-message from="Coordinator">Inspect telemetry pipeline</agent-message>',
+      ),
+      user('<component>SidebarHeader</component>'),
     ]);
     session('s2', [user('Unrelated question about CSS grids')]);
 
@@ -65,6 +69,8 @@ void main() {
     expect(await search.search('grep output'), isEmpty);
     expect(await search.search('caveat'), isEmpty);
     expect(await search.search('/clear'), isEmpty);
+    expect((await search.search('telemetry pipeline')).single.sessionId, 's1');
+    expect((await search.search('SidebarHeader')).single.sessionId, 's1');
     expect((await search.search('css')).single.sessionId, 's2');
 
     // A file written since is read again; one removed, forgotten.
@@ -75,6 +81,40 @@ void main() {
     expect((await search.search('flexbox')).single.sessionId, 's2');
     File(p.join(temp.path, 'projects', '-tmp-app', 's1.jsonl')).deleteSync();
     expect(await search.search('rotation'), isEmpty);
+  });
+
+  test('persists incremental index across restarts and handles appends', () async {
+    final indexDir = p.join(temp.path, 'idx');
+    session('s1', [
+      user('How does the turn index work?'),
+      assistant([
+        {'type': 'text', 'text': 'It stores sparse text and byte offsets.'},
+      ]),
+    ]);
+
+    final first = ClaudeConversationSearch(
+      configDir: temp.path,
+      indexDir: indexDir,
+    );
+    expect((await first.search('byte offsets')).single.sessionId, 's1');
+    expect(Directory(indexDir).listSync(), isNotEmpty);
+
+    // A fresh instance (simulating app restart) reuses the persisted index.
+    final second = ClaudeConversationSearch(
+      configDir: temp.path,
+      indexDir: indexDir,
+    );
+    expect((await second.search('byte offsets')).single.sessionId, 's1');
+
+    // Appending a new line incrementally updates the index.
+    final file = File(p.join(temp.path, 'projects', '-tmp-app', 's1.jsonl'));
+    file.writeAsStringSync(
+      '\n${line(user('New appended keyword: zeppelin'))}',
+      mode: FileMode.append,
+    );
+    file.setLastModifiedSync(DateTime.now().add(const Duration(minutes: 1)));
+    expect((await second.search('zeppelin')).single.sessionId, 's1');
+    expect((await second.search('byte offsets')).single.sessionId, 's1');
   });
 
   test('a snippet is one line around the match, cut where it was', () {

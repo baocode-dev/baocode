@@ -10,6 +10,7 @@ import '../workspace/workspace.dart';
 import 'link_platform.dart';
 import 'link_quota.dart';
 import 'phone_push.dart';
+import 'screen_host_service.dart';
 import 'workspace_bridge.dart';
 
 /// The UDP port the desktop takes if it is free (another if not): the same
@@ -217,6 +218,7 @@ class LinkHost extends ChangeNotifier {
   LinkHost({
     required this.workspace,
     LinkPlatform? platform,
+    ScreenHostService? screenHost,
     this.offerLifetime = const Duration(minutes: 10),
     this.customizations,
     this.bots,
@@ -226,9 +228,17 @@ class LinkHost extends ChangeNotifier {
     this.pathSettle = const Duration(seconds: 15),
     this.relayFailover = const Duration(seconds: 5),
     this.relayRecheck = const Duration(minutes: 2),
-  }) : platform = platform ?? LinkPlatform.current();
+  }) : platform = platform ?? LinkPlatform.current(),
+       screenHost = screenHost ?? ScreenHostService(),
+       _ownsScreenHost = screenHost == null {
+    this.screenHost.addListener(_onScreenHostChanged);
+  }
 
   final Workspace workspace;
+
+  /// Remote screen streaming and input control host service.
+  final ScreenHostService screenHost;
+  final bool _ownsScreenHost;
 
   /// Claude Code's customizations here, for the phones to list.
   final CustomizationStore? customizations;
@@ -284,6 +294,17 @@ class LinkHost extends ChangeNotifier {
   /// Made known on the LAN (DNS-SD): for the phones paired to find it
   /// wherever its address moves, and new ones to list it nearby.
   bool get discoverable => _discoverable;
+
+  bool _allowScreenView = false;
+
+  /// Paired phones may view this computer's screen (Settings → Mobile).
+  bool get allowScreenView => _allowScreenView;
+
+  bool _allowScreenControl = false;
+
+  /// Paired phones may control this computer's mouse and keyboard
+  /// (requires [allowScreenView]).
+  bool get allowScreenControl => _allowScreenView && _allowScreenControl;
 
   /// Advertised on the LAN now.
   bool get advertised => _advertised != null;
@@ -409,6 +430,16 @@ class LinkHost extends ChangeNotifier {
     _loaded = true;
     _enabled = json['enabled'] == true;
     _discoverable = json['discoverable'] != false;
+    _allowScreenView = json['allowScreenView'] == true;
+    _allowScreenControl =
+        _allowScreenView && json['allowScreenControl'] == true;
+    screenHost.configure(
+      allowView: _allowScreenView,
+      allowControl: _allowScreenControl,
+    );
+    if (_allowScreenView) {
+      unawaited(screenHost.refreshPermissions());
+    }
     _pinnedRelays = _relayList(json['pinnedRelays']);
     if (_pinnedRelays.isEmpty && json['pinnedRelay'] is String) {
       _pinnedRelays = _relayList([json['pinnedRelay']]);
@@ -469,6 +500,8 @@ class LinkHost extends ChangeNotifier {
     'identity': _identity.toJson(),
     'enabled': _enabled,
     'discoverable': _discoverable,
+    'allowScreenView': _allowScreenView,
+    'allowScreenControl': allowScreenControl,
     'relayMode': _relayMode.name,
     if (_pinnedRelays.isNotEmpty) 'pinnedRelays': _pinnedRelays,
     // For a version before there were more than one.
@@ -599,6 +632,40 @@ class LinkHost extends ChangeNotifier {
     _discoverable = discoverable;
     unawaited(_save());
     notifyListeners();
+  }
+
+  void setAllowScreenView(bool allowed) {
+    if (!_loaded || allowed == _allowScreenView) return;
+    _allowScreenView = allowed;
+    if (!allowed) {
+      _allowScreenControl = false;
+    }
+    screenHost.configure(
+      allowView: _allowScreenView,
+      allowControl: _allowScreenControl,
+    );
+    if (allowed) {
+      unawaited(screenHost.refreshPermissions());
+    }
+    unawaited(_save());
+    notifyListeners();
+  }
+
+  void setAllowScreenControl(bool allowed) {
+    if (!_loaded) return;
+    final effective = _allowScreenView && allowed;
+    if (effective == allowScreenControl) return;
+    _allowScreenControl = effective;
+    screenHost.configure(allowControl: _allowScreenControl);
+    if (effective) {
+      unawaited(screenHost.refreshPermissions());
+    }
+    unawaited(_save());
+    notifyListeners();
+  }
+
+  void _onScreenHostChanged() {
+    if (!_disposed) notifyListeners();
   }
 
   Future<void> setRelayMode(LinkRelayMode mode) async {
@@ -800,6 +867,9 @@ class LinkHost extends ChangeNotifier {
     _accepting = null;
     await _watching?.cancel();
     _watching = null;
+    if (screenHost.isActive) {
+      await screenHost.stopAll();
+    }
     for (final connection in [..._connections]) {
       await connection.peer.close();
     }
@@ -923,6 +993,7 @@ class LinkHost extends ChangeNotifier {
   /// Forgets [phone]: told so, if it is connected, and disconnected.
   void unpair(PairedPhone phone) {
     if (_phones.remove(phone.id) == null) return;
+    unawaited(screenHost.stopForPeer(phone.id));
     for (final connection in [..._connections]) {
       if (connection.phone?.id == phone.id) {
         connection.peer.emit(LinkEvents.unpaired);
@@ -1024,7 +1095,7 @@ class LinkHost extends ChangeNotifier {
             lastSeen: DateTime.now(),
           );
           unawaited(_save());
-          _connect(connection, _phones[phone.id]!);
+          _connect(connection, _phones[phone.id]!, acks: params['ack'] == true);
           return {'device': _deviceInfo().toJson()};
         }
         final offer = _offer;
@@ -1121,13 +1192,32 @@ class LinkHost extends ChangeNotifier {
     return {'device': _deviceInfo().toJson()};
   }
 
-  void _connect(_Connection connection, PairedPhone phone) {
+  void _connect(
+    _Connection connection,
+    PairedPhone phone, {
+    bool acks = false,
+  }) {
     // One connection a phone: an older one is gone, not closed yet.
     for (final other in [..._connections]) {
       if (other != connection && other.phone?.id == phone.id) {
         unawaited(other.peer.close());
       }
     }
+    connection.peer.onChannel = (method, params, channel) {
+      if (method == LinkMethods.screenStream) {
+        final currentPhone = _phones[phone.id] ?? phone;
+        final deviceName = currentPhone.name.isNotEmpty
+            ? currentPhone.name
+            : currentPhone.system;
+        return screenHost.handleChannel(
+          connection.peer,
+          deviceName,
+          params,
+          channel,
+        );
+      }
+      throw LinkRemoteException(LinkErrors.unknown, 'No such channel: $method');
+    };
     connection
       ..phone = phone
       ..bridge = (WorkspaceBridge(
@@ -1141,6 +1231,8 @@ class LinkHost extends ChangeNotifier {
         customizations: customizations,
         bots: bots,
         quota: quota,
+        screenHost: screenHost,
+        acks: acks,
       )..start());
     notifyListeners();
   }
@@ -1245,10 +1337,14 @@ class LinkHost extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    screenHost.removeListener(_onScreenHostChanged);
     _expiry?.cancel();
     _syncPush();
     unawaited(_stop());
     _syncAdvert();
+    if (_ownsScreenHost) {
+      screenHost.dispose();
+    }
     super.dispose();
   }
 }

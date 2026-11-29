@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:bao_remote/client.dart';
@@ -60,7 +61,7 @@ class DirectoryServerBinaries implements RemoteServerBinaries {
   @override
   Future<List<int>?> read(String platform) async {
     final file = File(p.join(directory, fileName(platform)));
-    return file.existsSync() ? file.readAsBytes() : null;
+    return await file.exists() ? file.readAsBytes() : null;
   }
 }
 
@@ -80,6 +81,13 @@ class ServerDownload {
   /// Whether [bytes] are this download.
   bool matches(List<int> bytes) =>
       bytes.length == size && '${crypto.sha256.convert(bytes)}' == sha256;
+
+  /// Whether [bytes] are this download, verifying SHA-256 on a background
+  /// isolate so multi-MB binaries do not block the UI thread.
+  Future<bool> matchesAsync(List<int> bytes) async {
+    if (bytes.length != size) return false;
+    return await _sha256HexAside(bytes) == sha256;
+  }
 }
 
 /// The server builds the app downloads as hosts need them, instead of
@@ -89,7 +97,7 @@ class ServerDownload {
 /// only be the build this app was made with, and kept in
 /// `<cacheDir>/<version>/` for the next host; it is sent to the host as the
 /// carried builds were (see [SshLauncher]).
-class DownloadedServerBinaries implements RemoteServerBinaries {
+class DownloadedServerBinaries implements GzippedRemoteServerBinaries {
   DownloadedServerBinaries(
     this.version,
     this.downloads, {
@@ -158,7 +166,7 @@ class DownloadedServerBinaries implements RemoteServerBinaries {
   final Map<String, Future<List<int>>> _fetching = {};
 
   @override
-  Future<List<int>?> read(String platform) async {
+  Future<List<int>?> readGzipped(String platform) async {
     final download = downloads[platform];
     if (download == null) return null;
     final fetching = _fetching[platform] ??= _fetch(platform, download)
@@ -166,7 +174,14 @@ class DownloadedServerBinaries implements RemoteServerBinaries {
           // Not returned: whenComplete would wait for it, itself.
           _fetching.remove(platform);
         });
-    return gzip.decode(await fetching);
+    return fetching;
+  }
+
+  @override
+  Future<List<int>?> read(String platform) async {
+    final gzipped = await readGzipped(platform);
+    if (gzipped == null) return null;
+    return _gunzipAside(gzipped);
   }
 
   Future<List<int>> _fetch(String platform, ServerDownload download) async {
@@ -174,7 +189,7 @@ class DownloadedServerBinaries implements RemoteServerBinaries {
     final name = SshLauncher.describe(platform);
     if (await file.exists()) {
       final kept = await file.readAsBytes();
-      if (download.matches(kept)) return kept;
+      if (await download.matchesAsync(kept)) return kept;
     }
     final List<int> bytes;
     try {
@@ -186,7 +201,7 @@ class DownloadedServerBinaries implements RemoteServerBinaries {
         detail: '${download.url}: $error',
       );
     }
-    if (!download.matches(bytes)) {
+    if (!await download.matchesAsync(bytes)) {
       throw SshConnectException(
         SshFailure.server,
         'The BaoCode server downloaded for $name is not the one this '
@@ -329,12 +344,8 @@ class SourceServerBinaries implements RemoteServerBinaries {
     environment ??= await ClaudeEnvironment.of();
     final dart = _findDart(environment);
     if (dart == null) return null;
-    return SourceServerBinaries._(
-      root,
-      'dev-${_hashSources(root)}',
-      dart,
-      environment,
-    );
+    final hash = await _hashSourcesAside(root);
+    return SourceServerBinaries._(root, 'dev-$hash', dart, environment);
   }
 
   static const _source = 'packages/bao_remote/bin/baocode_server.dart';
@@ -374,8 +385,8 @@ class SourceServerBinaries implements RemoteServerBinaries {
     final out = File(
       p.join(root, 'build', 'remote', 'dev', '$version-$platform'),
     );
-    if (!out.existsSync()) {
-      out.parent.createSync(recursive: true);
+    if (!await out.exists()) {
+      await out.parent.create(recursive: true);
       final result = await Process.run(
         _dart,
         [
@@ -446,3 +457,16 @@ class SourceServerBinaries implements RemoteServerBinaries {
     return '${crypto.sha256.convert(bytes.takeBytes())}'.substring(0, 12);
   }
 }
+
+Future<String> _sha256HexAside(List<int> bytes) =>
+    Isolate.run(() => _sha256Hex(bytes));
+
+String _sha256Hex(List<int> bytes) => '${crypto.sha256.convert(bytes)}';
+
+Future<List<int>> _gunzipAside(List<int> bytes) =>
+    Isolate.run(() => _gunzip(bytes));
+
+List<int> _gunzip(List<int> bytes) => gzip.decode(bytes);
+
+Future<String> _hashSourcesAside(String root) =>
+    Isolate.run(() => SourceServerBinaries._hashSources(root));

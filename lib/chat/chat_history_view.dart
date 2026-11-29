@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
+import 'package:bao_markdown/bao_markdown.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -35,9 +36,11 @@ import 'chat_models.dart';
 import 'chat_session.dart';
 import 'composer/composer.dart';
 import 'composer/composer_draft.dart';
+import 'composer/composer_embeds.dart';
 import 'reply_scroll.dart';
 import 'rewind_files_prompt.dart';
 import 'side_panel/file_link_menu.dart';
+import 'side_panel/file_open.dart';
 import 'steadiness.dart';
 import 'step_folds.dart';
 import 'user_message_style.dart';
@@ -177,6 +180,14 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// Folds the user opened (true) or closed (false); others are closed.
   final Map<(StepFoldKind, int), bool> _foldOpen = {};
 
+  /// Cached summaries of finished folds, bounded so very long conversations
+  /// stay O(1) per row build without unbounded memory growth.
+  final Map<(StepFoldKind, int), _CachedFoldSummary> _foldSummaries = {};
+
+  /// Cached summaries of folds in the live turn, cleared on [_refold].
+  final Map<(StepFoldKind, int), FoldSummary> _liveFoldSummaries = {};
+  static const _maxCachedFoldSummaries = 512;
+
   /// Where the work of the turns that ended while the user read further up
   /// starts: it stays open, not to fold the history away under them, until
   /// they are back at the bottom or send again. (Turns the agent takes up on
@@ -192,6 +203,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _feed.itemAt,
       live: _feed.isStreaming,
     );
+    _liveFoldSummaries.clear();
+    if (_foldSummaries.isNotEmpty) {
+      final count = _feed.itemCount;
+      _foldSummaries.removeWhere((_, entry) => entry.end > count);
+    }
     _liveStart = null;
     if (!_feed.isStreaming) return;
     for (var index = _feed.itemCount - 1; index >= 0; index--) {
@@ -272,9 +288,38 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _ => false,
   };
 
-  Iterable<ChatItem> _itemsIn(StepFold fold) => [
-    for (var index = fold.start; index < fold.end; index++) _feed.itemAt(index),
-  ];
+  FoldSummary _summaryOf(StepFold fold) {
+    if (fold.start >= fold.end || fold.end > _feed.itemCount) {
+      return FoldSummary.empty;
+    }
+    if (_isLive(fold.start)) {
+      return _liveFoldSummaries[fold.key] ??= FoldSummary.of(
+        fold.start,
+        fold.end,
+        _feed.itemAt,
+      );
+    }
+    final first = _feed.itemAt(fold.start);
+    final last = _feed.itemAt(fold.end - 1);
+    final cached = _foldSummaries[fold.key];
+    if (cached != null &&
+        cached.end == fold.end &&
+        identical(cached.first, first) &&
+        identical(cached.last, last)) {
+      return cached.summary;
+    }
+    final summary = FoldSummary.of(fold.start, fold.end, _feed.itemAt);
+    if (_foldSummaries.length >= _maxCachedFoldSummaries) {
+      _foldSummaries.remove(_foldSummaries.keys.first);
+    }
+    _foldSummaries[fold.key] = (
+      end: fold.end,
+      first: first,
+      last: last,
+      summary: summary,
+    );
+    return summary;
+  }
 
   // --- Turn costs ------------------------------------------------------------
   //
@@ -470,6 +515,69 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     return null;
   }
 
+  /// Row [index] as composer markdown when it is a user message carrying
+  /// embeds (images, code refs, pastes, stashes, tokens), for copying unbuilt
+  /// rows without losing their rich tags; null for plain rows.
+  String? _richTextOf(int index) {
+    final row = _rowAt(index);
+    if (!row.item) return null;
+    final item = _shownAt(index);
+    if (item is! UserMessageItem) return null;
+    final byNumber = {for (final image in item.images) ?image.number: image};
+    var content = composerContentFromText(
+      item.text,
+      ComposerVocabulary.read(context),
+      images: byNumber.keys.toSet(),
+    );
+    final tagged = {
+      for (final (:embed, start: _, end: _) in composerEmbedsIn(content))
+        if (embed.type == ComposerImageEmbed.type)
+          ComposerImageEmbed.decode(embed.data),
+    };
+    final untagged = [
+      for (final (i, image) in item.images.indexed)
+        if (!tagged.contains(image.number)) (image.number ?? i + 1, image),
+    ];
+    final images = {
+      ...byNumber,
+      for (final (number, image) in untagged) number: image,
+    };
+    if (untagged.isNotEmpty) {
+      final extra = [
+        for (final (number, _) in untagged) ComposerImageEmbed.of(number).atom,
+      ].join(' ');
+      content = content.isEmpty ? extra : '$content $extra';
+    }
+    if (!content.contains(MdAtoms.open)) return null;
+    final scope = FileOpenScope.find(context);
+    final localRoot = scope != null && scope.local ? scope.root : null;
+    final encoded = encodeComposerCopy(
+      content,
+      images: images,
+      root: localRoot,
+    );
+    final body = item.fromAgent == null
+        ? encoded
+        : '${item.fromAgent}: $encoded';
+    final l10n = context.l10n;
+    return [
+      if (row.work case StepFold(:final worked?) && final fold)
+        () {
+          final summary = _summaryOf(fold);
+          return WorkFoldLine.text(
+            worked,
+            summary.edits,
+            tally: _isFoldOpen(fold) ? null : summary.tally,
+            l10n: l10n,
+            stopped: fold.stopped,
+          );
+        }(),
+      if (row.steps case final fold?)
+        StepsFoldLine.text(_summaryOf(fold).tally, l10n: l10n),
+      body,
+    ].where((text) => text.isNotEmpty).join('\n');
+  }
+
   /// Row [index] as text, as it shows: the lines of the folds it begins,
   /// and its item unless folded away.
   String _plainTextOf(int index) {
@@ -478,14 +586,18 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     final l10n = context.l10n;
     return [
       if (row.work case StepFold(:final worked?) && final fold)
-        WorkFoldLine.text(
-          worked,
-          turnEdits(_itemsIn(fold)),
-          l10n: l10n,
-          stopped: fold.stopped,
-        ),
+        () {
+          final summary = _summaryOf(fold);
+          return WorkFoldLine.text(
+            worked,
+            summary.edits,
+            tally: _isFoldOpen(fold) ? null : summary.tally,
+            l10n: l10n,
+            stopped: fold.stopped,
+          );
+        }(),
       if (row.steps case final fold?)
-        StepsFoldLine.text(StepTally(_itemsIn(fold)), l10n: l10n),
+        StepsFoldLine.text(_summaryOf(fold).tally, l10n: l10n),
       if (row.item)
         chatItemCopyText(item, expanded: _isExpanded(index), l10n: l10n),
     ].where((text) => text.isNotEmpty).join('\n');
@@ -513,11 +625,35 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   /// The editor opening: its placeholder grows from the message's height
   /// to the editor's, and the editor shows as much of itself as it does.
-  late final AnimationController _editorReveal =
-      AnimationController(vsync: this, duration: _motionDuration, value: 1)
-        ..addStatusListener((status) {
-          if (status.isCompleted) _ensureEditorVisible();
-        });
+  late final AnimationController _editorReveal = AnimationController(
+    vsync: this,
+    duration: _motionDuration,
+    value: 1,
+  );
+
+  /// Whether the editor is kept in view during layout as it opens or grows:
+  /// cleared once it has settled in view, or as soon as the user scrolls.
+  bool _revealEditor = false;
+
+  /// Distance from the bubble's bottom to the viewport's bottom when editing
+  /// began: used during opening so a message with room below expands downward,
+  /// while one near the bottom anchors its bottom edge and expands upward.
+  double? _editorOpenBottomGap;
+
+  /// Whether [_SizeReporter] has reported the opened editor's initial height.
+  bool _editorHeightMeasured = false;
+
+  /// Whether the current editor opened upward (anchored at its bottom edge),
+  /// so closing it mirrors the motion downward from the same bottom edge.
+  bool _editorOpenedUpward = false;
+
+  /// While an upward-opened editor closes, the row whose bottom edge stays
+  /// anchored at [_closingBottomGap] from the viewport's bottom.
+  int? _closingAnchorIndex;
+  double? _closingBottomGap;
+
+  /// Whether to re-enable bottom following once the close animation finishes.
+  bool _followAfterClose = false;
 
   /// The message's height, where the placeholder grows from.
   double _editorFromHeight = 0;
@@ -543,6 +679,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         ..addStatusListener((status) {
           if (status.isCompleted && _closingIndex != null) {
             setState(() => _closingIndex = null);
+            _finishClosingAfterMotion();
           }
         });
   int? _closingIndex;
@@ -791,6 +928,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// [ChatSelectionController]).
   late final ChatSelectionController _selection = ChatSelectionController(
     plainTextOf: _plainTextOf,
+    richTextOf: _richTextOf,
     itemCount: () => _feed.itemCount,
   );
   bool _reselectScheduled = false;
@@ -827,6 +965,14 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _findReveals = _find.reveals;
     final match = _find.currentMatch;
     if (match == null) return;
+    if (match.isEarlier) {
+      final session = _session;
+      if (session != null && session.hasEarlierHistory) {
+        _find.expectingEarlier(match);
+        unawaited(session.loadUntil(match.promptUuid!));
+      }
+      return;
+    }
     final index = match.item;
     _setAnchored(false);
     if (_isHidden(index)) {
@@ -982,7 +1128,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _stickyIndices = const {};
       _editingIndex = null;
       _closingIndex = null;
+      _clearEditorScrollTracking();
       _foldOpen.clear();
+      _foldSummaries.clear();
+      _liveFoldSummaries.clear();
       _unfoldedTurns.clear();
       // Another conversation's rows: the list takes them as it finds them.
       _rows = const [];
@@ -1030,6 +1179,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// Scrolls by [delta], to either end at most: held to the bottom there.
   void _scrollBy(double delta) {
     if (!_scrollController.hasClients) return;
+    _clearEditorScrollTracking();
     final position = _scrollController.position;
     final target = (position.pixels + delta).clamp(
       position.minScrollExtent,
@@ -1248,6 +1398,19 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _foldOpen
       ..clear()
       ..addAll(opened);
+    final summaries = {
+      for (final MapEntry(key: (kind, start), :value) in _foldSummaries.entries)
+        (kind, start + count): (
+          end: value.end + count,
+          first: value.first,
+          last: value.last,
+          summary: value.summary,
+        ),
+    };
+    _foldSummaries
+      ..clear()
+      ..addAll(summaries);
+    _liveFoldSummaries.clear();
     final unfolded = {for (final start in _unfoldedTurns) start + count};
     _unfoldedTurns
       ..clear()
@@ -1297,7 +1460,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     // Still laid out as it was, at its row before.
     final shownRow = shown == null ? null : _rowOf(shown.index);
     // The new rows, estimated.
-    _syncRows();
+    _syncRows(keepView: false);
     var added = 0;
     while (added < _rows.length && _rows[added] < count) {
       added++;
@@ -1344,11 +1507,15 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   }
 
   /// How far the list is to move once laid out: the row under a press held
-  /// to select kept where it was, if there is one ([_dragRow]); else the
-  /// row shown first, rows put before it ([_keepShown]).
+  /// to select kept where it was, if there is one ([_dragRow]); else an
+  /// opening, growing, or closing editor anchored in view; else the row shown
+  /// first, rows put before it ([_keepShown]).
   double _keepLaidOut() {
     final shown = _keepShownLaidOut();
-    return _keepDragRowLaidOut() ?? shown;
+    return _keepDragRowLaidOut() ??
+        _keepEditorVisibleLaidOut() ??
+        _keepEditorClosingLaidOut() ??
+        shown;
   }
 
   /// The row under a press held to select, the text in it under the
@@ -1665,6 +1832,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     // (Held to select, it follows nothing till let go: see
     // [_handlePointerUp].)
     if (_userScrolling && !(_dragFrom != null && _pointersDown > 0)) {
+      _clearEditorScrollTracking();
       final position =
           _scrollController.position as _BottomAnchoredScrollPosition;
       final end = position.maxScrollExtent - 1;
@@ -2049,9 +2217,17 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   }
 
   void _copySelection() {
-    final text = _selection.selectedText();
-    if (text == null) return;
-    unawaited(Clipboard.setData(ClipboardData(text: text)));
+    final copy = _selection.selectedCopy();
+    if (copy == null) return;
+    if (copy.rich case final rich?) {
+      unawaited(
+        MdClipboard.instance.write(
+          MdClip(plain: copy.plain, markdown: rich, fromPlain: true),
+        ),
+      );
+      return;
+    }
+    unawaited(Clipboard.setData(ClipboardData(text: copy.plain)));
   }
 
   late final Map<Type, Action<Intent>> _selectionActions = {
@@ -2545,6 +2721,17 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _refold();
     // Once folded: what of them is hidden takes no room.
     if (moved > 0) {
+      // If prepending earlier history completed a split turn (or split quick
+      // step run) whose tail was already shown at index 0, keep that fold open
+      // so items the user was looking at do not suddenly collapse away.
+      if (moved < _feed.itemCount) {
+        if (_folds.workAt(moved) case final fold? when fold.start < moved) {
+          _foldOpen[fold.key] = true;
+        }
+        if (_folds.stepsAt(moved) case final fold? when fold.start < moved) {
+          _foldOpen[fold.key] = true;
+        }
+      }
       if (_keepAbove(moved)) {
         _held = null;
       } else if (_held case (:final index, :final above)) {
@@ -2565,6 +2752,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
             (editing >= _feed.itemCount ||
                 _feed.itemAt(editing) is! UserMessageItem))) {
       _editingIndex = null;
+      _clearEditorScrollTracking();
       _feed.editing = null;
     }
     // Sending a message always brings the live turn into view.
@@ -2610,9 +2798,24 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     // following while held, to follow again as it is let go, after this
     // (the message hears it first, see _handlePointerUp); it is this that
     // has it follow again now.
-    _followedBeforeEdit = _scrollController.anchored || _followedBeforePress;
+    final followedBeforeEdit =
+        _scrollController.anchored || _followedBeforePress;
     _followedBeforePress = false;
     _scrollController.anchored = false;
+    _clearEditorScrollTracking();
+    _followedBeforeEdit = followedBeforeEdit;
+    _revealEditor = true;
+    _editorHeightMeasured = false;
+    _editorOpenBottomGap = null;
+    if (laidOut.isNotEmpty && _scrollController.hasClients) {
+      final box = laidOut.first;
+      final viewport = RenderAbstractViewport.maybeOf(box);
+      if (viewport != null) {
+        _editorOpenBottomGap =
+            _scrollController.position.pixels -
+            viewport.getOffsetToReveal(box, 1).offset;
+      }
+    }
     setState(() {
       _closingIndex = null;
       _editingIndex = index;
@@ -2649,11 +2852,59 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// Whether the list followed its end when the editor opened.
   bool _followedBeforeEdit = false;
 
+  void _clearEditorScrollTracking() {
+    _revealEditor = false;
+    _editorOpenedUpward = false;
+    _followedBeforeEdit = false;
+    _closingAnchorIndex = null;
+    _closingBottomGap = null;
+    _followAfterClose = false;
+  }
+
+  /// Releases the close-animation bottom anchor and restores bottom following
+  /// once [_HeightMotion] finishes its final frame (one frame after
+  /// [_editorClose] because [_HeightMotion] starts in a post-frame callback).
+  void _finishClosingAfterMotion({int frames = 2}) {
+    final anchor = _closingAnchorIndex;
+    final follow = _followAfterClose;
+    void finish() {
+      if (!mounted || _editingIndex != null) return;
+      if (_closingAnchorIndex == anchor) {
+        _closingAnchorIndex = null;
+        _closingBottomGap = null;
+      }
+      if (follow && _followAfterClose) {
+        _followAfterClose = false;
+        _scrollController.anchored = true;
+        _listKey.currentContext?.findRenderObject()?.markNeedsLayout();
+      }
+    }
+
+    void step(int remaining) {
+      if (remaining <= 0) {
+        finish();
+        return;
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _editingIndex != null) return;
+        step(remaining - 1);
+      });
+    }
+
+    step(frames);
+  }
+
   void _cancelEditing() {
     _feed.editing = null;
-    if (_editingIndex != null && _followedBeforeEdit) {
-      _scrollController.anchored = true;
-    }
+    _revealEditor = false;
+    // A click on text below the editor closes it on pointer down, right after
+    // [_handlePointerDown] remembered [_dragRow]: keeping that anchor while the
+    // button is still held would scroll the list backward as the editor shrinks
+    // above it, then snap back when closing finishes.
+    _dragRow = null;
+    final followAfter = _editingIndex != null && _followedBeforeEdit;
+    final openedUpward = _editorOpenedUpward;
+    _editorOpenedUpward = false;
     if (_editingIndex case final index?) {
       // Back to the message: from the editor's height to its own, the
       // editor's frame shrinking back into the message's (stuck to the top,
@@ -2664,58 +2915,157 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           animate &&
           _editorFrom != null &&
           !MediaQuery.disableAnimationsOf(context);
+      _closingAnchorIndex = null;
+      _closingBottomGap = null;
+      if (animate && openedUpward && _scrollController.hasClients) {
+        final placeholder = _editorPlaceholderKey.currentContext
+            ?.findRenderObject();
+        final viewport = placeholder == null
+            ? null
+            : RenderAbstractViewport.maybeOf(placeholder);
+        if (placeholder != null && viewport != null) {
+          _closingAnchorIndex = index;
+          _closingBottomGap =
+              _scrollController.position.pixels -
+              viewport.getOffsetToReveal(placeholder, 1).offset;
+        }
+      }
+      _followAfterClose = followAfter;
       _editorReveal.stop();
       setState(() {
         _editingIndex = null;
         _closingIndex = close ? index : null;
         _closingFrom = _editorOpened;
       });
-      if (close) _editorClose.forward(from: 0);
+      if (close) {
+        _editorClose.forward(from: 0);
+      } else {
+        // Without a close animation, let the single shrunk layout settle with
+        // the bottom anchor (if any) before restoring bottom following.
+        if (_closingAnchorIndex != null) {
+          _finishClosingAfterMotion(frames: 1);
+        } else if (followAfter) {
+          _followAfterClose = false;
+          _scrollController.anchored = true;
+        }
+      }
     }
   }
 
   void _setEditorHeight(double height) {
     if (height == _editorHeight || _editingIndex == null) return;
+    if (_editorHeightMeasured && _editorReveal.isCompleted) {
+      _editorOpenBottomGap = null;
+    }
+    _editorHeightMeasured = true;
+    _revealEditor = true;
     setState(() => _editorHeight = height);
     _editorMoved.value++;
-    if (_editorReveal.isCompleted) _ensureEditorVisible();
   }
 
-  /// Once the placeholder has its full height, reveal only what of it is out
-  /// of view: what extends below the history, then what is above it (its top
-  /// first, where it is taller than the view), but for one stuck to the top.
-  /// The editor is painted above the list, so its own scrollable cannot
-  /// bring it into view there.
-  void _ensureEditorVisible() {
+  /// Room below the last item of the history list.
+  static const _chatBottomPadding = 24.0;
+
+  /// Bottom margin preserved under the editor while revealing it:
+  /// - When opening with enough room below the bubble for the full editor plus
+  ///   [_chatBottomPadding], keep [_chatBottomPadding] so the list stays still
+  ///   and the editor opens purely downward.
+  /// - Otherwise anchor the editor's bottom at the bubble's original bottom
+  ///   (smoothly lifting to at least [_chatBottomPadding] if it started closer),
+  ///   so the editor opens purely upward instead of dipping toward the composer.
+  double _editorRevealBottomInset() {
+    final gap = _editorOpenBottomGap;
+    if (gap == null) return _chatBottomPadding;
+    final grow = math.max(0.0, _editorHeight - _editorFromHeight);
+    if (gap >= grow + _chatBottomPadding) {
+      _editorOpenedUpward = false;
+      return _chatBottomPadding;
+    }
+    _editorOpenedUpward = true;
+    final target = math.max(gap, _chatBottomPadding);
+    return lerpDouble(gap, target, _editorOpened)!;
+  }
+
+  /// How far the list is to move during layout so an opening or growing editor
+  /// stays in view each frame without dipping under the composer or snapping
+  /// once the reveal animation finishes. Capped so the editor's top never
+  /// leaves the view (or scrolls past its sticky position when stuck).
+  double? _keepEditorVisibleLaidOut() {
+    if (!_revealEditor) return null;
     final index = _editingIndex;
-    if (index == null) return;
-    final key = _editComposerKey;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted ||
-          _editingIndex != index ||
-          _editComposerKey != key ||
-          !_scrollController.hasClients) {
-        return;
-      }
-      final placeholder = _editorPlaceholderKey.currentContext
-          ?.findRenderObject();
-      if (placeholder == null || !placeholder.attached) return;
-      final viewport = RenderAbstractViewport.maybeOf(placeholder);
-      if (viewport == null) return;
-      final position = _scrollController.position;
-      var target = math.max(
-        position.pixels,
-        viewport.getOffsetToReveal(placeholder, 1).offset,
-      );
-      if (!_sticks) {
-        target = math.min(
-          target,
-          viewport.getOffsetToReveal(placeholder, 0).offset - _editorInset,
+    if (index == null || !_scrollController.hasClients) {
+      _revealEditor = false;
+      return null;
+    }
+    final sliver = _findSliver();
+    if (sliver == null) return null;
+    final placeholder =
+        (_editorPlaceholderKey.currentContext as Element?)?.renderObject
+            as RenderBox?;
+    if (placeholder == null || !placeholder.attached) {
+      return null;
+    }
+    for (var child = sliver.firstChild; child != null;) {
+      final data = child.parentData! as SliverMultiBoxAdaptorParentData;
+      final offset = data.layoutOffset;
+      if (offset != null && _indexOf(child) == index) {
+        final inRow = _laidOutTopIn(placeholder, child);
+        if (inRow == null) return null;
+        final position = _scrollController.position;
+        final top = sliver.constraints.precedingScrollExtent + offset + inRow;
+        final bottom = top + _editorShownHeight;
+        final revealBottom =
+            bottom + _editorRevealBottomInset() - position.viewportDimension;
+        final revealTop = top - _editorInset;
+        var target = math.max(position.pixels, revealBottom);
+        target = _sticks
+            ? math.min(target, math.max(position.pixels, revealTop))
+            : math.min(target, revealTop);
+        target = target.clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
         );
+        final move = target - position.pixels;
+        if (move.abs() < 0.5) {
+          if (_editorReveal.isCompleted) _revealEditor = false;
+          return null;
+        }
+        return move;
       }
-      target = target.clamp(position.minScrollExtent, position.maxScrollExtent);
-      if ((target - position.pixels).abs() >= 0.5) position.jumpTo(target);
-    });
+      child = sliver.childAfter(child);
+    }
+    return null;
+  }
+
+  /// While an upward-opened editor closes, keeps its row's bottom edge
+  /// anchored at [_closingBottomGap] so it shrinks downward into its bubble
+  /// rather than pulling the bubble upward.
+  double? _keepEditorClosingLaidOut() {
+    final index = _closingAnchorIndex;
+    final gap = _closingBottomGap;
+    if (index == null || gap == null || !_scrollController.hasClients) {
+      return null;
+    }
+    final sliver = _findSliver();
+    if (sliver == null) return null;
+    for (var child = sliver.firstChild; child != null;) {
+      final data = child.parentData! as SliverMultiBoxAdaptorParentData;
+      final offset = data.layoutOffset;
+      if (offset != null && _indexOf(child) == index) {
+        final position = _scrollController.position;
+        final extent = _listController.extentForIndex(_rowOf(index)).$1;
+        final bottom =
+            sliver.constraints.precedingScrollExtent + offset + extent;
+        final target = (bottom + gap - position.viewportDimension).clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
+        );
+        final move = target - position.pixels;
+        return move.abs() < 0.5 ? null : move;
+      }
+      child = sliver.childAfter(child);
+    }
+    return null;
   }
 
   /// Room above the editor stuck to the top of the list: as above the
@@ -3129,6 +3479,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   void _wheelList(PointerSignalEvent event) {
     if (event is! PointerScrollEvent || !_scrollController.hasClients) return;
+    _clearEditorScrollTracking();
     GestureBinding.instance.pointerSignalResolver.register(event, (event) {
       _scrollController.position.pointerScroll(
         (event as PointerScrollEvent).scrollDelta.dy,
@@ -3150,6 +3501,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   void _panList(PointerPanZoomUpdateEvent event) {
     if (!_scrollController.hasClients) return;
+    _clearEditorScrollTracking();
     // Fingers moving down reveal what is above: the offset goes down.
     final delta = -event.panDelta.dy;
     if (delta == 0) return;
@@ -3197,6 +3549,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     // Turned down: still being edited.
     if (revertFiles == null || !mounted || _editingIndex != index) return;
     _feed.editing = null;
+    _clearEditorScrollTracking();
     if (!_scrolledPast(index)) _animateItem(index);
     setState(() {
       _editingIndex = null;
@@ -3292,7 +3645,13 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   /// The rows as the items show now. The list is told of each row come or
   /// gone, so the extents it measured stay with their rows.
-  void _syncRows() {
+  ///
+  /// When rows come or go at or before the first row laid out, the list's
+  /// kept layout offsets no longer match its extent manager (leaving blank
+  /// space or clipped content at the bottom): let them go so it lays out
+  /// anew from the updated extents, keeping the scroll offset steady when
+  /// [keepView] is true.
+  void _syncRows({bool keepView = true}) {
     final rows = [
       for (var index = 0; index < _feed.itemCount; index++)
         if (_hasRow(index)) index,
@@ -3306,19 +3665,46 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         _listController.numberOfItems != before.length) {
       return;
     }
+    final firstLaidOut = switch (_findSliver()?.firstChild) {
+      final child? =>
+        (child.parentData! as SliverMultiBoxAdaptorParentData).index,
+      null => null,
+    };
     var old = 0;
     var row = 0;
+    var shiftedBeforeFirst = false;
+    var deltaBeforeFirst = 0.0;
     while (old < before.length || row < rows.length) {
       if (row == rows.length ||
           (old < before.length && before[old] < rows[row])) {
+        final atOrBeforeFirst = firstLaidOut != null && old <= firstLaidOut;
+        if (atOrBeforeFirst) {
+          shiftedBeforeFirst = true;
+          deltaBeforeFirst -= _listController.extentForIndex(row).$1;
+        }
         _listController.removeItem(row);
         old++;
       } else if (old == before.length || rows[row] < before[old]) {
+        final atOrBeforeFirst = firstLaidOut != null && old <= firstLaidOut;
         _listController.addItem(row);
+        if (atOrBeforeFirst) {
+          shiftedBeforeFirst = true;
+          deltaBeforeFirst += _listController.extentForIndex(row).$1;
+        }
         row++;
       } else {
         old++;
         row++;
+      }
+    }
+    if (!shiftedBeforeFirst || !keepView) return;
+    _forgetRows = true;
+    _listKey.currentContext?.findRenderObject()?.markNeedsLayout();
+    if (_scrollController.hasClients && deltaBeforeFirst != 0) {
+      final position = _scrollController.position;
+      if (position.hasPixels) {
+        final next = math.max(0.0, position.pixels + deltaBeforeFirst);
+        position.correctBy(next - position.pixels);
       }
     }
   }
@@ -3329,6 +3715,17 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   double _insetOf(int index) =>
       _feed.itemAt(index) is UserMessageItem ? 0 : UserMessageBubble.radius;
+
+  AgentItem? _agentByName(String name) {
+    final bare = name.startsWith('@') ? name.substring(1) : name;
+    final swarmId = 'swarm-worker:$bare';
+    for (var i = _feed.itemCount - 1; i >= 0; i--) {
+      if (_feed.itemAt(i) case final AgentItem agent when agent.id != null) {
+        if (agent.id == swarmId || agent.description == name) return agent;
+      }
+    }
+    return null;
+  }
 
   Widget _buildItem(int index) {
     final item = _shownAt(index);
@@ -3379,6 +3776,14 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         onOpen: switch ((item, widget.onOpenAgent)) {
           (final AgentItem agent, final open?) when agent.id != null =>
             () => open(agent),
+          (
+            UserMessageItem(fromAgent: final sender?, fromSession: null),
+            final open?,
+          ) =>
+            switch (_agentByName(sender)) {
+              final agent? => () => open(agent),
+              null => null,
+            },
           _ => null,
         },
         onSetGoal: widget.onSetGoal,
@@ -3409,27 +3814,34 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (row.work case StepFold(:final worked?) && final fold) ...[
-                    WorkFoldLine(
-                      worked: worked,
-                      stopped: fold.stopped,
-                      edits: turnEdits(_itemsIn(fold)),
-                      images: foldImages(_itemsIn(fold)),
-                      webIcons: foldWebIcons(_itemsIn(fold)),
-                      expanded: _isFoldOpen(fold),
-                      onToggle: () => _toggleFold(fold),
-                    ),
+                    () {
+                      final summary = _summaryOf(fold);
+                      return WorkFoldLine(
+                        worked: worked,
+                        stopped: fold.stopped,
+                        tally: summary.tally,
+                        edits: summary.edits,
+                        images: summary.images,
+                        webIcons: summary.webIcons,
+                        expanded: _isFoldOpen(fold),
+                        onToggle: () => _toggleFold(fold),
+                      );
+                    }(),
                     // Words under it stand apart, as under any step.
                     if (row.steps == null && row.item && !isStep(item))
                       const SizedBox(height: 10),
                   ],
                   if (row.steps case final fold?)
-                    StepsFoldLine(
-                      tally: StepTally(_itemsIn(fold)),
-                      images: foldImages(_itemsIn(fold)),
-                      webIcons: foldWebIcons(_itemsIn(fold)),
-                      expanded: _isFoldOpen(fold),
-                      onToggle: () => _toggleFold(fold),
-                    ),
+                    () {
+                      final summary = _summaryOf(fold);
+                      return StepsFoldLine(
+                        tally: summary.tally,
+                        images: summary.images,
+                        webIcons: summary.webIcons,
+                        expanded: _isFoldOpen(fold),
+                        onToggle: () => _toggleFold(fold),
+                      );
+                    }(),
                   ?shown,
                   ?footer,
                 ],
@@ -3543,6 +3955,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   void _seek(int index, double fraction) {
     if (!_scrollController.hasClients || !_listController.isAttached) return;
     if (index >= _feed.itemCount || _rows.isEmpty) return;
+    _clearEditorScrollTracking();
     _setAnchored(false);
     final row = _rowOf(index);
     final (extent, _) = _listController.extentForIndex(row);
@@ -3578,7 +3991,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   double _gapBetween(ChatItem? previous, ChatItem item) {
     if (previous == null) return 0;
-    if (item is UserMessageItem) return 32;
+    if (item is UserMessageItem) {
+      return previous is KernelSwitchItem ? 16 : 32;
+    }
+    if (item is KernelSwitchItem) return 22;
     if (previous is UserMessageItem) return 14;
     // Steps follow one another as a list.
     if (isStep(item) && isStep(previous)) return 0;
@@ -3806,7 +4222,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                                                     ? _earlierBarHeight
                                                     : 0),
                                             _gutter,
-                                            24,
+                                            _chatBottomPadding,
                                           ),
                                           itemBuilder: (context, row) {
                                             final index = _rows[row];
@@ -3864,7 +4280,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                                 bottom: 12,
                                 child: Center(
                                   child: _JumpToBottomButton(
-                                    visible: !_shownAtBottom,
+                                    visible:
+                                        _editingIndex == null &&
+                                        _closingIndex == null &&
+                                        !_shownAtBottom &&
+                                        _contentBelow,
                                     onTap: _jumpToBottom,
                                   ),
                                 ),
@@ -4623,3 +5043,10 @@ class _RenderBeforeLayout extends RenderProxyBox {
     super.performLayout();
   }
 }
+
+typedef _CachedFoldSummary = ({
+  int end,
+  ChatItem first,
+  ChatItem last,
+  FoldSummary summary,
+});

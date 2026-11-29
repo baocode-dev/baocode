@@ -26,9 +26,10 @@ PlatformUpdates? platformUpdates({required String updatesDirectory}) {
   final UpdateInstaller installer;
   final String platform;
   if (Platform.isMacOS) {
+    final arm64 = Abi.current() == Abi.macosArm64;
     platform = macUpdatePlatform(
-      arm64: Abi.current() == Abi.macosArm64,
-      translated: _translated,
+      arm64: arm64,
+      translated: !arm64 && _translated,
     );
     installer = MacUpdateInstaller(
       executable: executable,
@@ -91,8 +92,10 @@ String macUpdatePlatform({required bool arm64, required bool translated}) =>
 String windowsUpdatePlatform({required bool arm64}) =>
     arm64 ? 'windows-arm64' : 'windows-x64';
 
+bool? _cachedTranslated;
+
 /// Whether Rosetta runs this process: an x64 one on Apple silicon.
-bool get _translated {
+bool get _translated => _cachedTranslated ??= () {
   try {
     final result = Process.runSync('/usr/sbin/sysctl', [
       '-in',
@@ -102,7 +105,7 @@ bool get _translated {
   } on ProcessException {
     return false;
   }
-}
+}();
 
 /// [platformUpdates]'s answer.
 class PlatformUpdates {

@@ -280,4 +280,26 @@ void main() {
       );
     },
   );
+
+  test(
+    'crashReportSinceAsync finds the report in a background isolate',
+    () async {
+      final crash = DateTime(2026, 10, 28, 12, 47);
+      write(
+        'reports/BaoCode-2026-10-28-124700.ips',
+        '{"bug_type":"309"}\n{"exception":{"type":"EXC_CRASH","signal":"SIGABRT"}}',
+        crash,
+      );
+      final folders = [p.join(root.path, 'reports')];
+      expect(
+        await crashReportSinceAsync(
+          folders,
+          crash.subtract(const Duration(minutes: 1)),
+        ),
+        'BaoCode-2026-10-28-124700.ips: EXC_CRASH (SIGABRT)',
+      );
+      expect(await crashReportSinceAsync(folders, crash.add(_hour)), isNull);
+      expect(await crashReportSinceAsync(const [], crash), isNull);
+    },
+  );
 }
