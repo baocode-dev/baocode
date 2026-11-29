@@ -1914,6 +1914,33 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidebarExpandAll => '全部展开';
 
   @override
+  String get sidebarAttentionTitle => '最近关注';
+
+  @override
+  String get sidebarAttentionNeedsYou => '需要关注';
+
+  @override
+  String get sidebarAttentionRecentCompleted => '最近完成';
+
+  @override
+  String get sidebarAttentionMarkAllRead => '全部标为已读';
+
+  @override
+  String get sidebarAttentionEmpty => '暂无需要关注的对话';
+
+  @override
+  String get sidebarAttentionApproval => '待审批';
+
+  @override
+  String get sidebarAttentionQuestion => '待回答';
+
+  @override
+  String get sidebarAttentionPlan => '计划待确认';
+
+  @override
+  String get sidebarAttentionNewReply => '新回复';
+
+  @override
   String get sidebarNoMatchingAgents => '没有匹配的智能体';
 
   @override

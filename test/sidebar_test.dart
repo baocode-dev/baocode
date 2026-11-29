@@ -23,6 +23,7 @@ import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/sidebar/sidebar_times.dart';
 import 'package:baocode/theme/code_font.dart';
 import 'package:baocode/theme/codicons.dart';
+import 'package:baocode/theme/svg_icons.dart';
 import 'package:baocode/theme/workbench_theme.dart';
 import 'package:baocode/workspace/chat_grid_view.dart';
 import 'package:baocode/workspace/chat_drag.dart';
@@ -1560,7 +1561,9 @@ void main() {
       KeptCatalog([kept('a1', '/tmp/a', 1), kept('b1', '/tmp/b', 2)]),
     );
     final collapse = inSidebar(
-      find.widgetWithIcon(SidebarIconButton, Codicons.collapseAll),
+      find.byWidgetPredicate(
+        (w) => w is SidebarIconButton && w.icon == SvgIcons.collapseAll,
+      ),
     );
     expect(collapse, findsOneWidget);
     expect(inSidebar(find.text('Chat a1')), findsOneWidget);
@@ -1571,7 +1574,9 @@ void main() {
     expect(inSidebar(find.text('Chat b1')), findsNothing);
 
     final expand = inSidebar(
-      find.widgetWithIcon(SidebarIconButton, Codicons.expandAll),
+      find.byWidgetPredicate(
+        (w) => w is SidebarIconButton && w.icon == SvgIcons.expandAll,
+      ),
     );
     await tester.tap(expand);
     await tester.pump();
@@ -2777,9 +2782,7 @@ void main() {
   testWidgets('selection slide respects reduced motion', (tester) async {
     tester.platformDispatcher.accessibilityFeaturesTestValue =
         const FakeAccessibilityFeatures(disableAnimations: true);
-    addTearDown(
-      tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
-    );
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     await pumpKept(
       tester,
       KeptCatalog([kept('a1', '/tmp/a', 1), kept('a2', '/tmp/a', 2)]),
