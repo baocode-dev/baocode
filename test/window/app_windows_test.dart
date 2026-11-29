@@ -28,6 +28,7 @@ class _Harness {
     this.mainWindow = MainWindow.chat,
     bool quitsWithLastWindow = false,
     this.tray = false,
+    this.trayIconUp,
     this.requestFiles = const {},
     this.files = const {},
   }) : host = FakeWindowHost(tester.view, available: available),
@@ -47,6 +48,7 @@ class _Harness {
       exists: (path) async =>
           directories.contains(path) || files.contains(path),
       hasTray: () => tray,
+      ensureTray: () async => trayIconUp ?? tray,
       quit: () async {
         quits++;
         return quitResponse;
@@ -83,6 +85,7 @@ class _Harness {
   /// The settings written back to settings.json.
   final List<(String, Object?)> written = [];
   bool tray;
+  bool? trayIconUp;
   int quits = 0;
   AppExitResponse quitResponse = AppExitResponse.exit;
 
@@ -856,6 +859,37 @@ void main() {
       expect(harness.quits, 1);
       // Not quit: the chat's window again.
       expect(harness.windows.chat.shown, isTrue);
+    });
+
+    testWidgets('Windows: closing the last window without a tray icon '
+        'minimizes chat instead of hiding it', (tester) async {
+      final harness = _Harness(
+        tester,
+        quitsWithLastWindow: true,
+        tray: true,
+        trayIconUp: false,
+      );
+      await harness.start();
+      await harness.windows.requestClose(harness.windows.chat);
+      expect(harness.quits, 0);
+      expect(harness.windows.chat.shown, isTrue);
+      expect(harness.host.log, contains('minimize 0'));
+      expect(harness.host.log, isNot(contains('hide 0')));
+
+      // With an IDE window open, chat still hides while the IDE stays up;
+      // closing that last IDE window without a tray icon leaves chat on the
+      // taskbar instead of stranding the app with no windows.
+      final a = (await harness.windows.showFolder('/w/a'))!;
+      harness.host.log.clear();
+      await harness.windows.requestClose(harness.windows.chat);
+      expect(harness.windows.chat.shown, isFalse);
+      expect(harness.host.log, contains('hide 0'));
+
+      harness.host.log.clear();
+      await harness.windows.requestClose(a);
+      expect(harness.quits, 0);
+      expect(harness.windows.chat.shown, isTrue);
+      expect(harness.host.log, contains('minimize 0'));
     });
 
     testWidgets('macOS: the last window closed does not quit', (tester) async {

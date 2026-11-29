@@ -75,7 +75,11 @@ abstract interface class AttentionHost {
   Future<void> setBadge(int count);
 
   /// The tray icon; null for none (and the window's close button closes).
-  Future<void> setTray(TrayState? state);
+  /// Returns whether the host received the update.
+  Future<bool> setTray(TrayState? state);
+
+  /// Tries to put the tray icon up if missing (Windows); whether it is up.
+  Future<bool> ensureTray();
 
   /// A sound file the user picks; null if they cancel.
   Future<String?> pickSound();
@@ -156,7 +160,35 @@ class ChannelAttentionHost implements AttentionHost {
   Future<void> setBadge(int count) => _invoke('setBadge', count);
 
   @override
-  Future<void> setTray(TrayState? state) => _invoke('setTray', state?.encoded);
+  Future<bool> setTray(TrayState? state) async {
+    if (!_available) return true;
+    try {
+      await _channel.invokeMethod<void>('setTray', state?.encoded);
+      return true;
+    } on MissingPluginException {
+      appEvent('tray', 'setTray failed: MissingPluginException');
+      return false;
+    } on PlatformException catch (error) {
+      appEvent('tray', 'setTray failed: ${error.code} ${error.message}');
+      debugPrint('attention.setTray: $error');
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> ensureTray() async {
+    if (!_available) return true;
+    try {
+      return await _channel.invokeMethod<bool>('ensureTray') ?? false;
+    } on MissingPluginException {
+      appEvent('tray', 'ensureTray failed: MissingPluginException');
+      return false;
+    } on PlatformException catch (error) {
+      appEvent('tray', 'ensureTray failed: ${error.code} ${error.message}');
+      debugPrint('attention.ensureTray: $error');
+      return false;
+    }
+  }
 
   @override
   Future<String?> pickSound() async => AppPlatform.isLinux

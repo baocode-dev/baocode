@@ -168,8 +168,6 @@ void ViewWindow::SetObserver(WindowObserver* observer, int64_t view_id) {
 void ViewWindow::HostView(flutter::BinaryMessenger* messenger, HWND view,
                           const std::string& window_channel,
                           const std::string& drop_channel) {
-  SetChildContent(view);
-
   // The view covers the whole client area, and the cursor's hit test goes to
   // the window under it — the view, which would answer "the client" for every
   // pixel of the window. Its own procedure is what hands up the parts that
@@ -179,6 +177,7 @@ void ViewWindow::HostView(flutter::BinaryMessenger* messenger, HWND view,
       ::SetWindowLongPtrW(view_, GWLP_WNDPROC,
                           reinterpret_cast<LONG_PTR>(&ViewWindow::ViewProc)));
 
+  // Register channels before SetChildContent (MoveWindow can pump Dart tasks).
   // Window controls the Flutter side asks for (see window_controls.dart).
   window_channel_ =
       std::make_unique<WindowChannel>(messenger, GetHandle(), view,
@@ -187,6 +186,8 @@ void ViewWindow::HostView(flutter::BinaryMessenger* messenger, HWND view,
   // Files dragged onto the view from other apps (see file_drop.dart).
   drop_target_ = new DropTarget(messenger, view_, drop_channel);
   ::RegisterDragDrop(view_, drop_target_);
+
+  SetChildContent(view);
 }
 
 void ViewWindow::ReleaseView() {

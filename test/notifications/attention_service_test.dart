@@ -17,6 +17,7 @@ class _FakeHost implements AttentionHost {
   int attentionRequests = 0;
   int? badge;
   final List<TrayState?> trays = [];
+  bool trayDelivered = true;
   void Function(String? id)? openHandler;
 
   @override
@@ -37,7 +38,13 @@ class _FakeHost implements AttentionHost {
   Future<void> setBadge(int count) async => badge = count;
 
   @override
-  Future<void> setTray(TrayState? state) async => trays.add(state);
+  Future<bool> setTray(TrayState? state) async {
+    trays.add(state);
+    return trayDelivered;
+  }
+
+  @override
+  Future<bool> ensureTray() async => trayDelivered;
 
   @override
   Future<void> quit() async {}
@@ -250,6 +257,34 @@ void main() {
     expect(host.trays.last!.waiting, isEmpty);
     bot.session.stop();
     await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('retries setTray after an undelivered update', (tester) async {
+    workspace = Workspace.mock();
+    host = _FakeHost()..trayDelivered = false;
+    service = AttentionService(
+      workspace: workspace,
+      host: host,
+      settings: () => settings,
+      l10n: () => englishLocalizations,
+      onOpen: opened.add,
+      focused: () => focused,
+    )..start();
+    addTearDown(service.dispose);
+    await tester.pump();
+    expect(host.trays, hasLength(1));
+
+    // A failed delivery does not lock in _trayShown: the next refresh retries
+    // even when the TrayState itself did not change (#1107).
+    host.trayDelivered = true;
+    service.refresh();
+    await tester.pump();
+    expect(host.trays, hasLength(2));
+
+    // Once delivered, an identical refresh is deduplicated as usual.
+    service.refresh();
+    await tester.pump();
+    expect(host.trays, hasLength(2));
   });
 
   test('settings from settings.json', () {

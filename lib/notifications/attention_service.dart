@@ -68,6 +68,7 @@ class AttentionService {
   int? _badge;
   TrayState? _tray;
   bool _trayShown = false;
+  int _traySeq = 0;
   DateTime? _lastSound;
 
   void start() {
@@ -162,6 +163,7 @@ class AttentionService {
 
   void _updateTray(List<AgentThread> waiting, int running) {
     if (!settings().tray) {
+      _traySeq++;
       if (_trayShown) unawaited(host.setTray(null));
       _trayShown = false;
       _tray = null;
@@ -187,7 +189,15 @@ class AttentionService {
     if (_trayShown && tray == _tray) return;
     _trayShown = true;
     _tray = tray;
-    unawaited(host.setTray(tray));
+    final seq = ++_traySeq;
+    unawaited(
+      host.setTray(tray).then((delivered) {
+        if (!delivered && seq == _traySeq) {
+          _trayShown = false;
+          _tray = null;
+        }
+      }),
+    );
   }
 
   /// Whether the user is looking at [thread]: the window in front, the
