@@ -3,9 +3,9 @@
 
 [English](README.md) · **简体中文** · [日本語](README_JA.md) · [Français](README_FR.md) · [Español](README_ES.md)
 
-**开源 [Claude Code](https://github.com/anthropics/claude-code) 控制面，不仅仅是界面。**
+**开源 Antigravity、[Claude Code](https://github.com/anthropics/claude-code) 控制面，为极致用户体验。**
 
-细节拉满的 360FPS 界面之外，还有远程其他电脑的 Claude Code、手机随时接管、Windows 深度优化、10 倍效率的浏览器操控、完整代码编辑器、任意自定义 API、用量洞察、对话编排与 Bot。
+细节拉满的 360FPS 界面之外，还有跨设备远程控制、手机随时接管、Windows 深度优化、10 倍效率的浏览器操控、完整代码编辑器、任意自定义 API、用量洞察、对话编排与 Bot。
 
 [官网](https://baocode.dev/zh/) · [下载](https://baocode.dev/zh/download) · [更新日志](https://baocode.dev/zh/changelog)
 
@@ -13,13 +13,13 @@
 
 ![BaoCode 的 IDE 模式：文件树和编辑器，旁边是对话](https://baocode.dev/readme/ide.webp)
 
-![BaoCode 能做什么：360 FPS 渲染、SSH 远程 Claude Code、浏览器操控、全模型接入、Windows 优化、用量与费用](https://baocode.dev/readme/features-zh.webp)
+![BaoCode 能做什么：360 FPS 渲染、全平台远程直连与 SSH 开发、浏览器操控、全模型接入、Windows 优化、用量与费用](https://baocode.dev/readme/features-zh.webp)
 
 ## 不重复造轮子，简单自然才好用
 
-Claude Code 已经足够好，BaoCode 只补它缺的那部分。开箱即用，不用学新概念，用起来就像它本该如此。
+现有 Agent 已经足够智能，BaoCode 只补它们缺的那部分。开箱即用，不用学新概念，用起来就像它本该如此。
 
-**为什么是 Claude Code？** 无论基于哪个内核定制，做到最后都会长成 Claude Code 的样子：同样的工具、同样的上下文管理、同样的 Skill 与 MCP。与其绕一圈重造，不如直接用它，再在协议层接入其他模型，一套配置通用全部。BaoCode 运行你已经装好的 Claude Code，沿用你的设置、登录和 `CLAUDE.md`；没装 Claude Code 的地方，由 BaoCode 内置的智能体读取同样的设置，跑在你添加的模型供应商上。
+**上下文无缝流转。** 同一段对话，随时在 Antigravity、Claude Code 与任意模型间切换续聊，不必重头交代背景；也在电脑、服务器与手机间实时同步，换台设备立刻接着干。BaoCode 直接运行你已经装好的 Antigravity 或 Claude Code，沿用你的设置、登录和规则；都没装的地方，由 BaoCode 内置的智能体读取同样的设置，跑在你添加的模型供应商上。
 
 **一个对话就能调度全部。** 不做复杂的编排画布。主对话通过内置 MCP 直接调度其他会话和子代理，跨服务器也一样；复杂的流程口述一遍，或写成 Skill 就能反复用。
 
@@ -36,9 +36,9 @@ Claude Code 已经足够好，BaoCode 只补它缺的那部分。开箱即用，
 | 单窗口进程数 | 2 | 8 | 13 |
 | Windows 下载大小 | 约 16 MB | 约 244 MB | 约 214 MB |
 
-### 全平台 SSH 远程 Claude Code
+### 全平台远程直连与 SSH 开发
 
-任意连接多台 Linux、macOS 或 Windows 主机并使用其自身的 Claude Code，同时无缝打通本机：云端编译，直接调试插在本机 Type-C 上的安卓真机和本机 Chrome，端口也一样转回来。窗口留在本机，文件、Git、搜索、终端、语言服务器和 Claude Code 都在远端运行。Windows 上的 WSL 发行版也能这样打开。
+任意连接多台 Linux、macOS 或 Windows 电脑与服务器并直接调用其本地环境，同时无缝打通本机：云端编译，直接调试插在本机 Type-C 上的安卓真机和本机 Chrome，端口也一样转回来。窗口留在本机，文件、Git、搜索、终端、语言服务器和智能体都在远端运行。Windows 上的 WSL 发行版也能这样打开。
 
 ### 10 倍浏览器操作效率
 
@@ -46,7 +46,7 @@ Claude Code 已经足够好，BaoCode 只补它缺的那部分。开箱即用，
 
 ### 全模型接入，换谁都好用
 
-DeepSeek、Kimi、ChatGPT、Gemini 等主流模型与 OpenRouter、Ollama 等平台直接接入。协议差异（Anthropic Messages、OpenAI Chat Completions 与 Responses、Codex、Gemini）由 BaoCode 的本地代理适配，不改动 `~/.claude`、无需额外代理工具，在 Claude Code 里一样表现出色。密钥存在系统钥匙串里。
+DeepSeek、Kimi、ChatGPT、Gemini 等主流模型与 OpenRouter、Ollama 等平台直接接入。协议差异（Anthropic Messages、OpenAI Chat Completions 与 Responses、Codex、Gemini）由 BaoCode 的本地代理适配，不改动 `~/.claude`、无需额外代理工具，开箱即用、表现稳定。密钥存在系统钥匙串里。
 
 ### 用量与精确计费
 
@@ -58,16 +58,16 @@ DeepSeek、Kimi、ChatGPT、Gemini 等主流模型与 OpenRouter、Ollama 等平
 
 ### 移动端无损同屏
 
-同一份实时会话、400K 上下文明细、多模型切换与全部 SSH 远程代码库，完整延伸到 iOS 与 Android。扫码配对，直连或经 BaoCode 中继，全程端到端加密。
+同一份实时会话、远程桌面画面、400K 上下文明细、多模型切换与全部远程主机，完整延伸到 iOS 与 Android。扫码配对，局域网直连或经 BaoCode 中继，全程端到端加密。
 
 ### 完整代码编辑器
 
-内置编辑器（Monaco 移植到 Flutter）、终端，以及带提交图的源代码管理，支持语言服务器和 VS Code、IntelliJ、Sublime、Atom 快捷键。Claude Code 帮你写提交信息。编辑器、对话和侧边栏统一跟随你的 VS Code 主题。
+内置编辑器（Monaco 移植到 Flutter）、终端，以及带提交图的源代码管理，支持语言服务器和 VS Code、IntelliJ、Sublime、Atom 快捷键。智能体帮你写提交信息。编辑器、对话和侧边栏统一跟随你的 VS Code 主题。
 
 ### 还有
 
-- **逐文件保留或撤销** Claude 做的修改；检查点存在 BaoCode 自己的数据目录里，不碰仓库的 `.git`。
-- **目标。** 输入 `/goal` 和你要完成的事，Claude 会一直干到达成为止。
+- **逐文件保留或撤销**智能体做的修改；检查点存在 BaoCode 自己的数据目录里，不碰仓库的 `.git`。
+- **目标。** 输入 `/goal` 和你要完成的事，智能体会一直干到达成为止。
 - **富文本输入。** 从编辑器复制的代码以文件和行号引用的形式进入输入框；粘贴的图片、拖入的文件就停在句子里你放的位置。
 - **插件、MCP 服务器、Skill**、子代理、规则、命令和 hooks 集中管理，可以全局用，也可以只给某个项目。
 - **通知。** 智能体需要你或完成任务时提醒你。关掉窗口，智能体继续在菜单栏或托盘里运行。
@@ -78,7 +78,7 @@ DeepSeek、Kimi、ChatGPT、Gemini 等主流模型与 OpenRouter、Ollama 等平
 - **电脑：** macOS 12 或更高版本（Apple 芯片或 Intel），Windows 10 或更高版本（x64 或 Arm64），或 Linux：Ubuntu 22.04 或更高版本及其他基于 Debian 的发行版（x64 或 arm64）。
 - **手机：** Android 7.0 或更高版本，或 iOS 15 或更高版本（TestFlight 测试版），需要和电脑上的 BaoCode 配对。
 - **浏览器扩展：** Chrome、Edge、Brave 或 Arc，macOS 或 Windows 上。
-- 装了 [Claude Code](https://github.com/anthropics/claude-code) 就用它；没装的话，添加一个模型供应商即可。
+- 装了 Antigravity 或 [Claude Code](https://github.com/anthropics/claude-code) 可直接使用；都没装的话，添加一个模型供应商即可。
 
 全部安装包见[下载页](https://baocode.dev/zh/download)。
 
@@ -131,6 +131,6 @@ dart run tool/build_remote_server.dart    # SSH 远程服务端，用于 Linux�
 
 BaoCode 使用 [GNU General Public License v3.0](LICENSE)（GPL-3.0-only）许可证。[packages/](packages) 中的编辑器和终端相关包（bao_editor、bao_xterm、bao_pty）使用 MIT 许可证。第三方组件保留其自身许可证，具体文件位于对应源码旁。
 
-BaoCode 是独立项目，与 Anthropic 无隶属关系，也未获得其背书。
+BaoCode 是独立项目，与 Anthropic 或 Google 无隶属关系，也未获得其背书。
 
 <img width="480" alt="扫码加入 BaoCode 微信交流群" src="site/readme/wechat-group.jpg" />

@@ -3,9 +3,9 @@
 
 **English** · [简体中文](README_CN.md) · [日本語](README_JA.md) · [Français](README_FR.md) · [Español](README_ES.md)
 
-**The open-source control plane for [Claude Code](https://github.com/anthropics/claude-code). More than an interface.**
+**The open-source control plane for Antigravity & [Claude Code](https://github.com/anthropics/claude-code). Built for the ultimate experience.**
 
-Beyond a detail-rich 360 FPS interface: Claude Code on your other machines, control from your phone, deep Windows tuning, 10× faster browser control, a full code editor, any custom API, usage insights, conversation orchestration and Bots.
+Beyond a detail-rich 360 FPS interface: remote control across your machines, handoff from your phone, deep Windows tuning, 10× faster browser control, a full code editor, any custom API, usage insights, conversation orchestration and Bots.
 
 [Website](https://baocode.dev) · [Download](https://baocode.dev/download) · [Changelog](https://baocode.dev/changelog)
 
@@ -13,13 +13,13 @@ Beyond a detail-rich 360 FPS interface: Claude Code on your other machines, cont
 
 ![BaoCode in IDE mode: the file tree and the editor, with the conversation beside them](https://baocode.dev/readme/ide.webp)
 
-![What BaoCode does: 360 FPS rendering, Claude Code over SSH, the browser, any model, Windows, usage and cost](https://baocode.dev/readme/features-en.webp)
+![What BaoCode does: 360 FPS rendering, universal remote and SSH control, the browser, any model, Windows, usage and cost](https://baocode.dev/readme/features-en.webp)
 
 ## No reinvented wheels, just what works
 
-Claude Code is already good; BaoCode adds only what it lacks. It works out of the box, with nothing new to learn, and feels the way it always should have.
+Today's agents are already smart enough; BaoCode adds only what they lack. It works out of the box, with nothing new to learn, and feels the way it always should have.
 
-**Why Claude Code?** Customize any agent core far enough and it ends up shaped like Claude Code: the same tools, the same context handling, the same skills and MCP. Rather than rebuild it the long way round, BaoCode uses it directly and bridges other models at the protocol layer, so one setup works with all of them. It runs the Claude Code you already have, with your settings, your sign-in and your `CLAUDE.md`; where Claude Code isn't installed, BaoCode's built-in agent reads the same settings and runs on a model provider you add.
+**Seamless context handoff.** Keep one conversation going across Antigravity, Claude Code, and any custom model without re-explaining context—and pick it right back up across your desktop, servers, and phone. BaoCode runs the Antigravity or Claude Code you already have, with your settings and sign-in; where neither is installed, BaoCode's built-in agent reads the same settings and runs on any model provider you add.
 
 **One conversation runs the rest.** No orchestration canvas. Through built-in MCP, the main conversation directs other sessions and subagents, across servers too; describe a complex flow once, or write it as a skill to reuse.
 
@@ -36,9 +36,9 @@ No Electron, no DOM reflow. BaoCode is a native app that draws its interface str
 | Processes, one window | 2 | 8 | 13 |
 | Download size, Windows | ≈ 16 MB | ≈ 244 MB | ≈ 214 MB |
 
-### Claude Code over SSH, on any machine
+### Universal remote & SSH control
 
-Attach to any Linux, macOS or Windows host and use the Claude Code installed there, while it reaches straight back to your own machine: the Android phone on your USB-C port, your local Chrome, your ports. The window stays with you; files, Git, search, terminals, language servers and Claude Code run on the host. On Windows, WSL distributions open the same way.
+Attach to any Linux, macOS or Windows host using its own environment while bridging straight back to your own machine: the Android phone on your USB-C port, your local Chrome, your ports. The window stays with you; files, Git, search, terminals, language servers and agents run on the host. On Windows, WSL distributions open the same way.
 
 ### 10× faster browser control
 
@@ -46,7 +46,7 @@ With the BaoCode extension (Chrome, Edge, Brave, Arc), agents work in your live,
 
 ### Every model, plugged in
 
-DeepSeek, Kimi, ChatGPT, Gemini and the other leading models, and platforms like OpenRouter and Ollama, plug straight in. BaoCode adapts each protocol (Anthropic Messages, OpenAI Chat Completions and Responses, Codex, Gemini) in a local proxy, without touching `~/.claude`, so every one of them performs just as well in Claude Code. Keys stay in the system keychain.
+DeepSeek, Kimi, ChatGPT, Gemini and the other leading models, and platforms like OpenRouter and Ollama, plug straight in. BaoCode adapts each protocol (Anthropic Messages, OpenAI Chat Completions and Responses, Codex, Gemini) in a local proxy, without touching `~/.claude`, so every one of them works reliably out of the box. Keys stay in the system keychain.
 
 ### Usage and pricing
 
@@ -58,16 +58,16 @@ See where the tokens go: input, output, cache reads and writes, the cache hit ra
 
 ### Your phone, the same sessions
 
-The exact same live sessions, 400K context breakdowns, model quotas and SSH remote codebases, mirrored natively to iOS and Android. Pair by QR code; the connection is end-to-end encrypted, direct or through BaoCode's relays.
+The exact same live sessions, remote desktop view, 400K context breakdowns, model quotas and remote hosts, mirrored natively to iOS and Android. Pair by QR code; the connection is end-to-end encrypted, direct over LAN or through BaoCode's relays.
 
 ### A full code editor
 
-An editor (Monaco, ported to Flutter), a terminal and Source Control with a commit graph, built in, with language servers and VS Code, IntelliJ, Sublime and Atom keymaps. Claude Code drafts your commit messages. Your VS Code themes color the editor, the conversation and the sidebar alike.
+An editor (Monaco, ported to Flutter), a terminal and Source Control with a commit graph, built in, with language servers and VS Code, IntelliJ, Sublime and Atom keymaps. Agents draft your commit messages. Your VS Code themes color the editor, the conversation and the sidebar alike.
 
 ### And
 
-- **Keep or Undo** each change Claude made, file by file; checkpoints live in BaoCode's own data folder, never in your repository's `.git`.
-- **Goals.** Type `/goal` and what you want done, and Claude keeps working until it is met.
+- **Keep or Undo** each change an agent made, file by file; checkpoints live in BaoCode's own data folder, never in your repository's `.git`.
+- **Goals.** Type `/goal` and what you want done, and the agent keeps working until it is met.
 - **A rich-text input.** Code copied from the editor arrives as a reference to its file and lines; pasted images and dropped files sit where you put them in the sentence.
 - **Plugins, MCP servers, skills,** subagents, rules, commands and hooks in one place, for you or for a single project.
 - **Notifications** when an agent needs you or finishes. Close the window and the agents keep running in the menu bar or tray.
@@ -78,7 +78,7 @@ An editor (Monaco, ported to Flutter), a terminal and Source Control with a comm
 - **Desktop:** macOS 12 or later (Apple silicon or Intel), Windows 10 or later (x64 or Arm64), or Linux: Ubuntu 22.04 or later and other Debian-based distributions (x64 or arm64).
 - **Phone:** Android 7.0 or later, or iOS 15 or later (beta on TestFlight), paired with BaoCode on a computer.
 - **Browser extension:** Chrome, Edge, Brave or Arc, on macOS or Windows.
-- [Claude Code](https://github.com/anthropics/claude-code), if you have it; without it, a model provider you add.
+- Antigravity or [Claude Code](https://github.com/anthropics/claude-code), if you have them; otherwise, any model provider you add.
 
 All of it is on the [download page](https://baocode.dev/download).
 
@@ -135,6 +135,6 @@ BaoCode is licensed under the [GNU General Public License v3.0](LICENSE)
 own licenses, found next to them in the source tree.
 
 BaoCode is an independent project, not affiliated with or endorsed by
-Anthropic.
+Anthropic or Google.
 
 <img width="480" alt="Scan to join the BaoCode WeChat group" src="site/readme/wechat-group.jpg" />
