@@ -309,6 +309,39 @@ void main() {
     expect(workedOn(stopped), isNull);
   });
 
+  test('a turn finished normally marks its trailing answer as finalReply; '
+      'an interrupted turn does not (#709)', () {
+    final normal = Transcript()
+      ..apply(const TurnStarted(1, 'u1'))
+      ..apply(const ItemUpserted(2, 'u1', UserMessageItem(text: 'hi')))
+      ..apply(const ItemUpserted(3, 'w1', AssistantTextItem('Working...')))
+      ..apply(
+        const ItemUpserted(
+          4,
+          't1',
+          ToolCallItem(kind: ToolKind.read, target: 'a.dart'),
+        ),
+      )
+      ..apply(const ItemUpserted(5, 'a1', AssistantTextItem('Summary reply.')))
+      ..apply(const TurnEnded(6, 'u1', worked: Duration(seconds: 12)));
+    expect((normal.itemAt(1) as AssistantTextItem).finalReply, isFalse);
+    expect((normal.itemAt(3) as AssistantTextItem).finalReply, isTrue);
+
+    final stopped = Transcript()
+      ..apply(const TurnStarted(1, 'u2'))
+      ..apply(const ItemUpserted(2, 'u2', UserMessageItem(text: 'hi')))
+      ..apply(const ItemUpserted(3, 'a2', AssistantTextItem('Partial')))
+      ..apply(
+        const TurnEnded(
+          4,
+          'u2',
+          interrupted: true,
+          worked: Duration(seconds: 5),
+        ),
+      );
+    expect((stopped.itemAt(1) as AssistantTextItem).finalReply, isFalse);
+  });
+
   test('tasks are replaced whole', () {
     final started = DateTime(2026);
     final transcript = Transcript()

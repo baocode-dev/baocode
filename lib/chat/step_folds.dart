@@ -122,17 +122,27 @@ class StepFolds {
         if (items[i] case UserMessageItem(queued: false)) i,
     ];
     for (var t = 0; t < prompts.length; t++) {
-      // The turn under way, and any queued after it, are not done.
-      if (live && t == prompts.length - 1) break;
       final prompt = prompts[t];
       final message = items[prompt] as UserMessageItem;
       final worked = message.worked;
-      if (worked == null) continue;
       var last = t + 1 < prompts.length ? prompts[t + 1] - 1 : count - 1;
       while (last > prompt &&
-          (items[last] is UserMessageItem || _isDivider(items[last]))) {
+          (items[last] is UserMessageItem ||
+              items[last] is LiveStatusItem ||
+              _isDivider(items[last]))) {
         last--;
       }
+      // If a finished reply was already delivered to the user before later
+      // unprompted work (e.g. a queued teammate message or background task
+      // notification), end this turn at that reply so later work never folds
+      // the completed summary back into the turn's work.
+      final replyEnd = _firstFinalReplyEnd(items, prompt, last);
+      // The turn under way, and any queued after it, are not done — unless
+      // its own finished reply already landed and later unprompted work is
+      // what is currently live.
+      if (live && t == prompts.length - 1 && replyEnd == null) break;
+      if (worked == null) continue;
+      if (replyEnd != null) last = replyEnd;
       // Ending in thoughts, it ends at the row they show in.
       if (last > prompt) turnEnds[thoughtOf[last] ?? last] = prompt;
       if (last <= prompt) continue;
@@ -288,6 +298,32 @@ bool isQuickStep(ChatItem item) => switch (item) {
   TerminalItem(:final background) => !background,
   _ => false,
 };
+
+/// Index of the last item of the first finished reply in `(prompt, last]`,
+/// or null if none is marked [AssistantTextItem.finalReply].
+///
+/// Consecutive assistant text items (with only thoughts between them) remain
+/// part of that reply; any intervening step (tool call, subagent, edit, etc.)
+/// ends it so later unprompted work does not fold the finished reply.
+int? _firstFinalReplyEnd(List<ChatItem> items, int prompt, int last) {
+  int? first;
+  for (var i = prompt + 1; i <= last; i++) {
+    if (items[i] case AssistantTextItem(finalReply: true)) {
+      first = i;
+      break;
+    }
+  }
+  if (first == null) return null;
+  var end = first;
+  for (var i = first + 1; i <= last; i++) {
+    if (items[i] is AssistantTextItem) {
+      end = i;
+    } else if (items[i] is! ThinkingItem) {
+      break;
+    }
+  }
+  return end;
+}
 
 /// Whether [item] is a conversation divider (a kernel handoff or compaction
 /// boundary) rather than part of a turn's output.

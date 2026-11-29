@@ -161,13 +161,19 @@ final imageReferencePattern = RegExp(r'\[Image #(\d+)\]');
 
 /// Plain assistant prose. Supports `inline code` and `- ` bullet lines.
 class AssistantTextItem extends ChatItem {
-  const AssistantTextItem(this.raw, {this.at});
+  const AssistantTextItem(this.raw, {this.at, this.finalReply = false});
 
   /// All of it, as the agent wrote it.
   final String raw;
 
   /// When this assistant message was recorded or completed, where known.
   final DateTime? at;
+
+  /// Whether this text was a finished reply to the user (rather than mid-turn
+  /// commentary before a tool call): later unprompted work, such as a queued
+  /// teammate message or background task notification, must not fold it into
+  /// the turn's work.
+  final bool finalReply;
 
   /// What it said: without what it suggests the user send next, at its end
   /// ([suggestions]).
