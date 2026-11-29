@@ -49,17 +49,15 @@ void main() {
         config,
         contains('  PreferredAuthentications password,keyboard-interactive\n'),
       );
-      expect(
-        config,
-        contains('Host *\nInclude /home/me/.ssh/config\n'),
-      );
+      expect(config, contains('Host *\nInclude /home/me/.ssh/config\n'));
       expect(
         config.trim(),
         endsWith(
           'Host *\n'
           '  StrictHostKeyChecking accept-new\n'
-          '  ServerAliveInterval 15\n'
-          '  ServerAliveCountMax 4',
+          '  ServerAliveInterval 30\n'
+          '  ServerAliveCountMax 6\n'
+          '  TCPKeepAlive no',
         ),
       );
     });
@@ -86,7 +84,9 @@ void main() {
         controlPath: '/tmp/bc-test/%C',
       );
       expect(win, isNot(contains('ControlMaster')));
-      expect(win, contains('  ServerAliveInterval 15\n'));
+      expect(win, contains('  ServerAliveInterval 30\n'));
+      expect(win, contains('  ServerAliveCountMax 6\n'));
+      expect(win, contains('  TCPKeepAlive no\n'));
 
       final ssh = findSsh(Platform.environment);
       if (ssh == null || Platform.isWindows) return;

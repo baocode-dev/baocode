@@ -53,13 +53,21 @@ enum ChannelEnd {
 class ResumableChannel {
   ResumableChannel({
     this.heartbeat = const Duration(seconds: 5),
+    Duration? idleHeartbeat,
     this.silence = const Duration(seconds: 30),
     this.maxUnlinked = 256 << 20,
     this.onLinkDrop,
     this.onOverflow,
-  });
+  }) : idleHeartbeat = idleHeartbeat ?? heartbeat;
 
   final Duration heartbeat;
+
+  /// How often to emit a keepalive ACK when the link is completely idle
+  /// (nothing new received to acknowledge and nothing written recently).
+  /// Defaults to [heartbeat]; lengthening this avoids pushing unnecessary
+  /// packets into flaky VPN/NAT links every few seconds while still keeping
+  /// active-traffic ACKs prompt.
+  final Duration idleHeartbeat;
   final Duration silence;
 
   /// How many characters of messages, not yet acknowledged, are kept while
@@ -313,6 +321,7 @@ class _Link {
   final ChannelLink _link;
   final Completer<void> gone = Completer();
   final Stopwatch _heard = Stopwatch();
+  final Stopwatch _written = Stopwatch();
   Duration get heardElapsed => _heard.elapsed;
   StreamSubscription<List<int>>? _subscription;
   Timer? _timer;
@@ -322,6 +331,7 @@ class _Link {
 
   void start() {
     _heard.start();
+    _written.start();
     _subscription = _link.input.listen(
       _bytes,
       onDone: () => _channel._drop(only: this, reason: 'eof'),
@@ -338,7 +348,11 @@ class _Link {
       _channel._drop(only: this, reason: 'silence');
       return;
     }
-    if (live) writeAck();
+    if (!live) return;
+    final hasUnackedInbound = _channel._received > _channel._ackedReceived;
+    if (hasUnackedInbound || _written.elapsed >= _channel.idleHeartbeat) {
+      writeAck();
+    }
   }
 
   void _bytes(List<int> data) {
@@ -381,6 +395,7 @@ class _Link {
   void _write(String text) {
     if (_stopped) return;
     try {
+      _written.reset();
       _link.write(utf8.encode(text));
     } on Object {
       _channel._drop(only: this, reason: 'write_error');

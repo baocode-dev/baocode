@@ -668,6 +668,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     SshHosts.instance.passwords.ask = _askSshPassword;
     // The servers saved with the host picker's form.
     SshHosts.instance.savedServers = () => _workspace.sshServers;
+    // Only the currently viewed remote host may pop an interactive sign-in
+    // dialog during automatic startup restores; background hosts connect
+    // silently if cached credentials suffice and wait for Reconnect otherwise.
+    SshHosts.instance.activeHost = () {
+      final location = (_agentThread ?? _workspace.current)?.project.path;
+      return location == null ? null : RemoteLocation.hostOf(location);
+    };
     unawaited(_loadSshConfigHosts());
     FileDrops.listen(_viewId);
     if (_windows?.started ?? false) {
@@ -945,6 +952,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     }
     if (SshHosts.instance.passwords.ask == _askSshPassword) {
       SshHosts.instance.passwords.ask = null;
+      SshHosts.instance.activeHost = null;
     }
     if (StashController.current case final stash?
         when stash.showPage == _showStash) {

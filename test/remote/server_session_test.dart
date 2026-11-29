@@ -310,4 +310,129 @@ void main() {
       contains('baocode-server: session gone (cause=killed_while_unlinked)'),
     );
   });
+
+  test(
+    '--tcp starts a loopback TCP daemon, supports SOCKS-style token '
+    'connect, same-connection fallback, and --resume gone reporting',
+    () async {
+      final run = p.join(dir.path, 'tcp-run');
+      final id = 'cafebabe01234567';
+      final process = await Process.start('dart', [
+        server,
+        '--session',
+        id,
+        '--tcp',
+        '--run',
+        run,
+        '--data',
+        p.join(dir.path, 'data'),
+      ]);
+      addTearDown(process.kill);
+      final lines = process.stdout
+          .transform(utf8.decoder)
+          .transform(const LineSplitter());
+      final firstLine = await lines.first.timeout(const Duration(seconds: 25));
+      expect(firstLine, startsWith('BAOCODE-TCP '));
+      final parts = firstLine.split(' ');
+      expect(parts.length, 3);
+      final port = int.parse(parts[1]);
+      final token = parts[2];
+
+      // Connect directly to the daemon TCP port with the token and run an RPC.
+      final socket = await Socket.connect(InternetAddress.loopbackIPv4, port);
+      socket.add(utf8.encode('$token\n'));
+      final channel = ResumableChannel(heartbeat: const Duration(seconds: 1));
+      final peer = RpcPeer(channel.messages, channel.send);
+      final client = RemoteClient(peer);
+      unawaited(
+        channel.attach(
+          ChannelLink(input: socket, write: socket.add, close: socket.destroy),
+        ),
+      );
+      final hello = await client.initialize().timeout(
+        const Duration(seconds: 15),
+      );
+      expect(hello.pid, greaterThan(0));
+      socket.destroy();
+      channel.close();
+
+      // Close the first idle --tcp session process; daemon stays alive.
+      await process.stdin.close();
+      expect(await process.exitCode.timeout(const Duration(seconds: 10)), 0);
+
+      // Resume in --tcp mode and send `fallback\n` on stdin to verify
+      // same-connection stdio bridge fallback to the still-running TCP daemon.
+      final fallbackProc = await Process.start('dart', [
+        server,
+        '--session',
+        id,
+        '--resume',
+        '--tcp',
+        '--run',
+        run,
+        '--data',
+        p.join(dir.path, 'data'),
+      ]);
+      addTearDown(fallbackProc.kill);
+      final outCtrl = StreamController<List<int>>();
+      final tcpLineCompleter = Completer<String>();
+      final partial = <int>[];
+      fallbackProc.stdout.listen((chunk) {
+        if (tcpLineCompleter.isCompleted) {
+          outCtrl.add(chunk);
+          return;
+        }
+        partial.addAll(chunk);
+        final nl = partial.indexOf(10);
+        if (nl >= 0) {
+          final header = utf8.decode(partial.sublist(0, nl)).trim();
+          final rest = partial.sublist(nl + 1);
+          tcpLineCompleter.complete(header);
+          if (rest.isNotEmpty) outCtrl.add(rest);
+        }
+      }, onDone: outCtrl.close);
+      final resumeHeader = await tcpLineCompleter.future.timeout(
+        const Duration(seconds: 15),
+      );
+      expect(resumeHeader, 'BAOCODE-TCP $port $token');
+
+      fallbackProc.stdin.add(utf8.encode('fallback\n'));
+      final fbChannel = ResumableChannel(heartbeat: const Duration(seconds: 1));
+      final fbPeer = RpcPeer(fbChannel.messages, fbChannel.send);
+      final fbClient = RemoteClient(fbPeer);
+      unawaited(
+        fbChannel.attach(
+          ChannelLink(
+            input: outCtrl.stream,
+            write: fallbackProc.stdin.add,
+            close: fallbackProc.kill,
+          ),
+        ),
+      );
+      final hello2 = await fbClient.initialize().timeout(
+        const Duration(seconds: 15),
+      );
+      expect(hello2.pid, hello.pid);
+
+      // Shut down the daemon cleanly and verify a subsequent --resume --tcp
+      // emits BAOCODE-GONE with goneExitCode.
+      await fbClient.shutdown();
+      fbChannel.close();
+      await fallbackProc.exitCode.timeout(const Duration(seconds: 10));
+
+      final goneProc = await Process.run('dart', [
+        server,
+        '--session',
+        id,
+        '--resume',
+        '--tcp',
+        '--run',
+        run,
+        '--data',
+        p.join(dir.path, 'data'),
+      ]);
+      expect(goneProc.exitCode, ResumableChannel.goneExitCode);
+      expect('${goneProc.stdout}'.trim(), ResumableChannel.goneLine);
+    },
+  );
 }

@@ -201,8 +201,9 @@ String sshServersConfig(
   // ControlMaster=no on its CLI so it never attaches to a stale master.
   out.writeln('Host *');
   out.writeln('  StrictHostKeyChecking accept-new');
-  out.writeln('  ServerAliveInterval 15');
-  out.writeln('  ServerAliveCountMax 4');
+  out.writeln('  ServerAliveInterval 30');
+  out.writeln('  ServerAliveCountMax 6');
+  out.writeln('  TCPKeepAlive no');
   if (!windows && controlPath != null && controlPath.isNotEmpty) {
     out.writeln('  ControlMaster auto');
     out.writeln(

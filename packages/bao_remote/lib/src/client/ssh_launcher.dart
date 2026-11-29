@@ -266,6 +266,7 @@ class _SessionKeeper {
     this._extra,
     this.id, {
     this.windows,
+    this.tcp = false,
   }) {
     channel.linkChanges.listen((up) {
       if (up) {
@@ -296,6 +297,7 @@ class _SessionKeeper {
   final SshTarget target;
   final List<String> _extra;
   final String id;
+  final bool tcp;
   String get _shortId => id.length > 8 ? id.substring(0, 8) : id;
 
   /// A Windows host's session: its daemon's port there and the token it
@@ -305,6 +307,7 @@ class _SessionKeeper {
   final ({int port, String token})? windows;
   late final ResumableChannel channel = ResumableChannel(
     heartbeat: _launcher.heartbeat,
+    idleHeartbeat: _launcher.idleHeartbeat,
     silence: _launcher.silence,
     onLinkDrop: (reason, silentFor, {required wasLive}) {
       if (closing || reason.startsWith('ended:') || reason == 'replaced') {
@@ -313,7 +316,7 @@ class _SessionKeeper {
       final upMs = _linkedAt == null
           ? null
           : DateTime.now().difference(_linkedAt!).inMilliseconds;
-      final hint = SshLauncher.stderrHint(stderr.join('\n'));
+      final hint = SshLauncher.stderrHint(_linkStderr.join('\n'));
       _launcher._log(
         target,
         'link drop (session=$_shortId, wasLive=$wasLive, reason=$reason, '
@@ -325,10 +328,18 @@ class _SessionKeeper {
   );
   final StreamController<void> changes = StreamController.broadcast();
 
-  /// The last lines `ssh` and the bridge said on stderr.
+  /// The last lines `ssh` and the bridge said on stderr (for [SshConnection.log]).
   final List<String> stderr = [];
 
+  /// Stderr lines belonging strictly to the currently attached SSH link, so
+  /// diagnostic hints never leak across reconnects.
+  List<String> _linkStderr = const [];
+
   Process? _process;
+  int? _socksPort;
+  ({int port, String token})? _tcpTarget;
+  Socket? _tcpSocket;
+  bool _tunnelAlive = false;
   Process? _dialProcess;
   AskpassRun? _dialAskpass;
   SshConnection? replacement;
@@ -348,6 +359,7 @@ class _SessionKeeper {
   /// link: the process, what it says on stderr, and when the link is gone.
   Future<(Process, AskpassRun?, List<String>, Future<void>)> dial({
     required bool resume,
+    bool interactive = true,
   }) async {
     final windows = this.windows;
     final (process, askpass) = windows == null
@@ -355,12 +367,13 @@ class _SessionKeeper {
             target,
             _launcher.sessionCommand(id, resume: resume),
             _extra,
+            interactive: interactive,
           )
         : await _launcher._startSsh(target, null, [
             ..._extra,
             '-W',
             '127.0.0.1:${windows.port}',
-          ]);
+          ], interactive: interactive);
     if (windows != null) process.stdin.add(utf8.encode('${windows.token}\n'));
     final said = <String>[];
     listenStderr(process, said);
@@ -368,6 +381,7 @@ class _SessionKeeper {
       process,
       windows == null ? process.stdout : _windowsInput(process, said),
       askpass,
+      said: said,
     );
     return (process, askpass, said, gone);
   }
@@ -399,14 +413,31 @@ class _SessionKeeper {
     };
   }
 
+  void _disposeTunnelProcess(Process? old) {
+    if (old == null) return;
+    _tunnelAlive = false;
+    _socksPort = null;
+    old.kill();
+  }
+
   /// Attaches an already-started [process] and its [input] stream (after any
   /// bootstrap header) to [channel].
   Future<void> attachProcess(
     Process process,
     Stream<List<int>> input,
-    AskpassRun? askpass,
-  ) {
+    AskpassRun? askpass, {
+    List<String>? said,
+  }) {
+    final previous = _process;
+    if (previous != null && !identical(previous, process)) {
+      _disposeTunnelProcess(previous);
+    }
+    _tcpSocket?.destroy();
+    _tcpSocket = null;
+    _socksPort = null;
+    _tunnelAlive = false;
     _process = process;
+    _linkStderr = said ?? const [];
     return channel.attach(
       ChannelLink(
         input: input,
@@ -415,6 +446,53 @@ class _SessionKeeper {
         // Signing in: the user is being asked (or just answered).
         patient: () =>
             !channel.linked && (askpass?.busy(_launcher.silence) ?? false),
+      ),
+    );
+  }
+
+  /// Attaches a SOCKS5-forwarded TCP [socket] running through [tunnelProcess]
+  /// (`ssh -D 127.0.0.1:[socksPort]`) to [channel]. Keeping [tunnelProcess]
+  /// alive separately lets [_redial] reconnect the loopback socket without
+  /// re-authenticating the jump host if only the inner TCP link drops.
+  Future<void> attachTcpSocket(
+    Process tunnelProcess,
+    int socksPort,
+    ({int port, String token}) tcpTarget,
+    Socket socket,
+    Stream<List<int>> input, {
+    List<String>? said,
+  }) {
+    final previous = _process;
+    if (previous != null && !identical(previous, tunnelProcess)) {
+      _disposeTunnelProcess(previous);
+    }
+    if (!identical(_tcpSocket, socket)) {
+      _tcpSocket?.destroy();
+    }
+    _process = tunnelProcess;
+    _socksPort = socksPort;
+    _tcpTarget = tcpTarget;
+    _tcpSocket = socket;
+    _linkStderr = said ?? const [];
+    if (!identical(previous, tunnelProcess)) {
+      _tunnelAlive = true;
+      unawaited(
+        tunnelProcess.exitCode.then((_) {
+          if (identical(_process, tunnelProcess)) {
+            _tunnelAlive = false;
+            _tcpSocket?.destroy();
+          }
+        }),
+      );
+    }
+    return channel.attach(
+      ChannelLink(
+        input: input,
+        write: socket.add,
+        close: () {
+          if (identical(_tcpSocket, socket)) _tcpSocket = null;
+          socket.destroy();
+        },
       ),
     );
   }
@@ -451,10 +529,23 @@ class _SessionKeeper {
     if (replacement != null) return;
     if (channel.isClosed) throw const RpcClosed();
     if (channel.linked) return;
+    _failures = 0;
     stalled = false;
     _retry?.cancel();
     _retry = null;
-    await _dialAgain();
+    if (_dialing case final active?) {
+      // Wait for an in-flight silent redial to finish; if it did not link,
+      // immediately run an interactive redial below.
+      await active;
+      if (replacement != null) return;
+      if (channel.isClosed) throw const RpcClosed();
+      if (channel.linked) return;
+      _failures = 0;
+      stalled = false;
+      _retry?.cancel();
+      _retry = null;
+    }
+    await _dialAgain(interactive: true);
     if (replacement != null) return;
     if (channel.isClosed) throw const RpcClosed();
     if (!channel.linked) throw lastError ?? const RpcClosed();
@@ -462,28 +553,91 @@ class _SessionKeeper {
 
   /// Connects again, unless it is being already; tried again later (see
   /// [_schedule]) when it did not.
-  Future<void> _dialAgain() => _dialing ??= _redial().whenComplete(() {
-    _dialing = null;
-    _schedule();
-  });
+  Future<void> _dialAgain({bool interactive = false}) =>
+      _dialing ??= _redial(interactive: interactive).whenComplete(() {
+        _dialing = null;
+        _schedule();
+      });
 
-  Future<void> _redial() async {
+  Future<void> _redial({required bool interactive}) async {
     if (closing || channel.isClosed || channel.linked) return;
     final started = Stopwatch()..start();
     _launcher._log(
       target,
-      'redial start (session=$_shortId, attempt=${_failures + 1})',
+      'redial start (session=$_shortId, attempt=${_failures + 1}, '
+      'interactive=$interactive)',
     );
     retryAt = null;
     _changed();
     if (windows == null) {
-      await _redialPosix(started);
+      if (await _tryReuseTcpTunnel(started)) return;
+      await _redialPosix(started, interactive: interactive);
       return;
     }
-    await _redialWindows(started);
+    await _redialWindows(started, interactive: interactive);
   }
 
-  Future<void> _redialWindows(Stopwatch started) async {
+  /// If the existing `ssh -D` tunnel process is still alive, tries reconnecting
+  /// to the remote loopback daemon through it before spawning a new `ssh`
+  /// process (zero jump-host re-authentication / OTP prompts).
+  Future<bool> _tryReuseTcpTunnel(Stopwatch started) async {
+    final tunnel = _process;
+    final socksPort = _socksPort;
+    final tcpTarget = _tcpTarget;
+    if (!tcp ||
+        !_tunnelAlive ||
+        tunnel == null ||
+        socksPort == null ||
+        tcpTarget == null) {
+      return false;
+    }
+    try {
+      final (:socket, :stream) = await SshLauncher.connectViaSocks5(
+        socksPort,
+        '127.0.0.1',
+        tcpTarget.port,
+        timeout: const Duration(seconds: 5),
+        tunnelExited: tunnel.exitCode,
+      );
+      if (closing || channel.isClosed) {
+        socket.destroy();
+        return true;
+      }
+      socket.add(utf8.encode('${tcpTarget.token}\n'));
+      final linked = channel.linkChanges
+          .firstWhere((up) => up, orElse: () => false)
+          .catchError((Object _) => false);
+      final gone = attachTcpSocket(
+        tunnel,
+        socksPort,
+        tcpTarget,
+        socket,
+        stream,
+        said: _linkStderr,
+      );
+      await Future.any([linked, gone]);
+      if (channel.linked) {
+        _launcher._log(
+          target,
+          'redial ok (session=$_shortId, transport=socks5_reuse, '
+          'prompted=false, elapsed=${started.elapsedMilliseconds}ms)',
+        );
+        return true;
+      }
+    } on Object {
+      // Fall through to tear down the stale tunnel and open a fresh ssh run.
+    }
+    if (identical(_process, tunnel)) {
+      _process = null;
+      _disposeTunnelProcess(tunnel);
+    }
+    return false;
+  }
+
+  Future<void> _redialWindows(
+    Stopwatch started, {
+    required bool interactive,
+  }) async {
     final linked = channel.linkChanges
         .firstWhere((up) => up, orElse: () => false)
         .catchError((Object _) => false);
@@ -492,7 +646,10 @@ class _SessionKeeper {
     final List<String> said;
     final Future<void> gone;
     try {
-      (process, askpass, said, gone) = await dial(resume: true);
+      (process, askpass, said, gone) = await dial(
+        resume: true,
+        interactive: interactive,
+      );
     } on SshConnectException catch (error) {
       _launcher._log(
         target,
@@ -505,6 +662,8 @@ class _SessionKeeper {
     await Future.any([linked, gone]);
     final waiting = askpass?.waiting ?? false;
     final prompted = askpass?.prompted ?? false;
+    final cancelled = askpass?.cancelled ?? false;
+    final needsInteraction = askpass?.needsInteraction ?? false;
     await askpass?.close();
     if (channel.linked) {
       _launcher._log(
@@ -521,26 +680,38 @@ class _SessionKeeper {
       started: started,
       waiting: waiting,
       prompted: prompted,
-      cancelled: askpass?.cancelled ?? false,
+      cancelled: cancelled,
+      needsInteraction: needsInteraction,
     );
   }
 
   /// Reconnects to a POSIX host using [SshLauncher.resumeCommand], peeking at
   /// the bridge's first protocol line before sending anything on stdin:
-  /// - `H<n>`: the old session is alive; hand off to [channel] to resume it.
+  /// - `BAOCODE-TCP <port> <token>`: loopback TCP daemon is alive; connect
+  ///   through `ssh -D` SOCKS5 (or send `fallback\n` to bridge over stdio).
+  /// - `H<n>`: the old session is alive over stdio; hand off to [channel].
   /// - `BAOCODE-GONE` followed by `BAOCODE-REBORN <nextId>`: the old daemon is
   ///   gone and the same SSH command immediately started a fresh session, so we
   ///   initialize [replacement] over this already-authenticated SSH link with
   ///   zero extra sign-in / OTP prompts.
-  Future<void> _redialPosix(Stopwatch started) async {
+  Future<void> _redialPosix(
+    Stopwatch started, {
+    required bool interactive,
+  }) async {
     final nextId = SshLauncher._nonce(16);
+    final useTcp = tcp && _launcher.useDynamicForward;
+    final socksPort = useTcp ? await SshLauncher._reserveLocalPort() : null;
+    final dialExtra = socksPort == null
+        ? _extra
+        : ['-D', '127.0.0.1:$socksPort', ..._extra];
     final Process process;
     final AskpassRun? askpass;
     try {
       (process, askpass) = await _launcher._startSsh(
         target,
-        _launcher.resumeCommand(id, nextId),
-        _extra,
+        _launcher.resumeCommand(id, nextId, tcp: useTcp),
+        dialExtra,
+        interactive: interactive,
       );
     } on SshConnectException catch (error) {
       _launcher._log(
@@ -577,6 +748,7 @@ class _SessionKeeper {
         final waiting = askpass?.waiting ?? false;
         final prompted = askpass?.prompted ?? false;
         final cancelled = askpass?.cancelled ?? false;
+        final needsInteraction = askpass?.needsInteraction ?? false;
         await cleanupDial(kill: true);
         if (channel.isClosed || closing) return;
         _launcher._log(
@@ -592,6 +764,7 @@ class _SessionKeeper {
           waiting: waiting,
           prompted: prompted,
           cancelled: cancelled,
+          needsInteraction: needsInteraction,
           timedOut: true,
         );
         return;
@@ -606,6 +779,7 @@ class _SessionKeeper {
         final waiting = askpass?.waiting ?? false;
         final prompted = askpass?.prompted ?? false;
         final cancelled = askpass?.cancelled ?? false;
+        final needsInteraction = askpass?.needsInteraction ?? false;
         await cleanupDial(kill: false);
         if (channel.isClosed || closing) return;
         _launcher._log(
@@ -621,6 +795,7 @@ class _SessionKeeper {
           waiting: waiting,
           prompted: prompted,
           cancelled: cancelled,
+          needsInteraction: needsInteraction,
         );
         return;
       }
@@ -639,10 +814,33 @@ class _SessionKeeper {
         }
         if (rebornLine == 'BAOCODE-REBORN $nextId') {
           _dialProcess = null;
-          stream.handoff();
-          final nextKeeper = _SessionKeeper(_launcher, target, _extra, nextId);
+          final nextKeeper = _SessionKeeper(
+            _launcher,
+            target,
+            _extra,
+            nextId,
+            tcp: useTcp,
+          );
           redirectStderr(nextKeeper);
-          final nextGone = nextKeeper.attachProcess(process, stream.rest, null);
+          final Future<void> nextGone;
+          if (socksPort != null) {
+            (gone: nextGone, transport: _) = await _launcher
+                ._attachPosixTcpOrFallback(
+                  nextKeeper,
+                  process,
+                  stream,
+                  said,
+                  socksPort: socksPort,
+                );
+          } else {
+            stream.handoff();
+            nextGone = nextKeeper.attachProcess(
+              process,
+              stream.rest,
+              null,
+              said: said,
+            );
+          }
           try {
             final nextConnection = await _launcher._initializeKeeper(
               nextKeeper,
@@ -688,24 +886,31 @@ class _SessionKeeper {
         return;
       }
 
-      if (line.startsWith('H') && int.tryParse(line.substring(1)) != null) {
+      if (SshLauncher._parseTcpLine(line) case final tcpTarget?
+          when socksPort != null) {
         final prompted = askpass?.prompted ?? false;
         final cancelled = askpass?.cancelled ?? false;
+        final needsInteraction = askpass?.needsInteraction ?? false;
         _dialProcess = null;
         _dialAskpass = null;
         await askpass?.close();
-        stream.unread(line);
-        stream.handoff();
         final linked = channel.linkChanges
             .firstWhere((up) => up, orElse: () => false)
             .catchError((Object _) => false);
-        final gone = attachProcess(process, stream.rest, null);
+        final (:gone, :transport) = await _launcher._connectTcpTargetOrFallback(
+          this,
+          process,
+          stream,
+          said,
+          socksPort: socksPort,
+          tcpTarget: tcpTarget,
+        );
         await Future.any([linked, gone]);
         if (channel.linked) {
           _launcher._log(
             target,
-            'redial ok (session=$_shortId, prompted=$prompted, '
-            'elapsed=${started.elapsedMilliseconds}ms)',
+            'redial ok (session=$_shortId, transport=$transport, '
+            'prompted=$prompted, elapsed=${started.elapsedMilliseconds}ms)',
           );
           return;
         }
@@ -717,6 +922,42 @@ class _SessionKeeper {
           waiting: false,
           prompted: prompted,
           cancelled: cancelled,
+          needsInteraction: needsInteraction,
+        );
+        return;
+      }
+
+      if (line.startsWith('H') && int.tryParse(line.substring(1)) != null) {
+        final prompted = askpass?.prompted ?? false;
+        final cancelled = askpass?.cancelled ?? false;
+        final needsInteraction = askpass?.needsInteraction ?? false;
+        _dialProcess = null;
+        _dialAskpass = null;
+        await askpass?.close();
+        stream.unread(line);
+        stream.handoff();
+        final linked = channel.linkChanges
+            .firstWhere((up) => up, orElse: () => false)
+            .catchError((Object _) => false);
+        final gone = attachProcess(process, stream.rest, null, said: said);
+        await Future.any([linked, gone]);
+        if (channel.linked) {
+          _launcher._log(
+            target,
+            'redial ok (session=$_shortId, transport=stdio, '
+            'prompted=$prompted, elapsed=${started.elapsedMilliseconds}ms)',
+          );
+          return;
+        }
+        if (channel.isClosed || closing) return;
+        await _finishFailedRedial(
+          process,
+          said,
+          started: started,
+          waiting: false,
+          prompted: prompted,
+          cancelled: cancelled,
+          needsInteraction: needsInteraction,
         );
         return;
       }
@@ -731,6 +972,7 @@ class _SessionKeeper {
     required bool waiting,
     required bool prompted,
     required bool cancelled,
+    bool needsInteraction = false,
     bool timedOut = false,
   }) async {
     final code = await process.exitCode.timeout(
@@ -754,6 +996,7 @@ class _SessionKeeper {
       code,
       saidText,
       cancelled: cancelled,
+      needsInteraction: needsInteraction,
       prompted: prompted,
       timedOut: timedOut,
       fallback: 'The connection could not be made again (exit $code).',
@@ -763,7 +1006,8 @@ class _SessionKeeper {
     _launcher._log(
       target,
       'redial failed (session=$_shortId, failure=${error.failure.name}, '
-      'exit=$code, waiting=$waiting, prompted=$prompted, stalled=$stalled, '
+      'exit=$code, waiting=$waiting, prompted=$prompted, '
+      'needsInteraction=$needsInteraction, stalled=$stalled, '
       'hint=$hint, elapsed=${started.elapsedMilliseconds}ms)',
     );
   }
@@ -774,6 +1018,7 @@ class _SessionKeeper {
     stalled =
         waiting ||
         error.prompted ||
+        _failures >= _launcher.maxAutoRedials ||
         switch (error.failure) {
           SshFailure.authentication ||
           SshFailure.hostKey ||
@@ -821,9 +1066,26 @@ class _SessionKeeper {
     final dialProcess = _dialProcess;
     _dialProcess = null;
     dialProcess?.kill();
+    _tcpSocket?.destroy();
+    _tcpSocket = null;
+    _socksPort = null;
+    _tunnelAlive = false;
     channel.close();
     final process = _process;
+    _process = null;
     if (process != null) {
+      // For `ssh -D` tunnels, closing stdin lets the remote idle session exit
+      // cleanly; kill immediately if it does not exit right away.
+      if (tcp) {
+        try {
+          await process.stdin.close().timeout(
+            const Duration(milliseconds: 500),
+          );
+        } on Object {
+          // Ignore already-closed stdin.
+        }
+        process.kill();
+      }
       await process.exitCode.timeout(
         const Duration(seconds: 3),
         onTimeout: () {
@@ -853,13 +1115,23 @@ class SshLauncher {
     this.prompter,
     SshAskpass? askpass,
     this.sessionGrace,
-    this.maxBackoff = const Duration(seconds: 10),
+    this.maxBackoff = const Duration(seconds: 60),
+    this.maxAutoRedials = 10,
     this.heartbeat = const Duration(seconds: 5),
-    this.silence = const Duration(seconds: 60),
+    Duration? idleHeartbeat,
+    this.silence = const Duration(seconds: 120),
+    bool? useDynamicForward,
     this.onMuxError,
     this.log,
   }) : _start = start ?? Process.start,
-       _askpass = askpass ?? SshAskpass();
+       _askpass = askpass ?? SshAskpass(),
+       idleHeartbeat =
+           idleHeartbeat ??
+           (heartbeat == const Duration(seconds: 5)
+               ? const Duration(seconds: 30)
+               : heartbeat),
+       useDynamicForward =
+           useDynamicForward ?? (Platform.isWindows && start == null);
 
   /// The `ssh` executable.
   final String ssh;
@@ -884,11 +1156,24 @@ class SshLauncher {
   /// The longest wait between attempts to connect again.
   final Duration maxBackoff;
 
-  /// How often each side of a session says it is there, and how long the
-  /// app waits to hear from the host before taking the connection for
-  /// lost (a network gone silent: see [ResumableChannel]).
+  /// Maximum consecutive automatic redial failures before stalling and waiting
+  /// for the user to click Reconnect, preventing endless reconnect storms
+  /// against jump hosts when a host is unreachable.
+  final int maxAutoRedials;
+
+  /// How often each side of a session says it is there, how often keepalive
+  /// ACKs are sent while completely idle, and how long the app waits to hear
+  /// from the host before taking the connection for lost (a network gone
+  /// silent: see [ResumableChannel]).
   final Duration heartbeat;
+  final Duration idleHeartbeat;
   final Duration silence;
+
+  /// Whether POSIX hosts should be reached through an `ssh -D` SOCKS5 dynamic
+  /// port forward to a remote loopback TCP daemon (matching VS Code Remote-SSH
+  /// and avoiding Win32-OpenSSH `ProxyJump` stdio-pipe instability), with
+  /// same-connection fallback to the stdio bridge if forwarding is refused.
+  final bool useDynamicForward;
 
   /// Called when `ssh` fails with a ControlMaster / mux error so stale
   /// jump-host control sockets can be torn down before the next attempt.
@@ -1002,15 +1287,22 @@ class SshLauncher {
     '-o',
     'BatchMode=yes',
     '-o',
-    'ServerAliveInterval=15',
+    'ServerAliveInterval=30',
     '-o',
     'ServerAliveCountMax=6',
+    '-o',
+    'TCPKeepAlive=no',
     '-e',
     'none',
   ];
 
   /// [SshConnectException.message] when the user cancelled signing in.
   static const cancelledMessage = 'Signing in was cancelled.';
+
+  /// [SshConnectException.message] when a non-interactive (background) attempt
+  /// needed a modal sign-in prompt (such as an OTP verification code) and
+  /// deferred until the user explicitly reconnects.
+  static const interactionRequiredMessage = 'Sign-in is required to reconnect.';
 
   /// Where the server's builds go on the host, from its home folder.
   static const serverRoot = '.baocode-server';
@@ -1292,6 +1584,7 @@ class SshLauncher {
     List<String> extra, {
     String? executable,
     List<String>? argumentsInstead,
+    bool interactive = true,
   }) async {
     if (target.wslDistro case final distro?) {
       return (await _startWsl(distro, command ?? 'true'), null);
@@ -1299,7 +1592,7 @@ class SshLauncher {
     final prompter = this.prompter;
     if (prompter != null && _askpass.windows) await _checkForced();
     final askpass = prompter != null && _prompts
-        ? await _askpass.start(target, prompter)
+        ? await _askpass.start(target, prompter, interactive: interactive)
         : null;
     try {
       final process = await _start(
@@ -1359,11 +1652,12 @@ class SshLauncher {
 
   /// The command that runs the bridge to session [id]'s server (see
   /// ServerSession), starting it unless [resume].
-  String sessionCommand(String id, {bool resume = false}) => [
+  String sessionCommand(String id, {bool resume = false, bool tcp = false}) => [
     serverPath,
     '--session',
     id,
     if (resume) '--resume',
+    if (tcp) '--tcp',
     if (sessionGrace case final grace?) ...['--grace', '${grace.inSeconds}'],
     if (heartbeat != const Duration(seconds: 5)) ...[
       '--heartbeat',
@@ -1375,9 +1669,9 @@ class SshLauncher {
   /// session [nextId] over the same SSH connection if [id] is gone (exit
   /// [ResumableChannel.goneExitCode]), avoiding a second sign-in / OTP prompt.
   /// Contains no single quotes, backslashes, exclamation marks or newlines.
-  String resumeCommand(String id, String nextId) {
-    final resume = sessionCommand(id, resume: true);
-    final fresh = sessionCommand(nextId);
+  String resumeCommand(String id, String nextId, {bool tcp = false}) {
+    final resume = sessionCommand(id, resume: true, tcp: tcp);
+    final fresh = sessionCommand(nextId, tcp: tcp);
     return "sh -c '$resume; "
         'if [ \$? -eq ${ResumableChannel.goneExitCode} ]; then '
         'echo BAOCODE-REBORN $nextId; exec $fresh; '
@@ -1391,8 +1685,8 @@ class SshLauncher {
   /// Contains no single quotes, backslashes, exclamation marks or newlines,
   /// so any remote login shell (`sh`, `bash`, `zsh`, `fish`, `csh`, `tcsh`)
   /// passes it intact to `sh -c`.
-  String bootstrapCommand(String id, String nonce) {
-    final session = sessionCommand(id);
+  String bootstrapCommand(String id, String nonce, {bool tcp = false}) {
+    final session = sessionCommand(id, tcp: tcp);
     final temporary = '$_folder/.upload-$nonce';
     final body = [
       r's=$(uname -s); m=$(uname -m)',
@@ -1562,26 +1856,241 @@ exit 2
   static bool isForwardRefused(String line) =>
       line.contains('open failed') || line.contains('stdio forwarding failed');
 
+  /// Parses a `BAOCODE-TCP <port> <token>` line emitted by `baocode-server --tcp`.
+  static ({int port, String token})? _parseTcpLine(String line) {
+    if (!line.startsWith('BAOCODE-TCP ')) return null;
+    final parts = line.split(' ');
+    if (parts.length != 3) return null;
+    final port = int.tryParse(parts[1]);
+    final token = parts[2];
+    if (port == null || port <= 0 || port >= 65536 || token.isEmpty) {
+      return null;
+    }
+    return (port: port, token: token);
+  }
+
+  /// Picks an ephemeral local loopback port for `ssh -D 127.0.0.1:<port>`.
+  static Future<int> _reserveLocalPort() async {
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final port = server.port;
+    await server.close();
+    return port;
+  }
+
+  /// Connects through a local SOCKS5 proxy at `127.0.0.1:[socksPort]` (such as
+  /// `ssh -D`) to `[targetHost]:[targetPort]` (IPv4 loopback) with no
+  /// authentication, returning the live socket and remaining byte stream.
+  static Future<({Socket socket, Stream<List<int>> stream})> connectViaSocks5(
+    int socksPort,
+    String targetHost,
+    int targetPort, {
+    Duration timeout = const Duration(seconds: 5),
+    Future<int>? tunnelExited,
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    var exited = false;
+    if (tunnelExited != null) {
+      unawaited(tunnelExited.then((_) => exited = true));
+    }
+    Socket? socket;
+    Object? lastError;
+    while (socket == null) {
+      if (exited) {
+        throw const SocketException('SSH tunnel exited before SOCKS5 ready');
+      }
+      final remaining = deadline.difference(DateTime.now());
+      if (remaining <= Duration.zero) {
+        throw lastError ??
+            const SocketException('Timed out connecting to SOCKS5 proxy');
+      }
+      try {
+        socket = await Socket.connect(
+          InternetAddress.loopbackIPv4,
+          socksPort,
+          timeout: remaining < const Duration(seconds: 1)
+              ? remaining
+              : const Duration(seconds: 1),
+        );
+      } on SocketException catch (error) {
+        lastError = error;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    }
+    final reader = _SocketReader(socket);
+    try {
+      final remaining = deadline.difference(DateTime.now());
+      final handshakeWait = remaining > const Duration(seconds: 1)
+          ? remaining
+          : const Duration(seconds: 1);
+      // Greeting: SOCKS5, 1 method, NO AUTHENTICATION REQUIRED (0x00).
+      socket.add(const [0x05, 0x01, 0x00]);
+      final method = await reader.readExact(2).timeout(handshakeWait);
+      if (method[0] != 0x05 || method[1] != 0x00) {
+        throw SocketException(
+          'SOCKS5 greeting rejected (${method[0]}, ${method[1]})',
+        );
+      }
+      final addr = InternetAddress(targetHost).rawAddress;
+      if (addr.length != 4) {
+        throw SocketException('SOCKS5 target must be IPv4: $targetHost');
+      }
+      // CONNECT to IPv4 target:port.
+      socket.add([
+        0x05,
+        0x01,
+        0x00,
+        0x01,
+        addr[0],
+        addr[1],
+        addr[2],
+        addr[3],
+        (targetPort >> 8) & 0xff,
+        targetPort & 0xff,
+      ]);
+      final reply = await reader.readExact(4).timeout(handshakeWait);
+      if (reply[0] != 0x05 || reply[1] != 0x00) {
+        throw SocketException('SOCKS5 connect refused (rep=${reply[1]})');
+      }
+      switch (reply[3]) {
+        case 0x01:
+          await reader.readExact(6).timeout(handshakeWait);
+        case 0x04:
+          await reader.readExact(18).timeout(handshakeWait);
+        case 0x03:
+          final len = (await reader.readExact(1).timeout(handshakeWait))[0];
+          await reader.readExact(len + 2).timeout(handshakeWait);
+        default:
+          throw SocketException('SOCKS5 unknown atyp (${reply[3]})');
+      }
+      reader.handoff();
+      return (socket: socket, stream: reader.rest);
+    } on Object {
+      await reader.cancel();
+      socket.destroy();
+      rethrow;
+    }
+  }
+
+  /// Waits for `BAOCODE-TCP <port> <token>` (or `H<n>` from an older server)
+  /// after `BAOCODE-READY` / `BAOCODE-REBORN`, then attaches either the
+  /// SOCKS5 TCP link or falls back to the stdio bridge on the same SSH run.
+  Future<({Future<void> gone, String transport})> _attachPosixTcpOrFallback(
+    _SessionKeeper keeper,
+    Process process,
+    _BootstrapStream stream,
+    List<String> said, {
+    required int socksPort,
+  }) async {
+    while (true) {
+      final line = await stream.nextLine().timeout(
+        const Duration(seconds: 25),
+        onTimeout: () => null,
+      );
+      if (line == null) {
+        stream.handoff();
+        return (
+          gone: keeper.attachProcess(process, stream.rest, null, said: said),
+          transport: 'stdio',
+        );
+      }
+      if (_parseTcpLine(line) case final tcpTarget?) {
+        return _connectTcpTargetOrFallback(
+          keeper,
+          process,
+          stream,
+          said,
+          socksPort: socksPort,
+          tcpTarget: tcpTarget,
+        );
+      }
+      if (line.startsWith('H') && int.tryParse(line.substring(1)) != null) {
+        stream.unread(line);
+        stream.handoff();
+        return (
+          gone: keeper.attachProcess(process, stream.rest, null, said: said),
+          transport: 'stdio',
+        );
+      }
+    }
+  }
+
+  /// Connects to [tcpTarget] via `127.0.0.1:[socksPort]` or sends `fallback\n`
+  /// on [process]'s stdin to switch the remote `baocode-server --tcp` cleanly
+  /// into stdio bridge mode over the already-authenticated SSH connection.
+  Future<({Future<void> gone, String transport})> _connectTcpTargetOrFallback(
+    _SessionKeeper keeper,
+    Process process,
+    _BootstrapStream stream,
+    List<String> said, {
+    required int socksPort,
+    required ({int port, String token}) tcpTarget,
+  }) async {
+    try {
+      final (:socket, stream: tcpStream) = await connectViaSocks5(
+        socksPort,
+        '127.0.0.1',
+        tcpTarget.port,
+        timeout: const Duration(seconds: 5),
+        tunnelExited: process.exitCode,
+      );
+      socket.add(utf8.encode('${tcpTarget.token}\n'));
+      // Drain the idle ssh stdout without closing the pipe (closing stdout
+      // could trigger SIGPIPE on remote login shells).
+      stream.handoff();
+      unawaited(stream.rest.drain<void>().catchError((Object _) {}));
+      final gone = keeper.attachTcpSocket(
+        process,
+        socksPort,
+        tcpTarget,
+        socket,
+        tcpStream,
+        said: said,
+      );
+      return (gone: gone, transport: 'socks5');
+    } on Object catch (error) {
+      _log(
+        keeper.target,
+        'dynamic forward failed ($error), falling back to stdio bridge',
+      );
+      try {
+        process.stdin.add(utf8.encode('fallback\n'));
+      } on Object {
+        // Handled when the bridge stream closes.
+      }
+      stream.handoff();
+      final gone = keeper.attachProcess(process, stream.rest, null, said: said);
+      return (gone: gone, transport: 'stdio_fallback');
+    }
+  }
+
   Future<SshConnection> connect(
     SshTarget target, {
     void Function(String message)? onProgress,
+    bool interactive = true,
   }) async {
     final started = Stopwatch()..start();
     final progress = onProgress ?? (_) {};
     progress('Connecting to ${target.name}');
     final extra = await connectionOptions(target);
     final wsl = target.wslDistro != null;
+    final useTcp = !wsl && useDynamicForward;
+    final socksPort = useTcp ? await _reserveLocalPort() : null;
+    final dialExtra = socksPort == null
+        ? extra
+        : ['-D', '127.0.0.1:$socksPort', ...extra];
     final id = _nonce(16);
     final shortId = id.substring(0, 8);
     _log(
       target,
-      'connect start (session=$shortId, wsl=$wsl, silence=${silence.inSeconds}s)',
+      'connect start (session=$shortId, wsl=$wsl, tcp=$useTcp, '
+      'interactive=$interactive, silence=${silence.inSeconds}s)',
     );
-    final keeper = _SessionKeeper(this, target, extra, id);
+    final keeper = _SessionKeeper(this, target, extra, id, tcp: useTcp);
     final (process, askpass) = await _startSsh(
       target,
-      bootstrapCommand(id, _nonce()),
-      extra,
+      bootstrapCommand(id, _nonce(), tcp: useTcp),
+      dialExtra,
+      interactive: interactive,
     );
     final said = <String>[];
     keeper.listenStderr(process, said);
@@ -1616,6 +2125,7 @@ exit 2
         } on TimeoutException {
           final prompted = askpass?.prompted ?? false;
           final cancelled = askpass?.cancelled ?? false;
+          final needsInteraction = askpass?.needsInteraction ?? false;
           await askpass?.close();
           process.kill();
           final code = await process.exitCode.timeout(
@@ -1629,12 +2139,14 @@ exit 2
             target,
             'connect failed (stage=bootstrap_timeout, session=$shortId, '
             'exit=$code, prompted=$prompted, cancelled=$cancelled, '
+            'needsInteraction=$needsInteraction, '
             'hint=${stderrHint(saidText)}, elapsed=${started.elapsedMilliseconds}ms)',
           );
           throw _failure(
             code,
             saidText,
             cancelled: cancelled,
+            needsInteraction: needsInteraction,
             prompted: prompted,
             timedOut: true,
             wsl: wsl,
@@ -1657,6 +2169,7 @@ exit 2
       if (state == null) {
         final prompted = askpass?.prompted ?? false;
         final cancelled = askpass?.cancelled ?? false;
+        final needsInteraction = askpass?.needsInteraction ?? false;
         await askpass?.close();
         final code = await process.exitCode.timeout(
           const Duration(seconds: 10),
@@ -1678,12 +2191,14 @@ exit 2
             target,
             'connect failed (stage=bootstrap_eof, session=$shortId, '
             'exit=$code, prompted=$prompted, cancelled=$cancelled, '
+            'needsInteraction=$needsInteraction, '
             'hint=$hint, elapsed=${started.elapsedMilliseconds}ms)',
           );
           throw _failure(
             code,
             saidText,
             cancelled: cancelled,
+            needsInteraction: needsInteraction,
             prompted: prompted,
             wsl: wsl,
           );
@@ -1697,6 +2212,7 @@ exit 2
             probeLines.join('\n'),
             said.join('\n'),
             progress,
+            interactive: interactive,
           );
         }
         throw SshConnectException(
@@ -1858,8 +2374,21 @@ exit 2
       }
 
       progress('Starting the BaoCode server on ${target.name}');
-      stream.handoff();
-      final gone = keeper.attachProcess(process, stream.rest, null);
+      final Future<void> gone;
+      final String transport;
+      if (socksPort != null) {
+        (:gone, :transport) = await _attachPosixTcpOrFallback(
+          keeper,
+          process,
+          stream,
+          said,
+          socksPort: socksPort,
+        );
+      } else {
+        stream.handoff();
+        gone = keeper.attachProcess(process, stream.rest, null, said: said);
+        transport = 'stdio';
+      }
       final connection = await _initializeKeeper(
         keeper,
         process,
@@ -1871,8 +2400,8 @@ exit 2
       _log(
         target,
         'connected (session=$shortId, platform=$platform, '
-        'uploaded=${state == 'BAOCODE-NEED'}, prompted=$prompted, '
-        'elapsed=${started.elapsedMilliseconds}ms)',
+        'transport=$transport, uploaded=${state == 'BAOCODE-NEED'}, '
+        'prompted=$prompted, elapsed=${started.elapsedMilliseconds}ms)',
       );
       return connection;
     } on Object {
@@ -1887,12 +2416,14 @@ exit 2
     List<String> extra,
     String shStdout,
     String shStderr,
-    void Function(String message) progress,
-  ) async {
+    void Function(String message) progress, {
+    bool interactive = true,
+  }) async {
     final windows = await _run(
       target,
       powershellCommand(windowsProbeScript),
       extra,
+      interactive: interactive,
     );
     final lines = const LineSplitter().convert(windows.stdout);
     final parts = lines
@@ -1928,10 +2459,10 @@ exit 2
           'This build of the app has no server for ${describe(platform)}',
         );
       }
-      await _uploadWindows(target, extra, binary);
+      await _uploadWindows(target, extra, binary, interactive: interactive);
     }
     progress('Starting the BaoCode server on ${target.name}');
-    return _launchWindows(target, extra);
+    return _launchWindows(target, extra, interactive: interactive);
   }
 
   Future<String?> _readLine(
@@ -1955,8 +2486,9 @@ exit 2
   Future<void> _uploadWindows(
     SshTarget target,
     List<String> extra,
-    List<int> binary,
-  ) async {
+    List<int> binary, {
+    bool interactive = true,
+  }) async {
     final local = await Directory.systemTemp.createTemp('baocode-upload-');
     try {
       final file = File('${local.path}${Platform.pathSeparator}server.exe');
@@ -1982,6 +2514,7 @@ exit 2
         extra,
         executable: _beside(ssh, 'sftp'),
         argumentsInstead: sftpArguments(target, batch.path, extra: extra),
+        interactive: interactive,
       );
       unawaited(process.stdout.drain<void>().catchError((Object _) {}));
       final stderr = process.stderr
@@ -2007,6 +2540,7 @@ exit 2
             code,
             said,
             cancelled: askpass?.cancelled ?? false,
+            needsInteraction: askpass?.needsInteraction ?? false,
             prompted: askpass?.prompted ?? false,
           );
         }
@@ -2025,13 +2559,15 @@ exit 2
   /// ([windowsSessionScript]), then connects to it.
   Future<SshConnection> _launchWindows(
     SshTarget target,
-    List<String> extra,
-  ) async {
+    List<String> extra, {
+    bool interactive = true,
+  }) async {
     final id = _nonce(16);
     final started = await _run(
       target,
       powershellCommand(windowsSessionScript(id)),
       extra,
+      interactive: interactive,
     );
     final parts = const LineSplitter()
         .convert(started.stdout)
@@ -2056,14 +2592,21 @@ exit 2
         id,
         windows: (port: port, token: parts[2]),
       ),
+      interactive: interactive,
     );
   }
 
   Future<SshConnection> _launch(SshTarget target, List<String> extra) =>
       _connectKeeper(_SessionKeeper(this, target, extra, _nonce(16)));
 
-  Future<SshConnection> _connectKeeper(_SessionKeeper keeper) async {
-    final (process, askpass, said, gone) = await keeper.dial(resume: false);
+  Future<SshConnection> _connectKeeper(
+    _SessionKeeper keeper, {
+    bool interactive = true,
+  }) async {
+    final (process, askpass, said, gone) = await keeper.dial(
+      resume: false,
+      interactive: interactive,
+    );
     return _initializeKeeper(keeper, process, askpass, said, gone);
   }
 
@@ -2110,6 +2653,7 @@ exit 2
         saidText,
         fallback: 'The server on ${target.name} did not start: $error',
         cancelled: askpass?.cancelled ?? false,
+        needsInteraction: askpass?.needsInteraction ?? false,
         prompted: prompted || (askpass?.prompted ?? false),
         wsl: target.wslDistro != null,
       );
@@ -2132,8 +2676,14 @@ exit 2
     String command,
     List<String> extra, {
     List<int>? stdin,
+    bool interactive = true,
   }) async {
-    final (process, askpass) = await _startSsh(target, command, extra);
+    final (process, askpass) = await _startSsh(
+      target,
+      command,
+      extra,
+      interactive: interactive,
+    );
     final stdout = process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
         .join();
@@ -2157,6 +2707,7 @@ exit 2
     }
     final result = (exitCode: code, stdout: await stdout, stderr: await stderr);
     final cancelled = askpass?.cancelled ?? false;
+    final needsInteraction = askpass?.needsInteraction ?? false;
     final prompted = askpass?.prompted ?? false;
     // ssh's own failure: the connection, not the command; or ended, the
     // signing in cancelled. wsl.exe's own ends in -1 (no such
@@ -2167,6 +2718,7 @@ exit 2
         code,
         result.stderr,
         cancelled: cancelled,
+        needsInteraction: needsInteraction,
         prompted: prompted,
         wsl: wsl,
       );
@@ -2196,6 +2748,7 @@ exit 2
     String stderr, {
     String? fallback,
     bool cancelled = false,
+    bool needsInteraction = false,
     bool prompted = false,
     bool timedOut = false,
     bool wsl = false,
@@ -2211,8 +2764,9 @@ exit 2
       );
     }
     final failure = switch (stderr) {
-      // Ended when cancelled, before ssh could say it was refused.
-      _ when cancelled => SshFailure.authentication,
+      // Ended when cancelled or deferred for interactive sign-in, before ssh
+      // could say it was refused.
+      _ when cancelled || needsInteraction => SshFailure.authentication,
       _
           when stderr.contains('REMOTE HOST IDENTIFICATION HAS CHANGED') ||
               RegExp(r'Host key for \S+ has changed').hasMatch(stderr) =>
@@ -2236,6 +2790,8 @@ exit 2
       _ => code == 255 ? SshFailure.unreachable : SshFailure.server,
     };
     final message = switch (failure) {
+      SshFailure.authentication when needsInteraction =>
+        interactionRequiredMessage,
       SshFailure.authentication when cancelled => cancelledMessage,
       SshFailure.authentication when _prompts =>
         'The host refused to sign in: the key, or the password given.',
@@ -2259,8 +2815,112 @@ exit 2
       failure,
       message,
       detail: detail.isEmpty ? null : detail,
-      prompted: prompted,
+      prompted: prompted || needsInteraction,
     );
+  }
+}
+
+/// Reads an exact number of handshake bytes from a single-subscription [Socket]
+/// (e.g. SOCKS5 reply headers), then hands any trailing bytes and future chunks
+/// straight to [rest] with zero bytes lost.
+class _SocketReader {
+  _SocketReader(Stream<Uint8List> source) {
+    _subscription = source.listen(
+      _onData,
+      onError: _onError,
+      onDone: _onDone,
+      cancelOnError: true,
+    );
+  }
+
+  late final StreamSubscription<Uint8List> _subscription;
+  final BytesBuilder _buffer = BytesBuilder(copy: false);
+  final StreamController<List<int>> _rest = StreamController();
+  Completer<Uint8List>? _waiting;
+  int _needed = 0;
+  bool _handedOff = false;
+  bool _done = false;
+  Object? _error;
+
+  Stream<List<int>> get rest => _rest.stream;
+
+  Future<Uint8List> readExact(int count) {
+    assert(!_handedOff && _waiting == null);
+    if (_buffer.length >= count) {
+      return Future.value(_take(count));
+    }
+    if (_done) {
+      return Future.error(
+        _error ?? const SocketException('Socket closed during handshake'),
+      );
+    }
+    _needed = count;
+    return (_waiting = Completer<Uint8List>()).future;
+  }
+
+  Uint8List _take(int count) {
+    final all = _buffer.takeBytes();
+    final result = Uint8List.sublistView(all, 0, count);
+    if (all.length > count) {
+      _buffer.add(Uint8List.sublistView(all, count));
+    }
+    return result;
+  }
+
+  void handoff() {
+    if (_handedOff) return;
+    _handedOff = true;
+    if (_buffer.isNotEmpty) {
+      _rest.add(_buffer.takeBytes());
+    }
+    if (_done) {
+      if (_error case final error?) _rest.addError(error);
+      unawaited(_rest.close());
+    }
+  }
+
+  void _onData(Uint8List data) {
+    if (_handedOff) {
+      _rest.add(data);
+      return;
+    }
+    _buffer.add(data);
+    final waiting = _waiting;
+    if (waiting != null && _buffer.length >= _needed) {
+      final count = _needed;
+      _waiting = null;
+      _needed = 0;
+      waiting.complete(_take(count));
+    }
+  }
+
+  void _onError(Object error) {
+    _error = error;
+    _done = true;
+    if (_handedOff) {
+      _rest.addError(error);
+      unawaited(_rest.close());
+    } else if (_waiting case final waiting?) {
+      _waiting = null;
+      waiting.completeError(error);
+    }
+  }
+
+  void _onDone() {
+    _done = true;
+    if (_handedOff) {
+      unawaited(_rest.close());
+    } else if (_waiting case final waiting?) {
+      _waiting = null;
+      waiting.completeError(
+        const SocketException('Socket closed during handshake'),
+      );
+    }
+  }
+
+  Future<void> cancel() async {
+    await _subscription.cancel();
+    if (!_rest.isClosed) unawaited(_rest.close());
   }
 }
 

@@ -123,6 +123,7 @@ class SshPasswords {
         }
       }
     }
+    if (!prompt.interactive) return null;
     final asked = await ask?.call(prompt, keepable: keeps);
     if (asked == null) return null;
     if (keeps) {

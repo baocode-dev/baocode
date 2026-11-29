@@ -171,8 +171,9 @@ Future<void> main(List<String> arguments) async {
       }
       exit(0);
     }
+    final runner = session.tcp ? session.runTcpSession : session.runBridge;
     exit(
-      await session.runBridge(
+      await runner(
         resume: arguments.contains('--resume'),
         daemon: () => session.startDaemon(['--data', dataDir]),
         serve: (peer) => RemoteServer(

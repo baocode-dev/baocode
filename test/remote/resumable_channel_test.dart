@@ -360,4 +360,44 @@ void main() {
     client.close();
     server.close();
   });
+
+  test('idleHeartbeat suppresses idle ACKs while still ACKing active traffic promptly', () async {
+    final sent = <String>[];
+    final incoming = StreamController<List<int>>();
+    final channel = ResumableChannel(
+      heartbeat: const Duration(milliseconds: 50),
+      idleHeartbeat: const Duration(milliseconds: 300),
+      silence: const Duration(seconds: 5),
+    );
+    unawaited(
+      channel.attach(
+        ChannelLink(
+          input: incoming.stream,
+          write: (bytes) => sent.add(String.fromCharCodes(bytes)),
+          close: () {},
+        ),
+      ),
+    );
+    // Complete handshake.
+    incoming.add('H0\n'.codeUnits);
+    await until(() => channel.linked);
+    sent.clear();
+
+    // Completely idle for 180ms (< 300ms idleHeartbeat): no idle ACK emitted.
+    await Future<void>.delayed(const Duration(milliseconds: 180));
+    expect(sent.where((s) => s.startsWith('A')), isEmpty);
+
+    // Waiting past idleHeartbeat (~300ms total) emits a single keepalive ACK.
+    await until(() => sent.any((s) => s == 'A0\n'));
+
+    // Receiving a message triggers a prompt ACK on the short 50ms heartbeat.
+    sent.clear();
+    final watch = Stopwatch()..start();
+    incoming.add(':hello\n'.codeUnits);
+    await until(() => sent.contains('A1\n'));
+    expect(watch.elapsed, lessThan(const Duration(milliseconds: 250)));
+
+    channel.close();
+    await incoming.close();
+  });
 }
