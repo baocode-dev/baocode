@@ -11,6 +11,22 @@ import '../../models/model_providers.dart';
 /// The most diff the model is given, in characters.
 const ideCommitDiffBudget = 4000;
 
+/// Custom rules for Generate Commit Message: settings.json's
+/// `git.commitMessagePrompt`. Read each time a commit message is generated,
+/// so edits apply immediately; unset or blank uses the built-in rules alone.
+abstract final class CommitMessagePromptSetting {
+  static const settingKey = 'git.commitMessagePrompt';
+
+  /// [value] as settings.json has it; empty when unset or not a string.
+  static String parse(Object? value) => value is String ? value : '';
+
+  /// [value] as settings.json keeps it; null (not written) when blank.
+  static String? setting(String value) => value.trim().isEmpty ? null : value;
+
+  /// The custom rules as they are now; main() points it at settings.json.
+  static String Function() current = () => '';
+}
+
 /// What the model is told ([system]) and asked ([user]).
 class IdeCommitMessagePrompt {
   const IdeCommitMessagePrompt(this.system, this.user);
@@ -86,16 +102,41 @@ const _system =
     'cut short to fit: judge the change as a whole from what is shown and '
     'from the list of changed files.';
 
+/// One line, so that it passes through a shell unchanged. Used when the user
+/// sets custom commit message rules (which go on stdin in the user prompt so
+/// multiline text and arbitrary characters are never mangled by a shell).
+const _customSystem =
+    'You write Git commit messages. You are given custom rules from the '
+    'user and the changes about to be committed. Follow the user custom '
+    'rules strictly; whenever they specify format, language, length, '
+    'structure, or style, they override all defaults. Reply with the commit '
+    'message only, with no preamble, explanations, quotes or code fences. '
+    'Unless the custom rules say otherwise, keep the message concise, '
+    'summarize the change clearly on the first line, and omit the body for '
+    'small self-explanatory changes. Describe what the diff does; do not '
+    'invent motives, issue numbers or co-authors. Parts of the diff may be '
+    'left out or cut short to fit: judge the change as a whole from what '
+    'is shown and from the list of changed files.';
+
 /// The prompt for [diff] (`git diff` output), cut to [budget] characters
-/// of diff, with the [recentMessages]' subjects and the [branch].
+/// of diff, with the [recentMessages]' subjects, the [branch], and optional
+/// [customRules] (defaults to [CommitMessagePromptSetting.current]).
 IdeCommitMessagePrompt ideCommitMessagePrompt(
   String diff, {
   List<String> recentMessages = const [],
   String? branch,
   int budget = ideCommitDiffBudget,
+  String? customRules,
 }) {
+  final rules = (customRules ?? CommitMessagePromptSetting.current()).trim();
   final files = ideSplitDiff(diff);
   final out = StringBuffer();
+  if (rules.isNotEmpty) {
+    out
+      ..writeln('Custom commit message rules (follow these strictly):')
+      ..writeln(rules)
+      ..writeln();
+  }
   if (branch != null) out.writeln('Branch: $branch\n');
   final subjects = [
     for (final message in recentMessages)
@@ -118,11 +159,24 @@ IdeCommitMessagePrompt ideCommitMessagePrompt(
   if (files.length > listed) {
     out.writeln('… and ${files.length - listed} more files');
   }
+  final trimmed = ideTrimDiff(files, budget);
   out
     ..writeln()
     ..writeln('Diff:')
-    ..write(ideTrimDiff(files, budget));
-  return IdeCommitMessagePrompt(_system, out.toString());
+    ..write(trimmed);
+  if (trimmed.isNotEmpty && !trimmed.endsWith('\n')) out.writeln();
+  out
+    ..writeln()
+    ..write(
+      rules.isNotEmpty
+          ? 'Write the commit message for the changes above following the '
+                'custom rules.'
+          : 'Write the commit message for the changes above.',
+    );
+  return IdeCommitMessagePrompt(
+    rules.isNotEmpty ? _customSystem : _system,
+    out.toString(),
+  );
 }
 
 /// One file's part of a diff.

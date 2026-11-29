@@ -93,9 +93,72 @@ void main() {
       expect(prompt.user, contains('- feat: add a thing\n- fix(ui): align\n'));
       expect(prompt.user, isNot(contains('Body')));
       expect(prompt.user, contains('M lib/f29.dart (+200 -200)'));
-      final diffPart = prompt.user.substring(prompt.user.indexOf('Diff:\n'));
+      expect(
+        prompt.user,
+        endsWith('Write the commit message for the changes above.'),
+      );
+      final diffStart = prompt.user.indexOf('Diff:\n');
+      final diffEnd = prompt.user.indexOf('\n\nWrite the commit message');
+      final diffPart = prompt.user.substring(diffStart, diffEnd);
       expect(diffPart.length, lessThan(ideCommitDiffBudget + 10));
     });
+
+    test('custom commit message rules override defaults safely on stdin', () {
+      expect(CommitMessagePromptSetting.parse(null), '');
+      expect(CommitMessagePromptSetting.parse(123), '');
+      expect(CommitMessagePromptSetting.parse('  rule  '), '  rule  ');
+      expect(CommitMessagePromptSetting.setting('   \n  '), isNull);
+      expect(
+        CommitMessagePromptSetting.setting('Use Chinese\n- emoji prefix'),
+        'Use Chinese\n- emoji prefix',
+      );
+
+      final custom = '1. 使用中文\n2. 格式：✨ feat(模块): 简述\n3. 不超过 300 字';
+      final prompt = ideCommitMessagePrompt(
+        fileDiff('lib/a.dart'),
+        recentMessages: ['feat: old english commit'],
+        branch: 'main',
+        customRules: custom,
+      );
+      // System prompt stays a single shell-safe line while delegating to custom rules.
+      expect(prompt.system, isNot(contains('\n')));
+      expect(prompt.system, contains('Follow the user custom rules strictly'));
+      expect(prompt.system, isNot(contains('imperative mood')));
+      expect(
+        prompt.user,
+        startsWith(
+          'Custom commit message rules (follow these strictly):\n$custom\n\n',
+        ),
+      );
+      expect(
+        prompt.user,
+        endsWith(
+          'Write the commit message for the changes above following the custom rules.',
+        ),
+      );
+
+      // Whitespace-only custom rules fall back to the built-in prompt.
+      final fallback = ideCommitMessagePrompt(
+        fileDiff('lib/a.dart'),
+        customRules: '  \n\t  ',
+      );
+      expect(fallback.system, contains('imperative mood'));
+      expect(fallback.user, isNot(contains('Custom commit message rules')));
+    });
+
+    test(
+      'reads CommitMessagePromptSetting.current when customRules is omitted',
+      () {
+        addTearDown(() => CommitMessagePromptSetting.current = () => '');
+        CommitMessagePromptSetting.current = () => 'Always write in Japanese.';
+        final prompt = ideCommitMessagePrompt(fileDiff('lib/a.dart'));
+        expect(
+          prompt.system,
+          contains('Follow the user custom rules strictly'),
+        );
+        expect(prompt.user, contains('Always write in Japanese.'));
+      },
+    );
 
     test('a reply without fences, quotes, or stray attribution trailers', () {
       expect(ideCleanCommitMessage('```\nFix it\n```'), 'Fix it');
