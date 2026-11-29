@@ -149,7 +149,9 @@ void main() {
     expect(host.enabled, isTrue);
     expect(_pairCode, findsOneWidget);
     expect(
-      find.text('On, reachable through relay-us1.baocode.dev'),
+      find.text(
+        'On, reachable through ${Uri.parse(defaultLinkRelays.first).host}',
+      ),
       findsOneWidget,
     );
 
@@ -310,8 +312,7 @@ void main() {
       ),
     );
     await tester.pump();
-    final us1 = Uri.parse(defaultLinkRelays.first).host;
-    final hk1 = Uri.parse(defaultLinkRelays[1]).host;
+    final hk1 = Uri.parse(defaultLinkRelays.first).host;
     // Folded: only how they are chosen.
     expect(find.text('Automatic'), findsOneWidget);
     await tester.tap(find.text('Relays'));
@@ -346,42 +347,36 @@ void main() {
       await tester.pump();
     }
 
-    // Listed: the one in use at first, shown in use; another added after
-    // it; no address to type.
+    // Listed: the one in use at first, shown in use; no address to type.
     await pick('Automatic', 'Your List');
     expect(host.relays, [defaultLinkRelays.first]);
-    expect(find.text('1. $us1'), findsOneWidget);
+    expect(find.text('1. $hk1'), findsOneWidget);
     expect(find.text('In use'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
-    await pick('Choose…', hk1);
-    expect(host.relays, [defaultLinkRelays.first, defaultLinkRelays[1]]);
-    expect(find.text('2. $hk1'), findsOneWidget);
 
-    // Custom, last: its address typed, added once it is one.
+    // Custom, second: its address typed, added once it is one.
     await pick('Choose…', 'Custom');
     expect(find.byType(TextField), findsOneWidget);
     await typeIn('not an address');
     expect(find.textContaining('Not a relay address'), findsOneWidget);
-    expect(host.relays, hasLength(2));
+    expect(host.relays, hasLength(1));
     await typeIn('relay.example.com:8443');
     expect(host.relays.last, 'https://relay.example.com:8443');
-    expect(find.text('3. relay.example.com:8443'), findsOneWidget);
+    expect(find.text('2. relay.example.com:8443'), findsOneWidget);
     expect(find.textContaining('Not a relay address'), findsNothing);
     expect(find.byType(TextField), findsNothing);
 
     // Moved up to the first: bound to it alone.
-    await press('Move Up', 2);
     await press('Move Up', 1);
     expect(host.relays, [
       'https://relay.example.com:8443',
       defaultLinkRelays.first,
-      defaultLinkRelays[1],
     ]);
     expect(host.activeRelay, 'https://relay.example.com:8443');
     await tester.tap(find.text('Relays'));
     await tester.pump();
     expect(
-      find.text('Your List · relay.example.com:8443 → $us1 → $hk1'),
+      find.text('Your List · relay.example.com:8443 → $hk1'),
       findsOneWidget,
     );
     await tester.tap(find.text('Relays'));
@@ -389,10 +384,9 @@ void main() {
 
     // Removed down to one: that one cannot be.
     await press('Remove', 0);
+    expect(host.relays, [defaultLinkRelays.first]);
     await press('Remove', 0);
-    expect(host.relays, [defaultLinkRelays[1]]);
-    await press('Remove', 0);
-    expect(host.relays, [defaultLinkRelays[1]]);
+    expect(host.relays, [defaultLinkRelays.first]);
   });
 
   testWidgets('direct only: no relay kept, its port typed and kept alone', (

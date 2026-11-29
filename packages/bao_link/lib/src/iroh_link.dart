@@ -16,6 +16,13 @@ const linkAlpn = 'baocode/link/2';
 class IrohLinkNode implements LinkNode {
   IrohLinkNode._(this._endpoint);
 
+  /// iroh's warnings and errors, forwarded from native code (deduplicated
+  /// once a minute per distinct line).
+  static void Function(String line)? get onLog => Iroh.onLog;
+  static set onLog(void Function(String line)? listener) {
+    Iroh.onLog = listener;
+  }
+
   /// Binds as [identity], keeping to [relays]. [port], the UDP port wanted
   /// (another if it is taken, unless [strictPort]); [accept], to take
   /// connections. [direct] false: through relays only (under test).
