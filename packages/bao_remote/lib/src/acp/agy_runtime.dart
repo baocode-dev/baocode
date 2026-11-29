@@ -32,6 +32,10 @@ abstract interface class AgyRuntime {
   /// [AgyUnavailable] (with [AgyUnavailable.signIn] when not signed in).
   Future<List<AgyModel>> models();
 
+  /// The signed-in account identifier (email) as last observed by [models],
+  /// or `null` when unknown or signed out.
+  String? get signedInAccount;
+
   /// Signs in with a Google account in the browser (ACP `authenticate`);
   /// completes once signed in. Given up once [cancel] completes.
   Future<void> signIn({Future<void>? cancel});
@@ -157,6 +161,30 @@ List<AgyModel> parseAgyModels(String output) {
     if (done.add(id)) models.add(AgyModel(id, label));
   }
   return models;
+}
+
+final _applyAuthEmailPattern = RegExp(r'applyAuthResult:\s*email=([^,\s]+)');
+final _oauthAuthenticatedPattern = RegExp(
+  r'authenticated successfully as\s+(\S+)',
+);
+final _trailingEmailPunctuation = RegExp(r'[.,;:]+$');
+final _emailShape = RegExp(r'^[^@\s]+@[^@\s]+$');
+
+/// Extracts the signed-in Google account email from an Antigravity CLI log
+/// written during `agy --log-file <path> models`, returning the last valid
+/// email seen or `null` if none was logged.
+String? parseAgyAccountFromLog(String log) {
+  String? found;
+  for (final pattern in [_applyAuthEmailPattern, _oauthAuthenticatedPattern]) {
+    for (final match in pattern.allMatches(log)) {
+      final candidate = match
+          .group(1)!
+          .replaceFirst(_trailingEmailPunctuation, '');
+      if (_emailShape.hasMatch(candidate)) found = candidate;
+    }
+    if (found != null) return found;
+  }
+  return null;
 }
 
 /// agy could not be run: not installed, not signed in, or failing.

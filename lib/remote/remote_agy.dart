@@ -275,6 +275,9 @@ class RemoteAgyRuntime implements AgyRuntime {
   }
 
   @override
+  String? get signedInAccount => null;
+
+  @override
   Future<void> signOut() async {
     final client = await host.ready;
     await client.agySignOut(environment: await _remoteProxyEnv(client));

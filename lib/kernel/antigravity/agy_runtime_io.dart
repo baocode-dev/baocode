@@ -1,9 +1,13 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_remote/acp.dart'
-    show AcpProcessTransport, AgyRelease, ManagedAgy, adoptLegacyAgyRoot;
+    show
+        AcpProcessTransport,
+        AgyRelease,
+        ManagedAgy,
+        adoptLegacyAgyRoot,
+        runAgyModels;
 import 'package:bao_remote/local.dart' show AppPaths, ClaudeEnvironment;
 import 'package:path/path.dart' as p;
 
@@ -223,42 +227,26 @@ class LocalAgyRuntime implements AgyRuntime {
 
   // --- The account -----------------------------------------------------------------
 
+  String? _signedInAccount;
+
+  @override
+  String? get signedInAccount => _signedInAccount;
+
   @override
   Future<List<AgyModel>> models() async {
     final executable = await _executable();
-    final ProcessResult result;
     try {
-      result = await Process.run(
-        executable,
-        const ['models'],
+      final result = await runAgyModels(
+        executable: executable,
         environment: await _runEnvironment(),
-        includeParentEnvironment: Platform.isWindows,
-        stdoutEncoding: const Utf8Codec(allowMalformed: true),
-        stderrEncoding: const Utf8Codec(allowMalformed: true),
-      ).timeout(_wait);
-    } on TimeoutException {
-      throw const AgyUnavailable('Antigravity did not list its models');
-    } on ProcessException catch (error) {
-      throw AgyUnavailable(
-        'Antigravity could not start',
-        detail: error.message,
+        timeout: _wait,
       );
+      _signedInAccount = result.account;
+      return result.models;
+    } on AgyUnavailable catch (error) {
+      if (error.signIn) _signedInAccount = null;
+      rethrow;
     }
-    final output = '${result.stdout}';
-    final models = parseAgyModels(output);
-    if (models.isNotEmpty) return models;
-    final said = '$output\n${result.stderr}'.trim();
-    if (RegExp(
-      r'log ?in|sign ?in|logged',
-      caseSensitive: false,
-    ).hasMatch(said)) {
-      throw AgyUnavailable(
-        'Sign in to Antigravity',
-        signIn: true,
-        detail: said,
-      );
-    }
-    throw AgyUnavailable('Antigravity listed no models', detail: said);
   }
 
   /// Runs [use] on an agy of its own, initialized, and ends it.
@@ -299,6 +287,7 @@ class LocalAgyRuntime implements AgyRuntime {
   Future<void> signOut() => _session((connection) async {
     try {
       await connection.request('logout', {}).timeout(_wait);
+      _signedInAccount = null;
     } on AcpError catch (error) {
       throw AgyUnavailable(
         'Signing out of Antigravity did not finish',

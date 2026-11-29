@@ -5,7 +5,13 @@ import 'agy_runtime_stub.dart'
     as platform;
 
 export 'package:bao_remote/acp.dart'
-    show AgyModel, AgyUnavailable, agyEfforts, agyHello, parseAgyModels;
+    show
+        AgyModel,
+        AgyUnavailable,
+        agyEfforts,
+        agyHello,
+        parseAgyAccountFromLog,
+        parseAgyModels;
 
 /// Google's Antigravity CLI (`agy`) as BaoCode runs it: extends the pure-Dart
 /// [acp.AgyRuntime] interface with this machine's [local] singleton.

@@ -6,6 +6,7 @@ import 'package:meta/meta.dart';
 
 import '../acp/acp_connection.dart';
 import '../acp/acp_process_transport.dart';
+import '../acp/agy_models.dart';
 import '../acp/agy_release.dart';
 import '../acp/agy_runtime.dart';
 import '../acp/swarm_watcher.dart';
@@ -350,43 +351,27 @@ class ServerAgyRuntime implements AgyRuntime {
     onNotification: (_, _) {},
   );
 
+  String? _signedInAccount;
+
+  @override
+  String? get signedInAccount => _signedInAccount;
+
   @override
   Future<List<AgyModel>> models() async {
     final env = await runEnvironment();
     final executable = await resolveExecutable(env);
-    final ProcessResult result;
     try {
-      result = await Process.run(
-        executable,
-        const ['models'],
+      final result = await runAgyModels(
+        executable: executable,
         environment: env,
-        includeParentEnvironment: Platform.isWindows,
-        stdoutEncoding: const Utf8Codec(allowMalformed: true),
-        stderrEncoding: const Utf8Codec(allowMalformed: true),
-      ).timeout(_wait);
-    } on TimeoutException {
-      throw const AgyUnavailable('Antigravity did not list its models');
-    } on ProcessException catch (error) {
-      throw AgyUnavailable(
-        'Antigravity could not start',
-        detail: error.message,
+        timeout: _wait,
       );
+      _signedInAccount = result.account;
+      return result.models;
+    } on AgyUnavailable catch (error) {
+      if (error.signIn) _signedInAccount = null;
+      rethrow;
     }
-    final output = '${result.stdout}';
-    final parsed = parseAgyModels(output);
-    if (parsed.isNotEmpty) return parsed;
-    final said = '$output\n${result.stderr}'.trim();
-    if (RegExp(
-      r'log ?in|sign ?in|logged',
-      caseSensitive: false,
-    ).hasMatch(said)) {
-      throw AgyUnavailable(
-        'Sign in to Antigravity',
-        signIn: true,
-        detail: said,
-      );
-    }
-    throw AgyUnavailable('Antigravity listed no models', detail: said);
   }
 
   Future<T> _session<T>(
@@ -425,6 +410,7 @@ class ServerAgyRuntime implements AgyRuntime {
   Future<void> signOut() => _session((connection) async {
     try {
       await connection.request('logout', {}).timeout(_wait);
+      _signedInAccount = null;
     } on AcpError catch (error) {
       throw AgyUnavailable(
         'Signing out of Antigravity did not finish',

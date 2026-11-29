@@ -114,6 +114,9 @@ class FakeRuntime implements AgyRuntime {
   Future<List<AgyModel>> models() async => const [];
 
   @override
+  String? get signedInAccount => null;
+
+  @override
   Future<void> signIn({Future<void>? cancel}) async {}
 
   @override

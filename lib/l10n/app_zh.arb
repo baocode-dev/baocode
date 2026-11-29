@@ -1973,6 +1973,7 @@
   "agySignOut": "退出登录",
   "agySigningIn": "等待浏览器完成登录…",
   "agySignedIn": "已登录：{count} 个模型",
+  "agySignedInAs": "已登录：{account} · {count} 个模型",
   "agyNotSignedIn": "未登录",
   "agyRemoteInstallTitle": "在 {host} 上安装 Antigravity CLI",
   "agyRemoteInstallHint": "未在 {host} 上检测到 Antigravity CLI（约 103 MB）。安装时会先尝试由服务器直连下载，无法直连时自动改为本机下载（同架构复用缓存）并分块上传。",
