@@ -8,11 +8,24 @@ Future<void> sendPluginSlotHttp(
   String? body,
 }) async {
   const t = Duration(seconds: 5);
-  final c = HttpClient()..connectionTimeout = t;
+  final c = HttpClient()
+    ..connectionTimeout = t
+    ..findProxy = (_) => 'DIRECT';
   try {
     final req = await c.openUrl(method.toUpperCase(), url).timeout(t)
       ..followRedirects = false;
-    headers.forEach(req.headers.set);
+    headers.forEach((key, value) {
+      final name = key.trim();
+      if (name.isEmpty ||
+          name.toLowerCase() == 'host' ||
+          name.contains('\r') ||
+          name.contains('\n') ||
+          value.contains('\r') ||
+          value.contains('\n')) {
+        return;
+      }
+      req.headers.set(name, value);
+    });
     if (body != null) {
       req.headers.contentType ??= ContentType.json;
       req.add(utf8.encode(body));

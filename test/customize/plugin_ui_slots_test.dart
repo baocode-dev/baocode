@@ -124,6 +124,13 @@ void main() {
       'CLAUDE.md',
       '~/.claude/hooks/run.sh',
       '~/.claude/plugins/installed_plugins.json',
+      '~/.claude/rules/evil.md',
+      '~/.claude/projects/app/memory/MEMORY.md',
+      '~/.claude/.claude.json',
+      '~/.claude/.credentials.json',
+      '~/.claude/credentials.json',
+      '~/.claude/keybindings.json',
+      'switches/bad\x00.json',
     ]) {
       expect(
         resolvePluginConfigPath(
@@ -136,6 +143,147 @@ void main() {
         reason: escaped,
       );
     }
+
+    final winPaths = p.Context(style: p.Style.windows);
+    expect(
+      resolvePluginConfigPath(
+        r'~\.claude\switches\speak.json',
+        configDir: r'C:\Users\me\.claude',
+        homeDir: r'C:\Users\me',
+        paths: winPaths,
+      ),
+      r'C:\Users\me\.claude\switches\speak.json',
+    );
+    for (final winBlocked in [
+      r'~\.claude\..\secret.json',
+      r'settings.json.',
+      r'settings.json ',
+      r'settings.json::$DATA',
+      r'switches\speak.json:stream',
+      r'rules.\evil.md',
+    ]) {
+      expect(
+        resolvePluginConfigPath(
+          winBlocked,
+          configDir: r'C:\Users\me\.claude',
+          homeDir: r'C:\Users\me',
+          paths: winPaths,
+        ),
+        isNull,
+        reason: winBlocked,
+      );
+    }
+  });
+
+  test('sanitizes HTTP headers and validates method', () async {
+    final parsed = PluginSlotAction.parse({
+      'type': 'http',
+      'url': 'http://127.0.0.1:8010/api/speak',
+      'headers': {
+        'X-Custom': 'ok',
+        'Host': 'evil.example',
+        '': 'empty',
+        'Bad\r\nKey': 'x',
+        'X-Inject': 'a\r\nb',
+      },
+    });
+    expect(parsed, isNotNull);
+    expect(parsed!.headers, {'X-Custom': 'ok'});
+
+    final runner = PluginUiSlotRunner(store: store);
+    await expectLater(
+      runner.runAction(
+        PluginSlotAction.http(
+          Uri.parse('http://127.0.0.1:8010/api/speak'),
+          'TRACE',
+        ),
+      ),
+      throwsArgumentError,
+    );
+  });
+
+  test('blocks symlink traversal and dangling links on local disk', () async {
+    final outsideDir = Directory(p.join(temp.path, 'outside'))..createSync();
+    final outsideFile = File(p.join(outsideDir.path, 'secret.json'))
+      ..writeAsStringSync('{"isOn":true}');
+    Directory(config).createSync(recursive: true);
+    final settingsFile = File(p.join(config, 'settings.json'))
+      ..writeAsStringSync('{}');
+
+    // Directory symlink escaping configDir.
+    Link(p.join(config, 'escaped-dir')).createSync(outsideDir.path);
+    // File symlink pointing to a protected config file.
+    final switchesDir = Directory(p.join(config, 'switches'))..createSync();
+    Link(p.join(switchesDir.path, 'to-settings.json'))
+        .createSync(settingsFile.path);
+    // Dangling symlink pointing outside configDir.
+    Link(p.join(switchesDir.path, 'dangling.json'))
+        .createSync(p.join(outsideDir.path, 'new.json'));
+    // File symlink pointing outside configDir for toggle read.
+    Link(p.join(switchesDir.path, 'to-secret.json'))
+        .createSync(outsideFile.path);
+    // Safe symlink within configDir to a non-protected file.
+    final stateDir = Directory(p.join(config, 'state'))..createSync();
+    final safeTarget = File(p.join(stateDir.path, 'speak.json'))
+      ..writeAsStringSync('{"isOn":false}');
+    Link(p.join(switchesDir.path, 'safe-link.json'))
+        .createSync(safeTarget.path);
+
+    final runner = PluginUiSlotRunner(store: store);
+
+    for (final blocked in [
+      'escaped-dir/pwn.json',
+      'switches/to-settings.json',
+      'switches/dangling.json',
+      'switches/to-secret.json',
+    ]) {
+      await expectLater(
+        runner.runAction(PluginSlotAction.writeFile(blocked, '{"bad":true}')),
+        throwsArgumentError,
+        reason: blocked,
+      );
+    }
+
+    // Dangling symlink must not have created a file outside configDir.
+    expect(File(p.join(outsideDir.path, 'new.json')).existsSync(), isFalse);
+    expect(settingsFile.readAsStringSync(), '{}');
+
+    // Reading toggle state through an escaping symlink falls back to default.
+    const escapedSlot = PluginUiSlot(
+      'test',
+      PluginSlotKind.toggle,
+      'On',
+      'Off',
+      stateFile: 'switches/to-secret.json',
+      stateKey: 'isOn',
+    );
+    expect(await runner.readToggleState(escapedSlot), isFalse);
+
+    // Safe symlink within configDir is permitted.
+    await runner.runAction(
+      const PluginSlotAction.writeFile(
+        'switches/safe-link.json',
+        '{"isOn":true}',
+      ),
+    );
+    expect(safeTarget.readAsStringSync(), '{"isOn":true}');
+
+    // Symlinked ~/.claude configDir itself is permitted.
+    final realConfig = Directory(p.join(temp.path, 'dotfiles', 'claude'))
+      ..createSync(recursive: true);
+    final linkedConfigPath = p.join(temp.path, 'linked-claude');
+    Link(linkedConfigPath).createSync(realConfig.path);
+    final linkedRunner = PluginUiSlotRunner(
+      store: CustomizationStore(configDir: linkedConfigPath, homeDir: home),
+    );
+    await linkedRunner.runAction(
+      const PluginSlotAction.writeFile('switches/speak.json', '{"isOn":true}'),
+    );
+    expect(
+      File(p.join(realConfig.path, 'switches', 'speak.json'))
+          .readAsStringSync(),
+      '{"isOn":true}',
+    );
   });
 
   test('allows only loopback HTTP(S) URIs', () {

@@ -1,9 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:path/path.dart' as p;
 
 import 'customization_store.dart';
 import 'customizations.dart';
+import 'plugin_slot_fs_stub.dart'
+    if (dart.library.io) 'plugin_slot_fs_io.dart'
+    as slot_fs;
 import 'plugin_slot_http_stub.dart'
     if (dart.library.io) 'plugin_slot_http_io.dart'
     as slot_http;
@@ -29,7 +33,17 @@ class PluginSlotAction {
   final Uri? url;
   final String method;
   final Map<String, String> headers;
-  static const _methods = {'GET', 'POST', 'PUT', 'PATCH', 'DELETE'};
+  static const allowedMethods = {'GET', 'POST', 'PUT', 'PATCH', 'DELETE'};
+  static bool _safeHeader(String key, String value) {
+    final name = key.trim();
+    return name.isNotEmpty &&
+        name.toLowerCase() != 'host' &&
+        !name.contains('\r') &&
+        !name.contains('\n') &&
+        !value.contains('\r') &&
+        !value.contains('\n');
+  }
+
   static PluginSlotAction? parse(Object? raw) {
     if (raw is! Map<String, Object?>) return null;
     if (raw['type'] == 'writeFile') {
@@ -39,13 +53,14 @@ class PluginSlotAction {
     if (raw['type'] != 'http') return null;
     final u = Uri.tryParse(_str(raw['url']) ?? '');
     final m = (_str(raw['method']) ?? 'POST').toUpperCase();
-    if (u == null || !isLoopbackHttpUri(u) || !_methods.contains(m)) {
+    if (u == null || !isLoopbackHttpUri(u) || !allowedMethods.contains(m)) {
       return null;
     }
     final h = <String, String>{
       if (raw['headers'] case final Map<String, Object?> map)
         for (final e in map.entries)
-          if (e.value is String) e.key: e.value! as String,
+          if (e.value case final String v when _safeHeader(e.key, v))
+            e.key.trim(): v,
     };
     final b = raw['body'];
     return PluginSlotAction.http(u, m, h, b is String ? b : null);
@@ -121,9 +136,31 @@ bool isLoopbackHttpUri(Uri uri) =>
     (uri.scheme == 'http' || uri.scheme == 'https') &&
     const {'localhost', '127.0.0.1', '::1'}.contains(uri.host.toLowerCase());
 
-final _protected = 'settings.json,settings.local.json,claude.md,hooks,plugins,commands,agents,skills'
-    .split(',')
-    .toSet();
+const _protected = {
+  'settings.json',
+  'settings.local.json',
+  'claude.md',
+  '.claude.json',
+  '.credentials.json',
+  'credentials.json',
+  'keybindings.json',
+  'hooks',
+  'plugins',
+  'commands',
+  'agents',
+  'skills',
+  'rules',
+  'projects',
+};
+
+bool _isProtectedSegment(String segment, p.Context paths) {
+  final trimmed = segment.trim();
+  if (trimmed.isEmpty) return true;
+  final normalized = paths.style == p.Style.windows
+      ? trimmed.replaceAll(RegExp(r'[. ]+$'), '').toLowerCase()
+      : trimmed.toLowerCase();
+  return _protected.contains(normalized);
+}
 
 /// Resolves [raw] strictly within [configDir], blocking core Claude config.
 String? resolvePluginConfigPath(
@@ -133,7 +170,7 @@ String? resolvePluginConfigPath(
   required p.Context paths,
 }) {
   final t = raw.trim();
-  if (t.isEmpty) return null;
+  if (t.isEmpty || t.contains('\x00')) return null;
   final home = t == '~' || t.startsWith('~/') || t.startsWith(r'~\');
   if (home && (homeDir == null || homeDir.isEmpty)) return null;
   final exp = home
@@ -143,9 +180,11 @@ String? resolvePluginConfigPath(
   final target = paths.normalize(paths.absolute(exp));
   if (!paths.isWithin(root, target)) return null;
   final segs = paths.split(paths.relative(target, from: root));
-  return segs.isEmpty || _protected.contains(segs.first.toLowerCase())
-      ? null
-      : target;
+  if (segs.isEmpty) return null;
+  if (paths.style == p.Style.windows && segs.any((s) => s.contains(':'))) {
+    return null;
+  }
+  return _isProtectedSegment(segs.first, paths) ? null : target;
 }
 
 typedef PluginHttpSender = Future<void> Function(
@@ -155,10 +194,26 @@ typedef PluginHttpSender = Future<void> Function(
   String? body,
 });
 
+/// Whether default host-backed plugin slots should auto-load when no explicit
+/// [PluginUiSlotRunner] is injected.
+bool get defaultPluginSlotsEnabled => slot_fs.defaultPluginSlotsEnabled;
+
 class PluginUiSlotRunner {
   PluginUiSlotRunner({CustomizationStore? store, PluginHttpSender? sendHttp})
     : _store = store ?? CustomizationStore(),
       _sendHttp = sendHttp ?? slot_http.sendPluginSlotHttp;
+
+  static final StreamController<void> _changes =
+      StreamController<void>.broadcast();
+
+  /// Fires when a plugin slot action mutates local toggle state, so sibling
+  /// composer bars can refresh.
+  static Stream<void> get onStateChanged => _changes.stream;
+
+  static void notifyStateChanged() {
+    if (!_changes.isClosed) _changes.add(null);
+  }
+
   final CustomizationStore _store;
   final PluginHttpSender _sendHttp;
   Future<List<PluginUiSlot>> loadAbovePrompt({String? project}) async {
@@ -200,21 +255,32 @@ class PluginUiSlotRunner {
       final path = await _resolve(f);
       if (path == null) throw ArgumentError.value(f, 'file');
       await _store.write(path, act.content ?? '');
+      notifyStateChanged();
     } else if (act.url case final u?) {
+      final method = act.method.toUpperCase();
       if (!isLoopbackHttpUri(u)) throw ArgumentError.value(u, 'url');
-      await _sendHttp(
-        u,
-        method: act.method,
-        headers: act.headers,
-        body: act.body,
-      );
+      if (!PluginSlotAction.allowedMethods.contains(method)) {
+        throw ArgumentError.value(act.method, 'method');
+      }
+      await _sendHttp(u, method: method, headers: act.headers, body: act.body);
     }
   }
 
-  Future<String?> _resolve(String raw) async => resolvePluginConfigPath(
-    raw,
-    configDir: await _store.config(),
-    homeDir: await _store.home(),
-    paths: _store.paths,
-  );
+  Future<String?> _resolve(String raw) async {
+    final configDir = await _store.config();
+    final target = resolvePluginConfigPath(
+      raw,
+      configDir: configDir,
+      homeDir: await _store.home(),
+      paths: _store.paths,
+    );
+    if (target == null) return null;
+    if (!_store.isLocal) return target;
+    return slot_fs.verifyLocalPluginConfigPath(
+      target,
+      configDir: configDir,
+      isProtected: (seg) => _isProtectedSegment(seg, _store.paths),
+      paths: _store.paths,
+    );
+  }
 }

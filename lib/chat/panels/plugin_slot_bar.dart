@@ -9,24 +9,37 @@ import '../widgets/hover_builder.dart';
 
 /// Declarative `abovePrompt` plugin controls in the composer toolbar.
 class PluginSlotBar extends StatefulWidget {
-  const PluginSlotBar({super.key, this.project, this.runner});
+  const PluginSlotBar({super.key, this.project, this.runner, this.maxWidth});
+
   final String? project;
   final PluginUiSlotRunner? runner;
+  final double? maxWidth;
+
   @override
   State<PluginSlotBar> createState() => _PluginSlotBarState();
 }
 
 class _PluginSlotBarState extends State<PluginSlotBar> {
+  static const _maxPillWidth = 160.0;
+
   PluginUiSlotRunner? _def;
-  PluginUiSlotRunner get _runner =>
-      widget.runner ?? (_def ??= PluginUiSlotRunner());
+  PluginUiSlotRunner? get _runner =>
+      widget.runner ??
+      (defaultPluginSlotsEnabled ? (_def ??= PluginUiSlotRunner()) : null);
   List<PluginUiSlot> _slots = const [];
   final Map<int, bool> _values = {};
   final Set<int> _busy = {};
   int _gen = 0;
+  AppLifecycleListener? _lifecycle;
+  StreamSubscription<void>? _changesSub;
+
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(onResume: () => unawaited(_load()));
+    _changesSub = PluginUiSlotRunner.onStateChanged.listen(
+      (_) => unawaited(_refreshStates()),
+    );
     unawaited(_load());
   }
 
@@ -38,26 +51,65 @@ class _PluginSlotBarState extends State<PluginSlotBar> {
     }
   }
 
+  @override
+  void dispose() {
+    _lifecycle?.dispose();
+    unawaited(_changesSub?.cancel());
+    super.dispose();
+  }
+
   Future<void> _load() async {
     final (gen, r) = (++_gen, _runner);
-    final slots = await r.loadAbovePrompt(project: widget.project);
-    final vals = <int, bool>{
-      for (final (i, s) in slots.indexed)
-        if (s.kind == PluginSlotKind.toggle) i: await r.readToggleState(s),
-    };
-    if (!mounted || gen != _gen) return;
-    setState(() {
-      _slots = slots;
-      _busy.clear();
-      _values
-        ..clear()
-        ..addAll(vals);
-    });
+    if (r == null) return;
+    try {
+      final slots = await r.loadAbovePrompt(project: widget.project);
+      final vals = <int, bool>{
+        for (final (i, s) in slots.indexed)
+          if (s.kind == PluginSlotKind.toggle) i: await r.readToggleState(s),
+      };
+      if (!mounted || gen != _gen) return;
+      setState(() {
+        _slots = slots;
+        _busy.clear();
+        _values
+          ..clear()
+          ..addAll(vals);
+      });
+    } on Object {
+      /* ignore */
+    }
+  }
+
+  Future<void> _refreshStates() async {
+    final (gen, r, slots) = (_gen, _runner, _slots);
+    if (r == null || slots.isEmpty) return;
+    try {
+      final updates = <int, bool>{};
+      for (final (i, s) in slots.indexed) {
+        if (s.kind != PluginSlotKind.toggle ||
+            s.stateFile == null ||
+            s.stateKey == null ||
+            _busy.contains(i)) {
+          continue;
+        }
+        final v = await r.readToggleState(s);
+        if (!mounted || gen != _gen) return;
+        if (!_busy.contains(i) && _values[i] != v) {
+          updates[i] = v;
+        }
+      }
+      if (updates.isNotEmpty && mounted && gen == _gen) {
+        setState(() => _values.addAll(updates));
+      }
+    } on Object {
+      /* ignore */
+    }
   }
 
   Future<void> _activate(int i) async {
-    if (_busy.contains(i) || i >= _slots.length) return;
-    final (gen, r, s) = (_gen, _runner, _slots[i]);
+    final r = _runner;
+    if (r == null || _busy.contains(i) || i >= _slots.length) return;
+    final (gen, s) = (_gen, _slots[i]);
     setState(() => _busy.add(i));
     try {
       if (s.kind == PluginSlotKind.toggle) {
@@ -73,20 +125,38 @@ class _PluginSlotBarState extends State<PluginSlotBar> {
     } on Object {
       /* ignore */
     } finally {
-      if (mounted && gen == _gen) setState(() => _busy.remove(i));
+      if (mounted) {
+        if (gen == _gen) {
+          setState(() => _busy.remove(i));
+        } else {
+          // A reload happened while this action was in flight; re-sync state.
+          unawaited(_refreshStates());
+        }
+      }
     }
   }
 
   @override
-  Widget build(BuildContext context) => _slots.isEmpty
-      ? const SizedBox.shrink()
-      : Padding(
-          padding: const EdgeInsets.only(right: 4),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [for (final (i, s) in _slots.indexed) _pill(s, i)],
-          ),
-        );
+  Widget build(BuildContext context) {
+    if (_slots.isEmpty) return const SizedBox.shrink();
+    final max = widget.maxWidth;
+    if (max != null && max <= 0) return const SizedBox.shrink();
+    Widget row = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [for (final (i, s) in _slots.indexed) _pill(s, i)],
+    );
+    if (max != null) {
+      row = ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: max),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: row,
+        ),
+      );
+    }
+    return Padding(padding: const EdgeInsets.only(right: 4), child: row);
+  }
+
   Widget _pill(PluginUiSlot s, int i) {
     final toggle = s.kind == PluginSlotKind.toggle;
     final on = _values[i] ?? false;
@@ -113,23 +183,30 @@ class _PluginSlotBarState extends State<PluginSlotBar> {
           cursor: busy ? SystemMouseCursors.basic : SystemMouseCursors.click,
           builder: (_, h) => GestureDetector(
             behavior: HitTestBehavior.opaque,
+            // Keeps the editor's focus.
+            onTapDown: (_) {},
             onTap: busy ? null : () => unawaited(_activate(i)),
-            child: Container(
-              height: 22,
-              alignment: Alignment.center,
-              padding: const EdgeInsets.symmetric(horizontal: 7),
-              decoration: BoxDecoration(
-                color: h && !busy ? hover : fill,
-                borderRadius: BorderRadius.circular(11),
-                border: Border.all(color: border),
-              ),
-              child: Text.rich(
-                TextSpan(
-                  style: TextStyle(color: fg, fontSize: 11.5),
-                  children: [
-                    if (toggle) dot,
-                    TextSpan(text: s.labelFor(on: on)),
-                  ],
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: _maxPillWidth),
+              child: Container(
+                height: 22,
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(horizontal: 7),
+                decoration: BoxDecoration(
+                  color: h && !busy ? hover : fill,
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(color: border),
+                ),
+                child: Text.rich(
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  TextSpan(
+                    style: TextStyle(color: fg, fontSize: 11.5),
+                    children: [
+                      if (toggle) dot,
+                      TextSpan(text: s.labelFor(on: on)),
+                    ],
+                  ),
                 ),
               ),
             ),
