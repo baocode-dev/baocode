@@ -6314,6 +6314,24 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get gitCommitMessagePromptSetting => 'Git commit message rules';
+
+  @override
+  String get gitCommitMessagePromptSettingDescription =>
+      'Custom rules for Generate Commit Message. Leave empty to use the built-in rules. (git.commitMessagePrompt)';
+
+  @override
+  String get gitCommitMessagePromptPlaceholder =>
+      'e.g. Write in Chinese using Conventional Commits with an emoji prefix (✨ feat:, 🐛 fix:), under 100 characters.';
+
+  @override
+  String get gitCommitMessagePromptReset => 'Reset';
+
+  @override
+  String get settingsGeneralKeywords =>
+      'git commit message prompt rules attribution window ide claude';
+
+  @override
   String get claudePathSetting => 'Path';
 
   @override
