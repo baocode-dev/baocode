@@ -47,6 +47,9 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
   /// What is wrong with the direct port typed.
   String? _portError;
 
+  /// What is wrong with the public address / DDNS typed.
+  String? _publicAddressError;
+
   /// Ticks while a code shows, for it to say when it expired, and while
   /// phones are connected, for their round trips.
   Timer? _ticker;
@@ -193,8 +196,12 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
             ],
             if (host.relayMode == LinkRelayMode.direct) ...[
               _directPort(l10n),
+              _publicAddressRow(l10n),
               _directAddress(l10n),
+            ] else if (!host.portmap || host.publicAddress != null) ...[
+              _publicAddressRow(l10n),
             ],
+            _portmapRow(l10n),
           ],
         ),
         SettingsGroup(
@@ -444,11 +451,34 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
     ),
   );
 
+  Widget _portmapRow(AppLocalizations l10n) => SettingsSwitchRow(
+    label: l10n.mobilePortmap,
+    description: l10n.mobilePortmapDescription,
+    value: _host.portmap,
+    onChanged: (value) => unawaited(_host.setPortmap(value)),
+  );
+
+  Widget _publicAddressRow(AppLocalizations l10n) => SettingsRow(
+    label: l10n.mobilePublicAddress,
+    description: _publicAddressError ?? l10n.mobilePublicAddressDescription,
+    trailing: SettingsTextField(
+      value: _host.publicAddress ?? '',
+      hint: 'home.example.com:${_host.linkPort}',
+      semanticLabel: l10n.mobilePublicAddress,
+      width: 240,
+      onSubmitted: (text) {
+        if (text.isNotEmpty && PublicAddress.parse(text) == null) {
+          setState(() => _publicAddressError = l10n.mobilePublicAddressInvalid);
+          return;
+        }
+        setState(() => _publicAddressError = null);
+        unawaited(_host.setPublicAddress(text));
+      },
+    ),
+  );
+
   Widget _directAddress(AppLocalizations l10n) {
-    final addrs = [
-      for (final addr in _host.info?.addrs ?? const <String>[])
-        if (!isLanAddress(addr)) addr,
-    ];
+    final addrs = _host.directAddresses;
     return SettingsRow(
       label: l10n.mobileDirectAddress,
       description: addrs.isEmpty

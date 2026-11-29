@@ -100,7 +100,9 @@ class LinkPath {
 bool isLanAddress(String address) {
   var host = address;
   if (host.startsWith('[')) {
-    host = host.substring(1, host.indexOf(']'));
+    final end = host.indexOf(']');
+    if (end <= 1) return false;
+    host = host.substring(1, end);
   } else if (host.contains(':') && host.indexOf(':') == host.lastIndexOf(':')) {
     host = host.substring(0, host.indexOf(':'));
   }
@@ -116,7 +118,9 @@ bool isLanAddress(String address) {
         host.startsWith('feb');
   }
   final parts = [for (final part in host.split('.')) int.tryParse(part) ?? -1];
-  if (parts.length != 4) return false;
+  if (parts.length != 4 || parts.any((part) => part < 0 || part > 255)) {
+    return false;
+  }
   return parts[0] == 10 ||
       parts[0] == 127 ||
       (parts[0] == 172 && parts[1] >= 16 && parts[1] < 32) ||

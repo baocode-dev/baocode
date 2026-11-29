@@ -16,6 +16,8 @@ class FakeLinkPlatform implements LinkPlatform {
   List<String> boundRelays = const [];
   int boundPort = 0;
   bool boundStrictPort = false;
+  bool boundPortmap = true;
+  List<String> boundExternalAddrs = const [];
   int binds = 0;
 
   /// Advertised now, the latest last.
@@ -33,11 +35,15 @@ class FakeLinkPlatform implements LinkPlatform {
     required List<String> relays,
     required int port,
     bool strictPort = false,
+    bool portmap = true,
+    List<String> externalAddrs = const [],
   }) async {
     binds++;
     boundRelays = relays;
     boundPort = port;
     boundStrictPort = strictPort;
+    boundPortmap = portmap;
+    boundExternalAddrs = externalAddrs;
     return node = network.node(identity.id, relays: relays);
   }
 
