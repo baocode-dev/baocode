@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:mermaid_core/mermaid_core.dart' as mermaid;
 import 'package:mermaid_flutter/mermaid_flutter.dart';
@@ -52,13 +54,37 @@ class MermaidCodeBlock extends StatefulWidget {
   /// How long a fence left open is still taken to be being written.
   static const quietFor = Duration(seconds: 3);
 
+  @visibleForTesting
+  static void clearCache() {
+    _MermaidCodeBlockState._sceneCache.clear();
+  }
+
   @override
   State<MermaidCodeBlock> createState() => _MermaidCodeBlockState();
 }
 
 class _MermaidCodeBlockState extends State<MermaidCodeBlock> {
+  static const _maxSourceLength = 16000;
+  static const _maxSourceLines = 200;
+  static const _maxFlowAmpersands = 20;
+  static const _maxFlowNodes = 100;
+  static const _maxFlowEdges = 200;
+  static const _maxFlowSubgraphs = 20;
+  static const _maxElkNodes = 30;
+  static const _maxElkEdges = 60;
+  static const _maxElkSubgraphs = 6;
+  static const _maxStateNodes = 40;
+  static const _maxStateTransitions = 80;
+  static const _maxClassNodes = 60;
+  static const _maxClassRelations = 120;
+  static const _maxErEntities = 60;
+  static const _maxErRelations = 120;
+  static const _maxAcrossSourceLength = 4000;
+  static const _maxCachedFailureLength = 4096;
+
   Timer? _pending;
-  mermaid.MermaidTheme? _theme;
+  _MermaidCacheKey? _renderedKey;
+  (mermaid.MermaidTheme, _MermaidCacheKey)? _queuedJob;
   mermaid.RenderScene? _scene;
 
   /// A tall top-down flowchart drawn left to right too, for a column it
@@ -97,48 +123,125 @@ class _MermaidCodeBlockState extends State<MermaidCodeBlock> {
   @override
   void didUpdateWidget(MermaidCodeBlock oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final closedNow = oldWidget.writing && !widget.writing;
     if (oldWidget.writing != widget.writing) {
       _listen();
+      _cancelQueued();
       // Closed: drawn at once, not its source shown a moment first.
-      _theme = null;
+      _renderedKey = null;
+      if (closedNow) {
+        _pending?.cancel();
+        _pending = null;
+      }
     }
     if (oldWidget.code == widget.code) return;
     if (widget.writing) _listen();
+    _cancelQueued();
     _pending?.cancel();
     // Never label the previous diagram as the current, partially written source.
     _scene = null;
     _across = null;
+    if (closedNow) {
+      _pending = null;
+      _renderedKey = null;
+      return;
+    }
     _pending = Timer(const Duration(milliseconds: 180), () {
       if (!mounted) return;
       setState(() {
-        _theme = null;
+        _pending = null;
+        _renderedKey = null;
       });
     });
   }
 
   static const _sceneCacheLimit = 32;
   static final Map<_MermaidCacheKey, _MermaidCachedScene> _sceneCache = {};
+  static final LinkedHashSet<_MermaidCodeBlockState> _renderQueue =
+      LinkedHashSet<_MermaidCodeBlockState>.identity();
+  static bool _drainScheduled = false;
 
-  void _render(mermaid.MermaidTheme theme, _MermaidCacheKey key) {
-    _theme = theme;
-    if (_sceneCache.remove(key) case final cached?) {
-      _sceneCache[key] = cached;
-      _scene = cached.scene;
-      _across = cached.across;
-      return;
+  static bool _isUnsupportedOrOversized(String code) =>
+      code.isEmpty ||
+      code.length > _maxSourceLength ||
+      '\n'.allMatches(code).length > _maxSourceLines ||
+      mermaid.detectDiagramType(code) == mermaid.DiagramType.unknown;
+
+  void _enqueueLayout(mermaid.MermaidTheme theme, _MermaidCacheKey key) {
+    _queuedJob = (theme, key);
+    _renderQueue.add(this);
+    _scheduleDrain();
+  }
+
+  void _cancelQueued() {
+    _queuedJob = null;
+    _renderQueue.remove(this);
+  }
+
+  static void _scheduleDrain() {
+    if (_drainScheduled || _renderQueue.isEmpty) return;
+    _drainScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) => _drainOne());
+  }
+
+  static void _drainOne() {
+    _drainScheduled = false;
+    while (_renderQueue.isNotEmpty) {
+      final next = _renderQueue.first;
+      _renderQueue.remove(next);
+      final job = next._queuedJob;
+      next._queuedJob = null;
+      if (!next.mounted || next._writing || job == null) continue;
+      final (theme, key) = job;
+      if (next._renderedKey == key) continue;
+      if (_sceneCache.remove(key) case final cached?) {
+        _sceneCache[key] = cached;
+        next._applyResolved(key, cached.scene, cached.across);
+        continue;
+      }
+      next._renderUncached(theme, key);
+      break;
     }
-    _scene = _layout(widget.code, theme);
-    _across = null;
-    final size = _scene?.size;
-    if (size != null && size.height > size.width && size.height >= 240) {
-      if (mermaidAcross(widget.code) case final across?) {
-        _across = _layout(across, theme);
+    if (_renderQueue.isNotEmpty) {
+      _scheduleDrain();
+      SchedulerBinding.instance.scheduleFrame();
+    }
+  }
+
+  void _renderUncached(mermaid.MermaidTheme theme, _MermaidCacheKey key) {
+    final code = key.$1;
+    final scene = _layout(code, theme);
+    mermaid.RenderScene? across;
+    final size = scene?.size;
+    if (size != null &&
+        size.height > size.width &&
+        size.height >= 240 &&
+        code.length <= _maxAcrossSourceLength) {
+      if (mermaidAcross(code) case final acrossCode?) {
+        across = _layout(acrossCode, theme);
       }
     }
-    _sceneCache[key] = (scene: _scene, across: _across);
-    if (_sceneCache.length > _sceneCacheLimit) {
-      _sceneCache.remove(_sceneCache.keys.first);
+    if (scene != null || code.length <= _maxCachedFailureLength) {
+      _sceneCache.remove(key);
+      _sceneCache[key] = (scene: scene, across: across);
+      if (_sceneCache.length > _sceneCacheLimit) {
+        _sceneCache.remove(_sceneCache.keys.first);
+      }
     }
+    _applyResolved(key, scene, across);
+  }
+
+  void _applyResolved(
+    _MermaidCacheKey key,
+    mermaid.RenderScene? scene,
+    mermaid.RenderScene? across,
+  ) {
+    if (!mounted) return;
+    setState(() {
+      _renderedKey = key;
+      _scene = scene;
+      _across = across;
+    });
   }
 
   /// [code] laid out, a flowchart's labelled links read as mermaid.js reads
@@ -147,26 +250,59 @@ class _MermaidCodeBlockState extends State<MermaidCodeBlock> {
   /// [mermaidUnescaped]); null for none.
   mermaid.RenderScene? _layout(String code, mermaid.MermaidTheme theme) {
     // Layout is synchronous: bound input before asking the native engine.
-    if (code.length > 16000 || '\n'.allMatches(code).length > 200) {
+    if (code.isEmpty ||
+        code.length > _maxSourceLength ||
+        '\n'.allMatches(code).length > _maxSourceLines) {
       return null;
     }
     try {
       final type = mermaid.detectDiagramType(code);
+      if (type == mermaid.DiagramType.unknown) return null;
       if (type == mermaid.DiagramType.flowchart) {
         // The parser expands grouped endpoints before returning its edge list.
         // Conservatively cap grouping tokens even inside labels/comments.
-        if ('&'.allMatches(code).length > 20) return null;
+        if ('&'.allMatches(code).length > _maxFlowAmpersands) return null;
         code = mermaidLinksSpaced(code);
         final graph = mermaid.parseFlowchart(code);
-        if (graph.nodes.length > 100 || graph.edges.length > 200) return null;
+        if (graph.nodes.length > _maxFlowNodes ||
+            graph.edges.length > _maxFlowEdges ||
+            graph.subgraphs.length > _maxFlowSubgraphs) {
+          return null;
+        }
         // ELK takes a few milliseconds up to here, far more past it.
-        if (graph.nodes.length <= 30 && graph.edges.length <= 60) {
+        final withinElkCap =
+            graph.nodes.length <= _maxElkNodes &&
+            graph.edges.length <= _maxElkEdges &&
+            graph.subgraphs.length <= _maxElkSubgraphs;
+        if (mermaid.resolveLayout(code) == 'elk') {
+          if (!withinElkCap) return null;
+        } else if (withinElkCap) {
           code = mermaidSquare(code);
+        }
+      } else if (type == mermaid.DiagramType.stateDiagram) {
+        final state = mermaid.parseStateDiagram(code);
+        if (state.states.length > _maxStateNodes ||
+            state.transitions.length > _maxStateTransitions) {
+          return null;
+        }
+      } else if (type == mermaid.DiagramType.classDiagram) {
+        final diagram = mermaid.parseClassDiagram(code);
+        if (diagram.classes.length > _maxClassNodes ||
+            diagram.relations.length > _maxClassRelations) {
+          return null;
+        }
+      } else if (type == mermaid.DiagramType.er) {
+        final diagram = mermaid.parseErDiagram(code);
+        if (diagram.entities.length > _maxErEntities ||
+            diagram.relationships.length > _maxErRelations) {
+          return null;
         }
       } else if (type == mermaid.DiagramType.packet) {
         final packet = mermaid.parsePacket(code);
         final config = mermaid.PacketConfig.fromSource(code);
-        if (config.bitsPerRow < 1 || packet.fields.last.end > 2047) {
+        if (config.bitsPerRow < 1 ||
+            packet.fields.isEmpty ||
+            packet.fields.last.end > 2047) {
           return null;
         }
       }
@@ -290,13 +426,35 @@ class _MermaidCodeBlockState extends State<MermaidCodeBlock> {
               activationBorderColor: color(AppColors.accent),
             );
     if (_writing) {
+      _cancelQueued();
       return const Align(
         alignment: AlignmentDirectional.topStart,
         child: ContentImagePlaceholder(aspectRatio: 16 / 9),
       );
     }
-    if (_theme != theme) _render(theme, cacheKey);
+    if (!(_pending?.isActive ?? false) && _renderedKey != cacheKey) {
+      if (_sceneCache.remove(cacheKey) case final cached?) {
+        _sceneCache[cacheKey] = cached;
+        _cancelQueued();
+        _renderedKey = cacheKey;
+        _scene = cached.scene;
+        _across = cached.across;
+      } else if (_isUnsupportedOrOversized(widget.code)) {
+        _cancelQueued();
+        _renderedKey = cacheKey;
+        _scene = null;
+        _across = null;
+      } else {
+        _enqueueLayout(theme, cacheKey);
+      }
+    }
     final scene = _scene;
+    if (_queuedJob != null && scene == null && !_showSource) {
+      return const Align(
+        alignment: AlignmentDirectional.topStart,
+        child: ContentImagePlaceholder(aspectRatio: 16 / 9),
+      );
+    }
     if (scene == null || _showSource) {
       return MarkdownCodeBlock(
         code: widget.code,
@@ -385,6 +543,7 @@ class _MermaidCodeBlockState extends State<MermaidCodeBlock> {
 
   @override
   void dispose() {
+    _cancelQueued();
     _quiet?.cancel();
     _pending?.cancel();
     _copiedTimer?.cancel();

@@ -656,7 +656,10 @@ class AgyTransportCore {
     try {
       final session = await _session();
       await _applyAcpMode();
-      preCheckpoints = _readMainCheckpoints().length;
+      preCheckpoints = (await _readMainCheckpointsAsync()).length;
+      if (_closed || _connection == null) {
+        throw const AcpError(AcpError.closedCode, 'Antigravity stopped');
+      }
       final transcriptFile = _writeHandoffTranscript(session, before);
       final sessionFile = switch (_store.file) {
         final path? when File(path).existsSync() => path,
@@ -708,7 +711,11 @@ class AgyTransportCore {
     var compacted = false;
     if (error == null && !interrupted) {
       await _presentPlan(turn);
-      final postCheckpoints = _readMainCheckpoints();
+      final postCheckpoints = await _readMainCheckpointsAsync();
+      if (_closed) {
+        _turn = null;
+        return;
+      }
       final newCheckpoint = postCheckpoints.length > preCheckpoints
           ? postCheckpoints.last
           : null;
@@ -913,43 +920,45 @@ class AgyTransportCore {
     }
   }
 
+  /// Byte delta threshold above which [_readMainCheckpointsAsync] offloads
+  /// incremental transcript reading and JSONL decoding to [Isolate.run].
+  @visibleForTesting
+  static int mainTranscriptIsolateThresholdBytes = 128 * 1024;
+
   /// All `CHECKPOINT` compaction summaries written by `agy` in the current
-  /// session's local `transcript.jsonl`.
-  List<String> _readMainCheckpoints() {
-    final brainDir = _brainDir;
-    final session = _agySession;
-    if (brainDir == null || session == null) return const [];
-    final file = File(
-      p.join(
-        brainDir,
-        session,
-        '.system_generated',
-        'logs',
-        'transcript.jsonl',
-      ),
-    );
-    final String content;
-    try {
-      if (!file.existsSync()) return const [];
-      content = file.readAsStringSync();
-    } on FileSystemException {
-      return const [];
-    }
-    final summaries = <String>[];
-    for (final rawLine in const LineSplitter().convert(content)) {
-      if (!rawLine.contains('"CHECKPOINT"')) continue;
-      final Object? decoded;
+  /// session's local `transcript.jsonl`, read incrementally by byte offset and
+  /// offloaded to [Isolate.run] when the unread delta exceeds
+  /// [mainTranscriptIsolateThresholdBytes].
+  Future<List<String>> _readMainCheckpointsAsync() async {
+    final file = _mainTranscriptFile();
+    if (file == null) return const [];
+    final pendingBytes = _mainTranscript.pendingBytesFor(file);
+    if (pendingBytes >= mainTranscriptIsolateThresholdBytes) {
+      final startPath = _mainTranscript.path;
+      final startOffset = _mainTranscript.offset;
+      final startSize = _mainTranscript.size;
+      final stateCopy = _mainTranscript;
+      final filePath = file.path;
+      _mainTranscriptIsolateOffloadCount++;
       try {
-        decoded = jsonDecode(rawLine);
-      } on FormatException {
-        continue;
-      }
-      if (decoded case {'type': 'CHECKPOINT', 'content': final String text}
-          when text.trim().isNotEmpty) {
-        summaries.add(text);
+        final res = await _syncMainTranscriptAsideAsync(filePath, stateCopy);
+        if (_closed) return const [];
+        if (_mainTranscript.path == startPath &&
+            _mainTranscript.offset == startOffset &&
+            _mainTranscript.size == startSize &&
+            _mainTranscriptFile()?.path == filePath) {
+          _mainTranscript = res.state;
+          if (res.wasReset) _claimedTranscriptSteps.clear();
+          return _mainTranscript.effectiveCheckpoints();
+        }
+      } on Object {
+        if (_closed) return const [];
       }
     }
-    return summaries;
+    if (_mainTranscript.syncFromFile(file)) {
+      _claimedTranscriptSteps.clear();
+    }
+    return _mainTranscript.effectiveCheckpoints();
   }
 
   /// Emits (and, when [summary] is available, persists) a `compact_boundary`
@@ -1108,14 +1117,46 @@ class AgyTransportCore {
   static Duration bgTaskPollInterval = const Duration(milliseconds: 600);
 
   Timer? _bgPollTimer;
-  DateTime? _mainTranscriptMtime;
-  int? _mainTranscriptSize;
-  List<_MainTranscriptEntry> _mainTranscriptEntries = const [];
+  _MainTranscriptState _mainTranscript = _MainTranscriptState();
   final Set<int> _claimedTranscriptSteps = {};
+  int _mainTranscriptIsolateOffloadCount = 0;
+  int _subagentIsolateOffloadCount = 0;
+  int _subagentBytesReadCount = 0;
+
+  /// Cumulative bytes read from the main session's `transcript.jsonl` (for
+  /// tests verifying incremental byte-offset reading).
+  @visibleForTesting
+  int get mainTranscriptBytesReadCount => _mainTranscript.totalBytesRead;
+
+  /// Number of times main transcript reading offloaded to [Isolate.run]
+  /// (for tests).
+  @visibleForTesting
+  int get mainTranscriptIsolateOffloadCount =>
+      _mainTranscriptIsolateOffloadCount;
+
+  /// Number of times subagent transcript polling offloaded to [Isolate.run]
+  /// (for tests).
+  @visibleForTesting
+  int get subagentIsolateOffloadCount => _subagentIsolateOffloadCount;
+
+  /// Cumulative bytes read across subagent transcript watchers (for tests).
+  @visibleForTesting
+  int get subagentBytesReadCount => _subagentBytesReadCount;
 
   /// How often a non-swarm subagent's `transcript.jsonl` is polled for changes.
   @visibleForTesting
   static Duration subagentPollInterval = const Duration(milliseconds: 1200);
+
+  /// Unread byte delta threshold above which a subagent transcript poll
+  /// offloads reading and parsing to [Isolate.run].
+  @visibleForTesting
+  static int subagentIsolateThresholdBytes = 64 * 1024;
+
+  /// Maximum file size read synchronously in [_finish] to compute Edit patch
+  /// line offsets or capture plan artifact text. Larger files skip the sync
+  /// read and fall back cleanly.
+  @visibleForTesting
+  static int maxFinishReadBytes = 512 * 1024;
 
   /// Consecutive unchanged polls after a subagent stops working before its
   /// watcher is torn down.
@@ -1190,13 +1231,11 @@ class AgyTransportCore {
     }
   }
 
-  /// Refreshes parsed entries from the main session's local Antigravity
-  /// `transcript.jsonl` when its mtime/size changes.
-  List<_MainTranscriptEntry> _readMainTranscript({bool force = false}) {
+  File? _mainTranscriptFile() {
     final brainDir = _brainDir;
     final session = _agySession;
-    if (brainDir == null || session == null) return const [];
-    final file = File(
+    if (brainDir == null || session == null) return null;
+    return File(
       p.join(
         brainDir,
         session,
@@ -1205,79 +1244,18 @@ class AgyTransportCore {
         'transcript.jsonl',
       ),
     );
-    final FileStat stat;
-    try {
-      stat = file.statSync();
-    } on FileSystemException {
-      return _mainTranscriptEntries;
-    }
-    if (stat.type == FileSystemEntityType.notFound) return const [];
-    if (!force &&
-        _mainTranscriptMtime == stat.modified &&
-        _mainTranscriptSize == stat.size) {
-      return _mainTranscriptEntries;
-    }
-    final String content;
-    try {
-      content = file.readAsStringSync();
-    } on FileSystemException {
-      return _mainTranscriptEntries;
-    }
-    _mainTranscriptMtime = stat.modified;
-    _mainTranscriptSize = stat.size;
-    _mainTranscriptEntries = _parseMainTranscriptEntries(content);
-    return _mainTranscriptEntries;
   }
 
-  static List<_MainTranscriptEntry> _parseMainTranscriptEntries(
-    String content,
-  ) {
-    final entries = <_MainTranscriptEntry>[];
-    final pending = <({String name, Map<String, Object?> args})>[];
-    for (final rawLine in const LineSplitter().convert(content)) {
-      final line = rawLine.trim();
-      if (line.isEmpty) continue;
-      final Object? decoded;
-      try {
-        decoded = jsonDecode(line);
-      } on FormatException {
-        continue;
-      }
-      if (decoded is! Map<Object?, Object?>) continue;
-      final type = decoded['type'] as String? ?? '';
-      if (type == 'PLANNER_RESPONSE') {
-        final calls = decoded['tool_calls'];
-        if (calls is List) {
-          for (final rawCall in calls) {
-            if (rawCall is! Map<Object?, Object?>) continue;
-            final name = rawCall['name'] as String? ?? '';
-            final rawArgs = rawCall['args'];
-            final args = <String, Object?>{};
-            if (rawArgs is Map<Object?, Object?>) {
-              for (final e in rawArgs.entries) {
-                args['${e.key}'] = _decodeTranscriptArg(e.value);
-              }
-            }
-            pending.add((name: name, args: args));
-          }
-        }
-      } else if (type == 'GENERIC') {
-        final paired = pending.isNotEmpty ? pending.removeAt(0) : null;
-        final stepIndex = (decoded['step_index'] as num?)?.toInt() ?? -1;
-        final status = decoded['status'] as String? ?? '';
-        final rawText = decoded['content'] as String? ?? '';
-        entries.add(
-          _MainTranscriptEntry(
-            stepIndex: stepIndex,
-            status: status,
-            toolName: paired?.name ?? '',
-            args: paired?.args ?? const {},
-            cleanContent: _stripTranscriptTimestamps(rawText),
-          ),
-        );
-      }
+  /// Incrementally refreshes parsed entries from the main session's local
+  /// Antigravity `transcript.jsonl`, reading only newly appended bytes from the
+  /// last committed byte offset and resetting only on truncation/rewrite.
+  List<_MainTranscriptEntry> _readMainTranscript() {
+    final file = _mainTranscriptFile();
+    if (file == null) return const [];
+    if (_mainTranscript.syncFromFile(file)) {
+      _claimedTranscriptSteps.clear();
     }
-    return entries;
+    return _mainTranscript.effectiveEntries();
   }
 
   static Object? _decodeTranscriptArg(Object? value) {
@@ -1424,7 +1402,7 @@ class AgyTransportCore {
     // Race guard: child call may arrive just before invoke_subagent finishes
     // or before its transcript line is claimed. Refresh from main transcript
     // first, else bind if there is a single unbound invoke_subagent call.
-    final entries = _readMainTranscript(force: true);
+    final entries = _readMainTranscript();
     for (final entry in entries) {
       if (entry.toolName != 'invoke_subagent' &&
           entry.toolName != 'start_subagent') {
@@ -1680,6 +1658,9 @@ class AgyTransportCore {
       pollInterval: subagentPollInterval,
       idlePollsToStop: subagentIdlePollsToStop,
       missingPollsToStop: subagentMissingPollsToStop,
+      isolateThresholdBytes: subagentIsolateThresholdBytes,
+      onIsolateOffload: () => _subagentIsolateOffloadCount++,
+      onBytesRead: (bytes) => _subagentBytesReadCount += bytes,
       onSteps: (steps, isWorking) {
         if (_closed) return;
         _emit({
@@ -3235,12 +3216,27 @@ class AgyTransportCore {
     final isPlanArtifact = _isPlanArtifactPath(targetPath);
     String? fileText;
     final diff = call.edits ? call.acp.diff : null;
-    final readPath = call.edits && isPlanArtifact ? targetPath : diff?.path;
+    final needPlanText =
+        call.edits &&
+        !call.acp.failed &&
+        call.parentToolUseId == null &&
+        isPlanArtifact &&
+        targetPath != null;
+    final needEditOffsetText =
+        diff != null && !call.acp.failed && (diff.oldText ?? '').isNotEmpty;
+    final readPath = needPlanText
+        ? targetPath
+        : (needEditOffsetText ? diff.path : null);
     if (readPath != null) {
       try {
-        fileText = File(readPath).readAsStringSync();
+        final file = File(readPath);
+        final stat = file.statSync();
+        if (stat.type == FileSystemEntityType.file &&
+            stat.size <= maxFinishReadBytes) {
+          fileText = file.readAsStringSync();
+        }
       } on Object {
-        // Gone, or not text: the patch numbered from its start.
+        // Gone, oversized, or not text: the patch numbered from its start.
       }
     }
     final isMain = call.parentToolUseId == null;
@@ -3614,6 +3610,251 @@ class _MainTranscriptEntry {
   final String cleanContent;
 }
 
+/// Incremental byte-offset reader and parser state for the main session's
+/// append-only `transcript.jsonl`, keeping parsed tool-result entries, the
+/// pending `PLANNER_RESPONSE` tool-call queue, and `CHECKPOINT` summaries so
+/// steady-state reads only decode newly appended bytes.
+class _MainTranscriptState {
+  String? path;
+  DateTime? mtime;
+  int size = -1;
+  int offset = 0;
+  String? trailingLine;
+  int totalBytesRead = 0;
+  final List<_MainTranscriptEntry> entries = [];
+  final List<({String name, Map<String, Object?> args})> pending = [];
+  final List<String> checkpoints = [];
+
+  void reset({String? newPath}) {
+    path = newPath;
+    mtime = null;
+    size = -1;
+    offset = 0;
+    trailingLine = null;
+    entries.clear();
+    pending.clear();
+    checkpoints.clear();
+  }
+
+  /// Estimates how many bytes [syncFromFile] would read from disk.
+  int pendingBytesFor(File file) {
+    final FileStat stat;
+    try {
+      stat = file.statSync();
+    } on FileSystemException {
+      return 0;
+    }
+    if (stat.type == FileSystemEntityType.notFound) return 0;
+    if (path != file.path) return stat.size;
+    if (mtime == stat.modified && size == stat.size) return 0;
+    if (stat.size < offset || (stat.size == offset && trailingLine == null)) {
+      return stat.size;
+    }
+    return stat.size > offset ? stat.size - offset : 0;
+  }
+
+  /// Synchronizes with [file] incrementally from [offset], resetting only if
+  /// the file path changed, disappeared, was truncated, or was rewritten in
+  /// place. Returns `true` when state was reset.
+  bool syncFromFile(File file) {
+    var wasReset = false;
+    if (path != file.path) {
+      reset(newPath: file.path);
+      wasReset = true;
+    }
+    final FileStat stat;
+    try {
+      stat = file.statSync();
+    } on FileSystemException {
+      return wasReset;
+    }
+    if (stat.type == FileSystemEntityType.notFound) {
+      if (size >= 0 ||
+          offset > 0 ||
+          entries.isNotEmpty ||
+          checkpoints.isNotEmpty) {
+        reset(newPath: file.path);
+        wasReset = true;
+      }
+      return wasReset;
+    }
+    if (mtime == stat.modified && size == stat.size) {
+      return wasReset;
+    }
+    // Truncated or overwritten in place with identical byte length.
+    if (stat.size < offset || (stat.size == offset && trailingLine == null)) {
+      reset(newPath: file.path);
+      wasReset = true;
+    }
+    if (stat.size > offset) {
+      final RandomAccessFile raf;
+      try {
+        raf = file.openSync(mode: FileMode.read);
+      } on FileSystemException {
+        return wasReset;
+      }
+      try {
+        raf.setPositionSync(offset);
+        final bytes = raf.readSync(stat.size - offset);
+        totalBytesRead += bytes.length;
+        var lastNl = -1;
+        for (var i = bytes.length - 1; i >= 0; i--) {
+          if (bytes[i] == 0x0A) {
+            lastNl = i;
+            break;
+          }
+        }
+        if (lastNl >= 0) {
+          final committed = utf8.decode(
+            bytes.sublist(0, lastNl + 1),
+            allowMalformed: true,
+          );
+          offset += lastNl + 1;
+          for (final rawLine in const LineSplitter().convert(committed)) {
+            _ingestLine(rawLine);
+          }
+        }
+        final tailStart = lastNl + 1;
+        if (tailStart < bytes.length) {
+          try {
+            trailingLine = utf8.decode(bytes.sublist(tailStart));
+          } on FormatException {
+            // Incomplete multi-byte UTF-8 sequence at EOF; retry next read.
+            trailingLine = null;
+          }
+        } else {
+          trailingLine = null;
+        }
+      } on FileSystemException {
+        return wasReset;
+      } finally {
+        raf.closeSync();
+      }
+    } else {
+      trailingLine = null;
+    }
+    mtime = stat.modified;
+    size = stat.size;
+    return wasReset;
+  }
+
+  void _ingestLine(String rawLine) {
+    final line = rawLine.trim();
+    if (line.isEmpty) return;
+    if (!line.contains('"PLANNER_RESPONSE"') &&
+        !line.contains('"GENERIC"') &&
+        !line.contains('"CHECKPOINT"')) {
+      return;
+    }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(line);
+    } on FormatException {
+      return;
+    }
+    if (decoded is! Map<Object?, Object?>) return;
+    final type = decoded['type'] as String? ?? '';
+    if (type == 'PLANNER_RESPONSE') {
+      final calls = decoded['tool_calls'];
+      if (calls is List) {
+        for (final rawCall in calls) {
+          if (rawCall is! Map<Object?, Object?>) continue;
+          final name = rawCall['name'] as String? ?? '';
+          final rawArgs = rawCall['args'];
+          final args = <String, Object?>{};
+          if (rawArgs is Map<Object?, Object?>) {
+            for (final e in rawArgs.entries) {
+              args['${e.key}'] = AgyTransportCore._decodeTranscriptArg(e.value);
+            }
+          }
+          pending.add((name: name, args: args));
+        }
+      }
+    } else if (type == 'GENERIC') {
+      final paired = pending.isNotEmpty ? pending.removeAt(0) : null;
+      final stepIndex = (decoded['step_index'] as num?)?.toInt() ?? -1;
+      final status = decoded['status'] as String? ?? '';
+      final rawText = decoded['content'] as String? ?? '';
+      entries.add(
+        _MainTranscriptEntry(
+          stepIndex: stepIndex,
+          status: status,
+          toolName: paired?.name ?? '',
+          args: paired?.args ?? const {},
+          cleanContent: AgyTransportCore._stripTranscriptTimestamps(rawText),
+        ),
+      );
+    } else if (type == 'CHECKPOINT') {
+      if (decoded['content'] case final String text
+          when text.trim().isNotEmpty) {
+        checkpoints.add(text);
+      }
+    }
+  }
+
+  List<_MainTranscriptEntry> effectiveEntries() {
+    final tail = trailingLine?.trim();
+    if (tail == null || tail.isEmpty || !tail.contains('"GENERIC"')) {
+      return entries;
+    }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(tail);
+    } on FormatException {
+      return entries;
+    }
+    if (decoded is! Map<Object?, Object?> || decoded['type'] != 'GENERIC') {
+      return entries;
+    }
+    final paired = pending.isNotEmpty ? pending.first : null;
+    final stepIndex = (decoded['step_index'] as num?)?.toInt() ?? -1;
+    final status = decoded['status'] as String? ?? '';
+    final rawText = decoded['content'] as String? ?? '';
+    return [
+      ...entries,
+      _MainTranscriptEntry(
+        stepIndex: stepIndex,
+        status: status,
+        toolName: paired?.name ?? '',
+        args: paired?.args ?? const {},
+        cleanContent: AgyTransportCore._stripTranscriptTimestamps(rawText),
+      ),
+    ];
+  }
+
+  List<String> effectiveCheckpoints() {
+    final tail = trailingLine?.trim();
+    if (tail == null || tail.isEmpty || !tail.contains('"CHECKPOINT"')) {
+      return checkpoints;
+    }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(tail);
+    } on FormatException {
+      return checkpoints;
+    }
+    if (decoded case {'type': 'CHECKPOINT', 'content': final String text}
+        when text.trim().isNotEmpty) {
+      return [...checkpoints, text];
+    }
+    return checkpoints;
+  }
+}
+
+/// Top-level helper for [Isolate.run] to sync [_MainTranscriptState] off the
+/// UI isolate without capturing [AgyTransportCore] instance state.
+Future<({_MainTranscriptState state, bool wasReset})>
+_syncMainTranscriptAsideAsync(String filePath, _MainTranscriptState state) =>
+    Isolate.run(() => _syncMainTranscriptAside(filePath, state));
+
+({_MainTranscriptState state, bool wasReset}) _syncMainTranscriptAside(
+  String filePath,
+  _MainTranscriptState state,
+) {
+  final wasReset = state.syncFromFile(File(filePath));
+  return (state: state, wasReset: wasReset);
+}
+
 class _BgCommandTask {
   _BgCommandTask({
     required this.taskId,
@@ -3645,10 +3886,117 @@ class _SubagentTaskState {
   String? lastReply;
 }
 
-/// Lightweight mtime/size poller for a single non-swarm subagent's
-/// `transcript.jsonl`, automatically disposing itself once the subagent
-/// finishes and stops changing for [idlePollsToStop] consecutive polls (or
-/// never produces parsed steps within [missingPollsToStop] polls).
+class _SubagentTranscriptState {
+  int offset = 0;
+  String? trailingLine;
+  final WorkerTranscriptAccumulator accumulator = WorkerTranscriptAccumulator();
+
+  void reset() {
+    offset = 0;
+    trailingLine = null;
+    accumulator.reset();
+  }
+}
+
+typedef _SubagentReadResult = ({
+  _SubagentTranscriptState state,
+  MemberTranscriptSummary summary,
+  DateTime modified,
+  int size,
+  int bytesRead,
+});
+
+_SubagentReadResult? _readSubagentTranscriptIncremental(
+  String path,
+  _SubagentTranscriptState state,
+) {
+  final file = File(path);
+  final FileStat stat;
+  try {
+    stat = file.statSync();
+  } on FileSystemException {
+    return null;
+  }
+  if (stat.type == FileSystemEntityType.notFound) return null;
+
+  // Truncated or overwritten in place with identical byte length.
+  if (stat.size < state.offset ||
+      (stat.size == state.offset && state.trailingLine == null)) {
+    state.reset();
+  }
+
+  var bytesRead = 0;
+  if (stat.size > state.offset) {
+    final RandomAccessFile raf;
+    try {
+      raf = file.openSync(mode: FileMode.read);
+    } on FileSystemException {
+      return null;
+    }
+    try {
+      raf.setPositionSync(state.offset);
+      final bytes = raf.readSync(stat.size - state.offset);
+      bytesRead = bytes.length;
+      var lastNl = -1;
+      for (var i = bytes.length - 1; i >= 0; i--) {
+        if (bytes[i] == 0x0A) {
+          lastNl = i;
+          break;
+        }
+      }
+      if (lastNl >= 0) {
+        final committed = utf8.decode(
+          bytes.sublist(0, lastNl + 1),
+          allowMalformed: true,
+        );
+        state.offset += lastNl + 1;
+        state.accumulator.addContent(committed);
+      }
+      final tailStart = lastNl + 1;
+      if (tailStart < bytes.length) {
+        try {
+          state.trailingLine = utf8.decode(bytes.sublist(tailStart));
+        } on FormatException {
+          // Incomplete multi-byte UTF-8 sequence at EOF; retry next poll.
+          state.trailingLine = null;
+        }
+      } else {
+        state.trailingLine = null;
+      }
+    } on FileSystemException {
+      return null;
+    } finally {
+      raf.closeSync();
+    }
+  } else {
+    state.trailingLine = null;
+  }
+
+  final summary = state.accumulator.buildSummary(
+    trailingLine: state.trailingLine,
+  );
+  return (
+    state: state,
+    summary: summary,
+    modified: stat.modified,
+    size: stat.size,
+    bytesRead: bytesRead,
+  );
+}
+
+/// Top-level helper for [Isolate.run] to read and summarize a subagent's
+/// `transcript.jsonl` delta off the UI isolate without capturing
+/// [_SubagentTranscriptWatch] instance state.
+Future<_SubagentReadResult?> _readSubagentTranscriptAsideAsync(
+  String path,
+  _SubagentTranscriptState state,
+) => Isolate.run(() => _readSubagentTranscriptIncremental(path, state));
+
+/// Lightweight incremental byte-offset poller for a single non-swarm subagent's
+/// `transcript.jsonl`, automatically offloading large unread deltas to
+/// [Isolate.run] and disposing itself once the subagent finishes and stops
+/// changing for [idlePollsToStop] consecutive polls (or never produces parsed
+/// steps within [missingPollsToStop] polls).
 class _SubagentTranscriptWatch {
   _SubagentTranscriptWatch({
     required this.toolUseId,
@@ -3657,8 +4005,11 @@ class _SubagentTranscriptWatch {
     required this.pollInterval,
     required this.idlePollsToStop,
     required this.missingPollsToStop,
+    required this.isolateThresholdBytes,
     required this.onSteps,
     required this.onDone,
+    this.onIsolateOffload,
+    this.onBytesRead,
   });
 
   final String toolUseId;
@@ -3667,12 +4018,18 @@ class _SubagentTranscriptWatch {
   final Duration pollInterval;
   final int idlePollsToStop;
   final int missingPollsToStop;
+  final int isolateThresholdBytes;
   final void Function(List<SwarmWorkerStep> steps, bool isWorking) onSteps;
   final void Function(bool forcedStopped) onDone;
+  final void Function()? onIsolateOffload;
+  final void Function(int bytes)? onBytesRead;
 
   Timer? _timer;
   DateTime? _lastMtime;
   int? _lastSize;
+  _SubagentTranscriptState _state = _SubagentTranscriptState();
+  bool _inFlight = false;
+  bool _pendingPoll = false;
   bool _working = true;
   bool _forcedStopped = false;
   int _unchangedPolls = 0;
@@ -3696,6 +4053,10 @@ class _SubagentTranscriptWatch {
 
   void poll() {
     if (_disposed) return;
+    if (_inFlight) {
+      _pendingPoll = true;
+      return;
+    }
     final FileStat stat;
     try {
       stat = file.statSync();
@@ -3703,6 +4064,11 @@ class _SubagentTranscriptWatch {
       return;
     }
     if (stat.type == FileSystemEntityType.notFound) {
+      if (_lastSize != null || _state.offset > 0) {
+        _state.reset();
+        _lastMtime = null;
+        _lastSize = null;
+      }
       _missingPolls++;
       if (_forcedStopped || _missingPolls >= missingPollsToStop) {
         _finish();
@@ -3724,18 +4090,59 @@ class _SubagentTranscriptWatch {
       }
       return;
     }
-    final String content;
-    try {
-      content = file.readAsStringSync();
-    } on FileSystemException {
-      // File may be mid-write; retry next tick.
+
+    final pendingBytes =
+        stat.size < _state.offset ||
+            (stat.size == _state.offset && _state.trailingLine == null)
+        ? stat.size
+        : (stat.size > _state.offset ? stat.size - _state.offset : 0);
+
+    if (pendingBytes >= isolateThresholdBytes) {
+      _inFlight = true;
+      onIsolateOffload?.call();
+      final filePath = file.path;
+      final stateCopy = _state;
+      unawaited(
+        _readSubagentTranscriptAsideAsync(filePath, stateCopy).then(
+          (res) {
+            _inFlight = false;
+            if (_disposed) return;
+            if (res != null) {
+              _applyReadResult(res);
+            }
+            if (!_disposed && _pendingPoll) {
+              _pendingPoll = false;
+              poll();
+            }
+          },
+          onError: (Object _) {
+            _inFlight = false;
+            if (_disposed) return;
+            if (_pendingPoll) {
+              _pendingPoll = false;
+              poll();
+            }
+          },
+        ),
+      );
       return;
     }
-    _lastMtime = stat.modified;
-    _lastSize = stat.size;
-    _unchangedPolls = 0;
 
-    final summary = summarizeWorkerTranscript(content);
+    final res = _readSubagentTranscriptIncremental(file.path, _state);
+    if (res == null) return;
+    _applyReadResult(res);
+  }
+
+  void _applyReadResult(_SubagentReadResult res) {
+    _state = res.state;
+    _lastMtime = res.modified;
+    _lastSize = res.size;
+    _unchangedPolls = 0;
+    if (res.bytesRead > 0) {
+      onBytesRead?.call(res.bytesRead);
+    }
+
+    final summary = res.summary;
     if (!summary.hasTranscript || summary.steps.isEmpty) {
       _missingPolls++;
       if (_forcedStopped || _missingPolls >= missingPollsToStop) {
@@ -3757,6 +4164,7 @@ class _SubagentTranscriptWatch {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _pendingPoll = false;
     _timer?.cancel();
     _timer = null;
   }

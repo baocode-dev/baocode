@@ -161,6 +161,29 @@ class _IncrementalJsonlReader {
     _lastMtime = null;
   }
 
+  /// Whether [stat] differs from the last synced file stamp (including file
+  /// creation or deletion).
+  bool hasChanged(FileStat stat) {
+    final nextStamp = _stampOf(stat);
+    if (nextStamp == null) {
+      return _stamp != null || _offset != 0 || _trailingLine != null;
+    }
+    return nextStamp != _stamp;
+  }
+
+  /// Estimates how many bytes [sync] would read from disk for [stat].
+  int pendingBytesFor(FileStat stat, {bool forceReset = false}) {
+    final nextStamp = _stampOf(stat);
+    if (nextStamp == null) return 0;
+    if (forceReset) return stat.size;
+    if (nextStamp == _stamp) return 0;
+    if (stat.size < _offset ||
+        (stat.size == _offset && _trailingLine == null)) {
+      return stat.size;
+    }
+    return stat.size > _offset ? stat.size - _offset : 0;
+  }
+
   /// Checks [file] via `statSync()` and reads only newly appended bytes when
   /// the file changed. Returns `true` if file presence or content changed.
   bool sync(
@@ -440,7 +463,167 @@ class _SwarmDiskState {
 
     return anyChanged;
   }
+
+  /// Inspects on-disk file metadata via lightweight `statSync` calls to decide
+  /// whether this poll is unchanged, safe for a quick incremental sync on the
+  /// current isolate, or heavy enough (a `boardReader.reset()` on roster name
+  /// change with an existing board, or unread delta exceeding
+  /// [deltaThresholdBytes]) to offload to [Isolate.run].
+  _DiskPollPlan planDiskSync(
+    String brainDir,
+    String swarmId, {
+    required int deltaThresholdBytes,
+  }) {
+    final swarmDirPath = p.join(
+      brainDir,
+      swarmId,
+      '.system_generated',
+      'swarm',
+    );
+    final membersFile = File(p.join(swarmDirPath, 'members.json'));
+    final FileStat membersStat;
+    try {
+      membersStat = membersFile.statSync();
+    } on FileSystemException {
+      return _DiskPollPlan.unchanged;
+    }
+    final nextMembersStamp = _stampOf(membersStat);
+    if (nextMembersStamp == null) {
+      return membersStamp != null
+          ? _DiskPollPlan.syncLocal
+          : _DiskPollPlan.unchanged;
+    }
+
+    var anyChanged = false;
+    var roster = rawRoster;
+    var rosterNamesChanged = false;
+    final hadRoster = membersStamp != null;
+
+    if (nextMembersStamp != membersStamp) {
+      anyChanged = true;
+      if (membersStat.size > deltaThresholdBytes) {
+        return _DiskPollPlan.offloadIsolate;
+      }
+      try {
+        final decoded = jsonDecode(membersFile.readAsStringSync());
+        if (decoded is! Map) return _DiskPollPlan.unchanged;
+        final nextRoster = (decoded['members'] as Map? ?? const {})
+            .cast<String, Object?>();
+        final nextNames = nextRoster.keys.toSet();
+        rosterNamesChanged = !_sameStringSet(rosterNames, nextNames);
+        roster = nextRoster;
+      } on Object {
+        // Half-written members.json; retry next poll.
+        return _DiskPollPlan.unchanged;
+      }
+    }
+
+    if (roster == null) return _DiskPollPlan.unchanged;
+
+    var unreadBytes = 0;
+
+    // 2. board.jsonl
+    final boardFile = File(p.join(swarmDirPath, 'board.jsonl'));
+    try {
+      final boardStat = boardFile.statSync();
+      if (rosterNamesChanged &&
+          hadRoster &&
+          boardStat.type != FileSystemEntityType.notFound &&
+          boardStat.size > 0) {
+        return _DiskPollPlan.offloadIsolate;
+      }
+      if (rosterNamesChanged || boardReader.hasChanged(boardStat)) {
+        anyChanged = true;
+        unreadBytes += boardReader.pendingBytesFor(
+          boardStat,
+          forceReset: rosterNamesChanged,
+        );
+        if (unreadBytes > deltaThresholdBytes) {
+          return _DiskPollPlan.offloadIsolate;
+        }
+      }
+    } on FileSystemException {
+      // Being written; retry next poll.
+    }
+
+    // 3. plan.json
+    final planFile = File(p.join(swarmDirPath, 'plan.json'));
+    try {
+      final planStat = planFile.statSync();
+      final nextPlanStamp = _stampOf(planStat);
+      if (nextPlanStamp != planStamp) {
+        anyChanged = true;
+        if (nextPlanStamp != null) {
+          unreadBytes += planStat.size;
+          if (unreadBytes > deltaThresholdBytes) {
+            return _DiskPollPlan.offloadIsolate;
+          }
+        }
+      }
+    } on FileSystemException {
+      // Retry next poll.
+    }
+
+    // 4. view.json
+    final viewFile = File(p.join(swarmDirPath, 'view.json'));
+    try {
+      final viewStat = viewFile.statSync();
+      final nextViewStamp = _stampOf(viewStat);
+      if (nextViewStamp != viewStamp) {
+        anyChanged = true;
+        if (nextViewStamp != null) {
+          unreadBytes += viewStat.size;
+          if (unreadBytes > deltaThresholdBytes) {
+            return _DiskPollPlan.offloadIsolate;
+          }
+        }
+      }
+    } on FileSystemException {
+      // Retry next poll.
+    }
+
+    // 5. Worker transcripts
+    for (final entry in roster.values) {
+      if (entry is! Map) continue;
+      final convId = entry['conversation_id'];
+      if (convId is! String || convId.isEmpty) continue;
+      final tFile = File(
+        p.join(
+          brainDir,
+          convId,
+          '.system_generated',
+          'logs',
+          'transcript.jsonl',
+        ),
+      );
+      try {
+        final tStat = tFile.statSync();
+        final cached = workers[convId];
+        if (cached == null) {
+          if (tStat.type != FileSystemEntityType.notFound) {
+            anyChanged = true;
+            unreadBytes += tStat.size;
+            if (unreadBytes > deltaThresholdBytes) {
+              return _DiskPollPlan.offloadIsolate;
+            }
+          }
+        } else if (cached.reader.hasChanged(tStat)) {
+          anyChanged = true;
+          unreadBytes += cached.reader.pendingBytesFor(tStat);
+          if (unreadBytes > deltaThresholdBytes) {
+            return _DiskPollPlan.offloadIsolate;
+          }
+        }
+      } on FileSystemException {
+        // Retry next poll.
+      }
+    }
+
+    return anyChanged ? _DiskPollPlan.syncLocal : _DiskPollPlan.unchanged;
+  }
 }
+
+enum _DiskPollPlan { unchanged, syncLocal, offloadIsolate }
 
 /// Top-level helper for [Isolate.run] to cold-load a swarm's JSONL files off
 /// the UI isolate without capturing [SwarmWatcher] instance state.
@@ -453,6 +636,24 @@ _SwarmDiskState _loadSwarmDiskStateAside(String brainDir, String swarmId) {
   final state = _SwarmDiskState();
   state.syncFromDisk(brainDir, swarmId);
   return state;
+}
+
+/// Top-level helper for [Isolate.run] to incrementally sync (or re-parse after
+/// a roster change / large delta) an existing [_SwarmDiskState] off the UI
+/// isolate without capturing [SwarmWatcher] instance state.
+Future<({_SwarmDiskState state, bool changed})> _syncSwarmDiskStateAsideAsync(
+  String brainDir,
+  String swarmId,
+  _SwarmDiskState current,
+) => Isolate.run(() => _syncSwarmDiskStateAside(brainDir, swarmId, current));
+
+({_SwarmDiskState state, bool changed}) _syncSwarmDiskStateAside(
+  String brainDir,
+  String swarmId,
+  _SwarmDiskState current,
+) {
+  final changed = current.syncFromDisk(brainDir, swarmId);
+  return (state: current, changed: changed);
 }
 
 bool _sameStringSet(Set<String> a, Set<String> b) =>
@@ -471,6 +672,11 @@ class SwarmWatcher {
   });
 
   static const _fsDebounce = Duration(milliseconds: 50);
+
+  /// Unread byte delta threshold above which a single poll offloads reading
+  /// and JSONL parsing to [Isolate.run] instead of blocking the UI isolate.
+  @visibleForTesting
+  static int isolateDeltaThresholdBytes = 256 * 1024;
 
   /// Bounded process-wide LRU cache of parsed incremental swarm disk states,
   /// keyed by `(brainDir, swarmId)` so switching conversations does not
@@ -527,6 +733,18 @@ class SwarmWatcher {
   int _stateVersion = 0;
   int _lastPolledStateVersion = -1;
   bool _hasBuiltSnapshot = false;
+  bool _syncInFlight = false;
+  bool _pollQueued = false;
+  int _isolateOffloadCount = 0;
+
+  /// Number of times this watcher offloaded disk reading/parsing to
+  /// [Isolate.run] (for tests).
+  @visibleForTesting
+  int get isolateOffloadCount => _isolateOffloadCount;
+
+  /// Whether an offloaded [Isolate.run] sync is currently in flight (for tests).
+  @visibleForTesting
+  bool get isSyncInFlight => _syncInFlight;
 
   late _SwarmDiskState _disk = _acquireDiskState(brainDir, swarmId);
 
@@ -553,6 +771,7 @@ class SwarmWatcher {
   void start() {
     if (_disposed || _timer != null) return;
     _poll();
+    if (_disposed) return;
     _timer = Timer.periodic(pollInterval, (_) => _poll());
   }
 
@@ -560,10 +779,12 @@ class SwarmWatcher {
   /// and exists on disk, parses its initial JSONL logs inside [Isolate.run] so
   /// switching into a large swarm conversation does not stall the UI thread.
   void startAsync() {
-    if (_disposed || _timer != null) return;
+    if (_disposed || _timer != null || _syncInFlight) return;
     if (_disk.membersStamp != null) {
       _poll();
-      _timer = Timer.periodic(pollInterval, (_) => _poll());
+      if (!_disposed) {
+        _timer ??= Timer.periodic(pollInterval, (_) => _poll());
+      }
       return;
     }
     final membersFile = File(
@@ -574,23 +795,33 @@ class SwarmWatcher {
       return;
     }
     _attachDirWatch();
+    _syncInFlight = true;
+    _isolateOffloadCount++;
     final dir = brainDir;
     final id = swarmId;
     unawaited(
       _loadSwarmDiskStateAsideAsync(dir, id).then(
         (loaded) {
+          _syncInFlight = false;
           if (_disposed) return;
           if (_disk.membersStamp == null && loaded.membersStamp != null) {
             _disk = loaded;
             _storeDiskState(dir, id, loaded);
           }
+          _pollQueued = false;
           _poll();
-          _timer ??= Timer.periodic(pollInterval, (_) => _poll());
+          if (!_disposed) {
+            _timer ??= Timer.periodic(pollInterval, (_) => _poll());
+          }
         },
         onError: (Object _) {
+          _syncInFlight = false;
           if (_disposed) return;
+          _pollQueued = false;
           _poll();
-          _timer ??= Timer.periodic(pollInterval, (_) => _poll());
+          if (!_disposed) {
+            _timer ??= Timer.periodic(pollInterval, (_) => _poll());
+          }
         },
       ),
     );
@@ -630,10 +861,59 @@ class SwarmWatcher {
 
   void _poll() {
     if (_disposed) return;
-    var anyChanged = _lastPolledStateVersion != _stateVersion;
-    if (_disk.syncFromDisk(brainDir, swarmId)) {
-      anyChanged = true;
+    if (_syncInFlight) {
+      _pollQueued = true;
+      return;
     }
+    final plan = _disk.planDiskSync(
+      brainDir,
+      swarmId,
+      deltaThresholdBytes: isolateDeltaThresholdBytes,
+    );
+    if (plan == _DiskPollPlan.offloadIsolate) {
+      _runOffloadedSync();
+      return;
+    }
+    final diskChanged =
+        plan == _DiskPollPlan.syncLocal &&
+        _disk.syncFromDisk(brainDir, swarmId);
+    _emitFromDiskState(diskChanged: diskChanged);
+  }
+
+  void _runOffloadedSync() {
+    _syncInFlight = true;
+    _isolateOffloadCount++;
+    final dir = brainDir;
+    final id = swarmId;
+    final snapshotState = _disk;
+    unawaited(
+      _syncSwarmDiskStateAsideAsync(dir, id, snapshotState).then(
+        (result) {
+          _syncInFlight = false;
+          if (_disposed) return;
+          _disk = result.state;
+          _storeDiskState(dir, id, result.state);
+          _emitFromDiskState(diskChanged: result.changed);
+          if (!_disposed && _pollQueued) {
+            _pollQueued = false;
+            _poll();
+          }
+        },
+        onError: (Object _) {
+          _syncInFlight = false;
+          if (_disposed) return;
+          if (_pollQueued) {
+            _pollQueued = false;
+            _poll();
+          }
+        },
+      ),
+    );
+  }
+
+  void _emitFromDiskState({required bool diskChanged}) {
+    if (_disposed) return;
+    var anyChanged = diskChanged || _lastPolledStateVersion != _stateVersion;
 
     final rawRoster = _disk.rawRoster;
     final membersMtime = _disk.membersMtime;
@@ -740,6 +1020,7 @@ class SwarmWatcher {
 
   void dispose() {
     _disposed = true;
+    _pollQueued = false;
     _timer?.cancel();
     _timer = null;
     _fsDebounceTimer?.cancel();

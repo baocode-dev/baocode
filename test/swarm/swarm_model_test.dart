@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_remote/acp.dart' as acp;
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/composer/composer_embeds.dart';
 import 'package:baocode/chat/composer/composer_mock_data.dart';
@@ -488,6 +489,192 @@ void main() {
       expect(reopened, hasLength(1));
       expect(reopened.single.title, 'Async Swarm');
       expect(reopened.single.messages, hasLength(1));
+    });
+
+    test('SwarmWatcher offloads to Isolate.run when rosterNamesChanged resets a non-empty board', () async {
+      final tmp = await Directory.systemTemp.createTemp('swarm-roster-iso-');
+      addTearDown(() => tmp.delete(recursive: true));
+      addTearDown(acp.SwarmWatcher.clearDiskCache);
+      const swarmId = 'swarm-roster-iso-coord';
+      final swarmDir = Directory(
+        p.join(tmp.path, swarmId, '.system_generated', 'swarm'),
+      )..createSync(recursive: true);
+      final membersFile = File(p.join(swarmDir.path, 'members.json'));
+      final boardFile = File(p.join(swarmDir.path, 'board.jsonl'));
+
+      membersFile.writeAsStringSync(
+        jsonEncode({
+          'title': 'Roster Offload Swarm',
+          'members': {
+            'coordinator': {
+              'conversation_id': swarmId,
+              'role': 'coordinator',
+              'phase': 'RUNNING',
+              'wake_mode': 'working',
+              'killed': false,
+            },
+          },
+        }),
+      );
+      boardFile.writeAsStringSync(
+        '${jsonEncode({'seq': 1, 'agent': 'coordinator', 'text': '@late-worker please take over'})}\n',
+      );
+
+      final received = <SwarmSnapshot>[];
+      Completer<void>? nextSnap;
+      final watcher = acp.SwarmWatcher(
+        brainDir: tmp.path,
+        swarmId: swarmId,
+        pollInterval: const Duration(hours: 1),
+        onSnapshot: (snap) {
+          received.add(snap);
+          final pending = nextSnap;
+          if (pending != null && !pending.isCompleted) {
+            pending.complete();
+          }
+        },
+      )..start();
+      addTearDown(watcher.dispose);
+
+      expect(received, hasLength(1));
+      expect(watcher.isolateOffloadCount, 0);
+      expect(received.single.messages.single.mentions, isEmpty);
+
+      // Adding a new roster member changes rosterNames -> boardReader.reset()
+      // offloads the full board re-read/re-parse to Isolate.run.
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      membersFile.writeAsStringSync(
+        jsonEncode({
+          'title': 'Roster Offload Swarm',
+          'members': {
+            'coordinator': {
+              'conversation_id': swarmId,
+              'role': 'coordinator',
+              'phase': 'RUNNING',
+              'wake_mode': 'working',
+              'killed': false,
+            },
+            'late-worker': {
+              'conversation_id': 'conv-late-worker',
+              'role': 'worker',
+              'phase': 'RUNNING',
+              'wake_mode': 'working',
+              'killed': false,
+            },
+          },
+        }),
+      );
+      nextSnap = Completer<void>();
+      watcher.checkNow();
+      expect(watcher.isolateOffloadCount, 1);
+      expect(watcher.isSyncInFlight, isTrue);
+
+      await nextSnap.future.timeout(const Duration(seconds: 5));
+      expect(watcher.isSyncInFlight, isFalse);
+      expect(received, hasLength(2));
+      expect(received.last.memberNamed('late-worker'), isNotNull);
+      expect(received.last.messages.single.mentions, ['late-worker']);
+    });
+
+    test('SwarmWatcher offloads large unread delta (> 256 KiB), coalesces overlapping polls, and drops results on dispose', () async {
+      final tmp = await Directory.systemTemp.createTemp('swarm-delta-iso-');
+      addTearDown(() => tmp.delete(recursive: true));
+      addTearDown(acp.SwarmWatcher.clearDiskCache);
+      const swarmId = 'swarm-delta-iso-coord';
+      final swarmDir = Directory(
+        p.join(tmp.path, swarmId, '.system_generated', 'swarm'),
+      )..createSync(recursive: true);
+      final membersFile = File(p.join(swarmDir.path, 'members.json'));
+      final boardFile = File(p.join(swarmDir.path, 'board.jsonl'));
+
+      membersFile.writeAsStringSync(
+        jsonEncode({
+          'title': 'Large Delta Swarm',
+          'members': {
+            'coordinator': {
+              'conversation_id': swarmId,
+              'role': 'coordinator',
+              'phase': 'RUNNING',
+              'wake_mode': 'working',
+              'killed': false,
+            },
+          },
+        }),
+      );
+      boardFile.writeAsStringSync(
+        '${jsonEncode({'seq': 1, 'agent': 'coordinator', 'text': 'init'})}\n',
+      );
+
+      final received = <SwarmSnapshot>[];
+      final watcher = acp.SwarmWatcher(
+        brainDir: tmp.path,
+        swarmId: swarmId,
+        pollInterval: const Duration(hours: 1),
+        onSnapshot: received.add,
+      )..start();
+      addTearDown(watcher.dispose);
+
+      expect(received, hasLength(1));
+      expect(watcher.isolateOffloadCount, 0);
+
+      // Append > 256 KiB to board.jsonl so the single-poll delta exceeds the
+      // offload threshold.
+      final padding = 'x' * 4096;
+      final burst = StringBuffer();
+      for (var seq = 2; seq <= 70; seq++) {
+        burst.writeln(
+          jsonEncode({
+            'seq': seq,
+            'agent': 'coordinator',
+            'text': '$seq:$padding',
+          }),
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      boardFile.writeAsStringSync('$burst', mode: FileMode.append);
+      watcher.checkNow();
+      expect(watcher.isolateOffloadCount, 1);
+      expect(watcher.isSyncInFlight, isTrue);
+
+      // Trigger an overlapping checkNow() with another appended message while
+      // the first isolate is in flight: must coalesce without spawning a second
+      // concurrent isolate, then pick up seq 71 once the first isolate returns.
+      boardFile.writeAsStringSync(
+        '${jsonEncode({'seq': 71, 'agent': 'coordinator', 'text': 'tail-while-inflight'})}\n',
+        mode: FileMode.append,
+      );
+      watcher.checkNow();
+      expect(watcher.isolateOffloadCount, 1);
+
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while ((received.last.headSeq < 71 || watcher.isSyncInFlight) &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(received.last.headSeq, 71);
+      expect(received.last.messages, hasLength(71));
+      expect(received.last.messages.last.text, 'tail-while-inflight');
+
+      // Dispose while a second large-delta offload is in flight: stale result
+      // must be dropped with zero onSnapshot callbacks after dispose.
+      final burst2 = StringBuffer();
+      for (var seq = 72; seq <= 140; seq++) {
+        burst2.writeln(
+          jsonEncode({
+            'seq': seq,
+            'agent': 'coordinator',
+            'text': '$seq:$padding',
+          }),
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      boardFile.writeAsStringSync('$burst2', mode: FileMode.append);
+      final countBeforeDispose = received.length;
+      watcher.checkNow();
+      expect(watcher.isSyncInFlight, isTrue);
+      watcher.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(received.length, countBeforeDispose);
     });
 
     test('ClaudeTranslator projects swarm workers into native AgentItem, KernelTask, and AgentMessageCard bubbles', () {

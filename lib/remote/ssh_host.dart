@@ -505,6 +505,26 @@ class SshHosts extends ChangeNotifier {
   String? _resolvedControlDir;
   bool _ownsControlDir = false;
   static String? _cachedUid;
+  static Future<String>? _uidFuture;
+
+  static Future<String> _resolveUid() async {
+    if (_cachedUid case final cached?) return cached;
+    return _uidFuture ??= () async {
+      try {
+        final result = await Process.run('id', ['-u']);
+        final out = '${result.stdout}'.trim();
+        if (result.exitCode == 0 && out.isNotEmpty) {
+          return _cachedUid = out;
+        }
+      } on Object {
+        // Fall through.
+      }
+      return _cachedUid = (Platform.environment['USER'] ?? 'user').replaceAll(
+        RegExp(r'[^A-Za-z0-9_-]+'),
+        '_',
+      );
+    }();
+  }
 
   /// Prepares the short private directory for jump-host ControlMaster sockets
   /// on POSIX and returns its `ControlPath` template (`<dir>/%C`), or null on
@@ -525,21 +545,11 @@ class SshHosts extends ChangeNotifier {
         dir = '/tmp/bc-$nonce';
         _ownsControlDir = true;
       } else {
-        final uid = _cachedUid ??= () {
-          try {
-            final out = (Process.runSync('id', ['-u']).stdout as String).trim();
-            if (out.isNotEmpty) return out;
-          } on Object {
-            // Fall through.
-          }
-          return (Platform.environment['USER'] ?? 'user').replaceAll(
-            RegExp(r'[^A-Za-z0-9_-]+'),
-            '_',
-          );
-        }();
+        final uid = await _resolveUid();
         dir = '/tmp/baocode-ssh-$uid';
       }
-      _resolvedControlDir = dir;
+      _resolvedControlDir ??= dir;
+      dir = _resolvedControlDir!;
     }
     // `%C` expands to 40 hex chars and OpenSSH appends a ~17-byte suffix when
     // creating the socket, so leave headroom under macOS's 104-byte sun_path.

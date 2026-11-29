@@ -162,6 +162,16 @@ abstract interface class RemoteServerBinaries {
   Future<List<int>?> read(String platform);
 }
 
+/// Optional capability for [RemoteServerBinaries] that already hold
+/// gzip-compressed builds (e.g. downloaded `.gz` artifacts), so [SshLauncher]
+/// can upload them directly without decompressing and re-compressing.
+abstract interface class GzippedRemoteServerBinaries
+    implements RemoteServerBinaries {
+  /// The gzip-compressed build for [platform]; null for none (matching
+  /// [read]).
+  Future<List<int>?> readGzipped(String platform);
+}
+
 /// Starts processes, as [Process.start] does: replaced under test.
 typedef SshProcessStarter = Future<Process> Function(
   String executable,
@@ -1724,8 +1734,20 @@ exit 2
 
       if (state == 'BAOCODE-NEED') {
         progress('Installing the BaoCode server on ${target.name}');
-        final binary = await binaries.read(platform);
-        if (binary == null) {
+        final List<int>? payload;
+        if (hasGzip && binaries is GzippedRemoteServerBinaries) {
+          payload = await (binaries as GzippedRemoteServerBinaries).readGzipped(
+            platform,
+          );
+        } else {
+          final binary = await binaries.read(platform);
+          payload = binary == null
+              ? null
+              : hasGzip
+              ? await _gzipLevel6Aside(binary)
+              : binary;
+        }
+        if (payload == null) {
           await abortProcess();
           throw SshConnectException(
             SshFailure.server,
@@ -1733,7 +1755,6 @@ exit 2
             prompted: prompted,
           );
         }
-        final payload = hasGzip ? await _gzipLevel6Aside(binary) : binary;
         if (!hasHeadC) {
           // Rare fallback for hosts without `head -c`.
           await abortProcess();

@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../update/version.dart';
@@ -49,8 +51,9 @@ class EventLog {
   final int maxBytes;
 
   /// The crash report the system kept of the app since a time (the run
-  /// before's last event), in a line; null when none.
-  final String? Function(DateTime since)? crashSince;
+  /// before's last event), in a line; null when none. May return a [Future]
+  /// so startup scanning does not block the UI isolate.
+  final FutureOr<String?> Function(DateTime since)? crashSince;
 
   final DateTime Function() _clock;
 
@@ -69,7 +72,13 @@ class EventLog {
 
   bool _started = false;
   int _size = 0;
+  int _closeGeneration = 0;
   RandomAccessFile? _file;
+  Future<void>? _pendingCrashLookup;
+
+  /// Resolves once any in-flight asynchronous [crashSince] lookup completes.
+  @visibleForTesting
+  Future<void>? get pendingCrashLookup => _pendingCrashLookup;
 
   /// Writes [message] under [category] (`window`, `theme`…), timed.
   void record(String category, String message) {
@@ -93,6 +102,11 @@ class EventLog {
   /// Flushes and releases the file: a test's, and the end's. What is
   /// recorded after it opens the file again.
   void close() {
+    _closeGeneration++;
+    _release();
+  }
+
+  void _release() {
     flush();
     _dropFile();
   }
@@ -124,11 +138,38 @@ class EventLog {
     _size = file.existsSync() ? file.lengthSync() : 0;
     final before = _runBefore(file);
     _rollIfFull(0);
+    String? immediateUnannounced;
+    Future<String?>? asyncCrash;
+    if (before != null) {
+      final lookup = switch (before.last) {
+        final last? => _crashReport(last),
+        null => null,
+      };
+      if (lookup is Future<String?>) {
+        asyncCrash = lookup;
+      } else {
+        immediateUnannounced = _unannouncedLine(before, lookup);
+      }
+    }
     _append(
       '--- BaoCode $appVersionString · ${Platform.operatingSystem} '
       '${Platform.operatingSystemVersion} · pid $pid ---\n'
-      '${before == null ? '' : _unannounced(before)}',
+      '${immediateUnannounced ?? ''}',
     );
+    if (before != null && asyncCrash != null) {
+      final generation = _closeGeneration;
+      _pendingCrashLookup = asyncCrash
+          .then<String?>((value) => value, onError: (_) => null)
+          .then((crash) {
+            if (_closeGeneration != generation) return;
+            try {
+              _append(_unannouncedLine(before, crash));
+            } catch (_) {
+              // The log is no reason to fail: a disk full, a folder gone.
+            }
+          });
+      unawaited(_pendingCrashLookup);
+    }
   }
 
   /// [text] onto the end of the file, which is opened if it is not open.
@@ -176,11 +217,7 @@ class EventLog {
     return (pid: pid, last: last);
   }
 
-  String _unannounced(({String? pid, DateTime? last}) run) {
-    final crash = switch (run.last) {
-      final last? => _crashReport(last),
-      null => null,
-    };
+  String _unannouncedLine(({String? pid, DateTime? last}) run, String? crash) {
     return '${_clock().toIso8601String()} [app] the run before'
         '${run.pid == null ? '' : ' (pid ${run.pid})'} ended without saying '
         'how${run.last == null ? '' : ', after ${run.last!.toIso8601String()}'}: '
@@ -188,7 +225,7 @@ class EventLog {
                   'system going down' : 'crash report $crash'}\n';
   }
 
-  String? _crashReport(DateTime since) {
+  FutureOr<String?> _crashReport(DateTime since) {
     try {
       return crashSince?.call(since);
     } catch (_) {
@@ -200,7 +237,7 @@ class EventLog {
   /// a new one started in its place.
   void _rollIfFull(int adding) {
     if (_size == 0 || _size + adding <= maxBytes) return;
-    close();
+    _release();
     final previous = File(previousPath);
     if (previous.existsSync()) previous.deleteSync();
     File(path).renameSync(previousPath);

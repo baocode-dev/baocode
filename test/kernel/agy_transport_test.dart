@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_remote/acp.dart' as acp;
 import 'package:baocode/kernel/acp/acp_connection.dart';
 import 'package:baocode/kernel/antigravity/agy_runtime.dart';
 import 'package:baocode/kernel/antigravity/agy_transport_io.dart';
@@ -3165,6 +3166,520 @@ void main() {
       reportTransport.close();
 
       transport.close();
+    });
+  });
+
+  group('Incremental & async transcript I/O', () {
+    test('main transcript reads incrementally by byte offset, resets on truncation, and offloads large checkpoint reads to Isolate.run', () async {
+      final brainDir = Directory.systemTemp.createTempSync('agy-main-inc-');
+      addTearDown(() => brainDir.deleteSync(recursive: true));
+      const agySession = 'agy-main-inc-sess';
+      final transcriptFile = File(
+        '${brainDir.path}/$agySession/.system_generated/logs/transcript.jsonl',
+      )..parent.createSync(recursive: true);
+
+      // Seed > 128 KiB transcript so the initial cold read in
+      // _readMainCheckpointsAsync offloads to Isolate.run.
+      final pad = 'p' * 4096;
+      final initialBuf = StringBuffer();
+      for (var i = 1; i <= 35; i++) {
+        initialBuf.writeln(
+          jsonEncode({
+            'step_index': i,
+            'type': 'USER_INPUT',
+            'content': 'filler $i $pad',
+          }),
+        );
+      }
+      initialBuf.writeln(
+        jsonEncode({
+          'step_index': 40,
+          'type': 'CHECKPOINT',
+          'content': 'Initial checkpoint',
+        }),
+      );
+      initialBuf.writeln(
+        jsonEncode({
+          'step_index': 41,
+          'type': 'PLANNER_RESPONSE',
+          'status': 'DONE',
+          'tool_calls': [
+            {
+              'name': 'manage_task',
+              'args': {'Action': '"list"'},
+            },
+          ],
+        }),
+      );
+      initialBuf.writeln(
+        jsonEncode({
+          'step_index': 42,
+          'type': 'GENERIC',
+          'status': 'DONE',
+          'content':
+              'Created At: 2026-11-29T00:00:00Z\nInitial task list output',
+        }),
+      );
+      transcriptFile.writeAsStringSync('$initialBuf');
+      final initialBytes = transcriptFile.lengthSync();
+      expect(initialBytes, greaterThan(128 * 1024));
+
+      var turnCount = 0;
+      final runtime = FakeRuntime(
+        () => FakeAgent((agent, method, params) async {
+          switch (method) {
+            case 'initialize':
+              return {'protocolVersion': 1};
+            case 'session/new':
+              return {'sessionId': agySession};
+            case 'session/prompt':
+              turnCount++;
+              final session = params['sessionId'] as String;
+              if (turnCount == 1) {
+                // Empty ACP output falls back to main transcript (already
+                // warmed off-isolate by preCheckpoints).
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call',
+                  'toolCallId': 'mt-1',
+                  'name': 'manage_task',
+                  'kind': 'other',
+                  'status': 'in_progress',
+                  'rawInput': {'Action': 'list'},
+                });
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call_update',
+                  'toolCallId': 'mt-1',
+                  'status': 'completed',
+                });
+              } else if (turnCount == 2) {
+                // Append a tiny delta + a new CHECKPOINT mid-turn.
+                final delta =
+                    '${jsonEncode({
+                      'step_index': 43,
+                      'type': 'PLANNER_RESPONSE',
+                      'status': 'DONE',
+                      'tool_calls': [
+                        {
+                          'name': 'manage_task',
+                          'args': {'Action': '"status"', 'TaskId': '"t-2"'},
+                        },
+                      ],
+                    })}\n'
+                    '${jsonEncode({'step_index': 44, 'type': 'GENERIC', 'status': 'DONE', 'content': 'Task t-2 still running'})}\n'
+                    '${jsonEncode({'step_index': 45, 'type': 'CHECKPOINT', 'content': 'Second checkpoint summary'})}\n';
+                await Future<void>.delayed(const Duration(milliseconds: 5));
+                transcriptFile.writeAsStringSync(delta, mode: FileMode.append);
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call',
+                  'toolCallId': 'mt-2',
+                  'name': 'manage_task',
+                  'kind': 'other',
+                  'status': 'in_progress',
+                  'rawInput': {'Action': 'status', 'TaskId': 't-2'},
+                });
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call_update',
+                  'toolCallId': 'mt-2',
+                  'status': 'completed',
+                });
+              } else {
+                // Truncate/rewrite transcript smaller -> resets incremental state.
+                await Future<void>.delayed(const Duration(milliseconds: 5));
+                transcriptFile.writeAsStringSync(
+                  '${jsonEncode({
+                    'step_index': 1,
+                    'type': 'PLANNER_RESPONSE',
+                    'status': 'DONE',
+                    'tool_calls': [
+                      {
+                        'name': 'manage_task',
+                        'args': {'Action': '"list"'},
+                      },
+                    ],
+                  })}\n'
+                  '${jsonEncode({'step_index': 2, 'type': 'GENERIC', 'status': 'DONE', 'content': 'After truncation output'})}\n',
+                );
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call',
+                  'toolCallId': 'mt-3',
+                  'name': 'manage_task',
+                  'kind': 'other',
+                  'status': 'in_progress',
+                  'rawInput': {'Action': 'list'},
+                });
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call_update',
+                  'toolCallId': 'mt-3',
+                  'status': 'completed',
+                });
+              }
+              return {'stopReason': 'end_turn'};
+          }
+          return {};
+        }),
+      );
+
+      final core = await acp.AgyTransportCore.start(
+        acp.AgyLaunchOptions(cwd: cwd, brainDir: brainDir.path),
+        runtime: runtime,
+        brainDir: brainDir.path,
+      );
+      addTearDown(core.close);
+
+      final seen = <Map<String, Object?>>[];
+      var resultsSeen = 0;
+      core.messages.listen((m) {
+        seen.add(m);
+        if (m['type'] == 'result') resultsSeen++;
+      });
+
+      Future<void> sendTurn(String text) async {
+        final target = resultsSeen + 1;
+        core.write({
+          'type': 'user',
+          'uuid': 'u-$target',
+          'message': {
+            'role': 'user',
+            'content': [
+              {'type': 'text', 'text': text},
+            ],
+          },
+        });
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (resultsSeen < target && DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(resultsSeen, target);
+      }
+
+      // Turn 1: initial > 128 KiB transcript offloads to Isolate.run once,
+      // and _fallbackOutputFromMainTranscript reuses cached entries without
+      // re-reading the file.
+      await sendTurn('turn 1');
+      expect(core.mainTranscriptIsolateOffloadCount, 1);
+      expect(core.mainTranscriptBytesReadCount, initialBytes);
+      final res1 = seen.firstWhere(
+        (m) =>
+            m['type'] == 'user' &&
+            jsonEncode(m['message']).contains('toolu_agy_mt-1'),
+      );
+      expect(jsonEncode(res1['message']), contains('Initial task list output'));
+
+      // Turn 2: only the newly appended delta is read (never re-reading
+      // initialBytes), recovering both tool output and the new checkpoint.
+      await sendTurn('turn 2');
+      final bytesAfterTurn2 = core.mainTranscriptBytesReadCount;
+      expect(bytesAfterTurn2, greaterThan(initialBytes));
+      expect(bytesAfterTurn2 - initialBytes, lessThan(2048));
+      expect(core.mainTranscriptIsolateOffloadCount, 1);
+      final res2 = seen.firstWhere(
+        (m) =>
+            m['type'] == 'user' &&
+            jsonEncode(m['message']).contains('toolu_agy_mt-2'),
+      );
+      expect(jsonEncode(res2['message']), contains('Task t-2 still running'));
+      expect(
+        seen.any(
+          (m) => m['type'] == 'system' && m['subtype'] == 'compact_boundary',
+        ),
+        isTrue,
+      );
+
+      // Turn 3: truncation resets offset/claimed steps cleanly.
+      await sendTurn('turn 3');
+      final res3 = seen.firstWhere(
+        (m) =>
+            m['type'] == 'user' &&
+            jsonEncode(m['message']).contains('toolu_agy_mt-3'),
+      );
+      expect(jsonEncode(res3['message']), contains('After truncation output'));
+    });
+
+    test('subagent transcript watch reads incrementally, offloads large deltas to Isolate.run, and drops stale results on close', () async {
+      final origPoll = acp.AgyTransportCore.subagentPollInterval;
+      final origIdle = acp.AgyTransportCore.subagentIdlePollsToStop;
+      acp.AgyTransportCore.subagentPollInterval = const Duration(
+        milliseconds: 25,
+      );
+      acp.AgyTransportCore.subagentIdlePollsToStop = 2;
+      addTearDown(() {
+        acp.AgyTransportCore.subagentPollInterval = origPoll;
+        acp.AgyTransportCore.subagentIdlePollsToStop = origIdle;
+      });
+
+      final brainDir = Directory.systemTemp.createTempSync('agy-sub-inc-');
+      addTearDown(() => brainDir.deleteSync(recursive: true));
+      const subConv1 = '11111111-aaaa-bbbb-cccc-000000000001';
+      const subConv2 = '22222222-aaaa-bbbb-cccc-000000000002';
+
+      File subFile(String convId) {
+        final f = File(
+          '${brainDir.path}/$convId/.system_generated/logs/transcript.jsonl',
+        );
+        f.parent.createSync(recursive: true);
+        return f;
+      }
+
+      // Write > 64 KiB initial subagent transcript so the first poll offloads
+      // to Isolate.run.
+      final f1 = subFile(subConv1);
+      final pad = 'd' * 2048;
+      final initialBuf = StringBuffer();
+      for (var i = 1; i <= 36; i++) {
+        initialBuf.writeln(
+          jsonEncode({
+            'step_index': i,
+            'type': 'PLANNER_RESPONSE',
+            'status': 'DONE',
+            'thinking': 'step $i $pad',
+            'tool_calls': [
+              {
+                'name': 'read_file',
+                'args': {'Path': '"/p/file_$i.dart"'},
+              },
+            ],
+          }),
+        );
+      }
+      f1.writeAsStringSync('$initialBuf');
+      final initialLen = f1.lengthSync();
+      expect(initialLen, greaterThan(64 * 1024));
+
+      final runtime = FakeRuntime(
+        () => FakeAgent((agent, method, params) async {
+          switch (method) {
+            case 'initialize':
+              return {'protocolVersion': 1};
+            case 'session/new':
+              return {'sessionId': 'agy-sub-main'};
+            case 'session/prompt':
+              final session = params['sessionId'] as String;
+              final promptText = '${params['prompt']}';
+              final convId = promptText.contains('second')
+                  ? subConv2
+                  : subConv1;
+              final callId = promptText.contains('second')
+                  ? 'sub_call_2'
+                  : 'sub_call_1';
+              agent.say(session, {
+                'sessionUpdate': 'tool_call',
+                'toolCallId': callId,
+                'name': 'invoke_subagent',
+                'kind': 'other',
+                'status': 'in_progress',
+                'rawInput': {'Role': 'Inspector', 'Prompt': 'Check'},
+              });
+              agent.say(session, {
+                'sessionUpdate': 'tool_call_update',
+                'toolCallId': callId,
+                'status': 'completed',
+                'content': [
+                  {
+                    'type': 'content',
+                    'content': {
+                      'type': 'text',
+                      'text': 'Started subagent conversationId: $convId',
+                    },
+                  },
+                ],
+              });
+              return {'stopReason': 'end_turn'};
+          }
+          return {};
+        }),
+      );
+
+      final core = await acp.AgyTransportCore.start(
+        acp.AgyLaunchOptions(cwd: cwd, brainDir: brainDir.path),
+        runtime: runtime,
+        brainDir: brainDir.path,
+      );
+      addTearDown(core.close);
+
+      final subEvents = <Map<String, Object?>>[];
+      core.messages.listen((m) {
+        if (m['type'] == 'system' && m['subtype'] == 'subagent_transcript') {
+          subEvents.add(m);
+        }
+      });
+
+      core.write({
+        'type': 'user',
+        'uuid': 'u-sub-1',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'first subagent'},
+          ],
+        },
+      });
+
+      final deadline1 = DateTime.now().add(const Duration(seconds: 5));
+      while (subEvents.isEmpty && DateTime.now().isBefore(deadline1)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(subEvents, hasLength(1));
+      expect(core.subagentIsolateOffloadCount, 1);
+      expect(core.subagentBytesReadCount, initialLen);
+
+      // Append a small completion line (~150 bytes): incremental poll reads
+      // only the delta (not re-reading initialLen) and auto-stops the watch.
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      f1.writeAsStringSync(
+        '${jsonEncode({'step_index': 37, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'tool_calls': const <Object?>[], 'content': 'Subagent finished cleanly.'})}\n',
+        mode: FileMode.append,
+      );
+
+      final deadline2 = DateTime.now().add(const Duration(seconds: 5));
+      while (core.activeSubagentWatchCount > 0 &&
+          DateTime.now().isBefore(deadline2)) {
+        await Future<void>.delayed(const Duration(milliseconds: 15));
+      }
+      expect(core.activeSubagentWatchCount, 0);
+      expect(subEvents.length, greaterThanOrEqualTo(2));
+      expect(core.subagentIsolateOffloadCount, 1);
+      expect(core.subagentBytesReadCount - initialLen, lessThan(1024));
+
+      // Start a second subagent with a large transcript and close immediately
+      // while the Isolate.run poll is in flight: stale results must be dropped.
+      final f2 = subFile(subConv2);
+      f2.writeAsStringSync('$initialBuf');
+      final closedDuringOffload = Completer<void>();
+      var eventsAtClose = -1;
+      final sub2Listener = core.messages.listen((m) {
+        if (!closedDuringOffload.isCompleted &&
+            m['type'] == 'system' &&
+            m['subtype'] == 'task_started' &&
+            m['tool_use_id'] == 'toolu_agy_sub_call_2') {
+          expect(core.subagentIsolateOffloadCount, 2);
+          eventsAtClose = subEvents.length;
+          core.close();
+          closedDuringOffload.complete();
+        }
+      });
+      addTearDown(sub2Listener.cancel);
+      core.write({
+        'type': 'user',
+        'uuid': 'u-sub-2',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'second subagent'},
+          ],
+        },
+      });
+      await closedDuringOffload.future.timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(subEvents.length, eventsAtClose);
+    });
+
+    test('_finish skips sync read on oversized files without breaking ACP event ordering while small edits keep exact line offsets', () async {
+      final bigFile = File('$cwd/oversized.txt');
+      final smallFile = File('$cwd/small.txt');
+      final bigLines = List.generate(
+        12000,
+        (i) => 'line ${i + 1}: ${'a' * 50}',
+      );
+      bigLines[10000] = 'target new line';
+      bigFile.writeAsStringSync('${bigLines.join('\n')}\n');
+      expect(
+        bigFile.lengthSync(),
+        greaterThan(acp.AgyTransportCore.maxFinishReadBytes),
+      );
+
+      smallFile.writeAsStringSync(
+        'line 1\nline 2\nline 3\nline 4\ntarget new line\nline 6\n',
+      );
+
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, permissionMode: 'bypassPermissions'),
+        runtime: FakeRuntime(
+          () => FakeAgent((agent, method, params) async {
+            switch (method) {
+              case 'initialize':
+                return {'protocolVersion': 1};
+              case 'session/new':
+                return {'sessionId': 'agy-finish-cap'};
+              case 'session/prompt':
+                final session = params['sessionId'] as String;
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call',
+                  'toolCallId': 'edit-big',
+                  'name': 'edit_file',
+                  'kind': 'edit',
+                  'status': 'completed',
+                  'content': [
+                    {
+                      'type': 'diff',
+                      'path': bigFile.path,
+                      'oldText': 'target old line',
+                      'newText': 'target new line',
+                    },
+                  ],
+                });
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call',
+                  'toolCallId': 'edit-small',
+                  'name': 'edit_file',
+                  'kind': 'edit',
+                  'status': 'completed',
+                  'content': [
+                    {
+                      'type': 'diff',
+                      'path': smallFile.path,
+                      'oldText': 'target old line',
+                      'newText': 'target new line',
+                    },
+                  ],
+                });
+                agent.say(session, {
+                  'sessionUpdate': 'agent_message_chunk',
+                  'content': {'type': 'text', 'text': 'Both edits finished.'},
+                });
+                return {'stopReason': 'end_turn'};
+            }
+            return {};
+          }),
+        ),
+      );
+      addTearDown(transport.close);
+
+      final kernel = Kernel(transport);
+      await kernel.send('edit both files');
+
+      final bigResultIdx = kernel.seen.indexWhere(
+        (m) =>
+            m['type'] == 'user' &&
+            jsonEncode(m['message']).contains('toolu_agy_edit-big'),
+      );
+      final smallResultIdx = kernel.seen.indexWhere(
+        (m) =>
+            m['type'] == 'user' &&
+            jsonEncode(m['message']).contains('toolu_agy_edit-small'),
+      );
+      final replyIdx = kernel.seen.indexWhere(
+        (m) =>
+            m['type'] == 'assistant' &&
+            jsonEncode(m['message']).contains('Both edits finished.'),
+      );
+
+      // ACP event ordering preserved: both tool_results land before the
+      // following assistant text.
+      expect(bigResultIdx, greaterThanOrEqualTo(0));
+      expect(smallResultIdx, greaterThan(bigResultIdx));
+      expect(replyIdx, greaterThan(smallResultIdx));
+
+      // Oversized file skipped readAsStringSync -> hunk numbered from line 1.
+      final bigStructured = kernel.seen[bigResultIdx]['tool_use_result'] as Map;
+      final bigPatch = (bigStructured['structuredPatch'] as List).single as Map;
+      expect(bigPatch['oldStart'], 1);
+
+      // Small file read normally -> hunk numbered at actual line 5.
+      final smallStructured =
+          kernel.seen[smallResultIdx]['tool_use_result'] as Map;
+      final smallPatch =
+          (smallStructured['structuredPatch'] as List).single as Map;
+      expect(smallPatch['oldStart'], 5);
     });
   });
 }

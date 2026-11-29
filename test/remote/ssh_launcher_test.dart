@@ -28,6 +28,30 @@ class FakeBinaries implements RemoteServerBinaries {
   }
 }
 
+/// A [GzippedRemoteServerBinaries] fake that serves pre-compressed payloads.
+class FakeGzippedBinaries implements GzippedRemoteServerBinaries {
+  FakeGzippedBinaries(this.version, this.files);
+
+  @override
+  final String version;
+  final Map<String, List<int>> files;
+  final reads = <String>[];
+  final gzippedReads = <String>[];
+
+  @override
+  Future<List<int>?> read(String platform) async {
+    reads.add(platform);
+    return files[platform];
+  }
+
+  @override
+  Future<List<int>?> readGzipped(String platform) async {
+    gzippedReads.add(platform);
+    final raw = files[platform];
+    return raw == null ? null : gzip.encode(raw);
+  }
+}
+
 /// Connecting over a stand-in `ssh` that runs each command here, in a
 /// home folder of its own, with a `uname` that says Linux: the probe, the
 /// upload and the server's start, without a network.
@@ -1058,4 +1082,27 @@ Host *
       expect(await sshConfigHosts(home: home.path), isEmpty);
     });
   });
+
+  test(
+    'uploads pre-gzipped binaries via readGzipped without calling read',
+    () async {
+      final binaries = FakeGzippedBinaries('1-gz', {
+        'linux-x64': serverScript(),
+      });
+      final launcher = SshLauncher(
+        ssh: fakeSsh,
+        binaries: binaries,
+        start: starter(),
+      );
+      final connection = await launcher.connect(SshTarget.parse('dev'));
+      try {
+        expect(binaries.gzippedReads, ['linux-x64']);
+        expect(binaries.reads, isEmpty);
+        expect(connection.linked, isTrue);
+      } finally {
+        await connection.close();
+      }
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
 }

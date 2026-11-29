@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/widgets.dart';
@@ -129,6 +130,93 @@ void main() {
       ),
     );
   });
+
+  test(
+    'async crashSince does not block startup and logs once resolved',
+    () async {
+      log().record('app', 'started');
+      DateTime? asked;
+      final completer = Completer<String?>();
+      final next = EventLog(
+        '${folder.path}/logs',
+        clock: () => DateTime(2026, 10, 16, 12, 40),
+        crashSince: (since) {
+          asked = since;
+          return completer.future;
+        },
+      );
+      opened.add(next);
+      next.record('app', 'started again');
+
+      expect(asked, DateTime(2026, 10, 16, 12, 33, 19));
+      expect(
+        File(next.path).readAsStringSync(),
+        contains('[app] started again'),
+      );
+      expect(
+        File(next.path).readAsStringSync(),
+        isNot(contains('ended without saying how')),
+      );
+
+      completer.complete('BaoCode-2026-10-16-123320.ips: EXC_CRASH (SIGABRT)');
+      await next.pendingCrashLookup;
+
+      expect(
+        File(next.path).readAsStringSync(),
+        contains(
+          'ended without saying how, after 2026-10-16T12:33:19.000: crash '
+          'report BaoCode-2026-10-16-123320.ips: EXC_CRASH (SIGABRT)\n',
+        ),
+      );
+    },
+  );
+
+  test(
+    'async crashSince errors fall back to the generic unannounced line',
+    () async {
+      log().record('app', 'started');
+      final next = EventLog(
+        '${folder.path}/logs',
+        clock: () => DateTime(2026, 10, 16, 12, 40),
+        crashSince: (_) => Future<String?>.error(StateError('boom')),
+      );
+      opened.add(next);
+      next.record('app', 'started again');
+
+      await next.pendingCrashLookup;
+      expect(
+        File(next.path).readAsStringSync(),
+        contains(
+          'ended without saying how, after 2026-10-16T12:33:19.000: killed '
+          '(kill -9, out of memory), a crash, or the system going down\n',
+        ),
+      );
+    },
+  );
+
+  test(
+    'closing before async crashSince completes drops the late write',
+    () async {
+      log().record('app', 'started');
+      final completer = Completer<String?>();
+      final next = EventLog(
+        '${folder.path}/logs',
+        clock: () => DateTime(2026, 10, 16, 12, 40),
+        crashSince: (_) => completer.future,
+      );
+      opened.add(next);
+      next.record('app', 'started again');
+      next.close();
+
+      completer.complete('BaoCode-2026-10-16-123320.ips: EXC_CRASH (SIGABRT)');
+      await next.pendingCrashLookup;
+
+      expect(
+        File(next.path).readAsStringSync(),
+        isNot(contains('ended without saying how')),
+      );
+    },
+  );
 
   test('a line the native side wrote counts as how the run ended', () {
     log().record('app', 'started');

@@ -175,7 +175,7 @@ Future<void> main(List<String> arguments) async {
     final crashFolders = platformCrashReportFolders();
     EventLog.current = EventLog(
       DataDirectory.current.logsDir,
-      crashSince: (since) => crashReportSince(crashFolders, since),
+      crashSince: (since) => crashReportSinceAsync(crashFolders, since),
     );
     watchExit(DataDirectory.current.logsDir);
   }
