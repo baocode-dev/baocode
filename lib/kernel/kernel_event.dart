@@ -39,6 +39,7 @@ final class TurnEnded extends KernelEvent {
     this.interrupted = false,
     this.worked,
     this.usage,
+    this.finishedAt,
   });
 
   final String turnId;
@@ -50,6 +51,9 @@ final class TurnEnded extends KernelEvent {
 
   /// What it spent, when known: kept with [worked].
   final TurnUsage? usage;
+
+  /// When the turn finished, when known.
+  final DateTime? finishedAt;
 }
 
 /// Adds the item [id], or replaces it. A [streaming] item is still being

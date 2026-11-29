@@ -176,6 +176,7 @@ class Transcript {
         :final interrupted,
         :final worked,
         :final usage,
+        :final finishedAt,
       ):
         if (!_endedTurns.add(turnId)) return false;
         lastTurnUnprompted = activeTurn == turnId && _activeUnprompted;
@@ -189,8 +190,14 @@ class Transcript {
         lastTurnInterrupted = interrupted;
         _pending.clear();
         _settleStreaming();
-        if (worked != null) {
-          _timeTurn(turnId, worked, usage, stopped: interrupted);
+        if (worked != null || finishedAt != null) {
+          _timeTurn(
+            turnId,
+            worked,
+            usage,
+            stopped: interrupted,
+            finishedAt: finishedAt,
+          );
         }
       case ItemUpserted(:final id, :final item, :final streaming):
         _put(id, item);
@@ -263,6 +270,7 @@ class Transcript {
             usage: taken.usage,
             stopped: taken.stopped,
             sentAt: sent,
+            finishedAt: taken.finishedAt,
             fromAgent: taken.fromAgent,
             fromSession: taken.fromSession,
           ),
@@ -342,6 +350,7 @@ class Transcript {
           seconds: seconds,
           startedAt: startedAt,
         ),
+      AssistantTextItem(:final at) => AssistantTextItem(merged, at: at),
       _ => AssistantTextItem(merged),
     };
     return true;
@@ -361,9 +370,10 @@ class Transcript {
 
   void _timeTurn(
     String id,
-    Duration worked,
+    Duration? worked,
     TurnUsage? usage, {
     required bool stopped,
+    DateTime? finishedAt,
   }) {
     final index = _indexOf[id];
     if (index == null) return;
@@ -372,6 +382,7 @@ class Transcript {
         worked: worked,
         usage: usage,
         stopped: stopped,
+        finishedAt: finishedAt,
       );
     }
   }

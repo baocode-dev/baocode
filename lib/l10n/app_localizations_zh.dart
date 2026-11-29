@@ -7877,6 +7877,18 @@ class AppLocalizationsZh extends AppLocalizations {
       '在侧边栏每个智能体的右侧显示它最后一次活动的时间。关闭后只在鼠标悬停时显示。';
 
   @override
+  String get appearanceSettingsMessageTimes => '显示消息时间';
+
+  @override
+  String get appearanceSettingsMessageTimesDescription =>
+      '在对话中的用户消息和助手回复旁显示发送时间，并在跨天对话中插入日期分隔线。悬停或点击时间可查看完整日期时间。';
+
+  @override
+  String chatDateYearMonthDay(int year, String month, int day) {
+    return '$year年$month月$day日';
+  }
+
+  @override
   String get appearanceSettingsMinimapGlass => '液态玻璃不透明度';
 
   @override

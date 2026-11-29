@@ -5855,6 +5855,23 @@
   "appearanceSettingsWindowBlurDescription": "The system's blur under the windows (macOS's sidebar material, Windows 11's acrylic): what is behind them shows through the sidebar and the conversation. Off: the windows are opaque.",
   "appearanceSettingsSidebarTimes": "Times in the Sidebar",
   "appearanceSettingsSidebarTimesDescription": "Each agent in the sidebar ends with when it last did something. Off: only its hover tells it.",
+  "appearanceSettingsMessageTimes": "Message Times",
+  "appearanceSettingsMessageTimesDescription": "Show when each message and reply was sent, and date dividers across days. Hover or click a time for the full date and time.",
+  "chatDateYearMonthDay": "{month, select, 1{Jan {day}, {year}} 2{Feb {day}, {year}} 3{Mar {day}, {year}} 4{Apr {day}, {year}} 5{May {day}, {year}} 6{Jun {day}, {year}} 7{Jul {day}, {year}} 8{Aug {day}, {year}} 9{Sep {day}, {year}} 10{Oct {day}, {year}} 11{Nov {day}, {year}} 12{Dec {day}, {year}} other{{year}-{month}-{day}}}",
+  "@chatDateYearMonthDay": {
+    "description": "A full date with year for a chat date divider: month is 1 to 12.",
+    "placeholders": {
+      "year": {
+        "type": "int"
+      },
+      "month": {
+        "type": "String"
+      },
+      "day": {
+        "type": "int"
+      }
+    }
+  },
   "appearanceSettingsMinimapGlass": "Glass Opacity",
   "appearanceSettingsMinimapGlassDescription": "How much the liquid glass over where you are in the minimap shows: its tint, shadow and light. At 0% only the part in view stands out.",
   "appearanceSettingsMinimapGlassLabel": "Minimap glass opacity: {opacity}",

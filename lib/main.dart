@@ -24,6 +24,7 @@ import 'chat/composer/composer_files.dart' show ComposerFile, pastedAsPicture;
 import 'chat/chat_width.dart';
 import 'chat/reply_scroll.dart';
 import 'chat/edit_detail.dart';
+import 'chat/message_times.dart';
 import 'chat/user_message_style.dart';
 import 'chat/widgets/chat_minimap.dart';
 import 'chat/widgets/pixel_loader.dart';
@@ -670,6 +671,11 @@ void followSettingsFiles(SettingsFiles files) {
   SidebarTimes.follow(
     files.settings,
     () => files.settings[SidebarTimes.settingKey],
+  );
+  // Settings → Appearance: whether conversation messages show their times.
+  MessageTimes.follow(
+    files.settings,
+    () => files.settings[MessageTimes.settingKey],
   );
   // Settings → Browser: whether the agents may use the user's browsers,
   // and which one they use.

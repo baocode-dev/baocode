@@ -18,6 +18,7 @@ class UserMessageItem extends ChatItem {
     this.usage,
     this.stopped = false,
     this.sentAt,
+    this.finishedAt,
     this.fromAgent,
     this.fromSession,
   });
@@ -38,6 +39,9 @@ class UserMessageItem extends ChatItem {
   /// When it was sent, where known: a chat app's times between messages.
   final DateTime? sentAt;
 
+  /// When the assistant's turn replying to this message finished, where known.
+  final DateTime? finishedAt;
+
   /// Sent while the agent was busy: waits for its turn, and can be taken
   /// back until then.
   final bool queued;
@@ -57,6 +61,7 @@ class UserMessageItem extends ChatItem {
     Duration? worked,
     TurnUsage? usage,
     bool? stopped,
+    DateTime? finishedAt,
   }) => UserMessageItem(
     text: text,
     queued: queued,
@@ -65,6 +70,7 @@ class UserMessageItem extends ChatItem {
     usage: usage ?? this.usage,
     stopped: stopped ?? this.stopped,
     sentAt: sentAt,
+    finishedAt: finishedAt ?? this.finishedAt,
     fromAgent: fromAgent,
     fromSession: fromSession,
   );
@@ -155,10 +161,13 @@ final imageReferencePattern = RegExp(r'\[Image #(\d+)\]');
 
 /// Plain assistant prose. Supports `inline code` and `- ` bullet lines.
 class AssistantTextItem extends ChatItem {
-  const AssistantTextItem(this.raw);
+  const AssistantTextItem(this.raw, {this.at});
 
   /// All of it, as the agent wrote it.
   final String raw;
+
+  /// When this assistant message was recorded or completed, where known.
+  final DateTime? at;
 
   /// What it said: without what it suggests the user send next, at its end
   /// ([suggestions]).

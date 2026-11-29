@@ -10,9 +10,11 @@ import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../usage/usage_prices.dart';
 import '../chat_models.dart';
+import '../message_times.dart';
 import 'agent_step.dart';
 import 'copy_button.dart';
 import 'hover_builder.dart';
+import 'message_time.dart';
 import 'rolling_text.dart';
 import '../selection/chat_selection.dart';
 
@@ -57,6 +59,7 @@ class TurnFooter extends StatelessWidget {
     this.answer,
     this.onRetry,
     this.onFork,
+    this.at,
     this.worked,
     this.usage,
     this.cost,
@@ -74,6 +77,9 @@ class TurnFooter extends StatelessWidget {
   /// Copies the conversation up to the end of this turn into a new one;
   /// no button when null.
   final VoidCallback? onFork;
+
+  /// When this turn's reply finished, shown when [MessageTimes.shown] is on.
+  final DateTime? at;
   final Duration? worked;
   final TurnUsage? usage;
 
@@ -105,8 +111,9 @@ class TurnFooter extends StatelessWidget {
     if (live == null) {
       final onRetry = this.onRetry;
       final onFork = this.onFork;
-      return _padded(
-        _line([
+      final at = this.at;
+      Widget buildFinished(bool showTime) {
+        final items = [
           if (answer != null || onRetry != null || onFork != null)
             Row(
               mainAxisSize: MainAxisSize.min,
@@ -118,8 +125,17 @@ class TurnFooter extends StatelessWidget {
                 if (onFork != null) _ForkButton(onTap: onFork),
               ],
             ),
+          if (showTime && at != null) MessageTimeLabel(at: at, fontSize: 12),
           ..._stats(l10n),
-        ]),
+        ];
+        if (items.isEmpty) return const SizedBox.shrink();
+        return _padded(_line(items));
+      }
+
+      if (at == null) return buildFinished(false);
+      return ListenableBuilder(
+        listenable: MessageTimes.shown,
+        builder: (context, _) => buildFinished(MessageTimes.shown.value),
       );
     }
     // Turned off in settings: no line at all.
