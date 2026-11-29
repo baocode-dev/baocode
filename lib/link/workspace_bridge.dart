@@ -2593,6 +2593,7 @@ Map<String, Object?> _encodeItemWithCachedImages(
           usage: item.usage,
           stopped: item.stopped,
           sentAt: item.sentAt,
+          finishedAt: item.finishedAt,
           fromAgent: item.fromAgent,
           fromSession: item.fromSession,
         ),

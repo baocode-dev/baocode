@@ -673,7 +673,7 @@ class ClaudeTranslator {
     _goalRecords.clear();
   }
 
-  /// When [message] (the user's) was sent: as kept; live, now.
+  /// When [message] was sent or recorded: as kept (in local time); live, now.
   DateTime? _sentAt(Map<String, Object?> message) =>
       DateTime.tryParse('${message['timestamp']}')?.toLocal() ??
       (replaying ? null : DateTime.now());
@@ -716,7 +716,12 @@ class ClaudeTranslator {
     if (keptTurns[turn.id] case (:final worked, :final usage)) {
       _put(
         turn.id,
-        turn.item.copyWith(worked: worked, usage: usage, stopped: stopped),
+        turn.item.copyWith(
+          worked: worked,
+          usage: usage,
+          stopped: stopped,
+          finishedAt: until?.toLocal() ?? turn.at?.toLocal().add(worked),
+        ),
       );
       return;
     }
@@ -724,7 +729,19 @@ class ClaudeTranslator {
     if (until == null || at == null) return;
     final worked = until.difference(at);
     if (worked > Duration.zero) {
-      _put(turn.id, turn.item.copyWith(worked: worked, stopped: stopped));
+      _put(
+        turn.id,
+        turn.item.copyWith(
+          worked: worked,
+          stopped: stopped,
+          finishedAt: until.toLocal(),
+        ),
+      );
+    } else {
+      _put(
+        turn.id,
+        turn.item.copyWith(stopped: stopped, finishedAt: until.toLocal()),
+      );
     }
   }
 
@@ -1024,6 +1041,7 @@ class ClaudeTranslator {
     final body = _map(message['message']);
     final messageId = body['id'] as String? ?? '${message['uuid']}';
     final eventId = message['uuid'] as String? ?? messageId;
+    final at = _sentAt(message);
     final synthetic = body['model'] == '<synthetic>';
     // A subagent's: the model it runs on, as the upstream answered.
     if (_agents[parent] case final agent? when !synthetic) {
@@ -1054,9 +1072,15 @@ class ClaudeTranslator {
             }
           } else if (_textLength.remove(id) != null &&
               _blankText.remove(id) == null) {
-            emit(ItemCompleted(nextSeq(), id, item: AssistantTextItem(text)));
+            emit(
+              ItemCompleted(
+                nextSeq(),
+                id,
+                item: AssistantTextItem(text, at: at),
+              ),
+            );
           } else if (text.trim().isNotEmpty) {
-            _put(id, AssistantTextItem(text), parent: parent);
+            _put(id, AssistantTextItem(text, at: at), parent: parent);
           }
         case 'thinking' || 'redacted_thinking':
           final text = block['thinking'] as String? ?? '';
@@ -3156,6 +3180,7 @@ class ClaudeTranslator {
         for (final post in posts.take(posts.length - 1)) {
           agent.children['post:${post.seq}'] = AssistantTextItem(
             post.text.trim(),
+            at: post.timestamp,
           );
         }
       }

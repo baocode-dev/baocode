@@ -37,6 +37,7 @@ import 'chat_session.dart';
 import 'composer/composer.dart';
 import 'composer/composer_draft.dart';
 import 'composer/composer_embeds.dart';
+import 'message_times.dart';
 import 'reply_scroll.dart';
 import 'rewind_files_prompt.dart';
 import 'side_panel/file_link_menu.dart';
@@ -51,6 +52,7 @@ import 'widgets/own_selection.dart';
 import 'widgets/content_image.dart' show ChatImage, ChatImages;
 import 'widgets/fold_line.dart';
 import 'widgets/hover_builder.dart';
+import 'widgets/message_time.dart';
 import 'widgets/turn_footer.dart';
 import 'widgets/user_message_bubble.dart';
 
@@ -197,12 +199,17 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// Whether a turn was under way, as last seen: to tell when it ends.
   bool _wasLive = false;
 
+  /// Date dividers keyed by the item index above which each appears, populated
+  /// when a conversation spans at least two local calendar days.
+  Map<int, DateTime> _dateDividers = const {};
+
   void _refold() {
     _folds = StepFolds.of(
       _feed.itemCount,
       _feed.itemAt,
       live: _feed.isStreaming,
     );
+    _computeDateDividers();
     _liveFoldSummaries.clear();
     if (_foldSummaries.isNotEmpty) {
       final count = _feed.itemCount;
@@ -217,6 +224,74 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       }
     }
   }
+
+  void _computeDateDividers() {
+    final count = _feed.itemCount;
+    final anchors = <(int, DateTime)>[];
+    for (var i = 0; i < count; i++) {
+      final item = _feed.itemAt(i);
+      if (item case UserMessageItem(queued: false, sentAt: final at?)) {
+        anchors.add((i, at.toLocal()));
+      } else if (item case AssistantTextItem(at: final at?)
+          when anchors.isEmpty && i == 0) {
+        anchors.add((i, at.toLocal()));
+      }
+    }
+    if (anchors.length < 2) {
+      _dateDividers = const {};
+      return;
+    }
+    final dividers = <int, DateTime>{};
+    DateTime? prev;
+    for (final (index, at) in anchors) {
+      if (prev == null || !MessageTimes.isSameLocalDay(prev, at)) {
+        dividers[index] = at;
+        prev = at;
+      }
+    }
+    _dateDividers = dividers.length >= 2 ? dividers : const {};
+  }
+
+  static const _userTimeHeight = 18.0;
+
+  DateTime? _dateDividerAt(int index) =>
+      MessageTimes.shown.value ? _dateDividers[index] : null;
+
+  double _dateDividerExtent(int index) =>
+      _dateDividerAt(index) != null ? DateDivider.height : 0;
+
+  DateTime? _userTimeAt(int index) {
+    if (!MessageTimes.shown.value) return null;
+    return switch (_feed.itemAt(index)) {
+      UserMessageItem(fromAgent: null, sentAt: final at?) => at,
+      _ => null,
+    };
+  }
+
+  double _userTimeExtent(int index) =>
+      _userTimeAt(index) != null ? _userTimeHeight : 0;
+
+  /// Vertical space above a user message's bubble inside its row (optional
+  /// date divider + optional message timestamp header).
+  double _userHeaderExtent(int index) =>
+      _dateDividerExtent(index) + _userTimeExtent(index);
+
+  Widget? _buildUserTimeHeader(DateTime? sentAt) => sentAt == null
+      ? null
+      : SizedBox(
+          height: _userTimeHeight,
+          child: Align(
+            alignment: Alignment.topRight,
+            child: Padding(
+              padding: EdgeInsets.only(
+                right: UserMessageStyle.current.value == UserMessageStyle.bubble
+                    ? 8
+                    : 2,
+              ),
+              child: MessageTimeLabel(at: sentAt),
+            ),
+          ),
+        );
 
   /// Where the turn under way's items start; null when none is.
   int? _liveStart;
@@ -434,9 +509,47 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           ? () => unawaited(_retryTurn(prompt))
           : null,
       onFork: widget.forkAfter?.call(index),
+      at: _turnFinishedAt(prompt, index, message),
       worked: message.worked,
       usage: message.usage,
       cost: _turnCosts[prompt],
+    );
+  }
+
+  /// When the finished turn from [prompt] through [end] completed.
+  DateTime? _turnFinishedAt(int prompt, int end, UserMessageItem message) {
+    for (var i = end; i > prompt; i--) {
+      if (_feed.itemAt(i) case AssistantTextItem(at: final at?)) {
+        return at;
+      }
+    }
+    if (message.finishedAt case final finished?) return finished;
+    if (message.sentAt case final sent?) {
+      if (message.worked case final worked?) return sent.add(worked);
+    }
+    return null;
+  }
+
+  /// Standalone timestamp under a finished [AssistantTextItem] that has no
+  /// [TurnFooter] (e.g. an unprompted reply or one without recorded duration).
+  Widget? _standaloneAssistantTime(int index) {
+    if (!MessageTimes.shown.value) return null;
+    if (_feed.isStreaming && _isLive(index)) return null;
+    final item = _feed.itemAt(index);
+    if (item is! AssistantTextItem) return null;
+    final at = item.at;
+    if (at == null) return null;
+    for (var i = index + 1; i < _feed.itemCount; i++) {
+      final next = _feed.itemAt(i);
+      if (next is ThinkingItem) continue;
+      if (next is UserMessageItem || next is KernelSwitchItem) break;
+      return null;
+    }
+    return ChatUnselectable(
+      child: Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: MessageTimeLabel(at: at, fontSize: 12),
+      ),
     );
   }
 
@@ -1009,6 +1122,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _selection.addListener(_selectionChanged);
     _statusIndex = _lastStatusIndex();
     UserMessageStyle.current.addListener(_handleStyleChanged);
+    MessageTimes.shown.addListener(_handleStyleChanged);
     ChatMinimap.side.addListener(_handleStyleChanged);
     UsageLedger.current.addListener(_handleUsageLedgerChanged);
     UsagePrices.current.addListener(_handleUsagePricesChanged);
@@ -1216,6 +1330,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       ..removeListener(_findChanged)
       ..dispose();
     UserMessageStyle.current.removeListener(_handleStyleChanged);
+    MessageTimes.shown.removeListener(_handleStyleChanged);
     ChatMinimap.side.removeListener(_handleStyleChanged);
     UsageLedger.current.removeListener(_handleUsageLedgerChanged);
     UsagePrices.current.removeListener(_handleUsagePricesChanged);
@@ -2827,7 +2942,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _editComposerKey = GlobalKey();
       _editorHeight = _editorFromHeight = laidOut.isEmpty
           ? 0
-          : laidOut.first.size.height - _gapBefore(index);
+          : math.max(
+              0.0,
+              laidOut.first.size.height -
+                  _gapBefore(index) -
+                  _userHeaderExtent(index),
+            );
       _editorFrom = laidOut.isEmpty
           ? null
           : UserMessageBubble.frameIn(laidOut.first);
@@ -3087,7 +3207,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           .where((box) => _indexOf(box) == index)
           .firstOrNull;
       if (item == null) return null;
-      final top = _topIn(layer, item, _gapBefore(index));
+      final top = _topIn(
+        layer,
+        item,
+        _gapBefore(index) + _userHeaderExtent(index),
+      );
       return _sticks ? math.max(top, inset) : top;
     }
     // Not findRenderObject: painted in the frame whose layout dropped the
@@ -3204,7 +3328,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     for (final item in _laidOutItems()) {
       if (_indexOf(item) != index) continue;
       return item
-          .localToGlobal(Offset(0, _gapBefore(index)), ancestor: list)
+          .localToGlobal(
+            Offset(0, _gapBefore(index) + _userHeaderExtent(index)),
+            ancestor: list,
+          )
           .dy;
     }
     return null;
@@ -3732,17 +3859,29 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   Widget _buildItem(int index) {
     final item = _shownAt(index);
+    final dateDivider = switch (_dateDividerAt(index)) {
+      final date? => DateDivider(date: date),
+      null => null,
+    };
+    final userTime = _buildUserTimeHeader(_userTimeAt(index));
     if (index == _editingIndex) {
-      return AnimatedBuilder(
+      final placeholder = AnimatedBuilder(
         animation: _editorReveal,
         builder: (context, _) =>
             SizedBox(key: _editorPlaceholderKey, height: _editorShownHeight),
+      );
+      if (dateDivider == null && userTime == null) return placeholder;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [?dateDivider, ?userTime, placeholder],
       );
     }
     final row = _rowAt(index);
     final folds = [?row.work, ?row.steps];
     final footer = switch ((
-      _turnFooter(index) ?? _liveFooter(index),
+      _turnFooter(index) ??
+          _liveFooter(index) ??
+          _standaloneAssistantTime(index),
       widget.after?.call(index),
     )) {
       (final footer, null) => footer,
@@ -3758,6 +3897,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         ],
       ),
     };
+    final shownUserTime = row.item ? userTime : null;
     // Folded away (what the turn under way has written showing still).
     if (folds.isEmpty && !row.item) {
       return footer == null
@@ -3808,7 +3948,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     }
     return _selectable(
       index,
-      folds.isEmpty && footer == null
+      dateDivider == null &&
+              folds.isEmpty &&
+              footer == null &&
+              shownUserTime == null
           ? shown!
           // Steps line up on the left, folds' lines too.
           : SizedBox(
@@ -3816,6 +3959,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  ?dateDivider,
+                  ?shownUserTime,
                   if (row.work case StepFold(:final worked?) && final fold) ...[
                     () {
                       final summary = _summaryOf(fold);

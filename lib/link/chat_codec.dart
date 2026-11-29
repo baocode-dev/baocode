@@ -251,6 +251,7 @@ abstract final class ChatCodec {
       'worked': ?item.worked?.inMilliseconds,
       if (item.stopped) 'stopped': true,
       'at': ?item.sentAt?.millisecondsSinceEpoch,
+      'finishedAt': ?item.finishedAt?.millisecondsSinceEpoch,
       'agent': ?item.fromAgent,
       'agentSession': ?switch (item.fromSession) {
         final id? => session(id),
@@ -266,9 +267,10 @@ abstract final class ChatCodec {
     },
     // Without the suggestions in it: a phone's app before them would show
     // their tags.
-    AssistantTextItem(:final text, :final suggestions) => {
+    AssistantTextItem(:final text, :final suggestions, :final at) => {
       't': 'text',
       'text': text,
+      'at': ?at?.millisecondsSinceEpoch,
       if (suggestions.isNotEmpty) 'suggest': suggestions,
     },
     ThinkingItem() => {
@@ -444,6 +446,7 @@ abstract final class ChatCodec {
         worked: duration('worked'),
         stopped: json['stopped'] == true,
         sentAt: time('at'),
+        finishedAt: time('finishedAt'),
         fromAgent: json['agent'] as String?,
         fromSession: json['agentSession'] as String?,
         usage: switch (json['usage']) {
@@ -461,6 +464,7 @@ abstract final class ChatCodec {
           for (final said in json['suggest'] as List? ?? const [])
             if (said is String) said,
         ]),
+        at: time('at'),
       ),
       'thinking' => ThinkingItem(
         text: text('text'),
@@ -588,8 +592,8 @@ abstract final class ChatCodec {
           final num tokens => TurnOutput(
             tokens: tokens.toInt(),
             tokensPerSecond: (json['speed'] as num?)?.toDouble(),
-            estimatedTokensPerSecond:
-                (json['estimatedSpeed'] as num?)?.toDouble(),
+            estimatedTokensPerSecond: (json['estimatedSpeed'] as num?)
+                ?.toDouble(),
           ),
           _ => null,
         },

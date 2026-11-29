@@ -9,6 +9,7 @@ import 'package:flutter/material.dart' hide ColorScheme;
 import '../../chat/chat_keys.dart';
 import '../../chat/chat_width.dart';
 import '../../chat/edit_detail.dart';
+import '../../chat/message_times.dart';
 import '../../chat/reply_scroll.dart';
 import '../../chat/user_message_style.dart';
 import '../../chat/widgets/chat_minimap.dart';
@@ -221,6 +222,11 @@ class AppearanceSettingsPage extends StatelessWidget {
     _keep(SidebarTimes.settingKey, SidebarTimes.setting(on));
   }
 
+  void _selectMessageTimes(bool on) {
+    MessageTimes.shown.value = on;
+    _keep(MessageTimes.settingKey, MessageTimes.setting(on));
+  }
+
   static String elasticityName(
     BuildContext context,
     ChatMinimapElasticity level,
@@ -383,6 +389,7 @@ class AppearanceSettingsPage extends StatelessWidget {
         changes,
         ChatWidth.current,
         UserMessageStyle.current,
+        MessageTimes.shown,
         EditDetail.current,
         ReplyScroll.current,
         ChatMinimap.enabled,
@@ -517,6 +524,12 @@ class AppearanceSettingsPage extends StatelessWidget {
                       ],
                     ]),
                   ),
+                ),
+                SettingsSwitchRow(
+                  label: l10n.appearanceSettingsMessageTimes,
+                  description: l10n.appearanceSettingsMessageTimesDescription,
+                  value: MessageTimes.shown.value,
+                  onChanged: _selectMessageTimes,
                 ),
                 SettingsRow(
                   label: l10n.appearanceSettingsEditDetail,

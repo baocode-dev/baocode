@@ -70,11 +70,13 @@ class ChatItemView extends StatelessWidget {
         :final text,
         fromAgent: final agent?,
         :final fromSession,
+        :final sentAt,
       ) =>
         AgentMessageCard(
           agent: agent,
           text: text,
           session: fromSession,
+          sentAt: sentAt,
           onOpen: onOpen,
         ),
       UserMessageItem(:final text, :final images) => UserMessageBubble(
