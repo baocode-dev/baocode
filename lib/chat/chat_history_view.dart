@@ -556,7 +556,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       images: images,
       root: localRoot,
     );
-    final body = item.fromAgent == null ? encoded : '${item.fromAgent}: $encoded';
+    final body = item.fromAgent == null
+        ? encoded
+        : '${item.fromAgent}: $encoded';
     final l10n = context.l10n;
     return [
       if (row.work case StepFold(:final worked?) && final fold)
@@ -1397,8 +1399,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       ..clear()
       ..addAll(opened);
     final summaries = {
-      for (final MapEntry(key: (kind, start), :value)
-          in _foldSummaries.entries)
+      for (final MapEntry(key: (kind, start), :value) in _foldSummaries.entries)
         (kind, start + count): (
           end: value.end + count,
           first: value.first,
@@ -1459,7 +1460,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     // Still laid out as it was, at its row before.
     final shownRow = shown == null ? null : _rowOf(shown.index);
     // The new rows, estimated.
-    _syncRows();
+    _syncRows(keepView: false);
     var added = 0;
     while (added < _rows.length && _rows[added] < count) {
       added++;
@@ -3644,7 +3645,13 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   /// The rows as the items show now. The list is told of each row come or
   /// gone, so the extents it measured stay with their rows.
-  void _syncRows() {
+  ///
+  /// When rows come or go at or before the first row laid out, the list's
+  /// kept layout offsets no longer match its extent manager (leaving blank
+  /// space or clipped content at the bottom): let them go so it lays out
+  /// anew from the updated extents, keeping the scroll offset steady when
+  /// [keepView] is true.
+  void _syncRows({bool keepView = true}) {
     final rows = [
       for (var index = 0; index < _feed.itemCount; index++)
         if (_hasRow(index)) index,
@@ -3658,19 +3665,46 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         _listController.numberOfItems != before.length) {
       return;
     }
+    final firstLaidOut = switch (_findSliver()?.firstChild) {
+      final child? =>
+        (child.parentData! as SliverMultiBoxAdaptorParentData).index,
+      null => null,
+    };
     var old = 0;
     var row = 0;
+    var shiftedBeforeFirst = false;
+    var deltaBeforeFirst = 0.0;
     while (old < before.length || row < rows.length) {
       if (row == rows.length ||
           (old < before.length && before[old] < rows[row])) {
+        final atOrBeforeFirst = firstLaidOut != null && old <= firstLaidOut;
+        if (atOrBeforeFirst) {
+          shiftedBeforeFirst = true;
+          deltaBeforeFirst -= _listController.extentForIndex(row).$1;
+        }
         _listController.removeItem(row);
         old++;
       } else if (old == before.length || rows[row] < before[old]) {
+        final atOrBeforeFirst = firstLaidOut != null && old <= firstLaidOut;
         _listController.addItem(row);
+        if (atOrBeforeFirst) {
+          shiftedBeforeFirst = true;
+          deltaBeforeFirst += _listController.extentForIndex(row).$1;
+        }
         row++;
       } else {
         old++;
         row++;
+      }
+    }
+    if (!shiftedBeforeFirst || !keepView) return;
+    _forgetRows = true;
+    _listKey.currentContext?.findRenderObject()?.markNeedsLayout();
+    if (_scrollController.hasClients && deltaBeforeFirst != 0) {
+      final position = _scrollController.position;
+      if (position.hasPixels) {
+        final next = math.max(0.0, position.pixels + deltaBeforeFirst);
+        position.correctBy(next - position.pixels);
       }
     }
   }
