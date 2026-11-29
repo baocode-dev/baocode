@@ -12702,7 +12702,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidePanelUsage => '用量';
 
   @override
-  String get ustatKeywords => '用量 统计 调用 令牌 token 缓存 看板 上游 模型';
+  String get ustatKeywords => '用量 统计 调用 token 缓存 看板 上游 模型';
 
   @override
   String get ustatAll => '全部';
@@ -12816,7 +12816,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get ustatTokenReasoning => '推理';
 
   @override
-  String get ustatTotalTokens => '总令牌';
+  String get ustatTotalTokens => '总 token';
 
   @override
   String ustatTokensDetail(String input, String output) {
@@ -12880,7 +12880,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get ustatOverTime => '趋势';
 
   @override
-  String get ustatMetricTokens => '令牌';
+  String get ustatMetricTokens => 'token';
 
   @override
   String get ustatMetricCalls => '调用';
@@ -12918,7 +12918,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get ustatTools => '工具占用';
 
   @override
-  String get ustatToolsDetail => '工具结果带入上下文的令牌（估算）、调用次数与运行时长';
+  String get ustatToolsDetail => '工具结果带入上下文的 token（估算）、调用次数与运行时长';
 
   @override
   String get ustatToolSortTokens => '上下文';
@@ -13100,7 +13100,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get ustatRecordOffDescription =>
-      '开启后会记录每一次模型调用：令牌、缓存、耗时，按对话、子代理、工具细分。';
+      '开启后会记录每一次模型调用：token、缓存、耗时，按对话、子代理、工具细分。';
 
   @override
   String get ustatDetailed => '详细记录';
