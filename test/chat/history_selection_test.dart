@@ -4,14 +4,17 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_feed.dart';
+import 'package:baocode/chat/chat_find.dart' show ChatFindMarks;
 import 'package:baocode/chat/chat_history_view.dart';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/selection/chat_selection.dart';
 import 'package:baocode/chat/composer/composer_draft.dart';
+import 'package:baocode/chat/widgets/code_citation.dart';
 import 'package:baocode/chat/widgets/step_header.dart';
 import 'package:baocode/ide/selection_bubble.dart';
 import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/theme/codicons.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
 /// The conversation's selection, as a test reads it.
@@ -814,6 +817,265 @@ void main() {
         last = pos;
       }
     }
+  });
+
+  testWidgets('a cited file wrapped copies its blank lines, across its '
+      'paragraphs', (tester) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(700, 1600);
+    addTearDown(tester.view.reset);
+    final long = List.filled(40, 'word').join(' ');
+    // Its blank lines in the first of its paragraphs (40 lines each) and
+    // across into the second.
+    final lines = [
+      long,
+      for (var i = 0; i < 36; i++) 'line_$i',
+      'first',
+      '',
+      '',
+      'last',
+    ];
+    final feed = _Feed([
+      const UserMessageItem(text: 'Cite'),
+      AssistantTextItem('```1:${lines.length}:a.txt\n${lines.join('\n')}\n```'),
+    ])..streaming = false;
+    addTearDown(feed.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(body: ChatHistoryView(feed: feed)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tapAt(
+      tester.getTopLeft(find.byType(CodeCitationCard)) + const Offset(20, 40),
+      buttons: kSecondaryMouseButton,
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Word Wrap'));
+    await tester.pumpAndSettle();
+
+    final code = tester
+        .renderObjectList<RenderParagraph>(
+          find.descendant(
+            of: find.byType(ChatFindMarks),
+            matching: find.byType(RichText),
+          ),
+        )
+        .where((paragraph) => paragraph.text.toPlainText().contains('line_0'))
+        .toList();
+    final first = code.single;
+    final second = tester.renderObject<RenderParagraph>(
+      find.byWidgetPredicate(
+        (w) => w is RichText && w.text.toPlainText() == 'last',
+      ),
+    );
+    Offset at(RenderParagraph paragraph, int offset) => paragraph.localToGlobal(
+      paragraph.getOffsetForCaret(TextPosition(offset: offset), Rect.zero),
+    );
+    final mouse = await tester.startGesture(
+      at(first, first.text.toPlainText().indexOf('first')) +
+          const Offset(0.5, 4),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    await mouse.moveTo(at(second, 'last'.length) + const Offset(-0.5, 4));
+    await tester.pump();
+    await mouse.up();
+    await tester.pump();
+    final controller = tester
+        .renderObject<RenderChatSelectionItem>(
+          find.byType(ChatSelectionItem).first,
+        )
+        .controller;
+    expect(controller.selectedText(), 'first\n\n\nlast');
+  });
+
+  testWidgets('right-clicking overflowing code blocks and tables in chat '
+      'offers Word Wrap alongside Copy and Select All without breaking '
+      'selection', (tester) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(700, 1200);
+    addTearDown(tester.view.reset);
+
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+
+    final long = List.filled(40, 'word').join(' ');
+    final feed = _Feed([
+      const UserMessageItem(text: 'Show'),
+      AssistantTextItem(
+        '```sh\necho hi\n```\n\n'
+        '```sh\nalpha $long\n```\n\n'
+        '| a | b |\n| --- | --- |\n| 1 | 2 |\n\n'
+        '| col1 | col2 |\n| --- | --- |\n| $long | $long |\n',
+      ),
+    ])..streaming = false;
+    addTearDown(feed.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(body: ChatHistoryView(feed: feed)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Codicons.wordWrap), findsNothing);
+
+    Future<void> rightClick(Offset at) async {
+      await tester.tapAt(
+        at,
+        buttons: kSecondaryMouseButton,
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+    }
+
+    ScrollPosition sideways(Finder of) => tester
+        .stateList<ScrollableState>(
+          find.descendant(of: of, matching: find.byType(Scrollable)),
+        )
+        .singleWhere((scroll) => scroll.position.axis == Axis.horizontal)
+        .position;
+
+    // 1. Short code block & short table do not offer Word Wrap.
+    final shortCode = find.byType(MarkdownCodeBlock).first;
+    await rightClick(tester.getTopLeft(shortCode) + const Offset(20, 35));
+    expect(find.text('Copy'), findsOneWidget);
+    expect(find.text('Select All'), findsOneWidget);
+    expect(find.text('Word Wrap'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    final shortTable = find.byType(Table).first;
+    await rightClick(tester.getTopLeft(shortTable) + const Offset(15, 10));
+    expect(find.text('Copy'), findsOneWidget);
+    expect(find.text('Select All'), findsOneWidget);
+    expect(find.text('Word Wrap'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    // 2. Overflowing code block: Word Wrap appears alongside Copy & Select All.
+    final wideCode = find.byType(MarkdownCodeBlock).last;
+    expect(sideways(wideCode).maxScrollExtent, greaterThan(0));
+    final codePoint = tester.getTopLeft(wideCode) + const Offset(20, 40);
+    await rightClick(codePoint);
+    expect(find.text('Copy'), findsOneWidget);
+    expect(find.text('Select All'), findsOneWidget);
+    expect(find.text('Word Wrap'), findsOneWidget);
+    expect(find.byIcon(Codicons.menuSelection), findsNothing);
+
+    // Toggle Word Wrap ON.
+    await tester.tap(find.text('Word Wrap'));
+    await tester.pumpAndSettle();
+    expect(sideways(wideCode).maxScrollExtent, 0);
+
+    // Drag-select "alpha" inside the wrapped code block, toggle wrap OFF,
+    // verify selection survives and right-click Copy copies "alpha".
+    final paragraph = tester.renderObject<RenderParagraph>(
+      find.descendant(of: wideCode, matching: find.byType(RichText)).last,
+    );
+    Offset at(int offset) => paragraph.localToGlobal(
+      paragraph.getOffsetForCaret(TextPosition(offset: offset), Rect.zero),
+    );
+    final mouse = await tester.startGesture(
+      at(0) + const Offset(0.5, 4),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    await mouse.moveTo(at('alpha'.length) + const Offset(-0.5, 4));
+    await tester.pump();
+    await mouse.up();
+    await tester.pump();
+
+    final controller = tester
+        .renderObject<RenderChatSelectionItem>(
+          find.byType(ChatSelectionItem).first,
+        )
+        .controller;
+    expect(controller.selectedText(), 'alpha');
+
+    await rightClick(codePoint);
+    expect(find.text('Copy'), findsOneWidget);
+    expect(find.text('Word Wrap'), findsOneWidget);
+    expect(find.byIcon(Codicons.menuSelection), findsOneWidget);
+    await tester.tap(find.text('Word Wrap'));
+    await tester.pumpAndSettle();
+    expect(sideways(wideCode).maxScrollExtent, greaterThan(0));
+    expect(controller.selectedText(), 'alpha');
+
+    await rightClick(codePoint);
+    await tester.tap(find.text('Copy'));
+    await tester.pumpAndSettle();
+    expect(copied, 'alpha');
+
+    // 3. Overflowing table: Word Wrap appears alongside Copy & Select All.
+    final wideTable = find.byType(Table).last;
+    expect(
+      sideways(
+        find
+            .ancestor(
+              of: wideTable,
+              matching: find.byType(SingleChildScrollView),
+            )
+            .first,
+      ).maxScrollExtent,
+      greaterThan(0),
+    );
+    final tablePoint = tester.getTopLeft(wideTable) + const Offset(20, 15);
+    await rightClick(tablePoint);
+    expect(find.text('Copy'), findsOneWidget);
+    expect(find.text('Select All'), findsOneWidget);
+    expect(find.text('Word Wrap'), findsOneWidget);
+    expect(find.byIcon(Codicons.menuSelection), findsNothing);
+
+    await tester.tap(find.text('Word Wrap'));
+    await tester.pumpAndSettle();
+    expect(
+      sideways(
+        find
+            .ancestor(
+              of: wideTable,
+              matching: find.byType(SingleChildScrollView),
+            )
+            .first,
+      ).maxScrollExtent,
+      0,
+    );
+
+    await rightClick(tablePoint);
+    expect(find.byIcon(Codicons.menuSelection), findsOneWidget);
+    await tester.tap(find.text('Word Wrap'));
+    await tester.pumpAndSettle();
+    expect(
+      sideways(
+        find
+            .ancestor(
+              of: wideTable,
+              matching: find.byType(SingleChildScrollView),
+            )
+            .first,
+      ).maxScrollExtent,
+      greaterThan(0),
+    );
   });
 
   testWidgets('a selection in a long reply holds its text as the reply\'s '
