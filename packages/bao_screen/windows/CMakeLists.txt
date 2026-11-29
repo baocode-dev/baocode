@@ -20,8 +20,28 @@ list(APPEND PLUGIN_SOURCES
   "mf_h264_encoder.h"
   "mf_h264_decoder.cpp"
   "mf_h264_decoder.h"
+  "vdd_client.cpp"
+  "vdd_client.h"
   "win_input.cpp"
   "win_input.h"
+)
+
+add_executable(baocode-vdd-helper WIN32
+  "vdd_helper.cpp"
+)
+apply_standard_settings(baocode-vdd-helper)
+target_compile_definitions(baocode-vdd-helper PRIVATE
+  NOMINMAX
+  WIN32_LEAN_AND_MEAN
+)
+target_link_options(baocode-vdd-helper PRIVATE "/ENTRY:wmainCRTStartup")
+target_link_libraries(baocode-vdd-helper PRIVATE
+  advapi32
+  cfgmgr32
+  crypt32
+  newdev
+  setupapi
+  wintrust
 )
 
 add_library(${PLUGIN_NAME} SHARED
@@ -29,6 +49,7 @@ add_library(${PLUGIN_NAME} SHARED
   "bao_screen_plugin_c_api.cpp"
   ${PLUGIN_SOURCES}
 )
+add_dependencies(${PLUGIN_NAME} baocode-vdd-helper)
 
 apply_standard_settings(${PLUGIN_NAME})
 
@@ -46,11 +67,13 @@ target_include_directories(${PLUGIN_NAME} INTERFACE
 target_link_libraries(${PLUGIN_NAME} PRIVATE
   flutter
   flutter_wrapper_plugin
+  cfgmgr32
   d3d11
   dxgi
   mfplat
   mfuuid
   mf
+  setupapi
   wmcodecdspuuid
   strmiids
   ole32
@@ -61,6 +84,6 @@ target_link_libraries(${PLUGIN_NAME} PRIVATE
 )
 
 set(bao_screen_bundled_libraries
-  ""
+  "$<TARGET_FILE:baocode-vdd-helper>"
   PARENT_SCOPE
 )

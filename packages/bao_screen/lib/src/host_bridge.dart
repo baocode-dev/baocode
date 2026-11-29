@@ -85,6 +85,27 @@ abstract class BaoScreenHost {
   /// Writes plain UTF-8 text to the host system clipboard.
   Future<bool> writeClipboard(String text);
 
+  /// Queries the status of the managed headless virtual display driver.
+  /// Platforms without managed virtual display support return
+  /// [VirtualDisplayStatus.unsupported].
+  Future<VirtualDisplayStatus> getVirtualDisplayStatus() async =>
+      VirtualDisplayStatus.unsupported;
+
+  /// Installs the signed virtual display driver from [driverDir] and registers
+  /// the local auto-toggle service (triggers a one-time UAC prompt on Windows).
+  Future<VirtualDisplayActionResult> installVirtualDisplay({
+    required String driverDir,
+  }) async => VirtualDisplayActionResult.unsupported;
+
+  /// Uninstalls the managed virtual display driver and auto-toggle service.
+  Future<VirtualDisplayActionResult> uninstallVirtualDisplay() async =>
+      VirtualDisplayActionResult.unsupported;
+
+  /// Enables or disables the installed virtual display via the local service.
+  Future<VirtualDisplayActionResult> setVirtualDisplayEnabled(
+    bool enabled,
+  ) async => VirtualDisplayActionResult.unsupported;
+
   /// Releases channel listeners and closes the [frames] stream.
   Future<void> dispose();
 }
@@ -352,6 +373,79 @@ class MethodChannelBaoScreenHost extends BaoScreenHost {
       return result ?? false;
     } on MissingPluginException {
       return false;
+    }
+  }
+
+  @override
+  Future<VirtualDisplayStatus> getVirtualDisplayStatus() async {
+    try {
+      final result = await _control.invokeMapMethod<Object?, Object?>(
+        'getVirtualDisplayStatus',
+      );
+      if (result == null) return VirtualDisplayStatus.unsupported;
+      return VirtualDisplayStatus.fromMap(result);
+    } on MissingPluginException {
+      return VirtualDisplayStatus.unsupported;
+    }
+  }
+
+  @override
+  Future<VirtualDisplayActionResult> installVirtualDisplay({
+    required String driverDir,
+  }) async {
+    try {
+      final result = await _control.invokeMapMethod<Object?, Object?>(
+        'installVirtualDisplay',
+        {'driverDir': driverDir},
+      );
+      if (result == null) {
+        return const VirtualDisplayActionResult(
+          ok: false,
+          error: 'null_response',
+        );
+      }
+      return VirtualDisplayActionResult.fromMap(result);
+    } on MissingPluginException {
+      return VirtualDisplayActionResult.unsupported;
+    }
+  }
+
+  @override
+  Future<VirtualDisplayActionResult> uninstallVirtualDisplay() async {
+    try {
+      final result = await _control.invokeMapMethod<Object?, Object?>(
+        'uninstallVirtualDisplay',
+      );
+      if (result == null) {
+        return const VirtualDisplayActionResult(
+          ok: false,
+          error: 'null_response',
+        );
+      }
+      return VirtualDisplayActionResult.fromMap(result);
+    } on MissingPluginException {
+      return VirtualDisplayActionResult.unsupported;
+    }
+  }
+
+  @override
+  Future<VirtualDisplayActionResult> setVirtualDisplayEnabled(
+    bool enabled,
+  ) async {
+    try {
+      final result = await _control.invokeMapMethod<Object?, Object?>(
+        'setVirtualDisplayEnabled',
+        {'enabled': enabled},
+      );
+      if (result == null) {
+        return const VirtualDisplayActionResult(
+          ok: false,
+          error: 'null_response',
+        );
+      }
+      return VirtualDisplayActionResult.fromMap(result);
+    } on MissingPluginException {
+      return VirtualDisplayActionResult.unsupported;
     }
   }
 

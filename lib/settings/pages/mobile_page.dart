@@ -62,6 +62,9 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
     if (AppPlatform.isMacOS) {
       unawaited(_host.screenHost.refreshPermissions());
     }
+    if (AppPlatform.isWindows) {
+      unawaited(_host.screenHost.refreshVirtualDisplayStatus());
+    }
     _ticker = Timer.periodic(const Duration(seconds: 15), (_) {
       if (_host.offer != null || _host.phones.any(_connected)) setState(() {});
     });
@@ -73,6 +76,9 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && AppPlatform.isMacOS) {
       unawaited(_host.screenHost.refreshPermissions());
+    }
+    if (state == AppLifecycleState.resumed && AppPlatform.isWindows) {
+      unawaited(_host.screenHost.refreshVirtualDisplayStatus());
     }
   }
 
@@ -620,6 +626,100 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
           kind: ScreenPermissionKind.input,
         ),
       ],
+      if (AppPlatform.isWindows) ..._windowsVirtualDisplayRows(l10n),
+    ];
+  }
+
+  List<Widget> _windowsVirtualDisplayRows(AppLocalizations l10n) {
+    final host = _host;
+    final screenHost = host.screenHost;
+    final status = screenHost.virtualDisplayStatus;
+    final busy = screenHost.virtualDisplayBusy;
+    final err = screenHost.virtualDisplayError;
+    final ready = status?.readyForAutoToggle ?? false;
+    final installedOnly = (status?.installed ?? false) && !ready;
+
+    if (!ready) {
+      final desc = err != null && err.isNotEmpty
+          ? l10n.mobileScreenVirtualDisplayError(err)
+          : l10n.mobileScreenVirtualDisplayDescription;
+      return [
+        SettingsRow(
+          label: l10n.mobileScreenVirtualDisplay,
+          description: desc,
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IdeButton(
+                label: busy
+                    ? l10n.mobileScreenVirtualDisplayInstalling
+                    : (installedOnly
+                          ? l10n.mobileScreenVirtualDisplayRepair
+                          : l10n.mobileScreenVirtualDisplayInstall),
+                icon: Codicons.vm,
+                secondary: !installedOnly,
+                onPressed: busy
+                    ? null
+                    : () => unawaited(screenHost.installVirtualDisplay()),
+              ),
+              if (installedOnly) ...[
+                const SizedBox(width: 6),
+                IdeButton(
+                  label: l10n.mobileScreenVirtualDisplayUninstall,
+                  secondary: true,
+                  onPressed: busy
+                      ? null
+                      : () => unawaited(screenHost.uninstallVirtualDisplay()),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ];
+    }
+
+    final enabledNow = status?.enabled ?? false;
+    final statusLabel = enabledNow
+        ? l10n.mobileScreenVirtualDisplayActive
+        : l10n.mobileScreenVirtualDisplayStandby;
+    final desc = err != null && err.isNotEmpty
+        ? l10n.mobileScreenVirtualDisplayError(err)
+        : '${l10n.mobileScreenVirtualDisplayDescription} ($statusLabel)';
+
+    return [
+      SettingsSwitchRow(
+        label: l10n.mobileScreenVirtualDisplay,
+        description: desc,
+        value: host.autoVirtualDisplay,
+        enabled: host.allowScreenView && !busy,
+        onChanged: host.setAutoVirtualDisplay,
+      ),
+      SettingsRow(
+        label: l10n.mobileScreenVirtualDisplay,
+        description: statusLabel,
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IdeButton(
+              label: busy
+                  ? l10n.mobileScreenVirtualDisplayUninstalling
+                  : l10n.mobileScreenVirtualDisplayUninstall,
+              secondary: true,
+              onPressed: busy
+                  ? null
+                  : () => unawaited(screenHost.uninstallVirtualDisplay()),
+            ),
+            const SizedBox(width: 6),
+            IdeActionButton(
+              icon: Codicons.refresh,
+              tooltip: l10n.mobileScreenRefreshPermissions,
+              onPressed: busy
+                  ? null
+                  : () => unawaited(screenHost.refreshVirtualDisplayStatus()),
+            ),
+          ],
+        ),
+      ),
     ];
   }
 

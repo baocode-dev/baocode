@@ -9442,6 +9442,23 @@
   "mobileScreenPermissionInput": "Accessibility Permission",
   "mobileScreenPermissionInputMissing": "Required by macOS to control the mouse and keyboard remotely.",
   "mobileScreenPermissionGranted": "Granted",
+  "mobileScreenVirtualDisplay": "Headless Virtual Display",
+  "mobileScreenVirtualDisplayDescription": "Automatically enables a virtual monitor when this Windows PC has no physical display connected, and disables it once remote viewing ends.",
+  "mobileScreenVirtualDisplayInstall": "Install",
+  "mobileScreenVirtualDisplayInstalling": "Installing...",
+  "mobileScreenVirtualDisplayRepair": "Reinstall Service",
+  "mobileScreenVirtualDisplayUninstall": "Uninstall",
+  "mobileScreenVirtualDisplayUninstalling": "Uninstalling...",
+  "mobileScreenVirtualDisplayActive": "Active",
+  "mobileScreenVirtualDisplayStandby": "Standby",
+  "mobileScreenVirtualDisplayError": "Virtual display action failed: {error}",
+  "@mobileScreenVirtualDisplayError": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
   "mobileScreenOpenSettings": "Open System Settings",
   "mobileScreenRefreshPermissions": "Refresh Permissions",
   "mobileScreenBannerViewing": "{device} is viewing your screen",

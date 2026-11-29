@@ -75,6 +75,8 @@ const _required = [
   // installer's keys point the browsers to (windows/BrowserBridge).
   'baocode-browser-host.exe',
   'dev.baocode.browser.json',
+  // The headless virtual display helper & service (packages/bao_screen/windows).
+  'baocode-vdd-helper.exe',
   // What writes down a fast fail (windows/wer), which the app registers.
   'baocode_wer.dll',
   // The VC++ runtime, carried rather than taken from System32, which may

@@ -53,6 +53,57 @@ class _FakeBaoScreenHost extends BaoScreenHost {
   final List<Uint8List> injectedInputs = [];
   final List<ScreenPermissionKind> openedSettings = [];
 
+  VirtualDisplayStatus virtualDisplayStatus = VirtualDisplayStatus.unsupported;
+  final List<bool> virtualDisplayToggleCalls = [];
+  final List<String> virtualDisplayInstallDirs = [];
+  int virtualDisplayUninstallCalls = 0;
+  void Function(bool enabled)? onSetVirtualDisplayEnabled;
+
+  @override
+  Future<VirtualDisplayStatus> getVirtualDisplayStatus() async =>
+      virtualDisplayStatus;
+
+  @override
+  Future<VirtualDisplayActionResult> installVirtualDisplay({
+    required String driverDir,
+  }) async {
+    virtualDisplayInstallDirs.add(driverDir);
+    virtualDisplayStatus = const VirtualDisplayStatus(
+      supported: true,
+      installed: true,
+      serviceRunning: true,
+      enabled: false,
+    );
+    return const VirtualDisplayActionResult(ok: true);
+  }
+
+  @override
+  Future<VirtualDisplayActionResult> uninstallVirtualDisplay() async {
+    virtualDisplayUninstallCalls++;
+    virtualDisplayStatus = const VirtualDisplayStatus(
+      supported: true,
+      installed: false,
+      serviceRunning: false,
+      enabled: false,
+    );
+    return const VirtualDisplayActionResult(ok: true);
+  }
+
+  @override
+  Future<VirtualDisplayActionResult> setVirtualDisplayEnabled(
+    bool enabled,
+  ) async {
+    virtualDisplayToggleCalls.add(enabled);
+    virtualDisplayStatus = VirtualDisplayStatus(
+      supported: true,
+      installed: virtualDisplayStatus.installed,
+      serviceRunning: virtualDisplayStatus.serviceRunning,
+      enabled: enabled,
+    );
+    onSetVirtualDisplayEnabled?.call(enabled);
+    return const VirtualDisplayActionResult(ok: true);
+  }
+
   @override
   Stream<EncodedVideoFrame> get frames => framesController.stream;
 
@@ -867,4 +918,131 @@ void main() {
     await pumpEventQueue();
     expect(host.injectedInputs, hasLength(2));
   });
+
+  test(
+    'throws noDisplay when headless and virtual display is unavailable',
+    () async {
+      final host = _FakeBaoScreenHost()..displays = const [];
+      final service = ScreenHostService(host: host)..setAllowView(true);
+      addTearDown(() async {
+        service.dispose();
+        await host.dispose();
+      });
+
+      final (client, server, _, _) = await _peerPair();
+      addTearDown(() async {
+        await client.close();
+        await server.close();
+      });
+
+      server.onChannel = (method, params, channel) =>
+          service.handleChannel(server, 'iPhone', params, channel);
+
+      await expectLater(
+        client.openChannel(LinkMethods.screenStream, {'mode': 'preview'}),
+        throwsA(
+          isA<LinkRemoteException>().having((e) => e.code, 'code', 'noDisplay'),
+        ),
+      );
+      expect(host.virtualDisplayToggleCalls, isEmpty);
+    },
+  );
+
+  test('auto-enables virtual display when headless and disables after session ends', () async {
+    final host = _FakeBaoScreenHost()
+      ..displays = const []
+      ..virtualDisplayStatus = const VirtualDisplayStatus(
+        supported: true,
+        installed: true,
+        serviceRunning: true,
+        enabled: false,
+      );
+    host.onSetVirtualDisplayEnabled = (enabled) {
+      host.displays = enabled
+          ? const [
+              ScreenDisplay(
+                id: 9,
+                name: 'Generic Monitor (VDD by MTT)',
+                width: 1920,
+                height: 1080,
+                primary: true,
+                active: true,
+              ),
+            ]
+          : const [];
+    };
+
+    final service = ScreenHostService(
+      host: host,
+      virtualDisplayPollInterval: const Duration(milliseconds: 5),
+      virtualDisplayReadyTimeout: const Duration(milliseconds: 200),
+      virtualDisplayIdleDisableDelay: const Duration(milliseconds: 20),
+    )..setAllowView(true);
+    addTearDown(() async {
+      service.dispose();
+      await host.dispose();
+    });
+
+    final (client, server, _, _) = await _peerPair();
+    addTearDown(() async {
+      await client.close();
+      await server.close();
+    });
+
+    server.onChannel = (method, params, channel) =>
+        service.handleChannel(server, 'iPhone', params, channel);
+
+    final channel = await client.openChannel(LinkMethods.screenStream, {
+      'mode': 'control',
+    });
+    expect(host.virtualDisplayToggleCalls, [true]);
+    expect(service.virtualDisplayOwned, isTrue);
+    expect(host.startCalls.single['displayId'], 9);
+
+    // Closing the session schedules automatic disable after idle delay.
+    await channel.close();
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+
+    expect(host.virtualDisplayToggleCalls, [true, false]);
+    expect(service.virtualDisplayOwned, isFalse);
+  });
+
+  test(
+    'does not touch virtual display when a physical monitor is already present',
+    () async {
+      final host = _FakeBaoScreenHost()
+        ..virtualDisplayStatus = const VirtualDisplayStatus(
+          supported: true,
+          installed: true,
+          serviceRunning: true,
+          enabled: false,
+        );
+      final service = ScreenHostService(
+        host: host,
+        virtualDisplayIdleDisableDelay: const Duration(milliseconds: 10),
+      )..setAllowView(true);
+      addTearDown(() async {
+        service.dispose();
+        await host.dispose();
+      });
+
+      final (client, server, _, _) = await _peerPair();
+      addTearDown(() async {
+        await client.close();
+        await server.close();
+      });
+
+      server.onChannel = (method, params, channel) =>
+          service.handleChannel(server, 'iPhone', params, channel);
+
+      final channel = await client.openChannel(LinkMethods.screenStream, {
+        'mode': 'preview',
+      });
+      await channel.close();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      expect(host.virtualDisplayToggleCalls, isEmpty);
+      expect(service.virtualDisplayOwned, isFalse);
+    },
+  );
 }

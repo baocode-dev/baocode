@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -19,6 +20,7 @@
 
 #include "dxgi_capture.h"
 #include "mf_h264_decoder.h"
+#include "vdd_client.h"
 #include "win_input.h"
 
 namespace bao_screen {
@@ -59,6 +61,16 @@ class BaoScreenPlugin : public flutter::Plugin {
 
   void PostEncodedFrameToUiThread(std::vector<uint8_t> packet, bool is_idr);
   void DrainEncodedFramesOnUiThread();
+  struct UiDispatchState {
+    std::mutex mutex;
+    bool alive = true;
+    HWND msg_hwnd = nullptr;
+    std::deque<std::function<void()>> callbacks;
+  };
+
+  static void PostUiCallback(const std::shared_ptr<UiDispatchState>& dispatch,
+                             std::function<void()> fn);
+  void DrainUiCallbacksOnUiThread();
 
   bool CreateMessageWindow();
   void DestroyMessageWindow();
@@ -89,6 +101,8 @@ class BaoScreenPlugin : public flutter::Plugin {
       control_channel_;
 
   HWND msg_hwnd_ = nullptr;
+  std::shared_ptr<UiDispatchState> ui_dispatch_ =
+      std::make_shared<UiDispatchState>();
   std::mutex queue_mutex_;
   std::deque<std::vector<uint8_t>> pending_frames_;
 
