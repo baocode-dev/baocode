@@ -42,6 +42,7 @@ target_link_libraries(baocode-vdd-helper PRIVATE
   newdev
   setupapi
   wintrust
+  wtsapi32
 )
 
 add_library(${PLUGIN_NAME} SHARED
@@ -81,6 +82,7 @@ target_link_libraries(${PLUGIN_NAME} PRIVATE
   gdi32
   user32
   shell32
+  wtsapi32
 )
 
 set(bao_screen_bundled_libraries

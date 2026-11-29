@@ -1,5 +1,7 @@
 #include "dxgi_capture.h"
 
+#include <wtsapi32.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -84,6 +86,21 @@ inline uint8_t ClampU8(int v) {
 
 bool IsRemoteSession() { return GetSystemMetrics(SM_REMOTESESSION) != 0; }
 
+bool IsSessionDisconnected() {
+  LPWSTR buf = nullptr;
+  DWORD bytes = 0;
+  if (!WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE,
+                                   WTS_CURRENT_SESSION, WTSConnectState, &buf,
+                                   &bytes) ||
+      !buf || bytes < sizeof(WTS_CONNECTSTATE_CLASS)) {
+    if (buf) WTSFreeMemory(buf);
+    return false;
+  }
+  const auto state = *reinterpret_cast<const WTS_CONNECTSTATE_CLASS*>(buf);
+  WTSFreeMemory(buf);
+  return state == WTSDisconnected;
+}
+
 struct GdiMonitorEnumContext {
   std::vector<WinDisplayInfo>* displays = nullptr;
   HMONITOR active_monitor = nullptr;
@@ -154,7 +171,9 @@ void EnsureOneActiveDisplay(std::vector<WinDisplayInfo>* displays,
   (*displays)[0].active = true;
 }
 
-std::vector<WinDisplayInfo> EnumerateDisplaysViaGdi(HWND active_hwnd) {
+std::vector<WinDisplayInfo> EnumerateDisplaysViaGdi(
+    HWND active_hwnd,
+    bool allow_primary_fallback) {
   std::vector<WinDisplayInfo> displays;
   GdiMonitorEnumContext ctx;
   ctx.displays = &displays;
@@ -166,7 +185,7 @@ std::vector<WinDisplayInfo> EnumerateDisplaysViaGdi(HWND active_hwnd) {
   EnumDisplayMonitors(nullptr, nullptr, EnumMonitorProc,
                       reinterpret_cast<LPARAM>(&ctx));
 
-  if (displays.empty()) {
+  if (displays.empty() && allow_primary_fallback) {
     const int32_t sw = GetSystemMetrics(SM_CXSCREEN);
     const int32_t sh = GetSystemMetrics(SM_CYSCREEN);
     if (sw > 0 && sh > 0) {
@@ -193,17 +212,31 @@ std::vector<WinDisplayInfo> EnumerateDisplaysViaGdi(HWND active_hwnd) {
 }  // namespace
 
 std::vector<WinDisplayInfo> EnumerateDisplays(HWND active_hwnd) {
-  // In RDP sessions, never probe DXGI/D3D11 — use Win32 EnumDisplayMonitors
-  // and GDI BitBlt capture so RDP's own GPU encoder is never disturbed.
+  // A disconnected session (e.g. after closing an RDP window) has no active
+  // desktop compositor -- GDI BitBlt would only return solid black frames.
+  // Report 0 displays so the virtual display manager can reattach the session
+  // to console or surface a clear noDisplay error.
+  if (IsSessionDisconnected()) {
+    return {};
+  }
+
+  // In active RDP sessions, never probe DXGI/D3D11 — use Win32
+  // EnumDisplayMonitors and GDI BitBlt capture so RDP's own GPU encoder is
+  // never disturbed.
   if (IsRemoteSession()) {
-    return EnumerateDisplaysViaGdi(active_hwnd);
+    return EnumerateDisplaysViaGdi(active_hwnd,
+                                   /*allow_primary_fallback=*/true);
   }
 
   std::vector<WinDisplayInfo> displays;
 
   ComPtr<IDXGIFactory1> factory;
   if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) {
-    return EnumerateDisplaysViaGdi(active_hwnd);
+    if (GetSystemMetrics(SM_CMONITORS) <= 0) {
+      return {};
+    }
+    return EnumerateDisplaysViaGdi(active_hwnd,
+                                   /*allow_primary_fallback=*/false);
   }
 
   HMONITOR active_monitor = nullptr;
@@ -282,7 +315,11 @@ std::vector<WinDisplayInfo> EnumerateDisplays(HWND active_hwnd) {
   }
 
   if (displays.empty()) {
-    return EnumerateDisplaysViaGdi(active_hwnd);
+    // On a non-RDP console session, a healthy DXGI factory reporting 0
+    // attached outputs means the machine is headless (no physical or virtual
+    // monitor). Do not fabricate a GDI display here so the virtual display
+    // manager can enable MttVDD or surface a clean noDisplay error.
+    return {};
   }
 
   EnsureOneActiveDisplay(&displays, any_active);
