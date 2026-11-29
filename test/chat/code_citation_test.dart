@@ -395,6 +395,19 @@ void main() {}
       );
       await pumpMarkdown(tester, '> A **demo** plan.\n>\n> Not run.');
       expect(find.byType(MarkdownQuoteBlock), findsOneWidget);
+      final quoteContainer = tester.widget<Container>(
+        find
+            .descendant(
+              of: find.byType(MarkdownQuoteBlock),
+              matching: find.byWidgetPredicate(
+                (w) => w is Container && w.decoration is BoxDecoration,
+              ),
+            )
+            .first,
+      );
+      final decoration = quoteContainer.decoration! as BoxDecoration;
+      expect(decoration.color, isNull);
+      expect(decoration.border, isNotNull);
       await tester.tap(find.byIcon(Codicons.copy));
       await tester.pump();
       expect(copied, 'A demo plan.\n\nNot run.');

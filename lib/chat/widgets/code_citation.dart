@@ -230,8 +230,8 @@ class MarkdownCodeBlock extends StatelessWidget {
       _CodeCard(code: code, language: language, onPreview: onPreview);
 }
 
-/// A markdown quote, as a plain code block's card: its [child] (the quote
-/// rendered) in it, the copy button over its corner copying [text].
+/// A markdown quote, outlined without a fill: its [child] (the quote rendered)
+/// in it, the copy button over its corner copying [text].
 class MarkdownQuoteBlock extends StatefulWidget {
   const MarkdownQuoteBlock({
     super.key,
@@ -269,13 +269,12 @@ class _MarkdownQuoteBlockState extends State<MarkdownQuoteBlock> {
   @override
   Widget build(BuildContext context) {
     final colors = themeColors;
-    final background = colors['textCodeBlock.background'];
     return MouseRegion(
+      hitTestBehavior: HitTestBehavior.translucent,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: Container(
         decoration: BoxDecoration(
-          color: background,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(color: colors['chat.requestBorder']),
         ),

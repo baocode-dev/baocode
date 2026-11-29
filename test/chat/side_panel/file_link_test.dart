@@ -1,3 +1,4 @@
+import 'package:bao_remote/acp.dart' show AgyLaunchOptions;
 import 'package:baocode/chat/side_panel/file_link.dart';
 import 'package:baocode/chat/widgets/markdown_view.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
@@ -344,6 +345,10 @@ see also `pubspec.yaml` and [the site](https://baocode.dev).
     expect(prompt, contains(ClaudeLaunch.formatting));
     expect(ClaudeLaunch.fileLinks, contains('#L42-L58'));
     expect(ClaudeLaunch.formatting, contains(r'\(...\)'));
+    expect(
+      ClaudeLaunch.appendedSystemPrompt,
+      AgyLaunchOptions.defaultAppendedSystemPrompt,
+    );
     // Its examples parse as it asks them to be written.
     expect(
       FileLink.parseHref('/absolute/path/to/file#L42'),
