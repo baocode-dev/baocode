@@ -568,6 +568,9 @@ class ClaudeCodeKernel
   int _contextWindow = 200000;
   bool _contextReported = false;
 
+  /// The window last emitted in [UsageReported]; null before any.
+  int? _reportedWindow;
+
   /// What filled the context as last counted (`get_context_usage`): the
   /// Claude plan's calls' makeup, which no proxy sees.
   ContextDetail? _contextDetail;
@@ -664,9 +667,10 @@ class ClaudeCodeKernel
   }
 
   /// What a process started now is on: the provider, the model as it is
-  /// asked for, and the effort. A model of a provider gone falls back to
-  /// the CLI's.
-  ({String provider, String? model, String? effort}) get _launchTarget {
+  /// asked for, the effort, and the context window. A model of a provider
+  /// gone falls back to the CLI's.
+  ({String provider, String? model, String? effort, int? window})
+  get _launchTarget {
     final custom = _custom;
     final effort = switch (custom) {
       (_, final info) => _effortFor(info),
@@ -685,6 +689,7 @@ class ClaudeCodeKernel
         null => _model,
       },
       effort: effort,
+      window: _autocompact,
     );
   }
 
@@ -699,7 +704,7 @@ class ClaudeCodeKernel
       // the model's window.
       final custom = _custom;
       final target = _launchTarget;
-      final (:model, :effort, provider: _) = target;
+      final (:model, :effort, provider: _, window: _) = target;
       // Through the proxy, the effort goes with the model's name; to
       // Anthropic's API, as Claude Code's own, if it is one of its.
       final direct = custom == null || !custom.$1.protocolOf(custom.$2).proxied;
@@ -868,6 +873,7 @@ class ClaudeCodeKernel
             .request('rename_session', {'title': title, 'source': 'host'})
             .catchError((_) => const <String, Object?>{});
       }
+      _syncContextWindow();
       unawaited(_refreshContext(completed: _onAgy));
     } on ClaudeUnavailable catch (error) {
       _fail(
@@ -1024,22 +1030,21 @@ class ClaudeCodeKernel
     _setHealth(KernelHealth.idle);
   }
 
-  /// Stops the process if another [_window] was picked since it started,
-  /// for the next message to start it again on the same session: the CLI
-  /// compacts where it was told at start, whatever it is told after. Done
-  /// only as a message is sent, so a pick leaves the conversation be.
+  /// Stops the process if another [_window], provider, or setup was picked
+  /// since it started, for the next message to start it again on the same
+  /// session: the CLI compacts where it was told at start, whatever it is
+  /// told after. Done only as a message is sent while idle, so a pick leaves
+  /// the conversation be.
   ///
-  /// So is another provider, or one whose setup changed: the session goes
-  /// on, resumed, on it. That even with tasks at work in the background
-  /// (a server it started), which end with the process, or the CLI still
-  /// saying it is at work past its turn: the user agreed to the restart,
-  /// and the message is not for the provider before. So too a model the
-  /// CLI refused ([_modelRefused]): the message is for the one picked.
+  /// That even with tasks at work in the background (a server it started),
+  /// which end with the process, or the CLI still saying it is at work past
+  /// its turn: the turn is done, and the message is for the provider and
+  /// window picked now. So too a model the CLI refused ([_modelRefused]):
+  /// the message is for the one picked.
   void _applyWindow() {
     if (!_running) return;
     final otherModel = _providerKey != _launchedProvider || _modelRefused;
     if (!otherModel && _autocompact == _launchedWindow) return;
-    if (!otherModel && _busy) return;
     _teardown();
     _translator.endTasks();
     _setHealth(KernelHealth.idle);
@@ -2948,13 +2953,12 @@ class ClaudeCodeKernel
     _resultsReading++;
     final meta = message['compact_metadata'];
     if (meta is Map && meta['post_tokens'] is int) {
+      final window = contextWindow;
+      _reportedWindow = window;
       emit(
         UsageReported(
           nextSeq,
-          ContextUsage(
-            window: _contextWindow,
-            used: meta['post_tokens'] as int,
-          ),
+          ContextUsage(window: window, used: meta['post_tokens'] as int),
         ),
       );
     }
@@ -2970,7 +2974,8 @@ class ClaudeCodeKernel
       // the built-in tools, the messages by tool), counted where it runs.
       final usage = await control.request('get_context_usage', {
         'detail': 'full',
-      }, const Duration(seconds: 20));
+      }, const Duration(seconds: 60));
+      if (!identical(control, _control)) return;
       _applyContextUsage(
         usage,
         completed: completed,
@@ -3022,29 +3027,32 @@ class ClaudeCodeKernel
   void _reportContext() {
     final counted = _counted;
     if (counted == null) return;
+    final window = contextWindow;
+    _reportedWindow = window;
     final used = _toldContext ?? counted.total;
     final scale = counted.total > 0 ? used / counted.total : 1.0;
     final kept = counted.segments
         .where((s) => s.kind == ContextKind.buffer)
         .fold(0, (sum, s) => sum + s.tokens);
+    final windowChanged = window != _contextWindow;
     emit(
       UsageReported(
         nextSeq,
         ContextUsage(
-          window: _contextWindow,
+          window: window,
           used: used,
-          segments: scale == 1
+          segments: scale == 1 && !windowChanged
               ? counted.segments
               : [
                   for (final s in counted.segments)
                     switch (s.kind) {
-                      ContextKind.used => ContextSegment(
+                      ContextKind.used when scale != 1 => ContextSegment(
                         s.label,
                         (s.tokens * scale).round(),
                       ),
                       ContextKind.free => ContextSegment(
                         s.label,
-                        math.max(0, _contextWindow - used - kept),
+                        math.max(0, window - used - kept),
                         kind: ContextKind.free,
                       ),
                       _ => s,
@@ -3054,6 +3062,15 @@ class ClaudeCodeKernel
         ),
       ),
     );
+  }
+
+  /// Re-emits context usage when the picked window changed since the last
+  /// report, so switching models or context sizes updates the meter at once
+  /// rather than leaving the previous process's window on screen.
+  void _syncContextWindow() {
+    if (_reportedWindow != null && _reportedWindow != contextWindow) {
+      _reportContext();
+    }
   }
 
   /// Counts [_results] from the whole of [session], for a resumed one
@@ -3837,6 +3854,7 @@ class ClaudeCodeKernel
   void _providersChanged() {
     if (_disposed) return;
     emitInfoChanged();
+    _syncContextWindow();
     // Failed for want of a model, it starts on the first one added.
     if (_health.noModel && _model != null) restart();
     // Started on a model removed since: let go (once idle), for the next
@@ -3919,6 +3937,7 @@ class ClaudeCodeKernel
             },
           ),
       ]);
+      _syncContextWindow();
       return;
     }
     if (sameProvider) {
@@ -3939,6 +3958,7 @@ class ClaudeCodeKernel
         ),
         if (!provider.protocolOf(info).proxied) ?_thinkingSettings(effort),
       ]);
+      _syncContextWindow();
       return;
     }
     _model = variant?.value ?? id;
@@ -3948,6 +3968,7 @@ class ClaudeCodeKernel
     }
     // Taken up with the next message (see _applyWindow).
     emitInfoChanged();
+    _syncContextWindow();
   }
 
   /// Notes the effort and context of the model in use, to go back to.
@@ -4185,6 +4206,7 @@ class ClaudeCodeKernel
           _selectModel(model, keep: false);
         } else {
           emitInfoChanged();
+          _syncContextWindow();
         }
         return;
       }
@@ -4205,6 +4227,7 @@ class ClaudeCodeKernel
       // Taken up with the next message (see _applyWindow); the model,
       // now.
       _change([?_modelChange(variant?.value)]);
+      _syncContextWindow();
     },
   );
 
