@@ -1970,6 +1970,33 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidebarExpandAll => 'Expand All';
 
   @override
+  String get sidebarAttentionTitle => 'Recent attention';
+
+  @override
+  String get sidebarAttentionNeedsYou => 'Needs attention';
+
+  @override
+  String get sidebarAttentionRecentCompleted => 'Recently completed';
+
+  @override
+  String get sidebarAttentionMarkAllRead => 'Mark all read';
+
+  @override
+  String get sidebarAttentionEmpty => 'No conversations need attention';
+
+  @override
+  String get sidebarAttentionApproval => 'Needs approval';
+
+  @override
+  String get sidebarAttentionQuestion => 'Needs answer';
+
+  @override
+  String get sidebarAttentionPlan => 'Plan ready';
+
+  @override
+  String get sidebarAttentionNewReply => 'New reply';
+
+  @override
   String get sidebarNoMatchingAgents => 'No matching agents';
 
   @override
