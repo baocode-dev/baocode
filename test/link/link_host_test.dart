@@ -132,6 +132,7 @@ void main() {
 
     // One at an address of one's own first, BaoCode's after it.
     const own = 'https://relay.example.com';
+    const extra = 'https://relay.backup.example.com';
     final binds = platform.binds;
     await host.setPinnedRelays([own, defaultLinkRelays.last, own]);
     expect(host.relays, [own, defaultLinkRelays.last]);
@@ -145,7 +146,7 @@ void main() {
     expect(offer.relays, [own, defaultLinkRelays.last]);
 
     // One added after the one bound to: not bound again.
-    await host.setPinnedRelays([...host.relays, defaultLinkRelays.first]);
+    await host.setPinnedRelays([...host.relays, extra]);
     expect(platform.binds, binds + 1);
     // None: nothing changed.
     await host.setPinnedRelays(const []);
