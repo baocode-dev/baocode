@@ -205,6 +205,27 @@ void main() {
       'overflow',
     );
     expect(
+      ServerSession.classifyLog(
+        'overflow: top=process/output total=256.1MB msgs=100\n'
+        'the session ended (overflow)\n',
+      ),
+      'overflow_process',
+    );
+    expect(
+      ServerSession.classifyLog(
+        'overflow: top=stream/data total=256.1MB msgs=100\n'
+        'the session ended (overflow)\n',
+      ),
+      'overflow_stream',
+    );
+    expect(
+      ServerSession.classifyLog(
+        'overflow: top=tcp/data total=256.1MB msgs=100\n'
+        'the session ended (overflow)\n',
+      ),
+      'overflow_tcp',
+    );
+    expect(
       ServerSession.classifyLog('the session ended (mismatch)\n'),
       'mismatch',
     );

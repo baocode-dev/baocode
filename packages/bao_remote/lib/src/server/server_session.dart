@@ -252,7 +252,7 @@ class ServerSession {
   Future<int> _serveAlone(RemoteServer Function(RpcPeer peer) serve) async {
     final channel = ResumableChannel(heartbeat: heartbeat);
     final peer = RpcPeer(channel.messages, channel.send);
-    final server = serve(peer);
+    final server = serve(peer)..attachChannel(channel);
     unawaited(stdout.done.then((_) {}, onError: (Object _) => channel.close()));
     final gone = channel.attach(
       ChannelLink(
@@ -331,9 +331,13 @@ class ServerSession {
     } on _AlreadyServed {
       return true;
     }
-    final channel = ResumableChannel(heartbeat: heartbeat, silence: silence);
+    final channel = ResumableChannel(
+      heartbeat: heartbeat,
+      silence: silence,
+      onOverflow: (summary) => say('overflow: $summary'),
+    );
     final peer = RpcPeer(channel.messages, channel.send);
-    final server = serve(peer);
+    final server = serve(peer)..attachChannel(channel);
     Socket? current;
     Timer? waiting;
     var ever = false;
@@ -444,7 +448,19 @@ class ServerSession {
   /// Privacy-safe summary of why a daemon ended, parsed from its session log.
   static String classifyLog(String? content) {
     if (content == null) return 'no_log';
-    if (content.contains('the session ended (overflow)')) return 'overflow';
+    if (content.contains('the session ended (overflow)')) {
+      final top = RegExp(r'overflow: top=([a-zA-Z0-9_$/-]+)')
+          .firstMatch(content)
+          ?.group(1);
+      return switch (top) {
+        'process/output' => 'overflow_process',
+        'stream/data' => 'overflow_stream',
+        'tcp/data' => 'overflow_tcp',
+        'pty/output' => 'overflow_pty',
+        'rpc/result' || 'rpc/error' => 'overflow_rpc',
+        _ => 'overflow',
+      };
+    }
     if (content.contains('the session ended (mismatch)')) return 'mismatch';
     if (content.contains('no connection for ')) return 'grace_timeout';
     if (content.contains('received SIGTERM')) return 'sigterm';
