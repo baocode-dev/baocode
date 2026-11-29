@@ -1685,10 +1685,13 @@ class SshLauncher {
   /// Contains no single quotes, backslashes, exclamation marks or newlines,
   /// so any remote login shell (`sh`, `bash`, `zsh`, `fish`, `csh`, `tcsh`)
   /// passes it intact to `sh -c`.
-  String bootstrapCommand(String id, String nonce, {bool tcp = false}) {
+  String bootstrapCommand(String id, String nonce, {bool tcp = false}) =>
+      "sh -c '${_bootstrapScript(id, nonce, tcp: tcp)}'";
+
+  String _bootstrapScript(String id, String nonce, {required bool tcp}) {
     final session = sessionCommand(id, tcp: tcp);
     final temporary = '$_folder/.upload-$nonce';
-    final body = [
+    return [
       r's=$(uname -s); m=$(uname -m)',
       r'echo "BAOCODE-PROBE $s $m"',
       r'case "$s" in Windows*|MINGW*|MSYS*|CYGWIN*) exit 0;; esac',
@@ -1706,7 +1709,6 @@ class SshLauncher {
       'echo BAOCODE-READY',
       'exec $session',
     ].join('; ');
-    return "sh -c '$body'";
   }
 
   /// What the host is asked first: its system and architecture, whether
@@ -2086,9 +2088,13 @@ exit 2
       'interactive=$interactive, silence=${silence.inSeconds}s)',
     );
     final keeper = _SessionKeeper(this, target, extra, id, tcp: useTcp);
+    final nonce = _nonce();
+    // cmd.exe interprets pipes and redirections inside POSIX single quotes.
+    // A bare sh command lets a Windows host without sh reach the fallback.
+    final bootstrapOnStdin = Platform.isWindows && !wsl;
     final (process, askpass) = await _startSsh(
       target,
-      bootstrapCommand(id, _nonce(), tcp: useTcp),
+      bootstrapOnStdin ? 'sh -s' : bootstrapCommand(id, nonce, tcp: useTcp),
       dialExtra,
       interactive: interactive,
     );
@@ -2118,6 +2124,14 @@ exit 2
     }
 
     try {
+      if (bootstrapOnStdin) {
+        try {
+          final script = _bootstrapScript(id, nonce, tcp: useTcp);
+          process.stdin.add(utf8.encode('$script\n'));
+        } on StateError {
+          // The exit status below describes an SSH process already closed.
+        }
+      }
       while (true) {
         final String? line;
         try {
