@@ -252,46 +252,15 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _dateDividers = dividers.length >= 2 ? dividers : const {};
   }
 
-  static const _userTimeHeight = 18.0;
-
   DateTime? _dateDividerAt(int index) =>
       MessageTimes.shown.value ? _dateDividers[index] : null;
 
   double _dateDividerExtent(int index) =>
       _dateDividerAt(index) != null ? DateDivider.height : 0;
 
-  DateTime? _userTimeAt(int index) {
-    if (!MessageTimes.shown.value) return null;
-    return switch (_feed.itemAt(index)) {
-      UserMessageItem(fromAgent: null, sentAt: final at?) => at,
-      _ => null,
-    };
-  }
-
-  double _userTimeExtent(int index) =>
-      _userTimeAt(index) != null ? _userTimeHeight : 0;
-
   /// Vertical space above a user message's bubble inside its row (optional
-  /// date divider + optional message timestamp header).
-  double _userHeaderExtent(int index) =>
-      _dateDividerExtent(index) + _userTimeExtent(index);
-
-  Widget? _buildUserTimeHeader(DateTime? sentAt) => sentAt == null
-      ? null
-      : SizedBox(
-          height: _userTimeHeight,
-          child: Align(
-            alignment: Alignment.topRight,
-            child: Padding(
-              padding: EdgeInsets.only(
-                right: UserMessageStyle.current.value == UserMessageStyle.bubble
-                    ? 8
-                    : 2,
-              ),
-              child: MessageTimeLabel(at: sentAt),
-            ),
-          ),
-        );
+  /// date divider).
+  double _userHeaderExtent(int index) => _dateDividerExtent(index);
 
   /// Where the turn under way's items start; null when none is.
   int? _liveStart;
@@ -3863,17 +3832,16 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       final date? => DateDivider(date: date),
       null => null,
     };
-    final userTime = _buildUserTimeHeader(_userTimeAt(index));
     if (index == _editingIndex) {
       final placeholder = AnimatedBuilder(
         animation: _editorReveal,
         builder: (context, _) =>
             SizedBox(key: _editorPlaceholderKey, height: _editorShownHeight),
       );
-      if (dateDivider == null && userTime == null) return placeholder;
+      if (dateDivider == null) return placeholder;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [?dateDivider, ?userTime, placeholder],
+        children: [dateDivider, placeholder],
       );
     }
     final row = _rowAt(index);
@@ -3897,7 +3865,6 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         ],
       ),
     };
-    final shownUserTime = row.item ? userTime : null;
     // Folded away (what the turn under way has written showing still).
     if (folds.isEmpty && !row.item) {
       return footer == null
@@ -3948,10 +3915,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     }
     return _selectable(
       index,
-      dateDivider == null &&
-              folds.isEmpty &&
-              footer == null &&
-              shownUserTime == null
+      dateDivider == null && folds.isEmpty && footer == null
           ? shown!
           // Steps line up on the left, folds' lines too.
           : SizedBox(
@@ -3960,7 +3924,6 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   ?dateDivider,
-                  ?shownUserTime,
                   if (row.work case StepFold(:final worked?) && final fold) ...[
                     () {
                       final summary = _summaryOf(fold);
