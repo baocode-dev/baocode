@@ -903,6 +903,82 @@ void BaoScreenPlugin::HandleMethodCall(
     return;
   }
 
+  if (method == "listDisplayModes") {
+    int32_t display_id = 0;
+    if (const auto* args =
+            std::get_if<flutter::EncodableMap>(method_call.arguments())) {
+      display_id = GetIntArg(*args, "displayId", 0);
+    }
+    auto displays = EnumerateDisplays(GetFlutterViewHwnd());
+    {
+      std::lock_guard<std::mutex> lock(displays_mutex_);
+      cached_displays_ = displays;
+    }
+    const WinDisplayInfo* target = nullptr;
+    for (const auto& d : displays) {
+      if (d.id == display_id) {
+        target = &d;
+        break;
+      }
+    }
+    if (!target && !displays.empty()) {
+      target = &displays.front();
+    }
+    flutter::EncodableList list;
+    if (target) {
+      const auto modes = ListDisplayModes(*target);
+      list.reserve(modes.size());
+      for (const auto& m : modes) {
+        flutter::EncodableMap item;
+        item[flutter::EncodableValue("width")] =
+            flutter::EncodableValue(m.width);
+        item[flutter::EncodableValue("height")] =
+            flutter::EncodableValue(m.height);
+        item[flutter::EncodableValue("scale")] =
+            flutter::EncodableValue(m.scale);
+        item[flutter::EncodableValue("refreshHz")] =
+            flutter::EncodableValue(m.refresh_hz);
+        item[flutter::EncodableValue("current")] =
+            flutter::EncodableValue(m.current);
+        list.push_back(flutter::EncodableValue(std::move(item)));
+      }
+    }
+    result->Success(flutter::EncodableValue(std::move(list)));
+    return;
+  }
+
+  if (method == "setDisplayResolution") {
+    int32_t display_id = 0;
+    int32_t width = 0;
+    int32_t height = 0;
+    if (const auto* args =
+            std::get_if<flutter::EncodableMap>(method_call.arguments())) {
+      display_id = GetIntArg(*args, "displayId", 0);
+      width = GetIntArg(*args, "width", 0);
+      height = GetIntArg(*args, "height", 0);
+    }
+    auto displays = EnumerateDisplays(GetFlutterViewHwnd());
+    const WinDisplayInfo* target = nullptr;
+    for (const auto& d : displays) {
+      if (d.id == display_id) {
+        target = &d;
+        break;
+      }
+    }
+    if (!target && !displays.empty()) {
+      target = &displays.front();
+    }
+    const bool ok =
+        target ? SetDisplayResolution(*target, width, height) : false;
+    if (ok) {
+      auto refreshed = EnumerateDisplays(GetFlutterViewHwnd());
+      std::lock_guard<std::mutex> lock(displays_mutex_);
+      cached_displays_ = std::move(refreshed);
+    }
+    result->Success(flutter::EncodableValue(ok));
+    return;
+  }
+
   if (method == "startCapture") {
     CaptureConfig cfg;
     if (const auto* args =

@@ -137,6 +137,7 @@ BOOL CALLBACK EnumMonitorProc(HMONITOR hmon,
   info.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
   info.use_gdi = true;
   info.monitor = hmon;
+  info.device_name = mi.szDevice;
 
   DISPLAY_DEVICEW dd = {};
   dd.cb = sizeof(dd);
@@ -289,6 +290,7 @@ std::vector<WinDisplayInfo> EnumerateDisplays(HWND active_hwnd) {
       mi.cbSize = sizeof(mi);
       if (desc.Monitor && GetMonitorInfoW(desc.Monitor, &mi)) {
         info.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+        info.device_name = mi.szDevice;
         DISPLAY_DEVICEW dd = {};
         dd.cb = sizeof(dd);
         if (EnumDisplayDevicesW(mi.szDevice, 0, &dd, 0) &&
@@ -298,6 +300,7 @@ std::vector<WinDisplayInfo> EnumerateDisplays(HWND active_hwnd) {
           info.name = WideToUtf8(mi.szDevice);
         }
       } else {
+        info.device_name = desc.DeviceName;
         info.name = WideToUtf8(desc.DeviceName);
       }
 
@@ -324,6 +327,143 @@ std::vector<WinDisplayInfo> EnumerateDisplays(HWND active_hwnd) {
 
   EnsureOneActiveDisplay(&displays, any_active);
   return displays;
+}
+
+std::vector<WinDisplayMode> ListDisplayModes(const WinDisplayInfo& display) {
+  std::vector<WinDisplayMode> modes;
+  if (display.device_name.empty() || IsRemoteSession() ||
+      IsSessionDisconnected()) {
+    return modes;
+  }
+
+  DEVMODEW cur = {};
+  cur.dmSize = sizeof(cur);
+  if (!EnumDisplaySettingsW(display.device_name.c_str(), ENUM_CURRENT_SETTINGS,
+                            &cur)) {
+    return modes;
+  }
+
+  const bool have_cur_orient = (cur.dmFields & DM_DISPLAYORIENTATION) != 0;
+  for (DWORD idx = 0;; ++idx) {
+    DEVMODEW dm = {};
+    dm.dmSize = sizeof(dm);
+    if (!EnumDisplaySettingsW(display.device_name.c_str(), idx, &dm)) {
+      break;
+    }
+    const int32_t w = static_cast<int32_t>(dm.dmPelsWidth);
+    const int32_t h = static_cast<int32_t>(dm.dmPelsHeight);
+    if (w < 640 || h < 480) continue;
+    if (cur.dmBitsPerPel > 0 && dm.dmBitsPerPel != cur.dmBitsPerPel) continue;
+    if (have_cur_orient && (dm.dmFields & DM_DISPLAYORIENTATION) != 0 &&
+        dm.dmDisplayOrientation != cur.dmDisplayOrientation) {
+      continue;
+    }
+
+    const int32_t hz = static_cast<int32_t>(dm.dmDisplayFrequency);
+    bool updated = false;
+    for (auto& existing : modes) {
+      if (existing.width == w && existing.height == h) {
+        if (hz > existing.refresh_hz) {
+          existing.refresh_hz = hz;
+        }
+        updated = true;
+        break;
+      }
+    }
+    if (!updated) {
+      WinDisplayMode m;
+      m.width = w;
+      m.height = h;
+      m.scale = display.scale;
+      m.refresh_hz = hz;
+      m.current = (w == static_cast<int32_t>(cur.dmPelsWidth) &&
+                   h == static_cast<int32_t>(cur.dmPelsHeight));
+      modes.push_back(m);
+    }
+  }
+
+  std::sort(modes.begin(), modes.end(),
+            [](const WinDisplayMode& a, const WinDisplayMode& b) {
+              const int64_t area_a =
+                  static_cast<int64_t>(a.width) * static_cast<int64_t>(a.height);
+              const int64_t area_b =
+                  static_cast<int64_t>(b.width) * static_cast<int64_t>(b.height);
+              if (area_a != area_b) return area_a > area_b;
+              return a.width > b.width;
+            });
+  return modes;
+}
+
+bool SetDisplayResolution(const WinDisplayInfo& display,
+                          int32_t width,
+                          int32_t height) {
+  if (display.device_name.empty() || IsRemoteSession() ||
+      IsSessionDisconnected() || width < 640 || height < 480) {
+    return false;
+  }
+
+  DEVMODEW cur = {};
+  cur.dmSize = sizeof(cur);
+  if (!EnumDisplaySettingsW(display.device_name.c_str(), ENUM_CURRENT_SETTINGS,
+                            &cur)) {
+    return false;
+  }
+  if (static_cast<int32_t>(cur.dmPelsWidth) == width &&
+      static_cast<int32_t>(cur.dmPelsHeight) == height) {
+    return true;
+  }
+
+  const bool have_cur_orient = (cur.dmFields & DM_DISPLAYORIENTATION) != 0;
+  DEVMODEW best = {};
+  bool found = false;
+  int best_score = -1;
+
+  for (DWORD idx = 0;; ++idx) {
+    DEVMODEW dm = {};
+    dm.dmSize = sizeof(dm);
+    if (!EnumDisplaySettingsW(display.device_name.c_str(), idx, &dm)) {
+      break;
+    }
+    if (static_cast<int32_t>(dm.dmPelsWidth) != width ||
+        static_cast<int32_t>(dm.dmPelsHeight) != height) {
+      continue;
+    }
+    if (cur.dmBitsPerPel > 0 && dm.dmBitsPerPel != cur.dmBitsPerPel) continue;
+    if (have_cur_orient && (dm.dmFields & DM_DISPLAYORIENTATION) != 0 &&
+        dm.dmDisplayOrientation != cur.dmDisplayOrientation) {
+      continue;
+    }
+
+    int score = 0;
+    if (dm.dmDisplayFrequency == cur.dmDisplayFrequency) {
+      score += 10000;
+    } else if (dm.dmDisplayFrequency <= 60) {
+      score += 5000 + static_cast<int>(dm.dmDisplayFrequency);
+    } else {
+      score += static_cast<int>(dm.dmDisplayFrequency);
+    }
+
+    if (!found || score > best_score) {
+      best = dm;
+      best_score = score;
+      found = true;
+    }
+  }
+
+  if (!found) return false;
+
+  best.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL |
+                  DM_DISPLAYFREQUENCY;
+  if (have_cur_orient) {
+    best.dmFields |= DM_DISPLAYORIENTATION;
+  }
+
+  // Dynamic session-only change (flags = 0, no CDS_UPDATEREGISTRY) so a crash
+  // or reboot never leaves a physical display permanently changed.
+  const LONG res =
+      ChangeDisplaySettingsExW(display.device_name.c_str(), &best, nullptr, 0,
+                               nullptr);
+  return res == DISP_CHANGE_SUCCESSFUL;
 }
 
 DxgiCapture::~DxgiCapture() { Shutdown(); }

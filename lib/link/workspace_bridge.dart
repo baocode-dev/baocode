@@ -1071,6 +1071,32 @@ class WorkspaceBridge {
           paste: params['paste'] == true,
         );
         return {'ok': ok};
+      case LinkMethods.screenListModes:
+        final host = screenHost;
+        if (host == null) {
+          throw const LinkRemoteException(
+            LinkErrors.unsupported,
+            'Remote screen is not supported',
+          );
+        }
+        final displayId = (params['displayId'] as num?)?.toInt();
+        return host.listDisplayModes(displayId: displayId);
+      case LinkMethods.screenSetResolution:
+        final host = screenHost;
+        if (host == null) {
+          throw const LinkRemoteException(
+            LinkErrors.unsupported,
+            'Remote screen is not supported',
+          );
+        }
+        final displayId = (params['displayId'] as num?)?.toInt();
+        final width = (params['width'] as num?)?.toInt() ?? 0;
+        final height = (params['height'] as num?)?.toInt() ?? 0;
+        return host.setDisplayResolution(
+          displayId: displayId,
+          width: width,
+          height: height,
+        );
     }
     throw LinkRemoteException('unknown', 'No such request: $method');
   }

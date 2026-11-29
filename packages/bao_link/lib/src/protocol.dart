@@ -325,6 +325,17 @@ abstract final class LinkMethods {
   /// before it.
   static const screenClipboardWrite = 'screenClipboardWrite';
 
+  /// `{"displayId"?}`: lists supported OS display resolution modes
+  /// (`{"displayId", "modes": [{"width", "height", "scale", "refreshHz", "current"}]}`)
+  /// for the given (or active) desktop monitor. `unknown` from a desktop before it.
+  static const screenListModes = 'screenListModes';
+
+  /// `{"displayId"?, "width", "height"}`: switches the given (or active)
+  /// desktop monitor to a supported OS resolution (`{"ok", "width"?, "height"?}`).
+  /// Physical monitors are restored when the remote session ends. `unknown`
+  /// from a desktop before it.
+  static const screenSetResolution = 'screenSetResolution';
+
   /// Those whose answers, or requests, can be large: each goes on a stream
   /// of its own (see [LinkPeer]), holding up nothing else. A picture sent
   /// (the user's, a bot's) is up to a megabyte: on the control stream, an
