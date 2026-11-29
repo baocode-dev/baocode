@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:bao_link/bao_link.dart';
+import 'package:bao_screen/bao_screen.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/link/link_host.dart';
 import 'package:baocode/link/phone_downloads.dart';
 import 'package:baocode/link/qr_view.dart';
+import 'package:baocode/link/screen_host_service.dart';
 import 'package:baocode/settings/pages/mobile_page.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
@@ -10,6 +14,74 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../link/fake_link_platform.dart';
+
+class _TestBaoScreenHost extends BaoScreenHost {
+  _TestBaoScreenHost({
+    this.permissions = const ScreenPermissions(
+      screen: false,
+      input: false,
+      platform: 'macos',
+    ),
+  }) : super.base();
+
+  ScreenPermissions permissions;
+  final List<ScreenPermissionKind> openedSettings = [];
+
+  @override
+  Stream<EncodedVideoFrame> get frames => const Stream.empty();
+
+  @override
+  Future<ScreenPermissions> checkPermissions() async => permissions;
+
+  @override
+  Future<ScreenPermissions> requestPermissions({
+    bool screen = true,
+    bool input = false,
+  }) async => permissions;
+
+  @override
+  Future<bool> openPermissionSettings(ScreenPermissionKind kind) async {
+    openedSettings.add(kind);
+    return true;
+  }
+
+  @override
+  Future<List<ScreenDisplay>> listDisplays() async => const [];
+
+  @override
+  Future<ScreenCaptureResult> startCapture({
+    required int displayId,
+    required int maxWidth,
+    required int maxHeight,
+    required int fps,
+    required int bitrateKbps,
+  }) async => const ScreenCaptureResult(ok: true);
+
+  @override
+  Future<bool> updateCapture({
+    int? displayId,
+    int? maxWidth,
+    int? maxHeight,
+    int? fps,
+    int? bitrateKbps,
+    bool? forceIdr,
+  }) async => true;
+
+  @override
+  Future<void> stopCapture() async {}
+
+  @override
+  Future<bool> injectInput(Uint8List payload) async => true;
+
+  @override
+  Future<String?> readClipboard() async => '';
+
+  @override
+  Future<bool> writeClipboard(String text) async => true;
+
+  @override
+  Future<void> dispose() async {}
+}
 
 /// The code to pair with: not the phone app's downloads beside it.
 final _pairCode = find.byWidgetPredicate(
@@ -77,7 +149,9 @@ void main() {
     expect(host.enabled, isTrue);
     expect(_pairCode, findsOneWidget);
     expect(
-      find.text('On, reachable through relay-us1.baocode.dev'),
+      find.text(
+        'On, reachable through ${Uri.parse(defaultLinkRelays.first).host}',
+      ),
       findsOneWidget,
     );
 
@@ -238,8 +312,7 @@ void main() {
       ),
     );
     await tester.pump();
-    final us1 = Uri.parse(defaultLinkRelays.first).host;
-    final hk1 = Uri.parse(defaultLinkRelays[1]).host;
+    final hk1 = Uri.parse(defaultLinkRelays.first).host;
     // Folded: only how they are chosen.
     expect(find.text('Automatic'), findsOneWidget);
     await tester.tap(find.text('Relays'));
@@ -274,42 +347,36 @@ void main() {
       await tester.pump();
     }
 
-    // Listed: the one in use at first, shown in use; another added after
-    // it; no address to type.
+    // Listed: the one in use at first, shown in use; no address to type.
     await pick('Automatic', 'Your List');
     expect(host.relays, [defaultLinkRelays.first]);
-    expect(find.text('1. $us1'), findsOneWidget);
+    expect(find.text('1. $hk1'), findsOneWidget);
     expect(find.text('In use'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
-    await pick('Choose…', hk1);
-    expect(host.relays, [defaultLinkRelays.first, defaultLinkRelays[1]]);
-    expect(find.text('2. $hk1'), findsOneWidget);
 
-    // Custom, last: its address typed, added once it is one.
+    // Custom, second: its address typed, added once it is one.
     await pick('Choose…', 'Custom');
     expect(find.byType(TextField), findsOneWidget);
     await typeIn('not an address');
     expect(find.textContaining('Not a relay address'), findsOneWidget);
-    expect(host.relays, hasLength(2));
+    expect(host.relays, hasLength(1));
     await typeIn('relay.example.com:8443');
     expect(host.relays.last, 'https://relay.example.com:8443');
-    expect(find.text('3. relay.example.com:8443'), findsOneWidget);
+    expect(find.text('2. relay.example.com:8443'), findsOneWidget);
     expect(find.textContaining('Not a relay address'), findsNothing);
     expect(find.byType(TextField), findsNothing);
 
     // Moved up to the first: bound to it alone.
-    await press('Move Up', 2);
     await press('Move Up', 1);
     expect(host.relays, [
       'https://relay.example.com:8443',
       defaultLinkRelays.first,
-      defaultLinkRelays[1],
     ]);
     expect(host.activeRelay, 'https://relay.example.com:8443');
     await tester.tap(find.text('Relays'));
     await tester.pump();
     expect(
-      find.text('Your List · relay.example.com:8443 → $us1 → $hk1'),
+      find.text('Your List · relay.example.com:8443 → $hk1'),
       findsOneWidget,
     );
     await tester.tap(find.text('Relays'));
@@ -317,10 +384,9 @@ void main() {
 
     // Removed down to one: that one cannot be.
     await press('Remove', 0);
+    expect(host.relays, [defaultLinkRelays.first]);
     await press('Remove', 0);
-    expect(host.relays, [defaultLinkRelays[1]]);
-    await press('Remove', 0);
-    expect(host.relays, [defaultLinkRelays[1]]);
+    expect(host.relays, [defaultLinkRelays.first]);
   });
 
   testWidgets('direct only: no relay kept, its port typed and kept alone', (
@@ -377,4 +443,132 @@ void main() {
     expect(host.relays, defaultLinkRelays);
     expect(find.text('Direct Port'), findsNothing);
   });
+
+  testWidgets('remote screen toggles enforce view before control and persist', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(900, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final platform = FakeLinkPlatform();
+    final fakeScreen = _TestBaoScreenHost(
+      permissions: const ScreenPermissions(
+        screen: true,
+        input: true,
+        platform: 'macos',
+      ),
+    );
+    final screenService = ScreenHostService(host: fakeScreen);
+    final host = LinkHost(
+      workspace: Workspace.mock(),
+      platform: platform,
+      screenHost: screenService,
+    );
+    addTearDown(() {
+      host.dispose();
+      screenService.dispose();
+    });
+    await host.load();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: MobileSettingsPage(host: host)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Remote Screen & Control'), findsOneWidget);
+    expect(host.allowScreenView, isFalse);
+    expect(host.allowScreenControl, isFalse);
+
+    // Control toggle is disabled while viewing is off.
+    await tester.tap(find.text('Allow Remote Mouse & Keyboard'));
+    await tester.pump();
+    expect(host.allowScreenControl, isFalse);
+
+    // Enable viewing first, then enable control.
+    await tester.tap(find.text('Allow Screen Viewing'));
+    await tester.pump();
+    expect(host.allowScreenView, isTrue);
+    expect(host.allowScreenControl, isFalse);
+
+    await tester.tap(find.text('Allow Remote Mouse & Keyboard'));
+    await tester.pump();
+    expect(host.allowScreenControl, isTrue);
+
+    // Disabling viewing also turns off remote control.
+    await tester.tap(find.text('Allow Screen Viewing'));
+    await tester.pump();
+    expect(host.allowScreenView, isFalse);
+    expect(host.allowScreenControl, isFalse);
+  });
+
+  testWidgets(
+    'macOS permission rows open system settings and update when granted',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final fakeScreen = _TestBaoScreenHost(
+        permissions: const ScreenPermissions(
+          screen: false,
+          input: false,
+          platform: 'macos',
+        ),
+      );
+      final screenService = ScreenHostService(host: fakeScreen);
+      final host = LinkHost(
+        workspace: Workspace.mock(),
+        platform: FakeLinkPlatform(),
+        screenHost: screenService,
+      );
+      addTearDown(() {
+        host.dispose();
+        screenService.dispose();
+      });
+      await host.load();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: MobileSettingsPage(host: host)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Screen Recording Permission'), findsOneWidget);
+      expect(find.text('Accessibility Permission'), findsOneWidget);
+      expect(find.text('Open System Settings'), findsNWidgets(2));
+      expect(find.text('Granted'), findsNothing);
+
+      await tester.tap(find.text('Open System Settings').first);
+      await tester.pump();
+      await tester.tap(find.text('Open System Settings').last);
+      await tester.pump();
+      expect(fakeScreen.openedSettings, [
+        ScreenPermissionKind.screen,
+        ScreenPermissionKind.input,
+      ]);
+
+      // Simulate user granting permissions in System Settings and refreshing.
+      fakeScreen.permissions = const ScreenPermissions(
+        screen: true,
+        input: true,
+        platform: 'macos',
+      );
+      await tester.tap(
+        find
+            .byWidgetPredicate(
+              (w) => w is IdeActionButton && w.tooltip == 'Refresh Permissions',
+            )
+            .first,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Open System Settings'), findsNothing);
+      expect(find.text('Granted'), findsNWidgets(2));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
 }

@@ -16,6 +16,13 @@ const linkAlpn = 'baocode/link/2';
 class IrohLinkNode implements LinkNode {
   IrohLinkNode._(this._endpoint);
 
+  /// iroh's warnings and errors, forwarded from native code (deduplicated
+  /// once a minute per distinct line).
+  static void Function(String line)? get onLog => Iroh.onLog;
+  static set onLog(void Function(String line)? listener) {
+    Iroh.onLog = listener;
+  }
+
   /// Binds as [identity], keeping to [relays]. [port], the UDP port wanted
   /// (another if it is taken, unless [strictPort]); [accept], to take
   /// connections. [direct] false: through relays only (under test).
@@ -198,6 +205,17 @@ class _IrohLinkStream implements LinkStream {
   Future<void> send(Uint8List message) async {
     try {
       await _stream.send(message);
+    } on IrohClosedException catch (error) {
+      throw LinkClosedException(error.reason);
+    } on IrohException catch (error) {
+      throw LinkClosedException(error.message);
+    }
+  }
+
+  @override
+  Future<void> sendRaw(Uint8List message) async {
+    try {
+      await _stream.sendRaw(message);
     } on IrohClosedException catch (error) {
       throw LinkClosedException(error.reason);
     } on IrohException catch (error) {

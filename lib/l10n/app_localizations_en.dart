@@ -2083,15 +2083,15 @@ class AppLocalizationsEn extends AppLocalizations {
       'This conversation can\'t be forked: it needs a message first, and its agent has to support forking.';
 
   @override
-  String get sidebarFoldAsides => 'Hide /btw Conversations';
+  String get sidebarFoldAsides => 'Hide Sub-conversations';
 
   @override
   String sidebarUnfoldAsides(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: 'Show its $count /btw conversations',
-      one: 'Show its /btw conversation',
+      other: 'Show its $count sub-conversations',
+      one: 'Show its sub-conversation',
     );
     return '$_temp0';
   }
@@ -2539,6 +2539,110 @@ class AppLocalizationsEn extends AppLocalizations {
   String get toolProposedGoal => 'Proposed a goal';
 
   @override
+  String get toolReadingOutput => 'Reading output';
+
+  @override
+  String get toolReadOutput => 'Read output';
+
+  @override
+  String get toolStopping => 'Stopping';
+
+  @override
+  String get toolStopped => 'Stopped';
+
+  @override
+  String get toolListingTasks => 'Listing background tasks';
+
+  @override
+  String get toolListedTasks => 'Listed background tasks';
+
+  @override
+  String get toolSendingTaskInput => 'Sending input to task';
+
+  @override
+  String get toolSentTaskInput => 'Sent input to task';
+
+  @override
+  String get toolManagingTask => 'Managing task';
+
+  @override
+  String get toolManagedTask => 'Managed task';
+
+  @override
+  String get toolSchedulingCron => 'Scheduling cron';
+
+  @override
+  String get toolScheduledCron => 'Scheduled cron';
+
+  @override
+  String get toolSettingTimer => 'Setting timer';
+
+  @override
+  String get toolSetTimer => 'Set timer';
+
+  @override
+  String get toolScheduling => 'Scheduling';
+
+  @override
+  String get toolScheduled => 'Scheduled';
+
+  @override
+  String get toolScheduleDaemon => 'daemon';
+
+  @override
+  String get toolListingSubagents => 'Listing subagents';
+
+  @override
+  String get toolListedSubagents => 'Listed subagents';
+
+  @override
+  String get toolStoppingSubagent => 'Stopping subagent';
+
+  @override
+  String get toolStoppedSubagent => 'Stopped subagent';
+
+  @override
+  String get toolStoppingAllSubagents => 'Stopping all subagents';
+
+  @override
+  String get toolStoppedAllSubagents => 'Stopped all subagents';
+
+  @override
+  String get toolManagingSubagents => 'Managing subagents';
+
+  @override
+  String get toolManagedSubagents => 'Managed subagents';
+
+  @override
+  String toolSubagentCount(int count) {
+    return '$count subagents';
+  }
+
+  @override
+  String get toolDefiningSubagent => 'Defining subagent';
+
+  @override
+  String get toolDefinedSubagent => 'Defined subagent';
+
+  @override
+  String get toolReadingMcpResource => 'Reading MCP resource';
+
+  @override
+  String get toolReadMcpResource => 'Read MCP resource';
+
+  @override
+  String get toolListingMcpResources => 'Listing MCP resources';
+
+  @override
+  String get toolListedMcpResources => 'Listed MCP resources';
+
+  @override
+  String get toolAccessingMcpResource => 'Accessing MCP resource';
+
+  @override
+  String get toolAccessedMcpResource => 'Accessed MCP resource';
+
+  @override
   String get goalAdopt => 'Set as goal';
 
   @override
@@ -2762,6 +2866,9 @@ class AppLocalizationsEn extends AppLocalizations {
       'Output speed, sampled over the last 2 seconds';
 
   @override
+  String get turnSpeedEstimatedHint => 'Estimated output speed';
+
+  @override
   String get turnDurationHint => 'Time this turn took';
 
   @override
@@ -2872,6 +2979,11 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String noticeCompactedFromTo(String before, String after) {
     return '$before → $after tokens';
+  }
+
+  @override
+  String noticeKernelSwitch(String target) {
+    return 'Context seamlessly handed off to $target';
   }
 
   @override
@@ -6202,6 +6314,24 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get gitCommitMessagePromptSetting => 'Git commit message rules';
+
+  @override
+  String get gitCommitMessagePromptSettingDescription =>
+      'Custom rules for Generate Commit Message. Leave empty to use the built-in rules. (git.commitMessagePrompt)';
+
+  @override
+  String get gitCommitMessagePromptPlaceholder =>
+      'e.g. Write in Chinese using Conventional Commits with an emoji prefix (✨ feat:, 🐛 fix:), under 100 characters.';
+
+  @override
+  String get gitCommitMessagePromptReset => 'Reset';
+
+  @override
+  String get settingsGeneralKeywords =>
+      'git commit message prompt rules attribution window ide claude';
+
+  @override
   String get claudePathSetting => 'Path';
 
   @override
@@ -7073,6 +7203,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get modelsProtocolAnthropic => 'Anthropic-compatible';
 
   @override
+  String get modelsProtocolGemini => 'Gemini-compatible';
+
+  @override
   String get modelsConnection => 'Connection';
 
   @override
@@ -7093,7 +7226,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get modelsProtocolDescription =>
-      'OpenAI\'s APIs go through the local proxy, which translates Claude Code\'s requests and the answers.';
+      'OpenAI and Gemini APIs go through the local proxy, which translates Claude Code\'s requests and the answers.';
 
   @override
   String get modelsBaseUrl => 'Base URL';
@@ -7105,6 +7238,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get modelsBaseUrlOpenAIHint =>
       'As the upstream documents it; without a version in its path (…/v1), /v1 is added.';
+
+  @override
+  String get modelsBaseUrlGeminiHint =>
+      'As the upstream documents it (usually ending in /v1beta); a bare host gets /v1beta.';
 
   @override
   String get modelsCustomUrls => 'Custom URLs';
@@ -7207,6 +7344,99 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get agyNotSignedIn => 'Not signed in';
+
+  @override
+  String agyRemoteInstallTitle(String host) {
+    return 'Install Antigravity CLI on $host';
+  }
+
+  @override
+  String agyRemoteInstallHint(String host) {
+    return 'Antigravity CLI was not found on $host (~103 MB). It tries a direct download on the host first, and falls back to downloading here (cached per platform) and uploading if unreachable.';
+  }
+
+  @override
+  String agyRemoteInstallingTitle(String host) {
+    return 'Installing Antigravity CLI on $host';
+  }
+
+  @override
+  String agyRemoteInstallProbing(String host) {
+    return 'Checking direct connection from $host…';
+  }
+
+  @override
+  String agyRemoteInstallDirect(String host) {
+    return 'Downloading directly on $host…';
+  }
+
+  @override
+  String agyRemoteInstallDirectProgress(String host, int percent) {
+    return 'Downloading directly on $host… $percent%';
+  }
+
+  @override
+  String agyRemoteInstallLocal(String host) {
+    return '$host could not reach Google directly. Downloading on this machine…';
+  }
+
+  @override
+  String agyRemoteInstallLocalProgress(String host, int percent) {
+    return '$host could not reach Google directly. Downloading on this machine… $percent%';
+  }
+
+  @override
+  String agyRemoteInstallUploading(String host, int percent) {
+    return 'Transferring Antigravity CLI to $host… $percent%';
+  }
+
+  @override
+  String agyRemoteSignInTitle(String host) {
+    return 'Sign in to Antigravity on $host';
+  }
+
+  @override
+  String agyRemoteSignInPrompt(String host) {
+    return 'Antigravity CLI on $host is not signed in yet. Open Google sign-in in your browser to continue.';
+  }
+
+  @override
+  String get agyRemoteSignInPreparing => 'Preparing Google sign-in link…';
+
+  @override
+  String get agyRemoteSignInWaitingBrowser =>
+      'Google sign-in has been opened in your browser. Waiting for authorization to finish…';
+
+  @override
+  String get agyRemoteSignInPasteHint =>
+      'Google sign-in has been opened in your browser. Complete authorization, then paste the authorization code or full callback URL below.';
+
+  @override
+  String get agyRemoteSignInStart => 'Sign In in Browser';
+
+  @override
+  String get agyRemoteOpenLink => 'Open Link';
+
+  @override
+  String get agyRemoteCopyLink => 'Copy Link';
+
+  @override
+  String get agyRemoteLinkCopied => 'Copied';
+
+  @override
+  String get agyRemoteCodePlaceholder =>
+      'Paste authorization code or callback URL';
+
+  @override
+  String get agyRemoteCodeSubmit => 'Finish Sign In';
+
+  @override
+  String agyRemoteErrorTitle(String host) {
+    return 'Antigravity on $host is unavailable';
+  }
+
+  @override
+  String get agyRemoteRetry => 'Retry';
 
   @override
   String get modelsTest => 'Test Connection';
@@ -7579,7 +7809,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get modelsEndpointDescription =>
-      'Which API this model\'s requests go to, at the upstream\'s base URL and with its key: on a relay that serves several, its Claude models at the Anthropic one and its GPT at Responses, say.';
+      'Which API this model\'s requests go to, at the upstream\'s base URL and with its key: on a relay that serves several, its Claude models at the Anthropic one, its GPT at Responses and its Gemini at Gemini-compatible, say.';
 
   @override
   String get modelsModelEndpointUrlDescription =>
@@ -8388,6 +8618,31 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String remoteUploadingClaude(String host, int percent) {
     return 'Sending Claude Code to $host… $percent%';
+  }
+
+  @override
+  String remoteStatusInstallingAgy(String kind, String host, int percent) {
+    return '$kind: $host (installing Antigravity CLI $percent%)';
+  }
+
+  @override
+  String remoteStatusInstallingAgyUnsized(String kind, String host) {
+    return '$kind: $host (installing Antigravity CLI...)';
+  }
+
+  @override
+  String remoteInstallingAgy(String host) {
+    return 'Installing Antigravity CLI on $host…';
+  }
+
+  @override
+  String remoteInstallingAgyProgress(String host, int percent) {
+    return 'Installing Antigravity CLI on $host… $percent%';
+  }
+
+  @override
+  String remoteUploadingAgy(String host, int percent) {
+    return 'Sending Antigravity CLI to $host… $percent%';
   }
 
   @override
@@ -9704,6 +9959,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get stashPolishing => 'Polishing…';
 
   @override
+  String get stashCancelPolish => 'Stop polishing';
+
+  @override
   String get stashPolishHint =>
       'Has AI make the selection clearer, in your words, without adding structure';
 
@@ -9712,6 +9970,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get composerPolishing => 'Enhancing…';
+
+  @override
+  String get composerCancelPolish => 'Stop enhancing';
 
   @override
   String get composerPolishHint =>
@@ -14661,6 +14922,106 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get tailReadOnlyHint =>
       'Read-only while tailing (tail -f). Stop tailing to edit.';
+
+  @override
+  String get mobileRemoteScreen => 'Remote Screen & Control';
+
+  @override
+  String get mobileRemoteScreenDescription =>
+      'View and control this computer\'s screen from paired phones over an end-to-end encrypted channel.';
+
+  @override
+  String get mobileScreenAllowView => 'Allow Screen Viewing';
+
+  @override
+  String get mobileScreenAllowViewDescription =>
+      'Paired phones can view this computer\'s screen in real time. A status bar appears while viewing is active.';
+
+  @override
+  String get mobileScreenAllowControl => 'Allow Remote Mouse & Keyboard';
+
+  @override
+  String get mobileScreenAllowControlDescription =>
+      'Paired phones can move the cursor, click, scroll, and type on this computer.';
+
+  @override
+  String get mobileScreenPermissionScreen => 'Screen Recording Permission';
+
+  @override
+  String get mobileScreenPermissionScreenMissing =>
+      'Required by macOS to capture and stream your screen.';
+
+  @override
+  String get mobileScreenPermissionInput => 'Accessibility Permission';
+
+  @override
+  String get mobileScreenPermissionInputMissing =>
+      'Required by macOS to control the mouse and keyboard remotely.';
+
+  @override
+  String get mobileScreenPermissionGranted => 'Granted';
+
+  @override
+  String get mobileScreenOpenSettings => 'Open System Settings';
+
+  @override
+  String get mobileScreenRefreshPermissions => 'Refresh Permissions';
+
+  @override
+  String mobileScreenBannerViewing(String device) {
+    return '$device is viewing your screen';
+  }
+
+  @override
+  String mobileScreenBannerViewingDisplay(String device, String display) {
+    return '$device is viewing $display';
+  }
+
+  @override
+  String mobileScreenBannerControlling(String device) {
+    return '$device is controlling this computer';
+  }
+
+  @override
+  String mobileScreenBannerControllingDisplay(String device, String display) {
+    return '$device is controlling $display';
+  }
+
+  @override
+  String get mobileScreenBannerStop => 'Stop';
+
+  @override
+  String get mobileScreenBannerStopTooltip => 'Stop remote screen session';
+
+  @override
+  String get mobileScreenDefaultDevice => 'Phone';
+
+  @override
+  String get remoteHostDialogTitle => 'Open Remote Project';
+
+  @override
+  String get remoteHostDialogSubtitle =>
+      'Choose a saved server or add a new SSH connection';
+
+  @override
+  String get remoteFileHostDialogTitle => 'Open Remote File';
+
+  @override
+  String get remoteFileHostDialogSubtitle =>
+      'Choose a host to browse its files';
+
+  @override
+  String get remoteHostSearchPlaceholder =>
+      'Filter hosts or enter user@host[:port]';
+
+  @override
+  String get remoteNoMatchingHosts => 'No matching hosts';
+
+  @override
+  String get remoteDirectConnectSubtitle => 'Connect directly via SSH';
+
+  @override
+  String get remoteClearSearch => 'Clear';
 
   @override
   String get terminalCopyOnSelectionSetting => 'Terminal: Copy on Selection';

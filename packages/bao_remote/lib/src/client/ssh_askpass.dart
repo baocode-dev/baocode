@@ -10,11 +10,15 @@ import 'ssh_launcher.dart' show SshTarget;
 /// [retry] when it asked the same just before in that `ssh`, the answer
 /// given then refused.
 class SshPrompt {
-  const SshPrompt(this.target, this.text, {this.retry = false});
+  const SshPrompt(this.target, this.text, {this.retry = false, this.expired});
 
   final SshTarget target;
   final String text;
   final bool retry;
+
+  /// Completes once the `ssh` run that asked this prompt has ended, so an
+  /// open sign-in dialog can dismiss itself instead of staying on screen.
+  final Future<void>? expired;
 
   /// Whether `ssh` asks to accept a host key it does not know (`yes/no`):
   /// not a sign-in, and not left to the user here (see [SshLauncher]).
@@ -171,6 +175,7 @@ class AskpassRun {
 
   late final Timer _timer;
   final Set<String> _answering = {};
+  final Completer<void> _done = Completer<void>();
   String? _last;
   bool _closed = false;
 
@@ -217,7 +222,12 @@ class AskpassRun {
     try {
       final text = await prompt.readAsString();
       await prompt.delete();
-      final asked = SshPrompt(target, text, retry: text == _last);
+      final asked = SshPrompt(
+        target,
+        text,
+        retry: text == _last,
+        expired: _done.future,
+      );
       _last = text;
       // Cancelled once, the user is not asked again in this run; a host
       // key is not accepted here: refused, as BatchMode would.
@@ -254,6 +264,7 @@ class AskpassRun {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    if (!_done.isCompleted) _done.complete();
     _timer.cancel();
     try {
       await _folder.delete(recursive: true);

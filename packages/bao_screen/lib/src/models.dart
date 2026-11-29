@@ -1,0 +1,745 @@
+import 'package:flutter/foundation.dart';
+
+/// Describes a physical or virtual monitor available on the host desktop.
+@immutable
+class ScreenDisplay {
+  const ScreenDisplay({
+    required this.id,
+    required this.name,
+    required this.width,
+    required this.height,
+    this.scale = 1.0,
+    this.x = 0,
+    this.y = 0,
+    this.primary = false,
+    this.active = false,
+  });
+
+  /// Platform display identifier (non-negative integer; encoded as u16 on wire).
+  final int id;
+
+  /// Human-readable monitor name (e.g. "Built-in Retina Display").
+  final String name;
+
+  /// Logical width in points / pixels (positive).
+  final int width;
+
+  /// Logical height in points / pixels (positive).
+  final int height;
+
+  /// Backing display scale factor (e.g. 2.0 on Retina / 1.5 at 150% DPI).
+  final double scale;
+
+  /// Horizontal origin in the virtual desktop coordinate space.
+  final int x;
+
+  /// Vertical origin in the virtual desktop coordinate space.
+  final int y;
+
+  /// Whether this is the OS primary display.
+  final bool primary;
+
+  /// Whether this display currently hosts the active BaoCode window.
+  final bool active;
+
+  double get aspectRatio => height > 0 ? width / height : 16 / 9;
+
+  factory ScreenDisplay.fromMap(Map<Object?, Object?> map) {
+    return ScreenDisplay(
+      id: (map['id'] as num?)?.toInt() ?? 0,
+      name: map['name'] as String? ?? '',
+      width: (map['width'] as num?)?.toInt() ?? 0,
+      height: (map['height'] as num?)?.toInt() ?? 0,
+      scale: (map['scale'] as num?)?.toDouble() ?? 1.0,
+      x: (map['x'] as num?)?.toInt() ?? 0,
+      y: (map['y'] as num?)?.toInt() ?? 0,
+      primary: map['primary'] as bool? ?? false,
+      active: map['active'] as bool? ?? false,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'name': name,
+    'width': width,
+    'height': height,
+    'scale': scale,
+    'x': x,
+    'y': y,
+    'primary': primary,
+    'active': active,
+  };
+
+  ScreenDisplay copyWith({
+    int? id,
+    String? name,
+    int? width,
+    int? height,
+    double? scale,
+    int? x,
+    int? y,
+    bool? primary,
+    bool? active,
+  }) {
+    return ScreenDisplay(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      width: width ?? this.width,
+      height: height ?? this.height,
+      scale: scale ?? this.scale,
+      x: x ?? this.x,
+      y: y ?? this.y,
+      primary: primary ?? this.primary,
+      active: active ?? this.active,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is ScreenDisplay &&
+      other.id == id &&
+      other.name == name &&
+      other.width == width &&
+      other.height == height &&
+      other.scale == scale &&
+      other.x == x &&
+      other.y == y &&
+      other.primary == primary &&
+      other.active == active;
+
+  @override
+  int get hashCode =>
+      Object.hash(id, name, width, height, scale, x, y, primary, active);
+
+  @override
+  String toString() =>
+      'ScreenDisplay(id: $id, name: $name, ${width}x$height@${scale}x, '
+      'origin: ($x,$y), primary: $primary, active: $active)';
+}
+
+/// OS-level permissions needed by the desktop host for screen capture and input.
+@immutable
+class ScreenPermissions {
+  const ScreenPermissions({
+    required this.screen,
+    required this.input,
+    required this.platform,
+  });
+
+  static const unsupported = ScreenPermissions(
+    screen: false,
+    input: false,
+    platform: 'unknown',
+  );
+
+  /// Whether screen capture permission is granted.
+  final bool screen;
+
+  /// Whether input injection / accessibility permission is granted.
+  final bool input;
+
+  /// Platform identifier reported by native code (`macos`, `windows`, `linux`,
+  /// `ios`, `android`).
+  final String platform;
+
+  bool get canView => screen;
+  bool get canControl => screen && input;
+
+  factory ScreenPermissions.fromMap(Map<Object?, Object?> map) {
+    return ScreenPermissions(
+      screen: map['screen'] as bool? ?? false,
+      input: map['input'] as bool? ?? false,
+      platform: map['platform'] as String? ?? 'unknown',
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'screen': screen,
+    'input': input,
+    'platform': platform,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is ScreenPermissions &&
+      other.screen == screen &&
+      other.input == input &&
+      other.platform == platform;
+
+  @override
+  int get hashCode => Object.hash(screen, input, platform);
+
+  @override
+  String toString() =>
+      'ScreenPermissions(screen: $screen, input: $input, platform: $platform)';
+}
+
+/// Operating mode of a remote screen stream.
+enum ScreenMode {
+  /// Low-bandwidth preview card embedded in chat.
+  preview,
+
+  /// High-definition, low-latency interactive remote desktop control.
+  control;
+
+  static ScreenMode fromName(String? name) {
+    if (name == 'control') return ScreenMode.control;
+    return ScreenMode.preview;
+  }
+}
+
+/// Network path classification used to select bandwidth-appropriate defaults.
+enum ScreenLinkPath {
+  /// Direct local-network connection.
+  lan,
+
+  /// Direct internet connection (NAT hole-punched or publicly reachable).
+  direct,
+
+  /// Encrypted relay fallback.
+  relay;
+
+  static ScreenLinkPath fromName(String? name) {
+    switch (name) {
+      case 'lan':
+        return ScreenLinkPath.lan;
+      case 'direct':
+        return ScreenLinkPath.direct;
+      case 'relay':
+      default:
+        return ScreenLinkPath.relay;
+    }
+  }
+}
+
+/// Encoder target parameters for a screen stream.
+@immutable
+class ScreenStreamProfile {
+  const ScreenStreamProfile({
+    required this.maxWidth,
+    required this.maxHeight,
+    required this.fps,
+    required this.bitrateKbps,
+  });
+
+  // Preview presets (longest edge, fps, kbps) matching the design table.
+  static const previewLan = ScreenStreamProfile(
+    maxWidth: 720,
+    maxHeight: 720,
+    fps: 10,
+    bitrateKbps: 600,
+  );
+  static const previewDirect = ScreenStreamProfile(
+    maxWidth: 720,
+    maxHeight: 720,
+    fps: 8,
+    bitrateKbps: 450,
+  );
+  static const previewRelay = ScreenStreamProfile(
+    maxWidth: 640,
+    maxHeight: 640,
+    fps: 5,
+    bitrateKbps: 300,
+  );
+
+  // Control presets (longest edge, fps, kbps) matching the design table.
+  static const controlLan = ScreenStreamProfile(
+    maxWidth: 1920,
+    maxHeight: 1920,
+    fps: 60,
+    bitrateKbps: 6000,
+  );
+  static const controlDirect = ScreenStreamProfile(
+    maxWidth: 1600,
+    maxHeight: 1600,
+    fps: 30,
+    bitrateKbps: 3000,
+  );
+  static const controlRelay = ScreenStreamProfile(
+    maxWidth: 1280,
+    maxHeight: 1280,
+    fps: 24,
+    bitrateKbps: 1500,
+  );
+
+  /// Returns the default stream profile for the given [mode] and [path].
+  static ScreenStreamProfile preset(ScreenMode mode, ScreenLinkPath path) {
+    return switch ((mode, path)) {
+      (ScreenMode.preview, ScreenLinkPath.lan) => previewLan,
+      (ScreenMode.preview, ScreenLinkPath.direct) => previewDirect,
+      (ScreenMode.preview, ScreenLinkPath.relay) => previewRelay,
+      (ScreenMode.control, ScreenLinkPath.lan) => controlLan,
+      (ScreenMode.control, ScreenLinkPath.direct) => controlDirect,
+      (ScreenMode.control, ScreenLinkPath.relay) => controlRelay,
+    };
+  }
+
+  final int maxWidth;
+  final int maxHeight;
+  final int fps;
+  final int bitrateKbps;
+
+  factory ScreenStreamProfile.fromJson(Map<Object?, Object?> map) {
+    return ScreenStreamProfile(
+      maxWidth: (map['maxWidth'] as num?)?.toInt() ?? 1280,
+      maxHeight: (map['maxHeight'] as num?)?.toInt() ?? 720,
+      fps: (map['fps'] as num?)?.toInt() ?? 15,
+      bitrateKbps: (map['bitrateKbps'] as num?)?.toInt() ?? 1000,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'maxWidth': maxWidth,
+    'maxHeight': maxHeight,
+    'fps': fps,
+    'bitrateKbps': bitrateKbps,
+  };
+
+  ScreenStreamProfile copyWith({
+    int? maxWidth,
+    int? maxHeight,
+    int? fps,
+    int? bitrateKbps,
+  }) {
+    return ScreenStreamProfile(
+      maxWidth: maxWidth ?? this.maxWidth,
+      maxHeight: maxHeight ?? this.maxHeight,
+      fps: fps ?? this.fps,
+      bitrateKbps: bitrateKbps ?? this.bitrateKbps,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is ScreenStreamProfile &&
+      other.maxWidth == maxWidth &&
+      other.maxHeight == maxHeight &&
+      other.fps == fps &&
+      other.bitrateKbps == bitrateKbps;
+
+  @override
+  int get hashCode => Object.hash(maxWidth, maxHeight, fps, bitrateKbps);
+
+  @override
+  String toString() =>
+      'ScreenStreamProfile(${maxWidth}x$maxHeight @ ${fps}fps, ${bitrateKbps}kbps)';
+}
+
+/// Optional runtime statistics attached to [ScreenHostStatus].
+@immutable
+class ScreenStreamStats {
+  const ScreenStreamStats({
+    this.fps = 0,
+    this.bitrateKbps = 0,
+    this.rttMs,
+    this.droppedFrames = 0,
+    this.sentFrames = 0,
+    this.width = 0,
+    this.height = 0,
+  });
+
+  final double fps;
+  final int bitrateKbps;
+  final int? rttMs;
+  final int droppedFrames;
+  final int sentFrames;
+  final int width;
+  final int height;
+
+  factory ScreenStreamStats.fromJson(Map<Object?, Object?> map) {
+    return ScreenStreamStats(
+      fps: (map['fps'] as num?)?.toDouble() ?? 0,
+      bitrateKbps: (map['bitrateKbps'] as num?)?.toInt() ?? 0,
+      rttMs: (map['rttMs'] as num?)?.toInt(),
+      droppedFrames: (map['droppedFrames'] as num?)?.toInt() ?? 0,
+      sentFrames: (map['sentFrames'] as num?)?.toInt() ?? 0,
+      width: (map['width'] as num?)?.toInt() ?? 0,
+      height: (map['height'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'fps': fps,
+    'bitrateKbps': bitrateKbps,
+    if (rttMs != null) 'rttMs': rttMs,
+    'droppedFrames': droppedFrames,
+    'sentFrames': sentFrames,
+    'width': width,
+    'height': height,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is ScreenStreamStats &&
+      other.fps == fps &&
+      other.bitrateKbps == bitrateKbps &&
+      other.rttMs == rttMs &&
+      other.droppedFrames == droppedFrames &&
+      other.sentFrames == sentFrames &&
+      other.width == width &&
+      other.height == height;
+
+  @override
+  int get hashCode => Object.hash(
+    fps,
+    bitrateKbps,
+    rttMs,
+    droppedFrames,
+    sentFrames,
+    width,
+    height,
+  );
+}
+
+/// Optional cursor metadata reported in [ScreenHostStatus].
+@immutable
+class ScreenCursorState {
+  const ScreenCursorState({required this.visible, this.x, this.y});
+
+  final bool visible;
+  final double? x;
+  final double? y;
+
+  factory ScreenCursorState.fromJson(Map<Object?, Object?> map) {
+    return ScreenCursorState(
+      visible: map['visible'] as bool? ?? true,
+      x: (map['x'] as num?)?.toDouble(),
+      y: (map['y'] as num?)?.toDouble(),
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'visible': visible,
+    if (x != null) 'x': x,
+    if (y != null) 'y': y,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is ScreenCursorState &&
+      other.visible == visible &&
+      other.x == x &&
+      other.y == y;
+
+  @override
+  int get hashCode => Object.hash(visible, x, y);
+}
+
+/// Status snapshot sent from the host to the client via `0x02 StatusJson`.
+@immutable
+class ScreenHostStatus {
+  const ScreenHostStatus({
+    required this.displays,
+    required this.activeDisplay,
+    this.locked = false,
+    this.canControl = false,
+    this.localInputActive = false,
+    this.stats,
+    this.cursor,
+    this.mode,
+  });
+
+  final List<ScreenDisplay> displays;
+  final int activeDisplay;
+  final bool locked;
+  final bool canControl;
+
+  /// Whether the local desktop user recently moved the mouse or pressed a key,
+  /// causing remote input injection to yield temporarily.
+  final bool localInputActive;
+
+  final ScreenStreamStats? stats;
+  final ScreenCursorState? cursor;
+  final ScreenMode? mode;
+
+  factory ScreenHostStatus.fromJson(Map<Object?, Object?> map) {
+    final rawDisplays = map['displays'];
+    final displays = <ScreenDisplay>[
+      if (rawDisplays is List)
+        for (final item in rawDisplays)
+          if (item is Map) ScreenDisplay.fromMap(item),
+    ];
+    final rawStats = map['stats'];
+    final rawCursor = map['cursor'];
+    final rawMode = map['mode'] as String?;
+    return ScreenHostStatus(
+      displays: List.unmodifiable(displays),
+      activeDisplay: (map['activeDisplay'] as num?)?.toInt() ?? 0,
+      locked: map['locked'] as bool? ?? false,
+      canControl: map['canControl'] as bool? ?? false,
+      localInputActive: map['localInputActive'] as bool? ?? false,
+      stats: rawStats is Map ? ScreenStreamStats.fromJson(rawStats) : null,
+      cursor: rawCursor is Map ? ScreenCursorState.fromJson(rawCursor) : null,
+      mode: rawMode == null ? null : ScreenMode.fromName(rawMode),
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'displays': [for (final d in displays) d.toJson()],
+    'activeDisplay': activeDisplay,
+    'locked': locked,
+    'canControl': canControl,
+    if (localInputActive) 'localInputActive': true,
+    if (stats != null) 'stats': stats!.toJson(),
+    if (cursor != null) 'cursor': cursor!.toJson(),
+    if (mode != null) 'mode': mode!.name,
+  };
+
+  ScreenHostStatus copyWith({
+    List<ScreenDisplay>? displays,
+    int? activeDisplay,
+    bool? locked,
+    bool? canControl,
+    bool? localInputActive,
+    ScreenStreamStats? stats,
+    ScreenCursorState? cursor,
+    ScreenMode? mode,
+  }) {
+    return ScreenHostStatus(
+      displays: displays ?? this.displays,
+      activeDisplay: activeDisplay ?? this.activeDisplay,
+      locked: locked ?? this.locked,
+      canControl: canControl ?? this.canControl,
+      localInputActive: localInputActive ?? this.localInputActive,
+      stats: stats ?? this.stats,
+      cursor: cursor ?? this.cursor,
+      mode: mode ?? this.mode,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is ScreenHostStatus &&
+      listEquals(other.displays, displays) &&
+      other.activeDisplay == activeDisplay &&
+      other.locked == locked &&
+      other.canControl == canControl &&
+      other.localInputActive == localInputActive &&
+      other.stats == stats &&
+      other.cursor == cursor &&
+      other.mode == mode;
+
+  @override
+  int get hashCode => Object.hash(
+    Object.hashAll(displays),
+    activeDisplay,
+    locked,
+    canControl,
+    localInputActive,
+    stats,
+    cursor,
+    mode,
+  );
+}
+
+/// Stream configuration request sent from client to host via `0x11 StreamConfigJson`.
+@immutable
+class ScreenStreamConfig {
+  const ScreenStreamConfig({
+    this.mode,
+    this.displayId,
+    this.maxWidth,
+    this.maxHeight,
+    this.fps,
+    this.bitrateKbps,
+    this.forceIdr = false,
+  });
+
+  factory ScreenStreamConfig.fromProfile({
+    required ScreenMode mode,
+    required ScreenStreamProfile profile,
+    int? displayId,
+    bool forceIdr = false,
+  }) {
+    return ScreenStreamConfig(
+      mode: mode,
+      displayId: displayId,
+      maxWidth: profile.maxWidth,
+      maxHeight: profile.maxHeight,
+      fps: profile.fps,
+      bitrateKbps: profile.bitrateKbps,
+      forceIdr: forceIdr,
+    );
+  }
+
+  final ScreenMode? mode;
+  final int? displayId;
+  final int? maxWidth;
+  final int? maxHeight;
+  final int? fps;
+  final int? bitrateKbps;
+  final bool forceIdr;
+
+  factory ScreenStreamConfig.fromJson(Map<Object?, Object?> map) {
+    final rawMode = map['mode'] as String?;
+    return ScreenStreamConfig(
+      mode: rawMode == null ? null : ScreenMode.fromName(rawMode),
+      displayId: (map['displayId'] as num?)?.toInt(),
+      maxWidth: (map['maxWidth'] as num?)?.toInt(),
+      maxHeight: (map['maxHeight'] as num?)?.toInt(),
+      fps: (map['fps'] as num?)?.toInt(),
+      bitrateKbps: (map['bitrateKbps'] as num?)?.toInt(),
+      forceIdr: map['forceIdr'] as bool? ?? false,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    if (mode != null) 'mode': mode!.name,
+    if (displayId != null) 'displayId': displayId,
+    if (maxWidth != null) 'maxWidth': maxWidth,
+    if (maxHeight != null) 'maxHeight': maxHeight,
+    if (fps != null) 'fps': fps,
+    if (bitrateKbps != null) 'bitrateKbps': bitrateKbps,
+    if (forceIdr) 'forceIdr': true,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is ScreenStreamConfig &&
+      other.mode == mode &&
+      other.displayId == displayId &&
+      other.maxWidth == maxWidth &&
+      other.maxHeight == maxHeight &&
+      other.fps == fps &&
+      other.bitrateKbps == bitrateKbps &&
+      other.forceIdr == forceIdr;
+
+  @override
+  int get hashCode => Object.hash(
+    mode,
+    displayId,
+    maxWidth,
+    maxHeight,
+    fps,
+    bitrateKbps,
+    forceIdr,
+  );
+}
+
+/// Result returned by native `startCapture`.
+@immutable
+class ScreenCaptureResult {
+  const ScreenCaptureResult({
+    required this.ok,
+    this.width = 0,
+    this.height = 0,
+    this.error,
+  });
+
+  final bool ok;
+  final int width;
+  final int height;
+  final String? error;
+
+  factory ScreenCaptureResult.fromMap(Map<Object?, Object?> map) {
+    return ScreenCaptureResult(
+      ok: map['ok'] as bool? ?? false,
+      width: (map['width'] as num?)?.toInt() ?? 0,
+      height: (map['height'] as num?)?.toInt() ?? 0,
+      error: map['error'] as String?,
+    );
+  }
+
+  Map<String, Object?> toMap() => {
+    'ok': ok,
+    'width': width,
+    'height': height,
+    if (error != null) 'error': error,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is ScreenCaptureResult &&
+      other.ok == ok &&
+      other.width == width &&
+      other.height == height &&
+      other.error == error;
+
+  @override
+  int get hashCode => Object.hash(ok, width, height, error);
+}
+
+/// Handle returned by native `createViewer` identifying a decoder and its
+/// Flutter texture.
+@immutable
+class ScreenViewerHandle {
+  const ScreenViewerHandle({required this.viewerId, required this.textureId});
+
+  final int viewerId;
+  final int textureId;
+
+  factory ScreenViewerHandle.fromMap(Map<Object?, Object?> map) {
+    return ScreenViewerHandle(
+      viewerId: (map['viewerId'] as num?)?.toInt() ?? 0,
+      textureId: (map['textureId'] as num?)?.toInt() ?? -1,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is ScreenViewerHandle &&
+      other.viewerId == viewerId &&
+      other.textureId == textureId;
+
+  @override
+  int get hashCode => Object.hash(viewerId, textureId);
+}
+
+/// An encoded Annex-B H.264 access unit emitted by the native host encoder or
+/// fed into the native viewer decoder.
+@immutable
+class EncodedVideoFrame {
+  const EncodedVideoFrame({
+    required this.flags,
+    required this.width,
+    required this.height,
+    required this.tsMs,
+    required this.nalBytes,
+  });
+
+  /// Bit 0: frame is an IDR keyframe.
+  static const int flagIdr = 0x01;
+
+  /// Bit 1: payload contains SPS/PPS parameter sets.
+  static const int flagHasSpsPps = 0x02;
+
+  /// Bit 2: frame was captured in interactive control mode (0 = preview).
+  static const int flagControlMode = 0x04;
+
+  final int flags;
+  final int width;
+  final int height;
+  final int tsMs;
+  final Uint8List nalBytes;
+
+  bool get isIdr => (flags & flagIdr) != 0;
+  bool get hasSpsPps => (flags & flagHasSpsPps) != 0;
+  bool get isControlMode => (flags & flagControlMode) != 0;
+
+  @override
+  bool operator ==(Object other) =>
+      other is EncodedVideoFrame &&
+      other.flags == flags &&
+      other.width == width &&
+      other.height == height &&
+      other.tsMs == tsMs &&
+      _bytesEqual(other.nalBytes, nalBytes);
+
+  @override
+  int get hashCode =>
+      Object.hash(flags, width, height, tsMs, Object.hashAll(nalBytes));
+
+  @override
+  String toString() =>
+      'EncodedVideoFrame(${width}x$height, flags: 0x${flags.toRadixString(16)}, '
+      'tsMs: $tsMs, bytes: ${nalBytes.length})';
+}
+
+bool _bytesEqual(Uint8List a, Uint8List b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}

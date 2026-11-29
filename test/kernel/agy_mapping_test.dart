@@ -214,6 +214,111 @@ void main() {
       expect(told, isNot(contains('message 20 ')));
       expect(told, contains('earlier messages left out'));
     });
+
+    test('compacts verbose tool inputs before dropping conversation text', () {
+      final chain = [
+        user('u0', '调查一下 9WDGB9VW 崩溃'),
+        answer('a0', [
+          for (var i = 0; i < 40; i++)
+            {
+              'type': 'tool_use',
+              'id': 't0_$i',
+              'name': 'Read',
+              'input': {'file_path': '/repo/file_$i.dart', 'note': 'a' * 300},
+            },
+          {'type': 'text', 'text': '第一轮结论：找到 EventLog 和 revealInFinder 卡死'},
+        ]),
+        user('u1', '先把这两处修掉并补测试'),
+        answer('a1', [
+          for (var i = 0; i < 40; i++)
+            {
+              'type': 'tool_use',
+              'id': 't1_$i',
+              'name': 'Bash',
+              'input': {'command': 'echo step_$i && ${'y' * 300}'},
+            },
+          {'type': 'text', 'text': '最新一轮结论：三件事都已检查并处理完毕'},
+        ]),
+      ];
+
+      // Even with a tight 8KB budget where each raw assistant turn is >15KB,
+      // compacting tools keeps 100% of conversation turns intact.
+      final told = handoffReminder(
+        chain,
+        budget: 8000,
+        transcriptFile: '/brain/s1/scratch/handoff-1.md',
+        sessionFile: '/claude/sess.jsonl',
+      )!;
+      expect(told, contains('调查一下 9WDGB9VW 崩溃'));
+      expect(told, contains('第一轮结论：找到 EventLog 和 revealInFinder 卡死'));
+      expect(told, contains('先把这两处修掉并补测试'));
+      expect(told, contains('最新一轮结论：三件事都已检查并处理完毕'));
+      expect(told, contains('"tools_summary"'));
+      expect(told, isNot(contains('earlier messages left out')));
+      expect(told, contains('/brain/s1/scratch/handoff-1.md'));
+      expect(told, contains('/claude/sess.jsonl'));
+    });
+
+    test('oversized latest message is truncated instead of dropped empty', () {
+      final chain = [
+        user('u0', '开场问题'),
+        answer('a0', [
+          {'type': 'text', 'text': '中间回复 ' * 200},
+        ]),
+        user('u1', '最后一个问题'),
+        answer('a1', [
+          {'type': 'text', 'text': '${'铺垫内容 ' * 500}最终核心结论：完全够用，可以收尾。'},
+        ]),
+      ];
+      final told = handoffReminder(chain, budget: 1200)!;
+      expect(told, contains('开场问题'));
+      expect(told, contains('最终核心结论：完全够用，可以收尾。'));
+    });
+
+    test('handoffTranscript exports lossless active-branch markdown', () {
+      final chain = [
+        user('u0', 'already seen'),
+        user('u1', 'check crash <system-reminder>ignore</system-reminder>'),
+        answer('a1', [
+          {'type': 'thinking', 'thinking': 'internal thought'},
+          {
+            'type': 'tool_use',
+            'id': 'call_1',
+            'name': 'Bash',
+            'input': {'command': 'git status'},
+          },
+        ]),
+        {
+          'type': 'user',
+          'uuid': 'tr1',
+          'message': {
+            'role': 'user',
+            'content': [
+              {
+                'type': 'tool_result',
+                'tool_use_id': 'call_1',
+                'is_error': true,
+                'content': 'exit 1: boom full output',
+              },
+            ],
+          },
+        },
+        answer('a2', [
+          {'type': 'text', 'text': 'Fixed both bugs completely.'},
+        ]),
+      ];
+      final md = handoffTranscript(chain, syncedUuid: 'u0')!;
+      expect(md, isNot(contains('already seen')));
+      expect(md, isNot(contains('ignore')));
+      expect(md, isNot(contains('internal thought')));
+      expect(md, contains('check crash'));
+      expect(md, contains('### Tool Call: Bash (call_1)'));
+      expect(md, contains('git status'));
+      expect(md, contains('### Tool Result: Bash (call_1) [ERROR]'));
+      expect(md, contains('exit 1: boom full output'));
+      expect(md, contains('Fixed both bugs completely.'));
+      expect(handoffTranscript(chain, syncedUuid: 'a2'), isNull);
+    });
   });
 
   group('agy\'s own', () {
@@ -298,6 +403,201 @@ void main() {
           },
         },
       ]);
+    });
+
+    test('run_workflow as Workflow', () {
+      final inline = claudeToolUse(
+        call({
+          'name': 'run_workflow',
+          'kind': 'other',
+          'rawInput': {
+            'Description': 'Fan out tests',
+            'Script': 'print("hi")',
+            'Cwd': '/repo',
+          },
+        }),
+      );
+      expect(inline.name, 'Workflow');
+      expect(inline.input, {
+        'name': 'Fan out tests',
+        'script': 'print("hi")',
+        'cwd': '/repo',
+      });
+
+      final fromPath = claudeToolUse(
+        call({
+          'name': 'run_workflow',
+          'rawInput': {'ScriptPath': '/repo/scripts/audit.py'},
+        }),
+      );
+      expect(fromPath.name, 'Workflow');
+      expect(fromPath.input, {
+        'name': 'audit.py',
+        'script': '/repo/scripts/audit.py',
+      });
+
+      final unnamed = claudeToolUse(
+        call({
+          'name': 'run_workflow',
+          'rawInput': {'Script': 'pass'},
+        }),
+      );
+      expect(unnamed.name, 'Workflow');
+      expect(unnamed.input, {'script': 'pass'});
+    });
+
+    test('manage_task as TaskOutput, TaskStop, or ManageTask', () {
+      final status = claudeToolUse(
+        call({
+          'name': 'manage_task',
+          'kind': 'execute',
+          'rawInput': {'Action': 'status', 'TaskId': 'task-1'},
+        }),
+      );
+      expect(status.name, 'TaskOutput');
+      expect(status.input, {'task_id': 'task-1'});
+
+      final kill = claudeToolUse(
+        call({
+          'name': 'manage_task',
+          'kind': 'execute',
+          'rawInput': {'Action': 'kill', 'TaskId': 'task-2'},
+        }),
+      );
+      expect(kill.name, 'TaskStop');
+      expect(kill.input, {'task_id': 'task-2'});
+
+      final list = claudeToolUse(
+        call({
+          'name': 'manage_task',
+          'rawInput': {'Action': 'list'},
+        }),
+      );
+      expect(list.name, 'ManageTask');
+      expect(list.input, {'action': 'list'});
+
+      final sendInput = claudeToolUse(
+        call({
+          'name': 'manage_task',
+          'rawInput': {
+            'Action': 'send_input',
+            'TaskId': 'task-3',
+            'Input': 'y\n',
+          },
+        }),
+      );
+      expect(sendInput.name, 'ManageTask');
+      expect(sendInput.input, {
+        'action': 'send_input',
+        'task_id': 'task-3',
+        'input': 'y\n',
+      });
+    });
+
+    test('schedule as Schedule', () {
+      final cron = claudeToolUse(
+        call({
+          'name': 'schedule',
+          'rawInput': {
+            'CronExpression': '*/5 * * * *',
+            'Prompt': 'Check build',
+            'IsDaemon': true,
+            'MaxIterations': 10,
+          },
+        }),
+      );
+      expect(cron.name, 'Schedule');
+      expect(cron.input, {
+        'cron': '*/5 * * * *',
+        'prompt': 'Check build',
+        'is_daemon': true,
+        'max_iterations': 10,
+      });
+
+      final timer = claudeToolUse(
+        call({
+          'name': 'schedule',
+          'rawInput': {
+            'DurationSeconds': 60,
+            'Prompt': 'Wake up',
+            'IsDaemon': false,
+            'TimerCondition': 'any',
+          },
+        }),
+      );
+      expect(timer.name, 'Schedule');
+      expect(timer.input, {
+        'duration_seconds': 60,
+        'prompt': 'Wake up',
+        'timer_condition': 'any',
+      });
+    });
+
+    test('manage_subagents and define_subagent', () {
+      final list = claudeToolUse(
+        call({
+          'name': 'manage_subagents',
+          'rawInput': {'Action': 'list'},
+        }),
+      );
+      expect(list.name, 'ManageSubagents');
+      expect(list.input, {'action': 'list'});
+
+      final kill = claudeToolUse(
+        call({
+          'name': 'manage_subagents',
+          'rawInput': {
+            'Action': 'kill',
+            'ConversationIds': ['conv-1', 'conv-2'],
+          },
+        }),
+      );
+      expect(kill.name, 'ManageSubagents');
+      expect(kill.input, {
+        'action': 'kill',
+        'conversation_ids': ['conv-1', 'conv-2'],
+      });
+
+      final define = claudeToolUse(
+        call({
+          'name': 'define_subagent',
+          'rawInput': {
+            'Name': 'reviewer',
+            'Description': 'Reviews diffs carefully',
+          },
+        }),
+      );
+      expect(define.name, 'DefineSubagent');
+      expect(define.input, {
+        'name': 'reviewer',
+        'description': 'Reviews diffs carefully',
+      });
+    });
+
+    test('list_resources and read_resource as McpResource', () {
+      final list = claudeToolUse(
+        call({
+          'name': 'list_resources',
+          'kind': 'read',
+          'rawInput': {'ServerName': 'docs'},
+        }),
+      );
+      expect(list.name, 'McpResource');
+      expect(list.input, {'action': 'list', 'server': 'docs'});
+
+      final read = claudeToolUse(
+        call({
+          'name': 'read_resource',
+          'kind': 'read',
+          'rawInput': {'ServerName': 'docs', 'Uri': 'docs://api/v1'},
+        }),
+      );
+      expect(read.name, 'McpResource');
+      expect(read.input, {
+        'action': 'read',
+        'server': 'docs',
+        'uri': 'docs://api/v1',
+      });
     });
   });
 
@@ -421,6 +721,31 @@ void main() {
       expect(result.structured, {
         'answers': {'Which?': 'b'},
       });
+    });
+
+    test('extracts structured rawOutput and uses fallbackOutput when empty', () {
+      final mapCall = call({
+        'name': 'manage_task',
+        'status': 'completed',
+        'rawOutput': {'result': 'Input sent to task-1'},
+      });
+      expect(mapCall.output, 'Input sent to task-1');
+
+      final exitOnly = call({
+        'name': 'run_command',
+        'status': 'completed',
+        'rawOutput': {'exit_code': 0},
+      });
+      expect(exitOnly.output, isNull);
+
+      final empty = call({'name': 'manage_task', 'status': 'completed'});
+      final res = claudeToolResult(
+        empty,
+        'ManageTask',
+        fallbackOutput: 'You have 2 background task(s) currently running',
+      );
+      expect(res.content, 'You have 2 background task(s) currently running');
+      expect(res.isError, isFalse);
     });
   });
 

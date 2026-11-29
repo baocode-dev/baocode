@@ -162,6 +162,36 @@
 
     .wrap { max-width: 1200px; margin: 0 auto; padding: 0 32px; }
 
+    /* Top Announcement Banner (above header) */
+    .top-banner {
+      position: relative; z-index: 41;
+      display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px 10px;
+      min-height: 40px; padding: 8px 20px;
+      background: linear-gradient(90deg, #1648b8 0%, #2563eb 52%, #1a54d8 100%);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+      color: #ffffff; font-size: 13px; line-height: 1.45; text-align: center;
+      transition: filter 0.16s ease;
+    }
+    .top-banner:hover { filter: brightness(1.07); }
+    .top-banner-tag {
+      display: inline-flex; align-items: center;
+      padding: 1px 8px; border-radius: 999px;
+      background: rgba(255, 255, 255, 0.18); border: 1px solid rgba(255, 255, 255, 0.28);
+      font-size: 11.5px; font-weight: 600; letter-spacing: 0.01em; color: #ffffff;
+      white-space: nowrap; flex-shrink: 0;
+    }
+    .top-banner-text { color: rgba(255, 255, 255, 0.96); }
+    .top-banner-cta {
+      display: inline-flex; align-items: center; gap: 3px;
+      font-weight: 600; color: #ffffff; white-space: nowrap;
+      text-decoration: underline; text-underline-offset: 3px; text-decoration-color: rgba(255, 255, 255, 0.55);
+      transition: text-decoration-color 0.15s ease;
+    }
+    .top-banner:hover .top-banner-cta { text-decoration-color: #ffffff; }
+    @media (max-width: 640px) {
+      .top-banner { padding: 8px 14px; font-size: 12.5px; gap: 4px 8px; }
+    }
+
     /* Ultra-Clean Top Header */
     /* At the top the hero's sky shows through; once there's page to scroll
        under it the bar takes a plain backing. */
@@ -752,6 +782,11 @@
   </script>
 </head>
 <body>
+  <a class="top-banner" href="/sponsor">
+    <span class="top-banner-tag" data-i18n="bannerTag">独家赞助招募</span>
+    <span class="top-banner-text" data-i18n="bannerText">正在寻找公益中继服务器赞助商 —— 一旦接受将标记独家赞助，并在官网与全端所有位置曝光</span>
+    <span class="top-banner-cta" data-i18n="bannerCta">了解详情 →</span>
+  </a>
   <header class="hdr">
     <div class="wrap hdr-in">
       <div class="hdr-left">
@@ -1132,6 +1167,7 @@
       <div class="foot-links">
         <a href="/download" data-i18n="fDl">下载</a>
         <a href="/changelog" data-i18n="fLog">更新日志</a>
+        <a href="/sponsor" data-i18n="fSponsor">公益中继赞助</a>
         <a href="https://github.com/baocode-dev/baocode" target="_blank" rel="noopener">GitHub</a>
         <a href="/browser-privacy" data-i18n="fExt">浏览器扩展隐私</a>
         <a href="/mobile-privacy" data-i18n="fMob">移动端隐私</a>
@@ -1939,8 +1975,12 @@
   "dlMore": "安装说明、二维码与校验值",
   "dlUniversal": "通用版",
   "fDl": "下载",
+  "fSponsor": "公益中继赞助",
   "fLicense": "GPL-3.0 开源",
-  "themeBtn": "外观：跟随系统"
+  "themeBtn": "外观：跟随系统",
+  "bannerTag": "独家赞助招募",
+  "bannerText": "正在寻找公益中继服务器赞助商 —— 一旦接受将标记独家赞助，并在官网与全端所有位置曝光",
+  "bannerCta": "了解详情 →"
  },
  "en": {
   "title": "BaoCode — The Open-Source Control Plane for Claude Code, More Than an Interface",
@@ -2026,8 +2066,12 @@
   "dlMore": "Install notes, QR codes and checksums",
   "dlUniversal": "Universal",
   "fDl": "Download",
+  "fSponsor": "Relay Sponsor",
   "fLicense": "GPL-3.0 open source",
-  "themeBtn": "Appearance: system"
+  "themeBtn": "Appearance: system",
+  "bannerTag": "Exclusive Sponsor",
+  "bannerText": "Looking for a public relay server sponsor — once accepted, named Exclusive Sponsor with placement across every surface",
+  "bannerCta": "Learn more →"
  }
 }
   </script>

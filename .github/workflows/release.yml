@@ -411,6 +411,7 @@ jobs:
           done
           apt-get -o Acquire::Retries=5 install -y build-essential ca-certificates curl git jq unzip \
             xz-utils zip file clang cmake ninja-build pkg-config libgtk-3-dev \
+            libx11-dev libxext-dev libxdamage-dev libxfixes-dev libxtst-dev libxrandr-dev \
             liblzma-dev python3 procps xvfb xauth dbus-x11 zstd
           if [ "$BAOCODE_CHANNEL" = true ]; then
             apt-get install -y libwebkit2gtk-4.1-dev libstdc++-12-dev

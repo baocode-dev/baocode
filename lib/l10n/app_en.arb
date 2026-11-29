@@ -1111,13 +1111,13 @@
   "@forkUnavailable": {
     "description": "Shown when /fork is sent in a conversation that cannot be copied (nothing sent yet, or its kernel cannot fork)."
   },
-  "sidebarFoldAsides": "Hide /btw Conversations",
+  "sidebarFoldAsides": "Hide Sub-conversations",
   "@sidebarFoldAsides": {
-    "description": "The arrow on a sidebar row with conversations asked beside it (/btw) listed under it: no longer lists them."
+    "description": "The arrow on a sidebar row with sub-conversations listed under it: no longer lists them."
   },
-  "sidebarUnfoldAsides": "{count, plural, =1{Show its /btw conversation} other{Show its {count} /btw conversations}}",
+  "sidebarUnfoldAsides": "{count, plural, =1{Show its sub-conversation} other{Show its {count} sub-conversations}}",
   "@sidebarUnfoldAsides": {
-    "description": "The arrow, or the tag, on a sidebar row whose conversations asked beside it (/btw) are hidden: lists them under it again.",
+    "description": "The arrow, or the tag, on a sidebar row whose sub-conversations are hidden: lists them under it again.",
     "placeholders": {
       "count": {
         "type": "int"
@@ -1445,6 +1445,47 @@
   "imageCopyPrompt": "Copy prompt",
   "toolProposingGoal": "Proposing a goal",
   "toolProposedGoal": "Proposed a goal",
+  "toolReadingOutput": "Reading output",
+  "toolReadOutput": "Read output",
+  "toolStopping": "Stopping",
+  "toolStopped": "Stopped",
+  "toolListingTasks": "Listing background tasks",
+  "toolListedTasks": "Listed background tasks",
+  "toolSendingTaskInput": "Sending input to task",
+  "toolSentTaskInput": "Sent input to task",
+  "toolManagingTask": "Managing task",
+  "toolManagedTask": "Managed task",
+  "toolSchedulingCron": "Scheduling cron",
+  "toolScheduledCron": "Scheduled cron",
+  "toolSettingTimer": "Setting timer",
+  "toolSetTimer": "Set timer",
+  "toolScheduling": "Scheduling",
+  "toolScheduled": "Scheduled",
+  "toolScheduleDaemon": "daemon",
+  "toolListingSubagents": "Listing subagents",
+  "toolListedSubagents": "Listed subagents",
+  "toolStoppingSubagent": "Stopping subagent",
+  "toolStoppedSubagent": "Stopped subagent",
+  "toolStoppingAllSubagents": "Stopping all subagents",
+  "toolStoppedAllSubagents": "Stopped all subagents",
+  "toolManagingSubagents": "Managing subagents",
+  "toolManagedSubagents": "Managed subagents",
+  "toolSubagentCount": "{count} subagents",
+  "@toolSubagentCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "toolDefiningSubagent": "Defining subagent",
+  "toolDefinedSubagent": "Defined subagent",
+  "toolReadingMcpResource": "Reading MCP resource",
+  "toolReadMcpResource": "Read MCP resource",
+  "toolListingMcpResources": "Listing MCP resources",
+  "toolListedMcpResources": "Listed MCP resources",
+  "toolAccessingMcpResource": "Accessing MCP resource",
+  "toolAccessedMcpResource": "Accessed MCP resource",
   "goalAdopt": "Set as goal",
   "@goalAdopt": {
     "description": "Button on a goal the agent proposed: sets it as the session's goal."
@@ -1659,6 +1700,7 @@
   "turnSpeedHint": "Average output speed",
   "turnOutputTokensHint": "Written so far this turn",
   "turnSpeedLiveHint": "Output speed, sampled over the last 2 seconds",
+  "turnSpeedEstimatedHint": "Estimated output speed",
   "turnDurationHint": "Time this turn took",
   "turnCostHint": "Cost of this turn",
   "turnWorked": "Worked for {duration}",
@@ -1753,6 +1795,15 @@
   "@noticeCompactedTokens": {"placeholders": {"tokens": {"type": "String"}}},
   "noticeCompactedFromTo": "{before} → {after} tokens",
   "@noticeCompactedFromTo": {"placeholders": {"before": {"type": "String"}, "after": {"type": "String"}}},
+  "noticeKernelSwitch": "Context seamlessly handed off to {target}",
+  "@noticeKernelSwitch": {
+    "description": "Shown on the inline divider when a conversation switches between kernels (e.g. Claude Code to Antigravity ACP or back).",
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
   "activityPlanning": "Planning next move",
   "activityMusings": "Pondering\nNoodling\nPercolating\nCogitating\nSimmering\nMarinating\nTinkering\nGrokking\nMulling it over\nConnecting the dots\nChasing a hunch\nBrewing a plan\nHatching a plan\nWeighing the options\nUntangling threads\nHerding tokens\nSummoning context\nAsking the rubber duck\nReading the tea leaves\nSketching on a napkin\nDoodling in the margins\nSquinting at the diff\nCounting parentheses\nBefriending the compiler\nNegotiating with types\nWrangling edge cases\nTracing the stack\nFlipping through the docs\nSpelunking the codebase\nLining up the ducks\nShaking the magic 8-ball\nWarming up the neurons\nFolding thoughts\nBinding the monad\nAsking the oracle\nStirring the pot\nPolishing the plan",
   "@activityMusings": {
@@ -4550,6 +4601,11 @@
       }
     }
   },
+  "gitCommitMessagePromptSetting": "Git commit message rules",
+  "gitCommitMessagePromptSettingDescription": "Custom rules for Generate Commit Message. Leave empty to use the built-in rules. (git.commitMessagePrompt)",
+  "gitCommitMessagePromptPlaceholder": "e.g. Write in Chinese using Conventional Commits with an emoji prefix (✨ feat:, 🐛 fix:), under 100 characters.",
+  "gitCommitMessagePromptReset": "Reset",
+  "settingsGeneralKeywords": "git commit message prompt rules attribution window ide claude",
   "claudePathSetting": "Path",
   "claudePathSettingDescription": "Empty: the newest Claude Code on this machine, downloaded if there is none. A path: always that one, e.g. one you built. (claudeCode.path)",
   "claudePathSettingHint": "Automatic",
@@ -5106,16 +5162,18 @@
   "modelsAccountCallback": "Address after sign-in",
   "modelsAccountCallbackDetail": "If the browser does not come back by itself, paste the address it ended on.",
   "modelsProtocolAnthropic": "Anthropic-compatible",
+  "modelsProtocolGemini": "Gemini-compatible",
   "modelsConnection": "Connection",
   "modelsName": "Name",
   "modelsIcon": "Icon",
   "modelsIconDescription": "Heads its models in the model picker: a maker's logo, the site's icon or a picture of your own. Unset, the maker's logo its base URL names.",
   "modelsIconChange": "Change Icon",
   "modelsProtocol": "Protocol",
-  "modelsProtocolDescription": "OpenAI's APIs go through the local proxy, which translates Claude Code's requests and the answers.",
+  "modelsProtocolDescription": "OpenAI and Gemini APIs go through the local proxy, which translates Claude Code's requests and the answers.",
   "modelsBaseUrl": "Base URL",
   "modelsBaseUrlAnthropicHint": "Without /v1, as ANTHROPIC_BASE_URL: Claude Code adds /v1/messages.",
   "modelsBaseUrlOpenAIHint": "As the upstream documents it; without a version in its path (…/v1), /v1 is added.",
+  "modelsBaseUrlGeminiHint": "As the upstream documents it (usually ending in /v1beta); a bare host gets /v1beta.",
   "modelsCustomUrls": "Custom URLs",
   "modelsCustomUrlsDescription": "Where models are listed and conversations go is made from the Base URL. When the upstream has them elsewhere, give them in full here.",
   "modelsModelsUrl": "Models URL",
@@ -5155,6 +5213,40 @@
   "agySignedIn": "Signed in: {count} models",
   "@agySignedIn": {"placeholders": {"count": {"type": "int"}}},
   "agyNotSignedIn": "Not signed in",
+  "agyRemoteInstallTitle": "Install Antigravity CLI on {host}",
+  "@agyRemoteInstallTitle": {"placeholders": {"host": {"type": "String"}}},
+  "agyRemoteInstallHint": "Antigravity CLI was not found on {host} (~103 MB). It tries a direct download on the host first, and falls back to downloading here (cached per platform) and uploading if unreachable.",
+  "@agyRemoteInstallHint": {"placeholders": {"host": {"type": "String"}}},
+  "agyRemoteInstallingTitle": "Installing Antigravity CLI on {host}",
+  "@agyRemoteInstallingTitle": {"placeholders": {"host": {"type": "String"}}},
+  "agyRemoteInstallProbing": "Checking direct connection from {host}…",
+  "@agyRemoteInstallProbing": {"placeholders": {"host": {"type": "String"}}},
+  "agyRemoteInstallDirect": "Downloading directly on {host}…",
+  "@agyRemoteInstallDirect": {"placeholders": {"host": {"type": "String"}}},
+  "agyRemoteInstallDirectProgress": "Downloading directly on {host}… {percent}%",
+  "@agyRemoteInstallDirectProgress": {"placeholders": {"host": {"type": "String"}, "percent": {"type": "int"}}},
+  "agyRemoteInstallLocal": "{host} could not reach Google directly. Downloading on this machine…",
+  "@agyRemoteInstallLocal": {"placeholders": {"host": {"type": "String"}}},
+  "agyRemoteInstallLocalProgress": "{host} could not reach Google directly. Downloading on this machine… {percent}%",
+  "@agyRemoteInstallLocalProgress": {"placeholders": {"host": {"type": "String"}, "percent": {"type": "int"}}},
+  "agyRemoteInstallUploading": "Transferring Antigravity CLI to {host}… {percent}%",
+  "@agyRemoteInstallUploading": {"placeholders": {"host": {"type": "String"}, "percent": {"type": "int"}}},
+  "agyRemoteSignInTitle": "Sign in to Antigravity on {host}",
+  "@agyRemoteSignInTitle": {"placeholders": {"host": {"type": "String"}}},
+  "agyRemoteSignInPrompt": "Antigravity CLI on {host} is not signed in yet. Open Google sign-in in your browser to continue.",
+  "@agyRemoteSignInPrompt": {"placeholders": {"host": {"type": "String"}}},
+  "agyRemoteSignInPreparing": "Preparing Google sign-in link…",
+  "agyRemoteSignInWaitingBrowser": "Google sign-in has been opened in your browser. Waiting for authorization to finish…",
+  "agyRemoteSignInPasteHint": "Google sign-in has been opened in your browser. Complete authorization, then paste the authorization code or full callback URL below.",
+  "agyRemoteSignInStart": "Sign In in Browser",
+  "agyRemoteOpenLink": "Open Link",
+  "agyRemoteCopyLink": "Copy Link",
+  "agyRemoteLinkCopied": "Copied",
+  "agyRemoteCodePlaceholder": "Paste authorization code or callback URL",
+  "agyRemoteCodeSubmit": "Finish Sign In",
+  "agyRemoteErrorTitle": "Antigravity on {host} is unavailable",
+  "@agyRemoteErrorTitle": {"placeholders": {"host": {"type": "String"}}},
+  "agyRemoteRetry": "Retry",
   "modelsTest": "Test Connection",
   "modelsTesting": "Connecting…",
   "modelsTestOk": "Connected: the upstream lists {count} models.",
@@ -5372,7 +5464,7 @@
       }
     }
   },
-  "modelsEndpointDescription": "Which API this model's requests go to, at the upstream's base URL and with its key: on a relay that serves several, its Claude models at the Anthropic one and its GPT at Responses, say.",
+  "modelsEndpointDescription": "Which API this model's requests go to, at the upstream's base URL and with its key: on a relay that serves several, its Claude models at the Anthropic one, its GPT at Responses and its Gemini at Gemini-compatible, say.",
   "modelsModelEndpointUrlDescription": "Where this model's requests go, in full. Apart from the endpoint type: that says how a request is made, this only where it goes. Empty, the one in grey is used.",
   "modelsImageBadge": "Image",
   "modelsImage": "Image model",
@@ -6055,6 +6147,66 @@
   "remoteUploadingClaude": "Sending Claude Code to {host}… {percent}%",
   "@remoteUploadingClaude": {
     "description": "The host cannot download Claude Code itself: this machine downloaded it and sends it over the SSH connection.",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "remoteStatusInstallingAgy": "{kind}: {host} (installing Antigravity CLI {percent}%)",
+  "@remoteStatusInstallingAgy": {
+    "placeholders": {
+      "kind": {
+        "type": "String",
+        "description": "How the host is reached: SSH, or WSL for a WSL distribution."
+      },
+      "host": {
+        "type": "String"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "remoteStatusInstallingAgyUnsized": "{kind}: {host} (installing Antigravity CLI...)",
+  "@remoteStatusInstallingAgyUnsized": {
+    "description": "The status bar while Antigravity CLI is installed on a host, its size not known yet (no percentage).",
+    "placeholders": {
+      "kind": {
+        "type": "String",
+        "description": "How the host is reached: SSH, or WSL for a WSL distribution."
+      },
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteInstallingAgy": "Installing Antigravity CLI on {host}…",
+  "@remoteInstallingAgy": {
+    "description": "Shown while Antigravity CLI is installed on a remote host, size not known yet.",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteInstallingAgyProgress": "Installing Antigravity CLI on {host}… {percent}%",
+  "@remoteInstallingAgyProgress": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "remoteUploadingAgy": "Sending Antigravity CLI to {host}… {percent}%",
+  "@remoteUploadingAgy": {
+    "description": "The host cannot download Antigravity CLI itself: this machine downloaded it and sends it over the SSH connection.",
     "placeholders": {
       "host": {
         "type": "String"
@@ -6950,9 +7102,11 @@
   "stashFormatClear": "Clear formatting",
   "stashPolish": "Polish",
   "stashPolishing": "Polishing…",
+  "stashCancelPolish": "Stop polishing",
   "stashPolishHint": "Has AI make the selection clearer, in your words, without adding structure",
   "composerPolish": "Enhance prompt",
   "composerPolishing": "Enhancing…",
+  "composerCancelPolish": "Stop enhancing",
   "composerPolishHint": "Enhance prompt: the auxiliary model makes the message a clearer, more specific prompt for the agent, filling in what you left vague; pictures, files, code and links stay as they are; Undo takes it back",
   "composerPolishFailed": "Could not enhance the prompt: {error}",
   "@composerPolishFailed": {
@@ -9265,6 +9419,68 @@
   "@tailReadOnlyHint": {
     "description": "Inline tooltip shown at the caret when trying to edit a file while tail mode is active."
   },
+  "mobileRemoteScreen": "Remote Screen & Control",
+  "mobileRemoteScreenDescription": "View and control this computer's screen from paired phones over an end-to-end encrypted channel.",
+  "mobileScreenAllowView": "Allow Screen Viewing",
+  "mobileScreenAllowViewDescription": "Paired phones can view this computer's screen in real time. A status bar appears while viewing is active.",
+  "mobileScreenAllowControl": "Allow Remote Mouse & Keyboard",
+  "mobileScreenAllowControlDescription": "Paired phones can move the cursor, click, scroll, and type on this computer.",
+  "mobileScreenPermissionScreen": "Screen Recording Permission",
+  "mobileScreenPermissionScreenMissing": "Required by macOS to capture and stream your screen.",
+  "mobileScreenPermissionInput": "Accessibility Permission",
+  "mobileScreenPermissionInputMissing": "Required by macOS to control the mouse and keyboard remotely.",
+  "mobileScreenPermissionGranted": "Granted",
+  "mobileScreenOpenSettings": "Open System Settings",
+  "mobileScreenRefreshPermissions": "Refresh Permissions",
+  "mobileScreenBannerViewing": "{device} is viewing your screen",
+  "@mobileScreenBannerViewing": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "mobileScreenBannerViewingDisplay": "{device} is viewing {display}",
+  "@mobileScreenBannerViewingDisplay": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      },
+      "display": {
+        "type": "String"
+      }
+    }
+  },
+  "mobileScreenBannerControlling": "{device} is controlling this computer",
+  "@mobileScreenBannerControlling": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "mobileScreenBannerControllingDisplay": "{device} is controlling {display}",
+  "@mobileScreenBannerControllingDisplay": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      },
+      "display": {
+        "type": "String"
+      }
+    }
+  },
+  "mobileScreenBannerStop": "Stop",
+  "mobileScreenBannerStopTooltip": "Stop remote screen session",
+  "mobileScreenDefaultDevice": "Phone",
+  "remoteHostDialogTitle": "Open Remote Project",
+  "remoteHostDialogSubtitle": "Choose a saved server or add a new SSH connection",
+  "remoteFileHostDialogTitle": "Open Remote File",
+  "remoteFileHostDialogSubtitle": "Choose a host to browse its files",
+  "remoteHostSearchPlaceholder": "Filter hosts or enter user@host[:port]",
+  "remoteNoMatchingHosts": "No matching hosts",
+  "remoteDirectConnectSubtitle": "Connect directly via SSH",
+  "remoteClearSearch": "Clear",
   "terminalCopyOnSelectionSetting": "Terminal: Copy on Selection",
   "@terminalCopyOnSelectionSetting": {
     "description": "Settings label for terminal.integrated.copyOnSelection."

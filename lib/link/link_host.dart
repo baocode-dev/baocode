@@ -6,10 +6,12 @@ import 'package:flutter/foundation.dart';
 
 import '../bots/bots.dart';
 import '../customize/customization_store.dart';
+import '../platform/event_log.dart';
 import '../workspace/workspace.dart';
 import 'link_platform.dart';
 import 'link_quota.dart';
 import 'phone_push.dart';
+import 'screen_host_service.dart';
 import 'workspace_bridge.dart';
 
 /// The UDP port the desktop takes if it is free (another if not): the same
@@ -217,6 +219,7 @@ class LinkHost extends ChangeNotifier {
   LinkHost({
     required this.workspace,
     LinkPlatform? platform,
+    ScreenHostService? screenHost,
     this.offerLifetime = const Duration(minutes: 10),
     this.customizations,
     this.bots,
@@ -226,9 +229,18 @@ class LinkHost extends ChangeNotifier {
     this.pathSettle = const Duration(seconds: 15),
     this.relayFailover = const Duration(seconds: 5),
     this.relayRecheck = const Duration(minutes: 2),
-  }) : platform = platform ?? LinkPlatform.current();
+    this.relayHeal = const Duration(seconds: 30),
+  }) : platform = platform ?? LinkPlatform.current(),
+       screenHost = screenHost ?? ScreenHostService(),
+       _ownsScreenHost = screenHost == null {
+    this.screenHost.addListener(_onScreenHostChanged);
+  }
 
   final Workspace workspace;
+
+  /// Remote screen streaming and input control host service.
+  final ScreenHostService screenHost;
+  final bool _ownsScreenHost;
 
   /// Claude Code's customizations here, for the phones to list.
   final CustomizationStore? customizations;
@@ -263,6 +275,11 @@ class LinkHost extends ChangeNotifier {
   /// again, and, while it is out of reach, the others.
   final Duration relayRecheck;
 
+  /// How long the relay may stay disconnected (when there is no secondary
+  /// pinned relay to fail over to) before probing and rebinding a wedged
+  /// endpoint (e.g. after sleep/wake or VPN/TUN changes).
+  final Duration relayHeal;
+
   bool get supported => platform != null;
 
   late LinkIdentity _identity;
@@ -285,6 +302,17 @@ class LinkHost extends ChangeNotifier {
   /// wherever its address moves, and new ones to list it nearby.
   bool get discoverable => _discoverable;
 
+  bool _allowScreenView = false;
+
+  /// Paired phones may view this computer's screen (Settings → Mobile).
+  bool get allowScreenView => _allowScreenView;
+
+  bool _allowScreenControl = false;
+
+  /// Paired phones may control this computer's mouse and keyboard
+  /// (requires [allowScreenView]).
+  bool get allowScreenControl => _allowScreenView && _allowScreenControl;
+
   /// Advertised on the LAN now.
   bool get advertised => _advertised != null;
 
@@ -306,6 +334,12 @@ class LinkHost extends ChangeNotifier {
   /// [_recheck] is for the relay kept to being out of reach.
   bool _recheckDown = false;
   bool _rechecking = false;
+
+  /// Self-healing timer for auto mode or single-relay pinned mode when the
+  /// endpoint loses its relay connection while the relay itself is reachable.
+  Timer? _healTimer;
+  bool _healing = false;
+  int _healStep = 0;
 
   int _linkPort = defaultLinkPort;
 
@@ -409,6 +443,16 @@ class LinkHost extends ChangeNotifier {
     _loaded = true;
     _enabled = json['enabled'] == true;
     _discoverable = json['discoverable'] != false;
+    _allowScreenView = json['allowScreenView'] == true;
+    _allowScreenControl =
+        _allowScreenView && json['allowScreenControl'] == true;
+    screenHost.configure(
+      allowView: _allowScreenView,
+      allowControl: _allowScreenControl,
+    );
+    if (_allowScreenView) {
+      unawaited(screenHost.refreshPermissions());
+    }
     _pinnedRelays = _relayList(json['pinnedRelays']);
     if (_pinnedRelays.isEmpty && json['pinnedRelay'] is String) {
       _pinnedRelays = _relayList([json['pinnedRelay']]);
@@ -469,6 +513,8 @@ class LinkHost extends ChangeNotifier {
     'identity': _identity.toJson(),
     'enabled': _enabled,
     'discoverable': _discoverable,
+    'allowScreenView': _allowScreenView,
+    'allowScreenControl': allowScreenControl,
     'relayMode': _relayMode.name,
     if (_pinnedRelays.isNotEmpty) 'pinnedRelays': _pinnedRelays,
     // For a version before there were more than one.
@@ -601,6 +647,40 @@ class LinkHost extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setAllowScreenView(bool allowed) {
+    if (!_loaded || allowed == _allowScreenView) return;
+    _allowScreenView = allowed;
+    if (!allowed) {
+      _allowScreenControl = false;
+    }
+    screenHost.configure(
+      allowView: _allowScreenView,
+      allowControl: _allowScreenControl,
+    );
+    if (allowed) {
+      unawaited(screenHost.refreshPermissions());
+    }
+    unawaited(_save());
+    notifyListeners();
+  }
+
+  void setAllowScreenControl(bool allowed) {
+    if (!_loaded) return;
+    final effective = _allowScreenView && allowed;
+    if (effective == allowScreenControl) return;
+    _allowScreenControl = effective;
+    screenHost.configure(allowControl: _allowScreenControl);
+    if (effective) {
+      unawaited(screenHost.refreshPermissions());
+    }
+    unawaited(_save());
+    notifyListeners();
+  }
+
+  void _onScreenHostChanged() {
+    if (!_disposed) notifyListeners();
+  }
+
   Future<void> setRelayMode(LinkRelayMode mode) async {
     if (!_loaded || mode == _relayMode) return;
     await _relaysChanging(() {
@@ -653,6 +733,7 @@ class LinkHost extends ChangeNotifier {
     if (!listEquals(before, relays)) {
       _active = 0;
       _turnedAway.clear();
+      _healStep = 0;
     }
     unawaited(_save());
     notifyListeners();
@@ -669,13 +750,17 @@ class LinkHost extends ChangeNotifier {
   /// not kept to; never with one alone, or none listed.
   void _scheduleRecheck() {
     final relay = activeRelay;
-    if (relay == null ||
-        relays.length < 2 ||
-        _status != LinkHostStatus.listening ||
-        _disposed) {
+    if (_status != LinkHostStatus.listening || _disposed) {
       _cancelRecheck();
+      _cancelHeal();
       return;
     }
+    if (relay == null || relays.length < 2) {
+      _cancelRecheck();
+      _scheduleHeal();
+      return;
+    }
+    _cancelHeal();
     if (_info?.denied != null) _turnedAway.add(relay);
     final down = _down(relay);
     if (!down && _active == 0) {
@@ -685,6 +770,83 @@ class LinkHost extends ChangeNotifier {
     // Already looked at for this; out of reach, sooner than to go back.
     if (_recheck != null && (!down || _recheckDown)) return;
     _recheckIn(down ? relayFailover : relayRecheck, down: down);
+  }
+
+  /// Schedules a relay health probe when in auto mode (or single-relay pinned
+  /// mode) and the endpoint is not connected to its home relay.
+  void _scheduleHeal() {
+    if (_relayMode == LinkRelayMode.direct ||
+        relays.isEmpty ||
+        _status != LinkHostStatus.listening ||
+        _disposed) {
+      _cancelHeal();
+      return;
+    }
+    if (_info?.online == true) {
+      _healStep = 0;
+      _cancelHeal();
+      return;
+    }
+    if (_info?.denied != null) {
+      _cancelHeal();
+      return;
+    }
+    if (_healTimer != null || _healing) return;
+    final wait = relayHeal * (1 << _healStep.clamp(0, 2));
+    _healTimer = Timer(wait, () {
+      _healTimer = null;
+      unawaited(_healRelay());
+    });
+  }
+
+  void _cancelHeal() {
+    _healTimer?.cancel();
+    _healTimer = null;
+  }
+
+  Future<void> _healRelay() async {
+    final platform = this.platform;
+    if (platform == null ||
+        _healing ||
+        _disposed ||
+        !_enabled ||
+        _status != LinkHostStatus.listening ||
+        _relayMode == LinkRelayMode.direct) {
+      return;
+    }
+    if (_info?.online == true) {
+      _healStep = 0;
+      return;
+    }
+    final list = relays;
+    if (list.isEmpty) return;
+    _healing = true;
+    try {
+      var reachable = false;
+      for (final url in list) {
+        if (await platform.probeRelay(url)) {
+          reachable = true;
+          break;
+        }
+      }
+      if (_disposed ||
+          !_enabled ||
+          _status != LinkHostStatus.listening ||
+          _info?.online == true) {
+        return;
+      }
+      _healStep = (_healStep + 1).clamp(0, 2);
+      if (reachable) {
+        appEvent('link', 'relay offline while reachable; rebinding endpoint');
+        debugPrint('link: relay offline while reachable, rebinding endpoint');
+        await _stop();
+        if (_enabled && !_disposed) await _start();
+        return;
+      }
+    } finally {
+      _healing = false;
+    }
+    _scheduleHeal();
   }
 
   /// [relay], the one kept to, cannot be kept to now.
@@ -796,10 +958,14 @@ class LinkHost extends ChangeNotifier {
     final node = _node;
     _node = null;
     _cancelRecheck();
+    _cancelHeal();
     await _accepting?.cancel();
     _accepting = null;
     await _watching?.cancel();
     _watching = null;
+    if (screenHost.isActive) {
+      await screenHost.stopAll();
+    }
     for (final connection in [..._connections]) {
       await connection.peer.close();
     }
@@ -923,6 +1089,7 @@ class LinkHost extends ChangeNotifier {
   /// Forgets [phone]: told so, if it is connected, and disconnected.
   void unpair(PairedPhone phone) {
     if (_phones.remove(phone.id) == null) return;
+    unawaited(screenHost.stopForPeer(phone.id));
     for (final connection in [..._connections]) {
       if (connection.phone?.id == phone.id) {
         connection.peer.emit(LinkEvents.unpaired);
@@ -1024,7 +1191,7 @@ class LinkHost extends ChangeNotifier {
             lastSeen: DateTime.now(),
           );
           unawaited(_save());
-          _connect(connection, _phones[phone.id]!);
+          _connect(connection, _phones[phone.id]!, acks: params['ack'] == true);
           return {'device': _deviceInfo().toJson()};
         }
         final offer = _offer;
@@ -1121,13 +1288,32 @@ class LinkHost extends ChangeNotifier {
     return {'device': _deviceInfo().toJson()};
   }
 
-  void _connect(_Connection connection, PairedPhone phone) {
+  void _connect(
+    _Connection connection,
+    PairedPhone phone, {
+    bool acks = false,
+  }) {
     // One connection a phone: an older one is gone, not closed yet.
     for (final other in [..._connections]) {
       if (other != connection && other.phone?.id == phone.id) {
         unawaited(other.peer.close());
       }
     }
+    connection.peer.onChannel = (method, params, channel) {
+      if (method == LinkMethods.screenStream) {
+        final currentPhone = _phones[phone.id] ?? phone;
+        final deviceName = currentPhone.name.isNotEmpty
+            ? currentPhone.name
+            : currentPhone.system;
+        return screenHost.handleChannel(
+          connection.peer,
+          deviceName,
+          params,
+          channel,
+        );
+      }
+      throw LinkRemoteException(LinkErrors.unknown, 'No such channel: $method');
+    };
     connection
       ..phone = phone
       ..bridge = (WorkspaceBridge(
@@ -1141,6 +1327,8 @@ class LinkHost extends ChangeNotifier {
         customizations: customizations,
         bots: bots,
         quota: quota,
+        screenHost: screenHost,
+        acks: acks,
       )..start());
     notifyListeners();
   }
@@ -1245,10 +1433,14 @@ class LinkHost extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    screenHost.removeListener(_onScreenHostChanged);
     _expiry?.cancel();
     _syncPush();
     unawaited(_stop());
     _syncAdvert();
+    if (_ownsScreenHost) {
+      screenHost.dispose();
+    }
     super.dispose();
   }
 }

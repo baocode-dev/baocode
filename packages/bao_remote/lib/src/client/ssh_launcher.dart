@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -161,6 +162,16 @@ abstract interface class RemoteServerBinaries {
   Future<List<int>?> read(String platform);
 }
 
+/// Optional capability for [RemoteServerBinaries] that already hold
+/// gzip-compressed builds (e.g. downloaded `.gz` artifacts), so [SshLauncher]
+/// can upload them directly without decompressing and re-compressing.
+abstract interface class GzippedRemoteServerBinaries
+    implements RemoteServerBinaries {
+  /// The gzip-compressed build for [platform]; null for none (matching
+  /// [read]).
+  Future<List<int>?> readGzipped(String platform);
+}
+
 /// Starts processes, as [Process.start] does: replaced under test.
 typedef SshProcessStarter = Future<Process> Function(
   String executable,
@@ -208,6 +219,19 @@ class SshConnection {
   /// Why the last attempt to connect again failed.
   SshConnectException? get lastError => _keeper?.lastError;
 
+  /// A fresh session opened over the same SSH connection when a reconnect
+  /// found the old remote session gone (avoiding a second sign-in / OTP
+  /// prompt). Available before [done] completes.
+  SshConnection? get replacement => _keeper?.replacement;
+
+  /// Takes ownership of [replacement] so [close] on this ended connection will
+  /// not close the adopted replacement.
+  SshConnection? takeReplacement() {
+    final next = _keeper?.replacement;
+    _keeper?.replacement = null;
+    return next;
+  }
+
   /// Each change of [linked], [stalled] and [retryAt].
   Stream<void> get changes => _keeper?.changes.stream ?? const Stream.empty();
 
@@ -228,6 +252,8 @@ class SshConnection {
       client.peer.close();
     }
     await _ended();
+    final leftover = takeReplacement();
+    if (leftover != null) await leftover.close();
   }
 }
 
@@ -254,9 +280,12 @@ class _SessionKeeper {
     });
     unawaited(
       channel.ended.then((why) {
+        final cause = why == ChannelEnd.gone && _goneCause != null
+            ? ', cause=$_goneCause'
+            : '';
         _launcher._log(
           target,
-          'session ended (session=$_shortId, reason=${why.name})',
+          'session ended (session=$_shortId, reason=${why.name}$cause)',
         );
         _stop();
       }),
@@ -300,6 +329,10 @@ class _SessionKeeper {
   final List<String> stderr = [];
 
   Process? _process;
+  Process? _dialProcess;
+  AskpassRun? _dialAskpass;
+  SshConnection? replacement;
+  String? _goneCause;
   Timer? _retry;
   DateTime? _linkedAt;
   DateTime? retryAt;
@@ -340,18 +373,30 @@ class _SessionKeeper {
   }
 
   /// Collects [process]'s stderr into [said] (this attempt) and [stderr]
-  /// (the session's log).
-  void listenStderr(Process process, List<String> said) {
+  /// (the session's log). Returns a callback that redirects subsequent
+  /// stderr lines to a replacement keeper when a session is reborn in place.
+  void Function(_SessionKeeper) listenStderr(
+    Process process,
+    List<String> said,
+  ) {
+    var sink = this;
     process.stderr
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
         .listen((line) {
           said.add(line);
-          stderr.add(line);
-          if (stderr.length > 50) stderr.removeAt(0);
+          sink.stderr.add(line);
+          if (sink.stderr.length > 50) sink.stderr.removeAt(0);
           if (said.length > 50) said.removeAt(0);
         }, onError: (Object _) {});
     process.stdin.done.then<void>((_) {}, onError: (Object _) {});
+    return (next) {
+      sink = next;
+      for (final line in said) {
+        next.stderr.add(line);
+        if (next.stderr.length > 50) next.stderr.removeAt(0);
+      }
+    };
   }
 
   /// Attaches an already-started [process] and its [input] stream (after any
@@ -403,12 +448,14 @@ class _SessionKeeper {
   }
 
   Future<void> retryNow() async {
+    if (replacement != null) return;
     if (channel.isClosed) throw const RpcClosed();
     if (channel.linked) return;
     stalled = false;
     _retry?.cancel();
     _retry = null;
     await _dialAgain();
+    if (replacement != null) return;
     if (channel.isClosed) throw const RpcClosed();
     if (!channel.linked) throw lastError ?? const RpcClosed();
   }
@@ -429,6 +476,14 @@ class _SessionKeeper {
     );
     retryAt = null;
     _changed();
+    if (windows == null) {
+      await _redialPosix(started);
+      return;
+    }
+    await _redialWindows(started);
+  }
+
+  Future<void> _redialWindows(Stopwatch started) async {
     final linked = channel.linkChanges
         .firstWhere((up) => up, orElse: () => false)
         .catchError((Object _) => false);
@@ -460,6 +515,224 @@ class _SessionKeeper {
       return;
     }
     if (channel.isClosed || closing) return;
+    await _finishFailedRedial(
+      process,
+      said,
+      started: started,
+      waiting: waiting,
+      prompted: prompted,
+      cancelled: askpass?.cancelled ?? false,
+    );
+  }
+
+  /// Reconnects to a POSIX host using [SshLauncher.resumeCommand], peeking at
+  /// the bridge's first protocol line before sending anything on stdin:
+  /// - `H<n>`: the old session is alive; hand off to [channel] to resume it.
+  /// - `BAOCODE-GONE` followed by `BAOCODE-REBORN <nextId>`: the old daemon is
+  ///   gone and the same SSH command immediately started a fresh session, so we
+  ///   initialize [replacement] over this already-authenticated SSH link with
+  ///   zero extra sign-in / OTP prompts.
+  Future<void> _redialPosix(Stopwatch started) async {
+    final nextId = SshLauncher._nonce(16);
+    final Process process;
+    final AskpassRun? askpass;
+    try {
+      (process, askpass) = await _launcher._startSsh(
+        target,
+        _launcher.resumeCommand(id, nextId),
+        _extra,
+      );
+    } on SshConnectException catch (error) {
+      _launcher._log(
+        target,
+        'redial failed (session=$_shortId, failure=${error.failure.name}, '
+        'prompted=${error.prompted}, elapsed=${started.elapsedMilliseconds}ms)',
+      );
+      _failed(error);
+      return;
+    }
+    _dialProcess = process;
+    _dialAskpass = askpass;
+    final said = <String>[];
+    final redirectStderr = listenStderr(process, said);
+    final stream = _BootstrapStream(process.stdout);
+
+    Future<void> cleanupDial({required bool kill}) async {
+      _dialProcess = null;
+      _dialAskpass = null;
+      await askpass?.close();
+      await stream.cancel();
+      if (kill) process.kill();
+    }
+
+    while (true) {
+      final String? line;
+      try {
+        line = await _launcher._readLine(
+          stream,
+          askpass,
+          wait: _launcher.silence,
+        );
+      } on TimeoutException {
+        final waiting = askpass?.waiting ?? false;
+        final prompted = askpass?.prompted ?? false;
+        final cancelled = askpass?.cancelled ?? false;
+        await cleanupDial(kill: true);
+        if (channel.isClosed || closing) return;
+        _launcher._log(
+          target,
+          'link drop (session=$_shortId, wasLive=false, reason=silence, '
+          'heard=${started.elapsedMilliseconds}ms, '
+          'hint=${SshLauncher.stderrHint(said.join('\n'))})',
+        );
+        await _finishFailedRedial(
+          process,
+          said,
+          started: started,
+          waiting: waiting,
+          prompted: prompted,
+          cancelled: cancelled,
+          timedOut: true,
+        );
+        return;
+      }
+
+      if (closing || channel.isClosed) {
+        await cleanupDial(kill: true);
+        return;
+      }
+
+      if (line == null) {
+        final waiting = askpass?.waiting ?? false;
+        final prompted = askpass?.prompted ?? false;
+        final cancelled = askpass?.cancelled ?? false;
+        await cleanupDial(kill: false);
+        if (channel.isClosed || closing) return;
+        _launcher._log(
+          target,
+          'link drop (session=$_shortId, wasLive=false, reason=eof, '
+          'heard=${started.elapsedMilliseconds}ms, '
+          'hint=${SshLauncher.stderrHint(said.join('\n'))})',
+        );
+        await _finishFailedRedial(
+          process,
+          said,
+          started: started,
+          waiting: waiting,
+          prompted: prompted,
+          cancelled: cancelled,
+        );
+        return;
+      }
+
+      if (line == ResumableChannel.goneLine) {
+        final prompted = askpass?.prompted ?? false;
+        _dialAskpass = null;
+        await askpass?.close();
+        final rebornLine = await stream.nextLine().timeout(
+          const Duration(seconds: 15),
+          onTimeout: () => null,
+        );
+        if (closing || channel.isClosed) {
+          await cleanupDial(kill: true);
+          return;
+        }
+        if (rebornLine == 'BAOCODE-REBORN $nextId') {
+          _dialProcess = null;
+          stream.handoff();
+          final nextKeeper = _SessionKeeper(_launcher, target, _extra, nextId);
+          redirectStderr(nextKeeper);
+          final nextGone = nextKeeper.attachProcess(process, stream.rest, null);
+          try {
+            final nextConnection = await _launcher._initializeKeeper(
+              nextKeeper,
+              process,
+              null,
+              said,
+              nextGone,
+              prompted: prompted,
+            );
+            if (closing || channel.isClosed) {
+              unawaited(nextConnection.close());
+              return;
+            }
+            replacement = nextConnection;
+            _goneCause = SshLauncher.goneCause(said.join('\n'));
+            _launcher._log(
+              target,
+              'session reborn (old=$_shortId, session=${nextKeeper._shortId}, '
+              'cause=${_goneCause ?? 'unknown'}, '
+              'prompted=$prompted, elapsed=${started.elapsedMilliseconds}ms)',
+            );
+            channel.markGone();
+            return;
+          } on SshConnectException catch (error) {
+            lastError = error;
+            _goneCause = SshLauncher.goneCause(said.join('\n'));
+            _launcher._log(
+              target,
+              'session reborn failed (old=$_shortId, '
+              'session=${nextKeeper._shortId}, '
+              'cause=${_goneCause ?? 'unknown'}, '
+              'failure=${error.failure.name}, '
+              'prompted=${error.prompted}, '
+              'elapsed=${started.elapsedMilliseconds}ms)',
+            );
+            channel.markGone();
+            return;
+          }
+        }
+        await cleanupDial(kill: true);
+        _goneCause = SshLauncher.goneCause(said.join('\n'));
+        channel.markGone();
+        return;
+      }
+
+      if (line.startsWith('H') && int.tryParse(line.substring(1)) != null) {
+        final prompted = askpass?.prompted ?? false;
+        final cancelled = askpass?.cancelled ?? false;
+        _dialProcess = null;
+        _dialAskpass = null;
+        await askpass?.close();
+        stream.unread(line);
+        stream.handoff();
+        final linked = channel.linkChanges
+            .firstWhere((up) => up, orElse: () => false)
+            .catchError((Object _) => false);
+        final gone = attachProcess(process, stream.rest, null);
+        await Future.any([linked, gone]);
+        if (channel.linked) {
+          _launcher._log(
+            target,
+            'redial ok (session=$_shortId, prompted=$prompted, '
+            'elapsed=${started.elapsedMilliseconds}ms)',
+          );
+          return;
+        }
+        if (channel.isClosed || closing) return;
+        await _finishFailedRedial(
+          process,
+          said,
+          started: started,
+          waiting: false,
+          prompted: prompted,
+          cancelled: cancelled,
+        );
+        return;
+      }
+      // Else what a shell's startup files said before the bridge started.
+    }
+  }
+
+  Future<void> _finishFailedRedial(
+    Process process,
+    List<String> said, {
+    required Stopwatch started,
+    required bool waiting,
+    required bool prompted,
+    required bool cancelled,
+    bool timedOut = false,
+  }) async {
     final code = await process.exitCode.timeout(
       const Duration(seconds: 2),
       onTimeout: () {
@@ -471,14 +744,18 @@ class _SessionKeeper {
     final saidText = said.join('\n');
     final hint = SshLauncher.stderrHint(saidText);
     if (code == 255 && SshLauncher.isMuxFailure(saidText)) {
-      _launcher._log(target, 'mux cleanup triggered during redial (hint=$hint)');
+      _launcher._log(
+        target,
+        'mux cleanup triggered during redial (hint=$hint)',
+      );
       await _launcher.onMuxError?.call();
     }
     final error = _launcher._failure(
       code,
       saidText,
-      cancelled: askpass?.cancelled ?? false,
+      cancelled: cancelled,
       prompted: prompted,
+      timedOut: timedOut,
       fallback: 'The connection could not be made again (exit $code).',
       wsl: target.wslDistro != null,
     );
@@ -539,6 +816,11 @@ class _SessionKeeper {
   Future<void> close() async {
     closing = true;
     _stop();
+    await _dialAskpass?.close();
+    _dialAskpass = null;
+    final dialProcess = _dialProcess;
+    _dialProcess = null;
+    dialProcess?.kill();
     channel.close();
     final process = _process;
     if (process != null) {
@@ -623,6 +905,14 @@ class SshLauncher {
   void _log(SshTarget target, String message) =>
       log?.call('${hostTag(target.text)} $message');
 
+  /// Privacy-safe daemon death cause emitted by `baocode-server --resume`
+  /// when the previous session is gone (`overflow`, `grace_timeout`,
+  /// `sigterm`, `uncaught`, `killed_while_unlinked`, `no_log`, etc.).
+  static String? goneCause(String stderr) =>
+      RegExp(r'baocode-server: session gone \(cause=([a-z0-9_]+)\)')
+          .firstMatch(stderr)
+          ?.group(1);
+
   /// Privacy-safe summary of `ssh` stderr for diagnostic logs.
   static String stderrHint(String stderr) {
     if (stderr.trim().isEmpty) return 'none';
@@ -643,12 +933,19 @@ class SshLauncher {
         stderr.contains('host key is known')) {
       return 'host_key_failed';
     }
+    if (stderr.contains('not responding')) return 'keepalive_timeout';
     if (stderr.contains('Broken pipe')) return 'broken_pipe';
     if (stderr.contains('Connection reset')) return 'connection_reset';
+    if (stderr.contains('Connection aborted') ||
+        stderr.contains('Software caused connection abort')) {
+      return 'connection_aborted';
+    }
     if (stderr.contains('Connection closed by')) return 'connection_closed';
     if (stderr.contains('closed by remote host')) return 'closed_by_remote';
     if (stderr.contains('client_loop: send disconnect')) {
-      return 'keepalive_timeout';
+      return stderr.contains('Timeout')
+          ? 'keepalive_timeout'
+          : 'client_disconnect';
     }
     if (stderr.contains('timed out')) return 'timed_out';
     if (stderr.contains('Connection refused')) return 'connection_refused';
@@ -884,10 +1181,7 @@ class SshLauncher {
 
   /// Asks every OpenSSH ControlMaster socket in [controlDir] to exit and
   /// removes any stale socket left behind.
-  static Future<void> closeControlSockets(
-    String ssh,
-    String controlDir,
-  ) async {
+  static Future<void> closeControlSockets(String ssh, String controlDir) async {
     final dir = Directory(controlDir);
     if (!dir.existsSync()) return;
     final List<FileSystemEntity> entries;
@@ -1076,6 +1370,19 @@ class SshLauncher {
       '${heartbeat.inMilliseconds}',
     ],
   ].join(' ');
+
+  /// One-line POSIX `sh` command that resumes session [id], or starts a fresh
+  /// session [nextId] over the same SSH connection if [id] is gone (exit
+  /// [ResumableChannel.goneExitCode]), avoiding a second sign-in / OTP prompt.
+  /// Contains no single quotes, backslashes, exclamation marks or newlines.
+  String resumeCommand(String id, String nextId) {
+    final resume = sessionCommand(id, resume: true);
+    final fresh = sessionCommand(nextId);
+    return "sh -c '$resume; "
+        'if [ \$? -eq ${ResumableChannel.goneExitCode} ]; then '
+        'echo BAOCODE-REBORN $nextId; exec $fresh; '
+        "fi'";
+  }
 
   /// One-line POSIX `sh` command that probes the host, installs the server
   /// from stdin when missing (given `gz <bytes>` or `raw <bytes>` after
@@ -1427,8 +1734,20 @@ exit 2
 
       if (state == 'BAOCODE-NEED') {
         progress('Installing the BaoCode server on ${target.name}');
-        final binary = await binaries.read(platform);
-        if (binary == null) {
+        final List<int>? payload;
+        if (hasGzip && binaries is GzippedRemoteServerBinaries) {
+          payload = await (binaries as GzippedRemoteServerBinaries).readGzipped(
+            platform,
+          );
+        } else {
+          final binary = await binaries.read(platform);
+          payload = binary == null
+              ? null
+              : hasGzip
+              ? await _gzipLevel6Aside(binary)
+              : binary;
+        }
+        if (payload == null) {
           await abortProcess();
           throw SshConnectException(
             SshFailure.server,
@@ -1436,7 +1755,6 @@ exit 2
             prompted: prompted,
           );
         }
-        final payload = hasGzip ? GZipCodec(level: 6).encode(binary) : binary;
         if (!hasHeadC) {
           // Rare fallback for hosts without `head -c`.
           await abortProcess();
@@ -1978,6 +2296,13 @@ class _BootstrapStream {
     return (_waiting ??= Completer<String?>()).future;
   }
 
+  /// Puts a previously read [line] back ahead of any buffered lines so
+  /// [handoff] delivers it first to [rest].
+  void unread(String line) {
+    assert(!_handedOff);
+    _lines.insert(0, line);
+  }
+
   /// Hands the remaining bytes (anything already buffered after the last
   /// consumed line, and all future chunks) straight to [rest].
   void handoff() {
@@ -2125,3 +2450,11 @@ String? findSsh(Map<String, String> environment) {
   }
   return null;
 }
+
+/// Top-level helper so [SshLauncher.connect] can gzip-compress the remote
+/// server binary inside [Isolate.run] without capturing `connect`'s local
+/// [Process] context.
+Future<List<int>> _gzipLevel6Aside(List<int> bytes) =>
+    Isolate.run(() => _gzipLevel6(bytes));
+
+List<int> _gzipLevel6(List<int> bytes) => GZipCodec(level: 6).encode(bytes);

@@ -1,10 +1,12 @@
 @TestOn('mac-os || linux')
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_remote/client.dart';
+import 'package:baocode/remote/ssh_host.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -23,6 +25,30 @@ class FakeBinaries implements RemoteServerBinaries {
   Future<List<int>?> read(String platform) async {
     reads.add(platform);
     return files[platform];
+  }
+}
+
+/// A [GzippedRemoteServerBinaries] fake that serves pre-compressed payloads.
+class FakeGzippedBinaries implements GzippedRemoteServerBinaries {
+  FakeGzippedBinaries(this.version, this.files);
+
+  @override
+  final String version;
+  final Map<String, List<int>> files;
+  final reads = <String>[];
+  final gzippedReads = <String>[];
+
+  @override
+  Future<List<int>?> read(String platform) async {
+    reads.add(platform);
+    return files[platform];
+  }
+
+  @override
+  Future<List<int>?> readGzipped(String platform) async {
+    gzippedReads.add(platform);
+    final raw = files[platform];
+    return raw == null ? null : gzip.encode(raw);
   }
 }
 
@@ -120,6 +146,10 @@ case "$dest" in
     echo "BAOCODE-READY"
     echo "Connection closed by remote host" >&2
     exit 255 ;;
+  otp-box)
+    # Asks OTP on every SSH connection (e.g. Windows without ControlMaster).
+    otp=$("$SSH_ASKPASS" "Verification code: ") || { echo "Permission denied" >&2; exit 255; }
+    echo "otp:$otp" >> "$FAKE_LOG.otp" ;;
   stranger)
     # Learned without a word where told to, else asked.
     case "$all" in
@@ -431,13 +461,17 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
     expect(connection.linked, isTrue);
     expect(
       commands().last,
-      '.baocode-server/1-abc/baocode-server '
-      '--session $id --resume',
+      allOf(
+        contains('.baocode-server/1-abc/baocode-server --session $id --resume'),
+        contains('BAOCODE-REBORN '),
+      ),
     );
 
-    // The daemon gone: nothing to resume.
+    // The daemon gone: the old session ends and a replacement is reborn over
+    // the same SSH connection.
     await Process.run('pkill', ['-f', 'daemon $id']);
     await connection.done.timeout(const Duration(seconds: 30));
+    expect(connection.replacement, isNotNull);
     await connection.close();
   }, timeout: const Timeout(Duration(minutes: 2)));
 
@@ -675,12 +709,7 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
     );
     expect(
       await optionsFor(const {'FAKE_CONTROL_MASTER': 'auto'}),
-      containsAllInOrder([
-        '-o',
-        'ControlMaster=no',
-        '-o',
-        'ControlPath=none',
-      ]),
+      containsAllInOrder(['-o', 'ControlMaster=no', '-o', 'ControlPath=none']),
     );
     expect(
       await optionsFor(const {'FAKE_CONTROL_MASTER': 'false'}),
@@ -738,7 +767,9 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
 
   test('isMuxFailure matches mux errors without matching target refused', () {
     expect(
-      SshLauncher.isMuxFailure('mux_client_request_session: read from master failed'),
+      SshLauncher.isMuxFailure(
+        'mux_client_request_session: read from master failed',
+      ),
       isTrue,
     );
     expect(
@@ -746,11 +777,15 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
       isTrue,
     );
     expect(
-      SshLauncher.isMuxFailure('channel 0: open failed: administratively prohibited'),
+      SshLauncher.isMuxFailure(
+        'channel 0: open failed: administratively prohibited',
+      ),
       isTrue,
     );
     expect(
-      SshLauncher.isMuxFailure('channel 0: open failed: connect failed: Connection refused'),
+      SshLauncher.isMuxFailure(
+        'channel 0: open failed: connect failed: Connection refused',
+      ),
       isFalse,
     );
   });
@@ -800,10 +835,112 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
       'keepalive_timeout',
     );
     expect(
+      SshLauncher.stderrHint('Timeout, server box not responding.'),
+      'keepalive_timeout',
+    );
+    expect(
+      SshLauncher.stderrHint(
+        'client_loop: send disconnect: Connection aborted',
+      ),
+      'connection_aborted',
+    );
+    expect(
+      SshLauncher.stderrHint('client_loop: send disconnect: Unknown error'),
+      'client_disconnect',
+    );
+    expect(
       SshLauncher.stderrHint('mux_client_hello_exchange: write packet'),
       'mux_failure',
     );
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('reborn session over the same SSH connection avoids a second OTP when '
+      'the old remote daemon is gone', () async {
+    final binaries = FakeBinaries('1-abc', {'linux-x64': serverScript()});
+    final events = <String>[];
+    var asks = 0;
+    final launcher = SshLauncher(
+      ssh: fakeSsh,
+      binaries: binaries,
+      start: starter(),
+      maxBackoff: const Duration(seconds: 1),
+      prompter: (prompt) async {
+        asks++;
+        return 'otp-$asks';
+      },
+      log: events.add,
+    );
+    final host = SshHost('otp-box', connect: launcher.connect);
+    addTearDown(() async {
+      await host.close();
+      host.dispose();
+    });
+    final reconnected = <RemoteClient>[];
+    final sub = host.reconnected.listen(reconnected.add);
+    addTearDown(sub.cancel);
+
+    final firstClient = await host.ready;
+    expect(asks, 1);
+    final firstId = RegExp(r'--session ([0-9a-f]+)')
+        .firstMatch(commands().last)!
+        .group(1)!;
+    final sshCountBefore = commands().length;
+
+    // Kill both the bridge and the daemon for the old session so resume sees
+    // BAOCODE-GONE and must start a fresh session.
+    final reconnectedNext = host.reconnected.first;
+    await Process.run('pkill', ['-f', firstId]);
+
+    final nextClient = await reconnectedNext.timeout(
+      const Duration(seconds: 20),
+    );
+    expect(identical(nextClient, firstClient), isFalse);
+    expect(host.state, SshHostState.connected);
+    // Only one extra SSH connection and one extra OTP prompt (not two!).
+    expect(commands().length, sshCountBefore + 1);
+    expect(asks, 2);
+    expect(events.join('\n'), contains('session reborn ('));
+    expect(events.join('\n'), contains('cause=sigterm'));
+    expect(
+      SshLauncher.goneCause('baocode-server: session gone (cause=overflow)\n'),
+      'overflow',
+    );
+    expect(SshLauncher.goneCause('Connection closed'), isNull);
+
+    // The reborn session works normally.
+    File(p.join(home.path, 'reborn.txt')).writeAsStringSync('alive');
+    expect(
+      await nextClient.read(home.path, p.join(home.path, 'reborn.txt')),
+      'alive',
+    );
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('prompt.expired completes when ssh exits while waiting for an answer', () async {
+    final promptReceived = Completer<SshPrompt>();
+    final launcher = SshLauncher(
+      ssh: fakeSsh,
+      binaries: FakeBinaries('1', const {}),
+      start: starter(),
+      prompter: (prompt) async {
+        promptReceived.complete(prompt);
+        // Simulate an unanswered dialog that closes once prompt.expired fires.
+        await prompt.expired;
+        return null;
+      },
+    );
+    // Start connecting to a host that asks a password, then abort ssh via a
+    // short connect timeout? Use a fake ssh that asks and exits on SIGTERM.
+    final connectFuture = launcher.connect(SshTarget.parse('secret'));
+    final prompt = await promptReceived.future.timeout(
+      const Duration(seconds: 10),
+    );
+    expect(prompt.expired, isNotNull);
+    // Kill the fake ssh process to simulate remote LoginGraceTime / drop.
+    await Process.run('pkill', ['-f', '$fakeSsh.*secret']);
+    await expectLater(connectFuture, throwsA(isA<SshConnectException>()));
+    // prompt.expired must have completed so any UI dialog dismissed itself.
+    await prompt.expired!.timeout(const Duration(seconds: 2));
+  }, timeout: const Timeout(Duration(minutes: 1)));
 
   test('targets: aliases, users and ports', () {
     final plain = SshTarget.parse(' dev ');
@@ -945,4 +1082,27 @@ Host *
       expect(await sshConfigHosts(home: home.path), isEmpty);
     });
   });
+
+  test(
+    'uploads pre-gzipped binaries via readGzipped without calling read',
+    () async {
+      final binaries = FakeGzippedBinaries('1-gz', {
+        'linux-x64': serverScript(),
+      });
+      final launcher = SshLauncher(
+        ssh: fakeSsh,
+        binaries: binaries,
+        start: starter(),
+      );
+      final connection = await launcher.connect(SshTarget.parse('dev'));
+      try {
+        expect(binaries.gzippedReads, ['linux-x64']);
+        expect(binaries.reads, isEmpty);
+        expect(connection.linked, isTrue);
+      } finally {
+        await connection.close();
+      }
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
 }

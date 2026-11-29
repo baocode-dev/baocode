@@ -9,8 +9,13 @@ import 'dart:ffi';
 /// The callback's `status`: done, failed, gone, a log line.
 const biOk = 0, biErr = 1, biEnd = 2, biLog = 3;
 
-typedef BiCallback =
-    Void Function(Int64 req, Int32 status, Pointer<Uint8> data, Size len, Int64 value);
+typedef BiCallback = Void Function(
+  Int64 req,
+  Int32 status,
+  Pointer<Uint8> data,
+  Size len,
+  Int64 value,
+);
 
 @Native<Int32 Function(Pointer<NativeFunction<BiCallback>>)>(
   symbol: 'bi_init',
@@ -38,7 +43,10 @@ external void biEndpointBind(
 @Native<Void Function(Int64, Int64)>(symbol: 'bi_endpoint_info', isLeaf: true)
 external void biEndpointInfo(int req, int handle);
 
-@Native<Void Function(Int64, Int64, Int64)>(symbol: 'bi_endpoint_watch', isLeaf: true)
+@Native<Void Function(Int64, Int64, Int64)>(
+  symbol: 'bi_endpoint_watch',
+  isLeaf: true,
+)
 external void biEndpointWatch(int req, int handle, int seen);
 
 @Native<Void Function(Int64, Int64)>(symbol: 'bi_endpoint_accept', isLeaf: true)
@@ -99,6 +107,17 @@ external void biConnectionClose(int handle, int code);
   isLeaf: true,
 )
 external void biStreamSend(int req, int handle, Pointer<Uint8> data, int len);
+
+@Native<Void Function(Int64, Int64, Pointer<Uint8>, Size)>(
+  symbol: 'bi_stream_send_raw',
+  isLeaf: true,
+)
+external void biStreamSendRaw(
+  int req,
+  int handle,
+  Pointer<Uint8> data,
+  int len,
+);
 
 @Native<Void Function(Int64, Int64)>(symbol: 'bi_stream_recv', isLeaf: true)
 external void biStreamRecv(int req, int handle);

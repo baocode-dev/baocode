@@ -59,8 +59,9 @@ const modelTestPrompt =
     'Output the numbers 1 through 120 separated by a single space. '
     'No commas, no newlines, no explanation.';
 
-/// Tests [model] through Claude Code, as a session reaches it: the
-/// provider's environment, the proxy, the upstream.
+/// Tests [model] as a session reaches it: through Claude Code (the
+/// provider's environment, the proxy, the upstream), or over ACP for
+/// [ProviderProtocol.agy] models.
 Future<ClaudeTimedAnswer> testModelThroughClaudeCode(
   ModelProvider provider,
   ProviderModel model, {
@@ -133,6 +134,7 @@ class ModelsSettingsPage extends StatefulWidget {
       ProviderProtocol.anthropic => l10n.modelsProtocolAnthropic,
       ProviderProtocol.openaiChat => 'OpenAI Chat Completions',
       ProviderProtocol.openaiResponses => 'OpenAI Responses',
+      ProviderProtocol.gemini => l10n.modelsProtocolGemini,
       ProviderProtocol.codex => 'ChatGPT (Codex)',
       ProviderProtocol.antigravity => 'Antigravity',
       ProviderProtocol.agy => 'Antigravity ACP',
@@ -1369,6 +1371,25 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
     child: _page(context),
   );
 
+  void _mergeAgyModels(List<RemoteModel> listed) {
+    final now = _providerNow;
+    unawaited(
+      _save(
+        now.copyWith(
+          models: mergeModelList(
+            now.models,
+            listed,
+            // Listed first: all of them on.
+            enable: now.models.isEmpty
+                ? {for (final model in listed) model.id}
+                : const {},
+            follow: true,
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _page(BuildContext context) {
     final l10n = context.l10n;
     final provider = _provider;
@@ -1390,24 +1411,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           const SizedBox(height: 16),
           AgySettingsGroup(
             key: ValueKey(provider.id),
-            onModels: (listed) {
-              final now = _providerNow;
-              unawaited(
-                _save(
-                  now.copyWith(
-                    models: mergeModelList(
-                      now.models,
-                      listed,
-                      // Listed first: all of them on.
-                      enable: now.models.isEmpty
-                          ? {for (final model in listed) model.id}
-                          : const {},
-                      follow: true,
-                    ),
-                  ),
-                ),
-              );
-            },
+            onModels: _mergeAgyModels,
           ),
         ],
         if (provider.protocol.usesAccounts) ...[
@@ -1806,15 +1810,20 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           provider.protocol != ProviderProtocol.agy) ...[
         SettingsRow(
           label: l10n.modelsBaseUrl,
-          description: provider.protocol.proxied
-              ? l10n.modelsBaseUrlOpenAIHint
-              : l10n.modelsBaseUrlAnthropicHint,
+          description: switch (provider.protocol) {
+            ProviderProtocol.gemini => l10n.modelsBaseUrlGeminiHint,
+            ProviderProtocol.anthropic => l10n.modelsBaseUrlAnthropicHint,
+            _ => l10n.modelsBaseUrlOpenAIHint,
+          },
           trailing: _Field(
             value: provider.baseUrl,
             label: l10n.modelsBaseUrl,
-            placeholder: provider.protocol.proxied
-                ? 'https://api.openai.com/v1'
-                : 'https://api.anthropic.com',
+            placeholder: switch (provider.protocol) {
+              ProviderProtocol.gemini =>
+                'https://generativelanguage.googleapis.com/v1beta',
+              ProviderProtocol.anthropic => 'https://api.anthropic.com',
+              _ => 'https://api.openai.com/v1',
+            },
             onCommit: (url) =>
                 unawaited(_save(_providerNow.copyWith(baseUrl: url.trim()))),
           ),
@@ -1968,7 +1977,10 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           trailing: _Field(
             value: provider.endpointUrl ?? '',
             label: l10n.modelsEndpointUrl,
-            placeholder: '${UpstreamUrls.endpointByBase(provider) ?? ''}',
+            placeholder: UpstreamUrls.endpointPlaceholder(
+              provider,
+              byBase: true,
+            ),
             onCommit: (url) =>
                 unawaited(_save(_providerNow.copyWith(endpointUrl: () => url))),
           ),
@@ -2274,7 +2286,12 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           onChanged: (value) =>
               unawaited(_save(_providerNow.copyWith(preserveThinking: value))),
         ),
-      if (protocols.any((protocol) => protocol.proxied))
+      if (protocols.any(
+        (protocol) =>
+            protocol == ProviderProtocol.openaiChat ||
+            protocol == ProviderProtocol.openaiResponses ||
+            protocol == ProviderProtocol.codex,
+      ))
         SettingsSwitchRow(
           label: l10n.modelsPromptCacheKey,
           description: l10n.modelsPromptCacheKeyDescription,
@@ -2453,6 +2470,7 @@ class _ModelRow extends StatelessWidget {
                         switch (endpoint) {
                           ProviderProtocol.openaiChat => 'Chat Completions',
                           ProviderProtocol.openaiResponses => 'Responses',
+                          ProviderProtocol.gemini => 'Gemini',
                           _ => 'Anthropic',
                         },
                         tooltip:

@@ -95,6 +95,12 @@ class SshHost extends ChangeNotifier implements ProjectHost {
   };
 
   @override
+  String? get dataDir => switch (hello?.dataDir) {
+    final dir? when dir.isNotEmpty => dir,
+    _ => null,
+  };
+
+  @override
   String pathOf(String location) => RemoteLocation.pathOf(location);
 
   @override
@@ -196,6 +202,15 @@ class SshHost extends ChangeNotifier implements ProjectHost {
     notifyListeners();
   }
 
+  /// Antigravity CLI being installed there (see installRemoteAgy): the bytes
+  /// so far, of [ClaudeInstallProgress.size] once known; null when not.
+  ClaudeInstallProgress? get installingAgy => _installingAgy;
+  ClaudeInstallProgress? _installingAgy;
+  set installingAgy(ClaudeInstallProgress? progress) {
+    _installingAgy = progress;
+    notifyListeners();
+  }
+
   /// Each connection made after a lost one: what ran over the old one
   /// (language servers, open files) is to be started or read again.
   Stream<RemoteClient> get reconnected => _reconnected.stream;
@@ -223,13 +238,39 @@ class SshHost extends ChangeNotifier implements ProjectHost {
     _permanent = false;
     if (_connection case final connection?
         when !connection.client.peer.isClosed) {
-      return connection.retryNow().then((_) => connection.client);
+      return connection.retryNow().then((_) {
+        if (identical(_connection, connection) && !_closed) {
+          if (connection.takeReplacement() case final next?) {
+            _adopt(next, wasLost: true);
+            return next.client;
+          }
+        }
+        return _connection?.client ?? connection.client;
+      });
     }
     return ready;
   }
 
   /// Attempts at a first connection, when the network is what failed it.
   static const _firstAttempts = 3;
+
+  void _adopt(SshConnection connection, {required bool wasLost}) {
+    _connection = connection;
+    if (onCode case final onCode?) {
+      final client = connection.client;
+      client.onCode = (cwd, args) => onCode(host, client, cwd, args);
+    }
+    _failures = 0;
+    _permanent = false;
+    _error = null;
+    _progress = null;
+    _retryAt = null;
+    _set(SshHostState.connected);
+    unawaited(_changes?.cancel());
+    _changes = connection.changes.listen((_) => _linkChanged(connection));
+    unawaited(connection.done.then((_) => _lost(connection)));
+    if (wasLost) _reconnected.add(connection.client);
+  }
 
   Future<RemoteClient> _attempt() async {
     final wasLost = _connection != null || _state == SshHostState.reconnecting;
@@ -241,20 +282,7 @@ class SshHost extends ChangeNotifier implements ProjectHost {
         unawaited(connection.close());
         throw const SshConnectException(SshFailure.server, 'Closed');
       }
-      _connection = connection;
-      if (onCode case final onCode?) {
-        final client = connection.client;
-        client.onCode = (cwd, args) => onCode(host, client, cwd, args);
-      }
-      _failures = 0;
-      _permanent = false;
-      _error = null;
-      _progress = null;
-      _set(SshHostState.connected);
-      unawaited(_changes?.cancel());
-      _changes = connection.changes.listen((_) => _linkChanged(connection));
-      unawaited(connection.done.then((_) => _lost(connection)));
-      if (wasLost) _reconnected.add(connection.client);
+      _adopt(connection, wasLost: wasLost);
       return connection.client;
     } on Object catch (error) {
       _error = error;
@@ -339,7 +367,24 @@ class SshHost extends ChangeNotifier implements ProjectHost {
   }
 
   void _lost(SshConnection connection) {
-    if (!identical(connection, _connection) || _closed) return;
+    if (!identical(connection, _connection)) {
+      if (_closed) {
+        if (connection.takeReplacement() case final next?) {
+          unawaited(next.close());
+        }
+      }
+      return;
+    }
+    if (_closed) {
+      if (connection.takeReplacement() case final next?) {
+        unawaited(next.close());
+      }
+      return;
+    }
+    if (connection.takeReplacement() case final next?) {
+      _adopt(next, wasLost: true);
+      return;
+    }
     _error = connection.log.isEmpty ? null : connection.log;
     _set(SshHostState.reconnecting);
     _scheduleRetry(immediately: true);
@@ -365,7 +410,7 @@ class SshHost extends ChangeNotifier implements ProjectHost {
       appEvent(
         'ssh',
         '${SshLauncher.hostTag(host)} state ${_state.name} -> ${state.name}'
-        '${state == SshHostState.failed ? ' (permanent=$_permanent)' : ''}',
+            '${state == SshHostState.failed ? ' (permanent=$_permanent)' : ''}',
       );
     }
     if (state == SshHostState.reconnecting) {
@@ -460,6 +505,26 @@ class SshHosts extends ChangeNotifier {
   String? _resolvedControlDir;
   bool _ownsControlDir = false;
   static String? _cachedUid;
+  static Future<String>? _uidFuture;
+
+  static Future<String> _resolveUid() async {
+    if (_cachedUid case final cached?) return cached;
+    return _uidFuture ??= () async {
+      try {
+        final result = await Process.run('id', ['-u']);
+        final out = '${result.stdout}'.trim();
+        if (result.exitCode == 0 && out.isNotEmpty) {
+          return _cachedUid = out;
+        }
+      } on Object {
+        // Fall through.
+      }
+      return _cachedUid = (Platform.environment['USER'] ?? 'user').replaceAll(
+        RegExp(r'[^A-Za-z0-9_-]+'),
+        '_',
+      );
+    }();
+  }
 
   /// Prepares the short private directory for jump-host ControlMaster sockets
   /// on POSIX and returns its `ControlPath` template (`<dir>/%C`), or null on
@@ -480,21 +545,11 @@ class SshHosts extends ChangeNotifier {
         dir = '/tmp/bc-$nonce';
         _ownsControlDir = true;
       } else {
-        final uid = _cachedUid ??= () {
-          try {
-            final out = (Process.runSync('id', ['-u']).stdout as String).trim();
-            if (out.isNotEmpty) return out;
-          } on Object {
-            // Fall through.
-          }
-          return (Platform.environment['USER'] ?? 'user').replaceAll(
-            RegExp(r'[^A-Za-z0-9_-]+'),
-            '_',
-          );
-        }();
+        final uid = await _resolveUid();
         dir = '/tmp/baocode-ssh-$uid';
       }
-      _resolvedControlDir = dir;
+      _resolvedControlDir ??= dir;
+      dir = _resolvedControlDir!;
     }
     // `%C` expands to 40 hex chars and OpenSSH appends a ~17-byte suffix when
     // creating the socket, so leave headroom under macOS's 104-byte sun_path.
@@ -561,41 +616,45 @@ class SshHosts extends ChangeNotifier {
   }
 
   /// [target] as `ssh` reaches it: a saved server by the app's ssh config
-  /// (written now, all of them, for one to jump through another), or on POSIX
-  /// any ssh host wrapped through that config so `~/.ssh/config` jump hops
-  /// also inherit keepalives and ControlMaster multiplexing (without
-  /// overriding anything the user already configured).
+  /// (written now, all of them, for one to jump through another), or any ssh
+  /// host wrapped through that config so `~/.ssh/config` jump hops also
+  /// inherit keepalives (and ControlMaster multiplexing on POSIX) without
+  /// overriding anything the user already configured.
   Future<SshTarget> _resolve(SshTarget target, String ssh) async {
     final servers = savedServers();
     final saved = servers.containsKey(target.text);
     final controlPath = await _prepareControlPath();
-    if (!saved && (Platform.isWindows || controlPath == null)) return target;
     final file = File(_configFile);
     final home =
         Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
-    await file.parent.create(recursive: true);
-    await file.writeAsString(
-      sshServersConfig(
-        servers,
-        ssh: ssh,
-        configFile: file.path,
-        windows: Platform.isWindows,
-        controlPath: controlPath,
-        includes:
-            configIncludes ??
-            [
-              if (home != null) p.join(home, '.ssh', 'config'),
-              if (Platform.isWindows)
-                p.join(
-                  Platform.environment['ProgramData'] ?? r'C:\ProgramData',
-                  'ssh',
-                  'ssh_config',
-                )
-              else
-                '/etc/ssh/ssh_config',
-            ],
-      ),
-    );
+    try {
+      await file.parent.create(recursive: true);
+      await file.writeAsString(
+        sshServersConfig(
+          servers,
+          ssh: ssh,
+          configFile: file.path,
+          windows: Platform.isWindows,
+          controlPath: controlPath,
+          includes:
+              configIncludes ??
+              [
+                if (home != null) p.join(home, '.ssh', 'config'),
+                if (Platform.isWindows)
+                  p.join(
+                    Platform.environment['ProgramData'] ?? r'C:\ProgramData',
+                    'ssh',
+                    'ssh_config',
+                  )
+                else
+                  '/etc/ssh/ssh_config',
+              ],
+        ),
+      );
+    } on FileSystemException {
+      if (!saved) return target;
+      rethrow;
+    }
     return SshTarget.configured(
       target.text,
       destination: saved ? sshServerAlias(target.text) : target.destination,
@@ -731,13 +790,16 @@ class SshHosts extends ChangeNotifier {
 
   Future<String?> _promptWithLog(SshPrompt prompt) async {
     final keepable = SshPasswords.keepable(prompt);
+    var expired = false;
+    unawaited(prompt.expired?.whenComplete(() => expired = true));
     final started = Stopwatch()..start();
     final answer = await passwords.answer(prompt);
     appEvent(
       'ssh',
       '${SshLauncher.hostTag(prompt.target.text)} prompt '
-      '(keepable=$keepable, retry=${prompt.retry}, '
-      'cancelled=${answer == null}, wait=${started.elapsedMilliseconds}ms)',
+          '(keepable=$keepable, retry=${prompt.retry}, '
+          'cancelled=${answer == null && !expired}, expired=$expired, '
+          'wait=${started.elapsedMilliseconds}ms)',
     );
     return answer;
   }

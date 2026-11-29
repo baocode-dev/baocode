@@ -102,10 +102,18 @@ class TurnUsage {
 /// writes (now while it does, else on average so far; null before it has
 /// written long enough to say).
 class TurnOutput {
-  const TurnOutput({required this.tokens, this.tokensPerSecond});
+  const TurnOutput({
+    required this.tokens,
+    this.tokensPerSecond,
+    this.estimatedTokensPerSecond,
+  });
 
   final int tokens;
   final double? tokensPerSecond;
+
+  /// Fallback estimated speed (shown as `~X tok/s`) before [tokensPerSecond]
+  /// has enough timed streaming span to sample.
+  final double? estimatedTokensPerSecond;
 }
 
 /// A picture sent with a message.
@@ -494,6 +502,28 @@ class NoticeItem extends ChatItem {
 
   /// What a compaction divider tells, to be said in the app's language.
   final CompactionNote? compaction;
+}
+
+/// Shown between turns when the conversation hands off context from one
+/// kernel runtime to another (e.g. Claude Code ↔ Antigravity ACP).
+class KernelSwitchItem extends ChatItem {
+  const KernelSwitchItem({
+    required this.fromKernel,
+    required this.toKernel,
+    this.fromName,
+    this.toName,
+  });
+
+  /// Stable identifier of the kernel handing off (e.g. `'claude-code'`).
+  final String fromKernel;
+
+  /// Stable identifier of the kernel taking over (e.g. `'antigravity-acp'`).
+  final String toKernel;
+
+  /// Optional display names for custom or future kernels not in the built-in
+  /// endpoint registry.
+  final String? fromName;
+  final String? toName;
 }
 
 /// A compaction: why, and how far the context came down.

@@ -3734,16 +3734,16 @@ abstract class AppLocalizations {
   /// **'This conversation can\'t be forked: it needs a message first, and its agent has to support forking.'**
   String get forkUnavailable;
 
-  /// The arrow on a sidebar row with conversations asked beside it (/btw) listed under it: no longer lists them.
+  /// The arrow on a sidebar row with sub-conversations listed under it: no longer lists them.
   ///
   /// In en, this message translates to:
-  /// **'Hide /btw Conversations'**
+  /// **'Hide Sub-conversations'**
   String get sidebarFoldAsides;
 
-  /// The arrow, or the tag, on a sidebar row whose conversations asked beside it (/btw) are hidden: lists them under it again.
+  /// The arrow, or the tag, on a sidebar row whose sub-conversations are hidden: lists them under it again.
   ///
   /// In en, this message translates to:
-  /// **'{count, plural, =1{Show its /btw conversation} other{Show its {count} /btw conversations}}'**
+  /// **'{count, plural, =1{Show its sub-conversation} other{Show its {count} sub-conversations}}'**
   String sidebarUnfoldAsides(int count);
 
   /// No description provided for @sidebarShowMore.
@@ -4532,6 +4532,210 @@ abstract class AppLocalizations {
   /// **'Proposed a goal'**
   String get toolProposedGoal;
 
+  /// No description provided for @toolReadingOutput.
+  ///
+  /// In en, this message translates to:
+  /// **'Reading output'**
+  String get toolReadingOutput;
+
+  /// No description provided for @toolReadOutput.
+  ///
+  /// In en, this message translates to:
+  /// **'Read output'**
+  String get toolReadOutput;
+
+  /// No description provided for @toolStopping.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopping'**
+  String get toolStopping;
+
+  /// No description provided for @toolStopped.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopped'**
+  String get toolStopped;
+
+  /// No description provided for @toolListingTasks.
+  ///
+  /// In en, this message translates to:
+  /// **'Listing background tasks'**
+  String get toolListingTasks;
+
+  /// No description provided for @toolListedTasks.
+  ///
+  /// In en, this message translates to:
+  /// **'Listed background tasks'**
+  String get toolListedTasks;
+
+  /// No description provided for @toolSendingTaskInput.
+  ///
+  /// In en, this message translates to:
+  /// **'Sending input to task'**
+  String get toolSendingTaskInput;
+
+  /// No description provided for @toolSentTaskInput.
+  ///
+  /// In en, this message translates to:
+  /// **'Sent input to task'**
+  String get toolSentTaskInput;
+
+  /// No description provided for @toolManagingTask.
+  ///
+  /// In en, this message translates to:
+  /// **'Managing task'**
+  String get toolManagingTask;
+
+  /// No description provided for @toolManagedTask.
+  ///
+  /// In en, this message translates to:
+  /// **'Managed task'**
+  String get toolManagedTask;
+
+  /// No description provided for @toolSchedulingCron.
+  ///
+  /// In en, this message translates to:
+  /// **'Scheduling cron'**
+  String get toolSchedulingCron;
+
+  /// No description provided for @toolScheduledCron.
+  ///
+  /// In en, this message translates to:
+  /// **'Scheduled cron'**
+  String get toolScheduledCron;
+
+  /// No description provided for @toolSettingTimer.
+  ///
+  /// In en, this message translates to:
+  /// **'Setting timer'**
+  String get toolSettingTimer;
+
+  /// No description provided for @toolSetTimer.
+  ///
+  /// In en, this message translates to:
+  /// **'Set timer'**
+  String get toolSetTimer;
+
+  /// No description provided for @toolScheduling.
+  ///
+  /// In en, this message translates to:
+  /// **'Scheduling'**
+  String get toolScheduling;
+
+  /// No description provided for @toolScheduled.
+  ///
+  /// In en, this message translates to:
+  /// **'Scheduled'**
+  String get toolScheduled;
+
+  /// No description provided for @toolScheduleDaemon.
+  ///
+  /// In en, this message translates to:
+  /// **'daemon'**
+  String get toolScheduleDaemon;
+
+  /// No description provided for @toolListingSubagents.
+  ///
+  /// In en, this message translates to:
+  /// **'Listing subagents'**
+  String get toolListingSubagents;
+
+  /// No description provided for @toolListedSubagents.
+  ///
+  /// In en, this message translates to:
+  /// **'Listed subagents'**
+  String get toolListedSubagents;
+
+  /// No description provided for @toolStoppingSubagent.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopping subagent'**
+  String get toolStoppingSubagent;
+
+  /// No description provided for @toolStoppedSubagent.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopped subagent'**
+  String get toolStoppedSubagent;
+
+  /// No description provided for @toolStoppingAllSubagents.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopping all subagents'**
+  String get toolStoppingAllSubagents;
+
+  /// No description provided for @toolStoppedAllSubagents.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopped all subagents'**
+  String get toolStoppedAllSubagents;
+
+  /// No description provided for @toolManagingSubagents.
+  ///
+  /// In en, this message translates to:
+  /// **'Managing subagents'**
+  String get toolManagingSubagents;
+
+  /// No description provided for @toolManagedSubagents.
+  ///
+  /// In en, this message translates to:
+  /// **'Managed subagents'**
+  String get toolManagedSubagents;
+
+  /// No description provided for @toolSubagentCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} subagents'**
+  String toolSubagentCount(int count);
+
+  /// No description provided for @toolDefiningSubagent.
+  ///
+  /// In en, this message translates to:
+  /// **'Defining subagent'**
+  String get toolDefiningSubagent;
+
+  /// No description provided for @toolDefinedSubagent.
+  ///
+  /// In en, this message translates to:
+  /// **'Defined subagent'**
+  String get toolDefinedSubagent;
+
+  /// No description provided for @toolReadingMcpResource.
+  ///
+  /// In en, this message translates to:
+  /// **'Reading MCP resource'**
+  String get toolReadingMcpResource;
+
+  /// No description provided for @toolReadMcpResource.
+  ///
+  /// In en, this message translates to:
+  /// **'Read MCP resource'**
+  String get toolReadMcpResource;
+
+  /// No description provided for @toolListingMcpResources.
+  ///
+  /// In en, this message translates to:
+  /// **'Listing MCP resources'**
+  String get toolListingMcpResources;
+
+  /// No description provided for @toolListedMcpResources.
+  ///
+  /// In en, this message translates to:
+  /// **'Listed MCP resources'**
+  String get toolListedMcpResources;
+
+  /// No description provided for @toolAccessingMcpResource.
+  ///
+  /// In en, this message translates to:
+  /// **'Accessing MCP resource'**
+  String get toolAccessingMcpResource;
+
+  /// No description provided for @toolAccessedMcpResource.
+  ///
+  /// In en, this message translates to:
+  /// **'Accessed MCP resource'**
+  String get toolAccessedMcpResource;
+
   /// Button on a goal the agent proposed: sets it as the session's goal.
   ///
   /// In en, this message translates to:
@@ -4796,6 +5000,12 @@ abstract class AppLocalizations {
   /// **'Output speed, sampled over the last 2 seconds'**
   String get turnSpeedLiveHint;
 
+  /// No description provided for @turnSpeedEstimatedHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Estimated output speed'**
+  String get turnSpeedEstimatedHint;
+
   /// No description provided for @turnDurationHint.
   ///
   /// In en, this message translates to:
@@ -4975,6 +5185,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{before} → {after} tokens'**
   String noticeCompactedFromTo(String before, String after);
+
+  /// Shown on the inline divider when a conversation switches between kernels (e.g. Claude Code to Antigravity ACP or back).
+  ///
+  /// In en, this message translates to:
+  /// **'Context seamlessly handed off to {target}'**
+  String noticeKernelSwitch(String target);
 
   /// No description provided for @activityPlanning.
   ///
@@ -9939,6 +10155,36 @@ abstract class AppLocalizations {
   /// **'Every {seconds} seconds'**
   String gitAutoFetchSeconds(int seconds);
 
+  /// No description provided for @gitCommitMessagePromptSetting.
+  ///
+  /// In en, this message translates to:
+  /// **'Git commit message rules'**
+  String get gitCommitMessagePromptSetting;
+
+  /// No description provided for @gitCommitMessagePromptSettingDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom rules for Generate Commit Message. Leave empty to use the built-in rules. (git.commitMessagePrompt)'**
+  String get gitCommitMessagePromptSettingDescription;
+
+  /// No description provided for @gitCommitMessagePromptPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'e.g. Write in Chinese using Conventional Commits with an emoji prefix (✨ feat:, 🐛 fix:), under 100 characters.'**
+  String get gitCommitMessagePromptPlaceholder;
+
+  /// No description provided for @gitCommitMessagePromptReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset'**
+  String get gitCommitMessagePromptReset;
+
+  /// No description provided for @settingsGeneralKeywords.
+  ///
+  /// In en, this message translates to:
+  /// **'git commit message prompt rules attribution window ide claude'**
+  String get settingsGeneralKeywords;
+
   /// No description provided for @claudePathSetting.
   ///
   /// In en, this message translates to:
@@ -11391,6 +11637,12 @@ abstract class AppLocalizations {
   /// **'Anthropic-compatible'**
   String get modelsProtocolAnthropic;
 
+  /// No description provided for @modelsProtocolGemini.
+  ///
+  /// In en, this message translates to:
+  /// **'Gemini-compatible'**
+  String get modelsProtocolGemini;
+
   /// No description provided for @modelsConnection.
   ///
   /// In en, this message translates to:
@@ -11430,7 +11682,7 @@ abstract class AppLocalizations {
   /// No description provided for @modelsProtocolDescription.
   ///
   /// In en, this message translates to:
-  /// **'OpenAI\'s APIs go through the local proxy, which translates Claude Code\'s requests and the answers.'**
+  /// **'OpenAI and Gemini APIs go through the local proxy, which translates Claude Code\'s requests and the answers.'**
   String get modelsProtocolDescription;
 
   /// No description provided for @modelsBaseUrl.
@@ -11450,6 +11702,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'As the upstream documents it; without a version in its path (…/v1), /v1 is added.'**
   String get modelsBaseUrlOpenAIHint;
+
+  /// No description provided for @modelsBaseUrlGeminiHint.
+  ///
+  /// In en, this message translates to:
+  /// **'As the upstream documents it (usually ending in /v1beta); a bare host gets /v1beta.'**
+  String get modelsBaseUrlGeminiHint;
 
   /// No description provided for @modelsCustomUrls.
   ///
@@ -11618,6 +11876,138 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Not signed in'**
   String get agyNotSignedIn;
+
+  /// No description provided for @agyRemoteInstallTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Install Antigravity CLI on {host}'**
+  String agyRemoteInstallTitle(String host);
+
+  /// No description provided for @agyRemoteInstallHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Antigravity CLI was not found on {host} (~103 MB). It tries a direct download on the host first, and falls back to downloading here (cached per platform) and uploading if unreachable.'**
+  String agyRemoteInstallHint(String host);
+
+  /// No description provided for @agyRemoteInstallingTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Installing Antigravity CLI on {host}'**
+  String agyRemoteInstallingTitle(String host);
+
+  /// No description provided for @agyRemoteInstallProbing.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking direct connection from {host}…'**
+  String agyRemoteInstallProbing(String host);
+
+  /// No description provided for @agyRemoteInstallDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading directly on {host}…'**
+  String agyRemoteInstallDirect(String host);
+
+  /// No description provided for @agyRemoteInstallDirectProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading directly on {host}… {percent}%'**
+  String agyRemoteInstallDirectProgress(String host, int percent);
+
+  /// No description provided for @agyRemoteInstallLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'{host} could not reach Google directly. Downloading on this machine…'**
+  String agyRemoteInstallLocal(String host);
+
+  /// No description provided for @agyRemoteInstallLocalProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'{host} could not reach Google directly. Downloading on this machine… {percent}%'**
+  String agyRemoteInstallLocalProgress(String host, int percent);
+
+  /// No description provided for @agyRemoteInstallUploading.
+  ///
+  /// In en, this message translates to:
+  /// **'Transferring Antigravity CLI to {host}… {percent}%'**
+  String agyRemoteInstallUploading(String host, int percent);
+
+  /// No description provided for @agyRemoteSignInTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to Antigravity on {host}'**
+  String agyRemoteSignInTitle(String host);
+
+  /// No description provided for @agyRemoteSignInPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Antigravity CLI on {host} is not signed in yet. Open Google sign-in in your browser to continue.'**
+  String agyRemoteSignInPrompt(String host);
+
+  /// No description provided for @agyRemoteSignInPreparing.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing Google sign-in link…'**
+  String get agyRemoteSignInPreparing;
+
+  /// No description provided for @agyRemoteSignInWaitingBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Google sign-in has been opened in your browser. Waiting for authorization to finish…'**
+  String get agyRemoteSignInWaitingBrowser;
+
+  /// No description provided for @agyRemoteSignInPasteHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Google sign-in has been opened in your browser. Complete authorization, then paste the authorization code or full callback URL below.'**
+  String get agyRemoteSignInPasteHint;
+
+  /// No description provided for @agyRemoteSignInStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign In in Browser'**
+  String get agyRemoteSignInStart;
+
+  /// No description provided for @agyRemoteOpenLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Link'**
+  String get agyRemoteOpenLink;
+
+  /// No description provided for @agyRemoteCopyLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Link'**
+  String get agyRemoteCopyLink;
+
+  /// No description provided for @agyRemoteLinkCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Copied'**
+  String get agyRemoteLinkCopied;
+
+  /// No description provided for @agyRemoteCodePlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste authorization code or callback URL'**
+  String get agyRemoteCodePlaceholder;
+
+  /// No description provided for @agyRemoteCodeSubmit.
+  ///
+  /// In en, this message translates to:
+  /// **'Finish Sign In'**
+  String get agyRemoteCodeSubmit;
+
+  /// No description provided for @agyRemoteErrorTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Antigravity on {host} is unavailable'**
+  String agyRemoteErrorTitle(String host);
+
+  /// No description provided for @agyRemoteRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry'**
+  String get agyRemoteRetry;
 
   /// No description provided for @modelsTest.
   ///
@@ -12252,7 +12642,7 @@ abstract class AppLocalizations {
   /// No description provided for @modelsEndpointDescription.
   ///
   /// In en, this message translates to:
-  /// **'Which API this model\'s requests go to, at the upstream\'s base URL and with its key: on a relay that serves several, its Claude models at the Anthropic one and its GPT at Responses, say.'**
+  /// **'Which API this model\'s requests go to, at the upstream\'s base URL and with its key: on a relay that serves several, its Claude models at the Anthropic one, its GPT at Responses and its Gemini at Gemini-compatible, say.'**
   String get modelsEndpointDescription;
 
   /// No description provided for @modelsModelEndpointUrlDescription.
@@ -13532,6 +13922,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Sending Claude Code to {host}… {percent}%'**
   String remoteUploadingClaude(String host, int percent);
+
+  /// No description provided for @remoteStatusInstallingAgy.
+  ///
+  /// In en, this message translates to:
+  /// **'{kind}: {host} (installing Antigravity CLI {percent}%)'**
+  String remoteStatusInstallingAgy(String kind, String host, int percent);
+
+  /// The status bar while Antigravity CLI is installed on a host, its size not known yet (no percentage).
+  ///
+  /// In en, this message translates to:
+  /// **'{kind}: {host} (installing Antigravity CLI...)'**
+  String remoteStatusInstallingAgyUnsized(String kind, String host);
+
+  /// Shown while Antigravity CLI is installed on a remote host, size not known yet.
+  ///
+  /// In en, this message translates to:
+  /// **'Installing Antigravity CLI on {host}…'**
+  String remoteInstallingAgy(String host);
+
+  /// No description provided for @remoteInstallingAgyProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'Installing Antigravity CLI on {host}… {percent}%'**
+  String remoteInstallingAgyProgress(String host, int percent);
+
+  /// The host cannot download Antigravity CLI itself: this machine downloaded it and sends it over the SSH connection.
+  ///
+  /// In en, this message translates to:
+  /// **'Sending Antigravity CLI to {host}… {percent}%'**
+  String remoteUploadingAgy(String host, int percent);
 
   /// No description provided for @remoteStatusTooltip.
   ///
@@ -15747,6 +16167,12 @@ abstract class AppLocalizations {
   /// **'Polishing…'**
   String get stashPolishing;
 
+  /// No description provided for @stashCancelPolish.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop polishing'**
+  String get stashCancelPolish;
+
   /// No description provided for @stashPolishHint.
   ///
   /// In en, this message translates to:
@@ -15764,6 +16190,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Enhancing…'**
   String get composerPolishing;
+
+  /// No description provided for @composerCancelPolish.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop enhancing'**
+  String get composerCancelPolish;
 
   /// No description provided for @composerPolishHint.
   ///
@@ -23736,6 +24168,174 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Read-only while tailing (tail -f). Stop tailing to edit.'**
   String get tailReadOnlyHint;
+
+  /// No description provided for @mobileRemoteScreen.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote Screen & Control'**
+  String get mobileRemoteScreen;
+
+  /// No description provided for @mobileRemoteScreenDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'View and control this computer\'s screen from paired phones over an end-to-end encrypted channel.'**
+  String get mobileRemoteScreenDescription;
+
+  /// No description provided for @mobileScreenAllowView.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow Screen Viewing'**
+  String get mobileScreenAllowView;
+
+  /// No description provided for @mobileScreenAllowViewDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Paired phones can view this computer\'s screen in real time. A status bar appears while viewing is active.'**
+  String get mobileScreenAllowViewDescription;
+
+  /// No description provided for @mobileScreenAllowControl.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow Remote Mouse & Keyboard'**
+  String get mobileScreenAllowControl;
+
+  /// No description provided for @mobileScreenAllowControlDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Paired phones can move the cursor, click, scroll, and type on this computer.'**
+  String get mobileScreenAllowControlDescription;
+
+  /// No description provided for @mobileScreenPermissionScreen.
+  ///
+  /// In en, this message translates to:
+  /// **'Screen Recording Permission'**
+  String get mobileScreenPermissionScreen;
+
+  /// No description provided for @mobileScreenPermissionScreenMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Required by macOS to capture and stream your screen.'**
+  String get mobileScreenPermissionScreenMissing;
+
+  /// No description provided for @mobileScreenPermissionInput.
+  ///
+  /// In en, this message translates to:
+  /// **'Accessibility Permission'**
+  String get mobileScreenPermissionInput;
+
+  /// No description provided for @mobileScreenPermissionInputMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Required by macOS to control the mouse and keyboard remotely.'**
+  String get mobileScreenPermissionInputMissing;
+
+  /// No description provided for @mobileScreenPermissionGranted.
+  ///
+  /// In en, this message translates to:
+  /// **'Granted'**
+  String get mobileScreenPermissionGranted;
+
+  /// No description provided for @mobileScreenOpenSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Open System Settings'**
+  String get mobileScreenOpenSettings;
+
+  /// No description provided for @mobileScreenRefreshPermissions.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh Permissions'**
+  String get mobileScreenRefreshPermissions;
+
+  /// No description provided for @mobileScreenBannerViewing.
+  ///
+  /// In en, this message translates to:
+  /// **'{device} is viewing your screen'**
+  String mobileScreenBannerViewing(String device);
+
+  /// No description provided for @mobileScreenBannerViewingDisplay.
+  ///
+  /// In en, this message translates to:
+  /// **'{device} is viewing {display}'**
+  String mobileScreenBannerViewingDisplay(String device, String display);
+
+  /// No description provided for @mobileScreenBannerControlling.
+  ///
+  /// In en, this message translates to:
+  /// **'{device} is controlling this computer'**
+  String mobileScreenBannerControlling(String device);
+
+  /// No description provided for @mobileScreenBannerControllingDisplay.
+  ///
+  /// In en, this message translates to:
+  /// **'{device} is controlling {display}'**
+  String mobileScreenBannerControllingDisplay(String device, String display);
+
+  /// No description provided for @mobileScreenBannerStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop'**
+  String get mobileScreenBannerStop;
+
+  /// No description provided for @mobileScreenBannerStopTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop remote screen session'**
+  String get mobileScreenBannerStopTooltip;
+
+  /// No description provided for @mobileScreenDefaultDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'Phone'**
+  String get mobileScreenDefaultDevice;
+
+  /// No description provided for @remoteHostDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Remote Project'**
+  String get remoteHostDialogTitle;
+
+  /// No description provided for @remoteHostDialogSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a saved server or add a new SSH connection'**
+  String get remoteHostDialogSubtitle;
+
+  /// No description provided for @remoteFileHostDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Remote File'**
+  String get remoteFileHostDialogTitle;
+
+  /// No description provided for @remoteFileHostDialogSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a host to browse its files'**
+  String get remoteFileHostDialogSubtitle;
+
+  /// No description provided for @remoteHostSearchPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Filter hosts or enter user@host[:port]'**
+  String get remoteHostSearchPlaceholder;
+
+  /// No description provided for @remoteNoMatchingHosts.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching hosts'**
+  String get remoteNoMatchingHosts;
+
+  /// No description provided for @remoteDirectConnectSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect directly via SSH'**
+  String get remoteDirectConnectSubtitle;
+
+  /// No description provided for @remoteClearSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get remoteClearSearch;
 
   /// Settings label for terminal.integrated.copyOnSelection.
   ///

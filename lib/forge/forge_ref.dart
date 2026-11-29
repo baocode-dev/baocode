@@ -94,8 +94,7 @@ class ForgeRepo {
     final String host;
     String path;
     // scp-like: user@host:path.
-    final scp = RegExp(r'^(?:[^@/\s]+@)?([^:/\s]+):(?!//)(.+)$')
-        .firstMatch(text);
+    final scp = _scpPattern.firstMatch(text);
     if (scp != null && !text.contains('://')) {
       // Git over SSH; its pages are https unless its account says otherwise.
       scheme = 'https';
@@ -111,7 +110,7 @@ class ForgeRepo {
       host = web ? forgeAuthority(uri) : uri.host;
       path = uri.path;
     }
-    path = path.replaceAll(RegExp(r'^/+|/+$'), '');
+    path = path.replaceAll(_edgeSlashes, '');
     if (path.endsWith('.git')) path = path.substring(0, path.length - 4);
     if (path.split('/').where((part) => part.isNotEmpty).length < 2) {
       return null;
@@ -213,7 +212,15 @@ class ForgeRef {
     if (uri.host.isEmpty) return null;
     final host = forgeAuthority(uri);
     final scheme = uri.isScheme('http') ? 'http' : 'https';
-    final parts = uri.pathSegments.where((part) => part.isNotEmpty).toList();
+    // `Uri.tryParse` accepts malformed percent-escapes and decodes them lazily
+    // when `pathSegments` is read (e.g. a truncated UTF-8 sequence in a pasted
+    // or streamed URL).
+    final List<String> parts;
+    try {
+      parts = uri.pathSegments.where((part) => part.isNotEmpty).toList();
+    } on FormatException {
+      return null;
+    }
     final known = kindOf?.call(host) ?? publicForgeKind(host);
     // GitLab: <path>/-/(issues|merge_requests)/<n>, on any host but
     // GitHub's and Gitee's.
@@ -250,7 +257,7 @@ class ForgeRef {
         scheme: scheme,
       );
       final key = parts[3];
-      if (parts[2] == 'issues' && RegExp(r'^[0-9A-Za-z]+$').hasMatch(key)) {
+      if (parts[2] == 'issues' && _alnumPattern.hasMatch(key)) {
         return ForgeRef(repo: repo, kind: ForgeItemKind.issue, code: key);
       }
       final number = int.tryParse(key);
@@ -290,11 +297,16 @@ class ForgeRef {
   static List<ForgeRef> allIn(String text, {ForgeKindOf? kindOf}) {
     final found = <ForgeRef>{};
     for (final match in _urlPattern.allMatches(text)) {
-      final url = match[0]!.replaceAll(RegExp(r'[.,;:!?)\]>]+$'), '');
+      final url = match[0]!.replaceAll(_trailingPunctuation, '');
       if (parse(url, kindOf: kindOf) case final ref?) found.add(ref);
     }
     return found.toList();
   }
 
   static final _urlPattern = RegExp(r'''https?://[^\s<>"'`]+''');
+  static final _trailingPunctuation = RegExp(r'[.,;:!?)\]>]+$');
+  static final _alnumPattern = RegExp(r'^[0-9A-Za-z]+$');
 }
+
+final _scpPattern = RegExp(r'^(?:[^@/\s]+@)?([^:/\s]+):(?!//)(.+)$');
+final _edgeSlashes = RegExp(r'^/+|/+$');

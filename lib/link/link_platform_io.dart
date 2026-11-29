@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../platform/data_dir.dart';
+import '../platform/event_log.dart';
 import 'link_platform.dart';
 
 LinkPlatform? currentLinkPlatform() => IoLinkPlatform();
@@ -14,7 +15,9 @@ LinkPlatform? currentLinkPlatform() => IoLinkPlatform();
 /// This machine's: an iroh node, the data folder's `state/mobile.json`.
 class IoLinkPlatform implements LinkPlatform {
   /// The file at [path] instead, e.g. under test.
-  IoLinkPlatform({this.path});
+  IoLinkPlatform({this.path}) {
+    IrohLinkNode.onLog ??= (line) => appEvent('iroh', line);
+  }
 
   final String? path;
 

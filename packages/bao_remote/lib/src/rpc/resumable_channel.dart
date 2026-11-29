@@ -54,8 +54,9 @@ class ResumableChannel {
   ResumableChannel({
     this.heartbeat = const Duration(seconds: 5),
     this.silence = const Duration(seconds: 30),
-    this.maxUnlinked = 128 << 20,
+    this.maxUnlinked = 256 << 20,
     this.onLinkDrop,
+    this.onOverflow,
   });
 
   final Duration heartbeat;
@@ -68,22 +69,53 @@ class ResumableChannel {
   /// Called when an active or connecting link is dropped, with why (`eof`,
   /// `read_error`, `silence`, `bad_ack`, `write_error`, `replaced`, `detached`,
   /// `ended`) and how long since the last bytes arrived.
-  final void Function(String reason, Duration silentFor, {required bool wasLive})?
+  final void Function(
+    String reason,
+    Duration silentFor, {
+    required bool wasLive,
+  })?
   onLinkDrop;
+
+  /// Called right before [ChannelEnd.overflow] clears the unacked queue, with
+  /// a privacy-safe summary of buffered outgoing RPC methods and byte sizes.
+  final void Function(String summary)? onOverflow;
 
   /// The bridge's word that it found no session to resume.
   static const goneLine = 'BAOCODE-GONE';
 
-  /// How many messages may come in before they are acknowledged, beside
-  /// [heartbeat].
+  /// What the bridge exits with when there is no session to resume.
+  static const goneExitCode = 3;
+
+  /// How many messages (or received characters) may come in before they are
+  /// acknowledged, beside [heartbeat].
   static const _ackEvery = 64;
+  static const _ackBytes = 1 << 20;
 
   final StreamController<String> _messages = StreamController();
   final StreamController<bool> _links = StreamController.broadcast();
   final Completer<ChannelEnd> _ended = Completer();
+  final Set<void Function()> _drainListeners = {};
 
   final Queue<String> _unacked = Queue();
   int _unackedLength = 0;
+
+  /// Unacknowledged outgoing characters currently buffered.
+  int get unackedLength => _unackedLength;
+
+  /// Registers [listener] to be notified when [unackedLength] drops after an
+  /// ACK or when a link comes back, so producers can release backpressure.
+  void addDrainListener(void Function() listener) =>
+      _drainListeners.add(listener);
+
+  void removeDrainListener(void Function() listener) =>
+      _drainListeners.remove(listener);
+
+  void _notifyDrain() {
+    if (_drainListeners.isEmpty) return;
+    for (final listener in [..._drainListeners]) {
+      listener();
+    }
+  }
 
   /// How many of ours the other side has had.
   int _acked = 0;
@@ -92,6 +124,7 @@ class ResumableChannel {
   /// How many of the other side's we have had, and said we had.
   int _received = 0;
   int _ackedReceived = 0;
+  int _receivedBytesSinceAck = 0;
 
   _Link? _link;
 
@@ -147,6 +180,10 @@ class ResumableChannel {
   /// Ends the channel for good.
   void close() => _end(ChannelEnd.closed);
 
+  /// Ends the channel because the remote session is gone (e.g. replaced
+  /// in-place on the same SSH link without feeding [goneLine] into the link).
+  void markGone() => _end(ChannelEnd.gone);
+
   void _drop({_Link? only, required String reason}) {
     final link = _link;
     if (link == null || (only != null && !identical(link, only))) return;
@@ -160,7 +197,44 @@ class ResumableChannel {
   }
 
   void _checkOverflow() {
-    if (!linked && _unackedLength > maxUnlinked) _end(ChannelEnd.overflow);
+    if (!linked && _unackedLength > maxUnlinked) {
+      onOverflow?.call(describeUnacked(_unacked, _unackedLength));
+      _end(ChannelEnd.overflow);
+    }
+  }
+
+  static final _methodPattern = RegExp(r'"method":"([a-zA-Z0-9_$/-]+)"');
+
+  /// Privacy-safe breakdown of buffered messages by JSON-RPC method name and
+  /// character count, without inspecting parameters or payloads.
+  static String describeUnacked(Iterable<String> messages, int totalLength) {
+    final bytesByMethod = <String, int>{};
+    final countByMethod = <String, int>{};
+    var count = 0;
+    for (final message in messages) {
+      count++;
+      final prefix = message.length > 160 ? message.substring(0, 160) : message;
+      final match = _methodPattern.firstMatch(prefix);
+      final key = match != null
+          ? match.group(1)!
+          : prefix.contains('"result":')
+          ? 'rpc/result'
+          : prefix.contains('"error":')
+          ? 'rpc/error'
+          : 'other';
+      bytesByMethod[key] = (bytesByMethod[key] ?? 0) + message.length;
+      countByMethod[key] = (countByMethod[key] ?? 0) + 1;
+    }
+    final ranked = bytesByMethod.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final top = ranked.isEmpty ? 'none' : ranked.first.key;
+    final parts = [
+      for (final entry in ranked.take(4))
+        '${entry.key}=${(entry.value / (1 << 20)).toStringAsFixed(1)}MB'
+            '(${countByMethod[entry.key]})',
+    ].join(', ');
+    return 'top=$top total=${(totalLength / (1 << 20)).toStringAsFixed(1)}MB '
+        'msgs=$count [$parts]';
   }
 
   void _end(ChannelEnd why) {
@@ -169,6 +243,7 @@ class ResumableChannel {
     _drop(reason: 'ended:${why.name}');
     _unacked.clear();
     _unackedLength = 0;
+    _drainListeners.clear();
     unawaited(_messages.close());
     unawaited(_links.close());
   }
@@ -177,10 +252,12 @@ class ResumableChannel {
   /// False for a count that cannot be.
   bool _ackTo(int count) {
     if (count < _acked || count > _sent) return false;
+    final freed = count > _acked;
     while (_acked < count) {
       _unackedLength -= _unacked.removeFirst().length;
       _acked++;
     }
+    if (freed) _notifyDrain();
     return true;
   }
 
@@ -196,6 +273,7 @@ class ResumableChannel {
       link.writeMessage(message);
     }
     if (!_links.isClosed) _links.add(true);
+    _notifyDrain();
   }
 
   void _receive(_Link link, String line) {
@@ -213,11 +291,17 @@ class ResumableChannel {
     switch (line[0]) {
       case ':':
         _received++;
+        _receivedBytesSinceAck += line.length;
         _messages.add(line.substring(1));
-        if (_received - _ackedReceived >= _ackEvery) link.writeAck();
+        if (_received - _ackedReceived >= _ackEvery ||
+            _receivedBytesSinceAck >= _ackBytes) {
+          link.writeAck();
+        }
       case 'A':
         final count = int.tryParse(line.substring(1));
-        if (count == null || !_ackTo(count)) _drop(only: link, reason: 'bad_ack');
+        if (count == null || !_ackTo(count)) {
+          _drop(only: link, reason: 'bad_ack');
+        }
     }
   }
 }
@@ -290,6 +374,7 @@ class _Link {
 
   void writeAck() {
     _channel._ackedReceived = _channel._received;
+    _channel._receivedBytesSinceAck = 0;
     _write('A${_channel._received}\n');
   }
 

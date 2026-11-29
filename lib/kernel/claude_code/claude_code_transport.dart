@@ -68,6 +68,7 @@ class ClaudeLaunch {
     this.readable = const [],
     this.instructions,
     this.ownPrompt = false,
+    this.approvesAll = false,
     this.models = const [],
     this.additionalModels = const [],
     this.sdkServers = const [],
@@ -124,6 +125,10 @@ class ClaudeLaunch {
   /// in place of Claude Code's own and [appendedSystemPrompt]: an agent
   /// that does not code (a bot's).
   final bool ownPrompt;
+
+  /// Whether this session runs unattended (a bot: approvals and interactive
+  /// questions are answered automatically without desktop prompts).
+  final bool approvesAll;
 
   /// The session id to continue.
   final String? resume;
@@ -249,6 +254,7 @@ class ClaudeLaunch {
     readable: readable,
     instructions: instructions ?? this.instructions,
     ownPrompt: ownPrompt,
+    approvesAll: approvesAll,
     models: models,
     additionalModels: additionalModels,
     sdkServers: sdkServers,
@@ -455,9 +461,14 @@ When you mention a specific file or folder in your reply (one you read, changed,
 The chat renders GitHub-flavored Markdown, and also:
 - Math (TeX): inline $E=mc^2$ or \(...\); display $$...$$ or \[...\] on lines of their own. Not in a ```math fence, which shows as code.
 - Mermaid: a ```mermaid block is drawn as a diagram (flowchart, sequence, class, state, ER, gantt, pie, mindmap, timeline, gitGraph…). Prefer flowchart LR to TD: the chat is wider than it is tall. Keep it under about 100 nodes and 200 lines, and quote labels with symbols: A["load (cached)"]; a larger or invalid one shows as its source.
-- Images: ![alt](path/to/shot.png) shows a local image inline.
+- Images: ![alt](path/to/shot.png) shows a local image inline. If the path contains spaces, wrap it in angle brackets: ![alt](</Users/me/My Project/shot.png>).
 - Folding: <details><summary>Title</summary> … </details>, the tags on lines of their own, folds long logs or output away.
 Use them where they make the answer clearer (a diagram for a flow or a structure, math for a formula), not as decoration. Other HTML shows as text.
+
+Writing style:
+- Keep lists flat (at most one level; never nest bullet or numbered lists). To group items, use a heading (###) or a short bold lead-in followed by a flat list—never put sub-bullets under a bullet or use filenames as parent list items.
+- Use inline code (backticks) sparingly: only for commands, config keys, or exact identifiers that need to be distinguished, not for every term or full function signatures with parameter lists.
+- Summarize changes by user-visible behavior and outcome, not a file-by-file inventory of internal helpers or private symbols. Attach file links naturally at the end of a point, and mention internal function names only when the user asks for implementation details.
 </formatting>''';
 
   /// Lets the host rewind the files a turn changed, and has the CLI say

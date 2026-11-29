@@ -6,11 +6,27 @@
 ///
 /// A relay only passes along what is sealed between the two ends; it
 /// cannot read it.
-const defaultLinkRelays = [
+const defaultLinkRelays = ['https://relay-hk1.baocode.dev'];
+
+/// Built-in relays that have been retired (NXDOMAIN). Filtered out of cached
+/// relay lists when at least one active relay remains, so endpoints do not
+/// stall 3 s on every bind/rebind probing dead hosts.
+const retiredLinkRelays = {
   'https://relay-us1.baocode.dev',
-  'https://relay-hk1.baocode.dev',
   'https://relay-jp1.baocode.dev',
-];
+};
+
+/// Drops [retiredLinkRelays] from [urls] when another relay is present.
+List<String> filterActiveRelays(Iterable<String> urls) {
+  final normalized = <String>{
+    for (final url in urls) parseRelayUrl(url) ?? url,
+  };
+  final active = [
+    for (final url in normalized)
+      if (!retiredLinkRelays.contains(url)) url,
+  ];
+  return active.isNotEmpty ? active : normalized.toList();
+}
 
 /// [text] as a relay URL (`https://host[:port]`, a bare host taken as
 /// https), or null when it is not one.

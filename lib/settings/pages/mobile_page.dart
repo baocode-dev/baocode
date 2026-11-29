@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:bao_link/bao_link.dart';
+import 'package:bao_screen/bao_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -11,6 +12,8 @@ import '../../l10n/l10n.dart';
 import '../../link/link_host.dart';
 import '../../link/phone_downloads.dart';
 import '../../link/qr_view.dart';
+import '../../platform/app_platform.dart';
+import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
 import 'settings_dropdown.dart';
@@ -28,7 +31,8 @@ class MobileSettingsPage extends StatefulWidget {
   State<MobileSettingsPage> createState() => _MobileSettingsPageState();
 }
 
-class _MobileSettingsPageState extends State<MobileSettingsPage> {
+class _MobileSettingsPageState extends State<MobileSettingsPage>
+    with WidgetsBindingObserver {
   bool _copied = false;
   Timer? _copiedTimer;
 
@@ -52,8 +56,12 @@ class _MobileSettingsPageState extends State<MobileSettingsPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _host.addListener(_changed);
     unawaited(_host.refresh());
+    if (AppPlatform.isMacOS) {
+      unawaited(_host.screenHost.refreshPermissions());
+    }
     _ticker = Timer.periodic(const Duration(seconds: 15), (_) {
       if (_host.offer != null || _host.phones.any(_connected)) setState(() {});
     });
@@ -62,7 +70,15 @@ class _MobileSettingsPageState extends State<MobileSettingsPage> {
   bool _connected(PairedPhone phone) => _host.isConnected(phone.id);
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && AppPlatform.isMacOS) {
+      unawaited(_host.screenHost.refreshPermissions());
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _host.removeListener(_changed);
     _copiedTimer?.cancel();
     _ticker?.cancel();
@@ -174,6 +190,11 @@ class _MobileSettingsPageState extends State<MobileSettingsPage> {
               _directAddress(l10n),
             ],
           ],
+        ),
+        SettingsGroup(
+          title: l10n.mobileRemoteScreen,
+          description: l10n.mobileRemoteScreenDescription,
+          children: _remoteScreenRows(l10n),
         ),
         SettingsGroup(title: l10n.mobilePair, children: [_pairing(context)]),
         SettingsGroup(
@@ -562,6 +583,89 @@ class _MobileSettingsPageState extends State<MobileSettingsPage> {
         label: l10n.mobilePairShow,
         icon: Codicons.deviceMobile,
         onPressed: host.supported ? () => unawaited(host.beginPairing()) : null,
+      ),
+    );
+  }
+
+  List<Widget> _remoteScreenRows(AppLocalizations l10n) {
+    final host = _host;
+    final perms = host.screenHost.permissions;
+    return [
+      SettingsSwitchRow(
+        label: l10n.mobileScreenAllowView,
+        description: l10n.mobileScreenAllowViewDescription,
+        value: host.allowScreenView,
+        onChanged: host.setAllowScreenView,
+      ),
+      SettingsSwitchRow(
+        label: l10n.mobileScreenAllowControl,
+        description: l10n.mobileScreenAllowControlDescription,
+        value: host.allowScreenControl,
+        enabled: host.allowScreenView,
+        onChanged: host.setAllowScreenControl,
+      ),
+      if (AppPlatform.isMacOS) ...[
+        _permissionRow(
+          l10n: l10n,
+          label: l10n.mobileScreenPermissionScreen,
+          missingDescription: l10n.mobileScreenPermissionScreenMissing,
+          granted: perms?.screen == true,
+          kind: ScreenPermissionKind.screen,
+        ),
+        _permissionRow(
+          l10n: l10n,
+          label: l10n.mobileScreenPermissionInput,
+          missingDescription: l10n.mobileScreenPermissionInputMissing,
+          granted: perms?.input == true,
+          kind: ScreenPermissionKind.input,
+        ),
+      ],
+    ];
+  }
+
+  Widget _permissionRow({
+    required AppLocalizations l10n,
+    required String label,
+    required String missingDescription,
+    required bool granted,
+    required ScreenPermissionKind kind,
+  }) {
+    return SettingsRow(
+      label: label,
+      description: granted ? null : missingDescription,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (granted)
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Codicons.check, size: 15, color: AppColors.added),
+                const SizedBox(width: 4),
+                Text(
+                  l10n.mobileScreenPermissionGranted,
+                  style: SettingsText.description.copyWith(
+                    color: AppColors.added,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            )
+          else
+            IdeButton(
+              label: l10n.mobileScreenOpenSettings,
+              icon: Codicons.linkExternal,
+              secondary: true,
+              onPressed: () =>
+                  unawaited(_host.screenHost.openPermissionSettings(kind)),
+            ),
+          const SizedBox(width: 6),
+          IdeActionButton(
+            icon: Codicons.refresh,
+            tooltip: l10n.mobileScreenRefreshPermissions,
+            onPressed: () => unawaited(_host.screenHost.refreshPermissions()),
+          ),
+        ],
       ),
     );
   }

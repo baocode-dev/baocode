@@ -66,6 +66,19 @@ const _codex = ModelProvider(
   models: [ProviderModel(id: 'gpt-5')],
 );
 
+const _agy = ModelProvider(
+  id: 'agy',
+  name: 'Antigravity',
+  protocol: ProviderProtocol.agy,
+  models: [
+    ProviderModel(
+      id: 'gemini-4-neon',
+      label: 'Gemini 4 Neon',
+      efforts: ['low', 'medium', 'high'],
+    ),
+  ],
+);
+
 /// A Claude Code kernel over [providers], each start a CLI of its own,
 /// its launches kept; the environment of a provider's session made up.
 ({
@@ -1077,6 +1090,230 @@ void main() {
     expect(launches.last.model, startsWith('plain'));
     expect(launches.last.env, isNotNull);
     expect(clis.last.users.single['uuid'], 'u2');
+    kernel.dispose();
+  });
+
+  test('Antigravity ACP models offer no context size choice and use the '
+      'window reported by ACP instead of picked values', () async {
+    await providers.save(_agy);
+    final (:kernel, :launches, :clis, environments: _) = start(providers, {
+      'model': '@agy/gemini-4-neon',
+      'context': '400000',
+      modelSettingKey(KernelChoiceKind.context, '@agy/gemini-4-neon'): '400000',
+    });
+    final contextSize = (kernel as SelectsContextSize).contextSize;
+    expect(contextSize.optionsFor('@agy/gemini-4-neon'), isEmpty);
+    expect(contextSize.selected, isNull);
+    expect(contextSize.selectedFor('@agy/gemini-4-neon'), isNull);
+    // Before ACP reports its real window, do not fabricate 200K/400K.
+    expect(kernel.contextWindow, 0);
+
+    kernel.prepare();
+    await pumpEventQueue();
+    expect(launches.single.agy, isTrue);
+    expect(launches.single.autocompact, isNull);
+
+    // ACP reports the model's real 1M window.
+    clis.single.push({
+      'type': 'system',
+      'subtype': 'context_usage',
+      'usage': {
+        'totalTokens': 224000,
+        'maxTokens': 1000000,
+        'categories': [
+          {'name': 'Messages', 'tokens': 224000, 'kind': 'used'},
+          {'name': 'Free space', 'tokens': 776000, 'kind': 'free'},
+        ],
+      },
+    });
+    await pumpEventQueue();
+    expect(kernel.contextWindow, 1000000);
+    expect(contextSize.selected, isNull);
+
+    // Selecting a context size on an ACP model is ignored and does not restart.
+    contextSize.select('@agy/gemini-4-neon', '400000');
+    await pumpEventQueue();
+    expect(contextSize.selected, isNull);
+    kernel.send(const KernelTurn(id: 'u1', text: 'hi'));
+    await pumpEventQueue();
+    expect(launches, hasLength(1));
+
+    // Other providers keep their own context size choices unaffected.
+    expect(contextSize.optionsFor('@gw/gpt-5'), isNotEmpty);
+    expect(contextSize.selectedFor('@gw/gpt-5'), '400000');
+    kernel.dispose();
+  });
+
+  test('switching to another provider or context size updates reported context '
+      'window immediately and does not revert to the old window while the new '
+      'process works before get_context_usage answers', () async {
+    final dd = const ModelProvider(
+      id: 'dd',
+      name: 'DD',
+      protocol: ProviderProtocol.openaiResponses,
+      baseUrl: 'https://dd.example.com/v1',
+      models: [ProviderModel(id: 'gpt-6.2-sol', contextWindow: 256000)],
+    );
+    await providers.save(dd);
+
+    final launches = <ClaudeLaunch>[];
+    final clis = <FakeCli>[];
+    final kernel = ClaudeCodeKernel(
+      MockKernels.claudeCode,
+      KernelContext(
+        cwd: '/p',
+        settings: {
+          'model': '@gw/gpt-5',
+          modelSettingKey(KernelChoiceKind.context, '@gw/gpt-5'): '500000',
+        },
+      ),
+      start: (launch) async {
+        launches.add(launch);
+        // Second process fails get_context_usage (e.g. timed out during turn).
+        final cli = FakeCli(
+          answers: launches.length == 1
+              ? {
+                  'get_context_usage': {
+                    'totalTokens': 60000,
+                    'maxTokens': 500000,
+                    'categories': [
+                      {'name': 'Messages', 'tokens': 60000, 'kind': 'used'},
+                      {
+                        'name': 'Autocompact buffer',
+                        'tokens': 33000,
+                        'kind': 'buffer',
+                      },
+                      {'name': 'Free space', 'tokens': 407000, 'kind': 'free'},
+                    ],
+                  },
+                }
+              : const {},
+          refused: launches.length > 1 ? {'get_context_usage'} : const {},
+        );
+        clis.add(cli);
+        return cli;
+      },
+      providers: providers,
+      providerEnvironment: (provider, model) async => {
+        'ANTHROPIC_BASE_URL': 'http://127.0.0.1:12345/p/${provider.id}',
+      },
+    );
+    final usages = <ContextUsage>[];
+    kernel.events.listen((event) {
+      if (event is UsageReported) usages.add(event.usage);
+    });
+
+    kernel.send(const KernelTurn(id: 'u1', text: 'hi'));
+    await pumpEventQueue();
+    expect(launches.single.autocompact, 500000);
+    expect(usages.last.window, 500000);
+
+    clis.last
+      ..push({'type': 'system', 'subtype': 'init', 'session_id': 's1'})
+      ..push({'type': 'result', 'subtype': 'success', 'is_error': false});
+    await pumpEventQueue();
+
+    // Switch to another provider's 256K model: meter updates immediately.
+    kernel.model.select('@dd/gpt-6.2-sol');
+    await pumpEventQueue();
+    expect((kernel as SelectsContextSize).contextSize.selected, '256000');
+    expect(usages.last.window, 256000);
+    expect(
+      usages.last.segments.firstWhere((s) => s.kind == ContextKind.free).tokens,
+      256000 - 60000 - 33000,
+    );
+
+    // Send a message on the new provider: live assistant usage arrives while
+    // get_context_usage fails/hasn't answered; window must stay 256K, not 500K.
+    kernel.send(const KernelTurn(id: 'u2', text: 'keep working'));
+    await pumpEventQueue();
+    expect(launches, hasLength(2));
+    expect(launches.last.autocompact, 256000);
+    expect(launches.last.env?['CLAUDE_CODE_MAX_CONTEXT_TOKENS'], '256000');
+    clis.last.push({
+      'type': 'assistant',
+      'message': {
+        'id': 'm2',
+        'model': 'gpt-6.2-sol',
+        'usage': {'input_tokens': 64000, 'output_tokens': 200},
+        'content': [
+          {'type': 'text', 'text': 'working'},
+        ],
+      },
+    });
+    await pumpEventQueue();
+    expect(usages.last.used, 64200);
+    expect(usages.last.window, 256000);
+    kernel.dispose();
+  });
+
+  test(
+    'a context size change on the same provider still restarts on the next '
+    'message even when the CLI stays in running state after result',
+    () async {
+      final (:kernel, :launches, :clis, environments: _) = start(providers, {
+        'model': '@gw/gpt-5',
+      });
+      kernel.send(const KernelTurn(id: 'u1', text: 'hi'));
+      await pumpEventQueue();
+      expect(launches.single.autocompact, 400000);
+      clis.last
+        ..push({'type': 'system', 'subtype': 'init', 'session_id': 's1'})
+        ..push({
+          'type': 'system',
+          'subtype': 'session_state_changed',
+          'state': 'running',
+        })
+        ..push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+
+      // Switch to another model on the same provider with a smaller window (128K).
+      kernel.model.select('@gw/plain');
+      await pumpEventQueue();
+      expect((kernel as SelectsContextSize).contextSize.selected, '128000');
+
+      kernel.send(const KernelTurn(id: 'u2', text: 'go on'));
+      await pumpEventQueue();
+      expect(clis.first.closed, isTrue);
+      expect(launches, hasLength(2));
+      expect(launches.last.resume, 's1');
+      expect(launches.last.autocompact, 128000);
+      expect(launches.last.env?['CLAUDE_CODE_MAX_CONTEXT_TOKENS'], '128000');
+      kernel.dispose();
+    },
+  );
+
+  test('a context size picked while the CLI is starting restarts it on the '
+      'picked window', () async {
+    final launches = <ClaudeLaunch>[];
+    final ready = <Completer<void>>[];
+    final kernel = ClaudeCodeKernel(
+      MockKernels.claudeCode,
+      const KernelContext(cwd: '/p', settings: {'model': '@gw/gpt-5'}),
+      start: (launch) async {
+        launches.add(launch);
+        final started = Completer<void>();
+        ready.add(started);
+        await started.future;
+        return FakeCli();
+      },
+      providers: providers,
+      providerEnvironment: (provider, model) async => {
+        'ANTHROPIC_BASE_URL': 'http://proxy/${provider.id}',
+      },
+    );
+    kernel.prepare();
+    await pumpEventQueue();
+    expect(launches, hasLength(1));
+    expect(launches.single.autocompact, 400000);
+
+    (kernel as SelectsContextSize).contextSize.select('@gw/gpt-5', '256000');
+    ready.first.complete();
+    await pumpEventQueue();
+    expect(launches, hasLength(2));
+    expect(launches.last.autocompact, 256000);
+    ready.last.complete();
+    await pumpEventQueue();
     kernel.dispose();
   });
 }

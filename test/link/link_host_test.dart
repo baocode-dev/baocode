@@ -132,6 +132,7 @@ void main() {
 
     // One at an address of one's own first, BaoCode's after it.
     const own = 'https://relay.example.com';
+    const extra = 'https://relay.backup.example.com';
     final binds = platform.binds;
     await host.setPinnedRelays([own, defaultLinkRelays.last, own]);
     expect(host.relays, [own, defaultLinkRelays.last]);
@@ -145,7 +146,7 @@ void main() {
     expect(offer.relays, [own, defaultLinkRelays.last]);
 
     // One added after the one bound to: not bound again.
-    await host.setPinnedRelays([...host.relays, defaultLinkRelays.first]);
+    await host.setPinnedRelays([...host.relays, extra]);
     expect(platform.binds, binds + 1);
     // None: nothing changed.
     await host.setPinnedRelays(const []);
@@ -1111,6 +1112,66 @@ void main() {
     await peer.done;
     expect(host.phones, isEmpty);
   });
+
+  test('auto mode self-heals a wedged relay endpoint when probe succeeds, '
+      'and skips rebind when relay is genuinely unreachable', () async {
+    final probePlatform = _ProbeOverridePlatform();
+    final autoHost = LinkHost(
+      workspace: workspace,
+      platform: probePlatform,
+      relayHeal: const Duration(milliseconds: 30),
+    );
+    addTearDown(autoHost.dispose);
+    await autoHost.load();
+    await autoHost.setEnabled(true);
+    expect(probePlatform.binds, 1);
+
+    // Relay genuinely down: endpoint reports offline AND HTTP probe fails ->
+    // do not churn/rebind the endpoint.
+    probePlatform.network.relaysDown.addAll(defaultLinkRelays);
+    probePlatform.probeResult = false;
+    await probePlatform.node!.changed();
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(probePlatform.probed, isNotEmpty);
+    expect(probePlatform.binds, 1);
+
+    // Relay is actually reachable via HTTP while the endpoint is wedged
+    // offline -> rebind automatically and recover online state.
+    probePlatform.probeResult = true;
+    probePlatform.onBind = () => probePlatform.network.relaysDown.clear();
+    await _until(
+      () => probePlatform.binds == 2 && autoHost.info?.online == true,
+    );
+    expect(probePlatform.binds, 2);
+    expect(autoHost.info?.online, isTrue);
+  });
+}
+
+class _ProbeOverridePlatform extends FakeLinkPlatform {
+  bool probeResult = true;
+  void Function()? onBind;
+
+  @override
+  Future<LinkNode> bind(
+    LinkIdentity identity, {
+    required List<String> relays,
+    required int port,
+    bool strictPort = false,
+  }) {
+    onBind?.call();
+    return super.bind(
+      identity,
+      relays: relays,
+      port: port,
+      strictPort: strictPort,
+    );
+  }
+
+  @override
+  Future<bool> probeRelay(String url) async {
+    probed.add(url);
+    return probeResult;
+  }
 }
 
 Future<void> _until(bool Function() done) async {

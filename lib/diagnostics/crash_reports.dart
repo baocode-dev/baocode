@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
@@ -264,4 +265,12 @@ String? crashReportSince(List<String> folders, DateTime since) {
     }
   }
   return null;
+}
+
+/// Asynchronous [crashReportSince]: runs directory scanning and crash report
+/// reading in a background isolate so startup does not block the UI thread.
+Future<String?> crashReportSinceAsync(List<String> folders, DateTime since) {
+  if (folders.isEmpty) return Future.value(null);
+  final copy = List<String>.unmodifiable(folders);
+  return Isolate.run(() => crashReportSince(copy, since));
 }

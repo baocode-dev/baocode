@@ -79,28 +79,38 @@ class ProjectWorkspace {
         _ => null,
       };
 
+  static final Map<ProjectWorkspace, String> _promptCache = {};
+  static const _promptCacheLimit = 64;
+
   /// What the agent is told of it, after Claude Code's own prompt: that
   /// its work is in [folders], not the empty folder it starts in.
   String get systemPrompt {
+    if (_promptCache.remove(this) case final cached?) {
+      return _promptCache[this] = cached;
+    }
     final listed = [
       for (final folder in added) '- ${p.basename(folder)}: $folder',
     ].join('\n');
-    if (inProject) {
-      return '''
+    final prompt = inProject
+        ? '''
 <workspace>
 You are working in the project "$name", your working directory. The user added these folders to it (each also given to you with --add-dir):
 $listed
 
 When the user refers to one of them, look there, by absolute path. Run commands that act on one folder (git, builds, tests) in that folder.
-</workspace>''';
-    }
-    return '''
+</workspace>'''
+        : '''
 <workspace>
 You are working in the multi-folder workspace "$name". The user's files are in these folders (each also given to you with --add-dir), not in your working directory, which is only the workspace's own folder:
 $listed
 
 When the user refers to a file, a folder or "the project", look in these folders. Use absolute paths, or paths starting with one of these folders, for files in them. Run commands that act on one folder (git, builds, tests) in that folder.
 </workspace>''';
+    _promptCache[this] = prompt;
+    if (_promptCache.length > _promptCacheLimit) {
+      _promptCache.remove(_promptCache.keys.first);
+    }
+    return prompt;
   }
 
   @override

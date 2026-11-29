@@ -251,14 +251,19 @@ class DataDirectoryPointer {
 /// sees half a file, and nothing is left aside when that fails. Where the
 /// rename cannot replace the file (Windows, while another program has it
 /// open) it is written in place.
-Future<void> writeFileAtomically(File file, String text) async {
+Future<void> writeFileAtomically(File file, String text) =>
+    writeBytesAtomically(file, utf8.encode(text));
+
+/// Like [writeFileAtomically], taking already-encoded [bytes] (e.g. produced on
+/// a worker isolate) so the caller's isolate does not UTF-8 encode them again.
+Future<void> writeBytesAtomically(File file, List<int> bytes) async {
   final aside = File('${file.path}.$pid.${_asides++}.tmp');
   try {
-    await aside.writeAsString(text, flush: true);
+    await aside.writeAsBytes(bytes, flush: true);
     try {
       await aside.rename(file.path);
     } on FileSystemException {
-      await file.writeAsString(text, flush: true);
+      await file.writeAsBytes(bytes, flush: true);
     }
   } finally {
     try {

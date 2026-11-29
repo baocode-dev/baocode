@@ -9,16 +9,20 @@ import 'package:flutter/services.dart';
 
 import '../base/mouse_navigation.dart';
 import '../ide/ide_menu.dart';
+import '../kernel/claude_code/claude_code_translator.dart'
+    show ClaudeTranslator;
 import '../kernel/kernel_types.dart';
 import '../keybindings/chat_keybindings.dart';
 import '../l10n/l10n.dart';
 import '../models/model_welcome.dart';
 import '../bash_exe/bao_bash.dart';
 import '../bash_exe/bao_bash_view.dart' show BaoBashHint;
+import '../remote/remote_agy_card.dart' show RemoteAgySetupCard;
 import '../remote/remote_location.dart';
 import '../remote/remote_status.dart' show ClaudeInstallBanner, SshHostBanner;
 import '../stash/stash_actions.dart';
 import '../stash/stash_store.dart';
+import '../swarm/swarm_model.dart' show SwarmMemberRole;
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../workspace/editor_launcher.dart';
@@ -901,6 +905,7 @@ class _ChatScreenState extends State<ChatScreen>
           : (change) => open(change, _session.originalOf(change)),
       fileActions: _fileActions,
       onStopTask: _session.stopTask,
+      canStopTask: _session.canStopTask,
       canOpenTask: (task) => task.kind == KernelTaskKind.command
           ? widget.onOpenTerminalTask != null
           : _session.agentOf(task) != null,
@@ -1161,6 +1166,39 @@ class _ChatScreenState extends State<ChatScreen>
     return (query) async => [...(await kernel(query)).map(fileSuggestion)];
   }
 
+  /// `@` suggestions for members of the current Antigravity native swarm.
+  List<Suggestion> _swarmMemberSuggestions() {
+    final swarm = _session.swarm;
+    if (swarm == null) return const [];
+    final group = swarm.title;
+    return [
+      for (final m in swarm.members)
+        if (m.role != SwarmMemberRole.coordinator && !m.isKilled)
+          Suggestion.member(
+            name: m.name,
+            detail: m.model == null ? '' : AgentStep.modelName(m.model!).label,
+            group: group,
+          ),
+      Suggestion.member(name: 'all', group: group),
+    ];
+  }
+
+  /// Routes a direct message composed in a swarm worker's subagent view to the
+  /// conversation's coordinator prefixed with `@<workerName>`, then returns to
+  /// the main conversation where the message is delivered.
+  void _sendToSwarmWorker(String workerName, String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty || !_session.canSend) return;
+    final prefix = '@$workerName';
+    final alreadyPrefixed =
+        trimmed.toLowerCase().startsWith(prefix.toLowerCase()) &&
+        (trimmed.length == prefix.length ||
+            !RegExp(r'[A-Za-z0-9_-]').hasMatch(trimmed[prefix.length]));
+    final payload = alreadyPrefixed ? trimmed : '$prefix $trimmed';
+    final sent = _session.send(ComposerMessage(text: payload));
+    if (sent != null) _back(0);
+  }
+
   @override
   Widget build(BuildContext context) {
     final links = widget.fileLinks;
@@ -1179,6 +1217,7 @@ class _ChatScreenState extends State<ChatScreen>
           child: ComposerVocabulary(
             commands: _commandSuggestions(),
             suggestFiles: _suggestFiles(root),
+            members: _session.swarm == null ? null : _swarmMemberSuggestions,
             sessions: widget.sessions,
             // The stashes, after the files (see docs/stash.md).
             stashes: switch (StashStore.current) {
@@ -1207,10 +1246,12 @@ class _ChatScreenState extends State<ChatScreen>
             folders: _folders,
             readBytes: links.readBytes,
             sizeOf: links.sizeOf,
+            fileStamp: links.fileStamp,
             inPanel: links.inPanel,
             onOpenInIde: links.openInIde,
             onOpenFolder: links.openFolder,
             roots: links.roots?.call() ?? const [],
+            shownRoots: links.shownRoots?.call() ?? const [],
             seen: _session.filesSeen,
             home: links.home?.call(),
             local: switch (_session.kernelContext.cwd) {
@@ -1510,24 +1551,73 @@ class _ChatScreenState extends State<ChatScreen>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _PanelSlot(
-                child: HealthBanner.shows(_session.health)
-                    ? HealthBanner(
-                        health: _session.health,
-                        kernelName: _session.kernel.label,
-                        onRetry: _session.restart,
-                        onSetUpModel: () =>
-                            unawaited(showModelWelcome(context)),
-                      )
-                    : null,
+              Builder(
+                builder: (context) {
+                  final location = _session.kernelContext.cwd;
+                  final model = _session.models?.selected.id;
+                  final agyController = RemoteAgySetupCard.resolveController(
+                    location: location,
+                    model: model,
+                  );
+                  Widget buildPanels(BuildContext context) {
+                    final health = _session.health;
+                    final suppressHealth =
+                        RemoteAgySetupCard.suppressesHealthBanner(
+                          health,
+                          agyController,
+                        );
+                    final showHealthBanner =
+                        HealthBanner.shows(health) && !suppressHealth;
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _PanelSlot(
+                          child: showHealthBanner
+                              ? HealthBanner(
+                                  health: health,
+                                  kernelName: _session.kernel.label,
+                                  onRetry: _session.restart,
+                                  onSetUpModel: () =>
+                                      unawaited(showModelWelcome(context)),
+                                )
+                              : null,
+                        ),
+                        // A remote project's host out of reach: said once, by
+                        // the banner above when the agent failed on it.
+                        if (!HealthBanner.shows(health))
+                          SshHostBanner(location: location),
+                        // Claude Code being downloaded for this machine, or put
+                        // on a remote project's host.
+                        ClaudeInstallBanner(location: location),
+                        // Remote SSH Antigravity ACP setup (confirm install,
+                        // progress, and inline headless OAuth sign-in).
+                        // Suppressed while an unrelated HealthBanner is shown
+                        // so the two banners never stack.
+                        if (!showHealthBanner)
+                          RemoteAgySetupCard(
+                            location: location,
+                            model: model,
+                            controller: agyController,
+                            onReady: () {
+                              if (HealthBanner.shows(_session.health)) {
+                                _session.restart();
+                              }
+                            },
+                          ),
+                      ],
+                    );
+                  }
+
+                  if (agyController == null) {
+                    return buildPanels(context);
+                  }
+                  return ListenableBuilder(
+                    listenable: agyController,
+                    builder: (context, _) => buildPanels(context),
+                  );
+                },
               ),
-              // A remote project's host out of reach: said once, by the
-              // banner above when the agent failed on it.
-              if (!HealthBanner.shows(_session.health))
-                SshHostBanner(location: _session.kernelContext.cwd),
-              // Claude Code being downloaded for this machine, or put on
-              // a remote project's host.
-              ClaudeInstallBanner(location: _session.kernelContext.cwd),
               // Windows: BaoCode Bash recommended to whoever runs commands
               // in neither it nor Git Bash, for a project on this machine.
               if (BaoBash.current case final bash?
@@ -1553,11 +1643,30 @@ class _ChatScreenState extends State<ChatScreen>
                   padding: const EdgeInsets.only(bottom: 8),
                   child: start,
                 ),
-              // A subagent's conversation takes no messages.
+              // Regular subagents are read-only; swarm workers can be messaged
+              // directly via the conversation's coordinator (`@<worker>`).
               _BottomSwitcher(
-                child: _agentShown == null
-                    ? _buildDock()
-                    : const SizedBox.shrink(key: ValueKey('none')),
+                child: switch (_agentShown) {
+                  null => _buildDock(),
+                  final layer
+                      when ClaudeTranslator.isSwarmWorkerId(
+                        layer.feed.agent?.id,
+                      ) =>
+                    SwarmWorkerComposer(
+                      key: ValueKey(('swarm-composer', layer.feed.agent!.id)),
+                      workerName: layer.feed.agent!.id!.substring(
+                        ClaudeTranslator.swarmWorkerPrefix.length,
+                      ),
+                      canSend: _session.canSend,
+                      onSend: (text) => _sendToSwarmWorker(
+                        layer.feed.agent!.id!.substring(
+                          ClaudeTranslator.swarmWorkerPrefix.length,
+                        ),
+                        text,
+                      ),
+                    ),
+                  _ => const SizedBox.shrink(key: ValueKey('none')),
+                },
               ),
             ],
           ),
@@ -2129,6 +2238,273 @@ class _SoftSlot extends StatelessWidget {
           ],
         ),
         child: _PanelSlot(key: ValueKey(child != null), child: child),
+      ),
+    );
+  }
+}
+
+/// Compact native reply composer docked at the bottom of a swarm worker's
+/// subagent view so the user can directly message/steer `@<workerName>`.
+@visibleForTesting
+class SwarmWorkerComposer extends StatefulWidget {
+  const SwarmWorkerComposer({
+    super.key,
+    required this.workerName,
+    required this.canSend,
+    required this.onSend,
+    this.controller,
+    this.focusNode,
+  });
+
+  final String workerName;
+  final bool canSend;
+  final ValueChanged<String> onSend;
+  final TextEditingController? controller;
+  final FocusNode? focusNode;
+
+  @override
+  State<SwarmWorkerComposer> createState() => _SwarmWorkerComposerState();
+}
+
+class _SwarmWorkerComposerState extends State<SwarmWorkerComposer> {
+  static const _fontSize = 13.5;
+  static const _lineHeight = 1.5;
+  // 13.5 * 1.5 = 20.25px line box; with 3px vertical padding on each side,
+  // a single-line field is 26.25px tall — aligning cleanly with the 26px send button.
+  static const _fieldVerticalPadding = 3.0;
+  static const _buttonSize = 26.0;
+  static const _strutStyle = StrutStyle(
+    fontSize: _fontSize,
+    height: _lineHeight,
+    leadingDistribution: TextLeadingDistribution.even,
+    forceStrutHeight: true,
+  );
+
+  late TextEditingController _controller;
+  late FocusNode _focus;
+  late bool _ownsController;
+  late bool _ownsFocus;
+  bool _focused = false;
+  bool _hasText = false;
+  bool _isEmpty = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _ownsController = widget.controller == null;
+    _controller = widget.controller ?? TextEditingController();
+    _ownsFocus = widget.focusNode == null;
+    _focus = widget.focusNode ?? FocusNode(debugLabel: 'SwarmWorkerComposer');
+    _focused = _focus.hasFocus;
+    _isEmpty = _controller.text.isEmpty;
+    _hasText = _controller.text.trim().isNotEmpty;
+    _controller.addListener(_onTextChanged);
+    _focus.addListener(_onFocus);
+  }
+
+  @override
+  void didUpdateWidget(SwarmWorkerComposer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      _controller.removeListener(_onTextChanged);
+      if (_ownsController) _controller.dispose();
+      _ownsController = widget.controller == null;
+      _controller = widget.controller ?? TextEditingController();
+      _isEmpty = _controller.text.isEmpty;
+      _hasText = _controller.text.trim().isNotEmpty;
+      _controller.addListener(_onTextChanged);
+    }
+    if (oldWidget.focusNode != widget.focusNode) {
+      _focus.removeListener(_onFocus);
+      if (_ownsFocus) _focus.dispose();
+      _ownsFocus = widget.focusNode == null;
+      _focus = widget.focusNode ?? FocusNode(debugLabel: 'SwarmWorkerComposer');
+      _focused = _focus.hasFocus;
+      _focus.addListener(_onFocus);
+    }
+  }
+
+  void _onFocus() {
+    if (_focused != _focus.hasFocus) {
+      setState(() => _focused = _focus.hasFocus);
+    }
+  }
+
+  void _onTextChanged() {
+    final empty = _controller.text.isEmpty;
+    final hasText = _controller.text.trim().isNotEmpty;
+    if (empty != _isEmpty || hasText != _hasText) {
+      setState(() {
+        _isEmpty = empty;
+        _hasText = hasText;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_onTextChanged);
+    _focus.removeListener(_onFocus);
+    if (_ownsFocus) _focus.dispose();
+    if (_ownsController) _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    if (!widget.canSend) return;
+    final text = _controller.text.trim();
+    if (text.isEmpty) return;
+    _controller.clear();
+    widget.onSend(text);
+    if (mounted) setState(() {});
+  }
+
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    final isEnter =
+        event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (!isEnter) return KeyEventResult.ignored;
+    final composing = _controller.value.composing;
+    if (composing.isValid && !composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+    final hardware = HardwareKeyboard.instance;
+    if (hardware.isShiftPressed ||
+        hardware.isControlPressed ||
+        hardware.isAltPressed ||
+        hardware.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
+    if (event is KeyDownEvent) {
+      _submit();
+      return KeyEventResult.handled;
+    }
+    if (event is KeyRepeatEvent) {
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final hint = zh
+        ? '给 @${widget.workerName} 发消息…'
+        : 'Message @${widget.workerName}…';
+    final enabled = widget.canSend && _hasText;
+    final baseStyle = TextStyle(
+      color: AppColors.textPrimary,
+      fontSize: _fontSize,
+      height: _lineHeight,
+      leadingDistribution: TextLeadingDistribution.even,
+    );
+    final prefixStyle = baseStyle.copyWith(
+      color: AppColors.accent,
+      fontWeight: FontWeight.w500,
+    );
+    final hintStyle = baseStyle.copyWith(color: AppColors.textFaint);
+
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: widget.canSend ? _focus.requestFocus : null,
+      child: Container(
+        margin: const EdgeInsets.only(top: 6),
+        decoration: BoxDecoration(
+          color: AppColors.bubbleFill,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AppColors.bubbleBorder(focused: _focused)),
+        ),
+        padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  vertical: _fieldVerticalPadding,
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 220),
+                        child: Text(
+                          '@${widget.workerName}',
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                          style: prefixStyle,
+                          strutStyle: _strutStyle,
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: Focus(
+                        canRequestFocus: false,
+                        skipTraversal: true,
+                        onKeyEvent: _handleKeyEvent,
+                        child: Stack(
+                          alignment: Alignment.topLeft,
+                          children: [
+                            if (_isEmpty)
+                              IgnorePointer(
+                                child: Text(
+                                  hint,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: hintStyle,
+                                  strutStyle: _strutStyle,
+                                ),
+                              ),
+                            TextField(
+                              controller: _controller,
+                              focusNode: _focus,
+                              enabled: widget.canSend,
+                              minLines: 1,
+                              maxLines: 5,
+                              style: baseStyle,
+                              strutStyle: _strutStyle,
+                              decoration: const InputDecoration.collapsed(
+                                hintText: null,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            MouseRegion(
+              cursor: enabled
+                  ? SystemMouseCursors.click
+                  : SystemMouseCursors.basic,
+              child: GestureDetector(
+                onTap: enabled ? _submit : null,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 120),
+                  width: _buttonSize,
+                  height: _buttonSize,
+                  decoration: BoxDecoration(
+                    color: enabled
+                        ? AppColors.accent
+                        : AppColors.textFaint.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(7),
+                  ),
+                  child: Icon(
+                    Icons.arrow_upward_rounded,
+                    size: 16,
+                    color: enabled ? AppColors.code : AppColors.textFaint,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
