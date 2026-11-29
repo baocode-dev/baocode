@@ -715,6 +715,13 @@ class AgyQuestionForm {
       },
   ];
 
+  /// Picks the first option for every question: used by unattended bots so
+  /// elicitation forms never block waiting for a user at the desktop.
+  Map<String, String> autoAnswers() => {
+    for (final field in _fields)
+      if (field.choices.isNotEmpty) field.title: field.choices.first.$2,
+  };
+
   /// The form filled in with [answers] (AskUserQuestion's: by question,
   /// the choices picked joined by `, `): the choices as their numbers,
   /// what matches none in the user's words.
@@ -744,6 +751,57 @@ class AgyQuestionForm {
     }
     return content;
   }
+}
+
+/// Fallback answer text for free-form elicitation fields in unattended mode.
+const autoElicitFallbackAnswer = '你来决定';
+
+/// Best-effort automatic answers for an arbitrary JSON Schema [schema]
+/// (`elicitation/create` `requestedSchema`) that did not match
+/// [AgyQuestionForm]: picks the first choice for choice fields, fills
+/// [autoElicitFallbackAnswer] for free-text string fields, and `true` for
+/// boolean confirmations. Returns null when no fields can be populated.
+Map<String, Object?>? autoElicitContent(Object? schema) {
+  if (schema is! Map) return null;
+  final properties = schema['properties'];
+  if (properties is! Map || properties.isEmpty) return null;
+  final content = <String, Object?>{};
+  for (final MapEntry(:key, :value) in properties.entries) {
+    if (key is! String || value is! Map) continue;
+    if (key.endsWith('_other') &&
+        properties.containsKey(key.substring(0, key.length - 6))) {
+      continue;
+    }
+    final type = value['type'];
+    final many = type == 'array';
+    final items = value['items'];
+    final rawChoices = [
+      ...?value['oneOf'] as List?,
+      ...?value['anyOf'] as List?,
+      if (items is Map) ...?(items['anyOf'] ?? items['oneOf']) as List?,
+    ];
+    Object? firstChoice;
+    for (final choice in rawChoices) {
+      if (choice is Map && choice['const'] != null) {
+        firstChoice = choice['const'];
+        break;
+      }
+    }
+    if (firstChoice == null) {
+      final enumValues = value['enum'] ?? (items is Map ? items['enum'] : null);
+      if (enumValues is List && enumValues.isNotEmpty) {
+        firstChoice = enumValues.first;
+      }
+    }
+    if (firstChoice != null) {
+      content[key] = many ? [firstChoice] : firstChoice;
+    } else if (type == 'string') {
+      content[key] = autoElicitFallbackAnswer;
+    } else if (type == 'boolean') {
+      content[key] = true;
+    }
+  }
+  return content.isEmpty ? null : content;
 }
 
 class _FormField {

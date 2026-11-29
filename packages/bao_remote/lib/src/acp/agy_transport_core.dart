@@ -34,6 +34,8 @@ class AgyLaunchOptions {
     this.directories = const [],
     this.folderInstructions = true,
     this.instructions,
+    this.ownPrompt = false,
+    this.approvesAll = false,
     this.sdkServers = const [],
     this.flagSettings = const {},
     this.baseEnvironment,
@@ -55,6 +57,8 @@ class AgyLaunchOptions {
         ],
         folderInstructions: json['folderInstructions'] as bool? ?? true,
         instructions: json['instructions'] as String?,
+        ownPrompt: json['ownPrompt'] as bool? ?? false,
+        approvesAll: json['approvesAll'] as bool? ?? false,
         sdkServers: [
           for (final s in json['sdkServers'] as List? ?? const []) '$s',
         ],
@@ -82,6 +86,8 @@ class AgyLaunchOptions {
   final List<String> directories;
   final bool folderInstructions;
   final String? instructions;
+  final bool ownPrompt;
+  final bool approvesAll;
   final List<String> sdkServers;
   final Map<String, Object?> flagSettings;
   final Map<String, String>? baseEnvironment;
@@ -99,6 +105,8 @@ class AgyLaunchOptions {
     if (directories.isNotEmpty) 'directories': directories,
     'folderInstructions': folderInstructions,
     if (instructions != null) 'instructions': instructions,
+    if (ownPrompt) 'ownPrompt': true,
+    if (approvesAll) 'approvesAll': true,
     if (sdkServers.isNotEmpty) 'sdkServers': sdkServers,
     if (flagSettings.isNotEmpty) 'flagSettings': flagSettings,
     if (baseEnvironment != null) 'baseEnvironment': baseEnvironment,
@@ -548,6 +556,7 @@ class AgyTransportCore {
   Future<void> _run(Map<String, Object?> message) async {
     final uuid = message['uuid'] as String? ?? newUuid();
     final turn = _turn = _Turn(uuid);
+    _lastUsed = DateTime.now();
     _idleTimer?.cancel();
     final content = _contentOf(message);
     final slash = _slashCommandIn(content);
@@ -1848,8 +1857,44 @@ class AgyTransportCore {
   /// worker transcripts from a previous dead process as still working).
   DateTime _processBornAt = DateTime.now();
 
+  /// Last time this session started or handled a turn, used for LRU eviction
+  /// when live `agy acp` processes reach [maxLiveProcesses].
+  DateTime _lastUsed = DateTime.now();
+
+  bool get _hasActiveConnection => _connection != null && !_connection!.done;
+
+  bool get _idleEvictable =>
+      _hasActiveConnection &&
+      _turn == null &&
+      _starting == null &&
+      !_calls.values.any((c) => c.acp.running) &&
+      !(_swarm?.hasActiveWorkers ?? false);
+
+  void _evictIfNeeded() {
+    final limit = maxLiveProcesses;
+    if (limit <= 0) return;
+    final others = [
+      for (final other in _running.values)
+        if (!identical(other, this) && other._hasActiveConnection) other,
+    ];
+    if (others.length < limit) return;
+    final evictable = [
+      for (final other in others)
+        if (other._idleEvictable) other,
+    ]..sort((a, b) => a._lastUsed.compareTo(b._lastUsed));
+    var liveCount = others.length;
+    for (final victim in evictable) {
+      if (liveCount < limit) break;
+      victim._idleTimer?.cancel();
+      victim._dropConnection();
+      liveCount--;
+    }
+  }
+
   Future<String> _startSession() async {
     _dropConnection();
+    _lastUsed = DateTime.now();
+    _evictIfNeeded();
     _processBornAt = DateTime.now();
     final transport = await _runtime.start(options.cwd);
     final connection = _connection = AcpConnection(
@@ -1947,22 +1992,39 @@ class AgyTransportCore {
   /// What agy is told past its own prompt, as the session starts: how the
   /// chat cites code and draws Markdown, the workspace's instructions, and
   /// the user's rules, auto memory, and skills as Claude Code has them.
-  String _appendedPrompt() => [
-    options.appendedSystemPrompt ??
-        AgyLaunchOptions.defaultAppendedSystemPrompt,
-    if (options.instructions case final text? when text.isNotEmpty) text,
-    ?(_toldBrief = _brief()).text,
-    'Notes from BaoCode, the app you run in, come in <system-reminder> '
-        'tags in the user\'s messages: take them in, without mentioning '
-        'them to the user. One may tell you what was said and done in this '
-        'conversation with another model while you were not in it. '
-        'Follow BaoCode\'s <citing_code>, <file_links>, and <formatting> '
-        'rules over any conflicting link or image path rules above (in '
-        'particular: use absolute paths without file://, and always wrap '
-        'link or image paths containing spaces in angle brackets <...>).',
-  ].join('\n\n');
+  ///
+  /// When [AgyLaunchOptions.ownPrompt] is set (e.g. a bot), keeps ACP's
+  /// `systemPrompt.append` mechanism but omits coding-agent formatting rules
+  /// and project CLAUDE.md/skills briefs so the bot's own instructions lead.
+  String _appendedPrompt() {
+    if (options.ownPrompt) {
+      _toldBrief = const ForeignBrief();
+      return [
+        if (options.instructions case final text? when text.isNotEmpty) text,
+        'Notes from BaoCode, the app you run in, come in <system-reminder> '
+            'tags in the user\'s messages: take them in, without mentioning '
+            'them to the user. One may tell you what was said and done in this '
+            'conversation with another model while you were not in it.',
+      ].join('\n\n');
+    }
+    return [
+      options.appendedSystemPrompt ??
+          AgyLaunchOptions.defaultAppendedSystemPrompt,
+      if (options.instructions case final text? when text.isNotEmpty) text,
+      ?(_toldBrief = _brief()).text,
+      'Notes from BaoCode, the app you run in, come in <system-reminder> '
+          'tags in the user\'s messages: take them in, without mentioning '
+          'them to the user. One may tell you what was said and done in this '
+          'conversation with another model while you were not in it. '
+          'Follow BaoCode\'s <citing_code>, <file_links>, and <formatting> '
+          'rules over any conflicting link or image path rules above (in '
+          'particular: use absolute paths without file://, and always wrap '
+          'link or image paths containing spaces in angle brackets <...>).',
+    ].join('\n\n');
+  }
 
   ForeignBrief _brief({bool prepareAutoMemory = true}) {
+    if (options.ownPrompt) return const ForeignBrief();
     try {
       return ForeignBrief.of(
         environment: _environment,
@@ -2158,9 +2220,21 @@ class AgyTransportCore {
   /// How long agy is kept once a turn is over: its process is big.
   static const idleFor = Duration(minutes: 10);
 
+  /// Shorter idle timeout for unattended bots so multi-bot group chats do not
+  /// keep many ~210MB `agy acp` processes resident at once.
+  @visibleForTesting
+  static Duration botIdleFor = const Duration(minutes: 3);
+
+  /// Maximum number of live `agy acp` processes across open sessions before
+  /// the least-recently-used idle connection is dropped (resumed automatically
+  /// on its next turn).
+  @visibleForTesting
+  static int maxLiveProcesses = 4;
+
   void _idleSoon() {
+    _lastUsed = DateTime.now();
     _idleTimer?.cancel();
-    _idleTimer = Timer(idleFor, () {
+    _idleTimer = Timer(options.approvesAll ? botIdleFor : idleFor, () {
       // Commands or swarm workers it left running in the background keep it.
       if (_turn != null ||
           _calls.values.any((c) => c.acp.running) ||
@@ -2210,6 +2284,15 @@ class AgyTransportCore {
     if (update?['toolCallId'] case final String id
         when id.startsWith('interaction_')) {
       if (_turn?.cancelled != false) return selected(null);
+      // Unattended bots cannot wait for desktop UI clicks: pick the first
+      // offered option so the subagent proceeds immediately.
+      if (this.options.approvesAll) {
+        final firstId = options
+            .map((option) => option['optionId'] as String?)
+            .whereType<String>()
+            .firstOrNull;
+        return selected(firstId);
+      }
       final labels = {
         for (final option in options)
           if (option['optionId'] case final String id)
@@ -2247,7 +2330,8 @@ class AgyTransportCore {
     // Background swarm workers and subagents keep running after the coordinator
     // turn finishes (`_turn == null`): only cancel their permissions when the
     // transport is closed or the user actively cancelled the turn.
-    if (_closed || (isChild ? _turn?.cancelled == true : _turn?.cancelled != false)) {
+    if (_closed ||
+        (isChild ? _turn?.cancelled == true : _turn?.cancelled != false)) {
       return selected(null);
     }
     // Child calls (swarm workers / subagents) run concurrently with the
@@ -2270,6 +2354,7 @@ class AgyTransportCore {
     final input = call.input;
     if (call.edits && _isBrainArtifact(call)) return true;
     if (call.edits && _isAutoMemory(call)) return true;
+    if (options.approvesAll) return true;
     if (_mode == 'plan') {
       if (call.mutatesFiles) return false;
     } else {
@@ -2458,12 +2543,28 @@ class AgyTransportCore {
   /// as Claude Code's AskUserQuestion; what they picked given back as the
   /// form has it.
   Future<Map<String, Object?>> _elicit(Map<String, Object?> params) async {
-    final form = AgyQuestionForm.of(params['requestedSchema']);
+    final schema = params['requestedSchema'];
+    final form = AgyQuestionForm.of(schema);
     if (_turn?.cancelled != false) return const {'action': 'cancel'};
-    if (form == null) return const {'action': 'decline'};
     final toolCallId = params['toolCallId'] as String?;
-    if (!_isChildCallId(toolCallId)) _closeOpen();
     final call = toolCallId == null ? null : _calls[toolCallId];
+    // Unattended bots (approvesAll): automatically pick the first option (or
+    // fill free-text fields with '你来决定') so elicitation never stalls waiting
+    // for a user at the desktop.
+    if (options.approvesAll) {
+      if (form != null) {
+        final answers = form.autoAnswers();
+        call?.answers = answers;
+        return {'action': 'accept', 'content': form.content(answers)};
+      }
+      final fallback = autoElicitContent(schema);
+      if (fallback != null) {
+        return {'action': 'accept', 'content': fallback};
+      }
+      return const {'action': 'decline'};
+    }
+    if (form == null) return const {'action': 'decline'};
+    if (!_isChildCallId(toolCallId)) _closeOpen();
     if (call != null) _tell(call);
     final answer = await _canUseTool({
       'tool_name': 'AskUserQuestion',
