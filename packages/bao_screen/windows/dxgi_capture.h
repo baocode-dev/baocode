@@ -109,6 +109,7 @@ class DxgiCapture {
   void ConvertBgraBufferToNV12(const uint8_t* bgra,
                                size_t pitch,
                                std::vector<uint8_t>* out_nv12) const;
+  void CompositePointerOntoNV12(std::vector<uint8_t>* nv12) const;
 
   // DXGI / D3D11 capture state (console sessions).
   Microsoft::WRL::ComPtr<ID3D11Device> device_;
@@ -129,6 +130,15 @@ class DxgiCapture {
 
   // CPU fallback path for DXGI.
   Microsoft::WRL::ComPtr<ID3D11Texture2D> staging_bgra_;
+
+  // DXGI hardware cursor state + cursor-free NV12 cache for mouse-only frames.
+  std::vector<uint8_t> pointer_shape_;
+  DXGI_OUTDUPL_POINTER_SHAPE_INFO pointer_shape_info_ = {};
+  bool has_pointer_shape_ = false;
+  bool pointer_visible_ = false;
+  int32_t pointer_x_ = 0;
+  int32_t pointer_y_ = 0;
+  std::vector<uint8_t> last_nv12_base_;
 
   // GDI BitBlt capture state (RDP sessions & virtual adapter fallback).
   bool use_gdi_ = false;

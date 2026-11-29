@@ -500,6 +500,14 @@ void DxgiCapture::Shutdown() {
   prev_gdi_bgra_.clear();
   use_gdi_ = false;
 
+  pointer_shape_.clear();
+  pointer_shape_info_ = {};
+  has_pointer_shape_ = false;
+  pointer_visible_ = false;
+  pointer_x_ = 0;
+  pointer_y_ = 0;
+  last_nv12_base_.clear();
+
   src_x_ = 0;
   src_y_ = 0;
   src_width_ = 0;
@@ -975,6 +983,204 @@ bool DxgiCapture::ConvertWithCpuFallback(ID3D11Texture2D* src_tex,
   return true;
 }
 
+void DxgiCapture::CompositePointerOntoNV12(std::vector<uint8_t>* nv12) const {
+  if (!nv12 || !pointer_visible_ || !has_pointer_shape_ || src_width_ <= 0 ||
+      src_height_ <= 0 || out_width_ <= 0 || out_height_ <= 0) {
+    return;
+  }
+
+  const size_t y_plane_size =
+      static_cast<size_t>(out_width_) * static_cast<size_t>(out_height_);
+  if (nv12->size() < y_plane_size + y_plane_size / 2) {
+    return;
+  }
+
+  const UINT type = pointer_shape_info_.Type;
+  const int32_t ptr_w = static_cast<int32_t>(pointer_shape_info_.Width);
+  const int32_t ptr_h =
+      (type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME)
+          ? static_cast<int32_t>(pointer_shape_info_.Height / 2)
+          : static_cast<int32_t>(pointer_shape_info_.Height);
+  const UINT pitch = pointer_shape_info_.Pitch;
+  if (ptr_w <= 0 || ptr_h <= 0 || pitch == 0) {
+    return;
+  }
+
+  if (type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME) {
+    const size_t need = static_cast<size_t>(pitch) * static_cast<size_t>(ptr_h) * 2;
+    if (pointer_shape_.size() < need) return;
+  } else if (type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR ||
+             type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR) {
+    const size_t need = static_cast<size_t>(pitch) * static_cast<size_t>(ptr_h);
+    if (pitch < static_cast<UINT>(ptr_w) * 4 || pointer_shape_.size() < need) {
+      return;
+    }
+  } else {
+    return;
+  }
+
+  const double scale_x =
+      static_cast<double>(out_width_) / static_cast<double>(src_width_);
+  const double scale_y =
+      static_cast<double>(out_height_) / static_cast<double>(src_height_);
+
+  const int32_t dst_x0 = std::clamp<int32_t>(
+      static_cast<int32_t>(std::floor(static_cast<double>(pointer_x_) * scale_x)),
+      0, out_width_);
+  const int32_t dst_y0 = std::clamp<int32_t>(
+      static_cast<int32_t>(std::floor(static_cast<double>(pointer_y_) * scale_y)),
+      0, out_height_);
+  const int32_t dst_x1 = std::clamp<int32_t>(
+      static_cast<int32_t>(
+          std::ceil(static_cast<double>(pointer_x_ + ptr_w) * scale_x)),
+      0, out_width_);
+  const int32_t dst_y1 = std::clamp<int32_t>(
+      static_cast<int32_t>(
+          std::ceil(static_cast<double>(pointer_y_ + ptr_h) * scale_y)),
+      0, out_height_);
+  if (dst_x0 >= dst_x1 || dst_y0 >= dst_y1) {
+    return;
+  }
+
+  // Round the local RGB patch to even coordinates so 2x2 NV12 chroma blocks
+  // are re-encoded cleanly without color bleed.
+  const int32_t bx0 = dst_x0 & ~1;
+  const int32_t by0 = dst_y0 & ~1;
+  const int32_t bx1 = std::min<int32_t>(out_width_, (dst_x1 + 1) & ~1);
+  const int32_t by1 = std::min<int32_t>(out_height_, (dst_y1 + 1) & ~1);
+  const int32_t bw = bx1 - bx0;
+  const int32_t bh = by1 - by0;
+  if (bw <= 0 || bh <= 0) return;
+
+  uint8_t* y_plane = nv12->data();
+  uint8_t* uv_plane = nv12->data() + y_plane_size;
+
+  // Step 1: Decode the small NV12 patch into RGB.
+  std::vector<uint8_t> patch(static_cast<size_t>(bw) * static_cast<size_t>(bh) * 3);
+  for (int32_t y = by0; y < by1; ++y) {
+    const uint8_t* y_row = y_plane + static_cast<size_t>(y) * out_width_;
+    const uint8_t* uv_row = uv_plane + static_cast<size_t>(y / 2) * out_width_;
+    uint8_t* p_row = patch.data() + static_cast<size_t>(y - by0) * bw * 3;
+    for (int32_t x = bx0; x < bx1; ++x) {
+      const int c = static_cast<int>(y_row[x]) - 16;
+      const int uv_idx = x & ~1;
+      const int d = static_cast<int>(uv_row[uv_idx]) - 128;
+      const int e = static_cast<int>(uv_row[uv_idx + 1]) - 128;
+      uint8_t* rgb = p_row + static_cast<size_t>(x - bx0) * 3;
+      rgb[0] = ClampU8((298 * c + 409 * e + 128) >> 8);
+      rgb[1] = ClampU8((298 * c - 100 * d - 208 * e + 128) >> 8);
+      rgb[2] = ClampU8((298 * c + 516 * d + 128) >> 8);
+    }
+  }
+
+  // Step 2: Blend the cursor pixels onto the RGB patch.
+  bool any_drawn = false;
+  const uint8_t* shape = pointer_shape_.data();
+  for (int32_t dy = dst_y0; dy < dst_y1; ++dy) {
+    const int32_t sy =
+        static_cast<int32_t>(std::floor((static_cast<double>(dy) + 0.5) / scale_y)) -
+        pointer_y_;
+    if (sy < 0 || sy >= ptr_h) continue;
+    uint8_t* p_row = patch.data() + static_cast<size_t>(dy - by0) * bw * 3;
+
+    for (int32_t dx = dst_x0; dx < dst_x1; ++dx) {
+      const int32_t sx =
+          static_cast<int32_t>(std::floor((static_cast<double>(dx) + 0.5) / scale_x)) -
+          pointer_x_;
+      if (sx < 0 || sx >= ptr_w) continue;
+
+      uint8_t* rgb = p_row + static_cast<size_t>(dx - bx0) * 3;
+      if (type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME) {
+        const uint8_t mask_bit = static_cast<uint8_t>(0x80u >> (sx & 7));
+        const size_t byte_x = static_cast<size_t>(sx >> 3);
+        const bool and_set =
+            (shape[static_cast<size_t>(sy) * pitch + byte_x] & mask_bit) != 0;
+        const bool xor_set =
+            (shape[static_cast<size_t>(sy + ptr_h) * pitch + byte_x] & mask_bit) !=
+            0;
+        if (and_set && !xor_set) {
+          continue;  // Transparent.
+        }
+        if (!and_set && !xor_set) {
+          rgb[0] = 0;
+          rgb[1] = 0;
+          rgb[2] = 0;
+        } else if (!and_set && xor_set) {
+          rgb[0] = 255;
+          rgb[1] = 255;
+          rgb[2] = 255;
+        } else {
+          rgb[0] = static_cast<uint8_t>(255 - rgb[0]);
+          rgb[1] = static_cast<uint8_t>(255 - rgb[1]);
+          rgb[2] = static_cast<uint8_t>(255 - rgb[2]);
+        }
+        any_drawn = true;
+      } else if (type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR) {
+        const uint8_t* px =
+            shape + static_cast<size_t>(sy) * pitch + static_cast<size_t>(sx) * 4;
+        const uint8_t a = px[3];
+        if (a == 0) continue;
+        if (a == 255) {
+          rgb[0] = px[2];
+          rgb[1] = px[1];
+          rgb[2] = px[0];
+        } else {
+          const int inv_a = 255 - a;
+          rgb[0] = ClampU8((px[2] * a + rgb[0] * inv_a + 127) / 255);
+          rgb[1] = ClampU8((px[1] * a + rgb[1] * inv_a + 127) / 255);
+          rgb[2] = ClampU8((px[0] * a + rgb[2] * inv_a + 127) / 255);
+        }
+        any_drawn = true;
+      } else {
+        // DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR
+        const uint8_t* px =
+            shape + static_cast<size_t>(sy) * pitch + static_cast<size_t>(sx) * 4;
+        if (px[3] == 0) {
+          rgb[0] = px[2];
+          rgb[1] = px[1];
+          rgb[2] = px[0];
+          any_drawn = true;
+        } else if (px[0] != 0 || px[1] != 0 || px[2] != 0) {
+          rgb[0] ^= px[2];
+          rgb[1] ^= px[1];
+          rgb[2] ^= px[0];
+          any_drawn = true;
+        }
+      }
+    }
+  }
+
+  if (!any_drawn) return;
+
+  // Step 3: Write the updated RGB patch back into NV12.
+  for (int32_t y = by0; y < by1; ++y) {
+    const uint8_t* p_row = patch.data() + static_cast<size_t>(y - by0) * bw * 3;
+    uint8_t* y_row = y_plane + static_cast<size_t>(y) * out_width_;
+    for (int32_t x = bx0; x < bx1; ++x) {
+      const uint8_t* rgb = p_row + static_cast<size_t>(x - bx0) * 3;
+      const int yv = ((66 * rgb[0] + 129 * rgb[1] + 25 * rgb[2] + 128) >> 8) + 16;
+      y_row[x] = ClampU8(yv);
+    }
+
+    if ((y & 1) == 0 && (y + 1) < by1) {
+      const uint8_t* p_row2 =
+          patch.data() + static_cast<size_t>(y + 1 - by0) * bw * 3;
+      uint8_t* uv_row = uv_plane + static_cast<size_t>(y / 2) * out_width_;
+      for (int32_t x = bx0; x + 1 < bx1; x += 2) {
+        const uint8_t* c00 = p_row + static_cast<size_t>(x - bx0) * 3;
+        const uint8_t* c01 = c00 + 3;
+        const uint8_t* c10 = p_row2 + static_cast<size_t>(x - bx0) * 3;
+        const uint8_t* c11 = c10 + 3;
+        const int r = (c00[0] + c01[0] + c10[0] + c11[0] + 2) >> 2;
+        const int g = (c00[1] + c01[1] + c10[1] + c11[1] + 2) >> 2;
+        const int b = (c00[2] + c01[2] + c10[2] + c11[2] + 2) >> 2;
+        uv_row[x] = ClampU8(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
+        uv_row[x + 1] = ClampU8(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
+      }
+    }
+  }
+}
+
 bool DxgiCapture::AcquireGdiFrameNV12(std::vector<uint8_t>* out_nv12,
                                       bool* had_update,
                                       std::string* error_out) {
@@ -1082,12 +1288,48 @@ bool DxgiCapture::AcquireFrameNV12(uint32_t timeout_ms,
     }
   } guard{duplication_.Get()};
 
-  // Only emit when there are actual desktop pixel updates (or on first frame).
-  const bool visual_dirty =
+  // Update cached hardware cursor position & shape whenever DXGI reports one.
+  bool mouse_dirty = false;
+  if (frame_info.LastMouseUpdateTime.QuadPart != 0) {
+    const bool next_visible = (frame_info.PointerPosition.Visible != FALSE);
+    const int32_t next_x = frame_info.PointerPosition.Position.x;
+    const int32_t next_y = frame_info.PointerPosition.Position.y;
+    if (next_visible != pointer_visible_ ||
+        (next_visible && (next_x != pointer_x_ || next_y != pointer_y_))) {
+      mouse_dirty = true;
+    }
+    pointer_visible_ = next_visible;
+    pointer_x_ = next_x;
+    pointer_y_ = next_y;
+
+    if (frame_info.PointerShapeBufferSize > 0) {
+      std::vector<uint8_t> buf(frame_info.PointerShapeBufferSize);
+      UINT required = 0;
+      DXGI_OUTDUPL_POINTER_SHAPE_INFO shape_info = {};
+      const HRESULT shape_hr = duplication_->GetFramePointerShape(
+          frame_info.PointerShapeBufferSize, buf.data(), &required,
+          &shape_info);
+      if (SUCCEEDED(shape_hr)) {
+        pointer_shape_ = std::move(buf);
+        pointer_shape_info_ = shape_info;
+        has_pointer_shape_ = true;
+        mouse_dirty = true;
+      }
+    }
+  }
+
+  // Emit on desktop pixel updates, first frame, or hardware cursor movement.
+  const bool desktop_dirty =
       first_frame_ || frame_info.LastPresentTime.QuadPart != 0 ||
       frame_info.TotalMetadataBufferSize > 0 ||
       frame_info.AccumulatedFrames > 0;
-  if (!visual_dirty) {
+  if (!desktop_dirty) {
+    if (!mouse_dirty || last_nv12_base_.empty()) {
+      return true;
+    }
+    *out_nv12 = last_nv12_base_;
+    CompositePointerOntoNV12(out_nv12);
+    *had_update = true;
     return true;
   }
 
@@ -1109,20 +1351,23 @@ bool DxgiCapture::AcquireFrameNV12(uint32_t timeout_ms,
 
   bool ok = false;
   if (use_video_processor_) {
-    ok = ConvertWithVideoProcessor(desktop_tex.Get(), out_nv12);
+    ok = ConvertWithVideoProcessor(desktop_tex.Get(), &last_nv12_base_);
     if (!ok) {
       // Permanently fall back to CPU staging if VideoProcessorBlt fails.
       use_video_processor_ = false;
-      ok = ConvertWithCpuFallback(desktop_tex.Get(), out_nv12);
+      ok = ConvertWithCpuFallback(desktop_tex.Get(), &last_nv12_base_);
     }
   } else {
-    ok = ConvertWithCpuFallback(desktop_tex.Get(), out_nv12);
+    ok = ConvertWithCpuFallback(desktop_tex.Get(), &last_nv12_base_);
   }
 
   if (!ok) {
     if (error_out) *error_out = "Failed to convert DXGI frame to NV12";
     return false;
   }
+
+  *out_nv12 = last_nv12_base_;
+  CompositePointerOntoNV12(out_nv12);
 
   first_frame_ = false;
   *had_update = true;
