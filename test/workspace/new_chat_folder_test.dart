@@ -8,12 +8,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_session.dart';
-import 'package:baocode/ide/ide_quick_input.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/remote/open_remote.dart';
 import 'package:baocode/remote/remote_browser_view.dart';
+import 'package:baocode/remote/remote_host_dialog.dart';
 import 'package:baocode/remote/ssh_host.dart';
 import 'package:baocode/workspace/new_chat_folder_bar.dart';
 import 'package:baocode/workspace/workspace.dart';
@@ -300,13 +300,14 @@ void main() {
     addTearDown(() => OpenRemoteFlow.defaultConfigHosts = configHosts);
     await tester.tap(find.text('Open Remote Project...'));
     await tester.pumpAndSettle();
-    expect(find.byType(IdeQuickInput), findsOneWidget);
+    expect(find.byType(RemoteHostDialog), findsOneWidget);
+    expect(find.text('Open Remote Project'), findsOneWidget);
     expect(
       tester
-          .widget<IdeQuickInput>(find.byType(IdeQuickInput))
-          .pick
-          ?.placeholder,
-      'Select a host, add one, or type user@host[:port]',
+          .widget<RemoteHostDialog>(find.byType(RemoteHostDialog))
+          .request
+          .placeholder,
+      'Filter hosts or enter user@host[:port]',
     );
   }, variant: _mac);
 

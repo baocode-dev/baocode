@@ -13,7 +13,6 @@ import 'package:bao_agent/testing.dart';
 import 'package:bao_remote/server.dart' show ServerClaude;
 import 'package:baocode/chat/panels/health_banner.dart';
 import 'package:baocode/ide/git/git_model.dart' show IdeGitGroup;
-import 'package:baocode/ide/ide_quick_input.dart';
 import 'package:baocode/ide/ide_status_bar.dart';
 import 'package:baocode/ide/lsp/lsp_manager.dart';
 import 'package:baocode/ide/lsp/language_features.dart';
@@ -34,7 +33,6 @@ import 'package:baocode/remote/remote_location.dart';
 import 'package:baocode/remote/remote_services.dart';
 import 'package:baocode/remote/remote_status.dart';
 import 'package:baocode/remote/ssh_host.dart';
-import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -861,7 +859,7 @@ printf '%s\n' "$line"
   group('Open Remote Project', () {
     test('a host, then a folder there, then opened', () async {
       Directory(p.join(root, 'app')).createSync();
-      final shown = <IdeQuickPick>[];
+      final shown = <RemoteHostPickRequest>[];
       final browser = _Browser();
       String? opened;
       final flow = OpenRemoteFlow(
@@ -874,23 +872,12 @@ printf '%s\n' "$line"
       );
       await flow.start();
       final hostsPick = shown.single;
-      final items = hostsPick.itemsFor!('');
-      expect(
-        [for (final i in items.whereType<IdeQuickPickItem>()) i.label],
-        ['dev', 'prod'],
-      );
-      final typed = hostsPick.itemsFor!('me@box:2222');
-      expect(
-        (typed.first as IdeQuickPickItem).label,
-        englishLocalizations.remoteConnectTo('me@box:2222'),
-      );
-      expect(
-        (hostsPick.itemsFor!('-oProxyCommand=x').first as IdeQuickPickItem)
-            .onAccept,
-        isNull,
-      );
+      expect(hostsPick.added, isEmpty);
+      expect(hostsPick.config.map((e) => e.label), ['dev', 'prod']);
+      expect(hostsPick.wsl, isEmpty);
+      expect(hostsPick.knownHosts, {'dev', 'prod'});
 
-      hostsPick.onDidAccept!(items.whereType<IdeQuickPickItem>().first);
+      hostsPick.onPick(hostsPick.config.first.host);
       // The browser, for a folder of dev: connected to, at its home first.
       await until(() => browser.requests.isNotEmpty);
       final request = browser.requests.single;
@@ -940,7 +927,7 @@ printf '%s\n' "$line"
 
     test('the hosts added come first, by their names and icons; then '
         "~/.ssh/config's", () async {
-      final shown = <IdeQuickPick>[];
+      final shown = <RemoteHostPickRequest>[];
       final browser = _Browser();
       String? connected;
       final flow = OpenRemoteFlow(
@@ -957,29 +944,15 @@ printf '%s\n' "$line"
       );
       await flow.start();
       final pick = shown.single;
-      final items = pick.itemsFor!('');
-      expect(
-        [
-          for (final item in items)
-            switch (item) {
-              IdeQuickPickSeparator(:final label) => '-- $label',
-              IdeQuickPickItem(:final label) => label,
-            },
-        ],
-        ['-- Added', 'Ubuntu', 'dev', '-- ~/.ssh/config', 'prod'],
-      );
-      final ubuntu = items.whereType<IdeQuickPickItem>().first;
-      expect(ubuntu.description, 'me@box:2222');
+      expect(pick.added.map((e) => e.label), ['Ubuntu', 'dev']);
+      expect(pick.config.map((e) => e.label), ['prod']);
+      final ubuntu = pick.added.first;
+      expect(ubuntu.address, 'me@box:2222');
       expect(ubuntu.icon, isA<Text>());
-      // Its address is no other host to connect to.
-      expect(
-        pick.itemsFor!('me@box:2222').whereType<IdeQuickPickItem>().map(
-          (i) => i.label,
-        ),
-        isNot(contains(englishLocalizations.remoteConnectTo('me@box:2222'))),
-      );
+      // Its address is already known.
+      expect(pick.knownHosts, contains('me@box:2222'));
 
-      pick.onDidAccept!(items.whereType<IdeQuickPickItem>().elementAt(1));
+      pick.onPick(pick.added.elementAt(1).host);
       await until(() => browser.requests.isNotEmpty);
       // Connected as the browser connects.
       expect(connected, isNull);
@@ -992,7 +965,7 @@ printf '%s\n' "$line"
       final before = defaultWslHosts;
       defaultWslHosts = () async => ['wsl+Ubuntu-24.04', 'wsl+Debian'];
       addTearDown(() => defaultWslHosts = before);
-      final shown = <IdeQuickPick>[];
+      final shown = <RemoteHostPickRequest>[];
       final browser = _Browser();
       final flow = OpenRemoteFlow(
         show: shown.add,
@@ -1006,44 +979,31 @@ printf '%s\n' "$line"
       );
       await flow.start();
       final pick = shown.single;
-      final items = pick.itemsFor!('');
-      expect(
-        [
-          for (final item in items)
-            switch (item) {
-              IdeQuickPickSeparator(:final label) => '-- $label',
-              IdeQuickPickItem(:final label) => label,
-            },
-        ],
-        [
-          '-- Added',
-          'Debian',
-          '-- ~/.ssh/config',
-          'dev',
-          '-- WSL',
-          'Ubuntu-24.04',
-        ],
-      );
-      final ubuntu = items.whereType<IdeQuickPickItem>().last;
-      expect(ubuntu.description, isNull);
-      expect(ubuntu.buttons, isEmpty);
-      expect((ubuntu.icon! as Icon).icon, Codicons.terminalLinux);
-      pick.onDidAccept!(ubuntu);
+      expect(pick.added.map((e) => e.label), ['Debian']);
+      expect(pick.added.single.editable, isFalse);
+      expect(pick.config.map((e) => e.label), ['dev']);
+      expect(pick.wsl.map((e) => e.label), ['Ubuntu-24.04']);
+      final ubuntu = pick.wsl.single;
+      expect(ubuntu.address, 'Ubuntu-24.04');
+      expect(ubuntu.editable, isFalse);
+      expect(ubuntu.icon, isNull);
+      pick.onPick(ubuntu.host);
       await until(() => browser.requests.isNotEmpty);
       expect(browser.requests.single.host, 'wsl+Ubuntu-24.04');
     });
 
     test('a server added, what was typed given; those added edited, '
-        "not ~/.ssh/config's", () async {
-      final shown = <IdeQuickPick>[];
+        "not ~/.ssh/config's; addedHosts refreshes on reopen", () async {
+      final shown = <RemoteHostPickRequest>[];
       final adding = <String?>[];
       final editing = <String>[];
+      final dynamicAdded = ['me@box:2222', 'dev'];
       final flow = OpenRemoteFlow(
         show: shown.add,
         browse: _Browser().call,
         l10n: englishLocalizations,
         onOpen: (_) {},
-        added: ['me@box:2222', 'dev'],
+        addedHosts: () => dynamicAdded,
         addressOf: (host) => host == 'me@box:2222' ? 'me@10.0.0.9' : host,
         labelOf: (host) => host == 'me@box:2222' ? 'Ubuntu' : host,
         onAdd: adding.add,
@@ -1053,24 +1013,32 @@ printf '%s\n' "$line"
       );
       await flow.start();
       final pick = shown.single;
-      final items = pick.itemsFor!('').whereType<IdeQuickPickItem>().toList();
-      expect(items.first.label, 'Add SSH Server...');
       // Where it is now, as saved.
-      final ubuntu = items.firstWhere((item) => item.label == 'Ubuntu');
-      expect(ubuntu.description, 'me@10.0.0.9');
-      expect(ubuntu.buttons.single.tooltip, 'Edit');
-      ubuntu.buttons.single.onPressed();
+      final ubuntu = pick.added.firstWhere((item) => item.label == 'Ubuntu');
+      expect(ubuntu.address, 'me@10.0.0.9');
+      expect(ubuntu.editable, isTrue);
+      pick.onEdit!(ubuntu.host);
       expect(editing, ['me@box:2222']);
-      for (final label in ['dev', 'prod']) {
-        expect(
-          items.firstWhere((item) => item.label == label).buttons,
-          isEmpty,
-        );
-      }
-      pick.itemsFor!('').whereType<IdeQuickPickItem>().first.onAccept!();
-      final typed = pick.itemsFor!('me@new').whereType<IdeQuickPickItem>();
-      typed.firstWhere((item) => item.label == 'Add SSH Server...').onAccept!();
+      expect(
+        pick.added.firstWhere((item) => item.label == 'dev').editable,
+        isFalse,
+      );
+      expect(
+        pick.config.firstWhere((item) => item.label == 'prod').editable,
+        isFalse,
+      );
+      pick.onAdd!(null);
+      pick.onAdd!('me@new');
       expect(adding, [null, 'me@new']);
+
+      // Reopening picks up newly saved hosts from addedHosts.
+      dynamicAdded.add('me@new');
+      await flow.start();
+      expect(shown.last.added.map((e) => e.host), [
+        'me@box:2222',
+        'dev',
+        'me@new',
+      ]);
     });
 
     test('a changed host key: forgotten when asked, then connected again; '
@@ -1134,7 +1102,7 @@ printf '%s\n' "$line"
         'The host could not be reached.',
         detail: 'ssh: Could not resolve hostname nowhere',
       );
-      final shown = <IdeQuickPick>[];
+      final shown = <RemoteHostPickRequest>[];
       final browser = _Browser();
       final flow = OpenRemoteFlow(
         show: shown.add,
@@ -1145,8 +1113,7 @@ printf '%s\n' "$line"
         configHosts: () async => const [],
       );
       await flow.start();
-      final items = shown.single.itemsFor!('nowhere');
-      (items.first as IdeQuickPickItem).onAccept!();
+      shown.single.onPick('nowhere');
       await until(() => browser.requests.isNotEmpty);
       final model = RemoteBrowserModel(browser.requests.single);
       addTearDown(model.dispose);
@@ -1175,7 +1142,7 @@ printf '%s\n' "$line"
       File(p.join(root, 'lib', 'a.dart')).writeAsStringSync('a');
       File(p.join(root, 'lib', 'sub.dart')).writeAsStringSync('b');
       File(p.join(root, 'notes.md')).writeAsStringSync('');
-      final shown = <IdeQuickPick>[];
+      final shown = <RemoteHostPickRequest>[];
       final browser = _Browser();
       String? opened;
       final flow = OpenRemoteFileFlow(
@@ -1188,10 +1155,9 @@ printf '%s\n' "$line"
       );
       await flow.start();
       final hostsPick = shown.single;
-      final items = hostsPick.itemsFor!('').whereType<IdeQuickPickItem>();
-      expect(items.map((i) => i.label), ['dev', 'prod']);
+      expect(hostsPick.config.map((e) => e.label), ['dev', 'prod']);
 
-      items.first.onAccept!();
+      hostsPick.onPick(hostsPick.config.first.host);
       await until(() => browser.requests.isNotEmpty);
       final request = browser.requests.single;
       expect(request.files, isTrue);
