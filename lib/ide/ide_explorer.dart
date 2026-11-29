@@ -9,6 +9,7 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart' show kIsWeb, listEquals, setEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
@@ -33,6 +34,7 @@ import '../workspace/window_controls.dart';
 
 import 'package:bao_editor/monaco/vs/base/common/labels.dart';
 
+import 'explorer_compact_folders.dart';
 import 'explorer_excludes.dart';
 import 'explorer_history.dart';
 import 'file_service.dart';
@@ -46,6 +48,16 @@ import 'ide_menu.dart';
 import 'save_copy.dart';
 import 'transfer_progress.dart';
 
+/// One folder segment of a compacted explorer row (e.g. `java`, `com`, `app`
+/// in `java/com/app`).
+@immutable
+class IdeExplorerSegment {
+  const IdeExplorerSegment({required this.path, required this.name});
+
+  final String path;
+  final String name;
+}
+
 /// One visible row of the explorer tree.
 @immutable
 class IdeExplorerRow {
@@ -58,6 +70,7 @@ class IdeExplorerRow {
     this.message,
     this.error,
     this.isRoot = false,
+    this.segments = const [],
   });
 
   final String path;
@@ -76,6 +89,21 @@ class IdeExplorerRow {
 
   /// What reading the folder failed with, for [message].
   final Object? error;
+
+  /// The compacted folder chain (top-most first, [path] last) when single-child
+  /// folders are combined into one row; empty for files and uncompacted rows.
+  final List<IdeExplorerSegment> segments;
+
+  /// Whether this row combines two or more nested single-child folders.
+  bool get isCompacted => segments.length > 1;
+
+  /// The path of the top-most folder in this row (same as [path] unless
+  /// compacted).
+  String get topPath => segments.isEmpty ? path : segments.first.path;
+
+  /// Whether [target] is this row's path or any folder segment in its chain.
+  bool containsPath(String target) =>
+      path == target || segments.any((segment) => segment.path == target);
 }
 
 /// The explorer's tree state, kept by the workbench so the expansion survives
@@ -91,11 +119,13 @@ class IdeExplorerController extends ChangeNotifier {
     List<String> roots = const [],
     p.Context? paths,
     IdeExplorerExcludes excludes = IdeExplorerExcludes.none,
+    bool? compactFolders,
   }) : paths = paths ?? p.context,
        // A private field with a setter, so the parameter cannot be an
        // initializing formal.
        // ignore: prefer_initializing_formals
        _excludes = excludes,
+       _compactFoldersOverride = compactFolders,
        root = (paths ?? p.context).normalize(root),
        _watchDirectory =
            watch ??
@@ -103,6 +133,9 @@ class IdeExplorerController extends ChangeNotifier {
              final IdeHostFiles files => files.watchDirectory,
              _ => watchDirectory,
            } {
+    if (_compactFoldersOverride == null) {
+      ExplorerCompactFolders.on.addListener(_compactFoldersChanged);
+    }
     unawaited(_load(this.root));
     this.roots = roots;
     _watchExpanded();
@@ -111,6 +144,44 @@ class IdeExplorerController extends ChangeNotifier {
   final IdeFileService files;
   final String root;
   final p.Context paths;
+
+  /// Explicit override for compact folders; null follows
+  /// [ExplorerCompactFolders.on].
+  bool? _compactFoldersOverride;
+
+  /// Whether single-child folders are compressed into one row (`a/b/c`).
+  bool get compactFolders =>
+      _compactFoldersOverride ?? ExplorerCompactFolders.on.value;
+
+  set compactFolders(bool value) {
+    final before = compactFolders;
+    if (_compactFoldersOverride == null) {
+      ExplorerCompactFolders.on.removeListener(_compactFoldersChanged);
+    }
+    _compactFoldersOverride = value;
+    if (before == value) return;
+    _changed();
+    if (value) _compactExpanded();
+  }
+
+  void _compactFoldersChanged() {
+    if (_disposed || _compactFoldersOverride != null) return;
+    _changed();
+    if (compactFolders) _compactExpanded();
+  }
+
+  /// Directory where a compacted chain must stop so an inline New File/Folder
+  /// input can be shown directly under it.
+  String? get uncompactParent => _uncompactParent;
+  String? _uncompactParent;
+
+  set uncompactParent(String? path) {
+    if (_uncompactParent == path) return;
+    _uncompactParent = path;
+    _changed();
+  }
+
+  static const _maxCompactDepth = 64;
 
   /// The files and folders the tree leaves out (see
   /// [IdeExplorerExcludes]).
@@ -212,6 +283,22 @@ class IdeExplorerController extends ChangeNotifier {
 
   bool isSelected(String path) => _listSelection.values.contains(path);
 
+  /// Whether [row] (or any segment of a compacted row) is in the selection.
+  bool isRowSelected(IdeExplorerRow row) =>
+      _listSelection.values.contains(row.path) ||
+      row.segments.any(
+        (segment) => _listSelection.values.contains(segment.path),
+      );
+
+  /// The visible row whose path or compacted segment matches [path].
+  IdeExplorerRow? rowContaining(String? path) {
+    if (path == null) return null;
+    for (final row in rows) {
+      if (row.message == null && row.containsPath(path)) return row;
+    }
+    return null;
+  }
+
   /// Increments whenever the selection should be scrolled into view.
   int get revealRequest => _revealRequest;
 
@@ -220,8 +307,26 @@ class IdeExplorerController extends ChangeNotifier {
   /// Rows in display order: expanded folders followed by their children.
   List<IdeExplorerRow> get rows => _rows ??= _buildRows();
 
+  /// If [directory] has loaded without error and its only visible entry is a
+  /// directory, returns that child directory; otherwise null.
+  ({String path, String name})? _singleChildDirectory(String directory) {
+    if (_errors.containsKey(directory)) return null;
+    final entries = _children[directory];
+    if (entries == null) return null;
+    IdeFile? only;
+    for (final entry in entries) {
+      final path = paths.join(directory, entry.name);
+      if (!_shown(path)) continue;
+      if (only != null || !entry.isDirectory) return null;
+      only = entry;
+    }
+    if (only == null) return null;
+    return (path: paths.join(directory, only.name), name: only.name);
+  }
+
   List<IdeExplorerRow> _buildRows() {
     final rows = <IdeExplorerRow>[];
+    final compact = compactFolders;
     void add(String directory, int depth) {
       if (_errors[directory] case final error?) {
         rows.add(
@@ -240,17 +345,57 @@ class IdeExplorerController extends ChangeNotifier {
         final path = paths.join(directory, entry.name);
         // A hidden one is left out with everything under it.
         if (!_shown(path)) continue;
-        final expanded = entry.isDirectory && _expanded.contains(path);
+        if (!entry.isDirectory) {
+          rows.add(
+            IdeExplorerRow(
+              path: path,
+              name: entry.name,
+              depth: depth,
+              isDirectory: false,
+            ),
+          );
+          continue;
+        }
+        if (!compact) {
+          final expanded = _expanded.contains(path);
+          rows.add(
+            IdeExplorerRow(
+              path: path,
+              name: entry.name,
+              depth: depth,
+              isDirectory: true,
+              expanded: expanded,
+            ),
+          );
+          if (expanded) add(path, depth + 1);
+          continue;
+        }
+        final segments = <IdeExplorerSegment>[
+          IdeExplorerSegment(path: path, name: entry.name),
+        ];
+        var current = path;
+        while (segments.length < _maxCompactDepth &&
+            current != _uncompactParent) {
+          final next = _singleChildDirectory(current);
+          if (next == null) break;
+          segments.add(IdeExplorerSegment(path: next.path, name: next.name));
+          current = next.path;
+        }
+        final expanded = _expanded.contains(current);
+        final compacted = segments.length > 1;
         rows.add(
           IdeExplorerRow(
-            path: path,
-            name: entry.name,
+            path: current,
+            name: compacted
+                ? [for (final segment in segments) segment.name].join('/')
+                : entry.name,
             depth: depth,
-            isDirectory: entry.isDirectory,
+            isDirectory: true,
             expanded: expanded,
+            segments: compacted ? segments : const [],
           ),
         );
-        if (expanded) add(path, depth + 1);
+        if (expanded) add(current, depth + 1);
       }
     }
 
@@ -282,9 +427,25 @@ class IdeExplorerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Watches the root and the expanded folders, and no others.
+  /// The root, expanded folders, and intermediate folders of visible compacted
+  /// chains (so adding a sibling splits the chain live).
+  Set<String> get _watchedDirectories {
+    final directories = <String>{root, ..._expanded};
+    if (compactFolders) {
+      for (final row in rows) {
+        if (!row.isCompacted) continue;
+        for (var i = 0; i < row.segments.length - 1; i++) {
+          directories.add(row.segments[i].path);
+        }
+      }
+    }
+    return directories;
+  }
+
+  /// Watches the root and the expanded folders (plus intermediate folders of
+  /// visible compacted chains), and no others.
   void _watchExpanded() {
-    final directories = {root, ..._expanded};
+    final directories = _watchedDirectories;
     for (final directory in _watches.keys.toList()) {
       if (!directories.contains(directory)) {
         unawaited(_watches.remove(directory)!.cancel());
@@ -318,32 +479,110 @@ class IdeExplorerController extends ChangeNotifier {
     }
   }
 
-  Future<void> _load(String directory, {bool force = false}) {
+  Future<void> _load(
+    String directory, {
+    bool force = false,
+    bool autoCompact = true,
+  }) {
     if (!force && _children.containsKey(directory)) return Future.value();
     return _loads[directory] ??= () async {
+      var failed = false;
       try {
         final entries = await files.list(directory);
         _children[directory] = entries;
         _errors.remove(directory);
       } catch (error) {
+        failed = true;
         _errors[directory] = error;
       } finally {
         _loads.remove(directory);
         _changed();
       }
+      if (!failed && autoCompact) _compactAfterLoad(directory);
     }();
   }
 
+  void _compactAfterLoad(String directory) {
+    if (_disposed || !compactFolders) return;
+    if (!_expanded.contains(directory) || directory == _uncompactParent) return;
+    final next = _singleChildDirectory(directory);
+    if (next == null || _children.containsKey(next.path)) return;
+    unawaited(expand(next.path));
+  }
+
+  void _compactExpanded() {
+    if (_disposed || !compactFolders) return;
+    for (final directory in _expanded.toList()) {
+      if (directory == _uncompactParent) continue;
+      final next = _singleChildDirectory(directory);
+      if (next != null && !_children.containsKey(next.path)) {
+        unawaited(expand(next.path));
+      }
+    }
+  }
+
+  void _advanceSelection(String from, String to) {
+    var changed = false;
+    if (_listSelection.focused == from) {
+      _listSelection.focused = to;
+      changed = true;
+    }
+    if (_listSelection.anchor == from) {
+      _listSelection.anchor = to;
+      changed = true;
+    }
+    if (_listSelection.values.remove(from)) {
+      _listSelection.values.add(to);
+      changed = true;
+    }
+    if (changed) _changed();
+  }
+
   Future<void> expand(String directory) async {
-    if (_expanded.add(directory)) _changed();
-    await _load(directory);
+    // Re-expanding a collapsed compact chain marks its intermediate segments
+    // expanded too, so turning compactFolders off keeps the path open.
+    var changed = false;
+    final existing = rowContaining(directory);
+    if (existing != null && existing.isCompacted) {
+      for (final segment in existing.segments) {
+        if (_expanded.add(segment.path)) changed = true;
+        if (segment.path == directory) break;
+      }
+    }
+    var current = directory;
+    var depth = 0;
+    while (true) {
+      if (_expanded.add(current) || changed) {
+        changed = false;
+        _changed();
+      }
+      await _load(current, autoCompact: false);
+      if (_disposed || !compactFolders) return;
+      if (current == _uncompactParent || !_expanded.contains(current)) return;
+      if (++depth >= _maxCompactDepth) return;
+      final next = _singleChildDirectory(current);
+      if (next == null) return;
+      _advanceSelection(current, next.path);
+      current = next.path;
+    }
   }
 
   void collapse(String directory) {
-    if (!_expanded.remove(directory)) return;
+    final row = rowContaining(directory);
+    var removed = _expanded.remove(directory);
+    if (row != null && row.isCompacted) {
+      for (final segment in row.segments) {
+        if (_expanded.remove(segment.path)) removed = true;
+      }
+    }
+    if (!removed) return;
     _listSelection.values.removeWhere(
       (path) => paths.isWithin(directory, path),
     );
+    if (_listSelection.focused case final focused?
+        when paths.isWithin(directory, focused)) {
+      _listSelection.focused = directory;
+    }
     _changed();
   }
 
@@ -356,7 +595,12 @@ class IdeExplorerController extends ChangeNotifier {
     if (_expanded.isEmpty) return;
     _expanded.clear();
     _rows = null;
-    final shown = {for (final row in rows) row.path};
+    final shown = {
+      for (final row in rows) ...[
+        row.path,
+        for (final segment in row.segments) segment.path,
+      ],
+    };
     if (_listSelection.focused case final selected?
         when !shown.contains(selected)) {
       _listSelection.focused = null;
@@ -387,12 +631,19 @@ class IdeExplorerController extends ChangeNotifier {
   /// Selects the rows from the last one clicked to [path] and focuses it,
   /// as a Shift click or Shift with the arrows does.
   void selectRange(String path, {bool reveal = false}) {
-    final paths = [
+    final visible = [
       for (final row in rows)
         if (row.message == null) row.path,
     ];
-    if (!paths.contains(path)) return;
-    _listSelection.range(path, paths);
+    final target = rowContaining(path)?.path ?? path;
+    if (!visible.contains(target)) return;
+    if (_listSelection.anchor case final anchor?
+        when !visible.contains(anchor)) {
+      if (rowContaining(anchor) case final anchoredRow?) {
+        _listSelection.anchor = anchoredRow.path;
+      }
+    }
+    _listSelection.range(target, visible);
     if (reveal) _revealRequest++;
     _changed();
   }
@@ -417,11 +668,11 @@ class IdeExplorerController extends ChangeNotifier {
     final parts = paths.split(paths.relative(target, from: top));
     var directory = top;
     if (top != root && _expanded.add(top)) _changed();
-    await _load(directory);
+    await _load(directory, autoCompact: false);
     for (final part in parts.take(parts.length - 1)) {
       directory = paths.join(directory, part);
       if (_expanded.add(directory)) _changed();
-      await _load(directory);
+      await _load(directory, autoCompact: false);
       if (_disposed) return;
     }
     select(target, reveal: true);
@@ -429,7 +680,7 @@ class IdeExplorerController extends ChangeNotifier {
 
   /// Re-reads the root and every expanded folder, keeping the expansion.
   Future<void> refresh() async {
-    final directories = [root, ..._expanded];
+    final directories = _watchedDirectories.toList();
     await Future.wait([
       for (final directory in directories) _load(directory, force: true),
     ]);
@@ -461,6 +712,9 @@ class IdeExplorerController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    if (_compactFoldersOverride == null) {
+      ExplorerCompactFolders.on.removeListener(_compactFoldersChanged);
+    }
     _changesTimer?.cancel();
     for (final watch in _watches.values) {
       unawaited(watch.cancel());
@@ -678,6 +932,7 @@ class IdeExplorerState extends State<IdeExplorer>
 
   @override
   void dispose() {
+    if (_edit != null) _controller.uncompactParent = null;
     _controller.removeListener(_changed);
     widget.git?.removeListener(_changed);
     for (final repository in widget.repositories) {
@@ -711,8 +966,10 @@ class IdeExplorerState extends State<IdeExplorer>
   void _scheduleReveal() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients) return;
+      final selected = _controller.selected;
+      if (selected == null) return;
       final index = _controller.rows.indexWhere(
-        (row) => row.path == _controller.selected,
+        (row) => row.containsPath(selected),
       );
       if (index < 0) return;
       final top = index * IdeExplorer.rowHeight;
@@ -732,32 +989,65 @@ class IdeExplorerState extends State<IdeExplorer>
 
   /// A click: with Shift, selects the rows from the last one clicked; with
   /// Cmd (Ctrl), adds the row to the selection or takes it out; else opens
-  /// it (upstream's `multiSelectModifier`, `ctrlCmd`).
-  void _click(IdeExplorerRow row) {
+  /// it (upstream's `multiSelectModifier`, `ctrlCmd`). Clicking an intermediate
+  /// segment of an expanded compacted folder selects that segment without
+  /// collapsing the row, so F2 / Delete / New File target it directly.
+  void _click(IdeExplorerRow row, {IdeExplorerSegment? segment}) {
     if (row.message != null) return;
+    final targetPath = segment?.path ?? row.path;
     final keyboard = HardwareKeyboard.instance;
     if (keyboard.isShiftPressed) {
       _controller.selectRange(row.path);
     } else if (ideUsesMacKeys
         ? keyboard.isMetaPressed
         : keyboard.isControlPressed) {
-      _controller.toggleSelection(row.path);
+      _controller.toggleSelection(targetPath);
+    } else if (row.isCompacted &&
+        row.expanded &&
+        segment != null &&
+        segment.path != row.path) {
+      _controller.select(segment.path);
     } else {
       _activate(row, keyboard: false);
     }
   }
 
-  IdeExplorerRow? get _selectedRow {
-    final selected = _controller.selected;
-    return _controller.rows.where((row) => row.path == selected).firstOrNull;
+  IdeExplorerRow? get _selectedRow =>
+      _controller.rowContaining(_controller.selected);
+
+  /// The effective resource for file operations on [row]: for a compacted row,
+  /// resolves [segment] (or the currently focused segment, defaulting to the
+  /// last segment) so operations act on that single folder rather than the
+  /// joined display label.
+  IdeExplorerRow _targetRow(IdeExplorerRow row, [IdeExplorerSegment? segment]) {
+    if (!row.isCompacted) return row;
+    final target =
+        segment ??
+        row.segments
+            .where((item) => item.path == _controller.selected)
+            .firstOrNull ??
+        row.segments.last;
+    return IdeExplorerRow(
+      path: target.path,
+      name: target.name,
+      depth: row.depth,
+      isDirectory: true,
+      expanded: row.expanded,
+      isRoot: row.isRoot,
+    );
   }
+
+  IdeExplorerRow? get _selectedTarget => switch (_selectedRow) {
+    final row? => _targetRow(row),
+    null => null,
+  };
 
   /// What a command or the menu acts on for [row] (the focused row when
   /// null): the selection when [row] is in it, else [row] alone; of the
   /// selection, none under another selected folder (upstream
   /// `getMultiSelectedResources` and `distinctParents`).
   List<IdeExplorerRow> _targets([IdeExplorerRow? row]) {
-    row ??= _selectedRow;
+    row ??= _selectedTarget;
     if (row == null) return const [];
     final selection = _controller.selection;
     if (selection.length < 2 || !selection.contains(row.path)) return [row];
@@ -772,13 +1062,22 @@ class IdeExplorerState extends State<IdeExplorer>
       return false;
     }
 
-    return [
-      for (final row in _controller.rows)
-        if (row.message == null &&
-            selection.contains(row.path) &&
-            !underSelected(row.path))
-          row,
-    ];
+    final result = <IdeExplorerRow>[];
+    for (final visible in _controller.rows) {
+      if (visible.message != null) continue;
+      if (!visible.isCompacted) {
+        if (selection.contains(visible.path) && !underSelected(visible.path)) {
+          result.add(visible);
+        }
+        continue;
+      }
+      for (final segment in visible.segments) {
+        if (selection.contains(segment.path) && !underSelected(segment.path)) {
+          result.add(_targetRow(visible, segment));
+        }
+      }
+    }
+    return result;
   }
 
   /// The folder new items go in for [row]: itself, or its parent (the
@@ -900,8 +1199,11 @@ class IdeExplorerState extends State<IdeExplorer>
       if (row.message == null) row,
   ];
 
-  int get _selectedIndex =>
-      _navigable.indexWhere((row) => row.path == _controller.selected);
+  int get _selectedIndex {
+    final selected = _controller.selected;
+    if (selected == null) return -1;
+    return _navigable.indexWhere((row) => row.containsPath(selected));
+  }
 
   IdeExplorerRow? get _firstChild {
     final rows = _navigable;
@@ -1263,7 +1565,7 @@ class IdeExplorerState extends State<IdeExplorer>
       _controller.collapse(row.path);
       return;
     }
-    final parent = _controller.paths.dirname(row.path);
+    final parent = _controller.paths.dirname(row.topPath);
     if (row.depth > 0) _controller.select(parent, reveal: true);
   }
 
@@ -1288,7 +1590,7 @@ class IdeExplorerState extends State<IdeExplorer>
 
   /// `renameFile`.
   void renameSelected() {
-    if (_selectedRow case final row?) startRename(row);
+    if (_selectedTarget case final row?) startRename(row);
   }
 
   /// `moveFileToTrash`, or `deleteFile` ([permanently]).
@@ -1468,14 +1770,22 @@ class IdeExplorerState extends State<IdeExplorer>
 
   /// `filesExplorer.paste`: into the selected folder, or the selected
   /// file's.
-  Future<void> pasteSelected() => _paste(_folderOf(_selectedRow));
+  Future<void> pasteSelected() => _paste(_folderOf(_selectedTarget));
 
   // --- File operations -----------------------------------------------------
 
   /// New File... / New Folder...: an input for the name in [parent] (the
   /// selection's folder when null).
   Future<void> startCreate({String? parent, required bool directory}) async {
-    final folder = parent ?? _folderOf(_selectedRow);
+    final folder = parent ?? _folderOf(_selectedTarget);
+    // Creating under an intermediate segment of a compacted folder splits the
+    // chain right after [folder] so the input appears directly beneath it.
+    final container = _controller.rowContaining(folder);
+    if (container != null &&
+        container.isCompacted &&
+        container.path != folder) {
+      _controller.uncompactParent = folder;
+    }
     if (folder != _controller.root) await _controller.expand(folder);
     if (!mounted) return;
     setState(() => _edit = _ExplorerEdit.create(folder, directory: directory));
@@ -1494,6 +1804,7 @@ class IdeExplorerState extends State<IdeExplorer>
 
   void _cancelEdit() {
     if (_edit == null) return;
+    _controller.uncompactParent = null;
     setState(() => _edit = null);
     _focusNode.requestFocus();
   }
@@ -1548,11 +1859,13 @@ class IdeExplorerState extends State<IdeExplorer>
       _cancelEdit();
       return;
     }
+    _controller.uncompactParent = null;
     setState(() => _edit = null);
     _focusNode.requestFocus();
     final files = _controller.files;
     try {
       if (edit.renaming case final from?) {
+        final wasExpanded = edit.directory && _controller.isExpanded(from);
         final to = _controller.paths.join(edit.parent, name);
         await files.rename(from, to);
         _controller.forget(from);
@@ -1560,6 +1873,7 @@ class IdeExplorerState extends State<IdeExplorer>
         _controller.history.done(ExplorerMoved([(from: from, to: to)]));
         await _controller.refresh();
         await _controller.reveal(to);
+        if (wasExpanded) await _controller.expand(to);
       } else {
         // `a/b/c.txt` makes the folders too.
         final parts = name.split(RegExp(r'[\\/]')).where((n) => n.isNotEmpty);
@@ -1795,21 +2109,29 @@ class IdeExplorerState extends State<IdeExplorer>
   String? _keybinding(String command) =>
       KeybindingService.instance.labelFor(command, context: _focusedContextKey);
 
-  /// `MenuId.ExplorerContext`, for [row] or (null) the empty space below the
-  /// rows, which is the root folder's.
-  Future<void> _showMenu(Offset position, IdeExplorerRow? row) async {
+  /// `MenuId.ExplorerContext`, for [row] (or a specific [segment] of a
+  /// compacted row) or (null) the empty space below the rows, which is the
+  /// root folder's.
+  Future<void> _showMenu(
+    Offset position,
+    IdeExplorerRow? row, {
+    IdeExplorerSegment? segment,
+  }) async {
+    final target = row == null ? null : _targetRow(row, segment);
     // Upstream keeps the selection when the clicked row is in it, and acts
     // on all of it.
-    if (row != null && !_controller.isSelected(row.path)) {
-      _controller.select(row.path);
+    if (target != null && !_controller.isSelected(target.path)) {
+      _controller.select(target.path);
     }
-    final path = row?.path ?? _controller.defaultFolder;
-    final isFolder = row == null || row.isDirectory;
-    final isRoot = row == null || row.isRoot;
+    final path = target?.path ?? _controller.defaultFolder;
+    final isFolder = target == null || target.isDirectory;
+    final isRoot = target == null || target.isRoot;
     // Not a project's own folder, the first of those added to it.
     final workspaceFolder =
-        row != null && row.isRoot && row.path != _controller.root;
-    final targets = row == null ? const <IdeExplorerRow>[] : _targets(row);
+        target != null && target.isRoot && target.path != _controller.root;
+    final targets = target == null
+        ? const <IdeExplorerRow>[]
+        : _targets(target);
     final canPaste = isFolder && await _toPaste() != null;
     if (!mounted) return;
     final multiple = targets.length > 1;
@@ -2027,7 +2349,7 @@ class IdeExplorerState extends State<IdeExplorer>
               IdeMenuAction(
                 l10n.explorerRename,
                 keybinding: _keybinding('renameFile'),
-                onSelected: () => startRename(row),
+                onSelected: () => startRename(target),
               ),
             IdeMenuAction(
               l10n.commonDelete,
@@ -2051,7 +2373,7 @@ class IdeExplorerState extends State<IdeExplorer>
     final edit = _edit;
     if (edit == null) return [for (final row in rows) (row, false)];
     if (edit.renaming case final renaming?) {
-      return [for (final row in rows) (row, row.path == renaming)];
+      return [for (final row in rows) (row, row.containsPath(renaming))];
     }
     IdeExplorerRow input(int depth) => IdeExplorerRow(
       path: _controller.paths.join(edit.parent, '\x00new'),
@@ -2096,12 +2418,11 @@ class IdeExplorerState extends State<IdeExplorer>
     List<ComposerFile> dragged(IdeExplorerRow row) {
       ComposerFile file(IdeExplorerRow row) =>
           ComposerFile(row.path, directory: row.isDirectory);
-      if (_controller.selection.length < 2 ||
-          !_controller.isSelected(row.path)) {
-        return [file(row)];
+      if (_controller.selection.length < 2 || !_controller.isRowSelected(row)) {
+        return [file(_targetRow(row))];
       }
       return selectedFiles ??= [
-        for (final target in _targets(row)) file(target),
+        for (final target in _targets(_targetRow(row))) file(target),
       ];
     }
 
@@ -2148,10 +2469,13 @@ class IdeExplorerState extends State<IdeExplorer>
                     onCancel: _cancelEdit,
                   );
                 }
+                final selectedPath = _controller.selected;
                 final view = _ExplorerRowView(
                   row: row,
-                  selected: _controller.isSelected(row.path),
-                  focusedItem: row.path == _controller.selected,
+                  selected: _controller.isRowSelected(row),
+                  focusedItem:
+                      selectedPath != null && row.containsPath(selectedPath),
+                  focusedPath: selectedPath,
                   focused: focused,
                   decoration: switch (decorationsOf(row.path)) {
                     _ when row.message != null => null,
@@ -2160,13 +2484,13 @@ class IdeExplorerState extends State<IdeExplorer>
                       decorations.folder(row.path),
                     final decorations => decorations.file(row.path),
                   },
-                  onTap: () {
+                  onTap: (segment) {
                     _focusNode.requestFocus();
-                    _click(row);
+                    _click(row, segment: segment);
                   },
-                  onContextMenu: (position) {
+                  onContextMenu: (position, segment) {
                     _focusNode.requestFocus();
-                    unawaited(_showMenu(position, row));
+                    unawaited(_showMenu(position, row, segment: segment));
                   },
                 );
                 if (row.message != null) {
@@ -2178,8 +2502,8 @@ class IdeExplorerState extends State<IdeExplorer>
                 final drop = _dropFolder;
                 final inDrop =
                     drop != null &&
-                    (row.path == drop ||
-                        _controller.paths.isWithin(drop, row.path));
+                    (row.containsPath(drop) ||
+                        _controller.paths.isWithin(drop, row.topPath));
                 return FileDraggable(
                   key: ValueKey(row.path),
                   files: dragged(row),
@@ -2304,11 +2628,12 @@ class _ExplorerFileDrop implements FileDropDelegate {
   }
 }
 
-class _ExplorerRowView extends StatelessWidget {
+class _ExplorerRowView extends StatefulWidget {
   const _ExplorerRowView({
     required this.row,
     required this.selected,
     required this.focusedItem,
+    required this.focusedPath,
     required this.focused,
     required this.decoration,
     required this.onTap,
@@ -2320,13 +2645,128 @@ class _ExplorerRowView extends StatelessWidget {
 
   /// The list's focused row: outlined while the list has focus.
   final bool focusedItem;
+
+  /// Currently focused path (may match an intermediate segment of a compacted
+  /// row).
+  final String? focusedPath;
   final bool focused;
   final IdeGitDecoration? decoration;
-  final VoidCallback onTap;
-  final ValueChanged<Offset> onContextMenu;
+  final ValueChanged<IdeExplorerSegment?> onTap;
+  final void Function(Offset position, IdeExplorerSegment? segment)
+  onContextMenu;
+
+  @override
+  State<_ExplorerRowView> createState() => _ExplorerRowViewState();
+}
+
+class _ExplorerRowViewState extends State<_ExplorerRowView> {
+  final GlobalKey _labelKey = GlobalKey();
+  IdeExplorerSegment? _hoveredSegment;
+  Offset? _lastPointerDown;
+
+  @override
+  void didUpdateWidget(_ExplorerRowView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.row.isCompacted) _hoveredSegment = null;
+  }
+
+  /// Resolves which compacted folder segment (if any) lies under
+  /// [globalPosition]; returns null for the empty area past the text or outside
+  /// the label (acting on the whole row's end folder).
+  IdeExplorerSegment? _segmentAt(Offset? globalPosition) {
+    final row = widget.row;
+    if (!row.isCompacted || globalPosition == null) return null;
+    final renderObject = _labelKey.currentContext?.findRenderObject();
+    if (renderObject is! RenderParagraph || !renderObject.hasSize) return null;
+    final local = renderObject.globalToLocal(globalPosition);
+    if (local.dx < 0 || local.dy < 0 || local.dy > renderObject.size.height) {
+      return null;
+    }
+    if (!renderObject.didExceedMaxLines) {
+      final textEnd = renderObject
+          .getOffsetForCaret(TextPosition(offset: row.name.length), Rect.zero)
+          .dx;
+      if (local.dx > textEnd + 2) return null;
+    }
+    final offset = renderObject.getPositionForOffset(local).offset;
+    var start = 0;
+    for (final segment in row.segments) {
+      final end = start + segment.name.length;
+      if (offset >= start && offset <= end) return segment;
+      start = end + 1;
+    }
+    return null;
+  }
+
+  void _updateHover(Offset position) {
+    if (!widget.row.isCompacted) return;
+    final next = _segmentAt(position);
+    if (next?.path != _hoveredSegment?.path) {
+      setState(() => _hoveredSegment = next);
+    }
+  }
+
+  void _clearHover() {
+    if (_hoveredSegment != null) setState(() => _hoveredSegment = null);
+  }
+
+  Widget _buildLabel(Color foreground, Color? color, IdeGitDecoration? deco) {
+    final row = widget.row;
+    final baseStyle = TextStyle(
+      fontSize: 13,
+      // A workspace folder's, bold as VS Code's roots.
+      fontWeight: row.isRoot ? FontWeight.w600 : null,
+      color: color ?? foreground,
+      decoration: deco?.strikeThrough ?? false
+          ? TextDecoration.lineThrough
+          : null,
+      decorationColor: color,
+    );
+    if (!row.isCompacted) {
+      return Text(
+        row.name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: baseStyle,
+      );
+    }
+    final slashStyle = baseStyle.copyWith(
+      color: (color ?? foreground).withValues(alpha: 0.55),
+    );
+    final activeSegmentBg = IdeListColors.focusOutline.withValues(alpha: 0.25);
+    final spans = <InlineSpan>[];
+    for (var i = 0; i < row.segments.length; i++) {
+      if (i > 0) spans.add(TextSpan(text: '/', style: slashStyle));
+      final segment = row.segments[i];
+      final hovered = _hoveredSegment?.path == segment.path;
+      final activeIntermediate =
+          widget.focusedItem &&
+          widget.focusedPath == segment.path &&
+          segment.path != row.path;
+      spans.add(
+        TextSpan(
+          text: segment.name,
+          style: baseStyle.copyWith(
+            decoration: hovered
+                ? TextDecoration.underline
+                : baseStyle.decoration,
+            decorationColor: hovered ? (color ?? foreground) : color,
+            backgroundColor: activeIntermediate ? activeSegmentBg : null,
+          ),
+        ),
+      );
+    }
+    return Text.rich(
+      TextSpan(children: spans),
+      key: _labelKey,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final row = widget.row;
     final left = 4 + row.depth * IdeExplorer.indent;
     final guides = CustomPaint(
       painter: _IndentGuidesPainter(
@@ -2389,35 +2829,37 @@ class _ExplorerRowView extends StatelessWidget {
         ],
       );
     }
-    final decoration = this.decoration;
+    final decoration = widget.decoration;
     final color = decoration?.color;
     final letter = decoration?.letter;
-    return IdeListRow(
-      selected: selected,
-      focusedItem: focusedItem,
-      focused: focused,
-      onTap: onTap,
-      onContextMenu: onContextMenu,
+    final tooltipPath = _hoveredSegment?.path ?? row.path;
+    final listRow = IdeListRow(
+      selected: widget.selected,
+      focusedItem: widget.focusedItem,
+      focused: widget.focused,
+      onTap: () => widget.onTap(_segmentAt(_lastPointerDown)),
+      onContextMenu: (position) =>
+          widget.onContextMenu(position, _segmentAt(position)),
       // ResourceLabel's title (labels.ts): the path label, tildified as
       // `labelService.getUriLabel` does, then the decoration's.
       tooltip: switch (decoration?.localizedTooltip(context.l10n)) {
-        final tooltip? => '${_pathLabel(row.path)} • $tooltip',
-        null => _pathLabel(row.path),
+        final tooltip? => '${_pathLabel(tooltipPath)} • $tooltip',
+        null => _pathLabel(tooltipPath),
       },
       builder: (context, hovered) {
         // The row's color (`listWidget.ts` `DefaultStyleController`), and
         // its twistie's: `icon.foreground`, but the row's when selected
         // unless the theme has a selection icon color.
-        final foreground = selected
-            ? (focused
+        final foreground = widget.selected
+            ? (widget.focused
                   ? IdeListColors.activeSelectionForeground
                   : IdeListColors.inactiveSelectionForeground)
             : hovered
             ? IdeListColors.hoverForeground
             : IdeListColors.foreground;
-        final twistie = selected
+        final twistie = widget.selected
             ? themeColors.get(
-                    focused
+                    widget.focused
                         ? 'list.activeSelectionIconForeground'
                         : 'list.inactiveSelectionIconForeground',
                   ) ??
@@ -2448,23 +2890,7 @@ class _ExplorerRowView extends StatelessWidget {
                   else
                     FileIcon(row.path, size: 16),
                   const SizedBox(width: 5),
-                  Expanded(
-                    child: Text(
-                      row.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13,
-                        // A workspace folder's, bold as VS Code's roots.
-                        fontWeight: row.isRoot ? FontWeight.w600 : null,
-                        color: color ?? foreground,
-                        decoration: decoration?.strikeThrough ?? false
-                            ? TextDecoration.lineThrough
-                            : null,
-                        decorationColor: color,
-                      ),
-                    ),
-                  ),
+                  Expanded(child: _buildLabel(foreground, color, decoration)),
                   if (letter == '•')
                     // `bubble`: a dot for a folder with changes inside.
                     Padding(
@@ -2493,6 +2919,16 @@ class _ExplorerRowView extends StatelessWidget {
           ],
         );
       },
+    );
+    if (!row.isCompacted) return listRow;
+    return MouseRegion(
+      onHover: (event) => _updateHover(event.position),
+      onExit: (_) => _clearHover(),
+      child: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (event) => _lastPointerDown = event.position,
+        child: listRow,
+      ),
     );
   }
 }
@@ -2573,34 +3009,92 @@ class _ExplorerEditRowState extends State<_ExplorerEditRow> {
     final row = widget.row;
     final left = 4 + IdeListColors.inset + row.depth * IdeExplorer.indent;
     final name = _controller.text;
+    String prefix = '';
+    String suffix = '';
+    if (widget.edit.renaming case final renaming? when row.isCompacted) {
+      final index = row.segments.indexWhere((s) => s.path == renaming);
+      if (index > 0) {
+        prefix =
+            '${[for (final s in row.segments.take(index)) s.name].join('/')}/';
+      }
+      if (index >= 0 && index + 1 < row.segments.length) {
+        suffix =
+            '/${[for (final s in row.segments.skip(index + 1)) s.name].join('/')}';
+      }
+    }
+    final siblingStyle = TextStyle(
+      fontSize: 13,
+      color: IdeListColors.foreground.withValues(alpha: 0.75),
+    );
     return Padding(
       padding: EdgeInsets.only(left: left, right: IdeListColors.inset + 4),
-      child: Row(
-        children: [
-          const SizedBox(width: 18),
-          if (row.isDirectory)
-            FolderIcon(widget.paths.join(widget.edit.parent, name), size: 16)
-          else
-            FileIcon(name.isEmpty ? 'file' : name, size: 16),
-          const SizedBox(width: 5),
-          Expanded(
-            child: IdeInputBox(
-              controller: _controller,
-              focusNode: _focus,
-              fontSize: 13,
-              lineHeight: 18,
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-              validation: _validation,
-              floatingValidation: true,
-              onChanged: (value) =>
-                  setState(() => _validation = widget.validate(value)),
-              onSubmitted: (_) => _submit(),
-              shortcuts: {
-                const SingleActivator(LogicalKeyboardKey.escape): _cancel,
-              },
-            ),
-          ),
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // Reserve room for the icon gap (18 + 16 + 5) and a usable input box
+          // so long compacted prefixes/suffixes ellipsize instead of overflowing.
+          const leadingWidth = 39.0;
+          const minInputWidth = 60.0;
+          final siblingCount =
+              (prefix.isNotEmpty ? 1 : 0) + (suffix.isNotEmpty ? 1 : 0);
+          final siblingMax = siblingCount == 0
+              ? 0.0
+              : ((constraints.maxWidth - leadingWidth - minInputWidth) /
+                        siblingCount)
+                    .clamp(0.0, double.infinity);
+          return Row(
+            children: [
+              const SizedBox(width: 18),
+              if (row.isDirectory)
+                FolderIcon(
+                  widget.paths.join(widget.edit.parent, name),
+                  size: 16,
+                )
+              else
+                FileIcon(name.isEmpty ? 'file' : name, size: 16),
+              const SizedBox(width: 5),
+              if (prefix.isNotEmpty && siblingMax > 0)
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: siblingMax),
+                  child: Text(
+                    prefix,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: siblingStyle,
+                  ),
+                ),
+              Expanded(
+                child: IdeInputBox(
+                  controller: _controller,
+                  focusNode: _focus,
+                  fontSize: 13,
+                  lineHeight: 18,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 1,
+                  ),
+                  validation: _validation,
+                  floatingValidation: true,
+                  onChanged: (value) =>
+                      setState(() => _validation = widget.validate(value)),
+                  onSubmitted: (_) => _submit(),
+                  shortcuts: {
+                    const SingleActivator(LogicalKeyboardKey.escape): _cancel,
+                  },
+                ),
+              ),
+              if (suffix.isNotEmpty && siblingMax > 0)
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: siblingMax),
+                  child: Text(
+                    suffix,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: siblingStyle,
+                  ),
+                ),
+            ],
+          );
+        },
       ),
     );
   }
