@@ -36,6 +36,34 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v2.0.10">
+    <h2 class="plain"><a href="#v2.0.10">2.0.10</a></h2>
+    <p>This release introduces end-to-end encrypted live remote screen preview and control from your phone, a sidebar &quot;Recent attention&quot; popover, a major Antigravity ACP upgrade (native Plan mode, remote SSH, Bots, auto memory, Swarm/background tasks, and web search source icons), Gemini-compatible API support, plugin UI slots, terminal and SSH upgrades, and broad UI responsiveness improvements.</p>
+    <p>New</p>
+    <ul>
+    <li>Phone remote screen: preview and control your desktop screen from your phone over E2EE, with local-first input yield on Windows and hardware cursor compositing on Linux X11.</li>
+    <li>Sidebar &quot;Recent attention&quot;: a new bell popover gathers conversations awaiting approval, answers, or plan confirmation, unread replies, and recently completed chats across local and remote hosts, with one-click &quot;Mark all read&quot; and direct jump.</li>
+    <li>Antigravity ACP upgrade: adds native Plan mode, remote SSH support, Bot/group chat support, Claude auto memory, background tasks and subagents wired into the Activity Strip, web search result summaries with source site favicons, and lossless cross-kernel handoff.</li>
+    <li>Mobile link &amp; queue sync: queued AI messages and edit/cancel controls stay in sync with mobile; relay connections eliminate the 3-second startup delay and self-heal wedged endpoints.</li>
+    <li>Models &amp; Git: adds a Gemini-compatible protocol (<code>/v1beta</code> endpoint), customizable Git commit message generation rules in settings, periodic auto-fetch for remote updates, and pull-then-push recovery on non-fast-forward push rejections.</li>
+    <li>Chat &amp; Editor: adds live tail (<code>tail -f</code>) monitoring mode in the editor, kernel switch indicators, session index search, nested delegated sub-conversations in the sidebar, right-click word-wrap toggling for overflowing code blocks and tables, and declarative plugin UI slots above the prompt.</li>
+    <li>Terminal &amp; Remote SSH: adds copy-on-selection, <code>Shift+Insert</code> paste, and safe shell-escaped file/folder drops in the terminal; replaces the remote quick pick with a new Remote Host dialog, projects local user skills to remote SSH kernels, and adds <code>session_rename</code> to rename other conversations.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Major UI responsiveness pass: moves blocking I/O, transcript/swarm polling, archive work, and Windows shell actions off the main UI thread.</li>
+    <li>Chat polish: full previews for queued messages with preserved order when editing, image and rich-chip preservation on copy, cancellable prompt enhancement, directory browsing and remote <code>~/</code> resolution in <code>@</code> mentions, and stacked first-character todo badges while folded.</li>
+    <li>Remote SSH reliability: multiplexes jump hosts, prevents OTP reconnect loops, auto-dismisses expired prompts, rebuilds gone sessions in place, and prunes old <code>baocode-server</code> builds asynchronously.</li>
+    <li>Platform polish: rounded window corners on Linux, control characters shown as symbols in the editor without breaking line height, and Unicode 15 grapheme widths in the terminal.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Keeps the context window indicator in sync after switching models or context sizes, fixes cold <code>/compact</code> usage reporting, and resets list layout offsets when rows change above the viewport.</li>
+    <li>Prevents concurrent Antigravity ACP child tool calls from splitting main replies or leaking into the main feed, preserves chronological Swarm replay order, and queues mid-turn messages cleanly while foreground tools run.</li>
+    <li>Prevents remote SSH channel overflows with byte-level ACKs and stream coalescing, stops dropping agent-message or titled sessions on scan, plays Windows notification sounds off the UI thread, and dismisses the model welcome dialog when opening settings.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.0.9">
     <h2 class="plain"><a href="#v2.0.9">2.0.9</a></h2>
     <p>This release draws the app's own header on Linux, lets Antigravity ask you questions and no longer takes its long commands for a hang, and folds a <code>&lt;details&gt;</code> written on one line.</p>
