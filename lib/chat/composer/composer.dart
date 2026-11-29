@@ -12,6 +12,7 @@ import '../../kernel/agent_kernel.dart';
 import '../../kernel/claude_code/claude_haiku.dart' show ClaudeHaikuCancelled;
 import '../../kernel/kernel_types.dart';
 import '../../keybindings/chat_keybindings.dart';
+import '../../keybindings/key_chord.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/workbench_theme.dart' show WorkbenchColors, themeColors;
@@ -1017,12 +1018,16 @@ class ChatComposerState extends State<ChatComposer>
       return;
     }
     setState(() {
+      final slash = trigger.query.lastIndexOf(RegExp(r'[\\/]'));
+      final labelQuery = slash < 0
+          ? trigger.query
+          : trigger.query.substring(slash + 1);
       _matches = [
         ..._rankMembers(trigger.query),
         for (final suggestion in files)
           SuggestionMatch(
             suggestion,
-            fuzzyMatch(suggestion.label, trigger.query)?.indexes ?? const [],
+            fuzzyMatch(suggestion.label, labelQuery)?.indexes ?? const [],
           ),
         ..._rankOthers(trigger.query),
       ];
@@ -1155,7 +1160,82 @@ class ChatComposerState extends State<ChatComposer>
     _focusNode.requestFocus();
   }
 
+  /// The `@` query that drills into [suggestion] if it is a folder, or null
+  /// when it should be accepted normally (not a folder, or its path contains
+  /// whitespace or atom delimiters that would end the `@` trigger).
+  static String? _expandedFolderQuery(Suggestion suggestion, String query) {
+    if (suggestion.kind != SuggestionKind.folder) return null;
+    final querySep = query.contains(r'\') && !query.contains('/') ? r'\' : '/';
+    final browsingPath =
+        query.startsWith('/') ||
+        query.startsWith('~/') ||
+        query.startsWith(r'~\') ||
+        query.startsWith('./') ||
+        query.startsWith(r'.\') ||
+        query.startsWith('../') ||
+        query.startsWith(r'..\') ||
+        RegExp(r'^[A-Za-z]:[\\/]').hasMatch(query);
+    final String path;
+    if (browsingPath && suggestion.detail.isNotEmpty) {
+      final parent = suggestion.detail;
+      path = parent.endsWith('/') || parent.endsWith(r'\')
+          ? '$parent${suggestion.label}'
+          : '$parent$querySep${suggestion.label}';
+    } else {
+      path = suggestion.value;
+    }
+    if (path.isEmpty) return null;
+    final sep = path.contains(r'\') && !path.contains('/') ? r'\' : querySep;
+    final expanded = path.endsWith('/') || path.endsWith(r'\')
+        ? path
+        : '$path$sep';
+    if (expanded.contains(RegExp(r'\s')) ||
+        expanded.contains(MdAtoms.open) ||
+        expanded.contains(MdAtoms.close)) {
+      return null;
+    }
+    return expanded;
+  }
+
+  /// Replaces the open `@query` with `@folder/` so the menu stays open and
+  /// lists the folder's contents. Returns false when [index] is not an
+  /// expandable folder.
+  bool _expandFolder(int index) {
+    final trigger = _trigger;
+    if (trigger == null ||
+        trigger.kind != SuggestionKind.file ||
+        index < 0 ||
+        index >= _matches.length) {
+      return false;
+    }
+    final expanded = _expandedFolderQuery(
+      _matches[index].suggestion,
+      trigger.query,
+    );
+    if (expanded == null || expanded == trigger.query) return false;
+    final caret = _controller.selection.baseOffset;
+    final replacement = '@$expanded';
+    _controller
+      ..breakUndo()
+      ..replace(
+        trigger.start,
+        caret,
+        replacement,
+        selection: TextSelection.collapsed(
+          offset: trigger.start + replacement.length,
+        ),
+      )
+      ..breakUndo();
+    _focusNode.requestFocus();
+    return true;
+  }
+
   // --- Keyboard ------------------------------------------------------------
+
+  /// True while dispatching an unmodified Tab key event, so
+  /// [ChatCommandIds.acceptSelectedSuggestion] drills into a highlighted
+  /// folder instead of closing the menu.
+  bool _acceptingByTab = false;
 
   KeyEventResult _handleKey(KeyEvent event) {
     if (event is! KeyUpEvent) _lag.begin('key');
@@ -1165,7 +1245,13 @@ class ChatComposerState extends State<ChatComposer>
     // An open picker menu (or tooltip) takes arrows, Enter and Esc first.
     if (FloatingRegistry.handleKey(event) case final result?) return result;
     // Then the keybindings: Enter sends, the menu's keys…
-    return ChatKeys.dispatch(event) ?? KeyEventResult.ignored;
+    _acceptingByTab =
+        KeyChord.fromEvent(event) == const KeyChord(LogicalKeyboardKey.tab);
+    try {
+      return ChatKeys.dispatch(event) ?? KeyEventResult.ignored;
+    } finally {
+      _acceptingByTab = false;
+    }
   }
 
   bool get _caretAtStart {
@@ -1221,7 +1307,11 @@ class ChatComposerState extends State<ChatComposer>
         ChatCommandIds.selectNextSuggestion: () => _moveHighlight(1),
         ChatCommandIds.selectPrevSuggestion: () => _moveHighlight(-1),
         if (_matches.isNotEmpty)
-          ChatCommandIds.acceptSelectedSuggestion: () => _accept(_highlighted),
+          ChatCommandIds.acceptSelectedSuggestion: () {
+            if (!_acceptingByTab || !_expandFolder(_highlighted)) {
+              _accept(_highlighted);
+            }
+          },
         ChatCommandIds.hideSuggestWidget: () => setState(_closeMenu),
       },
     };
