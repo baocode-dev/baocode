@@ -154,6 +154,67 @@ void main() {
       expect(SshPasswords.idOf(password()), startsWith('ssh:dev:'));
     });
 
+    test('jump-host prompts naming user@host are shared across targets, while '
+        'bare Password: prompts stay per-target', () async {
+      final jumpPromptA = SshPrompt(
+        SshTarget.parse('bw25'),
+        '(jump@198.51.100.241) Password: ',
+      );
+      final jumpPromptB = SshPrompt(
+        SshTarget.parse('bw25-docker'),
+        '(jump@198.51.100.241) Password: ',
+      );
+      expect(SshPasswords.sharedIdOf(jumpPromptA), isNotNull);
+      expect(
+        SshPasswords.sharedIdOf(jumpPromptA),
+        SshPasswords.sharedIdOf(jumpPromptB),
+      );
+      expect(
+        SshPasswords.sharedIdOf(SshPrompt(SshTarget.parse('a'), 'Password: ')),
+        isNull,
+      );
+      expect(
+        SshPasswords.sharedIdOf(
+          SshPrompt(
+            SshTarget.parse('bw25'),
+            '(jump@198.51.100.241) Verification code: ',
+          ),
+        ),
+        isNull,
+      );
+
+      final first = passwords();
+      answers = [(answer: 'jump-pw', remember: true)];
+      expect(await first.answer(jumpPromptA), 'jump-pw');
+      await first.signedIn('bw25');
+      // Same run, another target sharing the same jump host: no second prompt.
+      expect(await first.answer(jumpPromptB), 'jump-pw');
+      expect(asked, hasLength(1));
+
+      // Fresh run (from keychain): still shared across targets.
+      final fresh = passwords();
+      expect(await fresh.answer(jumpPromptB), 'jump-pw');
+      expect(asked, hasLength(1));
+
+      // Bare `Password:` prompt is never shared between different targets.
+      answers = [
+        (answer: 'pw-a', remember: true),
+        (answer: 'pw-b', remember: true),
+      ];
+      final bareA = SshPrompt(SshTarget.parse('host-a'), 'Password: ');
+      final bareB = SshPrompt(SshTarget.parse('host-b'), 'Password: ');
+      expect(await fresh.answer(bareA), 'pw-a');
+      await fresh.signedIn('host-a');
+      expect(await fresh.answer(bareB), 'pw-b');
+      expect(asked, hasLength(3));
+
+      // Refused shared password is forgotten so the user is re-prompted.
+      await fresh.failed('bw25-docker', SshFailure.authentication);
+      answers = [(answer: 'new-jump-pw', remember: true)];
+      expect(await passwords().answer(jumpPromptB), 'new-jump-pw');
+      expect(asked, hasLength(4));
+    });
+
     test(
       'SshHost does not auto-retry or re-prompt after a prompted failure',
       () async {

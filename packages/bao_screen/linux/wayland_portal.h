@@ -53,8 +53,9 @@ class WaylandPortalSession {
   // Injects remote input via org.freedesktop.portal.RemoteDesktop when active.
   bool InjectInput(const uint8_t* payload, size_t length);
 
- private:
   struct Impl;
+
+ private:
   std::mutex mutex_;
   Impl* impl_ = nullptr;
   bool active_ = false;
