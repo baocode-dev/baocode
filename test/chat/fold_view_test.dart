@@ -475,4 +475,42 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'a finished summary reply stays visible when a queued teammate follow-up runs (#709)',
+    (tester) async {
+      final feed = _Feed([
+        const UserMessageItem(
+          text: 'Coordinate with teammate',
+          worked: Duration(seconds: 40),
+        ),
+        const ToolCallItem(kind: ToolKind.read, target: 'a.dart'),
+        const ToolCallItem(kind: ToolKind.grep, target: 'foo'),
+        const AssistantTextItem('Initial summary for user.', finalReply: true),
+      ]);
+      await _pump(tester, feed);
+      expect(_text('Worked for 40s'), findsOneWidget);
+      expect(_text('Initial summary for user.'), findsOneWidget);
+
+      // Queued teammate message triggers unprompted follow-up work.
+      feed.update([
+        ...feed.items,
+        const ToolCallItem(kind: ToolKind.message, target: 'researcher'),
+        const LiveStatusItem('Planning next move', visible: false),
+      ], streaming: true);
+      await tester.pump();
+      expect(_text('Worked for 40s'), findsOneWidget);
+      expect(_text('Initial summary for user.'), findsOneWidget);
+
+      // Follow-up reply completes: prior summary must still remain unfolded.
+      feed.update([
+        ...feed.items.take(5),
+        const AssistantTextItem('Replied to teammate.', finalReply: true),
+      ], streaming: false);
+      await tester.pump();
+      expect(_text('Worked for 40s'), findsOneWidget);
+      expect(_text('Initial summary for user.'), findsOneWidget);
+      expect(_text('Replied to teammate.'), findsOneWidget);
+    },
+  );
 }

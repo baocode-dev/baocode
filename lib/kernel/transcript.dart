@@ -190,6 +190,7 @@ class Transcript {
         lastTurnInterrupted = interrupted;
         _pending.clear();
         _settleStreaming();
+        if (!interrupted) _markFinalReply();
         if (worked != null || finishedAt != null) {
           _timeTurn(
             turnId,
@@ -384,6 +385,32 @@ class Transcript {
         stopped: stopped,
         finishedAt: finishedAt,
       );
+    }
+  }
+
+  /// Marks the trailing assistant prose of a turn that finished normally as a
+  /// completed reply, so later unprompted work (such as a queued teammate
+  /// message or background task notification) does not fold it back into the
+  /// turn's work.
+  void _markFinalReply() {
+    var i = _items.length - 1;
+    while (i >= 0 &&
+        (_items[i] is UserMessageItem &&
+                (_items[i] as UserMessageItem).queued ||
+            _items[i] is KernelSwitchItem ||
+            _items[i] is NoticeItem &&
+                (_items[i] as NoticeItem).kind == NoticeKind.compaction)) {
+      i--;
+    }
+    for (; i >= 0; i--) {
+      switch (_items[i]) {
+        case AssistantTextItem(:final raw, :final at, finalReply: false):
+          _items[i] = AssistantTextItem(raw, at: at, finalReply: true);
+        case AssistantTextItem() || ThinkingItem():
+          continue;
+        default:
+          return;
+      }
     }
   }
 

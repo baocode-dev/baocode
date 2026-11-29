@@ -267,12 +267,19 @@ abstract final class ChatCodec {
     },
     // Without the suggestions in it: a phone's app before them would show
     // their tags.
-    AssistantTextItem(:final text, :final suggestions, :final at) => {
-      't': 'text',
-      'text': text,
-      'at': ?at?.millisecondsSinceEpoch,
-      if (suggestions.isNotEmpty) 'suggest': suggestions,
-    },
+    AssistantTextItem(
+      :final text,
+      :final suggestions,
+      :final at,
+      :final finalReply,
+    ) =>
+      {
+        't': 'text',
+        'text': text,
+        'at': ?at?.millisecondsSinceEpoch,
+        if (suggestions.isNotEmpty) 'suggest': suggestions,
+        if (finalReply) 'final': true,
+      },
     ThinkingItem() => {
       't': 'thinking',
       'text': item.text,
@@ -465,6 +472,7 @@ abstract final class ChatCodec {
             if (said is String) said,
         ]),
         at: time('at'),
+        finalReply: json['final'] == true,
       ),
       'thinking' => ThinkingItem(
         text: text('text'),

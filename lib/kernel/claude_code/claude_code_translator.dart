@@ -109,6 +109,9 @@ class ClaudeTranslator {
 
   /// A turn was sent: the agent is at work from now, before the CLI says so.
   void begin() {
+    _messageActive = false;
+    _endedMessageId = null;
+    _replyTexts.clear();
     _resetUsage();
     _report(_waiting());
   }
@@ -232,6 +235,9 @@ class ClaudeTranslator {
         trimmed.startsWith('[Request interrupted by user')) {
       return false;
     }
+    if (trimmed.startsWith('<teammate-message')) {
+      return teammateMessages(trimmed).isNotEmpty;
+    }
     if (trimmed.contains('<command-name>')) {
       final name = _tag(trimmed, 'command-name') ?? '';
       final args = _tag(trimmed, 'command-args') ?? '';
@@ -260,7 +266,14 @@ class ClaudeTranslator {
 
   // Streamed blocks of the current message.
   String? _messageId;
+  bool _messageActive = false;
+  String? _endedMessageId;
   final Map<int, String> _streamed = {};
+
+  /// Trailing top-level assistant text items emitted since the last tool call
+  /// or prompt, promoted to [AssistantTextItem.finalReply] once the message
+  /// ends with `end_turn` or a teammate/task notification arrives.
+  final Map<String, ({String text, DateTime? at})> _replyTexts = {};
 
   /// Every block the current message streamed, by its index, ended or not:
   /// those Claude Code abandons (its stream cut short, asked again) go.
@@ -763,7 +776,21 @@ class ClaudeTranslator {
       _toolResult({'tool_use_id': id, 'is_error': true}, null);
     }
     _streamed.clear();
+    _messageActive = false;
+    _endedMessageId = null;
+    _replyTexts.clear();
     _activity = null;
+  }
+
+  /// Marks any trailing top-level assistant prose since the last tool call as
+  /// a finished reply so later unprompted work cannot fold it away.
+  void _markFinalReply() {
+    if (_replyTexts.isEmpty) return;
+    final entries = [..._replyTexts.entries];
+    _replyTexts.clear();
+    for (final MapEntry(:key, :value) in entries) {
+      _put(key, AssistantTextItem(value.text, at: value.at, finalReply: true));
+    }
   }
 
   /// Whether the call [id] is, or is made by, a subagent at work in the
@@ -810,6 +837,8 @@ class ClaudeTranslator {
       case 'message_start':
         final message = _map(event['message']);
         _messageId = message['id'] as String?;
+        _messageActive = true;
+        _endedMessageId = null;
         _streamed.clear();
         _messageBlocks.clear();
         _blockSince = DateTime.now();
@@ -830,7 +859,12 @@ class ClaudeTranslator {
             case final tokens?) {
           _messageThinking = tokens;
         }
+        if (_map(event['delta'])['stop_reason'] == 'end_turn') {
+          _endedMessageId = _messageId;
+          _markFinalReply();
+        }
       case 'message_stop':
+        _messageActive = false;
         if (claudeInt(abandoned['from_block_index']) case final from?) {
           _abandon(abandoned['api_message_id'] as String?, from);
         }
@@ -867,6 +901,7 @@ class ClaudeTranslator {
           case 'tool_use':
             // Its input may come all at once as it ends: timed from here.
             if (!replaying) _meter.startBlock();
+            _replyTexts.clear();
             final toolId = block['id'] as String;
             final name = block['name'] as String;
             _messageBlocks[index] = toolId;
@@ -1054,8 +1089,14 @@ class ClaudeTranslator {
         }
       }
     }
-    for (final (index, raw) in _list(body['content']).indexed) {
-      final block = _map(raw);
+    final blocks = [for (final raw in _list(body['content'])) _map(raw)];
+    final hasToolUse = blocks.any((block) => block['type'] == 'tool_use');
+    final isEndTurn =
+        parent == null &&
+        !hasToolUse &&
+        (body['stop_reason'] == 'end_turn' ||
+            (messageId.isNotEmpty && messageId == _endedMessageId));
+    for (final (index, block) in blocks.indexed) {
       final kind = block['type'] == 'text' ? 'text' : 'thinking';
       final key = '$eventId:$index';
       final id = _blockIds[key] ??= switch (_unclaimed['$messageId:$kind']) {
@@ -1076,11 +1117,29 @@ class ClaudeTranslator {
               ItemCompleted(
                 nextSeq(),
                 id,
-                item: AssistantTextItem(text, at: at),
+                item: AssistantTextItem(text, at: at, finalReply: isEndTurn),
               ),
             );
+            if (parent == null) {
+              if (isEndTurn) {
+                _replyTexts.remove(id);
+              } else if (text.trim().isNotEmpty) {
+                _replyTexts[id] = (text: text, at: at);
+              }
+            }
           } else if (text.trim().isNotEmpty) {
-            _put(id, AssistantTextItem(text, at: at), parent: parent);
+            _put(
+              id,
+              AssistantTextItem(text, at: at, finalReply: isEndTurn),
+              parent: parent,
+            );
+            if (parent == null) {
+              if (isEndTurn) {
+                _replyTexts.remove(id);
+              } else {
+                _replyTexts[id] = (text: text, at: at);
+              }
+            }
           }
         case 'thinking' || 'redacted_thinking':
           final text = block['thinking'] as String? ?? '';
@@ -1093,6 +1152,7 @@ class ClaudeTranslator {
             );
           }
         case 'tool_use':
+          if (parent == null) _replyTexts.clear();
           _streamedCalls.remove(block['id']);
           _toolUse(
             block['id'] as String,
@@ -1124,6 +1184,7 @@ class ClaudeTranslator {
         _thinkingTokens.remove(id);
         _textLength.remove(id);
         _blankText.remove(id);
+        _replyTexts.remove(id);
         emit(ItemRemoved(nextSeq(), id));
       } else if (_streamedCalls.remove(id)) {
         _dropCall(id);
@@ -1153,6 +1214,7 @@ class ClaudeTranslator {
       _thinkingTokens.remove(id);
       _textLength.remove(id);
       _blankText.remove(id);
+      _replyTexts.remove(id);
       emit(ItemRemoved(nextSeq(), id));
     }
   }
@@ -1243,27 +1305,54 @@ class ClaudeTranslator {
     if (parent != null) return;
     // The goal checked and not met yet (a note for the model).
     if (text.startsWith(_goalFeedback)) {
+      _replyTexts.clear();
       if (!replaying) goalSaid?.call();
       return;
     }
-    if (message['isMeta'] == true) return;
-    final id = message['uuid'] as String?;
-    if (id == null) return;
     final trimmed = text.trim();
-    if (trimmed.startsWith('<task-notification>')) {
+    final originKind = _string(_map(message['origin'])['kind']);
+    if (trimmed.startsWith('<task-notification>') ||
+        originKind == 'task-notification') {
       // What the agent does about it is a turn of its own.
+      _markFinalReply();
       if (replaying) _timeReplayed();
       _agentNotified(trimmed);
       return;
     }
-    // Written by the CLI, not typed: e.g. the summary a compacted
-    // conversation goes on from. Live it is marked synthetic; kept, by
-    // what it is.
-    if (message['isSynthetic'] == true ||
+    final hidden =
+        message['isMeta'] == true ||
+        message['isSynthetic'] == true ||
         message['isCompactSummary'] == true ||
-        message['isVisibleInTranscriptOnly'] == true) {
+        message['isVisibleInTranscriptOnly'] == true;
+    final id = message['uuid'] as String?;
+    if (trimmed.startsWith('<teammate-message') ||
+        originKind == 'teammate-message') {
+      _markFinalReply();
+      if (hidden || id == null) {
+        if (replaying) _timeReplayed();
+        return;
+      }
+      final received = teammateMessages(trimmed);
+      if (received.isEmpty) {
+        if (replaying) _timeReplayed();
+        return;
+      }
+      for (var i = 0; i < received.length; i++) {
+        final entry = received[i];
+        final itemId = i == 0 ? id : '$id:$i';
+        final item = UserMessageItem(
+          text: entry.text,
+          sentAt: _sentAt(message),
+          fromAgent:
+              _agents[_agentCalls[entry.from]]?.item.description ?? entry.from,
+        );
+        if (replaying && i == 0) _emitReplayedSwitchBefore(itemId);
+        _put(itemId, item);
+        if (replaying) _replayPrompt(itemId, item, message);
+      }
       return;
     }
+    if (hidden || id == null) return;
     if (trimmed.startsWith('<local-command-caveat>') ||
         trimmed.startsWith('<system-reminder>')) {
       return;
@@ -1275,6 +1364,7 @@ class ClaudeTranslator {
       // Asking how the goal stands (as this client does after a turn): the
       // answer shows in the goal's bar, not here.
       if (command == '/goal' && args.trim().isEmpty) return;
+      _replyTexts.clear();
       // Images sent with it ride along (e.g. `/goal [Image #1] …`).
       final item = UserMessageItem(
         text: args.isEmpty ? command : '$command $args',
@@ -1305,6 +1395,7 @@ class ClaudeTranslator {
     // A subagent's message to the agent (SendMessage), not the user's: by
     // what it was given to do.
     if (agentMessage(trimmed) case (:final from, :final session, :final text)) {
+      _markFinalReply();
       final item = UserMessageItem(
         text: text,
         sentAt: _sentAt(message),
@@ -1316,6 +1407,7 @@ class ClaudeTranslator {
       if (replaying) _replayPrompt(id, item, message);
       return;
     }
+    _replyTexts.clear();
     final item = UserMessageItem(
       text: trimmed,
       images: images,
@@ -2625,6 +2717,7 @@ class ClaudeTranslator {
           }
         }
       case 'task_notification' when !replaying:
+        if (!_messageActive) _markFinalReply();
         _taskEnded(
           message['task_id'] as String,
           _taskStatus(message['status']) ?? CommandStatus.succeeded,
@@ -3560,6 +3653,40 @@ class ClaudeTranslator {
     ),
     null => null,
   };
+
+  /// A teammate's message as Claude Code Agent Teams delivers it
+  /// (`<teammate-message teammate_id="…" ...>...</teammate-message>`).
+  static final _teammateMessage = RegExp(
+    r'<teammate-message\b([^>]*)>([\s\S]*?)</teammate-message>',
+  );
+  static final _teammateIdAttr = RegExp(r'\bteammate_id="([^"]*)"');
+
+  /// Extracts non-protocol teammate messages from [text] (skipping JSON
+  /// control payloads such as `idle_notification` or `shutdown_approved`).
+  static List<({String from, String text})> teammateMessages(String text) {
+    final result = <({String from, String text})>[];
+    for (final match in _teammateMessage.allMatches(text)) {
+      final attrs = match[1] ?? '';
+      final body = (match[2] ?? '').trim();
+      if (body.isEmpty || _isTeammateProtocolJson(body)) continue;
+      final from = _teammateIdAttr.firstMatch(attrs)?[1]?.trim();
+      result.add((
+        from: from != null && from.isNotEmpty ? from : 'teammate',
+        text: body,
+      ));
+    }
+    return result;
+  }
+
+  static bool _isTeammateProtocolJson(String body) {
+    if (!body.startsWith('{') || !body.endsWith('}')) return false;
+    try {
+      final decoded = jsonDecode(body);
+      return decoded is Map && decoded['type'] is String;
+    } on FormatException {
+      return false;
+    }
+  }
 
   static String? _tag(String text, String tag) {
     final start = text.indexOf('<$tag>');
