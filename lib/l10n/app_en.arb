@@ -9413,5 +9413,59 @@
   "tailReadOnlyHint": "Read-only while tailing (tail -f). Stop tailing to edit.",
   "@tailReadOnlyHint": {
     "description": "Inline tooltip shown at the caret when trying to edit a file while tail mode is active."
-  }
+  },
+  "mobileRemoteScreen": "Remote Screen & Control",
+  "mobileRemoteScreenDescription": "View and control this computer's screen from paired phones over an end-to-end encrypted channel.",
+  "mobileScreenAllowView": "Allow Screen Viewing",
+  "mobileScreenAllowViewDescription": "Paired phones can view this computer's screen in real time. A status bar appears while viewing is active.",
+  "mobileScreenAllowControl": "Allow Remote Mouse & Keyboard",
+  "mobileScreenAllowControlDescription": "Paired phones can move the cursor, click, scroll, and type on this computer.",
+  "mobileScreenPermissionScreen": "Screen Recording Permission",
+  "mobileScreenPermissionScreenMissing": "Required by macOS to capture and stream your screen.",
+  "mobileScreenPermissionInput": "Accessibility Permission",
+  "mobileScreenPermissionInputMissing": "Required by macOS to control the mouse and keyboard remotely.",
+  "mobileScreenPermissionGranted": "Granted",
+  "mobileScreenOpenSettings": "Open System Settings",
+  "mobileScreenRefreshPermissions": "Refresh Permissions",
+  "mobileScreenBannerViewing": "{device} is viewing your screen",
+  "@mobileScreenBannerViewing": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "mobileScreenBannerViewingDisplay": "{device} is viewing {display}",
+  "@mobileScreenBannerViewingDisplay": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      },
+      "display": {
+        "type": "String"
+      }
+    }
+  },
+  "mobileScreenBannerControlling": "{device} is controlling this computer",
+  "@mobileScreenBannerControlling": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "mobileScreenBannerControllingDisplay": "{device} is controlling {display}",
+  "@mobileScreenBannerControllingDisplay": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      },
+      "display": {
+        "type": "String"
+      }
+    }
+  },
+  "mobileScreenBannerStop": "Stop",
+  "mobileScreenBannerStopTooltip": "Stop remote screen session",
+  "mobileScreenDefaultDevice": "Phone"
 }

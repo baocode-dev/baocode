@@ -24138,6 +24138,126 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Read-only while tailing (tail -f). Stop tailing to edit.'**
   String get tailReadOnlyHint;
+
+  /// No description provided for @mobileRemoteScreen.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote Screen & Control'**
+  String get mobileRemoteScreen;
+
+  /// No description provided for @mobileRemoteScreenDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'View and control this computer\'s screen from paired phones over an end-to-end encrypted channel.'**
+  String get mobileRemoteScreenDescription;
+
+  /// No description provided for @mobileScreenAllowView.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow Screen Viewing'**
+  String get mobileScreenAllowView;
+
+  /// No description provided for @mobileScreenAllowViewDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Paired phones can view this computer\'s screen in real time. A status bar appears while viewing is active.'**
+  String get mobileScreenAllowViewDescription;
+
+  /// No description provided for @mobileScreenAllowControl.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow Remote Mouse & Keyboard'**
+  String get mobileScreenAllowControl;
+
+  /// No description provided for @mobileScreenAllowControlDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Paired phones can move the cursor, click, scroll, and type on this computer.'**
+  String get mobileScreenAllowControlDescription;
+
+  /// No description provided for @mobileScreenPermissionScreen.
+  ///
+  /// In en, this message translates to:
+  /// **'Screen Recording Permission'**
+  String get mobileScreenPermissionScreen;
+
+  /// No description provided for @mobileScreenPermissionScreenMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Required by macOS to capture and stream your screen.'**
+  String get mobileScreenPermissionScreenMissing;
+
+  /// No description provided for @mobileScreenPermissionInput.
+  ///
+  /// In en, this message translates to:
+  /// **'Accessibility Permission'**
+  String get mobileScreenPermissionInput;
+
+  /// No description provided for @mobileScreenPermissionInputMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Required by macOS to control the mouse and keyboard remotely.'**
+  String get mobileScreenPermissionInputMissing;
+
+  /// No description provided for @mobileScreenPermissionGranted.
+  ///
+  /// In en, this message translates to:
+  /// **'Granted'**
+  String get mobileScreenPermissionGranted;
+
+  /// No description provided for @mobileScreenOpenSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Open System Settings'**
+  String get mobileScreenOpenSettings;
+
+  /// No description provided for @mobileScreenRefreshPermissions.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh Permissions'**
+  String get mobileScreenRefreshPermissions;
+
+  /// No description provided for @mobileScreenBannerViewing.
+  ///
+  /// In en, this message translates to:
+  /// **'{device} is viewing your screen'**
+  String mobileScreenBannerViewing(String device);
+
+  /// No description provided for @mobileScreenBannerViewingDisplay.
+  ///
+  /// In en, this message translates to:
+  /// **'{device} is viewing {display}'**
+  String mobileScreenBannerViewingDisplay(String device, String display);
+
+  /// No description provided for @mobileScreenBannerControlling.
+  ///
+  /// In en, this message translates to:
+  /// **'{device} is controlling this computer'**
+  String mobileScreenBannerControlling(String device);
+
+  /// No description provided for @mobileScreenBannerControllingDisplay.
+  ///
+  /// In en, this message translates to:
+  /// **'{device} is controlling {display}'**
+  String mobileScreenBannerControllingDisplay(String device, String display);
+
+  /// No description provided for @mobileScreenBannerStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop'**
+  String get mobileScreenBannerStop;
+
+  /// No description provided for @mobileScreenBannerStopTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop remote screen session'**
+  String get mobileScreenBannerStopTooltip;
+
+  /// No description provided for @mobileScreenDefaultDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'Phone'**
+  String get mobileScreenDefaultDevice;
 }
 
 class _AppLocalizationsDelegate

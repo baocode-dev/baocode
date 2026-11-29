@@ -1,5 +1,6 @@
 // The link over real iroh endpoints: on the loopback always; through real
 // baocode-relay processes (dev mode) when BAOCODE_RELAY names its binary.
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -186,6 +187,133 @@ void main() {
     await phoneNode.close();
     await desktopNode.close();
   });
+
+  test(
+    'on the loopback: duplex screen channel with sendRaw beside control RPCs',
+    () async {
+      final desktopId = LinkIdentity.generate();
+      final desktopNode = await IrohLinkNode.bind(
+        identity: desktopId,
+        relays: const [],
+        accept: true,
+      );
+      final phoneNode = await IrohLinkNode.bind(
+        identity: LinkIdentity.generate(),
+        relays: const [],
+      );
+      addTearDown(() async {
+        await phoneNode.close();
+        await desktopNode.close();
+      });
+
+      final serverFrames = <Uint8List>[];
+      final serverPeerReady = Completer<LinkPeer>();
+      final serverChannelReady = Completer<LinkChannel>();
+      desktopNode.incoming.listen((connection) async {
+        final peer = await LinkPeer.accept(
+          connection,
+          onRequest: (method, params) => switch (method) {
+            LinkMethods.hello => {'device': 'mac'},
+            LinkMethods.screenStatus => {'enabled': true, 'canControl': true},
+            _ => throw const LinkRemoteException(LinkErrors.unknown, 'no'),
+          },
+          onChannel: (method, params, channel) async {
+            if (method != LinkMethods.screenStream) {
+              throw const LinkRemoteException(LinkErrors.unknown, 'no channel');
+            }
+            if (!serverChannelReady.isCompleted) {
+              serverChannelReady.complete(channel);
+            }
+            channel.incoming.listen(serverFrames.add, onError: (Object _) {});
+            return {'ok': true, 'codec': 'h264', 'mode': params['mode']};
+          },
+        );
+        if (!serverPeerReady.isCompleted) serverPeerReady.complete(peer);
+      });
+
+      final info = await desktopNode.info();
+      final address = LinkAddress(desktopId.id, addrs: loopback(info));
+      final connection = await phoneNode.connect(address);
+      final phone = await LinkPeer.connect(connection);
+      expect(await phone.call(LinkMethods.hello), {'device': 'mac'});
+      final serverPeer = await serverPeerReady.future;
+
+      // Unknown channel method returns LinkRemoteException('unknown').
+      await expectLater(
+        phone.openChannel('noSuchChannel'),
+        throwsA(
+          isA<LinkRemoteException>().having(
+            (e) => e.code,
+            'code',
+            LinkErrors.unknown,
+          ),
+        ),
+      );
+
+      // Open duplex screen channel and stream raw video-like frames while
+      // sending control RPCs concurrently.
+      final clientChannel = await phone.openChannel(LinkMethods.screenStream, {
+        'mode': 'preview',
+      });
+      expect(clientChannel.handshake, {
+        'ok': true,
+        'codec': 'h264',
+        'mode': 'preview',
+      });
+      final serverChannel = await serverChannelReady.future;
+
+      final clientFrames = <Uint8List>[];
+      final allReceived = Completer<void>();
+      final sub = clientChannel.incoming.listen((frame) {
+        clientFrames.add(frame);
+        if (clientFrames.length == 20 && !allReceived.isCompleted) {
+          allReceived.complete();
+        }
+      }, onError: (Object _) {});
+
+      final sendingFrames = () async {
+        for (var i = 0; i < 20; i++) {
+          final frame = Uint8List(32 * 1024);
+          frame[0] = 0x01;
+          frame[1] = i;
+          await serverChannel.sendRaw(frame);
+        }
+      }();
+
+      // Interleave uplink input events and control RPCs during video burst.
+      for (var i = 0; i < 5; i++) {
+        await clientChannel.sendRaw(Uint8List.fromList([0x10, 0x01, i]));
+        expect(await phone.call(LinkMethods.screenStatus), {
+          'enabled': true,
+          'canControl': true,
+        });
+      }
+
+      await sendingFrames;
+      await allReceived.future.timeout(const Duration(seconds: 10));
+      expect(clientFrames, hasLength(20));
+      for (var i = 0; i < 20; i++) {
+        expect(clientFrames[i][0], 0x01);
+        expect(clientFrames[i][1], i);
+        expect(clientFrames[i].length, 32 * 1024);
+      }
+
+      // Wait briefly for all 5 uplink events to land on server.
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (serverFrames.length < 5 && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(serverFrames, [
+        for (var i = 0; i < 5; i++) Uint8List.fromList([0x10, 0x01, i]),
+      ]);
+
+      await clientChannel.close();
+      await serverChannel.done.timeout(const Duration(seconds: 5));
+      await sub.cancel();
+      await phone.close();
+      await serverPeer.done;
+    },
+  );
 
   final relay = Platform.environment['BAOCODE_RELAY'];
   group(

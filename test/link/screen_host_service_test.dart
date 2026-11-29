@@ -1,0 +1,766 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:bao_link/bao_link.dart';
+import 'package:bao_screen/bao_screen.dart';
+import 'package:baocode/link/link_host.dart';
+import 'package:baocode/link/screen_host_service.dart';
+import 'package:baocode/workspace/workspace.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'fake_link_platform.dart';
+
+class _FakeBaoScreenHost extends BaoScreenHost {
+  _FakeBaoScreenHost({
+    this.permissions = const ScreenPermissions(
+      screen: true,
+      input: true,
+      platform: 'macos',
+    ),
+  }) : super.base();
+
+  ScreenPermissions permissions;
+  List<ScreenDisplay> displays = const [
+    ScreenDisplay(
+      id: 0,
+      name: 'Built-in Retina Display',
+      width: 1512,
+      height: 982,
+      scale: 2.0,
+      primary: true,
+    ),
+    ScreenDisplay(
+      id: 1,
+      name: 'Studio Display',
+      width: 2560,
+      height: 1440,
+      scale: 2.0,
+      x: 1512,
+      active: true,
+    ),
+  ];
+  String clipboardText = 'hello from desktop';
+
+  final StreamController<EncodedVideoFrame> framesController =
+      StreamController<EncodedVideoFrame>.broadcast();
+
+  final List<Map<String, Object?>> startCalls = [];
+  final List<Map<String, Object?>> updateCalls = [];
+  int stopCalls = 0;
+  final List<Uint8List> injectedInputs = [];
+  final List<ScreenPermissionKind> openedSettings = [];
+
+  @override
+  Stream<EncodedVideoFrame> get frames => framesController.stream;
+
+  @override
+  Future<ScreenPermissions> checkPermissions() async => permissions;
+
+  @override
+  Future<ScreenPermissions> requestPermissions({
+    bool screen = true,
+    bool input = false,
+  }) async => permissions;
+
+  @override
+  Future<bool> openPermissionSettings(ScreenPermissionKind kind) async {
+    openedSettings.add(kind);
+    return true;
+  }
+
+  @override
+  Future<List<ScreenDisplay>> listDisplays() async => displays;
+
+  @override
+  Future<ScreenCaptureResult> startCapture({
+    required int displayId,
+    required int maxWidth,
+    required int maxHeight,
+    required int fps,
+    required int bitrateKbps,
+  }) async {
+    startCalls.add({
+      'displayId': displayId,
+      'maxWidth': maxWidth,
+      'maxHeight': maxHeight,
+      'fps': fps,
+      'bitrateKbps': bitrateKbps,
+    });
+    return ScreenCaptureResult(ok: true, width: maxWidth, height: maxHeight);
+  }
+
+  @override
+  Future<bool> updateCapture({
+    int? displayId,
+    int? maxWidth,
+    int? maxHeight,
+    int? fps,
+    int? bitrateKbps,
+    bool? forceIdr,
+  }) async {
+    updateCalls.add({
+      'displayId': ?displayId,
+      'maxWidth': ?maxWidth,
+      'maxHeight': ?maxHeight,
+      'fps': ?fps,
+      'bitrateKbps': ?bitrateKbps,
+      'forceIdr': ?forceIdr,
+    });
+    return true;
+  }
+
+  @override
+  Future<void> stopCapture() async {
+    stopCalls++;
+  }
+
+  @override
+  Future<bool> injectInput(Uint8List payload) async {
+    injectedInputs.add(Uint8List.fromList(payload));
+    return true;
+  }
+
+  @override
+  Future<String?> readClipboard() async => clipboardText;
+
+  @override
+  Future<bool> writeClipboard(String text) async {
+    clipboardText = text;
+    return true;
+  }
+
+  @override
+  Future<void> dispose() async {
+    await framesController.close();
+  }
+}
+
+/// Wraps a [LinkConnection] so tests can pause `sendRaw` on server-accepted
+/// streams to verify `maxInFlight = 1` backpressure without unbounded queueing.
+class _GatedConnection implements LinkConnection {
+  _GatedConnection(this._inner);
+
+  final LinkConnection _inner;
+  Completer<void>? rawSendGate;
+
+  @override
+  String get remote => _inner.remote;
+
+  @override
+  Future<LinkStream> open() => _inner.open();
+
+  @override
+  Stream<LinkStream> get incoming =>
+      _inner.incoming.map((stream) => _GatedStream(stream, () => rawSendGate));
+
+  @override
+  Future<String> get closed => _inner.closed;
+
+  @override
+  bool get isClosed => _inner.isClosed;
+
+  @override
+  Future<LinkPath> path() => _inner.path();
+
+  @override
+  Stream<LinkPath> get paths => _inner.paths;
+
+  @override
+  void close([int code = 0]) => _inner.close(code);
+}
+
+class _GatedStream implements LinkStream {
+  _GatedStream(this._inner, this._gate);
+
+  final LinkStream _inner;
+  final Completer<void>? Function() _gate;
+
+  @override
+  Stream<Uint8List> get messages => _inner.messages;
+
+  @override
+  Future<void> send(Uint8List message) => _inner.send(message);
+
+  @override
+  Future<void> sendRaw(Uint8List message) async {
+    final gate = _gate();
+    if (gate != null && !gate.isCompleted) {
+      await gate.future;
+    }
+    await _inner.sendRaw(message);
+  }
+
+  @override
+  Future<void> finish() => _inner.finish();
+
+  @override
+  void reset() => _inner.reset();
+}
+
+Future<(LinkPeer, LinkPeer, MemoryLinkConnection, MemoryLinkConnection)>
+_peerPair({LinkPath path = const LinkPath(LinkPathKind.lan)}) async {
+  final (clientConn, serverConn) = MemoryLinkConnection.pair(
+    a: 'phone-1',
+    b: 'desktop-1',
+    path: path,
+  );
+  final acceptFuture = LinkPeer.accept(serverConn);
+  final clientPeer = await LinkPeer.connect(clientConn);
+  final serverPeer = await acceptFuture;
+  return (clientPeer, serverPeer, clientConn, serverConn);
+}
+
+EncodedVideoFrame _frame({
+  required bool idr,
+  int width = 720,
+  int height = 406,
+  int tsMs = 100,
+  List<int> nal = const [0, 0, 0, 1, 0x65, 1, 2, 3],
+}) => EncodedVideoFrame(
+  flags: idr
+      ? (EncodedVideoFrame.flagIdr | EncodedVideoFrame.flagHasSpsPps)
+      : 0,
+  width: width,
+  height: height,
+  tsMs: tsMs,
+  nalBytes: Uint8List.fromList(nal),
+);
+
+void main() {
+  test('rejects screenStream when allowView is disabled', () async {
+    final fakeHost = _FakeBaoScreenHost();
+    final service = ScreenHostService(host: fakeHost);
+    addTearDown(() async {
+      service.dispose();
+      await fakeHost.dispose();
+    });
+
+    final (client, server, _, _) = await _peerPair();
+    addTearDown(() async {
+      await client.close();
+      await server.close();
+    });
+
+    server.onChannel = (method, params, channel) =>
+        service.handleChannel(server, 'iPhone', params, channel);
+
+    await expectLater(
+      client.openChannel(LinkMethods.screenStream, {'mode': 'preview'}),
+      throwsA(
+        isA<LinkRemoteException>().having((e) => e.code, 'code', 'disabled'),
+      ),
+    );
+    expect(fakeHost.startCalls, isEmpty);
+    expect(service.activeBanner.value, isNull);
+  });
+
+  test('rejects screenStream with permissionRequired when OS screen permission is missing', () async {
+    final fakeHost = _FakeBaoScreenHost(
+      permissions: const ScreenPermissions(
+        screen: false,
+        input: false,
+        platform: 'macos',
+      ),
+    );
+    final service = ScreenHostService(host: fakeHost)..setAllowView(true);
+    addTearDown(() async {
+      service.dispose();
+      await fakeHost.dispose();
+    });
+
+    final (client, server, _, _) = await _peerPair();
+    addTearDown(() async {
+      await client.close();
+      await server.close();
+    });
+
+    server.onChannel = (method, params, channel) =>
+        service.handleChannel(server, 'iPhone', params, channel);
+
+    LinkRemoteException? caught;
+    try {
+      await client.openChannel(LinkMethods.screenStream, {'mode': 'preview'});
+    } on LinkRemoteException catch (e) {
+      caught = e;
+    }
+    expect(caught, isNotNull);
+    expect(caught!.code, 'permissionRequired');
+    final decoded = jsonDecode(caught.message) as Map<String, Object?>;
+    expect(decoded['screen'], isFalse);
+    expect(decoded['input'], isFalse);
+    expect(decoded['platform'], 'macos');
+    expect(fakeHost.startCalls, isEmpty);
+  });
+
+  test('picks active display, streams frames, and reconfigures preview -> control seamlessly', () async {
+    final fakeHost = _FakeBaoScreenHost();
+    final service = ScreenHostService(host: fakeHost)
+      ..configure(allowView: true, allowControl: true);
+    addTearDown(() async {
+      service.dispose();
+      await fakeHost.dispose();
+    });
+
+    final (client, server, _, _) = await _peerPair();
+    addTearDown(() async {
+      await client.close();
+      await server.close();
+    });
+
+    server.onChannel = (method, params, channel) =>
+        service.handleChannel(server, 'Leo iPhone', params, channel);
+
+    final channel = await client.openChannel(LinkMethods.screenStream, {
+      'mode': 'preview',
+      'display': 'active',
+    });
+    expect(channel.handshake['ok'], isTrue);
+    expect(channel.handshake['codec'], 'h264');
+    expect(channel.handshake['canControl'], isTrue);
+    expect(channel.handshake['activeDisplay'], 1); // Studio Display (active)
+
+    // Banner shows viewing (preview mode), not controlling yet.
+    expect(service.activeBanner.value?.deviceName, 'Leo iPhone');
+    expect(service.activeBanner.value?.displayName, 'Studio Display');
+    expect(service.activeBanner.value?.controlling, isFalse);
+
+    final received = <ScreenPacket>[];
+    final sub = channel.incoming.listen(
+      (bytes) => received.add(ScreenProtocol.decode(bytes)),
+    );
+    addTearDown(sub.cancel);
+
+    await pumpEventQueue();
+    expect(received.whereType<StatusJsonPacket>(), hasLength(1));
+    expect(
+      received.whereType<StatusJsonPacket>().first.status.mode,
+      ScreenMode.preview,
+    );
+
+    // Emit a preview video frame.
+    fakeHost.framesController.add(_frame(idr: true, tsMs: 42));
+    await pumpEventQueue();
+    final videoPackets = received.whereType<VideoFramePacket>().toList();
+    expect(videoPackets, hasLength(1));
+    expect(videoPackets.first.displayId, 1);
+    expect(videoPackets.first.isIdr, isTrue);
+    expect(videoPackets.first.isControlMode, isFalse);
+
+    // Seamlessly upgrade preview -> control and switch display to 0.
+    await channel.sendRaw(
+      ScreenProtocol.encode(
+        const StreamConfigPacket(
+          config: ScreenStreamConfig(
+            mode: ScreenMode.control,
+            displayId: 0,
+            forceIdr: true,
+          ),
+        ),
+      ),
+    );
+    await pumpEventQueue();
+
+    expect(fakeHost.updateCalls, isNotEmpty);
+    final lastUpdate = fakeHost.updateCalls.last;
+    expect(lastUpdate['displayId'], 0);
+    expect(lastUpdate['maxWidth'], ScreenStreamProfile.controlLan.maxWidth);
+    expect(lastUpdate['fps'], ScreenStreamProfile.controlLan.fps);
+    expect(lastUpdate['forceIdr'], isTrue);
+
+    expect(service.activeBanner.value?.controlling, isTrue);
+    expect(service.activeBanner.value?.displayName, 'Built-in Retina Display');
+
+    // Control-mode frame carries control flag and updated displayId.
+    fakeHost.framesController.add(
+      _frame(idr: true, width: 1920, height: 1200, tsMs: 84),
+    );
+    await pumpEventQueue();
+    final controlFrame = received.whereType<VideoFramePacket>().last;
+    expect(controlFrame.isControlMode, isTrue);
+    expect(controlFrame.displayId, 0);
+
+    // Updated StatusJsonPacket sent after reconfigure.
+    final statuses = received.whereType<StatusJsonPacket>().toList();
+    expect(statuses.length, greaterThanOrEqualTo(2));
+    expect(statuses.last.status.mode, ScreenMode.control);
+    expect(statuses.last.status.activeDisplay, 0);
+  });
+
+  test(
+    'blocks input when allowControl=false and injects when allowed',
+    () async {
+      final fakeHost = _FakeBaoScreenHost();
+      final service = ScreenHostService(host: fakeHost)
+        ..configure(allowView: true, allowControl: false);
+      addTearDown(() async {
+        service.dispose();
+        await fakeHost.dispose();
+      });
+
+      final (client, server, _, _) = await _peerPair();
+      addTearDown(() async {
+        await client.close();
+        await server.close();
+      });
+
+      server.onChannel = (method, params, channel) =>
+          service.handleChannel(server, 'iPhone', params, channel);
+
+      final channel = await client.openChannel(LinkMethods.screenStream, {
+        'mode': 'control',
+      });
+      expect(channel.handshake['canControl'], isFalse);
+      expect(service.activeBanner.value?.controlling, isFalse);
+
+      const click = PointerButtonEvent(
+        displayId: 1,
+        button: ScreenPointerButton.left,
+        down: true,
+        x: 0.5,
+        y: 0.5,
+      );
+      await channel.sendRaw(
+        ScreenProtocol.encode(const InputEventPacket(event: click)),
+      );
+      await pumpEventQueue();
+      expect(fakeHost.injectedInputs, isEmpty);
+
+      // Enable control dynamically -> banner updates & input is now injected.
+      service.setAllowControl(true);
+      await pumpEventQueue();
+      expect(service.activeBanner.value?.controlling, isTrue);
+
+      const textEvent = UnicodeTextEvent(text: '你好');
+      await channel.sendRaw(
+        ScreenProtocol.encode(const InputEventPacket(event: textEvent)),
+      );
+      await pumpEventQueue();
+      expect(fakeHost.injectedInputs, hasLength(1));
+      expect(fakeHost.injectedInputs.single, textEvent.toNativePayload());
+
+      // Disable control dynamically -> subsequent inputs blocked again.
+      service.setAllowControl(false);
+      await pumpEventQueue();
+      expect(service.activeBanner.value?.controlling, isFalse);
+
+      await channel.sendRaw(
+        ScreenProtocol.encode(const InputEventPacket(event: click)),
+      );
+      await pumpEventQueue();
+      expect(fakeHost.injectedInputs, hasLength(1));
+    },
+  );
+
+  test(
+    'stopAll disconnects cleanly, stops capture, and clears banner',
+    () async {
+      final fakeHost = _FakeBaoScreenHost();
+      final service = ScreenHostService(host: fakeHost)..setAllowView(true);
+      addTearDown(() async {
+        service.dispose();
+        await fakeHost.dispose();
+      });
+
+      final (client, server, _, _) = await _peerPair();
+      addTearDown(() async {
+        await client.close();
+        await server.close();
+      });
+
+      server.onChannel = (method, params, channel) =>
+          service.handleChannel(server, 'iPhone', params, channel);
+
+      final channel = await client.openChannel(LinkMethods.screenStream, {
+        'mode': 'preview',
+      });
+      final sub = channel.incoming.listen((_) {}, onError: (Object _) {});
+      addTearDown(sub.cancel);
+      expect(service.isActive, isTrue);
+      expect(service.capability().viewing, isTrue);
+      expect(service.activeBanner.value, isNotNull);
+
+      await service.stopAll();
+      await channel.done.timeout(const Duration(seconds: 2));
+
+      expect(channel.isClosed, isTrue);
+      expect(fakeHost.stopCalls, 1);
+      expect(service.isActive, isFalse);
+      expect(service.capability().viewing, isFalse);
+      expect(service.activeBanner.value, isNull);
+    },
+  );
+
+  test('single active stream owner replaces previous viewer cleanly', () async {
+    final fakeHost = _FakeBaoScreenHost();
+    final service = ScreenHostService(host: fakeHost)..setAllowView(true);
+    addTearDown(() async {
+      service.dispose();
+      await fakeHost.dispose();
+    });
+
+    final (client1, server1, _, _) = await _peerPair();
+    final (client2, server2, _, _) = await _peerPair();
+    addTearDown(() async {
+      await client1.close();
+      await server1.close();
+      await client2.close();
+      await server2.close();
+    });
+
+    server1.onChannel = (method, params, channel) =>
+        service.handleChannel(server1, 'Phone 1', params, channel);
+    server2.onChannel = (method, params, channel) =>
+        service.handleChannel(server2, 'Phone 2', params, channel);
+
+    final ch1 = await client1.openChannel(LinkMethods.screenStream, {
+      'mode': 'preview',
+    });
+    final sub1 = ch1.incoming.listen((_) {}, onError: (Object _) {});
+    addTearDown(sub1.cancel);
+    expect(service.activeBanner.value?.deviceName, 'Phone 1');
+
+    final ch2 = await client2.openChannel(LinkMethods.screenStream, {
+      'mode': 'preview',
+    });
+    final sub2 = ch2.incoming.listen((_) {}, onError: (Object _) {});
+    addTearDown(sub2.cancel);
+
+    await ch1.done.timeout(const Duration(seconds: 2));
+    expect(ch1.isClosed, isTrue);
+    expect(ch2.isClosed, isFalse);
+    expect(fakeHost.stopCalls, 1);
+    expect(fakeHost.startCalls, hasLength(2));
+    expect(service.activeBanner.value?.deviceName, 'Phone 2');
+  });
+
+  test(
+    'adapts bitrate/fps dynamically when connection path switches lan -> relay',
+    () async {
+      final fakeHost = _FakeBaoScreenHost();
+      final service = ScreenHostService(host: fakeHost)..setAllowView(true);
+      addTearDown(() async {
+        service.dispose();
+        await fakeHost.dispose();
+      });
+
+      final (client, server, clientConn, _) = await _peerPair(
+        path: const LinkPath(LinkPathKind.lan),
+      );
+      addTearDown(() async {
+        await client.close();
+        await server.close();
+      });
+
+      server.onChannel = (method, params, channel) =>
+          service.handleChannel(server, 'iPhone', params, channel);
+
+      await client.openChannel(LinkMethods.screenStream, {'mode': 'control'});
+      expect(fakeHost.startCalls.single['bitrateKbps'], 6000);
+      expect(fakeHost.startCalls.single['fps'], 60);
+
+      await pumpEventQueue();
+      clientConn.setPath(const LinkPath(LinkPathKind.relay));
+      await pumpEventQueue();
+
+      expect(fakeHost.updateCalls, isNotEmpty);
+      expect(fakeHost.updateCalls.last['bitrateKbps'], 1500);
+      expect(fakeHost.updateCalls.last['fps'], 24);
+    },
+  );
+
+  test(
+    'backpressure drops busy frames and recovers via IDR without stalling',
+    () async {
+      final fakeHost = _FakeBaoScreenHost();
+      final service = ScreenHostService(host: fakeHost)..setAllowView(true);
+      addTearDown(() async {
+        service.dispose();
+        await fakeHost.dispose();
+      });
+
+      final (clientConn, serverRawConn) = MemoryLinkConnection.pair(
+        a: 'phone-1',
+        b: 'desktop-1',
+      );
+      final gatedServerConn = _GatedConnection(serverRawConn);
+      final acceptFuture = LinkPeer.accept(gatedServerConn);
+      final client = await LinkPeer.connect(clientConn);
+      final server = await acceptFuture;
+      addTearDown(() async {
+        await client.close();
+        await server.close();
+      });
+
+      server.onChannel = (method, params, channel) =>
+          service.handleChannel(server, 'iPhone', params, channel);
+
+      final channel = await client.openChannel(LinkMethods.screenStream, {
+        'mode': 'preview',
+      });
+
+      final received = <ScreenPacket>[];
+      final sub = channel.incoming.listen(
+        (bytes) => received.add(ScreenProtocol.decode(bytes)),
+      );
+      addTearDown(sub.cancel);
+      await pumpEventQueue(); // Drain initial StatusJsonPacket.
+
+      // Hold the sendRaw gate so frame 1 stays in flight.
+      final gate = Completer<void>();
+      gatedServerConn.rawSendGate = gate;
+
+      fakeHost.framesController.add(_frame(idr: true, tsMs: 1));
+      // These 3 P-frames arrive while frame 1 is still in flight -> dropped!
+      fakeHost.framesController.add(_frame(idr: false, tsMs: 2));
+      fakeHost.framesController.add(_frame(idr: false, tsMs: 3));
+      fakeHost.framesController.add(_frame(idr: false, tsMs: 4));
+      await pumpEventQueue();
+
+      expect(received.whereType<VideoFramePacket>(), isEmpty);
+
+      // Release gate -> frame 1 finishes and triggers forceIdr recovery.
+      gatedServerConn.rawSendGate = null;
+      gate.complete();
+      await pumpEventQueue();
+
+      expect(received.whereType<VideoFramePacket>(), hasLength(1));
+      expect(received.whereType<VideoFramePacket>().first.tsMs, 1);
+      expect(
+        fakeHost.updateCalls.any((call) => call['forceIdr'] == true),
+        isTrue,
+      );
+
+      // Non-IDR frame while awaiting IDR is dropped.
+      fakeHost.framesController.add(_frame(idr: false, tsMs: 5));
+      await pumpEventQueue();
+      expect(received.whereType<VideoFramePacket>(), hasLength(1));
+
+      // Fresh IDR frame resumes stream cleanly.
+      fakeHost.framesController.add(_frame(idr: true, tsMs: 6));
+      await pumpEventQueue();
+      final videos = received.whereType<VideoFramePacket>().toList();
+      expect(videos, hasLength(2));
+      expect(videos.last.tsMs, 6);
+    },
+  );
+
+  test('LinkHost persists toggles, broadcasts LinkState.screen, and handles screen RPCs', () async {
+    final platform = FakeLinkPlatform();
+    final fakeScreen = _FakeBaoScreenHost();
+    final screenService = ScreenHostService(host: fakeScreen);
+    final host = LinkHost(
+      workspace: Workspace.mock(),
+      platform: platform,
+      screenHost: screenService,
+    );
+    addTearDown(() async {
+      host.dispose();
+      screenService.dispose();
+      await fakeScreen.dispose();
+    });
+
+    await host.load();
+    expect(host.allowScreenView, isFalse);
+    expect(host.allowScreenControl, isFalse);
+
+    // Pair a phone.
+    final offer = (await host.beginPairing())!;
+    final phone = LinkIdentity.generate();
+    final conn = await platform.phone(phone).connect(offer.address);
+    final peer = await LinkPeer.connect(conn);
+    addTearDown(peer.close);
+    await peer.call(LinkMethods.hello, {
+      'name': 'Test iPhone',
+      'system': 'iOS 26',
+      'token': encodeKey(offer.token),
+    });
+    await peer.call(LinkMethods.confirm);
+
+    // Initial state reports screen disabled.
+    final initialState = LinkState.fromJson(
+      (await peer.call(LinkMethods.state))! as Map<String, Object?>,
+    );
+    expect(initialState.screen?.enabled, isFalse);
+    expect(initialState.screen?.canControl, isFalse);
+
+    // Enabling allowScreenControl while allowScreenView is false stays false.
+    host.setAllowScreenControl(true);
+    expect(host.allowScreenControl, isFalse);
+
+    // Listen for state broadcast when toggles change.
+    final stateEvents = <LinkState>[];
+    final eventSub = peer.events.listen((event) {
+      if (event.name == LinkEvents.state &&
+          event.data is Map<String, Object?>) {
+        stateEvents.add(
+          LinkState.fromJson(event.data! as Map<String, Object?>),
+        );
+      }
+    });
+    addTearDown(eventSub.cancel);
+
+    host.setAllowScreenView(true);
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    expect(host.allowScreenView, isTrue);
+    expect(platform.kept['allowScreenView'], isTrue);
+    expect(stateEvents, isNotEmpty);
+    expect(stateEvents.last.screen?.enabled, isTrue);
+    expect(stateEvents.last.screen?.canControl, isFalse);
+
+    // Screen status RPC works.
+    final status =
+        (await peer.call(LinkMethods.screenStatus))! as Map<String, Object?>;
+    expect(status['enabled'], isTrue);
+    expect(status['canControl'], isFalse);
+    expect(status['displays'], hasLength(2));
+
+    // Clipboard read works when view is allowed; write rejected until control is enabled.
+    final read =
+        (await peer.call(LinkMethods.screenClipboardRead))!
+            as Map<String, Object?>;
+    expect(read['text'], 'hello from desktop');
+
+    await expectLater(
+      peer.call(LinkMethods.screenClipboardWrite, {'text': 'from phone'}),
+      throwsA(
+        isA<LinkRemoteException>().having((e) => e.code, 'code', 'disabled'),
+      ),
+    );
+
+    // Enable control -> writeClipboard + paste injects Shortcut.paste!
+    host.setAllowScreenControl(true);
+    await pumpEventQueue();
+    expect(host.allowScreenControl, isTrue);
+    expect(platform.kept['allowScreenControl'], isTrue);
+
+    final wrote =
+        (await peer.call(LinkMethods.screenClipboardWrite, {
+              'text': 'pasted from phone',
+              'paste': true,
+            }))!
+            as Map<String, Object?>;
+    expect(wrote['ok'], isTrue);
+    expect(fakeScreen.clipboardText, 'pasted from phone');
+    expect(fakeScreen.injectedInputs, hasLength(1));
+    expect(
+      ScreenInputEvent.fromNativePayload(fakeScreen.injectedInputs.single),
+      const ShortcutEvent(shortcut: ScreenShortcut.paste),
+    );
+
+    // Reloading a second LinkHost restores persisted toggles.
+    final reloadedService = ScreenHostService(host: fakeScreen);
+    final reloaded = LinkHost(
+      workspace: Workspace.mock(),
+      platform: platform,
+      screenHost: reloadedService,
+    );
+    addTearDown(() {
+      reloaded.dispose();
+      reloadedService.dispose();
+    });
+    await reloaded.load();
+    expect(reloaded.allowScreenView, isTrue);
+    expect(reloaded.allowScreenControl, isTrue);
+  });
+}

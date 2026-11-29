@@ -206,6 +206,17 @@ class _IrohLinkStream implements LinkStream {
   }
 
   @override
+  Future<void> sendRaw(Uint8List message) async {
+    try {
+      await _stream.sendRaw(message);
+    } on IrohClosedException catch (error) {
+      throw LinkClosedException(error.reason);
+    } on IrohException catch (error) {
+      throw LinkClosedException(error.message);
+    }
+  }
+
+  @override
   Future<void> finish() async {
     await _stream.finish();
     _sent = true;

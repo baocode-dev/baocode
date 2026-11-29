@@ -1,0 +1,721 @@
+#include "bao_screen_plugin.h"
+
+#include <shellapi.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+
+#include "mf_h264_encoder.h"
+
+namespace bao_screen {
+
+namespace {
+
+constexpr char kControlChannelName[] = "dev.baocode.bao_screen/control";
+constexpr char kEncodedFramesChannelName[] =
+    "dev.baocode.bao_screen/encoded_frames";
+constexpr char kDecodeFrameChannelName[] =
+    "dev.baocode.bao_screen/decode_frame";
+
+constexpr UINT kWmDrainEncodedFrames = WM_APP + 0x201;
+constexpr wchar_t kMsgWindowClassName[] = L"BaoScreenMsgWindowClass";
+constexpr size_t kMaxPendingFrames = 4;
+
+int32_t GetIntArg(const flutter::EncodableMap& map,
+                  const char* key,
+                  int32_t fallback) {
+  auto it = map.find(flutter::EncodableValue(key));
+  if (it == map.end()) return fallback;
+  if (const auto* v32 = std::get_if<int32_t>(&it->second)) {
+    return *v32;
+  }
+  if (const auto* v64 = std::get_if<int64_t>(&it->second)) {
+    return static_cast<int32_t>(*v64);
+  }
+  return fallback;
+}
+
+bool HasKey(const flutter::EncodableMap& map, const char* key) {
+  auto it = map.find(flutter::EncodableValue(key));
+  return it != map.end() && !it->second.IsNull();
+}
+
+bool GetBoolArg(const flutter::EncodableMap& map,
+                const char* key,
+                bool fallback) {
+  auto it = map.find(flutter::EncodableValue(key));
+  if (it == map.end()) return fallback;
+  if (const auto* b = std::get_if<bool>(&it->second)) {
+    return *b;
+  }
+  return fallback;
+}
+
+std::string GetStringArg(const flutter::EncodableMap& map,
+                         const char* key,
+                         const std::string& fallback) {
+  auto it = map.find(flutter::EncodableValue(key));
+  if (it == map.end()) return fallback;
+  if (const auto* s = std::get_if<std::string>(&it->second)) {
+    return *s;
+  }
+  return fallback;
+}
+
+uint16_t ReadU16LE(const uint8_t* p) {
+  return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+}
+
+uint32_t ReadU32LE(const uint8_t* p) {
+  return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+         (static_cast<uint32_t>(p[2]) << 16) |
+         (static_cast<uint32_t>(p[3]) << 24);
+}
+
+void WriteU16LE(uint8_t* p, uint16_t v) {
+  p[0] = static_cast<uint8_t>(v & 0xFF);
+  p[1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+}
+
+void WriteU32LE(uint8_t* p, uint32_t v) {
+  p[0] = static_cast<uint8_t>(v & 0xFF);
+  p[1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+  p[2] = static_cast<uint8_t>((v >> 16) & 0xFF);
+  p[3] = static_cast<uint8_t>((v >> 24) & 0xFF);
+}
+
+flutter::EncodableMap MakePermissionsMap() {
+  flutter::EncodableMap m;
+  m[flutter::EncodableValue("screen")] = flutter::EncodableValue(true);
+  m[flutter::EncodableValue("input")] = flutter::EncodableValue(true);
+  m[flutter::EncodableValue("platform")] = flutter::EncodableValue("windows");
+  return m;
+}
+
+}  // namespace
+
+void BaoScreenPlugin::RegisterWithRegistrar(
+    flutter::PluginRegistrarWindows* registrar) {
+  auto plugin = std::make_unique<BaoScreenPlugin>(registrar);
+  registrar->AddPlugin(std::move(plugin));
+}
+
+BaoScreenPlugin::BaoScreenPlugin(flutter::PluginRegistrarWindows* registrar)
+    : registrar_(registrar), messenger_(registrar->messenger()) {
+  CreateMessageWindow();
+
+  control_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          messenger_, kControlChannelName,
+          &flutter::StandardMethodCodec::GetInstance());
+
+  control_channel_->SetMethodCallHandler(
+      [this](const auto& call, auto result) {
+        HandleMethodCall(call, std::move(result));
+      });
+
+  messenger_->SetMessageHandler(
+      kDecodeFrameChannelName,
+      [this](const uint8_t* message, size_t message_size,
+             flutter::BinaryReply reply) {
+        HandleDecodeFrameMessage(message, message_size, std::move(reply));
+      });
+}
+
+BaoScreenPlugin::~BaoScreenPlugin() {
+  StopCaptureInternal();
+
+  if (messenger_) {
+    messenger_->SetMessageHandler(kDecodeFrameChannelName, nullptr);
+  }
+  if (control_channel_) {
+    control_channel_->SetMethodCallHandler(nullptr);
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(viewers_mutex_);
+    for (auto& kv : viewers_) {
+      if (kv.second) {
+        kv.second->Dispose();
+      }
+    }
+    viewers_.clear();
+  }
+
+  DestroyMessageWindow();
+}
+
+HWND BaoScreenPlugin::GetFlutterViewHwnd() const {
+  if (!registrar_) return nullptr;
+  flutter::FlutterView* view = registrar_->GetView();
+  if (!view) return nullptr;
+  return view->GetNativeWindow();
+}
+
+bool BaoScreenPlugin::CreateMessageWindow() {
+  HINSTANCE hinst = GetModuleHandleW(nullptr);
+  WNDCLASSEXW wc = {};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = &BaoScreenPlugin::MessageWndProc;
+  wc.hInstance = hinst;
+  wc.lpszClassName = kMsgWindowClassName;
+  RegisterClassExW(&wc);
+
+  msg_hwnd_ = CreateWindowExW(0, kMsgWindowClassName, L"", 0, 0, 0, 0, 0,
+                              HWND_MESSAGE, nullptr, hinst, this);
+  return msg_hwnd_ != nullptr;
+}
+
+void BaoScreenPlugin::DestroyMessageWindow() {
+  if (msg_hwnd_) {
+    DestroyWindow(msg_hwnd_);
+    msg_hwnd_ = nullptr;
+  }
+}
+
+LRESULT CALLBACK BaoScreenPlugin::MessageWndProc(HWND hwnd,
+                                                 UINT msg,
+                                                 WPARAM wparam,
+                                                 LPARAM lparam) {
+  if (msg == WM_NCCREATE) {
+    auto* cs = reinterpret_cast<CREATESTRUCTW*>(lparam);
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA,
+                      reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+  }
+
+  auto* self = reinterpret_cast<BaoScreenPlugin*>(
+      GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  if (self && msg == kWmDrainEncodedFrames) {
+    self->DrainEncodedFramesOnUiThread();
+    return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+void BaoScreenPlugin::PostEncodedFrameToUiThread(std::vector<uint8_t> packet,
+                                                 bool is_idr) {
+  bool should_post = false;
+  {
+    std::lock_guard<std::mutex> lock(queue_mutex_);
+    if (pending_frames_.size() >= kMaxPendingFrames) {
+      if (is_idr) {
+        pending_frames_.clear();
+      } else {
+        // Drop stale non-IDR frame under UI thread backpressure.
+        return;
+      }
+    }
+    should_post = pending_frames_.empty();
+    pending_frames_.push_back(std::move(packet));
+  }
+  if (should_post && msg_hwnd_) {
+    PostMessageW(msg_hwnd_, kWmDrainEncodedFrames, 0, 0);
+  }
+}
+
+void BaoScreenPlugin::DrainEncodedFramesOnUiThread() {
+  std::deque<std::vector<uint8_t>> batch;
+  {
+    std::lock_guard<std::mutex> lock(queue_mutex_);
+    batch.swap(pending_frames_);
+  }
+  if (!messenger_) return;
+  for (const auto& pkt : batch) {
+    if (!pkt.empty()) {
+      messenger_->Send(kEncodedFramesChannelName, pkt.data(), pkt.size());
+    }
+  }
+}
+
+void BaoScreenPlugin::HandleDecodeFrameMessage(const uint8_t* message,
+                                               size_t message_size,
+                                               flutter::BinaryReply reply) {
+  // Header: [viewerId:u32][flags:u8][width:u16][height:u16][tsMs:u32][nal...]
+  if (message && message_size > 13) {
+    const uint32_t viewer_id = ReadU32LE(message);
+    const uint8_t flags = message[4];
+    const uint16_t width = ReadU16LE(message + 5);
+    const uint16_t height = ReadU16LE(message + 7);
+    const uint32_t ts_ms = ReadU32LE(message + 9);
+
+    MfH264Viewer* viewer = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(viewers_mutex_);
+      auto it = viewers_.find(viewer_id);
+      if (it != viewers_.end()) {
+        viewer = it->second.get();
+      }
+    }
+    if (viewer) {
+      viewer->DecodeFrame(message + 13, message_size - 13, flags, width, height,
+                          ts_ms);
+    }
+  }
+  if (reply) {
+    reply(nullptr, 0);
+  }
+}
+
+bool BaoScreenPlugin::StartCaptureInternal(const CaptureConfig& cfg,
+                                           int32_t* out_width,
+                                           int32_t* out_height,
+                                           std::string* error_out) {
+  StopCaptureInternal();
+
+  auto displays = EnumerateDisplays(GetFlutterViewHwnd());
+  {
+    std::lock_guard<std::mutex> lock(displays_mutex_);
+    cached_displays_ = displays;
+  }
+  if (displays.empty()) {
+    if (error_out) *error_out = "No displays available";
+    return false;
+  }
+
+  const WinDisplayInfo* target = nullptr;
+  if (cfg.display_id > 0) {
+    for (const auto& d : displays) {
+      if (d.id == cfg.display_id) {
+        target = &d;
+        break;
+      }
+    }
+  }
+  if (!target) {
+    for (const auto& d : displays) {
+      if (d.active) {
+        target = &d;
+        break;
+      }
+    }
+  }
+  if (!target) {
+    target = &displays[0];
+  }
+
+  // Probe capture dimensions synchronously so startCapture returns accurate
+  // width/height immediately.
+  int32_t w = target->width;
+  int32_t h = target->height;
+  if (cfg.max_width > 0 && cfg.max_height > 0 &&
+      (w > cfg.max_width || h > cfg.max_height)) {
+    const double sx = static_cast<double>(cfg.max_width) / static_cast<double>(w);
+    const double sy =
+        static_cast<double>(cfg.max_height) / static_cast<double>(h);
+    const double s = std::min(sx, sy);
+    w = static_cast<int32_t>(std::lround(static_cast<double>(w) * s));
+    h = static_cast<int32_t>(std::lround(static_cast<double>(h) * s));
+  }
+  w = std::max<int32_t>(2, w & ~1);
+  h = std::max<int32_t>(2, h & ~1);
+
+  *out_width = w;
+  *out_height = h;
+
+  CaptureConfig resolved = cfg;
+  resolved.display_id = target->id;
+  resolved.fps = std::clamp<int32_t>(cfg.fps, 1, 60);
+  resolved.bitrate_kbps = std::clamp<int32_t>(cfg.bitrate_kbps, 150, 20000);
+
+  active_config_ = resolved;
+  target_fps_.store(resolved.fps);
+  target_bitrate_kbps_.store(resolved.bitrate_kbps);
+  bitrate_dirty_.store(false);
+  force_idr_.store(true);
+  capture_running_.store(true);
+
+  const uint32_t adapter_idx = target->adapter_index;
+  const uint32_t output_idx = target->output_index;
+
+  std::lock_guard<std::mutex> lock(capture_mutex_);
+  capture_thread_ = std::thread([this, resolved, adapter_idx, output_idx]() {
+    CaptureLoop(resolved, adapter_idx, output_idx);
+  });
+  return true;
+}
+
+void BaoScreenPlugin::StopCaptureInternal() {
+  capture_running_.store(false);
+  std::thread to_join;
+  {
+    std::lock_guard<std::mutex> lock(capture_mutex_);
+    if (capture_thread_.joinable()) {
+      to_join = std::move(capture_thread_);
+    }
+  }
+  if (to_join.joinable()) {
+    to_join.join();
+  }
+  std::lock_guard<std::mutex> qlock(queue_mutex_);
+  pending_frames_.clear();
+}
+
+void BaoScreenPlugin::CaptureLoop(CaptureConfig cfg,
+                                  uint32_t adapter_index,
+                                  uint32_t output_index) {
+  CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  struct CoGuard {
+    ~CoGuard() { CoUninitialize(); }
+  } co_guard;
+
+  DxgiCapture capture;
+  MfH264Encoder encoder;
+  std::vector<uint8_t> nv12_buf;
+  std::vector<uint8_t> annexb_buf;
+
+  const auto start_tp = std::chrono::steady_clock::now();
+
+  while (capture_running_.load()) {
+    std::string err;
+    if (!capture.Initialize(adapter_index, output_index, cfg.max_width,
+                            cfg.max_height, &err)) {
+      // Wait briefly before retrying (e.g. during UAC/lock screen transition).
+      for (int i = 0; i < 20 && capture_running_.load(); ++i) {
+        Sleep(25);
+      }
+      continue;
+    }
+
+    const int32_t enc_w = capture.output_width();
+    const int32_t enc_h = capture.output_height();
+    if (!encoder.Initialize(enc_w, enc_h, target_fps_.load(),
+                            target_bitrate_kbps_.load(), &err)) {
+      capture.Shutdown();
+      for (int i = 0; i < 20 && capture_running_.load(); ++i) {
+        Sleep(25);
+      }
+      continue;
+    }
+    force_idr_.store(true);
+
+    auto last_frame_tp = std::chrono::steady_clock::now() -
+                         std::chrono::seconds(1);
+
+    while (capture_running_.load()) {
+      const int32_t fps = std::clamp<int32_t>(target_fps_.load(), 1, 60);
+      const auto frame_interval = std::chrono::milliseconds(1000 / fps);
+      const auto now = std::chrono::steady_clock::now();
+      if (now - last_frame_tp < frame_interval) {
+        const auto wait_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                frame_interval - (now - last_frame_tp))
+                .count();
+        if (wait_ms > 0) {
+          Sleep(static_cast<DWORD>(std::min<int64_t>(wait_ms, 50)));
+        }
+        continue;
+      }
+
+      if (bitrate_dirty_.exchange(false)) {
+        encoder.SetBitrate(target_bitrate_kbps_.load());
+      }
+
+      bool had_update = false;
+      bool access_lost = false;
+      const uint32_t timeout_ms =
+          static_cast<uint32_t>(std::clamp<int32_t>(1000 / fps, 16, 100));
+      if (!capture.AcquireFrameNV12(timeout_ms, &nv12_buf, &had_update,
+                                    &access_lost, &err)) {
+        if (access_lost) {
+          break;  // Break inner loop to cleanly recreate DXGI duplication.
+        }
+        Sleep(50);
+        continue;
+      }
+
+      if (!had_update) {
+        // Static desktop: emit nothing unless an IDR was explicitly requested
+        // and we have a cached NV12 frame to re-encode.
+        if (!force_idr_.load() || nv12_buf.empty()) {
+          continue;
+        }
+      }
+
+      last_frame_tp = std::chrono::steady_clock::now();
+      const uint32_t ts_ms = static_cast<uint32_t>(
+          std::chrono::duration_cast<std::chrono::milliseconds>(
+              last_frame_tp - start_tp)
+              .count());
+
+      const bool want_idr = force_idr_.exchange(false);
+      bool is_idr = false;
+      bool has_sps_pps = false;
+      if (!encoder.EncodeNV12(nv12_buf.data(), nv12_buf.size(), ts_ms, want_idr,
+                              &annexb_buf, &is_idr, &has_sps_pps, &err)) {
+        break;  // Re-initialize encoder/capture on error.
+      }
+      if (annexb_buf.empty()) {
+        continue;
+      }
+
+      // BinaryChannel payload:
+      // [flags:u8][width:u16][height:u16][tsMs:u32][annexBH264Bytes...]
+      std::vector<uint8_t> packet(9 + annexb_buf.size());
+      uint8_t flags = 0;
+      if (is_idr) flags |= 0x01;
+      if (has_sps_pps) flags |= 0x02;
+      packet[0] = flags;
+      WriteU16LE(packet.data() + 1, static_cast<uint16_t>(enc_w));
+      WriteU16LE(packet.data() + 3, static_cast<uint16_t>(enc_h));
+      WriteU32LE(packet.data() + 5, ts_ms);
+      std::memcpy(packet.data() + 9, annexb_buf.data(), annexb_buf.size());
+
+      PostEncodedFrameToUiThread(std::move(packet), is_idr);
+    }
+
+    encoder.Shutdown();
+    capture.Shutdown();
+  }
+}
+
+void BaoScreenPlugin::HandleMethodCall(
+    const flutter::MethodCall<flutter::EncodableValue>& method_call,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  const std::string& method = method_call.method_name();
+
+  if (method == "checkPermissions" || method == "requestPermissions") {
+    result->Success(flutter::EncodableValue(MakePermissionsMap()));
+    return;
+  }
+
+  if (method == "openPermissionSettings") {
+    ShellExecuteW(nullptr, L"open", L"ms-settings:privacy", nullptr, nullptr,
+                  SW_SHOWNORMAL);
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "listDisplays") {
+    auto displays = EnumerateDisplays(GetFlutterViewHwnd());
+    {
+      std::lock_guard<std::mutex> lock(displays_mutex_);
+      cached_displays_ = displays;
+    }
+    flutter::EncodableList list;
+    list.reserve(displays.size());
+    for (const auto& d : displays) {
+      flutter::EncodableMap item;
+      item[flutter::EncodableValue("id")] = flutter::EncodableValue(d.id);
+      item[flutter::EncodableValue("name")] = flutter::EncodableValue(d.name);
+      item[flutter::EncodableValue("width")] = flutter::EncodableValue(d.width);
+      item[flutter::EncodableValue("height")] =
+          flutter::EncodableValue(d.height);
+      item[flutter::EncodableValue("scale")] = flutter::EncodableValue(d.scale);
+      item[flutter::EncodableValue("x")] = flutter::EncodableValue(d.x);
+      item[flutter::EncodableValue("y")] = flutter::EncodableValue(d.y);
+      item[flutter::EncodableValue("primary")] =
+          flutter::EncodableValue(d.primary);
+      item[flutter::EncodableValue("active")] =
+          flutter::EncodableValue(d.active);
+      list.push_back(flutter::EncodableValue(std::move(item)));
+    }
+    result->Success(flutter::EncodableValue(std::move(list)));
+    return;
+  }
+
+  if (method == "startCapture") {
+    CaptureConfig cfg;
+    if (const auto* args =
+            std::get_if<flutter::EncodableMap>(method_call.arguments())) {
+      cfg.display_id = GetIntArg(*args, "displayId", 0);
+      cfg.max_width = GetIntArg(*args, "maxWidth", 1280);
+      cfg.max_height = GetIntArg(*args, "maxHeight", 720);
+      cfg.fps = GetIntArg(*args, "fps", 15);
+      cfg.bitrate_kbps = GetIntArg(*args, "bitrateKbps", 1500);
+    }
+
+    int32_t out_w = 0;
+    int32_t out_h = 0;
+    std::string err;
+    const bool ok = StartCaptureInternal(cfg, &out_w, &out_h, &err);
+
+    flutter::EncodableMap resp;
+    resp[flutter::EncodableValue("ok")] = flutter::EncodableValue(ok);
+    resp[flutter::EncodableValue("width")] = flutter::EncodableValue(out_w);
+    resp[flutter::EncodableValue("height")] = flutter::EncodableValue(out_h);
+    if (!ok && !err.empty()) {
+      resp[flutter::EncodableValue("error")] = flutter::EncodableValue(err);
+    }
+    result->Success(flutter::EncodableValue(std::move(resp)));
+    return;
+  }
+
+  if (method == "updateCapture") {
+    if (!capture_running_.load()) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+
+    CaptureConfig next = active_config_;
+    bool need_restart = false;
+    bool want_idr = false;
+
+    if (const auto* args =
+            std::get_if<flutter::EncodableMap>(method_call.arguments())) {
+      if (HasKey(*args, "displayId")) {
+        int32_t v = GetIntArg(*args, "displayId", next.display_id);
+        if (v != next.display_id) {
+          next.display_id = v;
+          need_restart = true;
+        }
+      }
+      if (HasKey(*args, "maxWidth")) {
+        int32_t v = GetIntArg(*args, "maxWidth", next.max_width);
+        if (v != next.max_width) {
+          next.max_width = v;
+          need_restart = true;
+        }
+      }
+      if (HasKey(*args, "maxHeight")) {
+        int32_t v = GetIntArg(*args, "maxHeight", next.max_height);
+        if (v != next.max_height) {
+          next.max_height = v;
+          need_restart = true;
+        }
+      }
+      if (HasKey(*args, "fps")) {
+        next.fps = std::clamp<int32_t>(GetIntArg(*args, "fps", next.fps), 1, 60);
+        target_fps_.store(next.fps);
+      }
+      if (HasKey(*args, "bitrateKbps")) {
+        next.bitrate_kbps = std::clamp<int32_t>(
+            GetIntArg(*args, "bitrateKbps", next.bitrate_kbps), 150, 20000);
+        target_bitrate_kbps_.store(next.bitrate_kbps);
+        bitrate_dirty_.store(true);
+      }
+      if (GetBoolArg(*args, "forceIdr", false)) {
+        want_idr = true;
+      }
+    }
+
+    if (need_restart) {
+      int32_t w = 0;
+      int32_t h = 0;
+      std::string err;
+      const bool ok = StartCaptureInternal(next, &w, &h, &err);
+      result->Success(flutter::EncodableValue(ok));
+      return;
+    }
+
+    active_config_.fps = next.fps;
+    active_config_.bitrate_kbps = next.bitrate_kbps;
+    if (want_idr) {
+      force_idr_.store(true);
+    }
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+
+  if (method == "stopCapture") {
+    StopCaptureInternal();
+    result->Success();
+    return;
+  }
+
+  if (method == "injectInput") {
+    const auto* bytes =
+        std::get_if<std::vector<uint8_t>>(method_call.arguments());
+    if (!bytes || bytes->empty()) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+
+    std::vector<WinDisplayInfo> displays;
+    {
+      std::lock_guard<std::mutex> lock(displays_mutex_);
+      displays = cached_displays_;
+    }
+    if (displays.empty()) {
+      displays = EnumerateDisplays(GetFlutterViewHwnd());
+      std::lock_guard<std::mutex> lock(displays_mutex_);
+      cached_displays_ = displays;
+    }
+
+    const bool ok = input_injector_.Inject(bytes->data(), bytes->size(), displays);
+    result->Success(flutter::EncodableValue(ok));
+    return;
+  }
+
+  if (method == "readClipboard") {
+    auto text = WinInputInjector::ReadClipboard();
+    if (text.has_value()) {
+      result->Success(flutter::EncodableValue(*text));
+    } else {
+      result->Success();
+    }
+    return;
+  }
+
+  if (method == "writeClipboard") {
+    std::string text;
+    if (const auto* args =
+            std::get_if<flutter::EncodableMap>(method_call.arguments())) {
+      text = GetStringArg(*args, "text", "");
+    }
+    const bool ok = WinInputInjector::WriteClipboard(text);
+    result->Success(flutter::EncodableValue(ok));
+    return;
+  }
+
+  if (method == "createViewer") {
+    flutter::TextureRegistrar* tex_reg =
+        registrar_ ? registrar_->texture_registrar() : nullptr;
+    if (!tex_reg) {
+      result->Error("unavailable", "TextureRegistrar unavailable");
+      return;
+    }
+
+    uint32_t viewer_id = 0;
+    {
+      std::lock_guard<std::mutex> lock(viewers_mutex_);
+      viewer_id = next_viewer_id_++;
+    }
+    auto viewer = std::make_unique<MfH264Viewer>(viewer_id, tex_reg);
+    if (!viewer->Initialize()) {
+      result->Error("viewer_init_failed", "Failed to register Flutter texture");
+      return;
+    }
+    const int64_t texture_id = viewer->texture_id();
+    {
+      std::lock_guard<std::mutex> lock(viewers_mutex_);
+      viewers_.emplace(viewer_id, std::move(viewer));
+    }
+
+    flutter::EncodableMap resp;
+    resp[flutter::EncodableValue("viewerId")] =
+        flutter::EncodableValue(static_cast<int32_t>(viewer_id));
+    resp[flutter::EncodableValue("textureId")] =
+        flutter::EncodableValue(texture_id);
+    result->Success(flutter::EncodableValue(std::move(resp)));
+    return;
+  }
+
+  if (method == "disposeViewer") {
+    uint32_t viewer_id = 0;
+    if (const auto* args =
+            std::get_if<flutter::EncodableMap>(method_call.arguments())) {
+      viewer_id = static_cast<uint32_t>(GetIntArg(*args, "viewerId", 0));
+    }
+    std::unique_ptr<MfH264Viewer> to_dispose;
+    {
+      std::lock_guard<std::mutex> lock(viewers_mutex_);
+      auto it = viewers_.find(viewer_id);
+      if (it != viewers_.end()) {
+        to_dispose = std::move(it->second);
+        viewers_.erase(it);
+      }
+    }
+    if (to_dispose) {
+      to_dispose->Dispose();
+    }
+    result->Success();
+    return;
+  }
+
+  result->NotImplemented();
+}
+
+}  // namespace bao_screen

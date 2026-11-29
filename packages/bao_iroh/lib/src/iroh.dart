@@ -530,6 +530,18 @@ class IrohStream {
     );
   }
 
+  /// Sends [message] without deflate (`flags = 0`), for already-compressed
+  /// data such as video frames; completes once written.
+  Future<void> sendRaw(List<int> message) async {
+    final bytes = message is Uint8List ? message : Uint8List.fromList(message);
+    await Iroh._done(
+      (req) => Iroh._withBytes(
+        bytes,
+        (pointer, len) => biStreamSendRaw(req, _handle, pointer, len),
+      ),
+    );
+  }
+
   /// The next message; null once the other end finished the stream.
   /// Throws [IrohClosedException] if it was reset or the connection lost.
   Future<Uint8List?> receive() async {
