@@ -28,6 +28,12 @@ abstract class BaoScreenHost {
   /// Broadcast stream of Annex-B H.264 frames produced by the native encoder.
   Stream<EncodedVideoFrame> get frames;
 
+  /// Broadcast stream emitting `true` when the local desktop user starts
+  /// operating mouse/keyboard (yielding remote input) and `false` once local
+  /// input goes idle again. Platforms without native yield monitoring default
+  /// to an empty stream.
+  Stream<bool> get localInputYielding => const Stream.empty();
+
   /// Checks current OS screen capture and input injection permissions.
   Future<ScreenPermissions> checkPermissions();
 
@@ -83,11 +89,67 @@ abstract class BaoScreenHost {
   Future<void> dispose();
 }
 
+/// Shared control-channel callback router so multiple [MethodChannelBaoScreenHost]
+/// and [MethodChannelBaoScreenViewer] instances on the same [BinaryMessenger]
+/// never overwrite each other's `MethodChannel.setMethodCallHandler`.
+final class BaoScreenControlCallbackRouter {
+  BaoScreenControlCallbackRouter._(BinaryMessenger? binaryMessenger)
+    : _channel = MethodChannel(
+        BaoScreenChannels.control,
+        const StandardMethodCodec(),
+        binaryMessenger,
+      );
+
+  static final Object _defaultKey = Object();
+  static final Map<Object, BaoScreenControlCallbackRouter> _instances = {};
+
+  final MethodChannel _channel;
+  final Set<void Function(MethodCall)> _listeners = {};
+
+  static void register(
+    BinaryMessenger? binaryMessenger,
+    void Function(MethodCall) listener,
+  ) {
+    final key = binaryMessenger ?? _defaultKey;
+    final router = _instances.putIfAbsent(
+      key,
+      () => BaoScreenControlCallbackRouter._(binaryMessenger),
+    );
+    final wasEmpty = router._listeners.isEmpty;
+    router._listeners.add(listener);
+    if (wasEmpty) {
+      router._channel.setMethodCallHandler(router._handleMethodCall);
+    }
+  }
+
+  static void unregister(
+    BinaryMessenger? binaryMessenger,
+    void Function(MethodCall) listener,
+  ) {
+    final key = binaryMessenger ?? _defaultKey;
+    final router = _instances[key];
+    if (router == null) return;
+    router._listeners.remove(listener);
+    if (router._listeners.isEmpty) {
+      router._channel.setMethodCallHandler(null);
+      _instances.remove(key);
+    }
+  }
+
+  Future<Object?> _handleMethodCall(MethodCall call) async {
+    for (final listener in List.of(_listeners)) {
+      listener(call);
+    }
+    return null;
+  }
+}
+
 /// Default `MethodChannel` + `BasicMessageChannel(BinaryCodec)` implementation
 /// of [BaoScreenHost].
 class MethodChannelBaoScreenHost extends BaoScreenHost {
   MethodChannelBaoScreenHost({BinaryMessenger? binaryMessenger})
-    : _control = MethodChannel(
+    : _binaryMessenger = binaryMessenger,
+      _control = MethodChannel(
         BaoScreenChannels.control,
         const StandardMethodCodec(),
         binaryMessenger,
@@ -99,16 +161,36 @@ class MethodChannelBaoScreenHost extends BaoScreenHost {
       ),
       super.base() {
     _encodedFrames.setMessageHandler(_handleEncodedFrame);
+    BaoScreenControlCallbackRouter.register(
+      _binaryMessenger,
+      _handleControlCallback,
+    );
   }
 
+  final BinaryMessenger? _binaryMessenger;
   final MethodChannel _control;
   final BasicMessageChannel<ByteData?> _encodedFrames;
   final StreamController<EncodedVideoFrame> _framesController =
       StreamController<EncodedVideoFrame>.broadcast();
+  final StreamController<bool> _localInputYieldController =
+      StreamController<bool>.broadcast();
   bool _disposed = false;
 
   @override
   Stream<EncodedVideoFrame> get frames => _framesController.stream;
+
+  @override
+  Stream<bool> get localInputYielding => _localInputYieldController.stream;
+
+  void _handleControlCallback(MethodCall call) {
+    if (_disposed || _localInputYieldController.isClosed) return;
+    if (call.method == 'onLocalInputYield' && call.arguments is Map) {
+      final active = (call.arguments as Map<Object?, Object?>)['active'];
+      if (active is bool) {
+        _localInputYieldController.add(active);
+      }
+    }
+  }
 
   Future<ByteData?> _handleEncodedFrame(ByteData? message) async {
     if (_disposed || message == null || _framesController.isClosed) {
@@ -278,6 +360,11 @@ class MethodChannelBaoScreenHost extends BaoScreenHost {
     if (_disposed) return;
     _disposed = true;
     _encodedFrames.setMessageHandler(null);
+    BaoScreenControlCallbackRouter.unregister(
+      _binaryMessenger,
+      _handleControlCallback,
+    );
     await _framesController.close();
+    await _localInputYieldController.close();
   }
 }

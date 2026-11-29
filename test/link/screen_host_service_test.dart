@@ -44,6 +44,8 @@ class _FakeBaoScreenHost extends BaoScreenHost {
 
   final StreamController<EncodedVideoFrame> framesController =
       StreamController<EncodedVideoFrame>.broadcast();
+  final StreamController<bool> localInputYieldController =
+      StreamController<bool>.broadcast();
 
   final List<Map<String, Object?>> startCalls = [];
   final List<Map<String, Object?>> updateCalls = [];
@@ -53,6 +55,9 @@ class _FakeBaoScreenHost extends BaoScreenHost {
 
   @override
   Stream<EncodedVideoFrame> get frames => framesController.stream;
+
+  @override
+  Stream<bool> get localInputYielding => localInputYieldController.stream;
 
   @override
   Future<ScreenPermissions> checkPermissions() async => permissions;
@@ -133,6 +138,7 @@ class _FakeBaoScreenHost extends BaoScreenHost {
   @override
   Future<void> dispose() async {
     await framesController.close();
+    await localInputYieldController.close();
   }
 }
 
@@ -762,5 +768,103 @@ void main() {
     await reloaded.load();
     expect(reloaded.allowScreenView, isTrue);
     expect(reloaded.allowScreenControl, isTrue);
+  });
+
+  test('local-first input yield suppresses remote input, keeps key-up, and notifies client', () async {
+    final host = _FakeBaoScreenHost();
+    final service = ScreenHostService(host: host);
+    service.configure(allowView: true, allowControl: true);
+    final (clientPeer, serverPeer, _, _) = await _peerPair();
+    addTearDown(() async {
+      await clientPeer.close();
+      await serverPeer.close();
+      service.dispose();
+      await host.dispose();
+    });
+
+    serverPeer.onChannel = (method, params, channel) =>
+        service.handleChannel(serverPeer, 'iPhone', params, channel);
+
+    final clientChannel = await clientPeer.openChannel(
+      LinkMethods.screenStream,
+      {'mode': 'control'},
+    );
+    addTearDown(clientChannel.close);
+
+    final statuses = <ScreenHostStatus>[];
+    final statusSub = clientChannel.incoming.listen((bytes) {
+      final packet = ScreenProtocol.decode(bytes);
+      if (packet is StatusJsonPacket) {
+        statuses.add(packet.status);
+      }
+    });
+    addTearDown(statusSub.cancel);
+    await pumpEventQueue();
+    expect(statuses, isNotEmpty);
+    expect(statuses.last.localInputActive, isFalse);
+
+    // Local user starts operating mouse/keyboard -> yield begins.
+    host.localInputYieldController.add(true);
+    await pumpEventQueue();
+    expect(statuses.last.localInputActive, isTrue);
+
+    // Active pointer move, click, and key-down are suppressed.
+    await clientChannel.sendRaw(
+      ScreenProtocol.encode(
+        const InputEventPacket(
+          event: PointerMoveRelEvent(displayId: 1, dx: 0.1, dy: 0.05),
+        ),
+      ),
+    );
+    await clientChannel.sendRaw(
+      ScreenProtocol.encode(
+        const InputEventPacket(
+          event: PointerButtonEvent(
+            displayId: 1,
+            button: ScreenPointerButton.left,
+            down: true,
+            x: -1,
+            y: -1,
+          ),
+        ),
+      ),
+    );
+    await clientChannel.sendRaw(
+      ScreenProtocol.encode(
+        const InputEventPacket(
+          event: KeyCodeEvent(hidUsage: HidKeys.escape, down: true),
+        ),
+      ),
+    );
+    // Key-up is still forwarded so held remote keys never stick.
+    await clientChannel.sendRaw(
+      ScreenProtocol.encode(
+        const InputEventPacket(
+          event: KeyCodeEvent(hidUsage: HidKeys.escape, down: false),
+        ),
+      ),
+    );
+    await pumpEventQueue();
+
+    expect(host.injectedInputs, hasLength(1));
+    expect(
+      ScreenInputEvent.fromNativePayload(host.injectedInputs.single),
+      const KeyCodeEvent(hidUsage: HidKeys.escape, down: false),
+    );
+
+    // Local user goes idle -> yield ends and remote input resumes.
+    host.localInputYieldController.add(false);
+    await pumpEventQueue();
+    expect(statuses.last.localInputActive, isFalse);
+
+    await clientChannel.sendRaw(
+      ScreenProtocol.encode(
+        const InputEventPacket(
+          event: PointerMoveRelEvent(displayId: 1, dx: 0.05, dy: 0.02),
+        ),
+      ),
+    );
+    await pumpEventQueue();
+    expect(host.injectedInputs, hasLength(2));
   });
 }

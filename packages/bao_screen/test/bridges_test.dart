@@ -402,5 +402,64 @@ void main() {
 
       await viewer.dispose();
     });
+
+    test('routes onLocalInputYield on BaoScreenHost alongside BaoScreenViewer onPipEvent', () async {
+      messenger.setMockMethodCallHandler(controlChannel, (call) async {
+        if (call.method == 'createViewer') {
+          return {'viewerId': 7, 'textureId': 77};
+        }
+        return null;
+      });
+
+      final host = BaoScreenHost();
+      final viewer = BaoScreenViewer();
+      await viewer.initialize();
+
+      final yieldStates = <bool>[];
+      final pipEvents = <BaoScreenPipEvent>[];
+      final yieldSub = host.localInputYielding.listen(yieldStates.add);
+      final pipSub = viewer.pipEvents.listen(pipEvents.add);
+
+      const codec = StandardMethodCodec();
+      Future<void> emitControl(String method, Map<String, Object?> args) {
+        return messenger.handlePlatformMessage(
+          BaoScreenChannels.control,
+          codec.encodeMethodCall(MethodCall(method, args)),
+          (_) {},
+        );
+      }
+
+      await emitControl('onLocalInputYield', {'active': true});
+      await emitControl('onPipEvent', {'viewerId': 7, 'state': 'started'});
+      await emitControl('onLocalInputYield', {'active': false});
+      await Future<void>.delayed(Duration.zero);
+
+      expect(yieldStates, [true, false]);
+      expect(pipEvents, const [
+        BaoScreenPipEvent(viewerId: 7, state: BaoScreenPipState.started),
+      ]);
+
+      // ScreenHostStatus round-trips localInputActive cleanly.
+      const status = ScreenHostStatus(
+        displays: [],
+        activeDisplay: 1,
+        canControl: true,
+        localInputActive: true,
+      );
+      expect(ScreenHostStatus.fromJson(status.toJson()), status);
+      expect(
+        ScreenHostStatus.fromJson(const {
+          'displays': <Object?>[],
+          'activeDisplay': 1,
+          'canControl': true,
+        }).localInputActive,
+        isFalse,
+      );
+
+      await yieldSub.cancel();
+      await pipSub.cancel();
+      await host.dispose();
+      await viewer.dispose();
+    });
   });
 }

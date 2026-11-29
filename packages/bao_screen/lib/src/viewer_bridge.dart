@@ -117,68 +117,6 @@ abstract class BaoScreenViewer {
   Future<void> dispose();
 }
 
-/// Shared control-channel callback router so multiple [MethodChannelBaoScreenViewer]
-/// instances on the same [BinaryMessenger] do not overwrite each other's
-/// `MethodChannel.setMethodCallHandler`.
-final class _ControlPipDispatcher {
-  _ControlPipDispatcher(BinaryMessenger? binaryMessenger)
-    : _channel = MethodChannel(
-        BaoScreenChannels.control,
-        const StandardMethodCodec(),
-        binaryMessenger,
-      );
-
-  static final Object _defaultKey = Object();
-  static final Map<Object, _ControlPipDispatcher> _instances = {};
-
-  final MethodChannel _channel;
-  final Set<void Function(BaoScreenPipEvent)> _listeners = {};
-
-  static void register(
-    BinaryMessenger? binaryMessenger,
-    void Function(BaoScreenPipEvent) listener,
-  ) {
-    final key = binaryMessenger ?? _defaultKey;
-    final dispatcher = _instances.putIfAbsent(
-      key,
-      () => _ControlPipDispatcher(binaryMessenger),
-    );
-    final wasEmpty = dispatcher._listeners.isEmpty;
-    dispatcher._listeners.add(listener);
-    if (wasEmpty) {
-      dispatcher._channel.setMethodCallHandler(dispatcher._handleMethodCall);
-    }
-  }
-
-  static void unregister(
-    BinaryMessenger? binaryMessenger,
-    void Function(BaoScreenPipEvent) listener,
-  ) {
-    final key = binaryMessenger ?? _defaultKey;
-    final dispatcher = _instances[key];
-    if (dispatcher == null) return;
-    dispatcher._listeners.remove(listener);
-    if (dispatcher._listeners.isEmpty) {
-      dispatcher._channel.setMethodCallHandler(null);
-      _instances.remove(key);
-    }
-  }
-
-  Future<Object?> _handleMethodCall(MethodCall call) async {
-    if (call.method == 'onPipEvent' && call.arguments is Map) {
-      final event = BaoScreenPipEvent.fromMap(
-        call.arguments as Map<Object?, Object?>,
-      );
-      if (event != null) {
-        for (final listener in List.of(_listeners)) {
-          listener(event);
-        }
-      }
-    }
-    return null;
-  }
-}
-
 /// Default `MethodChannel` + `BasicMessageChannel(BinaryCodec)` implementation
 /// of [BaoScreenViewer].
 class MethodChannelBaoScreenViewer extends BaoScreenViewer {
@@ -195,7 +133,10 @@ class MethodChannelBaoScreenViewer extends BaoScreenViewer {
         binaryMessenger: binaryMessenger,
       ),
       super.base() {
-    _ControlPipDispatcher.register(_binaryMessenger, _handlePipEvent);
+    BaoScreenControlCallbackRouter.register(
+      _binaryMessenger,
+      _handleControlCallback,
+    );
   }
 
   final BinaryMessenger? _binaryMessenger;
@@ -220,8 +161,13 @@ class MethodChannelBaoScreenViewer extends BaoScreenViewer {
   @override
   Stream<BaoScreenPipEvent> get pipEvents => _pipEventsController.stream;
 
-  void _handlePipEvent(BaoScreenPipEvent event) {
+  void _handleControlCallback(MethodCall call) {
     if (_disposed || _pipEventsController.isClosed) return;
+    if (call.method != 'onPipEvent' || call.arguments is! Map) return;
+    final event = BaoScreenPipEvent.fromMap(
+      call.arguments as Map<Object?, Object?>,
+    );
+    if (event == null) return;
     final currentId = _viewerId;
     if (currentId != null && event.viewerId != currentId) return;
     _pipEventsController.add(event);
@@ -325,7 +271,10 @@ class MethodChannelBaoScreenViewer extends BaoScreenViewer {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
-    _ControlPipDispatcher.unregister(_binaryMessenger, _handlePipEvent);
+    BaoScreenControlCallbackRouter.unregister(
+      _binaryMessenger,
+      _handleControlCallback,
+    );
     await _pipEventsController.close();
     final id = _viewerId;
     _viewerId = null;
