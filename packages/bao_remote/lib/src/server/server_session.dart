@@ -158,6 +158,9 @@ class ServerSession {
       if (resume) {
         // A daemon's socket left behind (it was killed): no one's.
         await _deleteSockets();
+        final cause = readGoneCause();
+        stderr.writeln('baocode-server: session gone (cause=$cause)');
+        await stderr.flush().catchError((Object _) {});
         stdout.writeln(ResumableChannel.goneLine);
         await stdout.flush();
         return goneExitCode;
@@ -334,16 +337,27 @@ class ServerSession {
     Socket? current;
     Timer? waiting;
     var ever = false;
+    var graceExpired = false;
+    var terminated = false;
     void wait() {
       waiting?.cancel();
       // Until the first connection, no longer than its start may take:
       // the app gave up on it otherwise.
       final limit = ever || grace < firstWait ? grace : firstWait;
       waiting = Timer(limit, () {
+        graceExpired = true;
         say('no connection for ${limit.inSeconds}s: ending the session');
         channel.close();
       });
     }
+
+    final sigterm = Platform.isWindows
+        ? null
+        : ProcessSignal.sigterm.watch().listen((_) {
+            terminated = true;
+            say('received SIGTERM: ending the session');
+            channel.close();
+          });
 
     wait();
     channel.linkChanges.listen((up) {
@@ -386,6 +400,7 @@ class ServerSession {
       channel.ended,
     ]);
     say('the session ended (${end.name})');
+    await sigterm?.cancel();
     waiting?.cancel();
     await server.shutdown();
     // The last answers (shutdown's) on their way.
@@ -397,7 +412,47 @@ class ServerSession {
     current?.destroy();
     await listener.close();
     await _deleteSocket(tcp ? portPath : _bound);
-    return end == ChannelEnd.closed;
+    return end == ChannelEnd.closed && !graceExpired && !terminated;
+  }
+
+  /// Reads [logPath] (if left behind by a dead daemon) and returns a
+  /// privacy-safe enum describing why the session is gone.
+  String readGoneCause() {
+    final file = File(logPath);
+    if (!file.existsSync()) return 'no_log';
+    try {
+      final length = file.lengthSync();
+      const maxTail = 16 * 1024;
+      final String content;
+      if (length <= maxTail) {
+        content = file.readAsStringSync();
+      } else {
+        final raf = file.openSync();
+        try {
+          raf.setPositionSync(length - maxTail);
+          content = utf8.decode(raf.readSync(maxTail), allowMalformed: true);
+        } finally {
+          raf.closeSync();
+        }
+      }
+      return classifyLog(content);
+    } on Object {
+      return 'log_unreadable';
+    }
+  }
+
+  /// Privacy-safe summary of why a daemon ended, parsed from its session log.
+  static String classifyLog(String? content) {
+    if (content == null) return 'no_log';
+    if (content.contains('the session ended (overflow)')) return 'overflow';
+    if (content.contains('the session ended (mismatch)')) return 'mismatch';
+    if (content.contains('no connection for ')) return 'grace_timeout';
+    if (content.contains('received SIGTERM')) return 'sigterm';
+    if (content.contains('uncaught:')) return 'uncaught';
+    if (content.contains('the session ended (closed)')) return 'closed';
+    if (content.contains('connection lost')) return 'killed_while_unlinked';
+    if (content.contains('connected')) return 'killed_while_linked';
+    return 'log_other';
   }
 
   static String _token() {

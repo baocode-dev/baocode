@@ -876,6 +876,12 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
     expect(commands().length, sshCountBefore + 1);
     expect(asks, 2);
     expect(events.join('\n'), contains('session reborn ('));
+    expect(events.join('\n'), contains('cause=sigterm'));
+    expect(
+      SshLauncher.goneCause('baocode-server: session gone (cause=overflow)\n'),
+      'overflow',
+    );
+    expect(SshLauncher.goneCause('Connection closed'), isNull);
 
     // The reborn session works normally.
     File(p.join(home.path, 'reborn.txt')).writeAsStringSync('alive');

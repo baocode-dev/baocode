@@ -313,6 +313,7 @@ class RemoteServer {
       final stderr = process.stderr
           .transform(const Utf8Decoder(allowMalformed: true))
           .join();
+      process.stdin.done.then<void>((_) {}, onError: (Object _) {});
       if (args['stdin'] case final String input) {
         process.stdin.add(utf8.encode(input));
       }

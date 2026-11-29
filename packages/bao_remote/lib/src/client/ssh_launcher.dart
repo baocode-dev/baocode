@@ -269,9 +269,12 @@ class _SessionKeeper {
     });
     unawaited(
       channel.ended.then((why) {
+        final cause = why == ChannelEnd.gone && _goneCause != null
+            ? ', cause=$_goneCause'
+            : '';
         _launcher._log(
           target,
-          'session ended (session=$_shortId, reason=${why.name})',
+          'session ended (session=$_shortId, reason=${why.name}$cause)',
         );
         _stop();
       }),
@@ -318,6 +321,7 @@ class _SessionKeeper {
   Process? _dialProcess;
   AskpassRun? _dialAskpass;
   SshConnection? replacement;
+  String? _goneCause;
   Timer? _retry;
   DateTime? _linkedAt;
   DateTime? retryAt;
@@ -642,19 +646,24 @@ class _SessionKeeper {
               return;
             }
             replacement = nextConnection;
+            _goneCause = SshLauncher.goneCause(said.join('\n'));
             _launcher._log(
               target,
               'session reborn (old=$_shortId, session=${nextKeeper._shortId}, '
+              'cause=${_goneCause ?? 'unknown'}, '
               'prompted=$prompted, elapsed=${started.elapsedMilliseconds}ms)',
             );
             channel.markGone();
             return;
           } on SshConnectException catch (error) {
             lastError = error;
+            _goneCause = SshLauncher.goneCause(said.join('\n'));
             _launcher._log(
               target,
               'session reborn failed (old=$_shortId, '
-              'session=${nextKeeper._shortId}, failure=${error.failure.name}, '
+              'session=${nextKeeper._shortId}, '
+              'cause=${_goneCause ?? 'unknown'}, '
+              'failure=${error.failure.name}, '
               'prompted=${error.prompted}, '
               'elapsed=${started.elapsedMilliseconds}ms)',
             );
@@ -663,6 +672,7 @@ class _SessionKeeper {
           }
         }
         await cleanupDial(kill: true);
+        _goneCause = SshLauncher.goneCause(said.join('\n'));
         channel.markGone();
         return;
       }
@@ -883,6 +893,14 @@ class SshLauncher {
 
   void _log(SshTarget target, String message) =>
       log?.call('${hostTag(target.text)} $message');
+
+  /// Privacy-safe daemon death cause emitted by `baocode-server --resume`
+  /// when the previous session is gone (`overflow`, `grace_timeout`,
+  /// `sigterm`, `uncaught`, `killed_while_unlinked`, `no_log`, etc.).
+  static String? goneCause(String stderr) =>
+      RegExp(r'baocode-server: session gone \(cause=([a-z0-9_]+)\)')
+          .firstMatch(stderr)
+          ?.group(1);
 
   /// Privacy-safe summary of `ssh` stderr for diagnostic logs.
   static String stderrHint(String stderr) {
