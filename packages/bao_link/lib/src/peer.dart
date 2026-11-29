@@ -35,6 +35,125 @@ typedef LinkRequestHandler = FutureOr<Object?> Function(
   Map<String, Object?> params,
 );
 
+/// Answers a long-lived duplex binary channel request ([LinkPeer.openChannel]):
+/// what it returns is sent back as the JSON handshake reply, after which
+/// [channel] stays open both ways until either end closes it. Throwing a
+/// [LinkRemoteException] rejects the channel cleanly.
+typedef LinkChannelHandler = FutureOr<Map<String, Object?>> Function(
+  String method,
+  Map<String, Object?> params,
+  LinkChannel channel,
+);
+
+/// A long-lived duplex binary channel on its own [LinkStream], established by
+/// an initial JSON handshake ([LinkPeer.openChannel] / [LinkChannelHandler]).
+class LinkChannel {
+  LinkChannel._(this._stream, this._messages, this.handshake, [this._ready]) {
+    _controller = StreamController<Uint8List>(
+      onListen: _pump,
+      onResume: _pump,
+      onCancel: () {
+        unawaited(close());
+      },
+    );
+  }
+
+  final LinkStream _stream;
+  final StreamIterator<Uint8List> _messages;
+  final Future<void>? _ready;
+
+  /// The handshake payload from the other end: for the opener
+  /// ([LinkPeer.openChannel]), the handler's reply map; for the handler
+  /// ([LinkChannelHandler]), the opener's request params.
+  final Map<String, Object?> handshake;
+
+  late final StreamController<Uint8List> _controller;
+  final _closedCompleter = Completer<void>();
+  bool _closed = false;
+  bool _pumping = false;
+
+  /// Binary messages arriving after the initial JSON handshake, until either
+  /// end closes the channel or the stream breaks. Listened to once.
+  Stream<Uint8List> get incoming => _controller.stream;
+
+  /// Completes once the channel has closed.
+  Future<void> get done => _closedCompleter.future;
+
+  /// Whether this channel has been closed.
+  bool get isClosed => _closed;
+
+  /// Sends [message] without transport compression (e.g. H.264 video frames).
+  Future<void> sendRaw(Uint8List message) async {
+    if (_ready case final ready?) await ready;
+    if (_closed) throw const LinkClosedException('closed');
+    try {
+      await _stream.sendRaw(message);
+    } on LinkClosedException {
+      unawaited(close());
+      rethrow;
+    }
+  }
+
+  /// Sends [message] with standard stream framing.
+  Future<void> send(Uint8List message) async {
+    if (_ready case final ready?) await ready;
+    if (_closed) throw const LinkClosedException('closed');
+    try {
+      await _stream.send(message);
+    } on LinkClosedException {
+      unawaited(close());
+      rethrow;
+    }
+  }
+
+  /// Closes the channel immediately both ways, dropping any queued writes and
+  /// ending any active read.
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    _stream.reset();
+    unawaited(_messages.cancel());
+    if (!_controller.isClosed) unawaited(_controller.close());
+    if (!_closedCompleter.isCompleted) _closedCompleter.complete();
+  }
+
+  /// Marks this channel closed without touching the underlying stream (used
+  /// when rejecting a channel handshake before replying and finishing cleanly).
+  void _abort() {
+    if (_closed) return;
+    _closed = true;
+    if (!_controller.isClosed) unawaited(_controller.close());
+    if (!_closedCompleter.isCompleted) _closedCompleter.complete();
+  }
+
+  Future<void> _pump() async {
+    if (_pumping || _closed) return;
+    _pumping = true;
+    try {
+      while (!_closed && !_controller.isPaused && !_controller.isClosed) {
+        final bool hasNext;
+        try {
+          hasNext = await _messages.moveNext();
+        } on Object catch (error, stack) {
+          if (!_closed && !_controller.isClosed) {
+            _controller.addError(error, stack);
+          }
+          unawaited(close());
+          return;
+        }
+        if (!hasNext) {
+          unawaited(close());
+          return;
+        }
+        if (_closed || _controller.isClosed) return;
+        _controller.add(_messages.current);
+      }
+    } finally {
+      _pumping = false;
+    }
+  }
+}
+
 /// A file's bytes, of any size, on a stream of their own: after the
 /// request ([LinkPeer.callWithPieces]), or after the answer, `{"size",
 /// "pieces": true}` ([LinkPeer.fetch]); one message a piece, of at most
@@ -64,7 +183,13 @@ class LinkPieces {
 /// goes on a stream of its own instead, its answer back on it, so that it
 /// holds up nothing on the control stream.
 class LinkPeer {
-  LinkPeer._(this.connection, this._control, this._onRequest, this.mirror) {
+  LinkPeer._(
+    this.connection,
+    this._control,
+    this._onRequest,
+    this._onChannel,
+    this.mirror,
+  ) {
     _control.messages.listen(
       _receive,
       onError: (Object _) => _end(),
@@ -78,10 +203,11 @@ class LinkPeer {
   static Future<LinkPeer> connect(
     LinkConnection connection, {
     LinkRequestHandler? onRequest,
+    LinkChannelHandler? onChannel,
     LinkSessionMirror? mirror,
   }) async {
     final control = await connection.open();
-    final peer = LinkPeer._(connection, control, onRequest, mirror);
+    final peer = LinkPeer._(connection, control, onRequest, onChannel, mirror);
     peer._takeStreams(connection.incoming);
     return peer;
   }
@@ -91,6 +217,7 @@ class LinkPeer {
   static Future<LinkPeer> accept(
     LinkConnection connection, {
     LinkRequestHandler? onRequest,
+    LinkChannelHandler? onChannel,
     Duration timeout = const Duration(seconds: 10),
   }) async {
     final first = Completer<LinkStream>();
@@ -116,7 +243,7 @@ class LinkPeer {
       connection.close();
       rethrow;
     }
-    final peer = LinkPeer._(connection, control, onRequest, null);
+    final peer = LinkPeer._(connection, control, onRequest, onChannel, null);
     peer._takeStreams(rest.stream);
     return peer;
   }
@@ -124,14 +251,17 @@ class LinkPeer {
   final LinkConnection connection;
   final LinkStream _control;
   LinkRequestHandler? _onRequest;
+  LinkChannelHandler? _onChannel;
 
   /// What makes whole session updates of slim ones, on the phone.
   final LinkSessionMirror? mirror;
 
   set onRequest(LinkRequestHandler? handler) => _onRequest = handler;
+  set onChannel(LinkChannelHandler? handler) => _onChannel = handler;
 
   int _nextId = 1;
   final Map<int, _Pending> _pending = {};
+  final Set<LinkChannel> _channels = {};
   final _events = StreamController<LinkEvent>.broadcast();
   final _done = Completer<void>();
 
@@ -302,6 +432,65 @@ class LinkPeer {
     }
   }
 
+  /// Opens a long-lived duplex binary channel for [method] on its own stream.
+  /// Sends `{"id": 0, "m": method, "p": params, "channel": true}` and waits for
+  /// the first JSON reply (`{"id": 0, "r": {...}}`, or throws
+  /// [LinkRemoteException] on `e`). After the handshake succeeds, the stream
+  /// stays open both ways until either end closes the returned [LinkChannel].
+  Future<LinkChannel> openChannel(
+    String method, [
+    Map<String, Object?> params = const {},
+    Duration timeout = const Duration(seconds: 30),
+  ]) async {
+    if (isClosed) throw const LinkClosedException('closed');
+    final stream = await connection.open();
+    final messages = StreamIterator(stream.messages);
+    try {
+      await stream
+          .send(
+            Uint8List.fromList(
+              utf8.encode(
+                jsonEncode({
+                  'id': 0,
+                  'm': method,
+                  'p': params,
+                  'channel': true,
+                }),
+              ),
+            ),
+          )
+          .timeout(timeout);
+      if (!await messages.moveNext().timeout(timeout)) {
+        throw const LinkClosedException('no answer');
+      }
+      final result = _result(messages.current);
+      final handshake = switch (result) {
+        final Map<String, Object?> map => map,
+        _ => const <String, Object?>{},
+      };
+      final channel = LinkChannel._(stream, messages, handshake);
+      _trackChannel(channel);
+      return channel;
+    } on TimeoutException {
+      stream.reset();
+      unawaited(messages.cancel());
+      throw TimeoutException('$method took too long', timeout);
+    } on Object {
+      stream.reset();
+      unawaited(messages.cancel());
+      rethrow;
+    }
+  }
+
+  void _trackChannel(LinkChannel channel) {
+    if (isClosed) {
+      unawaited(channel.close());
+      return;
+    }
+    _channels.add(channel);
+    unawaited(channel.done.whenComplete(() => _channels.remove(channel)));
+  }
+
   /// The pieces sent with the request [params] came in, if it came with
   /// any ([callWithPieces]).
   static LinkPieces? piecesOf(Map<String, Object?> params) =>
@@ -372,10 +561,9 @@ class LinkPeer {
   Future<void> emit(String name, [Object? data]) =>
       isClosed ? Future.value() : _write(_control, {'ev': name, 'p': data});
 
-  Future<void> _write(LinkStream stream, Map<String, Object?> message) =>
-      stream
-          .send(Uint8List.fromList(utf8.encode(jsonEncode(message))))
-          .catchError((Object _) {});
+  Future<void> _write(LinkStream stream, Map<String, Object?> message) => stream
+      .send(Uint8List.fromList(utf8.encode(jsonEncode(message))))
+      .catchError((Object _) {});
 
   static Object? _decode(Uint8List bytes) {
     try {
@@ -485,11 +673,23 @@ class LinkPeer {
 
   Future<void> _serve(LinkStream stream) async {
     final messages = StreamIterator(stream.messages);
+    var handedOff = false;
     try {
       if (!await messages.moveNext().timeout(const Duration(seconds: 30))) {
         throw const LinkClosedException('no request');
       }
       final request = _decode(messages.current);
+      if (request is Map<String, Object?> &&
+          request['m'] is String &&
+          request['channel'] == true) {
+        final params = switch (request['p']) {
+          final Map<String, Object?> params => params,
+          _ => const <String, Object?>{},
+        };
+        handedOff = true;
+        await _serveChannel(stream, messages, request['m']! as String, params);
+        return;
+      }
       final Map<String, Object?> answer;
       if (request is Map<String, Object?> && request['m'] is String) {
         var params = switch (request['p']) {
@@ -535,10 +735,94 @@ class LinkPeer {
       }
       await stream.finish();
     } on Object {
-      stream.reset();
+      if (!handedOff) stream.reset();
     } finally {
-      unawaited(messages.cancel());
+      if (!handedOff) unawaited(messages.cancel());
     }
+  }
+
+  Future<void> _serveChannel(
+    LinkStream stream,
+    StreamIterator<Uint8List> messages,
+    String method,
+    Map<String, Object?> params,
+  ) async {
+    final handler = _onChannel;
+    if (handler == null) {
+      try {
+        if (!isClosed) {
+          await _write(stream, {
+            'id': 0,
+            'e': {'c': LinkErrors.unknown, 'm': 'No such channel: $method'},
+          });
+          await stream.finish();
+        }
+      } on Object {
+        stream.reset();
+      } finally {
+        unawaited(messages.cancel());
+      }
+      return;
+    }
+
+    final ready = Completer<void>();
+    final channel = LinkChannel._(stream, messages, params, ready.future);
+    final Map<String, Object?> reply;
+    try {
+      reply = await handler(method, params, channel);
+    } on LinkRemoteException catch (error) {
+      channel._abort();
+      ready.complete();
+      try {
+        if (!isClosed) {
+          await _write(stream, {
+            'id': 0,
+            'e': {'c': error.code, 'm': error.message},
+          });
+          await stream.finish();
+        }
+      } on Object {
+        stream.reset();
+      } finally {
+        unawaited(messages.cancel());
+      }
+      return;
+    } on Object catch (error) {
+      channel._abort();
+      ready.complete();
+      try {
+        if (!isClosed) {
+          await _write(stream, {
+            'id': 0,
+            'e': {'c': 'failed', 'm': '$error'},
+          });
+          await stream.finish();
+        }
+      } on Object {
+        stream.reset();
+      } finally {
+        unawaited(messages.cancel());
+      }
+      return;
+    }
+
+    if (isClosed || channel.isClosed) {
+      unawaited(channel.close());
+      ready.complete();
+      return;
+    }
+
+    try {
+      await stream.send(
+        Uint8List.fromList(utf8.encode(jsonEncode({'id': 0, 'r': reply}))),
+      );
+    } on Object {
+      unawaited(channel.close());
+      ready.complete();
+      return;
+    }
+    _trackChannel(channel);
+    ready.complete();
   }
 
   Future<Map<String, Object?>> _answer(String method, Object? params) async {
@@ -569,6 +853,10 @@ class LinkPeer {
       pending.completer.completeError(const LinkClosedException('closed'));
     }
     _pending.clear();
+    for (final channel in _channels.toList()) {
+      unawaited(channel.close());
+    }
+    _channels.clear();
     if (!_events.isClosed) unawaited(_events.close());
     _done.complete();
     connection.close();

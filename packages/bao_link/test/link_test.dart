@@ -191,4 +191,45 @@ void main() {
     expect(lunch.isQuiet(13 * 60), isFalse);
     expect(const BotProactive(quietFrom: 0, quietTo: 0).isQuiet(0), isFalse);
   });
+
+  test('screen capability goes through JSON and stays backward compatible', () {
+    expect(LinkMethods.screenStream, 'screenStream');
+    expect(LinkMethods.screenStatus, 'screenStatus');
+    expect(LinkMethods.screenClipboardRead, 'screenClipboardRead');
+    expect(LinkMethods.screenClipboardWrite, 'screenClipboardWrite');
+
+    const device = DeviceInfo(name: 'mac', kind: 'mac', system: 'macOS');
+    const plain = LinkState(device: device);
+    expect(plain.toJson().containsKey('screen'), isFalse);
+    expect(LinkState.fromJson(plain.toJson()).screen, isNull);
+
+    const capability = LinkScreenCapability(
+      enabled: true,
+      canControl: true,
+      permissionScreen: true,
+      permissionInput: false,
+      viewing: true,
+    );
+    const withScreen = LinkState(device: device, screen: capability);
+    final json =
+        jsonDecode(jsonEncode(withScreen.toJson())) as Map<String, Object?>;
+    expect(json.containsKey('screen'), isTrue);
+    final parsed = LinkState.fromJson(json);
+    expect(parsed.screen, capability);
+    expect(parsed.screen.hashCode, capability.hashCode);
+    expect(
+      capability.copyWith(viewing: false),
+      const LinkScreenCapability(
+        enabled: true,
+        canControl: true,
+        permissionScreen: true,
+        permissionInput: false,
+        viewing: false,
+      ),
+    );
+    expect(
+      LinkScreenCapability.fromJson(const {}),
+      const LinkScreenCapability(),
+    );
+  });
 }

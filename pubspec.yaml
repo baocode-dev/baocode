@@ -33,6 +33,7 @@ workspace:
   - packages/bao_pty
   - packages/bao_remote
   - packages/bao_sampler
+  - packages/bao_screen
   - packages/bao_websearch
   - packages/bao_xterm
 
@@ -55,6 +56,8 @@ dependencies:
     path: packages/bao_remote
   bao_sampler:
     path: packages/bao_sampler
+  bao_screen:
+    path: packages/bao_screen
   bao_websearch:
     path: packages/bao_websearch
   bao_xterm:

@@ -22,6 +22,10 @@ abstract class LinkStream {
   /// Queues [message]; done once it is on its way.
   Future<void> send(Uint8List message);
 
+  /// Queues [message] without transport compression (e.g. already-compressed
+  /// video frames); done once it is on its way.
+  Future<void> sendRaw(Uint8List message) => send(message);
+
   /// No more from this end, once what is queued has gone.
   Future<void> finish();
 
@@ -255,6 +259,9 @@ class _MemoryStream implements LinkStream {
     if (_other._in.isClosed) throw const LinkClosedException('reset');
     _other._in.add(Uint8List.fromList(message));
   }
+
+  @override
+  Future<void> sendRaw(Uint8List message) => send(message);
 
   @override
   Future<void> finish() async {
