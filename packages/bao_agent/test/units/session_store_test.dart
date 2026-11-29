@@ -65,4 +65,47 @@ void main() {
       ['u1', 'a1', 'cb1', 's1', 'a2'],
     );
   });
+
+  test('SessionStore.resumeAsync matches SessionStore.resume', () async {
+    final temp = Directory.systemTemp.createTempSync('session-store-async-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final file = File(p.join(temp.path, 's.jsonl'))
+      ..writeAsStringSync(
+        [
+          {'type': 'custom-title', 'customTitle': 'Async Title'},
+          {
+            'type': 'user',
+            'uuid': 'u1',
+            'parentUuid': null,
+            'message': {'role': 'user', 'content': 'Hello'},
+          },
+          {
+            'type': 'assistant',
+            'uuid': 'a1',
+            'parentUuid': 'u1',
+            'message': {'role': 'assistant', 'content': 'World'},
+          },
+        ].map(jsonEncode).join('\n'),
+      );
+
+    final syncStore = SessionStore.resume(
+      sessionId: 's',
+      cwd: '/p',
+      file: file.path,
+      persist: false,
+    );
+    final asyncStore = await SessionStore.resumeAsync(
+      sessionId: 's',
+      cwd: '/p',
+      file: file.path,
+      persist: false,
+    );
+    expect(
+      [for (final e in asyncStore.chain) e['uuid']],
+      [for (final e in syncStore.chain) e['uuid']],
+    );
+    expect(asyncStore.title, 'Async Title');
+    expect(asyncStore.leaf, syncStore.leaf);
+    expect(asyncStore['u1']?['uuid'], 'u1');
+  });
 }

@@ -1713,15 +1713,50 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     notifyListeners();
   }
 
+  String? _appFolderRoot;
+  String? _appFolderRootTrimmed;
+
   /// The folder the app keeps its own things in (the bots'), whose every
   /// folder is its own: never listed, even one whose bot is gone.
-  String? appFolderRoot;
+  String? get appFolderRoot => _appFolderRoot;
+  set appFolderRoot(String? value) {
+    _appFolderRoot = value;
+    if (value == null || value.isEmpty) {
+      _appFolderRootTrimmed = null;
+      return;
+    }
+    var trimmed = value;
+    while (trimmed.length > 1 &&
+        (trimmed.endsWith('/') || trimmed.endsWith('\\'))) {
+      trimmed = trimmed.substring(0, trimmed.length - 1);
+    }
+    _appFolderRootTrimmed = trimmed;
+  }
 
   /// Whether [path] is a folder the app keeps for itself: never listed.
   bool isAppFolder(String path) {
     if (agentSetup?.call(path) != null) return true;
-    final root = appFolderRoot;
-    return root != null && (path == root || p.isWithin(root, path));
+    final root = _appFolderRoot;
+    if (root == null) return false;
+    if (path == root) return true;
+    final trimmed = _appFolderRootTrimmed;
+    // Fast path for normalized POSIX absolute paths: avoids `p.isWithin`,
+    // which invokes `Directory.current` (`getcwd` syscall) on every check.
+    if (trimmed != null &&
+        trimmed.length > 1 &&
+        p.style == p.Style.posix &&
+        trimmed.startsWith('/') &&
+        path.startsWith('/') &&
+        !trimmed.contains('..') &&
+        !trimmed.contains('//') &&
+        !path.contains('..') &&
+        !path.contains('//')) {
+      if (path == trimmed) return true;
+      return path.length > trimmed.length &&
+          path.startsWith(trimmed) &&
+          path.codeUnitAt(trimmed.length) == 0x2F;
+    }
+    return p.isWithin(root, path);
   }
 
   /// [settings] with those of the app's folder [cwd] over them.

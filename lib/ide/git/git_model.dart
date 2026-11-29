@@ -834,26 +834,59 @@ const ideGitRefsFormat =
     '%00%(*committerdate:raw)%00%(subject)%00%(*subject)%00%(upstream:track)'
     '%00%(upstream:short)';
 
+final _gitRefStatusRegex = RegExp(
+  r'\[(?:ahead ([0-9]+))?[,\s]*(?:behind ([0-9]+))?]|\[gone]',
+);
+
+bool _isSha1Hex(String value) {
+  if (value.length != 40) return false;
+  for (var i = 0; i < 40; i++) {
+    final c = value.codeUnitAt(i);
+    final hex = (c >= 0x30 && c <= 0x39) || (c >= 0x61 && c <= 0x66);
+    if (!hex) return false;
+  }
+  return true;
+}
+
 /// Parses `git for-each-ref --format=<ideGitRefsFormat>` (upstream
 /// `parseRefs`): the local branches, remote branches and tags, an annotated
 /// tag's details its commit's.
 List<IdeGitRef> parseGitRefs(String output) {
-  final refRegex = RegExp(
-    r'^(refs\/[^\x00]+)\x00([0-9a-f]{40})\x00([0-9a-f]{40})?(?:\x00(.*))?$',
-    multiLine: true,
-  );
-  final headRegex = RegExp(r'^refs\/heads\/([^ ]+)$');
-  final remoteHeadRegex = RegExp(r'^refs\/remotes\/([^/]+)\/([^ ]+)$');
-  final tagRegex = RegExp(r'^refs\/tags\/([^ ]+)$');
-  final statusRegex = RegExp(
-    r'\[(?:ahead ([0-9]+))?[,\s]*(?:behind ([0-9]+))?]|\[gone]',
-  );
   final refs = <IdeGitRef>[];
-  for (final match in refRegex.allMatches(output)) {
-    final ref = match[1]!;
-    final commit = match[2]!;
-    final tagCommit = match[3];
-    final details = match[4]?.split('\x00') ?? const [];
+  var start = 0;
+  final length = output.length;
+  while (start < length) {
+    var end = output.indexOf('\n', start);
+    if (end < 0) end = length;
+    var lineEnd = end;
+    if (lineEnd > start && output.codeUnitAt(lineEnd - 1) == 0x0D) {
+      lineEnd--;
+    }
+    final line = output.substring(start, lineEnd);
+    start = end + 1;
+    if (!line.startsWith('refs/')) continue;
+
+    final nul1 = line.indexOf('\x00');
+    if (nul1 < 0) continue;
+    final ref = line.substring(0, nul1);
+    final nul2 = line.indexOf('\x00', nul1 + 1);
+    if (nul2 < 0) continue;
+    final commit = line.substring(nul1 + 1, nul2);
+    if (!_isSha1Hex(commit)) continue;
+
+    final nul3 = line.indexOf('\x00', nul2 + 1);
+    final tagField = nul3 < 0
+        ? line.substring(nul2 + 1)
+        : line.substring(nul2 + 1, nul3);
+    String? tagCommit;
+    if (tagField.isNotEmpty) {
+      if (!_isSha1Hex(tagField)) continue;
+      tagCommit = tagField;
+    }
+
+    final details = nul3 < 0
+        ? const <String>[]
+        : line.substring(nul3 + 1).split('\x00');
     String field(int index) => index < details.length ? details[index] : '';
     String either(int tagged, int own) =>
         field(tagged).isNotEmpty ? field(tagged) : field(own);
@@ -876,12 +909,16 @@ List<IdeGitRef> parseGitRefs(String output) {
             ),
           )
         : null;
-    if (headRegex.firstMatch(ref) case final head?) {
-      final track = statusRegex.firstMatch(status);
+    if (ref.startsWith('refs/heads/')) {
+      final name = ref.substring('refs/heads/'.length);
+      if (name.isEmpty || name.contains(' ')) continue;
+      final track = status.isEmpty
+          ? null
+          : _gitRefStatusRegex.firstMatch(status);
       refs.add(
         IdeGitRef(
           ref,
-          head[1]!,
+          name,
           IdeGitRefKind.branch,
           commit: commit,
           details: commitDetails,
@@ -890,22 +927,30 @@ List<IdeGitRef> parseGitRefs(String output) {
           upstream: upstream.isEmpty ? null : upstream,
         ),
       );
-    } else if (remoteHeadRegex.firstMatch(ref) case final remote?) {
+    } else if (ref.startsWith('refs/remotes/')) {
+      final rest = ref.substring('refs/remotes/'.length);
+      final slash = rest.indexOf('/');
+      if (slash <= 0 || slash + 1 >= rest.length) continue;
+      final remote = rest.substring(0, slash);
+      final branch = rest.substring(slash + 1);
+      if (branch.contains(' ')) continue;
       refs.add(
         IdeGitRef(
           ref,
-          '${remote[1]}/${remote[2]}',
+          '$remote/$branch',
           IdeGitRefKind.remote,
-          remote: remote[1],
+          remote: remote,
           commit: commit,
           details: commitDetails,
         ),
       );
-    } else if (tagRegex.firstMatch(ref) case final tag?) {
+    } else if (ref.startsWith('refs/tags/')) {
+      final name = ref.substring('refs/tags/'.length);
+      if (name.isEmpty || name.contains(' ')) continue;
       refs.add(
         IdeGitRef(
           ref,
-          tag[1]!,
+          name,
           IdeGitRefKind.tag,
           commit: tagCommit ?? commit,
           details: commitDetails,

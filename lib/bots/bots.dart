@@ -477,12 +477,22 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
   /// chat's it had before its groups came to it there
   /// ([BotGroups.memberFolder]).
   Bot? botAt(String cwd) {
+    if (_bots.isEmpty) return null;
+    for (final bot in _bots) {
+      if (bot.folder == cwd) return bot;
+    }
+    if (!cwd.contains('/${BotGroups.folder}/') &&
+        !cwd.contains('\\${BotGroups.folder}\\')) {
+      return null;
+    }
     final member = BotGroups.groupAt(cwd) == null
         ? null
         : p.dirname(p.dirname(cwd));
-    return _bots
-        .where((bot) => bot.folder == cwd || bot.folder == member)
-        .firstOrNull;
+    if (member == null) return null;
+    for (final bot in _bots) {
+      if (bot.folder == member) return bot;
+    }
+    return null;
   }
 
   AgentSetup? _setup(String path) => switch (botAt(path)) {

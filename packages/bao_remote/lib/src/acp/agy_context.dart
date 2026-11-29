@@ -136,8 +136,19 @@ Map<String, Object?> agyContextUsage({
 int agyTokens(String text) {
   var ascii = 0;
   var other = 0;
-  for (final rune in text.runes) {
-    rune < 0x80 ? ascii++ : other++;
+  final length = text.length;
+  for (var i = 0; i < length; i++) {
+    final unit = text.codeUnitAt(i);
+    if (unit < 0x80) {
+      ascii++;
+    } else {
+      other++;
+      // A surrogate pair is a single Unicode scalar value (rune).
+      if (unit >= 0xD800 && unit <= 0xDBFF && i + 1 < length) {
+        final next = text.codeUnitAt(i + 1);
+        if (next >= 0xDC00 && next <= 0xDFFF) i++;
+      }
+    }
   }
   return (ascii / 4 + other).round();
 }

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:bao_agent/bao_agent.dart'
     show AgentPaths, ForeignBrief, SessionStore, newUuid;
@@ -265,7 +266,7 @@ class AgyTransportCore {
     final id = options.resume ?? newUuid();
     final file = AgentPaths.from(environment).sessionFile(options.cwd, id);
     final store = options.resume != null && File(file).existsSync()
-        ? SessionStore.resume(
+        ? await SessionStore.resumeAsync(
             sessionId: id,
             cwd: options.cwd,
             file: file,
@@ -355,12 +356,14 @@ class AgyTransportCore {
         if (request['sdkMcpServers'] case final List<Object?> servers) {
           _sdkServers = [for (final name in servers) '$name'];
         }
+        await _ensureBriefAsync(prepareAutoMemory: false);
+        if (_closed) return;
         _respond(id, {
           'commands': _commandList,
           'models': const [],
           'current_permission_mode': _mode,
         });
-        _watchSwarm();
+        _watchSwarm(asyncInit: true);
       case 'set_model':
         _model = switch (request['model']) {
           final String model when model.isNotEmpty && model != 'default' =>
@@ -418,6 +421,8 @@ class AgyTransportCore {
           'title': title,
         });
       case 'get_context_usage':
+        await _ensureBriefAsync(prepareAutoMemory: false);
+        if (_closed) return;
         _respond(id, _contextUsage());
       case 'rewind_conversation':
         _respond(id, await _rewind(request));
@@ -1963,7 +1968,7 @@ class AgyTransportCore {
   /// Watches `<brainDir>/<agySessionId>/.system_generated/swarm/` and pushes
   /// live snapshots to the kernel whenever the swarm roster, board, plan, or
   /// worker transcripts change.
-  void _watchSwarm() {
+  void _watchSwarm({bool asyncInit = false}) {
     final brainDir = _brainDir;
     final session = _agySession;
     if (_closed || brainDir == null || session == null) return;
@@ -1973,7 +1978,7 @@ class AgyTransportCore {
       return;
     }
     _swarmWatcher?.dispose();
-    _swarmWatcher = SwarmWatcher(
+    final watcher = SwarmWatcher(
       brainDir: brainDir,
       swarmId: session,
       activeSince: _processBornAt,
@@ -1986,7 +1991,141 @@ class AgyTransportCore {
           'swarm': snapshot.toJson(),
         });
       },
-    )..start();
+    );
+    _swarmWatcher = watcher;
+    if (asyncInit) {
+      watcher.startAsync();
+    } else {
+      watcher.start();
+    }
+  }
+
+  /// Short-TTL process-wide cache of [ForeignBrief] so switching conversations
+  /// does not re-scan every CLAUDE.md, rule, plugin, and SKILL.md YAML file on
+  /// the UI isolate.
+  static const _briefTtl = Duration(seconds: 10);
+  static const _maxCachedBriefs = 16;
+  static final Map<String, ({DateTime at, ForeignBrief brief})> _briefCache =
+      {};
+  static final Map<String, Future<ForeignBrief>> _briefInFlight = {};
+
+  @visibleForTesting
+  static void resetCachedBriefs() {
+    _briefCache.clear();
+    _briefInFlight.clear();
+  }
+
+  String _briefCacheKey() => jsonEncode([
+    _environment['CLAUDE_CONFIG_DIR'] ?? '',
+    _environment['HOME'] ?? _environment['USERPROFILE'] ?? '',
+    options.cwd,
+    options.directories,
+    options.folderInstructions,
+    options.flagSettings,
+  ]);
+
+  static ForeignBrief? _cachedBrief(String key) {
+    final hit = _briefCache[key];
+    if (hit == null) return null;
+    if (DateTime.now().difference(hit.at) > _briefTtl) {
+      _briefCache.remove(key);
+      return null;
+    }
+    return hit.brief;
+  }
+
+  static void _putCachedBrief(String key, ForeignBrief brief) {
+    _briefCache.remove(key);
+    _briefCache[key] = (at: DateTime.now(), brief: brief);
+    while (_briefCache.length > _maxCachedBriefs) {
+      _briefCache.remove(_briefCache.keys.first);
+    }
+  }
+
+  static ForeignBrief _computeForeignBrief({
+    required Map<String, String> environment,
+    required String cwd,
+    required List<String> additional,
+    required bool readAdditional,
+    required Map<String, Object?> flagSettings,
+    required bool prepareAutoMemory,
+  }) {
+    try {
+      return ForeignBrief.of(
+        environment: environment,
+        cwd: cwd,
+        additional: additional,
+        readAdditional: readAdditional,
+        flagSettings: flagSettings,
+        prepareAutoMemory: prepareAutoMemory,
+      );
+    } on Object {
+      return const ForeignBrief();
+    }
+  }
+
+  static Future<ForeignBrief> _computeForeignBriefAside({
+    required Map<String, String> environment,
+    required String cwd,
+    required List<String> additional,
+    required bool readAdditional,
+    required Map<String, Object?> flagSettings,
+    required bool prepareAutoMemory,
+  }) => Isolate.run(
+    () => _computeForeignBrief(
+      environment: environment,
+      cwd: cwd,
+      additional: additional,
+      readAdditional: readAdditional,
+      flagSettings: flagSettings,
+      prepareAutoMemory: prepareAutoMemory,
+    ),
+  );
+
+  /// Ensures [_toldBrief] is populated without blocking the caller's isolate:
+  /// returns the short-TTL cached brief immediately when fresh, else runs
+  /// [ForeignBrief.of] inside [Isolate.run] (deduplicating concurrent calls).
+  Future<ForeignBrief> _ensureBriefAsync({
+    bool prepareAutoMemory = true,
+  }) async {
+    if (options.ownPrompt) return _toldBrief = const ForeignBrief();
+    if (!prepareAutoMemory && _toldBrief != null) return _toldBrief!;
+    final key = _briefCacheKey();
+    if (!prepareAutoMemory) {
+      if (_cachedBrief(key) case final cached?) {
+        return _toldBrief = cached;
+      }
+    }
+    final env = Map<String, String>.of(_environment);
+    final cwd = options.cwd;
+    final dirs = List<String>.of(options.directories);
+    final readAdditional = options.folderInstructions;
+    final flags = Map<String, Object?>.of(options.flagSettings);
+    if (!prepareAutoMemory) {
+      final inFlight = _briefInFlight[key];
+      if (inFlight != null) {
+        final brief = await inFlight;
+        return _toldBrief = brief;
+      }
+    }
+    final future = _computeForeignBriefAside(
+      environment: env,
+      cwd: cwd,
+      additional: dirs,
+      readAdditional: readAdditional,
+      flagSettings: flags,
+      prepareAutoMemory: prepareAutoMemory,
+    );
+    if (!prepareAutoMemory) _briefInFlight[key] = future;
+    try {
+      final brief = await future;
+      _putCachedBrief(key, brief);
+      return _toldBrief = brief;
+    } finally {
+      if (identical(_briefInFlight[key], future)) {
+        _briefInFlight.remove(key);
+      }
+    }
   }
 
   /// What agy is told past its own prompt, as the session starts: how the
@@ -2025,18 +2164,20 @@ class AgyTransportCore {
 
   ForeignBrief _brief({bool prepareAutoMemory = true}) {
     if (options.ownPrompt) return const ForeignBrief();
-    try {
-      return ForeignBrief.of(
-        environment: _environment,
-        cwd: options.cwd,
-        additional: options.directories,
-        readAdditional: options.folderInstructions,
-        flagSettings: options.flagSettings,
-        prepareAutoMemory: prepareAutoMemory,
-      );
-    } on Object {
-      return const ForeignBrief();
+    final key = _briefCacheKey();
+    if (!prepareAutoMemory) {
+      if (_cachedBrief(key) case final cached?) return cached;
     }
+    final brief = _computeForeignBrief(
+      environment: _environment,
+      cwd: options.cwd,
+      additional: options.directories,
+      readAdditional: options.folderInstructions,
+      flagSettings: options.flagSettings,
+      prepareAutoMemory: prepareAutoMemory,
+    );
+    _putCachedBrief(key, brief);
+    return brief;
   }
 
   static String _acpModeFor(String claudeMode) =>
@@ -2674,13 +2815,34 @@ class AgyTransportCore {
   int? _used;
   int? _size;
 
-  Map<String, Object?> _contextUsage({int? used}) => agyContextUsage(
-    used: used ?? _used ?? 0,
-    size: _size ?? options.autocompact ?? 0,
-    brief: _toldBrief ??= _brief(prepareAutoMemory: false),
-    chain: _store.chain,
-    handedOff: _handedOff,
-  );
+  (int, int, int, int, String?, ForeignBrief)? _cachedUsageKey;
+  Map<String, Object?>? _cachedUsage;
+
+  Map<String, Object?> _contextUsage({int? used}) {
+    final effectiveUsed = used ?? _used ?? 0;
+    final effectiveSize = _size ?? options.autocompact ?? 0;
+    final brief = _toldBrief ??= _brief(prepareAutoMemory: false);
+    final key = (
+      effectiveUsed,
+      effectiveSize,
+      _handedOff,
+      _store.chain.length,
+      _store.leaf,
+      brief,
+    );
+    if (_cachedUsage != null && _cachedUsageKey == key) {
+      return _cachedUsage!;
+    }
+    final result = agyContextUsage(
+      used: effectiveUsed,
+      size: effectiveSize,
+      brief: brief,
+      chain: _store.chain,
+      handedOff: _handedOff,
+    );
+    _cachedUsageKey = key;
+    return _cachedUsage = result;
+  }
 
   void _usageOf(Object? usage) {
     if (usage is! Map) return;
