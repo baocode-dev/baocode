@@ -573,15 +573,16 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     return _lastSuggestions;
   }
 
-  /// The suggestions of the agent's last text, if its turn ended with it:
-  /// none once the user has written since.
+  /// The suggestions of the agent's last reply in the current turn: none
+  /// once the user has written since. Falls back across earlier text items in
+  /// the same turn if the agent appended a trailing note after writing them.
   List<String> get _lastSuggestions {
     for (var i = _transcript.length - 1; i >= 0; i--) {
       switch (_transcript.itemAt(i)) {
         case UserMessageItem():
           return const [];
         case final AssistantTextItem text:
-          return text.suggestions;
+          if (text.suggestions.isNotEmpty) return text.suggestions;
         default:
       }
     }
@@ -953,8 +954,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Stops what the tool call [id] runs, e.g. a subagent; null unless it
   /// runs as a task the kernel can stop.
   VoidCallback? stopOf(String? id) => switch (_runningTask(id)) {
-    final task?
-        when _kernel is RunsBackgroundTasks && canStopTask(task) =>
+    final task? when _kernel is RunsBackgroundTasks && canStopTask(task) =>
       () => stopTask(task),
     _ => null,
   };
