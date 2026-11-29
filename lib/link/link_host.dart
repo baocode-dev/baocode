@@ -313,6 +313,12 @@ class LinkHost extends ChangeNotifier {
   /// (requires [allowScreenView]).
   bool get allowScreenControl => _allowScreenView && _allowScreenControl;
 
+  bool _autoVirtualDisplay = true;
+
+  /// Automatically enable an installed Windows virtual display when a remote
+  /// screen request finds 0 displays and disable it once the session ends.
+  bool get autoVirtualDisplay => _autoVirtualDisplay;
+
   /// Advertised on the LAN now.
   bool get advertised => _advertised != null;
 
@@ -446,13 +452,16 @@ class LinkHost extends ChangeNotifier {
     _allowScreenView = json['allowScreenView'] == true;
     _allowScreenControl =
         _allowScreenView && json['allowScreenControl'] == true;
+    _autoVirtualDisplay = json['autoVirtualDisplay'] != false;
     screenHost.configure(
       allowView: _allowScreenView,
       allowControl: _allowScreenControl,
+      autoVirtualDisplay: _autoVirtualDisplay,
     );
     if (_allowScreenView) {
       unawaited(screenHost.refreshPermissions());
     }
+    unawaited(screenHost.refreshVirtualDisplayStatus());
     _pinnedRelays = _relayList(json['pinnedRelays']);
     if (_pinnedRelays.isEmpty && json['pinnedRelay'] is String) {
       _pinnedRelays = _relayList([json['pinnedRelay']]);
@@ -515,6 +524,7 @@ class LinkHost extends ChangeNotifier {
     'discoverable': _discoverable,
     'allowScreenView': _allowScreenView,
     'allowScreenControl': allowScreenControl,
+    'autoVirtualDisplay': _autoVirtualDisplay,
     'relayMode': _relayMode.name,
     if (_pinnedRelays.isNotEmpty) 'pinnedRelays': _pinnedRelays,
     // For a version before there were more than one.
@@ -673,6 +683,14 @@ class LinkHost extends ChangeNotifier {
     if (effective) {
       unawaited(screenHost.refreshPermissions());
     }
+    unawaited(_save());
+    notifyListeners();
+  }
+
+  void setAutoVirtualDisplay(bool enabled) {
+    if (!_loaded || enabled == _autoVirtualDisplay) return;
+    _autoVirtualDisplay = enabled;
+    screenHost.configure(autoVirtualDisplay: _autoVirtualDisplay);
     unawaited(_save());
     notifyListeners();
   }

@@ -14989,6 +14989,39 @@ class AppLocalizationsEn extends AppLocalizations {
   String get mobileScreenPermissionGranted => 'Granted';
 
   @override
+  String get mobileScreenVirtualDisplay => 'Headless Virtual Display';
+
+  @override
+  String get mobileScreenVirtualDisplayDescription =>
+      'Automatically enables a virtual monitor when this Windows PC has no physical display connected, and disables it once remote viewing ends.';
+
+  @override
+  String get mobileScreenVirtualDisplayInstall => 'Install';
+
+  @override
+  String get mobileScreenVirtualDisplayInstalling => 'Installing...';
+
+  @override
+  String get mobileScreenVirtualDisplayRepair => 'Reinstall Service';
+
+  @override
+  String get mobileScreenVirtualDisplayUninstall => 'Uninstall';
+
+  @override
+  String get mobileScreenVirtualDisplayUninstalling => 'Uninstalling...';
+
+  @override
+  String get mobileScreenVirtualDisplayActive => 'Active';
+
+  @override
+  String get mobileScreenVirtualDisplayStandby => 'Standby';
+
+  @override
+  String mobileScreenVirtualDisplayError(String error) {
+    return 'Virtual display action failed: $error';
+  }
+
+  @override
   String get mobileScreenOpenSettings => 'Open System Settings';
 
   @override
