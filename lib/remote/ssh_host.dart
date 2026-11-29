@@ -67,6 +67,8 @@ class SshHost extends ChangeNotifier implements ProjectHost {
   SshHost(
     this.host, {
     required this._connect,
+    this._connectWithMode,
+    this._interactiveByDefault,
     this.maxBackoff = _max,
     this.downAfter = _downAfter,
     this.onCode,
@@ -131,6 +133,13 @@ class SshHost extends ChangeNotifier implements ProjectHost {
       _terminals ??= remoteTerminalBackend(this);
   TerminalBackend? _terminals;
   final SshConnector _connect;
+  final Future<SshConnection> Function(
+    SshTarget target, {
+    void Function(String message)? onProgress,
+    required bool interactive,
+  })?
+  _connectWithMode;
+  final bool Function()? _interactiveByDefault;
   final Duration maxBackoff;
 
   /// How long a lost connection is tried again before it is [down].
@@ -248,7 +257,9 @@ class SshHost extends ChangeNotifier implements ProjectHost {
         return _connection?.client ?? connection.client;
       });
     }
-    return ready;
+    if (client case final client?) return Future.value(client);
+    if (_connecting case final connecting?) return connecting;
+    return _connecting = _attempt(interactive: true);
   }
 
   /// Attempts at a first connection, when the network is what failed it.
@@ -272,12 +283,17 @@ class SshHost extends ChangeNotifier implements ProjectHost {
     if (wasLost) _reconnected.add(connection.client);
   }
 
-  Future<RemoteClient> _attempt() async {
+  Future<RemoteClient> _attempt({bool? interactive}) async {
     final wasLost = _connection != null || _state == SshHostState.reconnecting;
+    final allowInteractive =
+        interactive ?? (!wasLost && (_interactiveByDefault?.call() ?? true));
     _set(wasLost ? SshHostState.reconnecting : SshHostState.connecting);
     _retryAt = null;
     try {
-      final connection = await _connectPatiently(wasLost);
+      final connection = await _connectPatiently(
+        wasLost,
+        interactive: allowInteractive,
+      );
       if (_closed) {
         unawaited(connection.close());
         throw const SshConnectException(SshFailure.server, 'Closed');
@@ -316,16 +332,26 @@ class SshHost extends ChangeNotifier implements ProjectHost {
 
   /// A first connection made again after a failure of the network's
   /// (a weak one's): up to [_firstAttempts], 1 and 2 seconds apart.
-  Future<SshConnection> _connectPatiently(bool wasLost) async {
+  Future<SshConnection> _connectPatiently(
+    bool wasLost, {
+    required bool interactive,
+  }) async {
     for (var attempt = 1; ; attempt++) {
       try {
-        return await _connect(
-          SshTarget.parse(host),
-          onProgress: (message) {
-            _progress = message;
-            notifyListeners();
-          },
-        );
+        final target = SshTarget.parse(host);
+        void progress(String message) {
+          _progress = message;
+          notifyListeners();
+        }
+
+        if (_connectWithMode case final connectWithMode?) {
+          return await connectWithMode(
+            target,
+            onProgress: progress,
+            interactive: interactive,
+          );
+        }
+        return await _connect(target, onProgress: progress);
       } on SshConnectException catch (error) {
         if (wasLost ||
             _closed ||
@@ -486,6 +512,12 @@ class SshHosts extends ChangeNotifier {
   /// The servers the user saved in the app (its form), by host: reached
   /// through the app's ssh config ([configFile]) rather than as typed.
   Map<String, SshServer> Function() savedServers = () => const {};
+
+  /// The remote host currently shown in the active window (null when a local
+  /// project or none is active). When set, automatic initial connections for
+  /// other hosts run non-interactively so background projects never pop OTP
+  /// dialogs at startup.
+  String? Function()? activeHost;
 
   /// Where the ssh config of [savedServers] is written; the data folder's
   /// when not given.
@@ -684,6 +716,11 @@ class SshHosts extends ChangeNotifier {
     final made = SshHost(
       host,
       connect: _connectTo,
+      connectWithMode: _connectToWithMode,
+      interactiveByDefault: () {
+        final active = activeHost;
+        return active == null || active() == host;
+      },
       downAfter: downAfter,
       onCode: (host, client, cwd, args) async {
         final open = onCode;
@@ -704,6 +741,12 @@ class SshHosts extends ChangeNotifier {
   Future<SshConnection> _connectTo(
     SshTarget target, {
     void Function(String message)? onProgress,
+  }) => _connectToWithMode(target, onProgress: onProgress, interactive: true);
+
+  Future<SshConnection> _connectToWithMode(
+    SshTarget target, {
+    void Function(String message)? onProgress,
+    required bool interactive,
   }) {
     if (_connectOverride case final connect?) {
       return connect(target, onProgress: onProgress);
@@ -711,7 +754,11 @@ class SshHosts extends ChangeNotifier {
     // A WSL distribution: wsl.exe, no ssh, nothing to sign in to.
     if (target.wslDistro != null) {
       return (_wslLauncher ??= _makeWslLauncher()).then(
-        (launcher) => launcher.connect(target, onProgress: onProgress),
+        (launcher) => launcher.connect(
+          target,
+          onProgress: onProgress,
+          interactive: interactive,
+        ),
         onError: (Object error, StackTrace stack) {
           _wslLauncher = null;
           Error.throwWithStackTrace(error, stack);
@@ -724,6 +771,7 @@ class SshHosts extends ChangeNotifier {
           (launcher) async => launcher.connect(
             await _resolve(target, launcher.ssh),
             onProgress: onProgress,
+            interactive: interactive,
           ),
           onError: (Object error, StackTrace stack) {
             // Looked for again next time: it may be there by then.
@@ -765,20 +813,39 @@ class SshHosts extends ChangeNotifier {
       SshLauncher(ssh: 'ssh', binaries: await _serverBinaries());
 
   Future<SshLauncher> _makeLauncher() async {
-    final ssh = await chooseSsh(
-      Platform.environment,
-      bundled: p.join(
-        p.dirname(Platform.resolvedExecutable),
-        'openssh',
-        'ssh.exe',
-      ),
+    final bundled = p.join(
+      p.dirname(Platform.resolvedExecutable),
+      'openssh',
+      'ssh.exe',
     );
+    final ssh = await chooseSsh(Platform.environment, bundled: bundled);
     if (ssh == null) {
       throw const SshConnectException(
         SshFailure.noSsh,
         'No ssh here: install OpenSSH to open remote projects.',
       );
     }
+    final source = ssh == bundled
+        ? 'bundled'
+        : ssh.toLowerCase().contains(r'\system32\openssh\') ||
+              ssh.toLowerCase().contains(r'\sysnative\openssh\') ||
+              ssh == '/usr/bin/ssh'
+        ? 'system'
+        : 'path';
+    String version = 'unknown';
+    try {
+      final result = await Process.run(ssh, const ['-V']).timeout(
+        const Duration(seconds: 3),
+        onTimeout: () => ProcessResult(0, 1, '', ''),
+      );
+      final raw = '${result.stderr}${result.stdout}'.trim();
+      if (raw.isNotEmpty) {
+        version = raw.split(RegExp(r'[\r\n]+')).first.trim();
+      }
+    } on Object {
+      // Ignore version probe errors.
+    }
+    appEvent('ssh', 'client (source=$source, version=$version)');
     return SshLauncher(
       ssh: ssh,
       binaries: await _serverBinaries(),
@@ -794,11 +861,14 @@ class SshHosts extends ChangeNotifier {
     unawaited(prompt.expired?.whenComplete(() => expired = true));
     final started = Stopwatch()..start();
     final answer = await passwords.answer(prompt);
+    final deferred = !prompt.interactive && answer == null && !expired;
     appEvent(
       'ssh',
       '${SshLauncher.hostTag(prompt.target.text)} prompt '
-          '(keepable=$keepable, retry=${prompt.retry}, '
-          'cancelled=${answer == null && !expired}, expired=$expired, '
+          '(keepable=$keepable, interactive=${prompt.interactive}, '
+          'retry=${prompt.retry}, '
+          'cancelled=${answer == null && !expired && !deferred}, '
+          'deferred=$deferred, expired=$expired, '
           'wait=${started.elapsedMilliseconds}ms)',
     );
     return answer;

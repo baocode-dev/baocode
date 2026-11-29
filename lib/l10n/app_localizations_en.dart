@@ -11388,6 +11388,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get remoteFailCancelled => 'Signing in was cancelled.';
 
   @override
+  String get remoteFailSignInRequired =>
+      'Sign-in is required to reconnect (such as a verification code or password). Click Retry when ready.';
+
+  @override
   String get remoteFailHostKey =>
       'The server\'s key is not known, and your ssh config says not to accept new ones (StrictHostKeyChecking).';
 

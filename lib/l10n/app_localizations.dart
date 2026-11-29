@@ -18577,6 +18577,12 @@ abstract class AppLocalizations {
   /// **'Signing in was cancelled.'**
   String get remoteFailCancelled;
 
+  /// No description provided for @remoteFailSignInRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign-in is required to reconnect (such as a verification code or password). Click Retry when ready.'**
+  String get remoteFailSignInRequired;
+
   /// No description provided for @remoteFailHostKey.
   ///
   /// In en, this message translates to:

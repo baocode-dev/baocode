@@ -7930,6 +7930,7 @@
   "remoteFailNoSsh": "There is no ssh on this computer: install the OpenSSH client.",
   "remoteFailAuth": "The server refused to sign in: check the user, password or key.",
   "remoteFailCancelled": "Signing in was cancelled.",
+  "remoteFailSignInRequired": "Sign-in is required to reconnect (such as a verification code or password). Click Retry when ready.",
   "remoteFailHostKey": "The server's key is not known, and your ssh config says not to accept new ones (StrictHostKeyChecking).",
   "remoteFailHostKeyChanged": "The server's key changed since the last connection: it was reinstalled, or someone is in between.",
   "remoteFailUnreachable": "The server could not be reached: check the address, port and network.",

@@ -10806,6 +10806,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get remoteFailCancelled => '已取消登录。';
 
   @override
+  String get remoteFailSignInRequired => '需要重新验证（如动态验证码或密码）才能继续连接，请点击重试。';
+
+  @override
   String get remoteFailHostKey =>
       '服务器的指纹未知，而你的 ssh 配置要求不自动接受新指纹（StrictHostKeyChecking）。';
 

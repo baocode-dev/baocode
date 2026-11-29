@@ -3086,6 +3086,7 @@
   "remoteFailNoSsh": "本机没有 ssh：请安装 OpenSSH 客户端。",
   "remoteFailAuth": "服务器拒绝登录：请检查用户名、密码或密钥。",
   "remoteFailCancelled": "已取消登录。",
+  "remoteFailSignInRequired": "需要重新验证（如动态验证码或密码）才能继续连接，请点击重试。",
   "remoteFailHostKey": "服务器的指纹未知，而你的 ssh 配置要求不自动接受新指纹（StrictHostKeyChecking）。",
   "remoteFailHostKeyChanged": "服务器的指纹和上次连接时不同：可能是服务器重装过，也可能有人在中间截获连接。",
   "remoteFailUnreachable": "连不上服务器：请检查地址、端口和网络。",

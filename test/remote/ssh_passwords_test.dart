@@ -215,6 +215,53 @@ void main() {
       expect(asked, hasLength(4));
     });
 
+    test('non-interactive prompts reuse cached/saved passwords silently but never '
+        'open a dialog for OTP or unstored credentials', () async {
+      final store = passwords();
+      answers = [(answer: 'pw-1', remember: true)];
+      final jumpPrompt = SshPrompt(
+        SshTarget.parse('target-a'),
+        '(jump@10.0.0.1) Password:',
+      );
+      expect(await store.answer(jumpPrompt), 'pw-1');
+      await store.signedIn('target-a');
+      expect(asked.length, 1);
+
+      // Silent prompt for the same remembered password succeeds with no dialog.
+      final silentJump = SshPrompt(
+        SshTarget.parse('target-b'),
+        '(jump@10.0.0.1) Password:',
+        interactive: false,
+      );
+      expect(await store.answer(silentJump), 'pw-1');
+      expect(asked.length, 1);
+
+      // Silent prompt for a one-time verification code returns null, no dialog.
+      final silentOtp = SshPrompt(
+        SshTarget.parse('target-a'),
+        '(jump@10.0.0.1) Verification code:',
+        interactive: false,
+      );
+      expect(await store.answer(silentOtp), isNull);
+      expect(asked.length, 1);
+
+      // Silent prompt for an unstored password or rejected retry returns null.
+      final silentUnknown = SshPrompt(
+        SshTarget.parse('target-c'),
+        "other@10.0.0.2's password:",
+        interactive: false,
+      );
+      expect(await store.answer(silentUnknown), isNull);
+      final silentRetry = SshPrompt(
+        SshTarget.parse('target-a'),
+        '(jump@10.0.0.1) Password:',
+        retry: true,
+        interactive: false,
+      );
+      expect(await store.answer(silentRetry), isNull);
+      expect(asked.length, 1);
+    });
+
     test(
       'SshHost does not auto-retry or re-prompt after a prompted failure',
       () async {
