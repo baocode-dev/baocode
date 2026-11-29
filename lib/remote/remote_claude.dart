@@ -232,18 +232,30 @@ class ClaudeCatalog implements SessionCatalog, MovesSessions {
     if (host == null) return local.sessionsIn(cwd);
     final client = await SshHosts.instance[host].ready;
     final path = RemoteLocation.pathOf(cwd);
-    for (final project in await client.claudeProjects()) {
-      if (project.path != path) continue;
-      final record = ClaudeStorage.projectRecord(
-        project,
-        location: (path) => RemoteLocation.of(host, path),
-      );
-      for (final session in record.sessions) {
-        _hostOf[session.id] = host;
-      }
-      return record.sessions;
+    final realFuture = _remoteRealPath(client, path);
+    final projects = await client.claudeProjects();
+    final sessions = ClaudeStorage.sessionsFor(
+      projects,
+      path: path,
+      realPath: await realFuture,
+      cwd: RemoteLocation.of(host, path),
+      paths: RemoteLocation.pathsOf(cwd),
+    );
+    for (final session in sessions) {
+      _hostOf[session.id] = host;
     }
-    return const [];
+    return sessions;
+  }
+
+  static Future<String?> _remoteRealPath(
+    RemoteClient client,
+    String path,
+  ) async {
+    try {
+      return await client.realPath(path);
+    } on Object {
+      return null;
+    }
   }
 
   @override
@@ -424,11 +436,7 @@ class RemoteClaudeTransport implements ClaudeCodeTransport {
       final forwarded = await PortForwards.instance.remoteEnvironment(
         host.host,
       );
-      final agyEnv = {
-        ...ClaudeLaunch.environment,
-        ...proxyEnv,
-        ...forwarded,
-      };
+      final agyEnv = {...ClaudeLaunch.environment, ...proxyEnv, ...forwarded};
       try {
         final process = await client.startClaude(
           cwd: cwd,

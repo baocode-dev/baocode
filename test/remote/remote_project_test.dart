@@ -695,6 +695,103 @@ printf '%s\n' "$line"
       },
     );
 
+    test('sessions match whether the remote project is opened via symlink or physical path', () async {
+      final linkDir = Directory.systemTemp.createTempSync(
+        'baocode-remote-link-',
+      );
+      addTearDown(() => linkDir.deleteSync(recursive: true));
+      final symlink = Link(
+        p.join(linkDir.resolveSymbolicLinksSync(), 'home-link'),
+      )..createSync(root);
+
+      void writeRemoteSession(
+        String folder,
+        String id,
+        String cwd,
+        String text,
+        String timestamp,
+      ) {
+        File(p.join(config.path, 'projects', folder, '$id.jsonl'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync(
+            '${jsonEncode({
+              'type': 'user',
+              'uuid': 'u-$id',
+              'sessionId': id,
+              'cwd': cwd,
+              'timestamp': timestamp,
+              'message': {'role': 'user', 'content': text},
+            })}\n',
+          );
+      }
+
+      // Session recorded by Claude Code CLI with physical cwd.
+      writeRemoteSession(
+        root.replaceAll('/', '-'),
+        'phys-only',
+        root,
+        'Recorded under physical path',
+        '2026-10-01T10:00:00Z',
+      );
+      // Duplicate id across both dirs: newer copy should win.
+      writeRemoteSession(
+        root.replaceAll('/', '-'),
+        'dup',
+        root,
+        'Older physical copy',
+        '2026-10-02T10:00:00Z',
+      );
+      writeRemoteSession(
+        symlink.path.replaceAll('/', '-'),
+        'dup',
+        symlink.path,
+        'Newer symlink copy',
+        '2026-10-03T10:00:00Z',
+      );
+      // Session recorded with symlink cwd.
+      writeRemoteSession(
+        symlink.path.replaceAll('/', '-'),
+        'link-only',
+        symlink.path,
+        'Recorded under symlink path',
+        '2026-10-04T10:00:00Z',
+      );
+
+      const catalog = ClaudeCatalog();
+      final viaSymlink = RemoteLocation.of('dev', symlink.path);
+      final viaPhysical = RemoteLocation.of('dev', root);
+
+      final fromSymlink = await catalog.sessionsIn(viaSymlink);
+      expect(
+        [for (final s in fromSymlink) s.id],
+        ['link-only', 'dup', 'phys-only'],
+      );
+      expect(fromSymlink[1].title, 'Newer symlink copy');
+      expect(fromSymlink.every((s) => s.cwd == viaSymlink), isTrue);
+      expect(await readClaudeHistory(fromSymlink.last), isNotEmpty);
+
+      final fromPhysical = await catalog.sessionsIn(viaPhysical);
+      expect(
+        [for (final s in fromPhysical) s.id],
+        ['link-only', 'dup', 'phys-only'],
+      );
+      expect(fromPhysical.every((s) => s.cwd == viaPhysical), isTrue);
+
+      // Deleting a session discovered through the symlink removes it on the host.
+      await catalog.delete('phys-only');
+      expect(
+        File(
+          p.join(
+            config.path,
+            'projects',
+            root.replaceAll('/', '-'),
+            'phys-only.jsonl',
+          ),
+        ).existsSync(),
+        isFalse,
+      );
+    });
+
     test('a build named by BAOCODE_CLAUDE_PATH that is not there: says '
         'so, nothing installed instead', () async {
       final environment = {

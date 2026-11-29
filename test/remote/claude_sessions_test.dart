@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_remote/local.dart';
+import 'package:baocode/kernel/claude_code/claude_storage_io.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -311,5 +312,96 @@ void main() {
     final lastTurn = await ClaudeSessions.readPage(handedFile.path, turns: 1);
     expect([for (final e in lastTurn.entries) e['uuid']], ['u2', 'a2']);
     expect(lastTurn.earlier, 'u2');
+  });
+
+  test('matches symlink and physical project paths and deduplicates sessions', () async {
+    final base = Directory(temp.resolveSymbolicLinksSync());
+    final physical = Directory(p.join(base.path, 'volume3', 'homes', 'lc'))
+      ..createSync(recursive: true);
+    final linkA = Link(p.join(base.path, 'var', 'services', 'homes', 'lc'))
+      ..parent.createSync(recursive: true)
+      ..createSync(physical.path);
+    final linkB = Link(p.join(base.path, 'alt-home'))
+      ..createSync(physical.path);
+
+    void writeAt(
+      String folder,
+      String id,
+      String cwd,
+      String text,
+      String timestamp,
+    ) {
+      File(p.join(temp.path, 'projects', folder, '$id.jsonl'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          '${jsonEncode({
+            'type': 'user',
+            'uuid': 'u-$id',
+            'sessionId': id,
+            'cwd': cwd,
+            'timestamp': timestamp,
+            'message': {'role': 'user', 'content': text},
+          })}\n',
+        );
+    }
+
+    writeAt(
+      '-volume3-homes-lc',
+      'from-physical',
+      physical.path,
+      'Old physical session',
+      '2026-11-01T10:00:00.000Z',
+    );
+    writeAt(
+      '-volume3-homes-lc',
+      'shared-id',
+      physical.path,
+      'Stale copy',
+      '2026-11-02T10:00:00.000Z',
+    );
+    writeAt(
+      '-var-services-homes-lc',
+      'shared-id',
+      linkA.path,
+      'Newer copy',
+      '2026-11-03T10:00:00.000Z',
+    );
+    writeAt(
+      '-var-services-homes-lc',
+      'from-symlink',
+      linkA.path,
+      'Symlink session',
+      '2026-11-04T10:00:00.000Z',
+    );
+
+    final sessions = ClaudeSessions(
+      cacheFile: p.join(temp.path, 'cache.json'),
+      configDir: temp.path,
+    );
+    final projects = await sessions.projects();
+    final byPath = {for (final proj in projects) proj.path: proj};
+
+    // Physical path omits realPath; symlink path populates it and round-trips.
+    expect(byPath[physical.path]?.realPath, isNull);
+    expect(byPath[physical.path]?.toJson().containsKey('realPath'), isFalse);
+    expect(byPath[linkA.path]?.realPath, physical.path);
+    final roundTripped = ClaudeProjectSummary.fromJson(
+      byPath[linkA.path]!.toJson(),
+    );
+    expect(roundTripped.realPath, physical.path);
+
+    final storage = ClaudeStorage(
+      configDir: temp.path,
+      cacheFile: p.join(temp.path, 'cache.json'),
+    );
+    for (final opened in [linkA.path, physical.path, linkB.path]) {
+      final listed = await storage.sessionsIn(opened);
+      expect(
+        [for (final s in listed) s.id],
+        ['from-symlink', 'shared-id', 'from-physical'],
+      );
+      expect(listed[1].title, 'Newer copy');
+      expect(listed.every((s) => s.cwd == opened), isTrue);
+    }
   });
 }
