@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../bash_exe/bao_bash.dart';
 import '../../bash_exe/bao_bash_view.dart';
+import '../../ide/explorer_compact_folders.dart';
 import '../../ide/explorer_excludes.dart';
 import '../../ide/git/commit_message.dart' show CommitMessagePromptSetting;
 import '../../ide/git/git_repository.dart' show GitAutoFetchSetting;
@@ -327,7 +328,11 @@ class GeneralSettingsPage extends StatelessWidget {
     final l10n = context.l10n;
     final settings = this.settings;
     return ListenableBuilder(
-      listenable: Listenable.merge([?settings, TerminalCopyOnSelection.on]),
+      listenable: Listenable.merge([
+        ?settings,
+        TerminalCopyOnSelection.on,
+        ExplorerCompactFolders.on,
+      ]),
       builder: (context, _) {
         final current = CommitAttribution.parse(
           settings?[CommitAttribution.settingKey],
@@ -532,6 +537,23 @@ class GeneralSettingsPage extends StatelessWidget {
                           excludePatterns(value),
                         ),
                       ),
+                    ),
+                    SettingsSwitchRow(
+                      label: l10n.explorerCompactFoldersSetting,
+                      description:
+                          l10n.explorerCompactFoldersSettingDescription,
+                      value: ExplorerCompactFolders.on.value,
+                      onChanged: (on) {
+                        ExplorerCompactFolders.on.value = on;
+                        if (settings != null) {
+                          _write(
+                            ExplorerCompactFolders.settingKey,
+                            ExplorerCompactFolders.setting(on),
+                          );
+                        } else {
+                          ExplorerCompactFolders.set(on);
+                        }
+                      },
                     ),
                     _gitAutoFetchRow(context),
                     _GitCommitMessagePromptSetting(

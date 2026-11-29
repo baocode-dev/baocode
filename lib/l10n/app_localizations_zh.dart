@@ -5944,6 +5944,13 @@ class AppLocalizationsZh extends AppLocalizations {
       '例如 .git, node_modules, *.log';
 
   @override
+  String get explorerCompactFoldersSetting => '折叠单子文件夹';
+
+  @override
+  String get explorerCompactFoldersSettingDescription =>
+      '以紧凑形式显示文件夹，将仅包含单个子文件夹的层级合并为一行（例如 java/com/example）。（explorer.compactFolders）';
+
+  @override
   String get gitAutoFetchSetting => 'Git 自动获取';
 
   @override
@@ -5979,7 +5986,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsGeneralKeywords =>
-      'git 提交信息 提示词 规则 署名 窗口 排除 ide claude commit message prompt';
+      'git 提交信息 提示词 规则 署名 窗口 排除 折叠 文件夹 目录 ide claude commit message prompt compact folders';
 
   @override
   String get claudePathSetting => '路径';

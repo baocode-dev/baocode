@@ -10185,6 +10185,18 @@ abstract class AppLocalizations {
   /// **'e.g. .git, node_modules, *.log'**
   String get explorerExcludeSettingPlaceholder;
 
+  /// No description provided for @explorerCompactFoldersSetting.
+  ///
+  /// In en, this message translates to:
+  /// **'Compact folders'**
+  String get explorerCompactFoldersSetting;
+
+  /// No description provided for @explorerCompactFoldersSettingDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Render folders in a compact form, combining single child folders into one row (e.g. java/com/example). (explorer.compactFolders)'**
+  String get explorerCompactFoldersSettingDescription;
+
   /// No description provided for @gitAutoFetchSetting.
   ///
   /// In en, this message translates to:
@@ -10242,7 +10254,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsGeneralKeywords.
   ///
   /// In en, this message translates to:
-  /// **'git commit message prompt rules attribution window ide claude'**
+  /// **'git commit message prompt rules attribution window ide claude compact folders explorer'**
   String get settingsGeneralKeywords;
 
   /// No description provided for @claudePathSetting.

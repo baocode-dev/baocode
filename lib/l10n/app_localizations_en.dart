@@ -6320,6 +6320,13 @@ class AppLocalizationsEn extends AppLocalizations {
       'e.g. .git, node_modules, *.log';
 
   @override
+  String get explorerCompactFoldersSetting => 'Compact folders';
+
+  @override
+  String get explorerCompactFoldersSettingDescription =>
+      'Render folders in a compact form, combining single child folders into one row (e.g. java/com/example). (explorer.compactFolders)';
+
+  @override
   String get gitAutoFetchSetting => 'Git auto-fetch';
 
   @override
@@ -6361,7 +6368,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsGeneralKeywords =>
-      'git commit message prompt rules attribution window ide claude';
+      'git commit message prompt rules attribution window ide claude compact folders explorer';
 
   @override
   String get claudePathSetting => 'Path';
