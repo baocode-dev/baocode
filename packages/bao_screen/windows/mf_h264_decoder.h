@@ -26,7 +26,7 @@ class MfH264Viewer {
   MfH264Viewer& operator=(const MfH264Viewer&) = delete;
 
   bool Initialize();
-  void Dispose();
+  void Dispose(bool unregister_texture = true);
 
   // Feeds an Annex-B H.264 access unit. Decoded frames update the internal
   // RGBA8888 buffer and notify Flutter via MarkTextureFrameAvailable.
