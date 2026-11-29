@@ -280,8 +280,8 @@ void main() {
   });
 
   group('ChatHistoryView timestamps and date dividers', () {
-    testWidgets('shows user and assistant original times and hides single-day '
-        'date dividers', (tester) async {
+    testWidgets('shows assistant time, omits user bubble time, and hides '
+        'single-day date dividers', (tester) async {
       final now = DateTime.now();
       final sent = DateTime(now.year, now.month, now.day, 8, 15, 10);
       final replied = DateTime(now.year, now.month, now.day, 8, 16, 42);
@@ -299,7 +299,7 @@ void main() {
       await _pump(tester, ChatHistoryView(feed: feed));
       await tester.pumpAndSettle();
 
-      expect(find.text('08:15'), findsOneWidget);
+      expect(find.text('08:15'), findsNothing);
       expect(find.text('08:16'), findsOneWidget);
       expect(find.byType(DateDivider), findsNothing);
       expect(find.byType(TurnFooter), findsOneWidget);
@@ -310,10 +310,10 @@ void main() {
       expect(find.text('08:15'), findsNothing);
       expect(find.text('08:16'), findsNothing);
 
-      // Toggling back on restores original timestamps.
+      // Toggling back on restores assistant timestamps only.
       MessageTimes.shown.value = true;
       await tester.pump();
-      expect(find.text('08:15'), findsOneWidget);
+      expect(find.text('08:15'), findsNothing);
       expect(find.text('08:16'), findsOneWidget);
     });
 
@@ -348,7 +348,7 @@ void main() {
       expect(find.byType(DateDivider), findsNWidgets(2));
       expect(find.text('Dec 31, 2025'), findsOneWidget);
       expect(find.text('Jan 1'), findsOneWidget);
-      expect(find.text('2025-12-31 23:50'), findsOneWidget);
+      expect(find.text('2025-12-31 23:50'), findsNothing);
       expect(find.text('2025-12-31 23:51'), findsOneWidget);
 
       MessageTimes.shown.value = false;
