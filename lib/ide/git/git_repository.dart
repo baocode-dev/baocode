@@ -833,16 +833,37 @@ class IdeGitRepository extends ChangeNotifier {
   /// Whether older commits can be loaded ([loadMoreGraph]).
   bool get graphHasMore => _graphHasMore;
 
-  /// Whose commits the graph has: every branch's, local and remote (null);
+  /// Whose commits the graph has: every branch's, local and remote (empty);
   /// the current branch's and its upstream's ([ideGraphCurrentBranch]);
-  /// one branch's, by its ref (`refs/heads/main`); or those one has that
-  /// another has not ([ideGraphRange]).
-  String? get graphBranch => _graphBranch;
-  String? _graphBranch;
-  set graphBranch(String? value) {
-    if (value == _graphBranch) return;
-    _graphBranch = value;
+  /// one or more refs (`refs/heads/main`, `refs/remotes/...`, `refs/tags/...`);
+  /// or those one has that another has not ([ideGraphRange]).
+  List<String> get graphBranches => _graphBranches;
+  List<String> _graphBranches = const [];
+  set graphBranches(Iterable<String> value) {
+    final next = List<String>.unmodifiable({...value});
+    if (listEquals(next, _graphBranches)) return;
+    _graphBranches = next;
     _reloadGraphFor();
+  }
+
+  /// The sole branch or range shown, or null when showing all or several.
+  String? get graphBranch =>
+      _graphBranches.length == 1 ? _graphBranches.single : null;
+  set graphBranch(String? value) =>
+      graphBranches = value == null ? const [] : [value];
+
+  /// Adds or removes [ref] in [graphBranches]; leaves the Current Branch
+  /// preset ([ideGraphCurrentBranch]) or a range comparison ([ideGraphRange])
+  /// for [ref] alone.
+  void toggleGraphBranch(String ref) {
+    if (graphBranch == ideGraphCurrentBranch ||
+        ideGraphRangeOf(graphBranch) != null) {
+      graphBranches = [ref];
+      return;
+    }
+    final next = [..._graphBranches];
+    if (!next.remove(ref)) next.add(ref);
+    graphBranches = next;
   }
 
   /// Which of their commits it has.
@@ -878,6 +899,22 @@ class IdeGitRepository extends ChangeNotifier {
     return _graphLoad ?? _reloadGraph();
   }
 
+  List<String> _graphLogRefs(String? remoteRef) {
+    if (_graphBranches.isEmpty) {
+      return const ['HEAD', '--branches', '--remotes'];
+    }
+    final refs = <String>{};
+    for (final branch in _graphBranches) {
+      if (branch == ideGraphCurrentBranch) {
+        refs.add('HEAD');
+        if (remoteRef != null) refs.add(remoteRef);
+      } else {
+        refs.add(branch);
+      }
+    }
+    return refs.toList();
+  }
+
   Future<void> _reloadGraph() {
     // A refresh from now on needs another load.
     _graphStale = false;
@@ -905,11 +942,7 @@ class IdeGitRepository extends ChangeNotifier {
           ? await service.mergeBase(headRevision, remoteRevision)
           : null;
       final commits = await service.log(
-        refs: switch (_graphBranch) {
-          null => const ['HEAD', '--branches', '--remotes'],
-          ideGraphCurrentBranch => ['HEAD', ?remoteRef],
-          final ref => [ref],
-        },
+        refs: _graphLogRefs(remoteRef),
         limit: _graphLimit + 1,
         filter: _graphFilter,
         dateOrder: _graphDateOrder,

@@ -938,18 +938,8 @@ class IdeScmViewState extends State<IdeScmView>
                 IdeMenuButton(
                   icon: Codicons.gitBranch,
                   tooltip: l10n.scmGraphBranches,
-                  entries: () => [
-                    IdeMenuAction(
-                      l10n.scmGraphCurrentBranch,
-                      checked: git.graphBranch == ideGraphCurrentBranch,
-                      onSelected: () => git.graphBranch = ideGraphCurrentBranch,
-                    ),
-                    IdeMenuAction(
-                      l10n.scmGraphAllBranches,
-                      checked: git.graphBranch == null,
-                      onSelected: () => git.graphBranch = null,
-                    ),
-                  ],
+                  entries: () =>
+                      ideGitGraphBranchEntries(context, git, onError: _report),
                 ),
                 IdePaneAction(
                   icon: Codicons.refresh,
