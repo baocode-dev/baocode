@@ -416,8 +416,8 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    Future<void> typeIn(String text) async {
-      await tester.enterText(find.byType(TextField), text);
+    Future<void> typeIn(Finder field, String text) async {
+      await tester.enterText(field, text);
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pump();
       await tester.pump();
@@ -427,21 +427,58 @@ void main() {
     expect(host.relayMode, LinkRelayMode.direct);
     expect(host.relays, isEmpty);
     expect(find.text('On, direct only'), findsOneWidget);
-    // The port, and where it can be reached: none yet, its address is the
-    // LAN's alone.
+    // The port, public address, and where it can be reached: none yet, its
+    // address is the LAN's alone.
     expect(find.text('Direct Port'), findsOneWidget);
+    expect(find.text('Public Address or DDNS'), findsOneWidget);
     expect(find.text('Direct Address'), findsOneWidget);
+    expect(find.text('Automatic Port Mapping'), findsOneWidget);
     expect(find.textContaining('No public address yet'), findsOneWidget);
 
-    await typeIn('51000');
+    final portField = find.byType(TextField).first;
+    final publicField = find.byType(TextField).at(1);
+
+    await typeIn(portField, '51000');
     expect(host.linkPort, 51000);
-    await typeIn('80');
+    await typeIn(portField, '80');
     expect(host.linkPort, 51000);
     expect(find.textContaining('1024 to 65535'), findsOneWidget);
 
+    // Invalid public address shows error; valid DDNS updates Direct Address.
+    await typeIn(publicField, 'https://bad.example.com');
+    expect(host.publicAddress, isNull);
+    expect(find.textContaining('optional port (1–65535)'), findsOneWidget);
+
+    await typeIn(publicField, 'my-mac.ddns.net');
+    expect(host.publicAddress, 'my-mac.ddns.net');
+    expect(find.text('my-mac.ddns.net:51000'), findsOneWidget);
+
+    // Toggle automatic port mapping off and back on.
+    expect(host.portmap, isTrue);
+    await tester.ensureVisible(find.text('Automatic Port Mapping'));
+    await tester.tap(find.text('Automatic Port Mapping'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(host.portmap, isFalse);
+    expect(platform.boundPortmap, isFalse);
+
+    // Switching back to Automatic keeps Public Address visible while portmap is off.
+    await tester.ensureVisible(find.text('Direct Only'));
     await pick('Direct Only', 'Automatic');
     expect(host.relays, defaultLinkRelays);
     expect(find.text('Direct Port'), findsNothing);
+    expect(find.text('Automatic Port Mapping'), findsOneWidget);
+    expect(find.text('Public Address or DDNS'), findsOneWidget);
+
+    // Clearing public address and re-enabling portmap hides the public address field in Automatic mode.
+    await typeIn(find.byType(TextField), '');
+    expect(host.publicAddress, isNull);
+    await tester.ensureVisible(find.text('Automatic Port Mapping'));
+    await tester.tap(find.text('Automatic Port Mapping'));
+    await tester.pumpAndSettle();
+    expect(host.portmap, isTrue);
+    expect(find.text('Public Address or DDNS'), findsNothing);
   });
 
   testWidgets('remote screen toggles enforce view before control and persist', (

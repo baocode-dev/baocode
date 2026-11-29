@@ -59,12 +59,16 @@ class IoLinkPlatform implements LinkPlatform {
     required List<String> relays,
     required int port,
     bool strictPort = false,
+    bool portmap = true,
+    List<String> externalAddrs = const [],
   }) => IrohLinkNode.bind(
     identity: identity,
     relays: relays,
     port: port,
     strictPort: strictPort,
     accept: true,
+    portmap: portmap,
+    externalAddrs: externalAddrs,
   );
 
   @override

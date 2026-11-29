@@ -283,6 +283,39 @@ void main() {
   });
 
   test(
+    'portmap can be disabled and static external addresses are advertised',
+    () async {
+      final endpoint = await IrohEndpoint.bind(
+        secret: secret(),
+        alpn: alpn,
+        accept: true,
+        portmap: false,
+        externalAddrs: const [
+          '203.0.113.7:47100',
+          '[2001:db8::7]:47100',
+          'home.example.com:47100',
+        ],
+      );
+      addTearDown(endpoint.close);
+
+      final info = await endpoint.info();
+      expect(info.addrs, contains('203.0.113.7:47100'));
+      expect(info.addrs, contains('[2001:db8::7]:47100'));
+      expect(info.addrs, isNot(contains('home.example.com:47100')));
+
+      final accepted = endpoint.incoming.first;
+      final connection = await client.connect(
+        IrohAddr(endpoint.id, addrs: loopback(info)),
+      );
+      final theirs = await accepted;
+      expect(connection.remote, endpoint.id);
+      expect(theirs.remote, client.id);
+      connection.close();
+      await theirs.closed;
+    },
+  );
+
+  test(
     'watching tells what there is, then only what changed, until closed',
     () async {
       final seen = <IrohEndpointInfo>[];

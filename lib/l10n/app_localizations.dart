@@ -15699,6 +15699,36 @@ abstract class AppLocalizations {
   /// **'No public address yet: check again once this computer is online, or forward the port to it if it is behind a router.'**
   String get mobileDirectAddressNone;
 
+  /// No description provided for @mobilePortmap.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic Port Mapping'**
+  String get mobilePortmap;
+
+  /// No description provided for @mobilePortmapDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Ask the router to map a port over UPnP, NAT-PMP, or PCP. Turn off if you already configured static port forwarding.'**
+  String get mobilePortmapDescription;
+
+  /// No description provided for @mobilePublicAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'Public Address or DDNS'**
+  String get mobilePublicAddress;
+
+  /// No description provided for @mobilePublicAddressDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional public IP or domain name (e.g. home.example.com or 203.0.113.7:47100). If the port is omitted, the direct port is used.'**
+  String get mobilePublicAddressDescription;
+
+  /// No description provided for @mobilePublicAddressInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter an IPv4, [IPv6], or domain name, with an optional port (1–65535).'**
+  String get mobilePublicAddressInvalid;
+
   /// No description provided for @mobileStatusDirect.
   ///
   /// In en, this message translates to:

@@ -259,7 +259,9 @@ class IrohEndpoint {
   /// [alpn]. [relays] are its relays' URLs (none: direct only). [port], the
   /// UDP port wanted (any other if taken, unless [strictPort]; 0, any).
   /// [accept]: takes connections ([incoming]). [ip] false: relays only
-  /// (under test).
+  /// (under test). [portmap] false: disables automatic UPnP / NAT-PMP / PCP
+  /// port mapping. [externalAddrs]: static external socket addresses
+  /// (`ip:port`, `[ip6]:port`) advertised directly by the endpoint.
   static Future<IrohEndpoint> bind({
     required Uint8List secret,
     required String alpn,
@@ -268,6 +270,8 @@ class IrohEndpoint {
     bool strictPort = false,
     bool accept = false,
     bool ip = true,
+    bool portmap = true,
+    List<String> externalAddrs = const [],
     Duration keepAlive = const Duration(seconds: 5),
     Duration idleTimeout = const Duration(seconds: 20),
   }) async {
@@ -280,6 +284,8 @@ class IrohEndpoint {
         'strictPort': strictPort,
         'accept': accept,
         'ip': ip,
+        'portmap': portmap,
+        if (externalAddrs.isNotEmpty) 'externalAddrs': externalAddrs,
         'keepAliveMs': keepAlive.inMilliseconds,
         'idleTimeoutMs': idleTimeout.inMilliseconds,
       }),

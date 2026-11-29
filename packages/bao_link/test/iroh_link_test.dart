@@ -164,6 +164,109 @@ void main() {
     await node.close();
   });
 
+  group('resolveDialAddrs', () {
+    test('skips DNS lookup completely for literal IP lists', () async {
+      var calls = 0;
+      final result = await resolveDialAddrs(
+        const ['192.168.1.5:47100', '[2001:db8::7]:47100'],
+        hasRelays: false,
+        timeout: const Duration(seconds: 10),
+        lookupHost:
+            (host, {InternetAddressType type = InternetAddressType.any}) async {
+              calls++;
+              return const [];
+            },
+      );
+      expect(calls, 0);
+      expect(result, const ['192.168.1.5:47100', '[2001:db8::7]:47100']);
+    });
+
+    test('resolves dual-stack A and AAAA, strips IPv6 zone, and degrades on failure', () async {
+      final result = await resolveDialAddrs(
+        const [
+          '192.168.1.5:47100',
+          'home.example.com:51000',
+          'broken.example.com:51000',
+        ],
+        hasRelays: true,
+        timeout: const Duration(seconds: 12),
+        lookupHost:
+            (host, {InternetAddressType type = InternetAddressType.any}) async {
+              expect(type, InternetAddressType.any);
+              if (host == 'home.example.com') {
+                return [
+                  InternetAddress('203.0.113.7'),
+                  InternetAddress('fe80::1%en0'),
+                  InternetAddress('2001:db8::7'),
+                  InternetAddress('203.0.113.7'),
+                ];
+              }
+              throw const SocketException('NXDOMAIN');
+            },
+      );
+      expect(result, const [
+        '192.168.1.5:47100',
+        '203.0.113.7:51000',
+        '[fe80::1]:51000',
+        '[2001:db8::7]:51000',
+      ]);
+    });
+
+    test(
+      'bounds DNS wait when other paths exist without blocking dial',
+      () async {
+        final watch = Stopwatch()..start();
+        final result = await resolveDialAddrs(
+          const ['192.168.1.5:47100', 'slow.example.com:47100'],
+          hasRelays: false,
+          timeout: const Duration(milliseconds: 600),
+          lookupHost: (
+            host, {
+            InternetAddressType type = InternetAddressType.any,
+          }) => Completer<List<InternetAddress>>().future,
+        );
+        watch.stop();
+        expect(result, const ['192.168.1.5:47100']);
+        expect(watch.elapsed, lessThan(const Duration(milliseconds: 500)));
+      },
+    );
+  });
+
+  test(
+    'dials a domain name (localhost) over loopback with portmap disabled',
+    () async {
+      final desktopId = LinkIdentity.generate();
+      final desktopNode = await IrohLinkNode.bind(
+        identity: desktopId,
+        relays: const [],
+        accept: true,
+        portmap: false,
+      );
+      final phoneNode = await IrohLinkNode.bind(
+        identity: LinkIdentity.generate(),
+        relays: const [],
+        portmap: false,
+      );
+      addTearDown(() async {
+        await phoneNode.close();
+        await desktopNode.close();
+      });
+
+      final accepted = desktopNode.incoming.first;
+      final info = await desktopNode.info();
+      final connection = await phoneNode.connect(
+        LinkAddress(desktopId.id, addrs: ['localhost:${info.port}']),
+        timeout: const Duration(seconds: 10),
+      );
+      final theirs = await accepted;
+      expect(connection.remote, desktopId.id);
+      expect(theirs.remote, phoneNode.id);
+      expect((await connection.path()).kind, LinkPathKind.lan);
+      connection.close();
+      await theirs.closed;
+    },
+  );
+
   test('on the loopback: a direct path, a big file beside events', () async {
     final desktopId = LinkIdentity.generate();
     final desktopNode = await IrohLinkNode.bind(

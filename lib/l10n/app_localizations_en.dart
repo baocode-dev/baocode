@@ -9709,6 +9709,24 @@ class AppLocalizationsEn extends AppLocalizations {
       'No public address yet: check again once this computer is online, or forward the port to it if it is behind a router.';
 
   @override
+  String get mobilePortmap => 'Automatic Port Mapping';
+
+  @override
+  String get mobilePortmapDescription =>
+      'Ask the router to map a port over UPnP, NAT-PMP, or PCP. Turn off if you already configured static port forwarding.';
+
+  @override
+  String get mobilePublicAddress => 'Public Address or DDNS';
+
+  @override
+  String get mobilePublicAddressDescription =>
+      'Optional public IP or domain name (e.g. home.example.com or 203.0.113.7:47100). If the port is omitted, the direct port is used.';
+
+  @override
+  String get mobilePublicAddressInvalid =>
+      'Enter an IPv4, [IPv6], or domain name, with an optional port (1–65535).';
+
+  @override
   String get mobileStatusDirect => 'On, direct only';
 
   @override
