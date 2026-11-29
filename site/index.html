@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="/flutter-window.css?v=1125l" />
   <script src="/home/0d5f2d3104.js" defer></script>
   <script src="/assets/vendor/iconify-icon.min.js" defer></script>
-  <link rel="stylesheet" href="/home/f718aac8b7.css" />
+  <link rel="stylesheet" href="/home/d3915d7020.css" />
   <script src="/home/dc40fe04a6.js"></script>
   <script src="/home/3c996761b9.js"></script>
 </head>
@@ -423,7 +423,19 @@
     </div>
   </div>
 
+  <!-- Floating Draggable Phone Demo (Desktop Only) -->
+  <aside class="float-phone" id="floatPhone" aria-label="Live mobile demo" data-i18n-attr="aria-label:phoneLabel">
+    <button class="fp-close" id="floatPhoneClose" type="button" aria-label="Close mobile demo" data-i18n-attr="aria-label:phoneClose;title:phoneClose" title="Close mobile demo">✕</button>
+    <div class="fp-chassis">
+      <div class="fp-screen">
+        <video id="floatPhoneVideo" data-src="/assets/mobile-demo.mp4" poster="/assets/mobile-demo-poster.webp" muted loop playsinline preload="none"></video>
+        <span class="fp-hint" data-i18n="phoneHint">Drag to move · Click to pause</span>
+      </div>
+    </div>
+  </aside>
+
   <script src="/home/df7e0f97c4.js"></script>
+  <script src="/home/ee64726a80.js"></script>
   <script src="/home/9ebfccaabf.js"></script>
 
   <!-- What a visitor says of BaoCode (site.js), sent to stats.baocode.dev's /v1/review. -->
