@@ -13,9 +13,10 @@ namespace bao_screen {
 
 // Tag written into INPUT.mi.dwExtraInfo / INPUT.ki.dwExtraInfo on every
 // BaoCode-injected event so the low-level local input monitor can distinguish
-// our synthetic input from physical/RDP user input.
+// our synthetic input from physical user input. Keep it 32-bit because Windows
+// truncates mouse SendInput dwExtraInfo to the low 32 bits in WH_MOUSE_LL.
 inline constexpr uintptr_t kBaoInjectExtraInfo =
-    static_cast<uintptr_t>(0x42414F5343524E31ULL);
+    static_cast<uintptr_t>(0x42414F31UL);
 
 class WinInputInjector {
  public:
