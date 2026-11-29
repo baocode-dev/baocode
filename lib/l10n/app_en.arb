@@ -8899,6 +8899,7 @@
   "ustatCacheHit": "Cache hit rate",
   "ustatCacheDetail": "{read} read · {written} written",
   "@ustatCacheDetail": {"placeholders": {"read": {"type": "String"}, "written": {"type": "String"}}},
+  "ustatCacheUnreported": "Not reported",
   "ustatFirstToken": "Time to first token",
   "ustatDurationDetail": "{duration} per call on average",
   "@ustatDurationDetail": {"placeholders": {"duration": {"type": "String"}}},

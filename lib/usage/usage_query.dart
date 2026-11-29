@@ -76,6 +76,7 @@ class UsageTotals {
   int output = 0;
   int cacheRead = 0;
   int cacheWrite = 0;
+  int _cachePrompt = 0;
   int reasoning = 0;
   int toolCalls = 0;
   int durationMs = 0;
@@ -94,7 +95,12 @@ class UsageTotals {
   final UsageCost cost = UsageCost();
 
   /// Counts [call], at [price] (none: unpriced).
-  void add(UsageCall call, [ModelPrice? price]) {
+  ///
+  /// [cacheReported]: whether [call]'s upstream and model are known to report
+  /// cache counts (default: whether [call] itself has any cache read or
+  /// write). Calls whose upstream and model never report cache counts stay
+  /// out of [cacheHitRate]'s denominator so they are not counted as misses.
+  void add(UsageCall call, [ModelPrice? price, bool? cacheReported]) {
     calls++;
     if (price != null) {
       cost.addCall(call, price);
@@ -106,6 +112,9 @@ class UsageTotals {
     output += call.output;
     cacheRead += call.cacheRead;
     cacheWrite += call.cacheWrite;
+    if ((cacheReported ?? false) || call.cacheRead > 0 || call.cacheWrite > 0) {
+      _cachePrompt += call.prompt;
+    }
     reasoning += call.reasoning;
     durationMs += call.duration.inMilliseconds;
     for (final count in call.toolCalls.values) {
@@ -129,8 +138,15 @@ class UsageTotals {
   int get prompt => input + cacheRead + cacheWrite;
   int get total => prompt + output;
 
-  /// Of the input, how much was read from the cache.
-  double get cacheHitRate => prompt == 0 ? 0 : cacheRead / prompt;
+  /// Prompt tokens of calls whose upstream and model report cache counts:
+  /// the denominator of [cacheHitRate].
+  int get cachePrompt => _cachePrompt;
+
+  /// Of the input from calls that report cache counts, how much was read
+  /// from the cache; null when none of them report cache or their prompt is
+  /// empty.
+  double? get cacheHitRate =>
+      _cachePrompt == 0 ? null : cacheRead / _cachePrompt;
   double get errorRate => calls == 0 ? 0 : failed / calls;
 
   Duration? get averageFirstToken => _firstTokens == 0
@@ -222,6 +238,24 @@ class UsageSummary {
   final Map<String, String> providers = {};
   final Set<String> models = {};
 
+  /// `(provider, model)` pairs observed reporting non-zero cache tokens
+  /// among all calls passed to [of].
+  final Set<(String, String)> _cacheReported = {};
+
+  /// Whether [call]'s upstream and model have been seen reporting cache
+  /// counts, or [call] itself reports them.
+  bool reportsCache(UsageCall call) =>
+      call.cacheRead > 0 ||
+      call.cacheWrite > 0 ||
+      _cacheReported.contains((call.provider, call.model));
+
+  /// [call]'s cache hit rate, or null when its prompt is empty or its
+  /// upstream and model are not known to report cache counts.
+  double? cacheHitRateOf(UsageCall call) =>
+      call.prompt == 0 || !reportsCache(call)
+      ? null
+      : call.cacheRead / call.prompt;
+
   /// Groups of [map], the largest (by tokens) first.
   static List<UsageGroup> ranked(Map<String, UsageGroup> map) =>
       map.values.toList()
@@ -305,6 +339,9 @@ class UsageSummary {
     final chosen = step ?? stepFor(end.difference(start));
     final summary = UsageSummary._(calls, chosen);
     for (final call in all) {
+      if (call.cacheRead > 0 || call.cacheWrite > 0) {
+        summary._cacheReported.add((call.provider, call.model));
+      }
       if ((filter.from == null || !call.at.isBefore(filter.from!)) &&
           (filter.until == null || call.at.isBefore(filter.until!))) {
         summary.providers[call.provider] =
@@ -325,7 +362,8 @@ class UsageSummary {
     var bucket = 0;
     for (final call in calls) {
       final price = priced.priceOf(call);
-      summary.totals.add(call, price);
+      final cacheReported = summary.reportsCache(call);
+      summary.totals.add(call, price, cacheReported);
       while (bucket < buckets.length - 1 &&
           !call.at.isBefore(buckets[bucket].end)) {
         bucket++;
@@ -333,7 +371,7 @@ class UsageSummary {
       if (buckets.isNotEmpty &&
           !call.at.isBefore(buckets[bucket].start) &&
           call.at.isBefore(buckets[bucket].end)) {
-        buckets[bucket].totals.add(call, price);
+        buckets[bucket].totals.add(call, price, cacheReported);
       }
       final upstream = call.providerName ?? call.provider;
       final model = summary.byModel[call.model] ??= UsageGroup(
@@ -349,12 +387,16 @@ class UsageSummary {
           !named.split(' · ').contains(upstream)) {
         model.detail = '$named · $upstream';
       }
-      model.totals.add(call, price);
+      model.totals.add(call, price, cacheReported);
       (summary.byProvider[call.provider] ??= UsageGroup(
         call.provider,
         label: call.providerName,
-      )).totals.add(call, price);
-      (summary.byClass[call.requestClass] ??= UsageTotals()).add(call, price);
+      )).totals.add(call, price, cacheReported);
+      (summary.byClass[call.requestClass] ??= UsageTotals()).add(
+        call,
+        price,
+        cacheReported,
+      );
       if (call.session case final session?) {
         final group = summary.bySession[session] ??= UsageGroup(session);
         // As last named: it may have been renamed, or named only after
@@ -363,18 +405,18 @@ class UsageSummary {
           group.label = title;
         }
         group.detail ??= call.project;
-        group.totals.add(call, price);
+        group.totals.add(call, price, cacheReported);
       }
       final agent = summary.byAgent[call.agentKey] ??= UsageGroup(
         call.agentKey,
       );
       agent.label ??= call.agentType;
       agent.detail ??= call.task;
-      agent.totals.add(call, price);
+      agent.totals.add(call, price, cacheReported);
       if (call.promptId case final prompt?) {
         (summary.byPrompt[prompt] ??= UsageGroup(
           prompt,
-        )).totals.add(call, price);
+        )).totals.add(call, price, cacheReported);
       }
       for (final MapEntry(:key, :value) in call.toolCalls.entries) {
         (summary.byTool[key] ??= UsageToolTotals(key)).calls += value;

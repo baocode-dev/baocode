@@ -347,7 +347,8 @@ abstract final class UsageTools {
     'cacheWrite': t.cacheWrite,
     'output': t.output,
     if (t.reasoning > 0) 'reasoning': t.reasoning,
-    'cacheHitRate': double.parse(t.cacheHitRate.toStringAsFixed(4)),
+    if (t.cacheHitRate case final rate?)
+      'cacheHitRate': double.parse(rate.toStringAsFixed(4)),
     'avgFirstTokenMs': ?t.averageFirstToken?.inMilliseconds,
     'avgDurationMs': ?t.averageDuration?.inMilliseconds,
     if (t.averageSpeed case final speed?)

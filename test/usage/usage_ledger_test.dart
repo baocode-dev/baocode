@@ -6,6 +6,7 @@ import 'package:baocode/usage/usage_prices.dart';
 import 'package:baocode/usage/usage_query.dart';
 import 'package:baocode/usage/usage_record.dart';
 import 'package:baocode/usage/usage_storage_io.dart';
+import 'package:baocode/usage/usage_tools.dart';
 import 'package:baocode/usage/usage_trace.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -19,6 +20,7 @@ UsageCall _call(
   int input = 100,
   int output = 10,
   int cacheRead = 0,
+  int cacheWrite = 0,
   int status = 200,
   Map<String, int> results = const {},
   String? prompt,
@@ -36,6 +38,7 @@ UsageCall _call(
   input: input,
   output: output,
   cacheRead: cacheRead,
+  cacheWrite: cacheWrite,
   toolResults: results,
   toolCalls: results.map((key, _) => MapEntry(key, 1)),
   promptId: prompt,
@@ -447,7 +450,14 @@ void main() {
     expect(summary.totals.calls, 3);
     expect(summary.totals.failed, 1);
     expect(summary.totals.cacheRead, 900);
-    expect(summary.totals.cacheHitRate, closeTo(900 / 1200, 1e-9));
+    // (gw, glm) never reported cache counts, so its 100 prompt tokens stay out
+    // of the hit-rate denominator while (gw, gpt-5)'s 1000 + 100 stay in.
+    expect(summary.totals.cacheHitRate, closeTo(900 / 1100, 1e-9));
+    expect(summary.byModel['glm']!.totals.cacheHitRate, isNull);
+    expect(
+      summary.byModel['gpt-5']!.totals.cacheHitRate,
+      closeTo(900 / 1100, 1e-9),
+    );
     expect(summary.byModel.keys, unorderedEquals(['gpt-5', 'glm']));
     expect(summary.byClass[UsageClass.subagent]!.calls, 1);
     expect(summary.byAgent.keys, unorderedEquals(['', 'a1']));
@@ -618,6 +628,113 @@ void main() {
 
     await ledger.clear(const UsageClearSpec(session: 's1'));
     expect(await ledger.ofSession('s1'), isEmpty);
+  });
+
+  group('cache hit rate excludes upstreams/models that never report cache', () {
+    test(
+      'all-unknown calls report null hit rate and omit it in reportOf',
+      () async {
+        final now = DateTime(2026, 11, 20, 10);
+        final calls = [
+          _call(now, provider: 'trae', model: 'deepseek', input: 20000),
+          _call(
+            now.add(const Duration(minutes: 1)),
+            provider: 'trae',
+            model: 'deepseek',
+            input: 25000,
+          ),
+        ];
+        final summary = UsageSummary.of(calls, const UsageFilter(), now: now);
+        expect(summary.totals.prompt, 45000);
+        expect(summary.totals.cachePrompt, 0);
+        expect(summary.totals.cacheHitRate, isNull);
+        expect(summary.reportsCache(calls.first), isFalse);
+        expect(summary.cacheHitRateOf(calls.first), isNull);
+
+        final ledger = UsageLedger(MemoryUsageStorage(), clock: () => now);
+        addTearDown(ledger.dispose);
+        for (final c in calls) {
+          ledger.record(c);
+        }
+        final report = await UsageTools.reportOf(
+          const {'session': 'all', 'days': 7},
+          current: null,
+          ledger: ledger,
+          prices: UsagePrices(const {}),
+          now: now.add(const Duration(minutes: 5)),
+        );
+        final totals = report['totals']! as Map<String, Object?>;
+        expect(totals.containsKey('cacheHitRate'), isFalse);
+      },
+    );
+
+    test('mixed known and unknown upstreams/models keep unknown out of denominator', () {
+      final now = DateTime(2026, 11, 20, 10);
+      final unknownCall = _call(
+        now,
+        provider: 'magpie',
+        model: 'deepseek-v4.1-flash-max',
+        input: 50000000,
+      );
+      final knownHit = _call(
+        now.add(const Duration(minutes: 1)),
+        provider: 'magpie',
+        model: 'claude-sonnet',
+        input: 2000,
+        cacheRead: 8000,
+      );
+      final knownMiss = _call(
+        now.add(const Duration(minutes: 2)),
+        provider: 'magpie',
+        model: 'claude-sonnet',
+        input: 1000,
+      );
+      final coldWrite = _call(
+        now.add(const Duration(minutes: 3)),
+        provider: 'anthropic',
+        model: 'claude-opus',
+        input: 100,
+        cacheWrite: 900,
+      );
+      final calls = [unknownCall, knownHit, knownMiss, coldWrite];
+      final summary = UsageSummary.of(calls, const UsageFilter(), now: now);
+
+      // Total prompt includes everything; cache denominator excludes unknownCall.
+      expect(summary.totals.prompt, 50000000 + 10000 + 1000 + 1000);
+      expect(summary.totals.cachePrompt, 10000 + 1000 + 1000);
+      expect(summary.totals.cacheHitRate, closeTo(8000 / 12000, 1e-9));
+
+      // Per-model breakdown separates known and unknown on the same gateway.
+      expect(
+        summary.byModel['deepseek-v4.1-flash-max']!.totals.cacheHitRate,
+        isNull,
+      );
+      expect(
+        summary.byModel['claude-sonnet']!.totals.cacheHitRate,
+        closeTo(8000 / 11000, 1e-9),
+      );
+      // Cold cache write reports 0.0 (known miss), not null.
+      expect(summary.byModel['claude-opus']!.totals.cacheHitRate, 0.0);
+
+      // Single-call helpers reflect whether each call's (provider, model) reports cache.
+      expect(summary.cacheHitRateOf(unknownCall), isNull);
+      expect(summary.cacheHitRateOf(knownHit), closeTo(0.8, 1e-9));
+      expect(summary.cacheHitRateOf(knownMiss), 0.0);
+      expect(summary.cacheHitRateOf(coldWrite), 0.0);
+
+      // Narrowing filter to just the miss still knows (magpie, claude-sonnet)
+      // reports cache because all calls include knownHit.
+      final filtered = UsageSummary.of(
+        calls,
+        UsageFilter(
+          from: now.add(const Duration(minutes: 2)),
+          until: now.add(const Duration(minutes: 3)),
+        ),
+        now: now,
+      );
+      expect(filtered.totals.calls, 1);
+      expect(filtered.totals.cacheHitRate, 0.0);
+    });
   });
 }
 

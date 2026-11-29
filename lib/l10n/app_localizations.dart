@@ -22183,6 +22183,12 @@ abstract class AppLocalizations {
   /// **'{read} read · {written} written'**
   String ustatCacheDetail(String read, String written);
 
+  /// No description provided for @ustatCacheUnreported.
+  ///
+  /// In en, this message translates to:
+  /// **'Not reported'**
+  String get ustatCacheUnreported;
+
   /// No description provided for @ustatFirstToken.
   ///
   /// In en, this message translates to:
