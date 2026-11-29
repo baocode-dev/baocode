@@ -2798,6 +2798,17 @@
       }
     }
   },
+  "revealInFileManagerFailed": "Unable to show '{name}' in {manager}.",
+  "@revealInFileManagerFailed": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "manager": {
+        "type": "String"
+      }
+    }
+  },
   "placeholderTryAgain": "Try Again",
   "fileErrorConflict": "The file changed on disk. Reopen it before saving: {path}",
   "@fileErrorConflict": {

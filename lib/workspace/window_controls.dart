@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:path/path.dart' as p;
 import 'package:quill_native_bridge/quill_native_bridge.dart';
 
 import '../chat/chat_models.dart';
@@ -11,6 +12,7 @@ import '../chat/composer/composer_files.dart';
 import '../chat/composer/file_drop.dart';
 import '../platform/app_platform.dart';
 import '../platform/event_log.dart';
+import '../platform/native_path.dart';
 import '../theme/app_theme.dart' show AppMetrics;
 
 /// One of the window's own buttons, over a header the app draws itself: the
@@ -378,14 +380,24 @@ abstract final class WindowControls {
     List<String> arguments = const [],
   }) async {
     if (!AppPlatform.isWindows) return false;
+    final normalized = normalizeExternalTarget(target, paths: p.windows);
+    if (normalized.isEmpty) return false;
     try {
-      return await _channel.invokeMethod<bool>('open', {
-            'target': target,
+      final ok =
+          await _channel.invokeMethod<bool>('open', {
+            'target': normalized,
             'app': ?app,
             if (arguments.isNotEmpty) 'arguments': arguments,
           }) ??
           false;
+      if (!ok) {
+        appEvent('shell', 'openExternal failed: $normalized');
+      }
+      return ok;
     } on MissingPluginException {
+      return false;
+    } on PlatformException catch (error) {
+      appEvent('shell', 'openExternal error: ${error.code} ${error.message}');
       return false;
     }
   }
@@ -465,13 +477,32 @@ abstract final class WindowControls {
   /// Explorer on Windows).
   static bool get canRevealInFileManager => isDesktop;
 
-  /// Opens a Finder (or File Explorer) window with [path] selected.
-  static Future<void> revealInFileManager(String path) async {
-    if (!canRevealInFileManager) return;
+  /// Opens a Finder (or File Explorer) window with [path] selected. Returns
+  /// whether the system file manager could be asked to reveal it.
+  static Future<bool> revealInFileManager(String path) async {
+    if (!canRevealInFileManager) return false;
+    final normalized = normalizeLocalShellPath(
+      path,
+      paths: AppPlatform.isWindows ? p.windows : null,
+    );
+    if (normalized.isEmpty) return false;
     try {
-      await _channel.invokeMethod<void>('revealInFinder', path);
+      final ok =
+          await _channel.invokeMethod<bool>('revealInFinder', normalized) ??
+          true;
+      if (!ok) {
+        appEvent('shell', 'revealInFileManager failed: $normalized');
+      }
+      return ok;
     } on MissingPluginException {
       // A host without the channel (e.g. tests).
+      return false;
+    } on PlatformException catch (error) {
+      appEvent(
+        'shell',
+        'revealInFileManager error: ${error.code} ${error.message}',
+      );
+      return false;
     }
   }
 

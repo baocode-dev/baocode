@@ -3968,6 +3968,11 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String revealInFileManagerFailed(String name, String manager) {
+    return '无法在$manager中显示“$name”。';
+  }
+
+  @override
   String get placeholderTryAgain => '重试';
 
   @override

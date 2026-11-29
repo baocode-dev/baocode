@@ -394,14 +394,15 @@ static void composited_changed_cb(GdkScreen* screen, gpointer user_data) {
   send_corners(MY_APPLICATION(user_data));
 }
 
-static void reveal_path(const char* path) {
-  if (path == nullptr || path[0] == '\0') return;
+static gboolean reveal_path(const char* path) {
+  if (path == nullptr || path[0] == '\0') return FALSE;
+  if (!g_file_test(path, G_FILE_TEST_EXISTS)) return FALSE;
   g_autofree char* target = g_file_test(path, G_FILE_TEST_IS_DIR)
                                 ? g_strdup(path)
                                 : g_path_get_dirname(path);
   char* argv[] = {(char*)"xdg-open", target, nullptr};
-  g_spawn_async(nullptr, argv, nullptr, G_SPAWN_SEARCH_PATH, nullptr, nullptr,
-                nullptr, nullptr);
+  return g_spawn_async(nullptr, argv, nullptr, G_SPAWN_SEARCH_PATH, nullptr,
+                       nullptr, nullptr, nullptr);
 }
 
 // codeFontFiles: for each family named, the files of its regular, bold,
@@ -531,8 +532,8 @@ static void window_method_call_cb(FlMethodChannel* channel, FlMethodCall* call,
     if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_STRING) {
       path = fl_value_get_string(args);
     }
-    reveal_path(path);
-    response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+    g_autoptr(FlValue) result = fl_value_new_bool(reveal_path(path));
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
   } else if (strcmp(name, "readPasteboardText") == 0) {
     g_autoptr(FlValue) result = clipboard_text_value();
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));

@@ -38,4 +38,8 @@ extension AppLocalizationsPlatform on AppLocalizations {
       : AppPlatform.isLinux
       ? dataDirRevealInFileManager
       : explorerRevealInFinder;
+
+  /// Error shown when revealing [name] in [fileManager] fails.
+  String revealFailed(String name) =>
+      revealInFileManagerFailed(name, fileManager);
 }

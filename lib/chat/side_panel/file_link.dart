@@ -93,21 +93,19 @@ class FileLink {
     if (_scheme.firstMatch(text) case final match?
         when !_drive.hasMatch(text)) {
       if (match[1]!.toLowerCase() != 'file') return null;
-      final uri = Uri.tryParse(text);
-      if (uri == null) return null;
-      // `file:///C:/a.dart`.
-      final path = _driveOf(_decode(uri.path));
-      if (path.isEmpty) return null;
-      final range = _fragment(uri.hasFragment ? uri.fragment : null);
+      final split = _splitFragment(text, allowHeading: true);
+      final path = fileUriToPath(split.path);
+      if (path == null || path.isEmpty) return null;
+      final range = _fragment(split.fragment);
       return range == null ? _withSuffix(path) : FileLink(path, range);
     }
-    final hash = text.indexOf('#');
+    final split = _splitFragment(text, allowHeading: true);
     // `/C:/a.dart`, as a URL's path would be: a Windows model's, told to
     // write the absolute path after a slash.
-    final path = _driveOf(_decode(hash < 0 ? text : text.substring(0, hash)));
+    final path = _driveOf(_decode(split.path));
     if (path.isEmpty) return null;
-    if (hash >= 0) {
-      final range = _fragment(text.substring(hash + 1));
+    if (split.fragment case final fragment?) {
+      final range = _fragment(fragment);
       // `a.md#usage`: the file, its heading not followed.
       return FileLink(path, range);
     }
@@ -118,14 +116,12 @@ class FileLink {
   /// not) of [machine]'s; null for none, or a relative path: where it is
   /// from is not known there.
   static FileLink? _on(String machine, String address) {
-    final hash = address.indexOf('#');
+    final split = _splitFragment(address, allowHeading: true);
     // `/C:/a/b.dart`, a Windows host's, as the app's locations spell it.
-    final path = _driveOf(
-      _decode(hash < 0 ? address : address.substring(0, hash)),
-    );
+    final path = _driveOf(_decode(split.path));
     final FileLink link;
-    if (hash >= 0) {
-      link = FileLink(path, _fragment(address.substring(hash + 1)));
+    if (split.fragment case final fragment?) {
+      link = FileLink(path, _fragment(fragment));
     } else {
       link = _withSuffix(path);
     }
@@ -145,12 +141,12 @@ class FileLink {
     if (!blanks && RegExp(r'\s').hasMatch(trimmed)) return null;
     if (RegExp('["\'`(){}<>|*?;,=\$]').hasMatch(trimmed)) return null;
     if (trimmed.contains('://')) return null;
-    final hash = trimmed.indexOf('#');
+    final split = _splitFragment(trimmed, allowHeading: false);
     final FileLink link;
-    if (hash >= 0) {
-      final range = _fragment(trimmed.substring(hash + 1));
+    if (split.fragment case final fragment?) {
+      final range = _fragment(fragment);
       if (range == null) return null;
-      link = FileLink(trimmed.substring(0, hash), range);
+      link = FileLink(split.path, range);
     } else {
       link = _withSuffix(trimmed);
     }
@@ -202,6 +198,44 @@ class FileLink {
   static String _driveOf(String path) =>
       _slashedDrive.hasMatch(path) ? path.substring(1) : path;
   static final _slashedDrive = RegExp(r'^/[A-Za-z]:([/\\]|$)');
+
+  /// Splits a trailing `#fragment` (line range, or heading anchor when
+  /// [allowHeading] is true) off [text], leaving `#` characters that belong
+  /// to directory or file names (`D:/#proj/sample.md`, `dir/#notes.md`,
+  /// `issue#1.md`) intact.
+  static ({String path, String? fragment}) _splitFragment(
+    String text, {
+    required bool allowHeading,
+  }) {
+    final hash = text.lastIndexOf('#');
+    if (hash <= 0) return (path: text, fragment: null);
+    final before = text.substring(0, hash);
+    final after = text.substring(hash + 1);
+    if (after.contains('/') ||
+        after.contains(r'\') ||
+        before.endsWith('/') ||
+        before.endsWith(r'\')) {
+      return (path: text, fragment: null);
+    }
+    if (_fragment(after) != null) {
+      return (path: before, fragment: after);
+    }
+    if (!allowHeading) return (path: text, fragment: null);
+    final lastSlash = _lastSeparator(before);
+    final stem = lastSlash < 0 ? before : before.substring(lastSlash + 1);
+    if (!stem.contains('.') && _fileExtension.hasMatch(after)) {
+      return (path: text, fragment: null);
+    }
+    return (path: before, fragment: after);
+  }
+
+  static int _lastSeparator(String text) {
+    final forward = text.lastIndexOf('/');
+    final back = text.lastIndexOf(r'\');
+    return forward > back ? forward : back;
+  }
+
+  static final _fileExtension = RegExp(r'\.[A-Za-z][A-Za-z0-9]{0,9}$');
 
   /// `L12`, `L12-L20`, `L12-20`, `L12C5`, `12`; null for a heading's.
   static FileLineRange? _fragment(String? fragment) {

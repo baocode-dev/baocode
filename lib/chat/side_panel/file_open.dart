@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../../ide/file_service.dart';
 import '../../ide/file_views.dart';
 import '../../ide/host_paths.dart';
+import '../../platform/native_path.dart';
 import '../../workspace/window_controls.dart';
 import '../chat_models.dart';
 import 'file_link.dart';
@@ -495,21 +496,23 @@ class FileOpenScope extends InheritedWidget {
   /// one of another SSH host is read from it (see [openOnHost]).
   GestureRecognizer _elsewhere(FileLink link) {
     final machine = link.machine!;
+    final mine = machine == FileLink.userComputer;
+    final hostPaths = mine ? p.context : hostPathsFor(link.path);
+    final path = normalizeLocalShellPath(link.path, paths: hostPaths);
     final VoidCallback? open;
-    if (machine == FileLink.userComputer) {
-      open = () => showLocal(link.path, range: link.range);
+    if (mine) {
+      open = () => showLocal(path, range: link.range);
     } else if (openOnHost case final onHost?) {
-      open = () => onHost(machine, link.path, link.range);
+      open = () => onHost(machine, path, link.range);
     } else {
       open = null;
     }
-    final mine = machine == FileLink.userComputer;
     return FileLinkRecognizer(
       FileLinkMenu(
-        path: link.path,
+        path: path,
         // Its path copied whole, there being no project of it to be in.
-        root: link.path,
-        paths: mine ? p.context : hostPathsFor(link.path),
+        root: path,
+        paths: hostPaths,
         local: mine,
         onOpen: open,
       ),
