@@ -475,11 +475,89 @@ struct OpenCompletion {
   bool worked = false;
 };
 
+bool IsAsciiAlpha(wchar_t ch) {
+  return (ch >= L'A' && ch <= L'Z') || (ch >= L'a' && ch <= L'z');
+}
+
+bool IsAsciiAlnum(wchar_t ch) {
+  return IsAsciiAlpha(ch) || (ch >= L'0' && ch <= L'9');
+}
+
+// Whether |value| starts with a URI scheme (e.g. `https:`, `mailto:`);
+// a single-letter Windows drive (`C:\...`, `C:/...`) is a path, not a scheme.
+bool IsUriScheme(const std::wstring& value) {
+  if (value.size() >= 2 && IsAsciiAlpha(value[0]) && value[1] == L':') {
+    return false;
+  }
+  const size_t colon = value.find(L':');
+  if (colon == std::wstring::npos || colon < 2 || !IsAsciiAlpha(value[0])) {
+    return false;
+  }
+  for (size_t i = 1; i < colon; ++i) {
+    const wchar_t ch = value[i];
+    if (!IsAsciiAlnum(ch) && ch != L'+' && ch != L'-' && ch != L'.') {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Normalizes a Windows filesystem path for Win32 Shell APIs
+// (`SHParseDisplayName`, `ShellExecuteW`), which reject forward slashes:
+// replaces `/` with `\` and resolves `.` / `..` via `GetFullPathNameW`.
+std::wstring NormalizeWindowsPath(const std::wstring& input) {
+  if (input.empty()) {
+    return input;
+  }
+  std::wstring path = input;
+  std::replace(path.begin(), path.end(), L'/', L'\\');
+  const DWORD needed = ::GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
+  if (needed == 0) {
+    return path;
+  }
+  std::wstring full(needed, L'\0');
+  const DWORD written =
+      ::GetFullPathNameW(path.c_str(), needed, full.data(), nullptr);
+  if (written == 0 || written >= needed) {
+    return path;
+  }
+  full.resize(written);
+  return full;
+}
+
+// Reveals |raw_path| in File Explorer with the item selected, normalizing
+// separators first because SHParseDisplayName rejects forward slashes and
+// unencoded `#` in URI-like strings.
+bool ExecuteReveal(const std::wstring& raw_path, bool com_ready) {
+  if (!com_ready || raw_path.empty()) {
+    return false;
+  }
+  const std::wstring path = NormalizeWindowsPath(raw_path);
+  PIDLIST_ABSOLUTE item = nullptr;
+  HRESULT hr =
+      ::SHParseDisplayName(path.c_str(), nullptr, &item, 0, nullptr);
+  if (FAILED(hr) || item == nullptr) {
+    return false;
+  }
+  hr = ::SHOpenFolderAndSelectItems(item, 0, nullptr, 0);
+  ::CoTaskMemFree(item);
+  if (SUCCEEDED(hr)) {
+    return true;
+  }
+  const std::wstring params = L"/select,\"" + path + L"\"";
+  const HINSTANCE opened = ::ShellExecuteW(
+      nullptr, L"open", L"explorer.exe", params.c_str(), nullptr,
+      SW_SHOWNORMAL);
+  return reinterpret_cast<INT_PTR>(opened) > 32;
+}
+
 // Runs the blocking work of `open`: looks up |app| on PATH and starts it
 // without a console, falling back to ShellExecuteW when that does not apply
 // (and COM is ready in this apartment).
-bool ExecuteOpen(const std::wstring& target, const std::wstring& app,
+bool ExecuteOpen(const std::wstring& raw_target, const std::wstring& app,
                  const std::vector<std::wstring>& extras, bool com_ready) {
+  const std::wstring target =
+      IsUriScheme(raw_target) ? raw_target : NormalizeWindowsPath(raw_target);
   std::vector<std::wstring> quoted;
   if (!app.empty()) {
     if (extras.empty()) {
@@ -533,47 +611,46 @@ class WindowChannel::ShellWorker
   ShellWorker(const ShellWorker&) = delete;
   ShellWorker& operator=(const ShellWorker&) = delete;
 
-  void EnqueueReveal(std::wstring path) {
+  enum class EnqueueStatus { kQueued, kDuplicate, kRejected };
+
+  EnqueueStatus EnqueueReveal(uint64_t request_id, HWND owner,
+                              std::wstring path) {
     if (path.empty()) {
-      return;
+      return EnqueueStatus::kRejected;
     }
     HANDLE event = nullptr;
+    EnqueueStatus status = EnqueueStatus::kRejected;
     ::AcquireSRWLockExclusive(&lock_);
-    if (stopping_) {
-      ::ReleaseSRWLockExclusive(&lock_);
-      return;
-    }
-    for (const Task& queued : queue_) {
-      if (queued.kind == Task::Kind::kReveal && queued.target == path) {
-        ::ReleaseSRWLockExclusive(&lock_);
-        return;
+    if (!stopping_) {
+      bool duplicate = false;
+      for (const Task& queued : queue_) {
+        if (queued.kind == Task::Kind::kReveal && queued.target == path) {
+          duplicate = true;
+          break;
+        }
       }
-    }
-    if (queue_.size() >= kMaxPendingTasks) {
-      // Drop the oldest queued reveal rather than an `open` whose Dart Future
-      // awaits an answer.
-      auto oldest_reveal = std::find_if(
-          queue_.begin(), queue_.end(),
-          [](const Task& item) { return item.kind == Task::Kind::kReveal; });
-      if (oldest_reveal == queue_.end()) {
-        ::ReleaseSRWLockExclusive(&lock_);
-        return;
+      if (duplicate) {
+        status = EnqueueStatus::kDuplicate;
+      } else if (queue_.size() < kMaxPendingTasks) {
+        Task task;
+        task.kind = Task::Kind::kReveal;
+        task.request_id = request_id;
+        task.owner = owner;
+        task.target = std::move(path);
+        queue_.push_back(std::move(task));
+        if (EnsureStartedLocked()) {
+          event = wake_event_;
+          status = EnqueueStatus::kQueued;
+        } else {
+          queue_.pop_back();
+        }
       }
-      queue_.erase(oldest_reveal);
-    }
-    Task task;
-    task.kind = Task::Kind::kReveal;
-    task.target = std::move(path);
-    queue_.push_back(std::move(task));
-    if (EnsureStartedLocked()) {
-      event = wake_event_;
-    } else {
-      queue_.pop_back();
     }
     ::ReleaseSRWLockExclusive(&lock_);
     if (event != nullptr) {
       ::SetEvent(event);
     }
+    return status;
   }
 
   bool EnqueueOpen(uint64_t request_id, HWND owner, std::wstring target,
@@ -706,21 +783,10 @@ class WindowChannel::ShellWorker
   }
 
   void Execute(const Task& task, bool com_ready) {
-    if (task.kind == Task::Kind::kReveal) {
-      if (!com_ready || task.target.empty()) {
-        return;
-      }
-      PIDLIST_ABSOLUTE item = nullptr;
-      if (SUCCEEDED(::SHParseDisplayName(task.target.c_str(), nullptr, &item, 0,
-                                         nullptr))) {
-        ::SHOpenFolderAndSelectItems(item, 0, nullptr, 0);
-        ::CoTaskMemFree(item);
-      }
-      return;
-    }
-
     const bool worked =
-        ExecuteOpen(task.target, task.app, task.extras, com_ready);
+        task.kind == Task::Kind::kReveal
+            ? ExecuteReveal(task.target, com_ready)
+            : ExecuteOpen(task.target, task.app, task.extras, com_ready);
     auto* completion = new OpenCompletion{task.request_id, worked};
     if (!::PostMessageW(task.owner, WindowChannel::kRunMessage, 0,
                         reinterpret_cast<LPARAM>(completion))) {
@@ -1013,21 +1079,29 @@ void WindowChannel::HandleMethodCall(
     // The folder opened in File Explorer with the item selected, as
     // Electron's shell.showItemInFolder does it.
     //
-    // Answered at once, then run on the channel's STA shell worker: the
-    // shell's extensions are loaded into this process as it parses the path
-    // and calls File Explorer, and one that stalls (a cloud folder's, a
-    // drive's) holds whoever asked for seconds on end without answering a
-    // message — a Windows report shows 14 s in SHOpenFolderAndSelectItems.
-    // The windows' thread is Flutter's, and runs the app's Dart code too.
+    // Run on the channel's STA shell worker and answered asynchronously via
+    // kRunMessage: shell extensions loaded during SHParseDisplayName /
+    // SHOpenFolderAndSelectItems can stall for seconds on end, so they must
+    // never block Flutter's UI/message thread while still reporting real
+    // success/failure back to Dart.
     const auto* path = call.arguments() == nullptr
                            ? nullptr
                            : std::get_if<std::string>(call.arguments());
     const std::wstring wide =
         path == nullptr ? std::wstring() : Utf16FromUtf8(*path);
-    const bool asked = !wide.empty();
-    result->Success(flutter::EncodableValue(asked));
-    if (asked) {
-      shell_worker_->EnqueueReveal(wide);
+    if (wide.empty()) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    const std::wstring normalized = NormalizeWindowsPath(wide);
+    const uint64_t request_id = ++next_open_id_;
+    pending_open_results_.emplace(request_id, std::move(result));
+    const auto status =
+        shell_worker_->EnqueueReveal(request_id, window_, normalized);
+    if (status == ShellWorker::EnqueueStatus::kDuplicate) {
+      CompleteOpen(request_id, true);
+    } else if (status == ShellWorker::EnqueueStatus::kRejected) {
+      CompleteOpen(request_id, false);
     }
     return;
   }

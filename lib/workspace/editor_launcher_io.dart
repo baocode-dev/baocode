@@ -1,13 +1,14 @@
 import 'dart:io';
 
 import '../platform/app_paths.dart';
+import '../platform/native_path.dart';
 import 'editor_launcher.dart';
 import 'window_controls.dart';
 
 /// Opens [path] in [editor], or in the app the system opens it with when
 /// [editor] is null; false where that cannot be done or it failed.
 Future<bool> openPath(String path, {Editor? editor}) async {
-  path = AppPaths.expandHome(path);
+  path = normalizeExternalTarget(AppPaths.expandHome(path));
   if (Platform.isMacOS) return _onMacOS(path, editor?.macApp);
   if (Platform.isWindows) return _onWindows(path, editor);
   if (Platform.isLinux) return _onLinux(path, editor);

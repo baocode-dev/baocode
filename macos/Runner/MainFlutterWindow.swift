@@ -467,10 +467,13 @@ class BaoWindow: NSWindow {
       }
     case "revealInFinder":
       // The IDE's Reveal in Finder: a Finder window with the item selected.
-      if let path = call.arguments as? String {
+      if let path = call.arguments as? String,
+         FileManager.default.fileExists(atPath: path) {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        result(true)
+      } else {
+        result(false)
       }
-      result(nil)
     case "showContextMenu":
       // A context menu of the system's own, where the user clicked;
       // answers the chosen item's id (nil for none) once it closes.

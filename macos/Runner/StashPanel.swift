@@ -233,10 +233,13 @@ final class StashPanel: NSPanel, FlutterHostWindow {
       let paths = (call.arguments as? [String: Any])?["paths"] as? [String] ?? []
       result(drops?.drag(paths, flutter: flutterViewController) ?? false)
     case "revealInFinder":
-      if let path = call.arguments as? String {
+      if let path = call.arguments as? String,
+         FileManager.default.fileExists(atPath: path) {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        result(true)
+      } else {
+        result(false)
       }
-      result(nil)
     case "showContextMenu":
       guard let arguments = call.arguments as? [String: Any],
             let items = arguments["items"] as? [[String: Any]],

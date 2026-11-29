@@ -9,6 +9,8 @@ import 'package:flutter/services.dart';
 
 import '../base/mouse_navigation.dart';
 import '../ide/ide_menu.dart';
+import '../ide/ide_notifications.dart';
+import '../platform/native_path.dart';
 import '../kernel/claude_code/claude_code_translator.dart'
     show ClaudeTranslator;
 import '../kernel/kernel_types.dart';
@@ -1101,7 +1103,10 @@ class _ChatScreenState extends State<ChatScreen>
       null => true,
     };
     final deleted = change.kind == FileChangeKind.deleted;
-    final extension = _session.paths.extension(path).toLowerCase();
+    final paths = _session.paths;
+    final displayPath = normalizeLocalShellPath(path, paths: paths);
+    final notifications = IdeNotificationsScope.maybeOf(context);
+    final extension = paths.extension(displayPath).toLowerCase();
     final editors = [
       for (final editor in Editor.availableEditors)
         if (!editor.builtIn &&
@@ -1109,23 +1114,39 @@ class _ChatScreenState extends State<ChatScreen>
             editor != Editor.terminal)
           editor,
     ];
+    Future<void> openDefault() async {
+      if (await openExternal(displayPath)) return;
+      notifications?.notify(
+        IdeSeverity.error,
+        l10n.openInDefaultAppFailed(paths.basename(displayPath)),
+      );
+    }
+
+    Future<void> reveal() async {
+      if (await WindowControls.revealInFileManager(displayPath)) return;
+      notifications?.notify(
+        IdeSeverity.error,
+        l10n.revealFailed(paths.basename(displayPath)),
+      );
+    }
+
     return [
       [
         if (widget.fileLinks != null && !deleted)
           IdeMenuAction(
             l10n.scmOpenFile,
-            onSelected: () => _openFile(FileOpenRequest(path)),
+            onSelected: () => _openFile(FileOpenRequest(displayPath)),
           ),
         if (local && !deleted && !kIsWeb) ...[
           if (extension == '.html' || extension == '.htm')
             IdeMenuAction(
               l10n.fileLinkOpenInBrowser,
-              onSelected: () => unawaited(openExternal(path)),
+              onSelected: () => unawaited(openDefault()),
             ),
           if (WindowControls.canOpenInDefaultApp)
             IdeMenuAction(
               l10n.openInDefaultApp,
-              onSelected: () => unawaited(openExternal(path)),
+              onSelected: () => unawaited(openDefault()),
             ),
           IdeMenuAction(
             l10n.changeOpenWith,
@@ -1133,7 +1154,8 @@ class _ChatScreenState extends State<ChatScreen>
               for (final editor in editors)
                 IdeMenuAction(
                   editor.localizedPlatformLabel(l10n),
-                  onSelected: () => unawaited(openInEditor(editor, path)),
+                  onSelected: () =>
+                      unawaited(openInEditor(editor, displayPath)),
                 ),
             ],
           ),
@@ -1143,13 +1165,12 @@ class _ChatScreenState extends State<ChatScreen>
         IdeMenuAction(
           l10n.tabCopyPath,
           onSelected: () =>
-              unawaited(Clipboard.setData(ClipboardData(text: path))),
+              unawaited(Clipboard.setData(ClipboardData(text: displayPath))),
         ),
         if (local && !deleted && WindowControls.canRevealInFileManager)
           IdeMenuAction(
             l10n.revealInFileManager,
-            onSelected: () =>
-                unawaited(WindowControls.revealInFileManager(path)),
+            onSelected: () => unawaited(reveal()),
           ),
       ],
     ];

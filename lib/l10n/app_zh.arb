@@ -1143,6 +1143,7 @@
   "changeOpenWith": "打开方式",
   "openInDefaultApp": "使用默认应用打开",
   "openInDefaultAppFailed": "无法使用默认应用打开“{name}”。",
+  "revealInFileManagerFailed": "无法在{manager}中显示“{name}”。",
   "placeholderTryAgain": "重试",
   "fileErrorConflict": "文件已在磁盘上更改。请在保存前重新打开: {path}",
   "fileErrorNotFound": "找不到文件: {path}",

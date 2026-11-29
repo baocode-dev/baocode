@@ -6956,6 +6956,12 @@ abstract class AppLocalizations {
   /// **'Unable to open \'{name}\' in its default app.'**
   String openInDefaultAppFailed(String name);
 
+  /// No description provided for @revealInFileManagerFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to show \'{name}\' in {manager}.'**
+  String revealInFileManagerFailed(String name, String manager);
+
   /// No description provided for @placeholderTryAgain.
   ///
   /// In en, this message translates to:
