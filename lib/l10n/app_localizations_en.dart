@@ -14995,4 +14995,31 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get mobileScreenDefaultDevice => 'Phone';
+
+  @override
+  String get remoteHostDialogTitle => 'Open Remote Project';
+
+  @override
+  String get remoteHostDialogSubtitle =>
+      'Choose a saved server or add a new SSH connection';
+
+  @override
+  String get remoteFileHostDialogTitle => 'Open Remote File';
+
+  @override
+  String get remoteFileHostDialogSubtitle =>
+      'Choose a host to browse its files';
+
+  @override
+  String get remoteHostSearchPlaceholder =>
+      'Filter hosts or enter user@host[:port]';
+
+  @override
+  String get remoteNoMatchingHosts => 'No matching hosts';
+
+  @override
+  String get remoteDirectConnectSubtitle => 'Connect directly via SSH';
+
+  @override
+  String get remoteClearSearch => 'Clear';
 }

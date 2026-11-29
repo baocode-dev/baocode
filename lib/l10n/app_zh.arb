@@ -4038,5 +4038,13 @@
   "mobileScreenBannerControllingDisplay": "{device} 正在控制「{display}」",
   "mobileScreenBannerStop": "停止",
   "mobileScreenBannerStopTooltip": "立即断开远程屏幕连接",
-  "mobileScreenDefaultDevice": "手机"
+  "mobileScreenDefaultDevice": "手机",
+  "remoteHostDialogTitle": "打开远程项目",
+  "remoteHostDialogSubtitle": "选择已有服务器，或新增 SSH 连接",
+  "remoteFileHostDialogTitle": "打开远程文件",
+  "remoteFileHostDialogSubtitle": "选择主机以浏览其文件",
+  "remoteHostSearchPlaceholder": "筛选主机，或直接输入 user@host[:port]",
+  "remoteNoMatchingHosts": "没有匹配的主机",
+  "remoteDirectConnectSubtitle": "直接通过 SSH 连接",
+  "remoteClearSearch": "清空"
 }

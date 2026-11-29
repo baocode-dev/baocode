@@ -138,6 +138,7 @@ import 'remote/remote_browser.dart';
 import 'remote/remote_browser_view.dart';
 import 'remote/remote_customization_disk.dart';
 import 'remote/remote_files.dart';
+import 'remote/remote_host_dialog.dart';
 import 'remote/remote_location.dart';
 import 'remote/remote_status.dart';
 import 'remote/ssh_host.dart';
@@ -3730,10 +3731,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final held = _newWindowHeld;
     late final OpenRemoteFlow flow;
     flow = OpenRemoteFlow(
-      show: showQuickPick,
+      show: _showRemoteHostPicker,
       browse: _browseRemote,
       l10n: context.l10n,
-      added: _workspace.sshHosts,
+      addedHosts: () => _workspace.sshHosts,
       labelOf: _workspace.hostLabel,
       addressOf: (host) =>
           _workspace.sshServers[host]?.address ?? RemoteLocation.hostName(host),
@@ -3776,6 +3777,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       host: host,
       directory: RemoteLocation.pathsOf(location).dirname(path),
     );
+  }
+
+  /// Shows the remote host picker dialog for [request].
+  void _showRemoteHostPicker(RemoteHostPickRequest request) {
+    if (!mounted) return;
+    unawaited(showRemoteHostDialog(context, request));
   }
 
   /// The remote browser for [request]: the host by its name, the folders
@@ -3900,9 +3907,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final host = RemoteLocation.hostOf(folder);
     if (host == null || host.isEmpty) return;
     final flow = OpenRemoteFileFlow(
-      show: showQuickPick,
+      show: _showRemoteHostPicker,
       browse: _browseRemote,
       l10n: context.l10n,
+      addedHosts: () => _workspace.sshHosts,
       hosts: SshHosts.instance,
       onOpen: (location) {
         if (!mounted) return;

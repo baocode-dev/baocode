@@ -14179,4 +14179,28 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get mobileScreenDefaultDevice => '手机';
+
+  @override
+  String get remoteHostDialogTitle => '打开远程项目';
+
+  @override
+  String get remoteHostDialogSubtitle => '选择已有服务器，或新增 SSH 连接';
+
+  @override
+  String get remoteFileHostDialogTitle => '打开远程文件';
+
+  @override
+  String get remoteFileHostDialogSubtitle => '选择主机以浏览其文件';
+
+  @override
+  String get remoteHostSearchPlaceholder => '筛选主机，或直接输入 user@host[:port]';
+
+  @override
+  String get remoteNoMatchingHosts => '没有匹配的主机';
+
+  @override
+  String get remoteDirectConnectSubtitle => '直接通过 SSH 连接';
+
+  @override
+  String get remoteClearSearch => '清空';
 }

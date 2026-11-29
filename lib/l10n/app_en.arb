@@ -9472,5 +9472,13 @@
   },
   "mobileScreenBannerStop": "Stop",
   "mobileScreenBannerStopTooltip": "Stop remote screen session",
-  "mobileScreenDefaultDevice": "Phone"
+  "mobileScreenDefaultDevice": "Phone",
+  "remoteHostDialogTitle": "Open Remote Project",
+  "remoteHostDialogSubtitle": "Choose a saved server or add a new SSH connection",
+  "remoteFileHostDialogTitle": "Open Remote File",
+  "remoteFileHostDialogSubtitle": "Choose a host to browse its files",
+  "remoteHostSearchPlaceholder": "Filter hosts or enter user@host[:port]",
+  "remoteNoMatchingHosts": "No matching hosts",
+  "remoteDirectConnectSubtitle": "Connect directly via SSH",
+  "remoteClearSearch": "Clear"
 }
