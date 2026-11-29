@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bao_remote/client.dart';
 import 'package:baocode/ide/ide_input.dart';
 import 'package:baocode/models/secret_store.dart';
@@ -109,8 +111,14 @@ void main() {
       );
       expect(SshPasswords.keepable(SshPrompt(host, 'MFA password: ')), isFalse);
       expect(SshPasswords.keepable(SshPrompt(host, '请输入动态密码: ')), isFalse);
-      expect(SshPasswords.keepable(SshPrompt(host, '一次性口令 password: ')), isFalse);
-      expect(SshPasswords.keepable(SshPrompt(host, 'Password (令牌): ')), isFalse);
+      expect(
+        SshPasswords.keepable(SshPrompt(host, '一次性口令 password: ')),
+        isFalse,
+      );
+      expect(
+        SshPasswords.keepable(SshPrompt(host, 'Password (令牌): ')),
+        isFalse,
+      );
       expect(SshPasswords.keepable(SshPrompt(host, 'Password: ')), isTrue);
       expect(
         SshPasswords.keepable(
@@ -146,34 +154,36 @@ void main() {
       expect(SshPasswords.idOf(password()), startsWith('ssh:dev:'));
     });
 
-    test('SshHost does not auto-retry or re-prompt after a prompted failure',
-        () async {
-      var attempts = 0;
-      final sshHost = SshHost(
-        'otp-box',
-        connect: (target, {onProgress}) async {
-          attempts++;
-          throw const SshConnectException(
-            SshFailure.unreachable,
-            'Connection closed',
-            prompted: true,
-          );
-        },
-      );
-      addTearDown(sshHost.dispose);
-      await expectLater(sshHost.ready, throwsA(isA<SshConnectException>()));
-      expect(attempts, 1);
-      expect(sshHost.state, SshHostState.failed);
-      // Subsequent ready callers get the cached failure instead of re-prompting.
-      await expectLater(sshHost.ready, throwsA(isA<SshConnectException>()));
-      expect(attempts, 1);
-      // Explicit user reconnect tries again once.
-      await expectLater(
-        sshHost.reconnect(),
-        throwsA(isA<SshConnectException>()),
-      );
-      expect(attempts, 2);
-    });
+    test(
+      'SshHost does not auto-retry or re-prompt after a prompted failure',
+      () async {
+        var attempts = 0;
+        final sshHost = SshHost(
+          'otp-box',
+          connect: (target, {onProgress}) async {
+            attempts++;
+            throw const SshConnectException(
+              SshFailure.unreachable,
+              'Connection closed',
+              prompted: true,
+            );
+          },
+        );
+        addTearDown(sshHost.dispose);
+        await expectLater(sshHost.ready, throwsA(isA<SshConnectException>()));
+        expect(attempts, 1);
+        expect(sshHost.state, SshHostState.failed);
+        // Subsequent ready callers get the cached failure instead of re-prompting.
+        await expectLater(sshHost.ready, throwsA(isA<SshConnectException>()));
+        expect(attempts, 1);
+        // Explicit user reconnect tries again once.
+        await expectLater(
+          sshHost.reconnect(),
+          throwsA(isA<SshConnectException>()),
+        );
+        expect(attempts, 2);
+      },
+    );
   });
 
   group('the dialog', () {
@@ -244,6 +254,59 @@ void main() {
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
       expect(await answer, isNull);
+    });
+
+    testWidgets('auto-dismisses when prompt.expired completes without closing '
+        'other dialogs on top', (tester) async {
+      late BuildContext context;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (c) {
+              context = c;
+              return const SizedBox(key: Key('home'));
+            },
+          ),
+        ),
+      );
+
+      // Single expired dialog dismisses itself cleanly.
+      final expired1 = Completer<void>();
+      final first = showSshPasswordDialog(
+        context,
+        SshPrompt(host, 'Verification code: ', expired: expired1.future),
+        keepable: false,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Verification code:'), findsOneWidget);
+      expired1.complete();
+      await tester.pumpAndSettle();
+      expect(await first, isNull);
+      expect(find.text('Verification code:'), findsNothing);
+
+      // An expired underlying dialog removes only its own route, leaving a
+      // newer dialog on top intact.
+      final expired2 = Completer<void>();
+      final oldDialog = showSshPasswordDialog(
+        context,
+        SshPrompt(host, 'Old code: ', expired: expired2.future),
+        keepable: false,
+      );
+      await tester.pumpAndSettle();
+      final newDialog = showSshPasswordDialog(
+        context,
+        SshPrompt(host, 'New code: '),
+        keepable: false,
+      );
+      await tester.pumpAndSettle();
+      expired2.complete();
+      await tester.pumpAndSettle();
+      expect(await oldDialog, isNull);
+      expect(find.text('Old code:'), findsNothing);
+      expect(find.text('New code:'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(await newDialog, isNull);
     });
   });
 }

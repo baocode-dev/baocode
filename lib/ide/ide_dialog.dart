@@ -14,6 +14,7 @@
 //
 // Deviations: no custom icons.
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -72,7 +73,8 @@ Future<int?> showIdeDialog(
 
 /// [showIdeDialog] with [inputs] under the message and a [checkbox] (its
 /// label) under them, [checked] at first: the button chosen and what was
-/// given, or null when dismissed.
+/// given, or null when dismissed. When [dismiss] completes while the dialog
+/// is still open, the dialog closes itself with null.
 Future<IdeDialogResult?> showIdeInputDialog(
   BuildContext context, {
   required String message,
@@ -83,6 +85,7 @@ Future<IdeDialogResult?> showIdeInputDialog(
   bool checked = false,
   String? cancel = ideDialogCancel,
   IdeDialogType type = IdeDialogType.warning,
+  Future<void>? dismiss,
 }) => showGeneralDialog<IdeDialogResult>(
   context: context,
   barrierDismissible: true,
@@ -109,6 +112,7 @@ Future<IdeDialogResult?> showIdeInputDialog(
     inputs: inputs,
     checkbox: checkbox,
     checked: checked,
+    dismiss: dismiss,
   ),
 );
 
@@ -122,6 +126,7 @@ class _IdeDialog extends StatefulWidget {
     this.inputs = const [],
     this.checkbox,
     this.checked = false,
+    this.dismiss,
   });
 
   final String message;
@@ -134,6 +139,7 @@ class _IdeDialog extends StatefulWidget {
   final List<IdeDialogInput> inputs;
   final String? checkbox;
   final bool checked;
+  final Future<void>? dismiss;
 
   @override
   State<_IdeDialog> createState() => _IdeDialogState();
@@ -146,6 +152,19 @@ class _IdeDialogState extends State<_IdeDialog> {
   late bool _checked = widget.checked;
 
   @override
+  void initState() {
+    super.initState();
+    final dismiss = widget.dismiss;
+    if (dismiss != null) {
+      unawaited(
+        dismiss.whenComplete(() {
+          if (mounted && !_closed) _dismissOwnRoute();
+        }),
+      );
+    }
+  }
+
+  @override
   void dispose() {
     for (final input in _inputs) {
       input.dispose();
@@ -154,6 +173,19 @@ class _IdeDialogState extends State<_IdeDialog> {
   }
 
   var _closed = false;
+
+  void _dismissOwnRoute() {
+    if (_closed) return;
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isActive) return;
+    _closed = true;
+    final navigator = Navigator.of(context);
+    if (route.isCurrent) {
+      navigator.pop<IdeDialogResult?>(null);
+    } else {
+      navigator.removeRoute(route);
+    }
+  }
 
   /// Closes with [button] chosen; the Cancel one dismisses. Once: Enter
   /// in an input is both a shortcut here and the input's submission.

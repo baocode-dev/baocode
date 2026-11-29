@@ -68,11 +68,18 @@ class ResumableChannel {
   /// Called when an active or connecting link is dropped, with why (`eof`,
   /// `read_error`, `silence`, `bad_ack`, `write_error`, `replaced`, `detached`,
   /// `ended`) and how long since the last bytes arrived.
-  final void Function(String reason, Duration silentFor, {required bool wasLive})?
+  final void Function(
+    String reason,
+    Duration silentFor, {
+    required bool wasLive,
+  })?
   onLinkDrop;
 
   /// The bridge's word that it found no session to resume.
   static const goneLine = 'BAOCODE-GONE';
+
+  /// What the bridge exits with when there is no session to resume.
+  static const goneExitCode = 3;
 
   /// How many messages may come in before they are acknowledged, beside
   /// [heartbeat].
@@ -147,6 +154,10 @@ class ResumableChannel {
   /// Ends the channel for good.
   void close() => _end(ChannelEnd.closed);
 
+  /// Ends the channel because the remote session is gone (e.g. replaced
+  /// in-place on the same SSH link without feeding [goneLine] into the link).
+  void markGone() => _end(ChannelEnd.gone);
+
   void _drop({_Link? only, required String reason}) {
     final link = _link;
     if (link == null || (only != null && !identical(link, only))) return;
@@ -217,7 +228,9 @@ class ResumableChannel {
         if (_received - _ackedReceived >= _ackEvery) link.writeAck();
       case 'A':
         final count = int.tryParse(line.substring(1));
-        if (count == null || !_ackTo(count)) _drop(only: link, reason: 'bad_ack');
+        if (count == null || !_ackTo(count)) {
+          _drop(only: link, reason: 'bad_ack');
+        }
     }
   }
 }

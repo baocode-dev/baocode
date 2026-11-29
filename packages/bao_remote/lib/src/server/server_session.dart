@@ -63,7 +63,7 @@ class ServerSession {
   static const firstWait = Duration(minutes: 2);
 
   /// What [runBridge] exits with when there is no session to resume.
-  static const goneExitCode = 3;
+  static const goneExitCode = ResumableChannel.goneExitCode;
 
   final String id;
   final String runDirectory;
