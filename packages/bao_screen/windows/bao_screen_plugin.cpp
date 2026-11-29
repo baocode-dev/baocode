@@ -25,9 +25,32 @@ constexpr UINT kWmDrainEncodedFrames = WM_APP + 0x201;
 constexpr UINT kWmLocalInputYield = WM_APP + 0x202;
 constexpr UINT_PTR kTimerLocalYieldCheck = 0xBA01;
 constexpr uint64_t kLocalYieldDurationMs = 3000;
-constexpr int32_t kMouseMoveJitterPx = 4;
+constexpr int32_t kMouseMoveThresholdPx = 20;
+constexpr uint64_t kMouseMoveWindowMs = 300;
 constexpr wchar_t kMsgWindowClassName[] = L"BaoScreenMsgWindowClass";
 constexpr size_t kMaxPendingFrames = 4;
+
+#ifndef LLMHF_INJECTED
+#define LLMHF_INJECTED 0x00000001
+#endif
+#ifndef LLMHF_LOWER_IL_INJECTED
+#define LLMHF_LOWER_IL_INJECTED 0x00000002
+#endif
+#ifndef LLKHF_INJECTED
+#define LLKHF_INJECTED 0x00000010
+#endif
+#ifndef LLKHF_LOWER_IL_INJECTED
+#define LLKHF_LOWER_IL_INJECTED 0x00000002
+#endif
+
+// Filter out synthetic/firmware ghost virtual keys (e.g. keep-awake tools or
+// laptop/peripheral HID status reports) that do not represent physical typing.
+bool IsPhysicalUserKey(DWORD vk) {
+  if (vk == 0 || vk == 0xFF || vk == VK_PACKET) return false;
+  // F13-F24 are commonly emitted by keep-awake utilities and HID drivers.
+  if (vk >= VK_F13 && vk <= VK_F24) return false;
+  return true;
+}
 
 std::atomic<BaoScreenPlugin*> g_active_hook_owner{nullptr};
 
@@ -219,28 +242,40 @@ LRESULT CALLBACK BaoScreenPlugin::LowLevelMouseProc(int n_code,
     auto* self = g_active_hook_owner.load(std::memory_order_acquire);
     if (self) {
       const auto* info = reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
-      if (info->dwExtraInfo == static_cast<ULONG_PTR>(kBaoInjectExtraInfo)) {
-        // Keep move anchor synced with our own synthetic pointer moves so a
-        // subsequent tiny physical sensor jitter does not look like a jump.
-        self->hook_anchor_x_.store(info->pt.x, std::memory_order_relaxed);
-        self->hook_anchor_y_.store(info->pt.y, std::memory_order_relaxed);
-        self->hook_anchor_valid_.store(true, std::memory_order_release);
+      const bool is_injected =
+          info->dwExtraInfo == static_cast<ULONG_PTR>(kBaoInjectExtraInfo) ||
+          (info->flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0;
+      if (is_injected) {
+        // Ignore all software-injected mouse events (our own SendInput,
+        // re-injected events whose dwExtraInfo was stripped by another hook,
+        // keep-awake jigglers, IME/utility tools, etc.) and invalidate the
+        // physical move anchor so coordinate/DPI differences between injected
+        // and physical events never look like a local mouse jump.
+        self->hook_anchor_valid_.store(false, std::memory_order_release);
       } else {
         if (wparam == WM_MOUSEMOVE) {
-          if (!self->hook_anchor_valid_.load(std::memory_order_acquire)) {
-            self->hook_anchor_x_.store(info->pt.x, std::memory_order_relaxed);
-            self->hook_anchor_y_.store(info->pt.y, std::memory_order_relaxed);
+          const uint64_t now = GetTickCount64();
+          const int32_t px = static_cast<int32_t>(info->pt.x);
+          const int32_t py = static_cast<int32_t>(info->pt.y);
+          const bool valid =
+              self->hook_anchor_valid_.load(std::memory_order_acquire);
+          const uint64_t anchor_ms =
+              self->hook_anchor_ms_.load(std::memory_order_relaxed);
+          if (!valid || now < anchor_ms ||
+              (now - anchor_ms) > kMouseMoveWindowMs) {
+            self->hook_anchor_x_.store(px, std::memory_order_relaxed);
+            self->hook_anchor_y_.store(py, std::memory_order_relaxed);
+            self->hook_anchor_ms_.store(now, std::memory_order_relaxed);
             self->hook_anchor_valid_.store(true, std::memory_order_release);
           } else {
-            const int32_t px = static_cast<int32_t>(info->pt.x);
-            const int32_t py = static_cast<int32_t>(info->pt.y);
             const int32_t dx = std::abs(
                 px - self->hook_anchor_x_.load(std::memory_order_relaxed));
             const int32_t dy = std::abs(
                 py - self->hook_anchor_y_.load(std::memory_order_relaxed));
-            if (dx >= kMouseMoveJitterPx || dy >= kMouseMoveJitterPx) {
+            if (dx >= kMouseMoveThresholdPx || dy >= kMouseMoveThresholdPx) {
               self->hook_anchor_x_.store(px, std::memory_order_relaxed);
               self->hook_anchor_y_.store(py, std::memory_order_relaxed);
+              self->hook_anchor_ms_.store(now, std::memory_order_relaxed);
               self->OnLocalInputDetectedFromHook();
             }
           }
@@ -263,7 +298,10 @@ LRESULT CALLBACK BaoScreenPlugin::LowLevelKeyboardProc(int n_code,
     auto* self = g_active_hook_owner.load(std::memory_order_acquire);
     if (self) {
       const auto* info = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lparam);
-      if (info->dwExtraInfo != static_cast<ULONG_PTR>(kBaoInjectExtraInfo)) {
+      const bool is_injected =
+          info->dwExtraInfo == static_cast<ULONG_PTR>(kBaoInjectExtraInfo) ||
+          (info->flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)) != 0;
+      if (!is_injected && IsPhysicalUserKey(info->vkCode)) {
         self->OnLocalInputDetectedFromHook();
       }
     }
@@ -283,14 +321,8 @@ void BaoScreenPlugin::OnLocalInputDetectedFromHook() {
 void BaoScreenPlugin::StartLocalInputMonitor() {
   StopLocalInputMonitor();
 
-  POINT pt = {};
-  if (GetCursorPos(&pt)) {
-    hook_anchor_x_.store(pt.x, std::memory_order_relaxed);
-    hook_anchor_y_.store(pt.y, std::memory_order_relaxed);
-    hook_anchor_valid_.store(true, std::memory_order_release);
-  } else {
-    hook_anchor_valid_.store(false, std::memory_order_release);
-  }
+  hook_anchor_valid_.store(false, std::memory_order_release);
+  hook_anchor_ms_.store(0, std::memory_order_relaxed);
   last_local_input_ms_.store(0, std::memory_order_release);
   local_yield_active_.store(false, std::memory_order_release);
   local_yield_notified_ = false;
@@ -352,6 +384,7 @@ void BaoScreenPlugin::StopLocalInputMonitor(bool notify_dart) {
   local_yield_active_.store(false, std::memory_order_release);
   last_local_input_ms_.store(0, std::memory_order_release);
   hook_anchor_valid_.store(false, std::memory_order_release);
+  hook_anchor_ms_.store(0, std::memory_order_relaxed);
   if (local_yield_notified_) {
     local_yield_notified_ = false;
     if (notify_dart) {
