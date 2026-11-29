@@ -55,9 +55,7 @@ class BaoScreenPlugin : public flutter::Plugin {
                             int32_t* out_height,
                             std::string* error_out);
   void StopCaptureInternal();
-  void CaptureLoop(CaptureConfig cfg,
-                   uint32_t adapter_index,
-                   uint32_t output_index);
+  void CaptureLoop(CaptureConfig cfg, WinDisplayInfo target_display);
 
   void PostEncodedFrameToUiThread(std::vector<uint8_t> packet, bool is_idr);
   void DrainEncodedFramesOnUiThread();

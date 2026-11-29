@@ -22,13 +22,15 @@ struct WinDisplayInfo {
   int32_t y = 0;
   bool primary = false;
   bool active = false;
+  bool use_gdi = false;
   uint32_t adapter_index = 0;
   uint32_t output_index = 0;
   HMONITOR monitor = nullptr;
 };
 
-// Enumerates all attached desktop outputs across all DXGI adapters
-// (correctly handling multi-GPU / hybrid laptop configurations).
+// Enumerates all attached desktop outputs. Uses Win32 EnumDisplayMonitors (GDI)
+// in RDP sessions (SM_REMOTESESSION) or whenever DXGI returns 0 outputs;
+// otherwise enumerates all DXGI adapters and outputs (multi-GPU safe).
 std::vector<WinDisplayInfo> EnumerateDisplays(HWND active_hwnd);
 
 class DxgiCapture {
@@ -39,19 +41,23 @@ class DxgiCapture {
   DxgiCapture(const DxgiCapture&) = delete;
   DxgiCapture& operator=(const DxgiCapture&) = delete;
 
-  bool Initialize(uint32_t adapter_index,
-                  uint32_t output_index,
+  // Initializes capture for |display|. In RDP sessions or when |force_gdi| or
+  // |display.use_gdi| is set, uses GDI BitBlt directly without touching D3D11
+  // or DXGI. On console sessions, tries DXGI Desktop Duplication first and
+  // falls back automatically to GDI BitBlt if DXGI initialization fails.
+  bool Initialize(const WinDisplayInfo& display,
                   int32_t max_width,
                   int32_t max_height,
+                  bool force_gdi,
                   std::string* error_out);
 
   void Shutdown();
 
   // Acquires a new desktop frame when available and converts/scales it to NV12.
-  // Returns true on normal operation (even when timed out with no visual
-  // update, in which case |had_update| is false). Returns false on fatal or
-  // recoverable error; if |access_lost| is true, caller should re-initialize
-  // (e.g. UAC / lock screen / mode change).
+  // Returns true on normal operation (even when timed out / unchanged, in which
+  // case |had_update| is false). Returns false on fatal or recoverable error;
+  // if |access_lost| is true, caller should re-initialize (e.g. UAC / lock
+  // screen / mode change).
   bool AcquireFrameNV12(uint32_t timeout_ms,
                         std::vector<uint8_t>* out_nv12,
                         bool* had_update,
@@ -62,15 +68,32 @@ class DxgiCapture {
   int32_t source_height() const { return src_height_; }
   int32_t output_width() const { return out_width_; }
   int32_t output_height() const { return out_height_; }
+  bool is_gdi() const { return use_gdi_; }
 
  private:
+  bool InitDxgiCapture(const WinDisplayInfo& display,
+                       int32_t max_width,
+                       int32_t max_height,
+                       std::string* error_out);
+  bool InitGdiCapture(const WinDisplayInfo& display,
+                      int32_t max_width,
+                      int32_t max_height,
+                      std::string* error_out);
+  bool AcquireGdiFrameNV12(std::vector<uint8_t>* out_nv12,
+                           bool* had_update,
+                           std::string* error_out);
+
   bool InitVideoProcessor();
   bool InitCpuStagingFallback();
   bool ConvertWithVideoProcessor(ID3D11Texture2D* src_tex,
                                  std::vector<uint8_t>* out_nv12);
   bool ConvertWithCpuFallback(ID3D11Texture2D* src_tex,
                               std::vector<uint8_t>* out_nv12);
+  void ConvertBgraBufferToNV12(const uint8_t* bgra,
+                               size_t pitch,
+                               std::vector<uint8_t>* out_nv12) const;
 
+  // DXGI / D3D11 capture state (console sessions).
   Microsoft::WRL::ComPtr<ID3D11Device> device_;
   Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
   Microsoft::WRL::ComPtr<IDXGIOutputDuplication> duplication_;
@@ -87,9 +110,19 @@ class DxgiCapture {
   Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView> vp_input_view_;
   Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView> vp_output_view_;
 
-  // CPU fallback path (staging BGRA -> bilinear scale + BGRA->NV12).
+  // CPU fallback path for DXGI.
   Microsoft::WRL::ComPtr<ID3D11Texture2D> staging_bgra_;
 
+  // GDI BitBlt capture state (RDP sessions & virtual adapter fallback).
+  bool use_gdi_ = false;
+  HDC gdi_mem_dc_ = nullptr;
+  HBITMAP gdi_dib_ = nullptr;
+  HGDIOBJ gdi_old_bmp_ = nullptr;
+  void* gdi_bits_ = nullptr;
+  std::vector<uint8_t> prev_gdi_bgra_;
+
+  int32_t src_x_ = 0;
+  int32_t src_y_ = 0;
   int32_t src_width_ = 0;
   int32_t src_height_ = 0;
   int32_t out_width_ = 0;

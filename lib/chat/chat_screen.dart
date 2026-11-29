@@ -1551,33 +1551,71 @@ class _ChatScreenState extends State<ChatScreen>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _PanelSlot(
-                child: HealthBanner.shows(_session.health)
-                    ? HealthBanner(
-                        health: _session.health,
-                        kernelName: _session.kernel.label,
-                        onRetry: _session.restart,
-                        onSetUpModel: () =>
-                            unawaited(showModelWelcome(context)),
-                      )
-                    : null,
-              ),
-              // A remote project's host out of reach: said once, by the
-              // banner above when the agent failed on it.
-              if (!HealthBanner.shows(_session.health))
-                SshHostBanner(location: _session.kernelContext.cwd),
-              // Claude Code being downloaded for this machine, or put on
-              // a remote project's host.
-              ClaudeInstallBanner(location: _session.kernelContext.cwd),
-              // Remote SSH Antigravity ACP setup (confirm install, progress,
-              // and inline headless OAuth sign-in).
-              RemoteAgySetupCard(
-                location: _session.kernelContext.cwd,
-                model: _session.models?.selected.id,
-                onReady: () {
-                  if (HealthBanner.shows(_session.health)) {
-                    _session.restart();
+              Builder(
+                builder: (context) {
+                  final location = _session.kernelContext.cwd;
+                  final model = _session.models?.selected.id;
+                  final agyController = RemoteAgySetupCard.resolveController(
+                    location: location,
+                    model: model,
+                  );
+                  Widget buildPanels(BuildContext context) {
+                    final health = _session.health;
+                    final suppressHealth =
+                        RemoteAgySetupCard.suppressesHealthBanner(
+                          health,
+                          agyController,
+                        );
+                    final showHealthBanner =
+                        HealthBanner.shows(health) && !suppressHealth;
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _PanelSlot(
+                          child: showHealthBanner
+                              ? HealthBanner(
+                                  health: health,
+                                  kernelName: _session.kernel.label,
+                                  onRetry: _session.restart,
+                                  onSetUpModel: () =>
+                                      unawaited(showModelWelcome(context)),
+                                )
+                              : null,
+                        ),
+                        // A remote project's host out of reach: said once, by
+                        // the banner above when the agent failed on it.
+                        if (!HealthBanner.shows(health))
+                          SshHostBanner(location: location),
+                        // Claude Code being downloaded for this machine, or put
+                        // on a remote project's host.
+                        ClaudeInstallBanner(location: location),
+                        // Remote SSH Antigravity ACP setup (confirm install,
+                        // progress, and inline headless OAuth sign-in).
+                        // Suppressed while an unrelated HealthBanner is shown
+                        // so the two banners never stack.
+                        if (!showHealthBanner)
+                          RemoteAgySetupCard(
+                            location: location,
+                            model: model,
+                            controller: agyController,
+                            onReady: () {
+                              if (HealthBanner.shows(_session.health)) {
+                                _session.restart();
+                              }
+                            },
+                          ),
+                      ],
+                    );
                   }
+
+                  if (agyController == null) {
+                    return buildPanels(context);
+                  }
+                  return ListenableBuilder(
+                    listenable: agyController,
+                    builder: (context, _) => buildPanels(context),
+                  );
                 },
               ),
               // Windows: BaoCode Bash recommended to whoever runs commands

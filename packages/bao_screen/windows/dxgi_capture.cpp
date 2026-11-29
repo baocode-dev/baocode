@@ -82,14 +82,128 @@ inline uint8_t ClampU8(int v) {
   return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
 }
 
+bool IsRemoteSession() { return GetSystemMetrics(SM_REMOTESESSION) != 0; }
+
+struct GdiMonitorEnumContext {
+  std::vector<WinDisplayInfo>* displays = nullptr;
+  HMONITOR active_monitor = nullptr;
+  int32_t next_id = 1;
+  bool any_active = false;
+};
+
+BOOL CALLBACK EnumMonitorProc(HMONITOR hmon,
+                              HDC /*hdc*/,
+                              LPRECT /*lprc*/,
+                              LPARAM lparam) {
+  auto* ctx = reinterpret_cast<GdiMonitorEnumContext*>(lparam);
+  if (!ctx || !ctx->displays) return FALSE;
+
+  MONITORINFOEXW mi = {};
+  mi.cbSize = sizeof(mi);
+  if (!GetMonitorInfoW(hmon, &mi)) {
+    return TRUE;
+  }
+
+  const int32_t w = mi.rcMonitor.right - mi.rcMonitor.left;
+  const int32_t h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+  if (w <= 0 || h <= 0) {
+    return TRUE;
+  }
+
+  WinDisplayInfo info;
+  info.id = ctx->next_id++;
+  info.x = mi.rcMonitor.left;
+  info.y = mi.rcMonitor.top;
+  info.width = w;
+  info.height = h;
+  info.scale = GetMonitorScale(hmon);
+  info.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+  info.use_gdi = true;
+  info.monitor = hmon;
+
+  DISPLAY_DEVICEW dd = {};
+  dd.cb = sizeof(dd);
+  if (EnumDisplayDevicesW(mi.szDevice, 0, &dd, 0) &&
+      dd.DeviceString[0] != L'\0') {
+    info.name = WideToUtf8(dd.DeviceString);
+  } else {
+    info.name = WideToUtf8(mi.szDevice);
+  }
+  if (info.name.empty()) {
+    info.name = "Display " + std::to_string(info.id);
+  }
+
+  if (ctx->active_monitor && hmon == ctx->active_monitor) {
+    info.active = true;
+    ctx->any_active = true;
+  }
+
+  ctx->displays->push_back(std::move(info));
+  return TRUE;
+}
+
+void EnsureOneActiveDisplay(std::vector<WinDisplayInfo>* displays,
+                            bool any_active) {
+  if (any_active || !displays || displays->empty()) return;
+  for (auto& d : *displays) {
+    if (d.primary) {
+      d.active = true;
+      return;
+    }
+  }
+  (*displays)[0].active = true;
+}
+
+std::vector<WinDisplayInfo> EnumerateDisplaysViaGdi(HWND active_hwnd) {
+  std::vector<WinDisplayInfo> displays;
+  GdiMonitorEnumContext ctx;
+  ctx.displays = &displays;
+  if (active_hwnd) {
+    ctx.active_monitor =
+        MonitorFromWindow(active_hwnd, MONITOR_DEFAULTTONEAREST);
+  }
+
+  EnumDisplayMonitors(nullptr, nullptr, EnumMonitorProc,
+                      reinterpret_cast<LPARAM>(&ctx));
+
+  if (displays.empty()) {
+    const int32_t sw = GetSystemMetrics(SM_CXSCREEN);
+    const int32_t sh = GetSystemMetrics(SM_CYSCREEN);
+    if (sw > 0 && sh > 0) {
+      WinDisplayInfo fallback;
+      fallback.id = 1;
+      fallback.name = "Primary Display";
+      fallback.width = sw;
+      fallback.height = sh;
+      fallback.scale = 1.0;
+      fallback.x = 0;
+      fallback.y = 0;
+      fallback.primary = true;
+      fallback.active = true;
+      fallback.use_gdi = true;
+      displays.push_back(std::move(fallback));
+      return displays;
+    }
+  }
+
+  EnsureOneActiveDisplay(&displays, ctx.any_active);
+  return displays;
+}
+
 }  // namespace
 
 std::vector<WinDisplayInfo> EnumerateDisplays(HWND active_hwnd) {
+  // In RDP sessions, never probe DXGI/D3D11 — use Win32 EnumDisplayMonitors
+  // and GDI BitBlt capture so RDP's own GPU encoder is never disturbed.
+  if (IsRemoteSession()) {
+    return EnumerateDisplaysViaGdi(active_hwnd);
+  }
+
   std::vector<WinDisplayInfo> displays;
 
   ComPtr<IDXGIFactory1> factory;
   if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) {
-    return displays;
+    return EnumerateDisplaysViaGdi(active_hwnd);
   }
 
   HMONITOR active_monitor = nullptr;
@@ -130,6 +244,7 @@ std::vector<WinDisplayInfo> EnumerateDisplays(HWND active_hwnd) {
       info.adapter_index = adapter_idx;
       info.output_index = output_idx;
       info.monitor = desc.Monitor;
+      info.use_gdi = false;
       info.x = desc.DesktopCoordinates.left;
       info.y = desc.DesktopCoordinates.top;
       info.width = desc.DesktopCoordinates.right - desc.DesktopCoordinates.left;
@@ -166,20 +281,11 @@ std::vector<WinDisplayInfo> EnumerateDisplays(HWND active_hwnd) {
     }
   }
 
-  if (!any_active && !displays.empty()) {
-    bool marked = false;
-    for (auto& d : displays) {
-      if (d.primary) {
-        d.active = true;
-        marked = true;
-        break;
-      }
-    }
-    if (!marked) {
-      displays[0].active = true;
-    }
+  if (displays.empty()) {
+    return EnumerateDisplaysViaGdi(active_hwnd);
   }
 
+  EnsureOneActiveDisplay(&displays, any_active);
   return displays;
 }
 
@@ -200,6 +306,25 @@ void DxgiCapture::Shutdown() {
   context_.Reset();
   device_.Reset();
   use_video_processor_ = false;
+
+  if (gdi_mem_dc_) {
+    if (gdi_old_bmp_) {
+      SelectObject(gdi_mem_dc_, gdi_old_bmp_);
+      gdi_old_bmp_ = nullptr;
+    }
+    DeleteDC(gdi_mem_dc_);
+    gdi_mem_dc_ = nullptr;
+  }
+  if (gdi_dib_) {
+    DeleteObject(gdi_dib_);
+    gdi_dib_ = nullptr;
+  }
+  gdi_bits_ = nullptr;
+  prev_gdi_bgra_.clear();
+  use_gdi_ = false;
+
+  src_x_ = 0;
+  src_y_ = 0;
   src_width_ = 0;
   src_height_ = 0;
   out_width_ = 0;
@@ -207,13 +332,31 @@ void DxgiCapture::Shutdown() {
   first_frame_ = true;
 }
 
-bool DxgiCapture::Initialize(uint32_t adapter_index,
-                             uint32_t output_index,
+bool DxgiCapture::Initialize(const WinDisplayInfo& display,
                              int32_t max_width,
                              int32_t max_height,
+                             bool force_gdi,
                              std::string* error_out) {
   Shutdown();
 
+  if (force_gdi || display.use_gdi || IsRemoteSession()) {
+    return InitGdiCapture(display, max_width, max_height, error_out);
+  }
+
+  std::string dxgi_err;
+  if (InitDxgiCapture(display, max_width, max_height, &dxgi_err)) {
+    return true;
+  }
+
+  // Console session DXGI failed (e.g. virtual display adapter or E_ACCESSDENIED):
+  // fall back cleanly to GDI BitBlt instead of spinning on DXGI errors.
+  return InitGdiCapture(display, max_width, max_height, error_out);
+}
+
+bool DxgiCapture::InitDxgiCapture(const WinDisplayInfo& display,
+                                  int32_t max_width,
+                                  int32_t max_height,
+                                  std::string* error_out) {
   ComPtr<IDXGIFactory1> factory;
   HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
   if (FAILED(hr) || !factory) {
@@ -222,14 +365,14 @@ bool DxgiCapture::Initialize(uint32_t adapter_index,
   }
 
   ComPtr<IDXGIAdapter1> adapter;
-  hr = factory->EnumAdapters1(adapter_index, &adapter);
+  hr = factory->EnumAdapters1(display.adapter_index, &adapter);
   if (FAILED(hr) || !adapter) {
     if (error_out) *error_out = FormatHResult("EnumAdapters1 failed", hr);
     return false;
   }
 
   ComPtr<IDXGIOutput> output;
-  hr = adapter->EnumOutputs(output_index, &output);
+  hr = adapter->EnumOutputs(display.output_index, &output);
   if (FAILED(hr) || !output) {
     if (error_out) *error_out = FormatHResult("EnumOutputs failed", hr);
     return false;
@@ -249,6 +392,8 @@ bool DxgiCapture::Initialize(uint32_t adapter_index,
     return false;
   }
 
+  src_x_ = out_desc.DesktopCoordinates.left;
+  src_y_ = out_desc.DesktopCoordinates.top;
   src_width_ = out_desc.DesktopCoordinates.right - out_desc.DesktopCoordinates.left;
   src_height_ = out_desc.DesktopCoordinates.bottom - out_desc.DesktopCoordinates.top;
   if (src_width_ <= 0 || src_height_ <= 0) {
@@ -273,7 +418,7 @@ bool DxgiCapture::Initialize(uint32_t adapter_index,
                          D3D11_SDK_VERSION, &device_, &created_level,
                          &context_);
   if (FAILED(hr)) {
-    // Retry without VIDEO_SUPPORT for software/VM adapters.
+    // Retry without VIDEO_SUPPORT for software/VM/virtual adapters.
     flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
     hr = D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
                            flags, feature_levels,
@@ -306,6 +451,71 @@ bool DxgiCapture::Initialize(uint32_t adapter_index,
     return false;
   }
 
+  use_gdi_ = false;
+  first_frame_ = true;
+  return true;
+}
+
+bool DxgiCapture::InitGdiCapture(const WinDisplayInfo& display,
+                                 int32_t max_width,
+                                 int32_t max_height,
+                                 std::string* error_out) {
+  Shutdown();
+
+  src_x_ = display.x;
+  src_y_ = display.y;
+  src_width_ = display.width;
+  src_height_ = display.height;
+  if (src_width_ <= 0 || src_height_ <= 0) {
+    src_x_ = 0;
+    src_y_ = 0;
+    src_width_ = GetSystemMetrics(SM_CXSCREEN);
+    src_height_ = GetSystemMetrics(SM_CYSCREEN);
+  }
+  if (src_width_ <= 0 || src_height_ <= 0) {
+    if (error_out) *error_out = "Invalid GDI display dimensions";
+    return false;
+  }
+
+  ComputeEvenScaledSize(src_width_, src_height_, max_width, max_height,
+                        &out_width_, &out_height_);
+
+  HDC screen_dc = GetDC(nullptr);
+  if (!screen_dc) {
+    if (error_out) *error_out = "GetDC(nullptr) failed";
+    Shutdown();
+    return false;
+  }
+
+  gdi_mem_dc_ = CreateCompatibleDC(screen_dc);
+  if (!gdi_mem_dc_) {
+    ReleaseDC(nullptr, screen_dc);
+    if (error_out) *error_out = "CreateCompatibleDC failed";
+    Shutdown();
+    return false;
+  }
+
+  BITMAPINFO bmi = {};
+  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth = src_width_;
+  bmi.bmiHeader.biHeight = -src_height_;  // Top-down 32-bit BGRA DIB.
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
+
+  gdi_dib_ = CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &gdi_bits_,
+                              nullptr, 0);
+  ReleaseDC(nullptr, screen_dc);
+
+  if (!gdi_dib_ || !gdi_bits_) {
+    if (error_out) *error_out = "CreateDIBSection failed";
+    Shutdown();
+    return false;
+  }
+
+  gdi_old_bmp_ = SelectObject(gdi_mem_dc_, gdi_dib_);
+  prev_gdi_bgra_.clear();
+  use_gdi_ = true;
   first_frame_ = true;
   return true;
 }
@@ -450,6 +660,73 @@ bool DxgiCapture::InitCpuStagingFallback() {
   return SUCCEEDED(device_->CreateTexture2D(&desc, nullptr, &staging_bgra_));
 }
 
+void DxgiCapture::ConvertBgraBufferToNV12(const uint8_t* bgra,
+                                          size_t pitch,
+                                          std::vector<uint8_t>* out_nv12) const {
+  const size_t y_plane_size =
+      static_cast<size_t>(out_width_) * static_cast<size_t>(out_height_);
+  out_nv12->resize(y_plane_size + y_plane_size / 2);
+  uint8_t* dst_y = out_nv12->data();
+  uint8_t* dst_uv = out_nv12->data() + y_plane_size;
+
+  const double scale_x =
+      static_cast<double>(src_width_) / static_cast<double>(out_width_);
+  const double scale_y =
+      static_cast<double>(src_height_) / static_cast<double>(out_height_);
+
+  for (int32_t y = 0; y < out_height_; ++y) {
+    const int32_t sy = std::min(
+        src_height_ - 1,
+        static_cast<int32_t>(static_cast<double>(y) * scale_y));
+    const uint8_t* row = bgra + static_cast<size_t>(sy) * pitch;
+    uint8_t* y_out = dst_y + static_cast<size_t>(y) * out_width_;
+
+    for (int32_t x = 0; x < out_width_; ++x) {
+      const int32_t sx = std::min(
+          src_width_ - 1,
+          static_cast<int32_t>(static_cast<double>(x) * scale_x));
+      const uint8_t* px = row + static_cast<size_t>(sx) * 4;
+      const int b = px[0];
+      const int g = px[1];
+      const int r = px[2];
+      // BT.601 studio swing Y
+      const int yv = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+      y_out[x] = ClampU8(yv);
+    }
+
+    if ((y & 1) == 0) {
+      const int32_t sy2 = std::min(
+          src_height_ - 1,
+          static_cast<int32_t>(static_cast<double>(y + 1) * scale_y));
+      const uint8_t* row2 = bgra + static_cast<size_t>(sy2) * pitch;
+      uint8_t* uv_out = dst_uv + static_cast<size_t>(y / 2) * out_width_;
+
+      for (int32_t x = 0; x < out_width_; x += 2) {
+        const int32_t sx0 = std::min(
+            src_width_ - 1,
+            static_cast<int32_t>(static_cast<double>(x) * scale_x));
+        const int32_t sx1 = std::min(
+            src_width_ - 1,
+            static_cast<int32_t>(static_cast<double>(x + 1) * scale_x));
+
+        const uint8_t* p00 = row + static_cast<size_t>(sx0) * 4;
+        const uint8_t* p01 = row + static_cast<size_t>(sx1) * 4;
+        const uint8_t* p10 = row2 + static_cast<size_t>(sx0) * 4;
+        const uint8_t* p11 = row2 + static_cast<size_t>(sx1) * 4;
+
+        const int b = (p00[0] + p01[0] + p10[0] + p11[0] + 2) >> 2;
+        const int g = (p00[1] + p01[1] + p10[1] + p11[1] + 2) >> 2;
+        const int r = (p00[2] + p01[2] + p10[2] + p11[2] + 2) >> 2;
+
+        const int u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+        const int v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+        uv_out[x] = ClampU8(u);
+        uv_out[x + 1] = ClampU8(v);
+      }
+    }
+  }
+}
+
 bool DxgiCapture::ConvertWithVideoProcessor(ID3D11Texture2D* src_tex,
                                             std::vector<uint8_t>* out_nv12) {
   context_->CopyResource(gpu_src_bgra_.Get(), src_tex);
@@ -515,72 +792,73 @@ bool DxgiCapture::ConvertWithCpuFallback(ID3D11Texture2D* src_tex,
   }
 
   const uint8_t* bgra = static_cast<const uint8_t*>(mapped.pData);
-  const size_t pitch = mapped.RowPitch;
+  ConvertBgraBufferToNV12(bgra, mapped.RowPitch, out_nv12);
 
-  const size_t y_plane_size =
-      static_cast<size_t>(out_width_) * static_cast<size_t>(out_height_);
-  out_nv12->resize(y_plane_size + y_plane_size / 2);
-  uint8_t* dst_y = out_nv12->data();
-  uint8_t* dst_uv = out_nv12->data() + y_plane_size;
+  context_->Unmap(staging_bgra_.Get(), 0);
+  return true;
+}
 
-  const double scale_x =
-      static_cast<double>(src_width_) / static_cast<double>(out_width_);
-  const double scale_y =
-      static_cast<double>(src_height_) / static_cast<double>(out_height_);
+bool DxgiCapture::AcquireGdiFrameNV12(std::vector<uint8_t>* out_nv12,
+                                      bool* had_update,
+                                      std::string* error_out) {
+  if (!gdi_mem_dc_ || !gdi_bits_) {
+    if (error_out) *error_out = "GDI capture not initialized";
+    return false;
+  }
 
-  for (int32_t y = 0; y < out_height_; ++y) {
-    const int32_t sy = std::min(
-        src_height_ - 1,
-        static_cast<int32_t>(static_cast<double>(y) * scale_y));
-    const uint8_t* row = bgra + static_cast<size_t>(sy) * pitch;
-    uint8_t* y_out = dst_y + static_cast<size_t>(y) * out_width_;
+  HDC screen_dc = GetDC(nullptr);
+  if (!screen_dc) {
+    if (error_out) *error_out = "GetDC(nullptr) failed";
+    return false;
+  }
 
-    for (int32_t x = 0; x < out_width_; ++x) {
-      const int32_t sx = std::min(
-          src_width_ - 1,
-          static_cast<int32_t>(static_cast<double>(x) * scale_x));
-      const uint8_t* px = row + static_cast<size_t>(sx) * 4;
-      const int b = px[0];
-      const int g = px[1];
-      const int r = px[2];
-      // BT.601 studio swing Y
-      const int yv = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-      y_out[x] = ClampU8(yv);
-    }
+  const BOOL blt_ok = BitBlt(gdi_mem_dc_, 0, 0, src_width_, src_height_,
+                             screen_dc, src_x_, src_y_,
+                             SRCCOPY | CAPTUREBLT);
+  ReleaseDC(nullptr, screen_dc);
+  if (!blt_ok) {
+    if (error_out) *error_out = "GDI BitBlt failed";
+    return false;
+  }
 
-    if ((y & 1) == 0) {
-      const int32_t sy2 = std::min(
-          src_height_ - 1,
-          static_cast<int32_t>(static_cast<double>(y + 1) * scale_y));
-      const uint8_t* row2 = bgra + static_cast<size_t>(sy2) * pitch;
-      uint8_t* uv_out = dst_uv + static_cast<size_t>(y / 2) * out_width_;
-
-      for (int32_t x = 0; x < out_width_; x += 2) {
-        const int32_t sx0 = std::min(
-            src_width_ - 1,
-            static_cast<int32_t>(static_cast<double>(x) * scale_x));
-        const int32_t sx1 = std::min(
-            src_width_ - 1,
-            static_cast<int32_t>(static_cast<double>(x + 1) * scale_x));
-
-        const uint8_t* p00 = row + static_cast<size_t>(sx0) * 4;
-        const uint8_t* p01 = row + static_cast<size_t>(sx1) * 4;
-        const uint8_t* p10 = row2 + static_cast<size_t>(sx0) * 4;
-        const uint8_t* p11 = row2 + static_cast<size_t>(sx1) * 4;
-
-        const int b = (p00[0] + p01[0] + p10[0] + p11[0] + 2) >> 2;
-        const int g = (p00[1] + p01[1] + p10[1] + p11[1] + 2) >> 2;
-        const int r = (p00[2] + p01[2] + p10[2] + p11[2] + 2) >> 2;
-
-        const int u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-        const int v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-        uv_out[x] = ClampU8(u);
-        uv_out[x + 1] = ClampU8(v);
+  // Composite the real Windows cursor onto the captured frame.
+  CURSORINFO ci = {};
+  ci.cbSize = sizeof(ci);
+  if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && ci.hCursor) {
+    ICONINFO ii = {};
+    if (GetIconInfo(ci.hCursor, &ii)) {
+      const int cx =
+          ci.ptScreenPos.x - src_x_ - static_cast<int>(ii.xHotspot);
+      const int cy =
+          ci.ptScreenPos.y - src_y_ - static_cast<int>(ii.yHotspot);
+      if (cx > -128 && cy > -128 && cx < src_width_ + 128 &&
+          cy < src_height_ + 128) {
+        DrawIconEx(gdi_mem_dc_, cx, cy, ci.hCursor, 0, 0, 0, nullptr,
+                   DI_NORMAL);
       }
+      if (ii.hbmMask) DeleteObject(ii.hbmMask);
+      if (ii.hbmColor) DeleteObject(ii.hbmColor);
     }
   }
 
-  context_->Unmap(staging_bgra_.Get(), 0);
+  GdiFlush();
+
+  const size_t pitch = static_cast<size_t>(src_width_) * 4;
+  const size_t byte_count = pitch * static_cast<size_t>(src_height_);
+  const auto* bgra = static_cast<const uint8_t*>(gdi_bits_);
+
+  if (!first_frame_ && prev_gdi_bgra_.size() == byte_count &&
+      std::memcmp(prev_gdi_bgra_.data(), bgra, byte_count) == 0) {
+    *had_update = false;
+    return true;
+  }
+
+  prev_gdi_bgra_.resize(byte_count);
+  std::memcpy(prev_gdi_bgra_.data(), bgra, byte_count);
+
+  ConvertBgraBufferToNV12(bgra, pitch, out_nv12);
+  first_frame_ = false;
+  *had_update = true;
   return true;
 }
 
@@ -591,6 +869,10 @@ bool DxgiCapture::AcquireFrameNV12(uint32_t timeout_ms,
                                    std::string* error_out) {
   *had_update = false;
   *access_lost = false;
+
+  if (use_gdi_) {
+    return AcquireGdiFrameNV12(out_nv12, had_update, error_out);
+  }
 
   if (!duplication_) {
     if (error_out) *error_out = "DXGI duplication not initialized";
@@ -652,7 +934,7 @@ bool DxgiCapture::AcquireFrameNV12(uint32_t timeout_ms,
   if (use_video_processor_) {
     ok = ConvertWithVideoProcessor(desktop_tex.Get(), out_nv12);
     if (!ok) {
-      // Fallback transparently to CPU path if VideoProcessorBlt fails.
+      // Permanently fall back to CPU staging if VideoProcessorBlt fails.
       use_video_processor_ = false;
       ok = ConvertWithCpuFallback(desktop_tex.Get(), out_nv12);
     }

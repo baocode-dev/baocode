@@ -3,6 +3,8 @@ library;
 
 export 'protocol.dart';
 export 'src/acp/agy_cli.dart' show AgyCommandLine, runAgyCommandLine;
+export 'src/acp/agy_release.dart'
+    show adoptLegacyAgyRoot, resolveGuiDataDir, resolveSharedAgyRoot;
 export 'src/claude/claude_settings_file.dart';
 export 'src/server/remote_server.dart';
 export 'src/server/server_agy.dart'

@@ -101,14 +101,10 @@ void MfH264Encoder::Shutdown() {
     encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
     encoder_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
   }
-  event_gen_.Reset();
   codec_api_.Reset();
   encoder_.Reset();
   width_ = 0;
   height_ = 0;
-  is_hardware_ = false;
-  is_async_ = false;
-  pending_input_requests_ = 0;
   mft_provides_samples_ = false;
   output_buffer_size_ = 0;
   frame_index_ = 0;
@@ -132,86 +128,46 @@ bool MfH264Encoder::Initialize(int32_t width,
   fps = std::clamp<int32_t>(fps, 1, 60);
   bitrate_kbps = std::clamp<int32_t>(bitrate_kbps, 150, 20000);
 
-  // 1. Try hardware H.264 encoder MFTs first.
-  MFT_REGISTER_TYPE_INFO input_info = {MFMediaType_Video, MFVideoFormat_NV12};
-  MFT_REGISTER_TYPE_INFO output_info = {MFMediaType_Video, MFVideoFormat_H264};
-  IMFActivate** activates = nullptr;
-  UINT32 count = 0;
-
-  HRESULT hr = MFTEnumEx(
-      MFT_CATEGORY_VIDEO_ENCODER,
-      MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-      &input_info, &output_info, &activates, &count);
-
-  if (SUCCEEDED(hr) && activates) {
-    for (UINT32 i = 0; i < count; ++i) {
-      ComPtr<IMFTransform> hw_mft;
-      if (SUCCEEDED(activates[i]->ActivateObject(IID_PPV_ARGS(&hw_mft))) &&
-          hw_mft) {
-        std::string hw_err;
-        if (TryConfigureMft(hw_mft, true, width, height, fps, bitrate_kbps,
-                            &hw_err)) {
-          for (UINT32 j = 0; j < count; ++j) {
-            activates[j]->Release();
-          }
-          CoTaskMemFree(activates);
-          return true;
-        }
-        activates[i]->ShutdownObject();
-      }
-    }
-    for (UINT32 i = 0; i < count; ++i) {
-      activates[i]->Release();
-    }
-    CoTaskMemFree(activates);
-  }
-
-  // 2. Fallback to built-in Windows software H.264 MFT.
+  // Use the built-in Windows synchronous H.264 MFT directly: zero GPU/RDP
+  // driver interference, deterministic low-latency frame emission across RDP,
+  // Intel/AMD/NVIDIA, VMs, virtual display adapters, x64, and ARM64.
   ComPtr<IMFTransform> sw_mft;
-  hr = CoCreateInstance(CLSID_CMSH264EncoderMFT, nullptr, CLSCTX_INPROC_SERVER,
-                        IID_PPV_ARGS(&sw_mft));
+  HRESULT hr = CoCreateInstance(CLSID_CMSH264EncoderMFT, nullptr,
+                                CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sw_mft));
   if (FAILED(hr) || !sw_mft) {
     if (error_out) {
-      *error_out = FormatHr("CoCreateInstance(CLSID_CMSH264EncoderMFT) failed", hr);
+      *error_out =
+          FormatHr("CoCreateInstance(CLSID_CMSH264EncoderMFT) failed", hr);
     }
     return false;
   }
 
-  return TryConfigureMft(sw_mft, false, width, height, fps, bitrate_kbps,
-                         error_out);
+  return ConfigureMft(std::move(sw_mft), width, height, fps, bitrate_kbps,
+                      error_out);
 }
 
-bool MfH264Encoder::TryConfigureMft(ComPtr<IMFTransform> mft,
-                                    bool hardware,
-                                    int32_t width,
-                                    int32_t height,
-                                    int32_t fps,
-                                    int32_t bitrate_kbps,
-                                    std::string* error_out) {
-  ComPtr<IMFAttributes> attrs;
-  bool is_async = false;
-  if (SUCCEEDED(mft->GetAttributes(&attrs)) && attrs) {
-    UINT32 async_val = 0;
-    if (SUCCEEDED(attrs->GetUINT32(MF_TRANSFORM_ASYNC, &async_val)) &&
-        async_val != 0) {
-      if (FAILED(attrs->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE))) {
-        if (error_out) *error_out = "Failed to unlock async MFT";
-        return false;
-      }
-      is_async = true;
-    }
-  }
-
-  ComPtr<IMFMediaEventGenerator> event_gen;
-  if (is_async) {
-    if (FAILED(mft.As(&event_gen)) || !event_gen) {
-      if (error_out) *error_out = "Async MFT missing IMFMediaEventGenerator";
-      return false;
-    }
-  }
-
+bool MfH264Encoder::ConfigureMft(ComPtr<IMFTransform> mft,
+                                 int32_t width,
+                                 int32_t height,
+                                 int32_t fps,
+                                 int32_t bitrate_kbps,
+                                 std::string* error_out) {
   ComPtr<ICodecAPI> codec_api;
   mft.As(&codec_api);
+
+  // CRITICAL: Set low-latency and zero-B-frame CodecAPI properties BEFORE
+  // SetOutputType/SetInputType so CLSID_CMSH264EncoderMFT does not buffer
+  // multiple frames before emitting the first IDR.
+  if (codec_api) {
+    SetCodecApiBool(codec_api.Get(), CODECAPI_AVLowLatencyMode, true);
+    SetCodecApiUI4(codec_api.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
+    SetCodecApiUI4(codec_api.Get(), CODECAPI_AVEncCommonRateControlMode,
+                   eAVEncCommonRateControlMode_CBR);
+    SetCodecApiUI4(codec_api.Get(), CODECAPI_AVEncCommonMeanBitRate,
+                   static_cast<ULONG>(bitrate_kbps) * 1000UL);
+    SetCodecApiUI4(codec_api.Get(), CODECAPI_AVEncVideoMaxKeyframeDistance,
+                   static_cast<ULONG>(std::max<int32_t>(fps * 2, 30)));
+  }
 
   // Configure output type (H.264 Annex-B).
   ComPtr<IMFMediaType> out_type;
@@ -243,7 +199,7 @@ bool MfH264Encoder::TryConfigureMft(ComPtr<IMFTransform> mft,
     return false;
   }
 
-  // Configure input type (NV12).
+  // Configure input type (NV12) with explicit row stride.
   ComPtr<IMFMediaType> in_type;
   hr = MFCreateMediaType(&in_type);
   if (FAILED(hr) || !in_type) {
@@ -253,6 +209,7 @@ bool MfH264Encoder::TryConfigureMft(ComPtr<IMFTransform> mft,
   in_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
   in_type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
   in_type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+  in_type->SetUINT32(MF_MT_DEFAULT_STRIDE, static_cast<UINT32>(width));
   MFSetAttributeSize(in_type.Get(), MF_MT_FRAME_SIZE,
                      static_cast<UINT32>(width), static_cast<UINT32>(height));
   MFSetAttributeRatio(in_type.Get(), MF_MT_FRAME_RATE,
@@ -265,16 +222,10 @@ bool MfH264Encoder::TryConfigureMft(ComPtr<IMFTransform> mft,
     return false;
   }
 
-  // Low-latency, zero B-frames, CBR rate control.
+  // Re-apply bitrate after media type negotiation in case the MFT resets it.
   if (codec_api) {
-    SetCodecApiBool(codec_api.Get(), CODECAPI_AVLowLatencyMode, true);
-    SetCodecApiUI4(codec_api.Get(), CODECAPI_AVEncCommonRateControlMode,
-                   eAVEncCommonRateControlMode_CBR);
     SetCodecApiUI4(codec_api.Get(), CODECAPI_AVEncCommonMeanBitRate,
                    static_cast<ULONG>(bitrate_kbps) * 1000UL);
-    SetCodecApiUI4(codec_api.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
-    SetCodecApiUI4(codec_api.Get(), CODECAPI_AVEncVideoMaxKeyframeDistance,
-                   static_cast<ULONG>(std::max<int32_t>(fps * 2, 30)));
   }
 
   MFT_OUTPUT_STREAM_INFO out_stream_info = {};
@@ -312,14 +263,10 @@ bool MfH264Encoder::TryConfigureMft(ComPtr<IMFTransform> mft,
 
   encoder_ = std::move(mft);
   codec_api_ = std::move(codec_api);
-  event_gen_ = std::move(event_gen);
   width_ = width;
   height_ = height;
   fps_ = fps;
   bitrate_kbps_ = bitrate_kbps;
-  is_hardware_ = hardware;
-  is_async_ = is_async;
-  pending_input_requests_ = 0;
   mft_provides_samples_ =
       (out_stream_info.dwFlags &
        (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES |
@@ -492,34 +439,6 @@ bool MfH264Encoder::DrainSyncOutput(std::vector<uint8_t>* out_annexb,
   return true;
 }
 
-bool MfH264Encoder::DrainAsyncOutput(std::vector<uint8_t>* out_annexb,
-                                     bool* out_is_idr,
-                                     bool* out_has_sps_pps,
-                                     std::string* error_out) {
-  if (!event_gen_) return false;
-
-  for (int iter = 0; iter < 16; ++iter) {
-    ComPtr<IMFMediaEvent> ev;
-    HRESULT hr = event_gen_->GetEvent(0, &ev);
-    if (FAILED(hr) || !ev) {
-      if (error_out) *error_out = FormatHr("Async MFT GetEvent failed", hr);
-      return false;
-    }
-    MediaEventType ev_type = MEUnknown;
-    ev->GetType(&ev_type);
-
-    if (ev_type == METransformHaveOutput) {
-      return DrainSyncOutput(out_annexb, out_is_idr, out_has_sps_pps, error_out);
-    }
-    if (ev_type == METransformNeedInput) {
-      // Encoder wants another frame before outputting (startup latency).
-      ++pending_input_requests_;
-      return true;
-    }
-  }
-  return true;
-}
-
 bool MfH264Encoder::EncodeNV12(const uint8_t* nv12_data,
                                size_t nv12_size,
                                int64_t timestamp_ms,
@@ -546,33 +465,6 @@ bool MfH264Encoder::EncodeNV12(const uint8_t* nv12_data,
 
   if (force_idr || frame_index_ == 0) {
     RequestKeyFrame();
-  }
-
-  if (is_async_ && event_gen_) {
-    // Wait until async MFT has a pending METransformNeedInput token (draining
-    // any METransformHaveOutput events that arrive first).
-    int iter = 0;
-    while (pending_input_requests_ <= 0 && iter < 16) {
-      ++iter;
-      ComPtr<IMFMediaEvent> ev;
-      HRESULT hr = event_gen_->GetEvent(0, &ev);
-      if (FAILED(hr) || !ev) {
-        if (error_out) *error_out = FormatHr("Async GetEvent(in) failed", hr);
-        return false;
-      }
-      MediaEventType ev_type = MEUnknown;
-      ev->GetType(&ev_type);
-      if (ev_type == METransformNeedInput) {
-        ++pending_input_requests_;
-      } else if (ev_type == METransformHaveOutput) {
-        DrainSyncOutput(out_annexb, out_is_idr, out_has_sps_pps, error_out);
-      }
-    }
-    if (pending_input_requests_ <= 0) {
-      if (error_out) *error_out = "Async MFT did not request input";
-      return false;
-    }
-    --pending_input_requests_;
   }
 
   ComPtr<IMFSample> sample;
@@ -606,18 +498,22 @@ bool MfH264Encoder::EncodeNV12(const uint8_t* nv12_data,
   sample->SetSampleDuration(sample_dur);
 
   hr = encoder_->ProcessInput(0, sample.Get(), 0);
+  if (hr == MF_E_NOTACCEPTING) {
+    // Drain pending output and retry once.
+    if (!DrainSyncOutput(out_annexb, out_is_idr, out_has_sps_pps, error_out)) {
+      return false;
+    }
+    if (!out_annexb->empty()) {
+      return true;
+    }
+    hr = encoder_->ProcessInput(0, sample.Get(), 0);
+  }
   if (FAILED(hr)) {
     if (error_out) *error_out = FormatHr("ProcessInput failed", hr);
     return false;
   }
   ++frame_index_;
 
-  if (is_async_) {
-    if (!out_annexb->empty()) {
-      return true;
-    }
-    return DrainAsyncOutput(out_annexb, out_is_idr, out_has_sps_pps, error_out);
-  }
   return DrainSyncOutput(out_annexb, out_is_idr, out_has_sps_pps, error_out);
 }
 

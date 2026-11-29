@@ -62,26 +62,19 @@ class MfH264Encoder {
 
   int32_t width() const { return width_; }
   int32_t height() const { return height_; }
-  bool is_hardware() const { return is_hardware_; }
 
  private:
-  bool TryConfigureMft(Microsoft::WRL::ComPtr<IMFTransform> mft,
-                       bool hardware,
-                       int32_t width,
-                       int32_t height,
-                       int32_t fps,
-                       int32_t bitrate_kbps,
-                       std::string* error_out);
+  bool ConfigureMft(Microsoft::WRL::ComPtr<IMFTransform> mft,
+                    int32_t width,
+                    int32_t height,
+                    int32_t fps,
+                    int32_t bitrate_kbps,
+                    std::string* error_out);
 
   bool DrainSyncOutput(std::vector<uint8_t>* out_annexb,
                        bool* out_is_idr,
                        bool* out_has_sps_pps,
                        std::string* error_out);
-
-  bool DrainAsyncOutput(std::vector<uint8_t>* out_annexb,
-                        bool* out_is_idr,
-                        bool* out_has_sps_pps,
-                        std::string* error_out);
 
   bool ReadOutputSample(IMFSample* sample,
                         std::vector<uint8_t>* out_annexb,
@@ -96,15 +89,11 @@ class MfH264Encoder {
   MfSessionGuard mf_guard_;
   Microsoft::WRL::ComPtr<IMFTransform> encoder_;
   Microsoft::WRL::ComPtr<ICodecAPI> codec_api_;
-  Microsoft::WRL::ComPtr<IMFMediaEventGenerator> event_gen_;
 
   int32_t width_ = 0;
   int32_t height_ = 0;
   int32_t fps_ = 30;
   int32_t bitrate_kbps_ = 1500;
-  bool is_hardware_ = false;
-  bool is_async_ = false;
-  int pending_input_requests_ = 0;
   bool mft_provides_samples_ = false;
   DWORD output_buffer_size_ = 0;
   uint64_t frame_index_ = 0;

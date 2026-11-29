@@ -55,6 +55,7 @@ target_link_libraries(${PLUGIN_NAME} PRIVATE
   strmiids
   ole32
   oleaut32
+  gdi32
   user32
   shell32
 )
