@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:bao_remote/local.dart';
 import 'package:path/path.dart' as p;
 
@@ -56,8 +58,50 @@ class ClaudeStorage implements SessionCatalog, MovesSessions {
 
   @override
   Future<List<SessionRecord>> sessionsIn(String cwd) async {
-    final all = await projects();
-    return all.where((p) => p.path == cwd).firstOrNull?.sessions ?? const [];
+    return sessionsFor(
+      await _sessions.projects(),
+      path: cwd,
+      realPath: _localRealPath(cwd),
+      cwd: cwd,
+    );
+  }
+
+  static String? _localRealPath(String path) {
+    try {
+      return p.normalize(Directory(path).resolveSymbolicLinksSync());
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  /// The sessions of every project in [projects] that refers to [path]
+  /// (matching through symbolic links via [realPath] and each project's
+  /// resolved path), newest first and deduplicated by id, with each record's
+  /// `cwd` set to [cwd].
+  static List<SessionRecord> sessionsFor(
+    Iterable<ClaudeProjectSummary> projects, {
+    required String path,
+    String? realPath,
+    required String cwd,
+    p.Context? paths,
+  }) {
+    final matched = [
+      for (final project in projects)
+        if (project.matchesPath(path, targetRealPath: realPath, context: paths))
+          ...project.sessions,
+    ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    final seen = <String>{};
+    return [
+      for (final session in matched)
+        if (seen.add(session.id))
+          SessionRecord(
+            id: session.id,
+            title: session.title,
+            updatedAt: session.updatedAt,
+            cwd: cwd,
+            path: session.path,
+          ),
+    ];
   }
 
   /// What the session [id] kept of its goal (see [ClaudeSessions.goal]).

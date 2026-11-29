@@ -59,11 +59,16 @@ class ClaudeSessionSummary {
 
 /// A project directory and its sessions, newest first.
 class ClaudeProjectSummary {
-  const ClaudeProjectSummary({required this.path, required this.sessions});
+  const ClaudeProjectSummary({
+    required this.path,
+    required this.sessions,
+    this.realPath,
+  });
 
   factory ClaudeProjectSummary.fromJson(Map<String, Object?> json) =>
       ClaudeProjectSummary(
         path: json['path'] as String,
+        realPath: json['realPath'] as String?,
         sessions: [
           for (final session in json['sessions'] as List)
             ClaudeSessionSummary.fromJson(
@@ -73,12 +78,31 @@ class ClaudeProjectSummary {
       );
 
   final String path;
+
+  /// [path] with symbolic links resolved, when it differs from [path].
+  final String? realPath;
   final List<ClaudeSessionSummary> sessions;
 
   DateTime? get updatedAt => sessions.isEmpty ? null : sessions.first.updatedAt;
 
+  /// Whether this project is the same directory as [target] (optionally
+  /// resolved to [targetRealPath]), matching through symbolic links on
+  /// either side.
+  bool matchesPath(
+    String target, {
+    String? targetRealPath,
+    p.Context? context,
+  }) {
+    final paths = context ?? p.context;
+    if (paths.equals(path, target)) return true;
+    final a = realPath ?? path;
+    final b = targetRealPath ?? target;
+    return paths.equals(a, b);
+  }
+
   Map<String, Object?> toJson() => {
     'path': path,
+    if (realPath != null) 'realPath': realPath,
     'sessions': [for (final session in sessions) session.toJson()],
   };
 }
@@ -593,11 +617,23 @@ List<ClaudeProjectSummary> _scan(String root, String cachePath) {
       if (Directory(cwd).existsSync())
         ClaudeProjectSummary(
           path: cwd,
+          realPath: _realPathOf(cwd),
           sessions: sessions
             ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt)),
         ),
   ]..sort((a, b) => b.updatedAt!.compareTo(a.updatedAt!));
   return projects;
+}
+
+/// [cwd] with symbolic links resolved, when it differs from [cwd]; null
+/// otherwise or when it cannot be resolved.
+String? _realPathOf(String cwd) {
+  try {
+    final resolved = p.normalize(Directory(cwd).resolveSymbolicLinksSync());
+    return p.equals(resolved, cwd) ? null : resolved;
+  } on FileSystemException {
+    return null;
+  }
 }
 
 /// What [_Summary] made of each session file, kept between runs: reading

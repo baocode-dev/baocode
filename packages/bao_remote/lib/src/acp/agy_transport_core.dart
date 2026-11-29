@@ -269,7 +269,10 @@ class AgyTransportCore {
     final base = options.baseEnvironment ?? await ClaudeEnvironment.of();
     final environment = {...base, ...ClaudeEnvironment.stateDirectory(base)};
     final id = options.resume ?? newUuid();
-    final file = AgentPaths.from(environment).sessionFile(options.cwd, id);
+    final paths = AgentPaths.from(environment);
+    final file =
+        (options.resume != null ? paths.findSession(id) : null) ??
+        paths.sessionFile(options.cwd, id);
     final store = options.resume != null && File(file).existsSync()
         ? await SessionStore.resumeAsync(
             sessionId: id,
