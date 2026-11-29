@@ -142,6 +142,9 @@ Future<void> main(List<String> arguments) async {
                   },
                 ),
           );
+          if (_cliExecutable case final executable?) {
+            unawaited(pruneServerBuildsForExecutable(executable));
+          }
         },
         (error, stack) {
           hadUncaught = true;
@@ -187,6 +190,9 @@ Future<void> main(List<String> arguments) async {
     cliExecutable: _cliExecutable,
     log: log,
   );
+  if (_cliExecutable case final executable?) {
+    unawaited(pruneServerBuildsForExecutable(executable));
+  }
   Future<void> exitWith(int code) async {
     await server.shutdown();
     await stdout.flush();
