@@ -302,4 +302,72 @@ void main() {
       },
     );
   });
+
+  group('multi-branch graph filter', () {
+    Future<List<String>> waitForLog() async {
+      // Accessing graph kicks off loading when stale.
+      repository.graph;
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      return git.callsTo('log').last;
+    }
+
+    test('toggles several branches, replaces Current Branch preset, '
+        'and resets when all are unchecked', () async {
+      git.status = '## main...origin/main\x00';
+      await repository.refresh();
+      git.calls.clear();
+
+      expect(repository.graphBranches, isEmpty);
+      expect(
+        await waitForLog(),
+        containsAll(['HEAD', '--branches', '--remotes']),
+      );
+
+      // Current Branch preset expands to HEAD + upstream.
+      repository.graphBranch = ideGraphCurrentBranch;
+      var args = await waitForLog();
+      expect(args, containsAll(['HEAD', 'refs/remotes/origin/main']));
+      expect(args, isNot(contains('--branches')));
+
+      // Toggling a specific ref leaves the Current Branch preset for it alone.
+      repository.toggleGraphBranch('refs/heads/feature');
+      expect(repository.graphBranches, ['refs/heads/feature']);
+      expect(repository.graphBranch, 'refs/heads/feature');
+      args = await waitForLog();
+      expect(args, contains('refs/heads/feature'));
+      expect(args, isNot(contains('HEAD')));
+
+      // Toggling another ref shows both together.
+      repository.toggleGraphBranch('refs/remotes/origin/other');
+      expect(repository.graphBranches, [
+        'refs/heads/feature',
+        'refs/remotes/origin/other',
+      ]);
+      expect(repository.graphBranch, isNull);
+      args = await waitForLog();
+      expect(
+        args,
+        containsAll(['refs/heads/feature', 'refs/remotes/origin/other']),
+      );
+
+      // Unchecking every selected ref falls back to All Branches.
+      repository.toggleGraphBranch('refs/heads/feature');
+      repository.toggleGraphBranch('refs/remotes/origin/other');
+      expect(repository.graphBranches, isEmpty);
+      args = await waitForLog();
+      expect(args, containsAll(['HEAD', '--branches', '--remotes']));
+    });
+
+    test('toggling a branch leaves range mode', () async {
+      repository.graphBranch = ideGraphRange(
+        'refs/heads/main',
+        'refs/heads/feature',
+      );
+      expect(ideGraphRangeOf(repository.graphBranch), isNotNull);
+
+      repository.toggleGraphBranch('refs/heads/other');
+      expect(repository.graphBranches, ['refs/heads/other']);
+      expect(ideGraphRangeOf(repository.graphBranch), isNull);
+    });
+  });
 }

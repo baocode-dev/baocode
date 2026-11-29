@@ -20503,6 +20503,12 @@ abstract class AppLocalizations {
   /// **'{count} paths'**
   String gitLogPathCount(int count);
 
+  /// No description provided for @gitLogBranchCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} branches'**
+  String gitLogBranchCount(int count);
+
   /// No description provided for @gitLogLinesOf.
   ///
   /// In en, this message translates to:
@@ -20664,6 +20670,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Show Only This in the Log'**
   String get gitBranchShowOnly;
+
+  /// No description provided for @gitBranchAddToLog.
+  ///
+  /// In en, this message translates to:
+  /// **'Add to Log Filter'**
+  String get gitBranchAddToLog;
+
+  /// No description provided for @gitBranchRemoveFromLog.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove from Log Filter'**
+  String get gitBranchRemoveFromLog;
 
   /// No description provided for @gitBranchDelete.
   ///

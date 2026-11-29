@@ -471,10 +471,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Local Branches'));
     await tester.pumpAndSettle();
-    // The menu's, over the badge's.
+    // The menu's, over the badge's; stays open for picking more branches.
     await tester.tap(find.text('feature').last);
     await tester.pumpAndSettle();
     expect(lastLog(), containsAllInOrder(['refs/heads/feature', '--']));
+    await tester.tapAt(Offset.zero);
+    await tester.pumpAndSettle();
 
     // A message's terms, any of them; then the filters cleared.
     await tester.enterText(
@@ -531,13 +533,13 @@ void main() {
       1,
       '',
       ' ! [rejected] main -> main (fetch first)\n'
-      'error: failed to push some refs to origin\n',
+          'error: failed to push some refs to origin\n',
     );
-    final workspace = await pumpWorkbench(
-      tester,
-      const {'lib/a.dart': 'a', 'lib/staged.dart': 's', 'notes.md': 'n'},
-      git: git.repository(),
-    );
+    final workspace = await pumpWorkbench(tester, const {
+      'lib/a.dart': 'a',
+      'lib/staged.dart': 's',
+      'notes.md': 'n',
+    }, git: git.repository());
     await tester.pumpAndSettle();
     await showScm(tester);
     await tester.enterText(message, 'Ship it');
