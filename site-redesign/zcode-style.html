@@ -370,8 +370,8 @@
     }
     .voices::before { left: 0; }
     .voices::after { right: 0; transform: scaleX(-1); }
-    .voice-row { display: flex; width: max-content; gap: 14px; padding: 7px 0; animation: voiceDrift 150s linear infinite; }
-    .voice-row + .voice-row { animation-direction: reverse; animation-duration: 170s; }
+    .voice-row { display: flex; width: max-content; gap: 14px; padding: 7px 0; animation: voiceDrift 190s linear infinite; }
+    .voice-row + .voice-row { animation-direction: reverse; animation-duration: 215s; }
     .voices:not(.is-live) .voice-row { animation-play-state: paused; }
     @keyframes voiceDrift { to { transform: translateX(-50%); } }
     .voice {
@@ -1750,7 +1750,15 @@
           {"zh":"超级好用，电脑没有那么卡了！","en":"Super easy to use, and my computer is not so sluggish any more!","name":"匿名","nameEn":"Anonymous","mark":"匿"},
           {"zh":"确实好用，我之前用的终端有时候真的很不方便。","en":"Really good. The terminal I used before was a real pain at times.","name":"QQ 用户","nameEn":"QQ user","img":14,"qq":1},
           {"zh":"用了五分钟就粉了 BaoCode，属实好用，给大佬点赞 👍","en":"Five minutes in and I was a fan. Truly great, hats off 👍","name":"匿名","nameEn":"Anonymous","mark":"匿"},
-          {"zh":"牛逼 Pro Max Ultra","en":"Awesome Pro Max Ultra","name":"匿名","nameEn":"Anonymous","mark":"匿"}
+          {"zh":"牛逼 Pro Max Ultra","en":"Awesome Pro Max Ultra","name":"匿名","nameEn":"Anonymous","mark":"匿"},
+          {"zh":"这么好用，为什么不爆火？","en":"This good — how is it not blowing up yet?","name":"QQ 用户","nameEn":"QQ user","img":16,"qq":1},
+          {"zh":"神中神","en":"Absolute GOAT.","name":"匿名","nameEn":"Anonymous","mark":"匿"},
+          {"zh":"比 Cursor 好用多了，还能自定义接入模型，而且确实比 Cursor 轻量。","en":"Way better than Cursor — you can plug in custom models, and it really is much lighter.","name":"Smile","img":17,"site":"xiayh.site"},
+          {"zh":"挺快的，轻便好用。","en":"Pretty fast — light and easy to use.","name":"匿名","nameEn":"Anonymous","mark":"匿"},
+          {"zh":"界面优雅，各处细节绝佳！工具速度和贵团队处理问题速度极快，实在是令人惊叹！强迫症和纠结怪福音，这就是最终答案了！","en":"Elegant UI with spot-on details everywhere! Both the app speed and how fast the team resolves issues are astonishing. A dream for perfectionists — this is the final answer!","name":"微醺坊","nameEn":"We Drink Fun","img":18,"site":"wedrink.fun","long":1},
+          {"zh":"大家赶紧用起来吧，太赞了。","en":"Everyone needs to give this a try — it's awesome.","name":"匿名","nameEn":"Anonymous","mark":"匿"},
+          {"zh":"最好用的工具。","en":"The best tool I've used.","name":"MMstarry","img":19,"gh":"MMstarry"},
+          {"zh":"冷启动零点几秒，用了 BaoCode 我直接跟 Cursor 说拜拜了。现在还支持直接调用 agy 做内核，再也不用担心反代反重力出来用 429 了。","en":"Sub-second cold start — switched to BaoCode and said goodbye to Cursor. Now it even runs agy directly as the core, no more 429s from reverse-proxying Antigravity.","name":"AwNeko","img":20,"gh":"htxzdfunny","long":1}
       ];
       // A new order on each visit, kept when the language changes.
       for (let i = voices.length - 1; i > 0; i--) {
@@ -1764,8 +1772,10 @@
           const name = lang === "en" && v.nameEn ? v.nameEn : v.name;
           const av = v.img ? `<img class="voice-av" src="/reviews/${v.img}.webp" alt="" loading="lazy">`
             : `<span class="voice-av">${v.mark === "gh" ? '<iconify-icon icon="simple-icons:github"></iconify-icon>' : v.mark}</span>`;
-          const who = v.gh ? `<a class="voice-name" href="https://github.com/${v.gh}" target="_blank" rel="noopener">${name}</a>` : `<span class="voice-name">${name}</span>`;
+          const href = v.gh ? `https://github.com/${v.gh}` : v.site ? `https://${v.site}` : "";
+          const who = href ? `<a class="voice-name" href="${href}" target="_blank" rel="noopener">${name}</a>` : `<span class="voice-name">${name}</span>`;
           const src = v.gh ? `<span class="voice-src"><iconify-icon icon="simple-icons:github"></iconify-icon>${v.gh}</span>`
+            : v.site ? `<span class="voice-src"><iconify-icon icon="lucide:globe"></iconify-icon>${v.site}</span>`
             : v.qq ? `<span class="voice-src"><iconify-icon icon="simple-icons:qq"></iconify-icon>QQ</span>` : "";
           return `<figure class="voice${v.long ? " is-long" : ""}" style="margin:0"><div class="voice-who">${av}${who}${src}</div><p>${v[lang]}</p></figure>`;
         };

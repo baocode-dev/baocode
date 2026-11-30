@@ -358,8 +358,8 @@
     }
     .voices::before { left: 0; }
     .voices::after { right: 0; transform: scaleX(-1); }
-    .voice-row { display: flex; width: max-content; gap: 14px; padding: 7px 0; animation: voiceDrift 150s linear infinite; }
-    .voice-row + .voice-row { animation-direction: reverse; animation-duration: 170s; }
+    .voice-row { display: flex; width: max-content; gap: 14px; padding: 7px 0; animation: voiceDrift 190s linear infinite; }
+    .voice-row + .voice-row { animation-direction: reverse; animation-duration: 215s; }
     .voices:not(.is-live) .voice-row { animation-play-state: paused; }
     @keyframes voiceDrift { to { transform: translateX(-50%); } }
     .voice {
