@@ -6,6 +6,8 @@ AgyRuntime localAgyRuntime() => const _NoAgy();
 
 String? localAgyBrainDir() => null;
 
+Stream<AgyQuota?> get localAgyQuotaUpdates => const Stream.empty();
+
 class _NoAgy implements AgyRuntime {
   const _NoAgy();
 
@@ -38,6 +40,12 @@ class _NoAgy implements AgyRuntime {
 
   @override
   String? get signedInAccount => null;
+
+  @override
+  AgyQuota? get cachedQuota => null;
+
+  @override
+  Future<AgyQuota> quota({bool refresh = false}) => Future.error(_unavailable);
 
   @override
   Future<void> signIn({Future<void>? cancel}) => Future.error(_unavailable);

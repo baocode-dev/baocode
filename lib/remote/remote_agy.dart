@@ -287,6 +287,16 @@ class RemoteAgyRuntime implements AgyRuntime {
   String? get signedInAccount => null;
 
   @override
+  AgyQuota? get cachedQuota => null;
+
+  @override
+  Future<AgyQuota> quota({bool refresh = false}) => Future.error(
+    const AgyUnavailable(
+      'Antigravity quota is not yet available on remote hosts',
+    ),
+  );
+
+  @override
   Future<void> signOut() async {
     final client = await host.ready;
     await client.agySignOut(environment: await _remoteProxyEnv(client));

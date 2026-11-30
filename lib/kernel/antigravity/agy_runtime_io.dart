@@ -7,7 +7,8 @@ import 'package:bao_remote/acp.dart'
         AgyRelease,
         ManagedAgy,
         adoptLegacyAgyRoot,
-        runAgyModels;
+        runAgyModels,
+        runAgyQuota;
 import 'package:bao_remote/local.dart' show AppPaths, ClaudeEnvironment;
 import 'package:path/path.dart' as p;
 
@@ -20,6 +21,8 @@ import 'agy_runtime.dart';
 AgyRuntime localAgyRuntime() => LocalAgyRuntime();
 
 String? localAgyBrainDir() => LocalAgyRuntime()._managed.brainDir;
+
+Stream<AgyQuota?> get localAgyQuotaUpdates => LocalAgyRuntime.quotaUpdates;
 
 /// agy on this machine, kept under `<data>/antigravity`: its builds in
 /// `bin/<version>`, its conversations and settings in `home` (agy's
@@ -34,9 +37,16 @@ class LocalAgyRuntime implements AgyRuntime {
       Duration timeout,
     })?
     runModels,
+    Future<AgyQuota> Function({
+      required String executable,
+      required Map<String, String> environment,
+      Duration timeout,
+    })?
+    runQuota,
   }) : _rootOverride = root,
        _environment = environment ?? ClaudeEnvironment.of,
-       _runModels = runModels ?? runAgyModels;
+       _runModels = runModels ?? runAgyModels,
+       _runQuota = runQuota ?? runAgyQuota;
 
   final String? _rootOverride;
   final Future<Map<String, String>> Function() _environment;
@@ -46,6 +56,12 @@ class LocalAgyRuntime implements AgyRuntime {
     Duration timeout,
   })
   _runModels;
+  final Future<AgyQuota> Function({
+    required String executable,
+    required Map<String, String> environment,
+    Duration timeout,
+  })
+  _runQuota;
 
   static String? _adoptedForTarget;
 
@@ -243,12 +259,26 @@ class LocalAgyRuntime implements AgyRuntime {
   String? _cacheRoot;
   AgyModelsCache? _cache;
   Future<List<AgyModel>>? _modelsInFlight;
+  AgyQuota? _quotaCache;
+  Future<AgyQuota>? _quotaInFlight;
+
+  /// How long a fetched [AgyQuota] stays fresh before non-forced [quota]
+  /// calls re-run `agy --print /usage --output-format json`.
+  static const quotaMaxAge = Duration(seconds: 60);
+
+  /// Broadcasts quota updates (or `null` after sign-out) so both the settings
+  /// page and open chat context panels stay in sync without re-spawning `agy`.
+  static final StreamController<AgyQuota?> _quotaUpdates =
+      StreamController<AgyQuota?>.broadcast();
+
+  static Stream<AgyQuota?> get quotaUpdates => _quotaUpdates.stream;
 
   void _ensureCacheLoaded() {
     final currentRoot = root;
     if (_cacheRoot == currentRoot) return;
     _cacheRoot = currentRoot;
     _cache = AgyAccountCache(currentRoot).readSync();
+    _quotaCache = AgyQuotaCache(currentRoot).readSync();
   }
 
   @override
@@ -262,6 +292,54 @@ class LocalAgyRuntime implements AgyRuntime {
     _ensureCacheLoaded();
     final models = _cache?.models;
     return models == null || models.isEmpty ? null : models;
+  }
+
+  @override
+  AgyQuota? get cachedQuota {
+    _ensureCacheLoaded();
+    final quota = _quotaCache;
+    return quota == null || quota.isEmpty ? null : quota;
+  }
+
+  @override
+  Future<AgyQuota> quota({bool refresh = false}) async {
+    _ensureCacheLoaded();
+    if (!refresh) {
+      final cached = _quotaCache;
+      if (cached != null &&
+          cached.isNotEmpty &&
+          DateTime.now().difference(cached.fetchedAt) < quotaMaxAge) {
+        return cached;
+      }
+    }
+    return _quotaInFlight ??= _fetchQuota().whenComplete(
+      () => _quotaInFlight = null,
+    );
+  }
+
+  Future<AgyQuota> _fetchQuota() async {
+    final currentRoot = root;
+    final executable = await _executable();
+    try {
+      final fetched = await _runQuota(
+        executable: executable,
+        environment: await _runEnvironment(),
+        timeout: _wait,
+      );
+      _cacheRoot = currentRoot;
+      _quotaCache = fetched;
+      await AgyQuotaCache(currentRoot).write(fetched);
+      _quotaUpdates.add(fetched);
+      return fetched;
+    } on AgyUnavailable catch (error) {
+      if (error.signIn) {
+        _cacheRoot = currentRoot;
+        _quotaCache = null;
+        await AgyQuotaCache(currentRoot).clear();
+        _quotaUpdates.add(null);
+      }
+      rethrow;
+    }
   }
 
   @override
@@ -297,7 +375,10 @@ class LocalAgyRuntime implements AgyRuntime {
       if (error.signIn) {
         _cacheRoot = currentRoot;
         _cache = null;
+        _quotaCache = null;
         await AgyAccountCache(currentRoot).clear();
+        await AgyQuotaCache(currentRoot).clear();
+        _quotaUpdates.add(null);
       }
       rethrow;
     }
@@ -343,7 +424,10 @@ class LocalAgyRuntime implements AgyRuntime {
       await connection.request('logout', {}).timeout(_wait);
       _cacheRoot = root;
       _cache = null;
+      _quotaCache = null;
       await AgyAccountCache(root).clear();
+      await AgyQuotaCache(root).clear();
+      _quotaUpdates.add(null);
     } on AcpError catch (error) {
       throw AgyUnavailable(
         'Signing out of Antigravity did not finish',

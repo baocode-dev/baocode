@@ -7,6 +7,7 @@ import 'package:meta/meta.dart';
 import '../acp/acp_connection.dart';
 import '../acp/acp_process_transport.dart';
 import '../acp/agy_models.dart';
+import '../acp/agy_quota.dart';
 import '../acp/agy_release.dart';
 import '../acp/agy_runtime.dart';
 import '../acp/swarm_watcher.dart';
@@ -344,11 +345,16 @@ class ServerAgyRuntime implements AgyRuntime {
 
   bool _cacheLoaded = false;
   AgyModelsCache? _cache;
+  AgyQuota? _quotaCache;
+  Future<AgyQuota>? _quotaInFlight;
+
+  static const _quotaMaxAge = Duration(seconds: 60);
 
   void _ensureCacheLoaded() {
     if (_cacheLoaded) return;
     _cacheLoaded = true;
     _cache = AgyAccountCache(managed.root).readSync();
+    _quotaCache = AgyQuotaCache(managed.root).readSync();
   }
 
   @override
@@ -362,6 +368,52 @@ class ServerAgyRuntime implements AgyRuntime {
     _ensureCacheLoaded();
     final models = _cache?.models;
     return models == null || models.isEmpty ? null : models;
+  }
+
+  @override
+  AgyQuota? get cachedQuota {
+    _ensureCacheLoaded();
+    final quota = _quotaCache;
+    return quota == null || quota.isEmpty ? null : quota;
+  }
+
+  @override
+  Future<AgyQuota> quota({bool refresh = false}) async {
+    _ensureCacheLoaded();
+    if (!refresh) {
+      final cached = _quotaCache;
+      if (cached != null &&
+          cached.isNotEmpty &&
+          DateTime.now().difference(cached.fetchedAt) < _quotaMaxAge) {
+        return cached;
+      }
+    }
+    return _quotaInFlight ??= _fetchQuota().whenComplete(
+      () => _quotaInFlight = null,
+    );
+  }
+
+  Future<AgyQuota> _fetchQuota() async {
+    final env = await runEnvironment();
+    final executable = await resolveExecutable(env);
+    try {
+      final fetched = await runAgyQuota(
+        executable: executable,
+        environment: env,
+        timeout: _wait,
+      );
+      _cacheLoaded = true;
+      _quotaCache = fetched;
+      await AgyQuotaCache(managed.root).write(fetched);
+      return fetched;
+    } on AgyUnavailable catch (error) {
+      if (error.signIn) {
+        _cacheLoaded = true;
+        _quotaCache = null;
+        await AgyQuotaCache(managed.root).clear();
+      }
+      rethrow;
+    }
   }
 
   @override
@@ -435,7 +487,9 @@ class ServerAgyRuntime implements AgyRuntime {
       await connection.request('logout', {}).timeout(_wait);
       _cacheLoaded = true;
       _cache = null;
+      _quotaCache = null;
       await AgyAccountCache(managed.root).clear();
+      await AgyQuotaCache(managed.root).clear();
     } on AcpError catch (error) {
       throw AgyUnavailable(
         'Signing out of Antigravity did not finish',

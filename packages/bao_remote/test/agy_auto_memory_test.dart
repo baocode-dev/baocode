@@ -112,6 +112,13 @@ class _FakeRuntime implements AgyRuntime {
   String? get signedInAccount => null;
 
   @override
+  AgyQuota? get cachedQuota => null;
+
+  @override
+  Future<AgyQuota> quota({bool refresh = false}) async =>
+      AgyQuota(groups: const [], fetchedAt: DateTime.now());
+
+  @override
   Future<void> signIn({Future<void>? cancel}) async {}
 
   @override
