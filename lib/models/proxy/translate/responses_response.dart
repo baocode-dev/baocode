@@ -13,23 +13,6 @@ import 'util.dart';
 /// Joins a reasoning item's summary parts within its one thinking block.
 const _summaryPartSeparator = '\n\n';
 
-/// The id an answer goes by, as Claude Code tells one reply from another:
-/// the upstream's own, unless it gave none or an empty shell of one. Some
-/// gateways answer every request with `{"id":"resp_0","object":"response",
-/// "status":"in_progress"}`, no model to it, which used again would make
-/// each reply overwrite the one before it. Then one of ours, unique across
-/// the process and a resumed session alike.
-String _messageIdOf(JsonValue response) {
-  final id = response.get('id').string.trim();
-  final model = response.get('model').string.trim();
-  if (id.isNotEmpty && model.isNotEmpty) return id;
-  return '${id.isEmpty ? 'msg' : id}-$_messageIdRun-${++_messageIdCount}';
-}
-
-final String _messageIdRun = DateTime.now().microsecondsSinceEpoch
-    .toRadixString(36);
-int _messageIdCount = 0;
-
 /// A function call as it streams in.
 class _FunctionCall {
   String callId = '';
@@ -104,7 +87,7 @@ class ResponsesResponseTranslator {
           sseEvent('message_start', {
             'type': 'message_start',
             'message': {
-              'id': _messageIdOf(root.get('response')),
+              'id': claudeMessageId(root.get('response.id').string),
               'type': 'message',
               'role': 'assistant',
               'model': root.get('response.model').string,
@@ -721,7 +704,7 @@ Map<String, Object?>? convertResponsesResponseToClaudeNonStream(
   };
   _setReasoningUsage(usage, response.get('usage'));
   final out = <String, Object?>{
-    'id': _messageIdOf(response),
+    'id': claudeMessageId(response.get('id').string),
     'type': 'message',
     'role': 'assistant',
     'model': response.get('model').string,

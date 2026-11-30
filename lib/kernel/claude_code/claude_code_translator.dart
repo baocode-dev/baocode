@@ -266,6 +266,7 @@ class ClaudeTranslator {
 
   // Streamed blocks of the current message.
   String? _messageId;
+  int _messageSeq = 0;
   bool _messageActive = false;
   String? _endedMessageId;
   final Map<int, String> _streamed = {};
@@ -837,6 +838,9 @@ class ClaudeTranslator {
       case 'message_start':
         final message = _map(event['message']);
         _messageId = message['id'] as String?;
+        _messageSeq++;
+        _unclaimed.remove('$_messageId:text');
+        _unclaimed.remove('$_messageId:thinking');
         _messageActive = true;
         _endedMessageId = null;
         _streamed.clear();
@@ -872,7 +876,7 @@ class ClaudeTranslator {
       case 'content_block_start':
         final index = claudeInt(event['index']) ?? 0;
         final block = _map(event['content_block']);
-        final id = '$_messageId:$index';
+        final id = '$_messageSeq:$_messageId:$index';
         switch (block['type']) {
           case 'thinking' || 'redacted_thinking':
             _messageThought = true;
@@ -1099,10 +1103,12 @@ class ClaudeTranslator {
     for (final (index, block) in blocks.indexed) {
       final kind = block['type'] == 'text' ? 'text' : 'thinking';
       final key = '$eventId:$index';
-      final id = _blockIds[key] ??= switch (_unclaimed['$messageId:$kind']) {
-        final ids? when ids.isNotEmpty => ids.removeAt(0),
-        _ => key,
-      };
+      final id = _blockIds[key] ??= parent == null
+          ? switch (_unclaimed['$messageId:$kind']) {
+              final ids? when ids.isNotEmpty => ids.removeAt(0),
+              _ => key,
+            }
+          : key;
       switch (block['type']) {
         case 'text':
           final text = block['text'] as String? ?? '';
