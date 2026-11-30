@@ -16371,6 +16371,30 @@ abstract class AppLocalizations {
   /// **'Could not enhance the prompt: {error}'**
   String composerPolishFailed(String error);
 
+  /// No description provided for @generalSettingsComposerSendShortcut.
+  ///
+  /// In en, this message translates to:
+  /// **'Send message'**
+  String get generalSettingsComposerSendShortcut;
+
+  /// No description provided for @generalSettingsComposerSendShortcutDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose which key sends a message in the chat input.'**
+  String get generalSettingsComposerSendShortcutDescription;
+
+  /// No description provided for @generalSettingsComposerSendEnter.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter'**
+  String get generalSettingsComposerSendEnter;
+
+  /// No description provided for @generalSettingsComposerSendCtrlEnter.
+  ///
+  /// In en, this message translates to:
+  /// **'Ctrl+Enter'**
+  String get generalSettingsComposerSendCtrlEnter;
+
   /// No description provided for @generalSettingsComposerPolish.
   ///
   /// In en, this message translates to:

@@ -13,6 +13,7 @@ import '../../kernel/claude_code/claude_haiku.dart' show ClaudeHaikuCancelled;
 import '../../kernel/kernel_types.dart';
 import '../../keybindings/chat_keybindings.dart';
 import '../../keybindings/key_chord.dart';
+import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
 import '../../remote/remote_location.dart';
 import '../../theme/app_theme.dart';
@@ -2368,18 +2369,22 @@ class _SendButton extends StatelessWidget {
     final foreground = colors['button.foreground'];
     // With the keys that do the same, as the keybindings have them.
     const input = {ChatContextKeys.inChatInput: true};
-    return IdeHover(
-      message: streaming
-          ? ChatKeys.titleWithKey(
-              context.l10n.composerStop,
-              ChatCommandIds.cancel,
-              {...input, ChatContextKeys.requestInProgress: true},
-            )
-          : ChatKeys.titleWithKey(
-              context.l10n.cmdChatSubmit,
-              ChatCommandIds.submit,
-              input,
-            ),
+    return ListenableBuilder(
+      listenable: KeybindingService.instance,
+      builder: (context, child) => IdeHover(
+        message: streaming
+            ? ChatKeys.titleWithKey(
+                context.l10n.composerStop,
+                ChatCommandIds.cancel,
+                {...input, ChatContextKeys.requestInProgress: true},
+              )
+            : ChatKeys.titleWithKey(
+                context.l10n.cmdChatSubmit,
+                ChatCommandIds.submit,
+                input,
+              ),
+        child: child!,
+      ),
       child: HoverBuilder(
         cursor: active ? SystemMouseCursors.click : SystemMouseCursors.basic,
         builder: (context, hovered) => GestureDetector(
