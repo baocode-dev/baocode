@@ -27,8 +27,10 @@ typedef RemoteAgyUrlHandler = Future<void> Function(Uri url);
 /// the requested loopback port ([bridgeActive] is `false`).
 ///
 /// Returning `null` cancels the sign-in flow.
-typedef RemoteAgyCodePrompt =
-    Future<String?> Function(Uri url, {required bool bridgeActive});
+typedef RemoteAgyCodePrompt = Future<String?> Function(
+  Uri url, {
+  required bool bridgeActive,
+});
 
 /// Which transfer leg [installRemoteAgy] is currently executing.
 enum RemoteAgyInstallPhase {
@@ -243,12 +245,7 @@ Future<void> _defaultOpenUrl(Uri url) async {
 
 /// [AgyRuntime] backed by a remote SSH [host]'s `baocode-server`.
 class RemoteAgyRuntime implements AgyRuntime {
-  RemoteAgyRuntime(
-    this.host, {
-    this.openUrl,
-    this.requestCode,
-    this.release,
-  });
+  RemoteAgyRuntime(this.host, {this.openUrl, this.requestCode, this.release});
 
   final SshHost host;
   final RemoteAgyUrlHandler? openUrl;
@@ -268,11 +265,23 @@ class RemoteAgyRuntime implements AgyRuntime {
   Future<void> install({void Function(double progress)? onProgress}) =>
       installRemoteAgy(host, onProgress: onProgress, release: release);
 
+  List<AgyModel>? _cachedModels;
+
   @override
-  Future<List<AgyModel>> models() async {
+  Future<List<AgyModel>> models({bool refresh = false}) async {
+    if (!refresh && _cachedModels != null && _cachedModels!.isNotEmpty) {
+      return _cachedModels!;
+    }
     final client = await host.ready;
-    return client.agyModels(environment: await _remoteProxyEnv(client));
+    final listed = await client.agyModels(
+      environment: await _remoteProxyEnv(client),
+    );
+    _cachedModels = listed;
+    return listed;
   }
+
+  @override
+  List<AgyModel>? get cachedModels => _cachedModels;
 
   @override
   String? get signedInAccount => null;
@@ -281,6 +290,7 @@ class RemoteAgyRuntime implements AgyRuntime {
   Future<void> signOut() async {
     final client = await host.ready;
     await client.agySignOut(environment: await _remoteProxyEnv(client));
+    _cachedModels = null;
   }
 
   @override
@@ -294,8 +304,9 @@ class RemoteAgyRuntime implements AgyRuntime {
   Future<void> stopAll() async {}
 
   @override
-  Future<AcpTransport> start(String cwd) =>
-      throw UnsupportedError('Remote Antigravity sessions run via baocode-server');
+  Future<AcpTransport> start(String cwd) => throw UnsupportedError(
+    'Remote Antigravity sessions run via baocode-server',
+  );
 
   @override
   Future<void> signIn({Future<void>? cancel}) async {
@@ -410,76 +421,78 @@ class RemoteAgyRuntime implements AgyRuntime {
 
     try {
       listening = true;
-      subscription = client.agySignIn(environment: proxyEnv).listen(
-        (event) {
-          if (cancelled || done.isCompleted) return;
-          switch (event['type']) {
-            case 'url':
-              final rawUrl = event['url'];
-              if (rawUrl is! String || rawUrl.isEmpty) return;
-              final uri = Uri.tryParse(rawUrl);
-              if (uri == null) return;
-              final parsed = parseOAuthUrl(rawUrl);
-              final callbackPort = event['callbackPort'] is int
-                  ? event['callbackPort'] as int
-                  : parsed?.callbackPort;
-              final needsCode = event['needsCode'] is bool
-                  ? event['needsCode'] as bool
-                  : (parsed?.needsCode ?? callbackPort == null);
-              unawaited(
-                handleUrl(
-                  uri,
-                  callbackPort: callbackPort,
-                  needsCode: needsCode,
-                ),
-              );
-            case 'line':
-              if (urlHandled) return;
-              final text = event['text'];
-              if (text is! String || text.isEmpty) return;
-              final info = parseOAuthUrl(text);
-              if (info != null) {
-                unawaited(
-                  handleUrl(
-                    info.url,
-                    callbackPort: info.callbackPort,
-                    needsCode: info.needsCode,
+      subscription = client
+          .agySignIn(environment: proxyEnv)
+          .listen(
+            (event) {
+              if (cancelled || done.isCompleted) return;
+              switch (event['type']) {
+                case 'url':
+                  final rawUrl = event['url'];
+                  if (rawUrl is! String || rawUrl.isEmpty) return;
+                  final uri = Uri.tryParse(rawUrl);
+                  if (uri == null) return;
+                  final parsed = parseOAuthUrl(rawUrl);
+                  final callbackPort = event['callbackPort'] is int
+                      ? event['callbackPort'] as int
+                      : parsed?.callbackPort;
+                  final needsCode = event['needsCode'] is bool
+                      ? event['needsCode'] as bool
+                      : (parsed?.needsCode ?? callbackPort == null);
+                  unawaited(
+                    handleUrl(
+                      uri,
+                      callbackPort: callbackPort,
+                      needsCode: needsCode,
+                    ),
+                  );
+                case 'line':
+                  if (urlHandled) return;
+                  final text = event['text'];
+                  if (text is! String || text.isEmpty) return;
+                  final info = parseOAuthUrl(text);
+                  if (info != null) {
+                    unawaited(
+                      handleUrl(
+                        info.url,
+                        callbackPort: info.callbackPort,
+                        needsCode: info.needsCode,
+                      ),
+                    );
+                  }
+                case 'done':
+                  receivedDone = true;
+                  if (!done.isCompleted) done.complete();
+              }
+            },
+            onError: (Object error, StackTrace stack) {
+              if (cancelled) return;
+              if (error is AgyUnavailable) {
+                fail(error, stack);
+              } else {
+                fail(
+                  AgyUnavailable(
+                    'Signing in to Antigravity did not finish',
+                    detail: '$error',
+                  ),
+                  stack,
+                );
+              }
+            },
+            onDone: () {
+              if (cancelled || done.isCompleted) return;
+              if (receivedDone) {
+                done.complete();
+              } else {
+                fail(
+                  const AgyUnavailable(
+                    'Signing in to Antigravity ended before completing',
                   ),
                 );
               }
-            case 'done':
-              receivedDone = true;
-              if (!done.isCompleted) done.complete();
-          }
-        },
-        onError: (Object error, StackTrace stack) {
-          if (cancelled) return;
-          if (error is AgyUnavailable) {
-            fail(error, stack);
-          } else {
-            fail(
-              AgyUnavailable(
-                'Signing in to Antigravity did not finish',
-                detail: '$error',
-              ),
-              stack,
-            );
-          }
-        },
-        onDone: () {
-          if (cancelled || done.isCompleted) return;
-          if (receivedDone) {
-            done.complete();
-          } else {
-            fail(
-              const AgyUnavailable(
-                'Signing in to Antigravity ended before completing',
-              ),
-            );
-          }
-        },
-        cancelOnError: true,
-      );
+            },
+            cancelOnError: true,
+          );
 
       if (cancelled && !done.isCompleted) {
         await abort(
@@ -751,67 +764,69 @@ class RemoteAgySetupController extends ChangeNotifier {
       if (_disposed || _stage != RemoteAgySetupStage.signingIn) return;
 
       var receivedDone = false;
-      _signInSub = client.agySignIn(environment: proxyEnv).listen(
-        (event) {
-          if (_disposed || _stage != RemoteAgySetupStage.signingIn) return;
-          switch (event['type']) {
-            case 'url':
-              final rawUrl = event['url'];
-              if (rawUrl is! String || rawUrl.isEmpty) return;
-              final uri = Uri.tryParse(rawUrl);
-              if (uri == null) return;
-              final parsed = parseOAuthUrl(rawUrl);
-              final callbackPort = event['callbackPort'] is int
-                  ? event['callbackPort'] as int
-                  : parsed?.callbackPort;
-              final needsCode = event['needsCode'] is bool
-                  ? event['needsCode'] as bool
-                  : (parsed?.needsCode ?? callbackPort == null);
-              unawaited(
-                _handleSignInUrl(
-                  client,
-                  uri,
-                  callbackPort: callbackPort,
-                  needsCode: needsCode,
-                ),
-              );
-            case 'line':
-              if (_signInUrlHandled) return;
-              final text = event['text'];
-              if (text is! String || text.isEmpty) return;
-              final info = parseOAuthUrl(text);
-              if (info != null) {
-                unawaited(
-                  _handleSignInUrl(
-                    client,
-                    info.url,
-                    callbackPort: info.callbackPort,
-                    needsCode: info.needsCode,
-                  ),
-                );
+      _signInSub = client
+          .agySignIn(environment: proxyEnv)
+          .listen(
+            (event) {
+              if (_disposed || _stage != RemoteAgySetupStage.signingIn) return;
+              switch (event['type']) {
+                case 'url':
+                  final rawUrl = event['url'];
+                  if (rawUrl is! String || rawUrl.isEmpty) return;
+                  final uri = Uri.tryParse(rawUrl);
+                  if (uri == null) return;
+                  final parsed = parseOAuthUrl(rawUrl);
+                  final callbackPort = event['callbackPort'] is int
+                      ? event['callbackPort'] as int
+                      : parsed?.callbackPort;
+                  final needsCode = event['needsCode'] is bool
+                      ? event['needsCode'] as bool
+                      : (parsed?.needsCode ?? callbackPort == null);
+                  unawaited(
+                    _handleSignInUrl(
+                      client,
+                      uri,
+                      callbackPort: callbackPort,
+                      needsCode: needsCode,
+                    ),
+                  );
+                case 'line':
+                  if (_signInUrlHandled) return;
+                  final text = event['text'];
+                  if (text is! String || text.isEmpty) return;
+                  final info = parseOAuthUrl(text);
+                  if (info != null) {
+                    unawaited(
+                      _handleSignInUrl(
+                        client,
+                        info.url,
+                        callbackPort: info.callbackPort,
+                        needsCode: info.needsCode,
+                      ),
+                    );
+                  }
+                case 'done':
+                  receivedDone = true;
+                  unawaited(_finishSignIn());
               }
-            case 'done':
-              receivedDone = true;
-              unawaited(_finishSignIn());
-          }
-        },
-        onError: (Object err) {
-          if (_disposed || _stage != RemoteAgySetupStage.signingIn) return;
-          unawaited(_stopSignInResources());
-          _stage = RemoteAgySetupStage.needsSignIn;
-          _error = '$err';
-          _emit();
-        },
-        onDone: () {
-          if (_disposed || _stage != RemoteAgySetupStage.signingIn) return;
-          if (receivedDone) return;
-          unawaited(_stopSignInResources());
-          _stage = RemoteAgySetupStage.needsSignIn;
-          _error = 'Signing in to Antigravity ended before completing';
-          _emit();
-        },
-        cancelOnError: true,
-      );
+            },
+            onError: (Object err) {
+              if (_disposed || _stage != RemoteAgySetupStage.signingIn) return;
+              unawaited(_stopSignInResources());
+              _stage = RemoteAgySetupStage.needsSignIn;
+              _error = '$err';
+              _emit();
+            },
+            onDone: () {
+              if (_disposed || _stage != RemoteAgySetupStage.signingIn) return;
+              if (receivedDone) return;
+              unawaited(_stopSignInResources());
+              _stage = RemoteAgySetupStage.needsSignIn;
+              _error = 'Signing in to Antigravity ended before completing';
+              _emit();
+            },
+            cancelOnError: true,
+          );
     } on Object catch (err) {
       if (_disposed) return;
       await _stopSignInResources();

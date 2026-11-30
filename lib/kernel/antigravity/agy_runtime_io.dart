@@ -28,11 +28,24 @@ class LocalAgyRuntime implements AgyRuntime {
   LocalAgyRuntime({
     String? root,
     Future<Map<String, String>> Function()? environment,
+    Future<({List<AgyModel> models, String? account})> Function({
+      required String executable,
+      required Map<String, String> environment,
+      Duration timeout,
+    })?
+    runModels,
   }) : _rootOverride = root,
-       _environment = environment ?? ClaudeEnvironment.of;
+       _environment = environment ?? ClaudeEnvironment.of,
+       _runModels = runModels ?? runAgyModels;
 
   final String? _rootOverride;
   final Future<Map<String, String>> Function() _environment;
+  final Future<({List<AgyModel> models, String? account})> Function({
+    required String executable,
+    required Map<String, String> environment,
+    Duration timeout,
+  })
+  _runModels;
 
   static String? _adoptedForTarget;
 
@@ -227,24 +240,65 @@ class LocalAgyRuntime implements AgyRuntime {
 
   // --- The account -----------------------------------------------------------------
 
-  String? _signedInAccount;
+  String? _cacheRoot;
+  AgyModelsCache? _cache;
+  Future<List<AgyModel>>? _modelsInFlight;
+
+  void _ensureCacheLoaded() {
+    final currentRoot = root;
+    if (_cacheRoot == currentRoot) return;
+    _cacheRoot = currentRoot;
+    _cache = AgyAccountCache(currentRoot).readSync();
+  }
 
   @override
-  String? get signedInAccount => _signedInAccount;
+  String? get signedInAccount {
+    _ensureCacheLoaded();
+    return _cache?.account;
+  }
 
   @override
-  Future<List<AgyModel>> models() async {
+  List<AgyModel>? get cachedModels {
+    _ensureCacheLoaded();
+    final models = _cache?.models;
+    return models == null || models.isEmpty ? null : models;
+  }
+
+  @override
+  Future<List<AgyModel>> models({bool refresh = false}) async {
+    _ensureCacheLoaded();
+    if (!refresh) {
+      final cached = _cache?.models;
+      if (cached != null && cached.isNotEmpty) return cached;
+    }
+    return _modelsInFlight ??= _fetchModels().whenComplete(
+      () => _modelsInFlight = null,
+    );
+  }
+
+  Future<List<AgyModel>> _fetchModels() async {
+    final currentRoot = root;
     final executable = await _executable();
     try {
-      final result = await runAgyModels(
+      final result = await _runModels(
         executable: executable,
         environment: await _runEnvironment(),
         timeout: _wait,
       );
-      _signedInAccount = result.account;
+      final updated = AgyModelsCache(
+        models: result.models,
+        account: result.account,
+      );
+      _cacheRoot = currentRoot;
+      _cache = updated;
+      await AgyAccountCache(currentRoot).write(updated);
       return result.models;
     } on AgyUnavailable catch (error) {
-      if (error.signIn) _signedInAccount = null;
+      if (error.signIn) {
+        _cacheRoot = currentRoot;
+        _cache = null;
+        await AgyAccountCache(currentRoot).clear();
+      }
       rethrow;
     }
   }
@@ -287,7 +341,9 @@ class LocalAgyRuntime implements AgyRuntime {
   Future<void> signOut() => _session((connection) async {
     try {
       await connection.request('logout', {}).timeout(_wait);
-      _signedInAccount = null;
+      _cacheRoot = root;
+      _cache = null;
+      await AgyAccountCache(root).clear();
     } on AcpError catch (error) {
       throw AgyUnavailable(
         'Signing out of Antigravity did not finish',

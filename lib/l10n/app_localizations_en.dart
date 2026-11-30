@@ -7377,6 +7377,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get agySigningIn => 'Waiting for the browser…';
 
   @override
+  String get agyCheckingAccount => 'Checking account…';
+
+  @override
   String agySignedIn(int count) {
     return 'Signed in: $count models';
   }

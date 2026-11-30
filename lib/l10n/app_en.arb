@@ -5235,6 +5235,7 @@
   "agySignIn": "Sign In",
   "agySignOut": "Sign Out",
   "agySigningIn": "Waiting for the browser…",
+  "agyCheckingAccount": "Checking account…",
   "agySignedIn": "Signed in: {count} models",
   "@agySignedIn": {"placeholders": {"count": {"type": "int"}}},
   "agySignedInAs": "Signed in as {account} · {count} models",

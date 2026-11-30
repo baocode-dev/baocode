@@ -41,6 +41,7 @@ class _AgySettingsGroupState extends State<AgySettingsGroup> {
   String? _account;
   int _models = 0;
   bool _busy = false;
+  bool _refreshing = false;
   String? _error;
 
   /// Completed to give up signing in, while signing in.
@@ -49,19 +50,48 @@ class _AgySettingsGroupState extends State<AgySettingsGroup> {
   @override
   void initState() {
     super.initState();
+    final cached = _runtime.cachedModels;
+    if (cached != null && cached.isNotEmpty) {
+      _signedIn = true;
+      _account = _runtime.signedInAccount;
+      _models = cached.length;
+    }
     unawaited(_load());
   }
+
+  List<RemoteModel> _toRemoteModels(List<AgyModel> models) => [
+    for (final model in models)
+      RemoteModel(
+        model.id,
+        label: model.label,
+        efforts: model.efforts.isEmpty ? null : model.efforts,
+        images: true,
+      ),
+  ];
 
   Future<void> _load() async {
     try {
       final version = await _runtime.version();
       if (!mounted) return;
+      final cached = _runtime.cachedModels;
+      final hasCache = cached != null && cached.isNotEmpty;
       setState(() {
         _version = version;
         _read = true;
+        if (version != null && hasCache) {
+          _signedIn = true;
+          _account = _runtime.signedInAccount;
+          _models = cached.length;
+        }
       });
       unawaited(_checkLatest());
-      if (version != null) await _list();
+      if (version != null) {
+        if (hasCache) {
+          widget.onModels(_toRemoteModels(cached));
+        } else {
+          await _list();
+        }
+      }
     } on Object catch (error) {
       if (!mounted) return;
       setState(() {
@@ -80,9 +110,15 @@ class _AgySettingsGroupState extends State<AgySettingsGroup> {
     }
   }
 
-  Future<void> _list() async {
+  Future<void> _list({bool refresh = false}) async {
+    if (mounted) {
+      setState(() {
+        _refreshing = true;
+        if (refresh) _error = null;
+      });
+    }
     try {
-      final models = await _runtime.models();
+      final models = await _runtime.models(refresh: refresh);
       if (!mounted) return;
       setState(() {
         _signedIn = true;
@@ -90,22 +126,19 @@ class _AgySettingsGroupState extends State<AgySettingsGroup> {
         _models = models.length;
         _error = null;
       });
-      widget.onModels([
-        for (final model in models)
-          RemoteModel(
-            model.id,
-            label: model.label,
-            efforts: model.efforts.isEmpty ? null : model.efforts,
-            images: true,
-          ),
-      ]);
+      widget.onModels(_toRemoteModels(models));
     } on AgyUnavailable catch (error) {
       if (!mounted) return;
       setState(() {
         _signedIn = error.signIn ? false : _signedIn;
-        if (error.signIn) _account = null;
+        if (error.signIn) {
+          _account = null;
+          _models = 0;
+        }
         _error = error.signIn ? null : '$error';
       });
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
     }
   }
 
@@ -123,7 +156,7 @@ class _AgySettingsGroupState extends State<AgySettingsGroup> {
       final version = await _runtime.version();
       if (!mounted) return;
       setState(() => _version = version);
-      await _list();
+      await _list(refresh: true);
     } on Object catch (error) {
       if (mounted) setState(() => _error = '$error');
     } finally {
@@ -141,13 +174,14 @@ class _AgySettingsGroupState extends State<AgySettingsGroup> {
     try {
       if (cancel != null) {
         await _runtime.signIn(cancel: cancel.future);
-        await _list();
+        await _list(refresh: true);
       } else {
         await _runtime.signOut();
         if (mounted) {
           setState(() {
             _signedIn = false;
             _account = null;
+            _models = 0;
           });
         }
       }
@@ -232,7 +266,9 @@ class _AgySettingsGroupState extends State<AgySettingsGroup> {
                   style: SettingsText.description.copyWith(
                     color: signedIn ? AppColors.added : null,
                   ),
-                ),
+                )
+              else if (_refreshing)
+                Text(l10n.agyCheckingAccount, style: SettingsText.description),
               if (error != null)
                 SelectableText(
                   error,
@@ -251,14 +287,29 @@ class _AgySettingsGroupState extends State<AgySettingsGroup> {
                     ? null
                     : () => setState(cancel.complete),
               ),
-              null => IdeButton(
-                label: _signedIn == true ? l10n.agySignOut : l10n.agySignIn,
-                icon: _signedIn == true ? Codicons.signOut : Codicons.account,
-                secondary: _signedIn == true,
-                spinning: _busy,
-                onPressed: _busy
-                    ? null
-                    : () => unawaited(_sign(_signedIn != true)),
+              null => SettingsButtons(
+                children: [
+                  IdeButton(
+                    label: l10n.commonRefresh,
+                    icon: Codicons.refresh,
+                    secondary: true,
+                    spinning: _refreshing,
+                    onPressed: _busy || _refreshing
+                        ? null
+                        : () => unawaited(_list(refresh: true)),
+                  ),
+                  IdeButton(
+                    label: _signedIn == true ? l10n.agySignOut : l10n.agySignIn,
+                    icon: _signedIn == true
+                        ? Codicons.signOut
+                        : Codicons.account,
+                    secondary: _signedIn == true,
+                    spinning: _busy,
+                    onPressed: _busy || _refreshing
+                        ? null
+                        : () => unawaited(_sign(_signedIn != true)),
+                  ),
+                ],
               ),
             },
           )

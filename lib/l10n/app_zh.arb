@@ -1972,6 +1972,7 @@
   "agySignIn": "登录",
   "agySignOut": "退出登录",
   "agySigningIn": "等待浏览器完成登录…",
+  "agyCheckingAccount": "正在检查账号状态…",
   "agySignedIn": "已登录：{count} 个模型",
   "agySignedInAs": "已登录：{account} · {count} 个模型",
   "agyNotSignedIn": "未登录",

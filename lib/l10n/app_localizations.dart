@@ -11937,6 +11937,12 @@ abstract class AppLocalizations {
   /// **'Waiting for the browser…'**
   String get agySigningIn;
 
+  /// No description provided for @agyCheckingAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking account…'**
+  String get agyCheckingAccount;
+
   /// No description provided for @agySignedIn.
   ///
   /// In en, this message translates to:

@@ -6,7 +6,9 @@ import 'agy_runtime_stub.dart'
 
 export 'package:bao_remote/acp.dart'
     show
+        AgyAccountCache,
         AgyModel,
+        AgyModelsCache,
         AgyUnavailable,
         agyEfforts,
         agyHello,

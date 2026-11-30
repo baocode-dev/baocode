@@ -94,7 +94,7 @@ Future<List<RemoteModel>> listUpstreamModels(
   if (provider.protocol == ProviderProtocol.agy) {
     try {
       return [
-        for (final model in await AgyRuntime.local.models())
+        for (final model in await AgyRuntime.local.models(refresh: true))
           RemoteModel(
             model.id,
             label: model.label,

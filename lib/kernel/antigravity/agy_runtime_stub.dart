@@ -30,7 +30,11 @@ class _NoAgy implements AgyRuntime {
   void warm() {}
 
   @override
-  Future<List<AgyModel>> models() => Future.error(_unavailable);
+  Future<List<AgyModel>> models({bool refresh = false}) =>
+      Future.error(_unavailable);
+
+  @override
+  List<AgyModel>? get cachedModels => null;
 
   @override
   String? get signedInAccount => null;
