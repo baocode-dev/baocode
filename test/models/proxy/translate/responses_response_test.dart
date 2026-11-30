@@ -1281,4 +1281,40 @@ void main() {
     expect(stopReason(outputs), 'tool_use');
     expect(messageDelta(outputs)!.get('usage.output_tokens').integer, 7);
   });
+
+  group('message ids', () {
+    String startId(List<String> outputs) => firstPayloadForEvent(
+      outputs.join(),
+      'message_start',
+    )!.get('message.id').string;
+
+    test('a reply keeps the id its upstream gave it', () {
+      final outputs = translate([
+        'data: {"type":"response.created","response":{"id":"resp_abc","model":"gpt-5"}}',
+      ]);
+      expect(startId(outputs), 'resp_abc');
+    });
+
+    test('a reply whose upstream gives no id of its own gets one, and no two alike', () {
+      // The shell a gateway sends when its answer has no envelope of its
+      // own: no model, and the same id every time.
+      const shell =
+          'data: {"type":"response.created","response":{"id":"resp_0","object":"response","status":"in_progress"}}';
+      final first = startId(translate([shell]));
+      final second = startId(translate([shell]));
+      expect(first, isNotEmpty);
+      expect(first, isNot('resp_0'));
+      expect(first, isNot(second));
+    });
+
+    test('a whole reply with no envelope of its own gets one too', () {
+      final message = convertResponsesResponseToClaudeNonStream(
+        '{"messages":[]}',
+        '{"type":"response.completed","response":{"id":"resp_0","status":"completed"}}',
+      )!;
+      final id = message['id'] as String;
+      expect(id, isNotEmpty);
+      expect(id, isNot('resp_0'));
+    });
+  });
 }
