@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'acp_to_claude.dart' show normalizeAcpPath;
+
 /// Lifecycle state of a member in an Antigravity native swarm.
 enum SwarmMemberStatus {
   working,
@@ -1285,8 +1287,8 @@ SwarmWorkerStep _stepFromToolCall(
     case 'read_file':
       final rawPath = _unquoteArg(args['Path']);
       if (rawPath.isNotEmpty) {
-        path = rawPath;
-        target = rawPath.split(_pathSepPattern).last;
+        path = normalizeAcpPath(rawPath);
+        target = path.split(_pathSepPattern).last;
       }
       final start = int.tryParse(_unquoteArg(args['StartLine']));
       final end = int.tryParse(_unquoteArg(args['EndLine']));
@@ -1296,8 +1298,8 @@ SwarmWorkerStep _stepFromToolCall(
     case 'edit_file' || 'write_file':
       final rawPath = _unquoteArg(args['Path']);
       if (rawPath.isNotEmpty) {
-        path = rawPath;
-        target = rawPath.split(_pathSepPattern).last;
+        path = normalizeAcpPath(rawPath);
+        target = path.split(_pathSepPattern).last;
       }
     case 'run_command':
       final cmd = _unquoteArg(args['CommandLine']);
@@ -1305,18 +1307,18 @@ SwarmWorkerStep _stepFromToolCall(
     case 'grep_search':
       final q = _unquoteArg(args['Query']);
       final p = _unquoteArg(args['SearchPath']);
-      if (p.isNotEmpty) path = p;
-      target = q.isNotEmpty ? q : p;
+      if (p.isNotEmpty) path = normalizeAcpPath(p);
+      target = q.isNotEmpty ? q : (path ?? p);
     case 'find_by_name':
       final pat = _unquoteArg(args['Pattern']);
       final dir = _unquoteArg(args['SearchDirectory']);
-      if (dir.isNotEmpty) path = dir;
-      target = pat.isNotEmpty ? pat : dir;
+      if (dir.isNotEmpty) path = normalizeAcpPath(dir);
+      target = pat.isNotEmpty ? pat : (path ?? dir);
     case 'list_dir':
       final dir = _unquoteArg(args['DirectoryPath']);
       if (dir.isNotEmpty) {
-        path = dir;
-        target = dir.split(_pathSepPattern).last;
+        path = normalizeAcpPath(dir);
+        target = path.split(_pathSepPattern).last;
       }
     case 'post_message' || 'send_message':
       final msg = _unquoteArg(args['text'] ?? args['Message']);

@@ -8,6 +8,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/composer/composer.dart';
@@ -964,6 +965,86 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
     },
   );
+
+  testWidgets('normalizes legacy slashed-drive Windows plan paths when opening', (
+    tester,
+  ) async {
+    final cli = FakeCli();
+    late final KernelDescriptor descriptor;
+    descriptor = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.auto_awesome_rounded,
+      description: '',
+      create: (context) =>
+          ClaudeCodeKernel(descriptor, context, start: (_) async => cli),
+    );
+    final session = ChatSession(
+      kernel: descriptor,
+      kernels: [descriptor],
+      historyCount: 0,
+      kernelContext: const KernelContext(cwd: r'E:\work\app'),
+      openReview: (root, {session}) async => null,
+    );
+    addTearDown(session.dispose);
+    final opened = <FileOpenRequest>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: ChatScreen(
+          session: session,
+          fileLinks: FileLinkTarget(open: opened.add, paths: p.windows),
+        ),
+      ),
+    );
+    await tester.pump();
+    session.send(const ComposerMessage(text: 'plan the refund flow'));
+    await tester.pump(const Duration(milliseconds: 100));
+
+    const rawPlan =
+        '/E:/Data/BaoCode/antigravity/home/antigravity-cli/brain/s1/implementation_plan.md';
+    const normalizedPlan =
+        r'E:\Data\BaoCode\antigravity\home\antigravity-cli\brain\s1\implementation_plan.md';
+    cli
+      ..push({
+        'type': 'assistant',
+        'parent_tool_use_id': null,
+        'message': {
+          'role': 'assistant',
+          'content': [
+            {
+              'type': 'tool_use',
+              'id': 'w1',
+              'name': 'Write',
+              'input': {
+                'file_path': rawPlan,
+                'content': '# Refund plan\n\nDetails.',
+              },
+            },
+          ],
+        },
+      })
+      ..push({
+        'type': 'user',
+        'parent_tool_use_id': null,
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'tool_result', 'tool_use_id': 'w1', 'content': 'ok'},
+          ],
+        },
+        'tool_use_result': {'type': 'create', 'filePath': rawPlan},
+      });
+    await tester.pump();
+    expect(opened.map((r) => r.path), [normalizedPlan]);
+    expect(opened.single.plan, isTrue);
+
+    await tester.tap(find.byType(PlanCard));
+    expect(opened.map((r) => r.path), [normalizedPlan, normalizedPlan]);
+
+    cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+    await tester.pump(const Duration(milliseconds: 300));
+  });
 
   testWidgets('after a turn, its suggested replies show over the composer: '
       'Tab takes the first, a click puts one in, ⌘ more, a double click '

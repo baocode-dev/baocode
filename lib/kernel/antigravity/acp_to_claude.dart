@@ -7,4 +7,5 @@ export 'package:bao_remote/acp.dart'
         claudeToolId,
         claudeToolResult,
         claudeToolUse,
-        maxResultChars;
+        maxResultChars,
+        normalizeAcpPath;
