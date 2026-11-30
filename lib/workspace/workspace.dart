@@ -196,6 +196,17 @@ class AgentThread {
   /// The user named it: a title generated meanwhile is dropped.
   bool _named = false;
 
+  /// The app's auxiliary titler is generating a title for it.
+  bool _titling = false;
+
+  /// The app already titled it (by its auxiliary titler or image name):
+  /// a backend's automatic title does not overwrite it.
+  bool _titledByApp = false;
+
+  /// A backend's automatic title (e.g. Antigravity's) received while the
+  /// auxiliary titler is still running; used only if the titler gives none.
+  String? _fallbackTitle;
+
   /// Last time it started, stopped, or asked something.
   DateTime updatedAt;
   bool pinned;
@@ -3467,8 +3478,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     } else {
       thread._quietSince ??= DateTime.now();
     }
-    // Renamed in Claude Code (/rename): named so here too.
-    if (session.takeRenamed() case final title?) rename(thread, title);
+    // Renamed in Claude Code (/rename): named so here too. A backend's own
+    // automatic title (e.g. Antigravity) yields to the auxiliary titler.
+    if (session.takeRenamed() case (:final title, :final automatic)?) {
+      if (automatic) {
+        _noteAutomaticTitle(thread, title);
+      } else {
+        rename(thread, title);
+      }
+    }
     // An agent of the app's own (a bot's) is named by it, not by what it
     // was first told, nor by a model.
     if (isAppFolder(thread.project.path)) {
@@ -4436,12 +4454,19 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   ) {
     final session = thread.session;
     if (agentImageTitle(text, images, l10n()) case final title?) {
-      thread._title = title;
+      thread
+        .._titledByApp = true
+        .._fallbackTitle = null
+        .._title = title;
       session.rename(title);
       return;
     }
-    if (titler == null || !session.canRename) return;
+    if (titler == null || !session.canRename) {
+      _applyFallbackTitle(thread);
+      return;
+    }
     final model = session.selected(KernelChoiceKind.model);
+    thread._titling = true;
     unawaited(
       _idOf(thread)
           .then(
@@ -4452,12 +4477,60 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
               session: id,
             ),
           )
-          .then((title) {
-            if (title == null || thread._named) return;
-            if (_disposed || !_threads.contains(thread)) return;
-            _retitle(thread, title);
-          }),
+          .then(
+            (title) {
+              thread._titling = false;
+              if (thread._named || _disposed || !_threads.contains(thread)) {
+                thread._fallbackTitle = null;
+                return;
+              }
+              if (title != null) {
+                thread
+                  .._titledByApp = true
+                  .._fallbackTitle = null;
+                _retitle(thread, title);
+              } else {
+                _applyFallbackTitle(thread);
+              }
+            },
+            onError: (_, _) {
+              thread._titling = false;
+              if (thread._named || _disposed || !_threads.contains(thread)) {
+                thread._fallbackTitle = null;
+                return;
+              }
+              _applyFallbackTitle(thread);
+            },
+          ),
     );
+  }
+
+  /// Notes a backend's automatic title (e.g. Antigravity's): held as a
+  /// fallback while the auxiliary [titler] is running (or about to), dropped
+  /// once the user or the app has already titled [thread], and applied
+  /// otherwise.
+  void _noteAutomaticTitle(AgentThread thread, String title) {
+    final trimmed = title.trim();
+    if (trimmed.isEmpty || thread._named || thread._titledByApp) return;
+    if (isAppFolder(thread.project.path)) return;
+    if (thread._titling ||
+        (thread._wantsTitle && titler != null && thread.session.canRename)) {
+      thread._fallbackTitle = trimmed;
+      return;
+    }
+    thread._title = trimmed;
+  }
+
+  /// Applies any backend automatic title held while [titler] ran, when the
+  /// titler gave none.
+  void _applyFallbackTitle(AgentThread thread) {
+    final fallback = thread._fallbackTitle;
+    thread._fallbackTitle = null;
+    if (fallback == null || thread._named || thread._titledByApp) return;
+    if (isAppFolder(thread.project.path)) return;
+    thread._title = fallback;
+    _snapshots[thread] = thread._snapshot;
+    notifyListeners();
   }
 
   /// [thread]'s id, once its agent has told it (a new one's, as it
@@ -4486,7 +4559,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (trimmed.isEmpty || trimmed == thread._title) return;
     thread
       .._named = true
-      .._wantsTitle = false;
+      .._wantsTitle = false
+      .._fallbackTitle = null;
     // Kept here too: its CLI takes the name only once running.
     if (thread._id case final id?) {
       _names[id] = trimmed;

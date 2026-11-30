@@ -4597,12 +4597,19 @@ void main() {
         await titled('First');
         await titled('Second');
         await titled(' Mine ');
+        cli.push({
+          'type': 'system',
+          'subtype': 'session_title_changed',
+          'title': 'Auto title',
+          'automatic': true,
+        });
+        await pumpEventQueue();
         expect(
           [
             for (final event in events)
-              if (event is SessionRenamed) event.title,
+              if (event is SessionRenamed) (event.title, event.automatic),
           ],
-          ['Mine'],
+          [('Mine', false), ('Auto title', true)],
         );
         kernel.dispose();
       },
