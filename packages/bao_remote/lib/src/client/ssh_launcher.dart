@@ -2089,9 +2089,11 @@ exit 2
     );
     final keeper = _SessionKeeper(this, target, extra, id, tcp: useTcp);
     final nonce = _nonce();
-    // cmd.exe interprets pipes and redirections inside POSIX single quotes.
-    // A bare sh command lets a Windows host without sh reach the fallback.
-    final bootstrapOnStdin = Platform.isWindows && !wsl;
+    // Send bare `sh -s` on the command line and feed the one-line bootstrap
+    // script on stdin: remote Windows hosts running cmd.exe interpret pipes
+    // and redirections inside POSIX single quotes and exit 255 before the
+    // PowerShell probe fallback can run.
+    final bootstrapOnStdin = !wsl;
     final (process, askpass) = await _startSsh(
       target,
       bootstrapOnStdin ? 'sh -s' : bootstrapCommand(id, nonce, tcp: useTcp),
@@ -2128,7 +2130,7 @@ exit 2
         try {
           final script = _bootstrapScript(id, nonce, tcp: useTcp);
           process.stdin.add(utf8.encode('$script\n'));
-        } on StateError {
+        } on Object {
           // The exit status below describes an SSH process already closed.
         }
       }
