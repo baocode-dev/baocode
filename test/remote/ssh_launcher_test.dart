@@ -193,12 +193,18 @@ printf '%s\n' "$*" >> "$FAKE_LOG.keygen"
 
   /// A "server build" that runs the real server from source.
   List<int> serverScript() => utf8.encode('''#!/bin/sh
+printf '%s\\n' "\$*" >> "\$FAKE_LOG.server"
 exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_server.dart')}' --data "\$HOME/server-data" "\$@"
 ''');
 
   List<String> commands() => log.existsSync()
       ? [for (final line in log.readAsLinesSync()) line.split('\t').last]
       : const [];
+
+  String lastSessionId() =>
+      RegExp(r'--session ([0-9a-f]+)')
+          .firstMatch(File('${log.path}.server').readAsLinesSync().last)!
+          .group(1)!;
 
   test('probes, installs the server once, starts it and talks to it', () async {
     final binaries = FakeBinaries('1-abc', {'linux-x64': serverScript()});
@@ -223,12 +229,7 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
     expect(binaries.reads, ['linux-x64']);
     expect(progress.any((line) => line.contains('Installing')), isTrue);
     // Probe, install and launch all run over a single ssh connection.
-    expect(commands(), [
-      allOf(
-        startsWith("sh -c '"),
-        contains('.baocode-server/1-abc/baocode-server --session '),
-      ),
-    ]);
+    expect(commands(), ['sh -s']);
 
     // It answers: a file there.
     File(p.join(home.path, 'note.txt')).writeAsStringSync('hi');
@@ -243,12 +244,7 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
     log.deleteSync();
     final again = await launcher.connect(SshTarget.parse('dev'));
     expect(binaries.reads, ['linux-x64']);
-    expect(commands(), [
-      allOf(
-        startsWith("sh -c '"),
-        contains('.baocode-server/1-abc/baocode-server --session '),
-      ),
-    ]);
+    expect(commands(), ['sh -s']);
     await again.close();
   }, timeout: const Timeout(Duration(minutes: 2)));
 
@@ -437,9 +433,7 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
       maxBackoff: const Duration(seconds: 1),
     );
     final connection = await launcher.connect(SshTarget.parse('dev'));
-    final id = RegExp(r'--session ([0-9a-f]+)')
-        .firstMatch(commands().last)!
-        .group(1)!;
+    final id = lastSessionId();
     final process = await connection.client.start('sh', [
       '-c',
       r'i=0; while [ $i -lt 40 ]; do echo $i; i=$((i+1)); sleep 0.05; done',
@@ -504,7 +498,7 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
             .having((e) => e.message, 'message', contains('macOS x64')),
       ),
     );
-    expect(commands(), [startsWith("sh -c '")]);
+    expect(commands(), ['sh -s']);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('platforms as the builds are named', () {
@@ -679,7 +673,7 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
         ),
       ),
     );
-    expect(commands(), [startsWith("sh -c '")]);
+    expect(commands(), ['sh -s']);
   });
 
   test('ConnectTimeout is added for direct hosts only, respecting config and '
@@ -751,9 +745,7 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
       SshTarget.parse('otp-flaky-resume'),
     );
     expect(asks, 1);
-    final id = RegExp(r'--session ([0-9a-f]+)')
-        .firstMatch(commands().last)!
-        .group(1)!;
+    final id = lastSessionId();
     final stalled = connection.changes.firstWhere((_) => connection.stalled);
     await Process.run('pkill', ['-f', 'session $id']);
     await stalled.timeout(const Duration(seconds: 20));
@@ -806,9 +798,7 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
     final connection = await launcher.connect(
       SshTarget.parse('otp-flaky-resume'),
     );
-    final id = RegExp(r'--session ([0-9a-f]+)')
-        .firstMatch(commands().last)!
-        .group(1)!;
+    final id = lastSessionId();
     final stalled = connection.changes.firstWhere((_) => connection.stalled);
     await Process.run('pkill', ['-f', 'session $id']);
     await stalled.timeout(const Duration(seconds: 20));
@@ -883,9 +873,7 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
 
     final firstClient = await host.ready;
     expect(asks, 1);
-    final firstId = RegExp(r'--session ([0-9a-f]+)')
-        .firstMatch(commands().last)!
-        .group(1)!;
+    final firstId = lastSessionId();
     final sshCountBefore = commands().length;
 
     // Kill both the bridge and the daemon for the old session so resume sees
@@ -1133,9 +1121,7 @@ Host *
     final connection = await launcher.connect(SshTarget.parse('otp-box'));
     try {
       expect(seenInteractive, [true]);
-      final id = RegExp(r'--session ([0-9a-f]+)')
-          .firstMatch(commands().last)!
-          .group(1)!;
+      final id = lastSessionId();
       final stalled = connection.changes.firstWhere((_) => connection.stalled);
       // Drop only the bridge process so the daemon stays alive.
       await Process.run('pkill', ['-f', 'session $id']);
@@ -1191,17 +1177,12 @@ exec /bin/sh -c "$*"
 ''');
       Process.runSync('chmod', ['+x', customSsh]);
       var resumeAttempts = 0;
-      String? sessionId;
       final launcher = SshLauncher(
         ssh: customSsh,
         binaries: binaries,
         maxBackoff: const Duration(seconds: 1),
         maxAutoRedials: 2,
         start: (executable, arguments, {environment}) {
-          for (final arg in arguments) {
-            final match = RegExp(r'--session ([0-9a-f]+)').firstMatch(arg);
-            if (match != null) sessionId ??= match.group(1);
-          }
           if (arguments.any((a) => a.contains('--resume'))) {
             resumeAttempts++;
           }
@@ -1214,7 +1195,7 @@ exec /bin/sh -c "$*"
       );
       final connection = await launcher.connect(SshTarget.parse('dev'));
       try {
-        expect(sessionId, isNotNull);
+        final sessionId = lastSessionId();
         failResume.writeAsStringSync('1');
         final stalled = connection.changes.firstWhere(
           (_) => connection.stalled,
