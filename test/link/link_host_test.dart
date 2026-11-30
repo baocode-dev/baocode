@@ -132,6 +132,7 @@ void main() {
 
     // One at an address of one's own first, BaoCode's after it.
     const own = 'https://relay.example.com';
+    const extra = 'https://relay.backup.example.com';
     final binds = platform.binds;
     await host.setPinnedRelays([own, defaultLinkRelays.last, own]);
     expect(host.relays, [own, defaultLinkRelays.last]);
@@ -145,7 +146,7 @@ void main() {
     expect(offer.relays, [own, defaultLinkRelays.last]);
 
     // One added after the one bound to: not bound again.
-    await host.setPinnedRelays([...host.relays, defaultLinkRelays.first]);
+    await host.setPinnedRelays([...host.relays, extra]);
     expect(platform.binds, binds + 1);
     // None: nothing changed.
     await host.setPinnedRelays(const []);
@@ -1111,6 +1112,147 @@ void main() {
     await peer.done;
     expect(host.phones, isEmpty);
   });
+
+  test('auto mode self-heals a wedged relay endpoint when probe succeeds, '
+      'and skips rebind when relay is genuinely unreachable', () async {
+    final probePlatform = _ProbeOverridePlatform();
+    final autoHost = LinkHost(
+      workspace: workspace,
+      platform: probePlatform,
+      relayHeal: const Duration(milliseconds: 30),
+    );
+    addTearDown(autoHost.dispose);
+    await autoHost.load();
+    await autoHost.setEnabled(true);
+    expect(probePlatform.binds, 1);
+
+    // Relay genuinely down: endpoint reports offline AND HTTP probe fails ->
+    // do not churn/rebind the endpoint.
+    probePlatform.network.relaysDown.addAll(defaultLinkRelays);
+    probePlatform.probeResult = false;
+    await probePlatform.node!.changed();
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(probePlatform.probed, isNotEmpty);
+    expect(probePlatform.binds, 1);
+
+    // Relay is actually reachable via HTTP while the endpoint is wedged
+    // offline -> rebind automatically and recover online state.
+    probePlatform.probeResult = true;
+    probePlatform.onBind = () => probePlatform.network.relaysDown.clear();
+    await _until(
+      () => probePlatform.binds == 2 && autoHost.info?.online == true,
+    );
+    expect(probePlatform.binds, 2);
+    expect(autoHost.info?.online, isTrue);
+  });
+
+  test('portmap toggle persists, rebinds endpoint, and reloads', () async {
+    await host.setEnabled(true);
+    expect(host.portmap, isTrue);
+    expect(platform.boundPortmap, isTrue);
+    final binds = platform.binds;
+
+    await host.setPortmap(false);
+    expect(host.portmap, isFalse);
+    expect(platform.boundPortmap, isFalse);
+    expect(platform.binds, binds + 1);
+    expect(platform.kept['portmap'], isFalse);
+
+    // Persisted across reload.
+    final again = LinkHost(workspace: workspace, platform: platform);
+    addTearDown(again.dispose);
+    await host.setEnabled(false);
+    platform.kept['enabled'] = true;
+    await again.load();
+    expect(again.portmap, isFalse);
+    expect(platform.boundPortmap, isFalse);
+  });
+
+  test('public address / DDNS configures externalAddrs for IPs and advertises domains', () async {
+    await host.setEnabled(true);
+    await host.setRelayMode(LinkRelayMode.direct);
+    final bindsAfterDirect = platform.binds;
+
+    // Invalid address rejected without change.
+    expect(await host.setPublicAddress('https://home.example.com'), isFalse);
+    expect(host.publicAddress, isNull);
+
+    // Domain without explicit port uses current linkPort and does not rebind.
+    expect(await host.setPublicAddress('Home.Example.COM'), isTrue);
+    expect(host.publicAddress, 'home.example.com');
+    expect(host.effectivePublicAddress, 'home.example.com:$defaultLinkPort');
+    expect(host.directAddresses, contains('home.example.com:$defaultLinkPort'));
+    expect(platform.boundExternalAddrs, isEmpty);
+    expect(platform.binds, bindsAfterDirect);
+    expect(platform.kept['publicAddress'], 'home.example.com');
+
+    // Changing linkPort updates effective address for portless domain.
+    expect(await host.setLinkPort(51000), isTrue);
+    expect(host.effectivePublicAddress, 'home.example.com:51000');
+    final offer = (await host.beginPairing())!;
+    expect(offer.addrs, contains('home.example.com:51000'));
+
+    // Literal IP passes externalAddrs to bind() and rebinds.
+    final bindsBeforeIp = platform.binds;
+    expect(await host.setPublicAddress('203.0.113.7:52000'), isTrue);
+    expect(platform.boundExternalAddrs, ['203.0.113.7:52000']);
+    expect(platform.binds, bindsBeforeIp + 1);
+    expect(host.directAddresses, contains('203.0.113.7:52000'));
+
+    // Clearing removes it and rebinds without externalAddrs.
+    expect(await host.setPublicAddress(''), isTrue);
+    expect(host.publicAddress, isNull);
+    expect(platform.boundExternalAddrs, isEmpty);
+    expect(platform.kept.containsKey('publicAddress'), isFalse);
+  });
+
+  test('tellAddrs reserves slots for manual and public addresses when many LAN interfaces exist', () async {
+    await host.setEnabled(true);
+    platform.node!.addrs = [
+      for (var i = 1; i <= 10; i++) '172.18.0.$i:47100',
+      '203.0.113.9:47100',
+    ];
+    await platform.node!.changed();
+    expect(await host.setPublicAddress('10.home.ddns.net:47100'), isTrue);
+
+    final offer = (await host.beginPairing())!;
+    expect(offer.addrs, hasLength(8));
+    expect(offer.addrs, contains('10.home.ddns.net:47100'));
+    expect(offer.addrs, contains('203.0.113.9:47100'));
+    // LAN addresses remain first.
+    expect(isLanAddress(offer.addrs.first), isTrue);
+  });
+}
+
+class _ProbeOverridePlatform extends FakeLinkPlatform {
+  bool probeResult = true;
+  void Function()? onBind;
+
+  @override
+  Future<LinkNode> bind(
+    LinkIdentity identity, {
+    required List<String> relays,
+    required int port,
+    bool strictPort = false,
+    bool portmap = true,
+    List<String> externalAddrs = const [],
+  }) {
+    onBind?.call();
+    return super.bind(
+      identity,
+      relays: relays,
+      port: port,
+      strictPort: strictPort,
+      portmap: portmap,
+      externalAddrs: externalAddrs,
+    );
+  }
+
+  @override
+  Future<bool> probeRelay(String url) async {
+    probed.add(url);
+    return probeResult;
+  }
 }
 
 Future<void> _until(bool Function() done) async {

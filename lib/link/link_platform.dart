@@ -24,12 +24,16 @@ abstract interface class LinkPlatform {
 
   /// This desktop on the network as [identity], keeping to [relays],
   /// taking the phones' connections; on [port] (UDP) if it is free, or
-  /// only on it when [strictPort].
+  /// only on it when [strictPort]. [portmap] enables automatic UPnP /
+  /// NAT-PMP / PCP port mapping; [externalAddrs] advertises static public
+  /// socket addresses on the endpoint.
   Future<LinkNode> bind(
     LinkIdentity identity, {
     required List<String> relays,
     required int port,
     bool strictPort = false,
+    bool portmap = true,
+    List<String> externalAddrs = const [],
   });
 
   /// Makes this desktop known on the LAN as [advert] (DNS-SD, see

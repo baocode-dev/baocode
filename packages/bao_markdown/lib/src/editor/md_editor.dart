@@ -53,6 +53,7 @@ class MarkdownEditor extends StatefulWidget {
     this.physics,
     this.onKey,
     this.onPaste,
+    this.onCopy,
     this.onPasteCopy,
     this.colorize,
     this.onClick,
@@ -87,6 +88,11 @@ class MarkdownEditor extends StatefulWidget {
   /// pasted it (files, pictures, HTML made markdown…), else the text is
   /// put in as it is.
   final Future<bool> Function()? onPaste;
+
+  /// A copy of this editor's text, before it goes on the clipboard: its
+  /// markdown as another editor of its kind is to paste it (e.g. carrying
+  /// the images its references point to); as it is without.
+  final String Function(String markdown)? onCopy;
 
   /// A paste of what an editor of its kind copied: its markdown as it is
   /// to go in (its tags numbered on from those here, say); as it is
@@ -1853,6 +1859,18 @@ class MarkdownEditorState extends State<MarkdownEditor>
       }
       return KeyEventResult.handled;
     }
+    // Ctrl+Y redoes too off Apple's, as Windows has it (and the Edit menu
+    // says): the defaults have only Ctrl+Shift+Z.
+    if (key == LogicalKeyboardKey.keyY &&
+        keyboard.isControlPressed &&
+        !keyboard.isShiftPressed &&
+        !keyboard.isMetaPressed &&
+        !keyboard.isAltPressed &&
+        defaultTargetPlatform != TargetPlatform.macOS &&
+        defaultTargetPlatform != TargetPlatform.iOS) {
+      controller.redo();
+      return KeyEventResult.handled;
+    }
     // Home and End to the line's ends, Shift selecting to them, as an
     // editor has them: macOS's defaults scroll the document instead, and
     // select to its ends with Shift. The numpad's 7 and 1 are Home and End
@@ -2158,9 +2176,10 @@ class MarkdownEditorState extends State<MarkdownEditor>
   Future<void> copy({bool cut = false}) async {
     final selection = controller.selection;
     if (!selection.isValid || selection.isCollapsed) return;
+    final raw = controller.substring(selection.start, selection.end);
     final clip = MdClip(
       plain: plainText(selection.start, selection.end),
-      markdown: controller.substring(selection.start, selection.end),
+      markdown: widget.onCopy?.call(raw) ?? raw,
       fromPlain: controller.plain,
     );
     if (cut && !widget.readOnly) {

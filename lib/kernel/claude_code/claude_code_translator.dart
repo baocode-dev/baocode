@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import '../../chat/chat_models.dart';
 import '../../chat/compaction_text.dart';
 import '../../l10n/l10n.dart';
+import '../../swarm/swarm_model.dart';
 import '../kernel_event.dart';
 import '../kernel_types.dart';
 import '../output_meter.dart';
@@ -45,6 +46,46 @@ class ClaudeTranslator {
   /// A workflow's card's [AgentItem.agentType] (see [_workflowProgress]).
   static const workflowAgentType = 'workflow';
 
+  /// Prefix of synthetic [AgentItem.id] and [KernelTask.id] entries that back
+  /// Antigravity native `/swarm` workers as first-class subagents.
+  static const swarmWorkerPrefix = 'swarm-worker:';
+
+  /// Stable kernel endpoint id for Claude Code (CLI and built-in engine).
+  static const claudeCodeKernelId = 'claude-code';
+
+  /// Stable kernel endpoint id for Antigravity ACP (`agy acp`).
+  static const antigravityKernelId = 'antigravity-acp';
+
+  /// Stable item id for the [KernelSwitchItem] shown right before [promptId].
+  static String kernelSwitchItemId(String promptId) =>
+      'kernel-switch:$promptId';
+
+  /// Infers which kernel produced a top-level assistant [entry].
+  ///
+  /// Returns null for non-assistant entries, subagent/sidechain entries, and
+  /// synthetic CLI replies. Honors an explicit `kernelId` field first so
+  /// future kernels work automatically without hardcoding message-id prefixes.
+  static String? kernelIdOf(Map<String, Object?> entry) {
+    if (entry['type'] != 'assistant') return null;
+    if (entry['parent_tool_use_id'] != null || entry['isSidechain'] == true) {
+      return null;
+    }
+    final body = _map(entry['message']);
+    if (body['model'] == '<synthetic>') return null;
+    if (_string(entry['kernelId']) case final explicit?
+        when explicit.isNotEmpty) {
+      return explicit;
+    }
+    final id = _string(body['id']) ?? '';
+    if (id.startsWith('msg_agy_')) return antigravityKernelId;
+    if (body['model'] == 'antigravity') return antigravityKernelId;
+    return claudeCodeKernelId;
+  }
+
+  /// Whether [id] identifies a swarm worker's subagent card or task.
+  static bool isSwarmWorkerId(String? id) =>
+      id != null && id.startsWith(swarmWorkerPrefix);
+
   static const unattendedAnswer =
       'The user has given full access and is not here to answer questions. '
       'Do not ask again: go with what seems best, say what you assumed, '
@@ -68,6 +109,10 @@ class ClaudeTranslator {
 
   /// A turn was sent: the agent is at work from now, before the CLI says so.
   void begin() {
+    _messageActive = false;
+    _endedMessageId = null;
+    _lastReplyEventId = null;
+    _replyTexts.clear();
     _resetUsage();
     _report(_waiting());
   }
@@ -82,9 +127,160 @@ class ClaudeTranslator {
   /// it, by prompt: given to a turn replayed instead of its time guessed.
   Map<String, TurnRecord> keptTurns = const {};
 
+  // Kernel switch tracking during history replay.
+  final Map<String, String> _replayedTurnKernels = {};
+  final List<({String promptId, String kernelId})> _replayedTurns = [];
+  final Set<String> _emittedSwitchPrompts = {};
+  String? _lastKernel;
+  ({String promptId, String kernelId})? _firstPromptKernel;
+  bool _hasHeadAssistant = false;
+
+  /// Ordered `(promptId, kernelId)` pairs inferred for the replayed page.
+  List<({String promptId, String kernelId})> get replayedTurns =>
+      List.unmodifiable(_replayedTurns);
+
+  /// Kernel of the last turn (or explicit switch) seen in this page.
+  String? get lastKernel => _lastKernel;
+
+  /// First prompt with a known kernel in this page.
+  ({String promptId, String kernelId})? get firstPromptKernel =>
+      _firstPromptKernel;
+
+  /// Whether this page began mid-turn with assistant entries before its first
+  /// prompt (so any switch before the first prompt was already resolved here).
+  bool get hasHeadAssistant => _hasHeadAssistant;
+
+  /// Pre-scans [entries] of a history page so replay can emit a
+  /// [KernelSwitchItem] immediately before each prompt that switched kernels.
+  void prepareReplayKernels(List<Map<String, Object?>> entries) {
+    _replayedTurnKernels.clear();
+    _replayedTurns.clear();
+    _emittedSwitchPrompts.clear();
+    _lastKernel = null;
+    _firstPromptKernel = null;
+    _hasHeadAssistant = false;
+
+    String? currentPrompt;
+    String? headKernel;
+    for (final entry in entries) {
+      if (entry['type'] == 'user') {
+        if (_replayPromptUuid(entry) case final promptId?) {
+          currentPrompt = promptId;
+        }
+        continue;
+      }
+      if (kernelIdOf(entry) case final kernel?) {
+        if (currentPrompt == null) {
+          headKernel ??= kernel;
+        } else if (!_replayedTurnKernels.containsKey(currentPrompt)) {
+          _replayedTurnKernels[currentPrompt] = kernel;
+          _replayedTurns.add((promptId: currentPrompt, kernelId: kernel));
+        }
+      }
+    }
+    if (headKernel != null) {
+      _hasHeadAssistant = true;
+      _lastKernel = headKernel;
+    }
+  }
+
+  static String? _replayPromptUuid(Map<String, Object?> entry) {
+    if (entry['parent_tool_use_id'] != null ||
+        entry['isSidechain'] == true ||
+        entry['isMeta'] == true ||
+        entry['isSynthetic'] == true ||
+        entry['isCompactSummary'] == true ||
+        entry['isVisibleInTranscriptOnly'] == true ||
+        entry['toolUseResult'] != null ||
+        entry['tool_use_result'] != null) {
+      return null;
+    }
+    final id = entry['uuid'] as String?;
+    if (id == null || id.isEmpty) return null;
+    final content = _map(entry['message'])['content'];
+    if (content is String) {
+      return _isShownPromptText(content) ? id : null;
+    }
+    final blocks = [for (final raw in _list(content)) _map(raw)];
+    final texts = <String>[];
+    var hasImage = false;
+    for (final (index, block) in blocks.indexed) {
+      switch (block['type']) {
+        case 'text':
+          final text = block['text'] as String? ?? '';
+          if (text.trimLeft().startsWith('<system-reminder>')) continue;
+          if (imageReferencePattern.matchAsPrefix(text.trim()) case final match?
+              when match.end == text.trim().length &&
+                  index + 1 < blocks.length &&
+                  blocks[index + 1]['type'] == 'image') {
+            continue;
+          }
+          texts.add(text);
+        case 'image':
+          if (_map(block['source'])['type'] == 'base64') hasImage = true;
+      }
+    }
+    if (texts.isEmpty && !hasImage) return null;
+    return _isShownPromptText(texts.join('\n'), hasImages: hasImage)
+        ? id
+        : null;
+  }
+
+  static bool _isShownPromptText(String text, {bool hasImages = false}) {
+    if (text.startsWith(_goalFeedback)) return false;
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return hasImages;
+    if (trimmed.startsWith('<task-notification>') ||
+        trimmed.startsWith('<local-command-caveat>') ||
+        trimmed.startsWith('<system-reminder>') ||
+        trimmed.startsWith('[Request interrupted by user')) {
+      return false;
+    }
+    if (trimmed.startsWith('<teammate-message')) {
+      return teammateMessages(trimmed).isNotEmpty;
+    }
+    if (trimmed.contains('<command-name>')) {
+      final name = _tag(trimmed, 'command-name') ?? '';
+      final args = _tag(trimmed, 'command-args') ?? '';
+      final command = name.startsWith('/') ? name : '/$name';
+      return !(command == '/goal' && args.trim().isEmpty);
+    }
+    if (_tag(trimmed, 'local-command-stdout') != null) return false;
+    return true;
+  }
+
+  void _emitReplayedSwitchBefore(String promptId) {
+    final kernel = _replayedTurnKernels[promptId];
+    if (kernel == null) return;
+    _firstPromptKernel ??= (promptId: promptId, kernelId: kernel);
+    final previous = _lastKernel;
+    if (previous != null &&
+        previous != kernel &&
+        _emittedSwitchPrompts.add(promptId)) {
+      _put(
+        kernelSwitchItemId(promptId),
+        KernelSwitchItem(fromKernel: previous, toKernel: kernel),
+      );
+    }
+    _lastKernel = kernel;
+  }
+
   // Streamed blocks of the current message.
   String? _messageId;
+  bool _messageActive = false;
+  String? _endedMessageId;
   final Map<int, String> _streamed = {};
+
+  /// Trailing top-level assistant text items emitted since the last tool call
+  /// or prompt, promoted to [AssistantTextItem.finalReply] once the message
+  /// ends with `end_turn` or a teammate/task notification arrives.
+  final Map<String, ({String text, DateTime? at})> _replyTexts = {};
+
+  /// The `uuid` of the latest top-level assistant message that emitted
+  /// non-empty reply text since the last prompt or tool call; used to key
+  /// persisted [TurnStats] for unprompted follow-up turns.
+  String? get lastReplyEventId => _lastReplyEventId;
+  String? _lastReplyEventId;
 
   /// Every block the current message streamed, by its index, ended or not:
   /// those Claude Code abandons (its stream cut short, asked again) go.
@@ -143,10 +339,39 @@ class ClaudeTranslator {
   /// own, and goes on in the card of the first.
   final Map<String, String> _agentCalls = {};
 
+  /// Workers created by each `swarm(action: "add")` tool call, by call id.
+  final Map<String, List<String>> _swarmAddCalls = {};
+
+  /// When each swarm worker was first seen active, by worker item id.
+  final Map<String, DateTime> _swarmStartedAt = {};
+
+  /// Highest board sequence seen in replayed swarm history: live `swarm_update`
+  /// snapshots skip older board posts so resuming a session never appends
+  /// earlier pages' posts at the bottom of the chat.
+  int _swarmHistoryMaxSeq = 0;
+
+  /// Non-coordinator worker names present in replayed swarm history: live
+  /// `swarm_update` snapshots do not append idle historical workers at the
+  /// bottom when their `Swarm(action: add)` lived on an earlier page.
+  final Set<String> _swarmHistoryWorkers = {};
+
+  /// Board message sequences already emitted into the main transcript.
+  final Set<int> _emittedSwarmMsgSeqs = {};
+
   /// The card of each skill run from a slash command in a subagent of its
   /// own (`context: fork`), by the id its messages give as their parent
   /// (`forked-command-<name>`): no call started it (see [_forkedSkill]).
   final Map<String, String> _forkedCommands = {};
+
+  /// Told of a skill run from a slash command as it starts, and as it ends,
+  /// by its messages' parent (`forked-command-<name>`): its messages may be
+  /// read as it goes ([forkedLine]), the CLI sending them only once done.
+  void Function(String command)? onForkedCommand;
+  void Function(String command)? onForkedCommandEnded;
+
+  /// Those whose messages came as they went ([forkedLine]): the same, sent
+  /// all at once at the end, are not shown again.
+  final Set<String> _followed = {};
   final Set<String> _denied = {};
 
   /// Calls made and not answered yet: those of a stopped turn never are.
@@ -171,10 +396,29 @@ class ClaudeTranslator {
   /// The plan file the agent last wrote, in plan mode (see [isPlanPath]).
   String? _planPath;
 
-  /// Whether [path] is a plan file: one in a `plans` folder, where Claude
-  /// Code keeps them (`~/.claude/plans/`, or the `plansDirectory` set).
-  static bool isPlanPath(String path) =>
-      path.split(RegExp(r'[/\\]')).contains('plans');
+  static final _pathSeparators = RegExp(r'[/\\]');
+  static const _nonPlanBrainArtifacts = {'walkthrough.md', 'task.md'};
+
+  /// Whether [path] is a plan file: one in a `plans` folder (where Claude
+  /// Code keeps them: `~/.claude/plans/`, or the `plansDirectory` set), or a
+  /// direct markdown plan artifact under Antigravity's
+  /// `antigravity-cli/brain/<sessionId>/<name>.md` (excluding `walkthrough.md`
+  /// and `task.md`).
+  static bool isPlanPath(String path) {
+    final segments = path.split(_pathSeparators);
+    if (segments.contains('plans')) return true;
+    final length = segments.length;
+    if (length < 4 ||
+        segments[length - 4] != 'antigravity-cli' ||
+        segments[length - 3] != 'brain' ||
+        segments[length - 2].isEmpty) {
+      return false;
+    }
+    final file = segments[length - 1].toLowerCase();
+    return file.endsWith('.md') &&
+        file.length > 3 &&
+        !_nonPlanBrainArtifacts.contains(file);
+  }
 
   /// The round of planning under way: the id its card is at. Over once
   /// the plan is put to the user.
@@ -364,6 +608,10 @@ class ClaudeTranslator {
 
   void translate(Map<String, Object?> message) {
     final given = message['parent_tool_use_id'] as String?;
+    if (_followed.contains(given) &&
+        (message['type'] == 'assistant' || message['type'] == 'user')) {
+      return;
+    }
     final parent = _forkedCommands[given] ?? given;
     switch (message['type']) {
       case 'stream_event' when parent == null:
@@ -398,6 +646,19 @@ class ClaudeTranslator {
 
   /// The prompt whose turn is being replayed, and when it was sent.
   ({String id, UserMessageItem item, DateTime? at})? _replayed;
+
+  /// An unprompted follow-up turn being replayed (e.g. triggered by a
+  /// `<task-notification>` or hidden `<teammate-message>` with no visible
+  /// [UserMessageItem] of its own): timed from its trigger message to its
+  /// final assistant reply.
+  ({
+    String? triggerId,
+    DateTime? at,
+    String? replyId,
+    String? replyEventId,
+    AssistantTextItem? replyItem,
+  })?
+  _replayedUnprompted;
 
   /// When the replayed turn last showed anything.
   DateTime? _replayedUntil;
@@ -445,7 +706,7 @@ class ClaudeTranslator {
     _goalRecords.clear();
   }
 
-  /// When [message] (the user's) was sent: as kept; live, now.
+  /// When [message] was sent or recorded: as kept (in local time); live, now.
   DateTime? _sentAt(Map<String, Object?> message) =>
       DateTime.tryParse('${message['timestamp']}')?.toLocal() ??
       (replaying ? null : DateTime.now());
@@ -453,11 +714,16 @@ class ClaudeTranslator {
   void _replayedAt(Map<String, Object?> message) {
     if (!replaying) return;
     final at = DateTime.tryParse('${message['timestamp']}');
-    if (_replayed == null) {
+    if (_replayed == null && _replayedUnprompted == null) {
       if (_headOpen && at != null) _headUntil = at;
       return;
     }
-    if (message['uuid'] == _replayed!.id) return;
+    if (_replayed != null && message['uuid'] == _replayed!.id) return;
+    if (_replayedUnprompted != null &&
+        _replayedUnprompted!.triggerId != null &&
+        message['uuid'] == _replayedUnprompted!.triggerId) {
+      return;
+    }
     if (at != null) _replayedUntil = at;
   }
 
@@ -475,28 +741,93 @@ class ClaudeTranslator {
     );
   }
 
+  /// Replaying a hidden trigger (e.g. `<task-notification>`): starts timing
+  /// the unprompted follow-up turn whose stats will attach to its final reply.
+  void _replayUnprompted(Map<String, Object?> message) {
+    _replayedUnprompted = (
+      triggerId: message['uuid'] as String?,
+      at: DateTime.tryParse('${message['timestamp']}'),
+      replyId: null,
+      replyEventId: null,
+      replyItem: null,
+    );
+  }
+
   void _timeReplayed() {
     final turn = _replayed;
+    final unprompted = _replayedUnprompted;
     final until = _replayedUntil;
     final stopped = _replayedStopped;
     _headOpen = false;
     _replayed = null;
+    _replayedUnprompted = null;
     _replayedUntil = null;
     _replayedStopped = false;
-    if (turn == null) return;
-    // As its footer showed it when it ended, where that was kept.
-    if (keptTurns[turn.id] case (:final worked, :final usage)) {
+    if (turn != null) {
+      // As its footer showed it when it ended, where that was kept.
+      if (keptTurns[turn.id] case (:final worked, :final usage)) {
+        _put(
+          turn.id,
+          turn.item.copyWith(
+            worked: worked,
+            usage: usage,
+            stopped: stopped,
+            finishedAt: until?.toLocal() ?? turn.at?.toLocal().add(worked),
+          ),
+        );
+        return;
+      }
+      final at = turn.at;
+      if (until == null || at == null) return;
+      final worked = until.difference(at);
+      if (worked > Duration.zero) {
+        _put(
+          turn.id,
+          turn.item.copyWith(
+            worked: worked,
+            stopped: stopped,
+            finishedAt: until.toLocal(),
+          ),
+        );
+      } else {
+        _put(
+          turn.id,
+          turn.item.copyWith(stopped: stopped, finishedAt: until.toLocal()),
+        );
+      }
+      return;
+    }
+    if (unprompted == null) return;
+    final replyId = unprompted.replyId;
+    final replyItem = unprompted.replyItem;
+    if (replyId == null || replyItem == null) return;
+    if (keptTurns[unprompted.replyEventId] case (:final worked, :final usage)) {
       _put(
-        turn.id,
-        turn.item.copyWith(worked: worked, usage: usage, stopped: stopped),
+        replyId,
+        replyItem.copyWith(
+          finalReply: true,
+          worked: worked,
+          usage: usage,
+          at:
+              replyItem.at ??
+              until?.toLocal() ??
+              unprompted.at?.toLocal().add(worked),
+        ),
       );
       return;
     }
-    final at = turn.at;
+    final at = unprompted.at;
     if (until == null || at == null) return;
     final worked = until.difference(at);
     if (worked > Duration.zero) {
-      _put(turn.id, turn.item.copyWith(worked: worked, stopped: stopped));
+      _put(
+        replyId,
+        replyItem.copyWith(
+          finalReply: true,
+          worked: worked,
+          at: replyItem.at ?? until.toLocal(),
+        ),
+      );
     }
   }
 
@@ -518,7 +849,21 @@ class ClaudeTranslator {
       _toolResult({'tool_use_id': id, 'is_error': true}, null);
     }
     _streamed.clear();
+    _messageActive = false;
+    _endedMessageId = null;
+    _replyTexts.clear();
     _activity = null;
+  }
+
+  /// Marks any trailing top-level assistant prose since the last tool call as
+  /// a finished reply so later unprompted work cannot fold it away.
+  void _markFinalReply() {
+    if (_replyTexts.isEmpty) return;
+    final entries = [..._replyTexts.entries];
+    _replyTexts.clear();
+    for (final MapEntry(:key, :value) in entries) {
+      _put(key, AssistantTextItem(value.text, at: value.at, finalReply: true));
+    }
   }
 
   /// Whether the call [id] is, or is made by, a subagent at work in the
@@ -565,6 +910,8 @@ class ClaudeTranslator {
       case 'message_start':
         final message = _map(event['message']);
         _messageId = message['id'] as String?;
+        _messageActive = true;
+        _endedMessageId = null;
         _streamed.clear();
         _messageBlocks.clear();
         _blockSince = DateTime.now();
@@ -585,7 +932,12 @@ class ClaudeTranslator {
             case final tokens?) {
           _messageThinking = tokens;
         }
+        if (_map(event['delta'])['stop_reason'] == 'end_turn') {
+          _endedMessageId = _messageId;
+          _markFinalReply();
+        }
       case 'message_stop':
+        _messageActive = false;
         if (claudeInt(abandoned['from_block_index']) case final from?) {
           _abandon(abandoned['api_message_id'] as String?, from);
         }
@@ -622,6 +974,8 @@ class ClaudeTranslator {
           case 'tool_use':
             // Its input may come all at once as it ends: timed from here.
             if (!replaying) _meter.startBlock();
+            _replyTexts.clear();
+            _lastReplyEventId = null;
             final toolId = block['id'] as String;
             final name = block['name'] as String;
             _messageBlocks[index] = toolId;
@@ -694,9 +1048,9 @@ class ClaudeTranslator {
       case {'type': 'text_delta', 'text': final String text}:
         _meter.streamed(text);
       case {'type': 'input_json_delta', 'partial_json': final String json}:
-        _meter.streamed(json);
+        _meter.streamed(json, timed: delta['timed'] != false);
       case {'type': 'thinking_delta', 'thinking': final String thought}:
-        _meter.streamed(thought, timed: false);
+        _meter.streamed(thought, timed: delta['timed'] == true);
       default:
         return;
     }
@@ -759,6 +1113,13 @@ class ClaudeTranslator {
           tokensPerSecond: _meter.averageSpeed,
         );
 
+  /// How fast the turn wrote, on average, as streamed: for a turn whose
+  /// messages told no usage (Antigravity's), whose result alone counts it.
+  double? get averageSpeed => _meter.averageSpeed;
+
+  /// Fallback estimated output speed for turns that never reached timed warm-up.
+  double? get estimatedSpeed => _meter.estimatedSpeed;
+
   void _completeThought(String id, String? whole) {
     final streamed = _thoughts.remove(id)?.toString() ?? '';
     final started = _thinkingStarted.remove(id);
@@ -789,6 +1150,7 @@ class ClaudeTranslator {
     final body = _map(message['message']);
     final messageId = body['id'] as String? ?? '${message['uuid']}';
     final eventId = message['uuid'] as String? ?? messageId;
+    final at = _sentAt(message);
     final synthetic = body['model'] == '<synthetic>';
     // A subagent's: the model it runs on, as the upstream answered.
     if (_agents[parent] case final agent? when !synthetic) {
@@ -801,8 +1163,14 @@ class ClaudeTranslator {
         }
       }
     }
-    for (final (index, raw) in _list(body['content']).indexed) {
-      final block = _map(raw);
+    final blocks = [for (final raw in _list(body['content'])) _map(raw)];
+    final hasToolUse = blocks.any((block) => block['type'] == 'tool_use');
+    final isEndTurn =
+        parent == null &&
+        !hasToolUse &&
+        (body['stop_reason'] == 'end_turn' ||
+            (messageId.isNotEmpty && messageId == _endedMessageId));
+    for (final (index, block) in blocks.indexed) {
       final kind = block['type'] == 'text' ? 'text' : 'thinking';
       final key = '$eventId:$index';
       final id = _blockIds[key] ??= switch (_unclaimed['$messageId:$kind']) {
@@ -819,9 +1187,42 @@ class ClaudeTranslator {
             }
           } else if (_textLength.remove(id) != null &&
               _blankText.remove(id) == null) {
-            emit(ItemCompleted(nextSeq(), id, item: AssistantTextItem(text)));
+            emit(
+              ItemCompleted(
+                nextSeq(),
+                id,
+                item: AssistantTextItem(text, at: at, finalReply: isEndTurn),
+              ),
+            );
+            if (parent == null) {
+              if (text.trim().isNotEmpty) _lastReplyEventId = eventId;
+              if (isEndTurn) {
+                _replyTexts.remove(id);
+              } else if (text.trim().isNotEmpty) {
+                _replyTexts[id] = (text: text, at: at);
+              }
+            }
           } else if (text.trim().isNotEmpty) {
-            _put(id, AssistantTextItem(text), parent: parent);
+            final item = AssistantTextItem(text, at: at, finalReply: isEndTurn);
+            _put(id, item, parent: parent);
+            if (parent == null) {
+              _lastReplyEventId = eventId;
+              if (replaying && _replayedUnprompted != null) {
+                final current = _replayedUnprompted!;
+                _replayedUnprompted = (
+                  triggerId: current.triggerId,
+                  at: current.at,
+                  replyId: id,
+                  replyEventId: eventId,
+                  replyItem: item,
+                );
+              }
+              if (isEndTurn) {
+                _replyTexts.remove(id);
+              } else {
+                _replyTexts[id] = (text: text, at: at);
+              }
+            }
           }
         case 'thinking' || 'redacted_thinking':
           final text = block['thinking'] as String? ?? '';
@@ -834,12 +1235,27 @@ class ClaudeTranslator {
             );
           }
         case 'tool_use':
+          if (parent == null) {
+            _replyTexts.clear();
+            _lastReplyEventId = null;
+            if (replaying && _replayedUnprompted != null) {
+              final current = _replayedUnprompted!;
+              _replayedUnprompted = (
+                triggerId: current.triggerId,
+                at: current.at,
+                replyId: null,
+                replyEventId: null,
+                replyItem: null,
+              );
+            }
+          }
           _streamedCalls.remove(block['id']);
           _toolUse(
             block['id'] as String,
             block['name'] as String,
             _map(block['input']),
             parent,
+            allowPlan: message['planArtifact'] != false,
           );
       }
     }
@@ -864,6 +1280,7 @@ class ClaudeTranslator {
         _thinkingTokens.remove(id);
         _textLength.remove(id);
         _blankText.remove(id);
+        _replyTexts.remove(id);
         emit(ItemRemoved(nextSeq(), id));
       } else if (_streamedCalls.remove(id)) {
         _dropCall(id);
@@ -893,6 +1310,7 @@ class ClaudeTranslator {
       _thinkingTokens.remove(id);
       _textLength.remove(id);
       _blankText.remove(id);
+      _replyTexts.remove(id);
       emit(ItemRemoved(nextSeq(), id));
     }
   }
@@ -983,27 +1401,64 @@ class ClaudeTranslator {
     if (parent != null) return;
     // The goal checked and not met yet (a note for the model).
     if (text.startsWith(_goalFeedback)) {
+      _replyTexts.clear();
+      _lastReplyEventId = null;
       if (!replaying) goalSaid?.call();
       return;
     }
-    if (message['isMeta'] == true) return;
-    final id = message['uuid'] as String?;
-    if (id == null) return;
     final trimmed = text.trim();
-    if (trimmed.startsWith('<task-notification>')) {
+    final originKind = _string(_map(message['origin'])['kind']);
+    if (trimmed.startsWith('<task-notification>') ||
+        originKind == 'task-notification') {
       // What the agent does about it is a turn of its own.
-      if (replaying) _timeReplayed();
+      _markFinalReply();
+      if (replaying) {
+        _timeReplayed();
+        _replayUnprompted(message);
+      }
       _agentNotified(trimmed);
       return;
     }
-    // Written by the CLI, not typed: e.g. the summary a compacted
-    // conversation goes on from. Live it is marked synthetic; kept, by
-    // what it is.
-    if (message['isSynthetic'] == true ||
+    final hidden =
+        message['isMeta'] == true ||
+        message['isSynthetic'] == true ||
         message['isCompactSummary'] == true ||
-        message['isVisibleInTranscriptOnly'] == true) {
+        message['isVisibleInTranscriptOnly'] == true;
+    final id = message['uuid'] as String?;
+    if (trimmed.startsWith('<teammate-message') ||
+        originKind == 'teammate-message') {
+      _markFinalReply();
+      if (hidden || id == null) {
+        if (replaying) {
+          _timeReplayed();
+          _replayUnprompted(message);
+        }
+        return;
+      }
+      final received = teammateMessages(trimmed);
+      if (received.isEmpty) {
+        if (replaying) {
+          _timeReplayed();
+          _replayUnprompted(message);
+        }
+        return;
+      }
+      for (var i = 0; i < received.length; i++) {
+        final entry = received[i];
+        final itemId = i == 0 ? id : '$id:$i';
+        final item = UserMessageItem(
+          text: entry.text,
+          sentAt: _sentAt(message),
+          fromAgent:
+              _agents[_agentCalls[entry.from]]?.item.description ?? entry.from,
+        );
+        if (replaying && i == 0) _emitReplayedSwitchBefore(itemId);
+        _put(itemId, item);
+        if (replaying) _replayPrompt(itemId, item, message);
+      }
       return;
     }
+    if (hidden || id == null) return;
     if (trimmed.startsWith('<local-command-caveat>') ||
         trimmed.startsWith('<system-reminder>')) {
       return;
@@ -1015,6 +1470,8 @@ class ClaudeTranslator {
       // Asking how the goal stands (as this client does after a turn): the
       // answer shows in the goal's bar, not here.
       if (command == '/goal' && args.trim().isEmpty) return;
+      _replyTexts.clear();
+      _lastReplyEventId = null;
       // Images sent with it ride along (e.g. `/goal [Image #1] …`).
       final item = UserMessageItem(
         text: args.isEmpty ? command : '$command $args',
@@ -1022,6 +1479,7 @@ class ClaudeTranslator {
         sentAt: _sentAt(message),
       );
       _answerPlan(feedback: item.text);
+      if (replaying) _emitReplayedSwitchBefore(id);
       _put(id, item);
       if (replaying) _replayPrompt(id, item, message);
       return;
@@ -1044,16 +1502,20 @@ class ClaudeTranslator {
     // A subagent's message to the agent (SendMessage), not the user's: by
     // what it was given to do.
     if (agentMessage(trimmed) case (:final from, :final session, :final text)) {
+      _markFinalReply();
       final item = UserMessageItem(
         text: text,
         sentAt: _sentAt(message),
         fromAgent: _agents[_agentCalls[from]]?.item.description ?? from,
         fromSession: session,
       );
+      if (replaying) _emitReplayedSwitchBefore(id);
       _put(id, item);
       if (replaying) _replayPrompt(id, item, message);
       return;
     }
+    _replyTexts.clear();
+    _lastReplyEventId = null;
     final item = UserMessageItem(
       text: trimmed,
       images: images,
@@ -1061,6 +1523,7 @@ class ClaudeTranslator {
     );
     // Said with a plan awaiting: what should change in it.
     _answerPlan(feedback: trimmed);
+    if (replaying) _emitReplayedSwitchBefore(id);
     _put(id, item);
     if (replaying) _replayPrompt(id, item, message);
   }
@@ -1071,8 +1534,9 @@ class ClaudeTranslator {
     String id,
     String name,
     Map<String, Object?> input,
-    String? parent,
-  ) {
+    String? parent, {
+    bool allowPlan = true,
+  }) {
     final known = _tools[id];
     // The streamed start has no input yet; the whole message fills it in.
     final tool = _Tool(
@@ -1083,7 +1547,7 @@ class ClaudeTranslator {
       known?.startedAt,
     );
     _tools[id] = tool;
-    if (tool.parent == null && _isPlanCall(name, input)) {
+    if (allowPlan && tool.parent == null && _isPlanCall(name, input)) {
       return _planCall(id, name, input);
     }
     if (known == null && !replaying) _unanswered.add(id);
@@ -1133,6 +1597,41 @@ class ClaudeTranslator {
         }
         _putAgent(id);
         return;
+      // Each swarm worker added becomes a native subagent card in the chat.
+      case 'Swarm' when _string(input['action']) == 'add':
+        final added = _swarmAddedWorkers(input);
+        if (added.isNotEmpty) {
+          _swarmAddCalls[id] = [for (final w in added) w.name];
+          final model = _ownModelOf(_string(input['model']));
+          for (final worker in added) {
+            final workerId = '$swarmWorkerPrefix${worker.name}';
+            _swarmStartedAt.putIfAbsent(workerId, () => tool.startedAt);
+            final existing = _agents[workerId];
+            if (existing == null) {
+              _agents[workerId] = _Agent(
+                AgentItem(
+                  description: '@${worker.name}',
+                  id: workerId,
+                  agentType: 'Swarm',
+                  prompt: worker.prompt,
+                  status: replaying
+                      ? CommandStatus.succeeded
+                      : CommandStatus.running,
+                  startedAt: replaying ? null : _swarmStartedAt[workerId],
+                  model: model,
+                  background: true,
+                ),
+              );
+            } else {
+              existing.item = existing.item.copyWith(
+                prompt: existing.item.prompt ?? worker.prompt,
+                model: existing.item.model ?? model,
+              );
+            }
+            _putAgent(workerId);
+          }
+          return;
+        }
       // Not written to a file (see [_planCall]): the plan is said.
       case 'ExitPlanMode':
         if (_string(input['plan']) case final plan?) {
@@ -1265,15 +1764,21 @@ class ClaudeTranslator {
       ),
       'BashOutput' || 'TaskOutput' => ToolCallItem(
         kind: ToolKind.command,
+        tool: name,
         label: tense('Read output', 'Reading output'),
         target: _summary(input),
+        input: input,
         status: status,
+        output: output,
       ),
       'KillShell' || 'KillBash' || 'TaskStop' => ToolCallItem(
         kind: ToolKind.command,
+        tool: name,
         label: tense('Stopped', 'Stopping'),
         target: _summary(input),
+        input: input,
         status: status,
+        output: output,
       ),
       // Its verb the web kind's, in the app's language.
       'WebFetch' => ToolCallItem(
@@ -1297,8 +1802,10 @@ class ClaudeTranslator {
         target: _string(input['skill']) ?? _string(input['command']) ?? '',
         status: status,
       ),
+      // Loads tools' definitions, MCP tools' mostly: drawn with their mark.
       'ToolSearch' => ToolCallItem(
         kind: ToolKind.search,
+        tool: name,
         label: tense('Looked up tools', 'Looking up tools'),
         target: _string(input['query']) ?? '',
         status: status,
@@ -1392,6 +1899,33 @@ class ClaudeTranslator {
         target: '',
         status: status,
       ),
+      'ManageTask' => _manageTaskToolItem(
+        input,
+        status: status,
+        output: output,
+      ),
+      'Schedule' => _scheduleToolItem(input, status: status, output: output),
+      'ManageSubagents' => _manageSubagentsToolItem(
+        input,
+        status: status,
+        output: output,
+      ),
+      'DefineSubagent' => _defineSubagentToolItem(
+        input,
+        status: status,
+        output: output,
+      ),
+      'McpResource' => _mcpResourceToolItem(
+        input,
+        status: status,
+        output: output,
+      ),
+      'Swarm' => _swarmToolItem(input, status: status, output: output),
+      'SwarmBoard' => _swarmBoardToolItem(
+        input,
+        status: status,
+        output: output,
+      ),
       _ => ToolCallItem(
         kind: ToolKind.other,
         label: name,
@@ -1402,6 +1936,255 @@ class ClaudeTranslator {
         imageFiles: imageFiles,
       ),
     };
+  }
+
+  ToolCallItem _swarmToolItem(
+    Map<String, Object?> input, {
+    required ToolStatus status,
+    String? output,
+  }) {
+    final running = status == ToolStatus.running;
+    final action = _string(input['action']) ?? '';
+    final name = _string(input['name']);
+    final title = _string(input['title']);
+    final model = _string(input['model']);
+    final label = switch (action) {
+      'title' => running ? 'Naming swarm' : 'Named swarm',
+      'add' => running ? 'Adding swarm worker' : 'Added swarm worker',
+      'kill' => running ? 'Removing swarm worker' : 'Removed swarm worker',
+      'model' => running ? 'Switching worker model' : 'Switched worker model',
+      'status' => running ? 'Checking swarm status' : 'Checked swarm status',
+      'models' => running ? 'Listing swarm models' : 'Listed swarm models',
+      'channel' => running ? 'Updating swarm channel' : 'Updated swarm channel',
+      _ => running ? 'Running swarm' : 'Swarm',
+    };
+    final target = switch (action) {
+      'title' => title ?? '',
+      'add' => [
+        if (name != null) '@$name',
+        if (input['n'] case final num n when n > 1) '×${n.toInt()}',
+        if (input['tasks'] case final List t when t.isNotEmpty) '(${t.length})',
+        if (model != null) '· $model',
+      ].join(' '),
+      'kill' => name != null ? '@$name' : '',
+      'model' => [
+        if (name != null) '@$name',
+        if (model != null) '→ $model',
+      ].join(' '),
+      'channel' => [
+        ?_string(input['op']),
+        if (_string(input['channel']) case final ch?) '#$ch',
+      ].join(' '),
+      _ => '',
+    };
+    return ToolCallItem(
+      kind: ToolKind.agent,
+      tool: 'Swarm',
+      label: label,
+      target: target,
+      input: input,
+      status: status,
+      output: output,
+    );
+  }
+
+  ToolCallItem _swarmBoardToolItem(
+    Map<String, Object?> input, {
+    required ToolStatus status,
+    String? output,
+  }) {
+    final running = status == ToolStatus.running;
+    final action = _string(input['action']) ?? 'read';
+    final since = input['since'];
+    final channel = _string(input['channel']);
+    final label = action == 'wait'
+        ? (running ? 'Waiting on swarm board' : 'Waited on swarm board')
+        : (running ? 'Reading swarm board' : 'Read swarm board');
+    final target = [
+      if (channel != null && channel != 'main') '#$channel',
+      if (since != null) '#$since+',
+    ].join(' ');
+    return ToolCallItem(
+      kind: ToolKind.message,
+      tool: 'SwarmBoard',
+      label: label,
+      target: target,
+      input: input,
+      status: status,
+      output: output,
+    );
+  }
+
+  ToolCallItem _manageTaskToolItem(
+    Map<String, Object?> input, {
+    required ToolStatus status,
+    String? output,
+  }) {
+    final running = status == ToolStatus.running;
+    final action = _string(input['action']) ?? '';
+    final taskId = _string(input['task_id'])?.trim();
+    final sent = _string(input['input'])
+        ?.trim()
+        .replaceAll(RegExp(r'\s+'), ' ');
+    final label = switch (action) {
+      'list' =>
+        running ? 'Listing background tasks' : 'Listed background tasks',
+      'send_input' => running ? 'Sending input to task' : 'Sent input to task',
+      _ => running ? 'Managing task' : 'Managed task',
+    };
+    final target = switch (action) {
+      'list' => '',
+      'send_input' => [
+        if (taskId != null && taskId.isNotEmpty) taskId,
+        if (sent != null && sent.isNotEmpty)
+          sent.length > 60 ? '${sent.substring(0, 60)}…' : sent,
+      ].join(' · '),
+      _ => taskId ?? _summary(input),
+    };
+    return ToolCallItem(
+      kind: ToolKind.command,
+      tool: 'ManageTask',
+      label: label,
+      target: target,
+      input: input,
+      status: status,
+      output: output,
+    );
+  }
+
+  ToolCallItem _scheduleToolItem(
+    Map<String, Object?> input, {
+    required ToolStatus status,
+    String? output,
+  }) {
+    final running = status == ToolStatus.running;
+    final cron = _string(input['cron'])?.trim();
+    final durationSeconds = claudeInt(input['duration_seconds']);
+    final isDaemon = input['is_daemon'] == true;
+    final prompt = _string(input['prompt'])?.trim();
+    final String label;
+    final String target;
+    if (cron != null && cron.isNotEmpty) {
+      label = running ? 'Scheduling cron' : 'Scheduled cron';
+      target = isDaemon ? '$cron · daemon' : cron;
+    } else if (durationSeconds != null) {
+      label = running ? 'Setting timer' : 'Set timer';
+      target = _formatDurationSeconds(durationSeconds);
+    } else {
+      label = running ? 'Scheduling' : 'Scheduled';
+      target = _summary(input);
+    }
+    return ToolCallItem(
+      kind: ToolKind.other,
+      tool: 'Schedule',
+      label: label,
+      target: target,
+      input: input,
+      status: status,
+      output: status == ToolStatus.failed
+          ? output
+          : (prompt != null && prompt.isNotEmpty ? prompt : output),
+    );
+  }
+
+  static String _formatDurationSeconds(int seconds) {
+    if (seconds <= 0) return '0s';
+    if (seconds < 60) return '${seconds}s';
+    final hours = seconds ~/ 3600;
+    final minutes = (seconds % 3600) ~/ 60;
+    final secs = seconds % 60;
+    return [
+      if (hours > 0) '${hours}h',
+      if (minutes > 0) '${minutes}m',
+      if (secs > 0) '${secs}s',
+    ].join();
+  }
+
+  ToolCallItem _manageSubagentsToolItem(
+    Map<String, Object?> input, {
+    required ToolStatus status,
+    String? output,
+  }) {
+    final running = status == ToolStatus.running;
+    final action = _string(input['action']) ?? '';
+    final ids = [
+      for (final raw in _list(input['conversation_ids']))
+        if ('$raw'.trim().isNotEmpty) '$raw'.trim(),
+    ];
+    final label = switch (action) {
+      'list' => running ? 'Listing subagents' : 'Listed subagents',
+      'kill' => running ? 'Stopping subagent' : 'Stopped subagent',
+      'kill_all' =>
+        running ? 'Stopping all subagents' : 'Stopped all subagents',
+      _ => running ? 'Managing subagents' : 'Managed subagents',
+    };
+    final target = switch (action) {
+      'kill' when ids.length == 1 => ids.single,
+      'kill' when ids.length > 1 => '${ids.length} subagents',
+      _ => '',
+    };
+    return ToolCallItem(
+      kind: ToolKind.agent,
+      tool: 'ManageSubagents',
+      label: label,
+      target: target,
+      input: input,
+      status: status,
+      output: output,
+    );
+  }
+
+  ToolCallItem _defineSubagentToolItem(
+    Map<String, Object?> input, {
+    required ToolStatus status,
+    String? output,
+  }) {
+    final running = status == ToolStatus.running;
+    final name = _string(input['name'])?.trim() ?? '';
+    final description = _string(input['description'])?.trim();
+    return ToolCallItem(
+      kind: ToolKind.agent,
+      tool: 'DefineSubagent',
+      label: running ? 'Defining subagent' : 'Defined subagent',
+      target: name,
+      input: input,
+      status: status,
+      output: status == ToolStatus.failed
+          ? output
+          : (description != null && description.isNotEmpty
+                ? description
+                : output),
+    );
+  }
+
+  ToolCallItem _mcpResourceToolItem(
+    Map<String, Object?> input, {
+    required ToolStatus status,
+    String? output,
+  }) {
+    final running = status == ToolStatus.running;
+    final action = _string(input['action']) ?? '';
+    final server = _string(input['server'])?.trim();
+    final uri = _string(input['uri'])?.trim();
+    final label = switch (action) {
+      'read' => running ? 'Reading MCP resource' : 'Read MCP resource',
+      'list' => running ? 'Listing MCP resources' : 'Listed MCP resources',
+      _ => running ? 'Accessing MCP resource' : 'Accessed MCP resource',
+    };
+    final target = switch (action) {
+      'read' => (uri != null && uri.isNotEmpty) ? uri : (server ?? ''),
+      'list' => server ?? '',
+      _ => (uri != null && uri.isNotEmpty) ? uri : (server ?? ''),
+    };
+    return ToolCallItem(
+      kind: ToolKind.read,
+      tool: 'McpResource',
+      label: label,
+      target: target,
+      input: input,
+      status: status,
+      output: output,
+    );
   }
 
   void _toolResult(Map<String, Object?> block, Object? result) {
@@ -1490,6 +2273,21 @@ class ClaudeTranslator {
             result: text,
           );
           _putAgent(id);
+        }
+        return;
+      case 'Swarm' when _swarmAddCalls.containsKey(id):
+        final names = _swarmAddCalls.remove(id)!;
+        if (outcome != _Outcome.done) {
+          for (final name in names) {
+            final workerId = '$swarmWorkerPrefix$name';
+            final agent = _agents[workerId];
+            if (agent == null) continue;
+            agent.item = agent.item.copyWith(
+              status: CommandStatus.failed,
+              result: text,
+            );
+            _putAgent(workerId);
+          }
         }
         return;
       case 'Edit' || 'MultiEdit' || 'Write' || 'NotebookEdit'
@@ -1587,7 +2385,11 @@ class ClaudeTranslator {
       _toolItem(
         tool,
         outcome,
-        output: outcome == _Outcome.done ? _short(text) : _tail(text),
+        output: outcome != _Outcome.done
+            ? _tail(text)
+            : tool.name == 'WebSearch'
+            ? _searchOutput(text)
+            : _short(text),
         images: _resultImages(block['content']),
         imageFiles: _savedImages(block['content']),
       ),
@@ -1891,6 +2693,28 @@ class ClaudeTranslator {
         if (_string(message['content']) case final text? when text.isNotEmpty) {
           _put(uuid, NoticeItem(NoticeKind.command, text));
         }
+      case 'kernel_switch':
+        final from = _string(message['from']);
+        final to = _string(message['to']);
+        if (from != null &&
+            from.isNotEmpty &&
+            to != null &&
+            to.isNotEmpty &&
+            from != to) {
+          final promptId = _string(message['prompt_uuid']);
+          final id = promptId != null ? kernelSwitchItemId(promptId) : uuid;
+          if (promptId != null) _emittedSwitchPrompts.add(promptId);
+          _lastKernel = to;
+          _put(
+            id,
+            KernelSwitchItem(
+              fromKernel: from,
+              toKernel: to,
+              fromName: _string(message['from_name']),
+              toName: _string(message['to_name']),
+            ),
+          );
+        }
       case 'permission_denied':
         final id = message['tool_use_id'] as String?;
         final tool = id == null ? null : _tools[id];
@@ -1947,6 +2771,7 @@ class ClaudeTranslator {
           toolUseId: card ?? call,
           // A workflow runs in the background, whatever it says.
           background: workflow || message['is_backgrounded'] == true,
+          stoppable: message['stoppable'] != false,
           outputFile: _string(message['output_file']) ?? _taskOutputs[taskId],
         );
         _reportTasks();
@@ -1991,7 +2816,8 @@ class ClaudeTranslator {
             status: _taskStatus(patch['status']) ?? task.status,
             background: patch['is_backgrounded'] as bool?,
             description: _string(patch['description']),
-            summary: _string(patch['error']),
+            summary: _string(patch['error']) ?? _string(patch['summary']),
+            outputFile: _string(patch['output_file']),
           );
           _reportTasks();
           if (patch['is_backgrounded'] == true) {
@@ -1999,6 +2825,7 @@ class ClaudeTranslator {
           }
         }
       case 'task_notification' when !replaying:
+        if (!_messageActive) _markFinalReply();
         _taskEnded(
           message['task_id'] as String,
           _taskStatus(message['status']) ?? CommandStatus.succeeded,
@@ -2046,7 +2873,9 @@ class ClaudeTranslator {
     if (call == null) {
       if (description == null || !description.startsWith('/')) return null;
       id = taskId;
-      _forkedCommands['forked-command-${description.substring(1)}'] = id;
+      final command = 'forked-command-${description.substring(1)}';
+      _forkedCommands[command] = id;
+      if (!replaying) onForkedCommand?.call(command);
     } else if (skill?.name == 'Skill') {
       id = call;
     } else {
@@ -2063,6 +2892,21 @@ class ClaudeTranslator {
     );
     _putAgent(id);
     return id;
+  }
+
+  /// A line the subagent of the skill run from a slash command [command]
+  /// wrote, as it went (see [onForkedCommand]): into its card.
+  void forkedLine(String command, Map<String, Object?> line) {
+    final card = _forkedCommands[command];
+    if (card == null) return;
+    switch (line['type']) {
+      case 'assistant':
+        _followed.add(command);
+        _assistant(line, card);
+      case 'user':
+        _followed.add(command);
+        _user(line, card);
+    }
   }
 
   /// The subagent [toolUseId] started, if one did, now runs on its own.
@@ -2100,6 +2944,9 @@ class ClaudeTranslator {
     String? outputFile,
     Map<String, Object?> usage = const {},
   }) {
+    for (final MapEntry(key: command, value: card) in _forkedCommands.entries) {
+      if (card == taskId) onForkedCommandEnded?.call(command);
+    }
     if (_tasks[taskId] case final task?) {
       _tasks[taskId] = task.copyWith(
         status: status,
@@ -2124,6 +2971,10 @@ class ClaudeTranslator {
       }
       agent.item = agent.item.copyWith(
         status: status,
+        result:
+            agent.item.result == null && summary != null && summary.isNotEmpty
+            ? summary
+            : null,
         tokens: claudeInt(usage['total_tokens']),
         toolUses: claudeInt(usage['tool_uses']),
         duration: switch (claudeInt(usage['duration_ms'])) {
@@ -2139,7 +2990,7 @@ class ClaudeTranslator {
         TerminalItem(
           command: _string(tool.input['command']) ?? '',
           description: _string(tool.input['description']),
-          output: summary ?? '',
+          output: _tail(summary ?? ''),
           status: status,
           background: true,
           startedAt: tool.startedAt,
@@ -2150,6 +3001,597 @@ class ClaudeTranslator {
   }
 
   void _reportTasks() => emit(TasksReported(nextSeq(), [..._tasks.values]));
+
+  /// Records the high-water mark of a replayed [SwarmSnapshot] so subsequent
+  /// live `swarm_update` snapshots after resuming a session do not re-append
+  /// historical workers or board posts at the end of the conversation.
+  void recordSwarmHistory(SwarmSnapshot snapshot) {
+    for (final member in snapshot.members) {
+      if (member.role != SwarmMemberRole.coordinator) {
+        _swarmHistoryWorkers.add(member.name);
+      }
+    }
+    for (final msg in snapshot.messages) {
+      if (msg.seq > _swarmHistoryMaxSeq) _swarmHistoryMaxSeq = msg.seq;
+    }
+  }
+
+  /// Emits a single non-brief worker board post into the main conversation if
+  /// not already emitted.
+  bool emitSwarmMessage(String swarmId, SwarmMessage msg) {
+    if (msg.isBrief || msg.agent == 'coordinator' || msg.text.trim().isEmpty) {
+      return false;
+    }
+    if (!_emittedSwarmMsgSeqs.add(msg.seq)) return false;
+    _put(
+      'swarm-msg:$swarmId:${msg.seq}',
+      UserMessageItem(
+        text: msg.text.trim(),
+        sentAt: msg.timestamp,
+        fromAgent: '@${msg.agent}',
+      ),
+    );
+    return true;
+  }
+
+  static final _boardResultSeqPattern = RegExp(r'"seq"\s*:\s*(\d+)');
+
+  /// Replays a history page of [entries] while interleaving [swarm] worker
+  /// board posts at their chronological positions and populating in-page
+  /// worker cards without appending earlier pages' swarm items at the bottom.
+  ///
+  /// Returns the earliest entry UTC timestamp seen in [entries], if any.
+  DateTime? replayEntriesWithSwarm(
+    List<Map<String, Object?>> entries, {
+    SwarmSnapshot? swarm,
+    DateTime? pageEndUtc,
+    bool hasEarlier = false,
+    Set<int>? emittedSwarmSeqs,
+    Set<String>? seenSwarmWorkers,
+    void Function(Map<String, Object?> entry)? onEntry,
+  }) {
+    DateTime? pageStartUtc;
+    DateTime? pageLastUtc;
+    for (final line in entries) {
+      final ts = _entryTimestampUtc(line);
+      if (ts != null) {
+        pageStartUtc ??= ts;
+        pageLastUtc = ts;
+      }
+    }
+
+    if (swarm == null) {
+      for (final line in entries) {
+        onEntry?.call(line);
+        translate(line);
+      }
+      return pageStartUtc;
+    }
+
+    recordSwarmHistory(swarm);
+    final seenSeqs = emittedSwarmSeqs ?? <int>{};
+
+    // Pages with no entry timestamps at all (e.g. minimal fixtures) fall back
+    // to emitting swarm items only on the earliest page so nothing is appended
+    // across paged boundaries.
+    if (pageStartUtc == null) {
+      for (final line in entries) {
+        onEntry?.call(line);
+        translate(line);
+      }
+      applySwarm(
+        swarm,
+        createMissingWorkers: !hasEarlier,
+        emitBoardMessages: !hasEarlier,
+      );
+      if (!hasEarlier) {
+        for (final msg in swarm.messages) {
+          if (!msg.isBrief &&
+              msg.agent != 'coordinator' &&
+              msg.text.trim().isNotEmpty) {
+            seenSeqs.add(msg.seq);
+          }
+        }
+      }
+      return null;
+    }
+
+    final timeOffset = _estimateBoardTimeOffset(entries, swarm);
+    DateTime? adjustedTime(SwarmMessage msg) =>
+        msg.timestamp?.toUtc().add(timeOffset);
+
+    final pending = <SwarmMessage>[
+      for (final msg in swarm.messages)
+        if (!msg.isBrief &&
+            msg.agent != 'coordinator' &&
+            msg.text.trim().isNotEmpty &&
+            !seenSeqs.contains(msg.seq))
+          if (adjustedTime(msg) case final ts?)
+            if ((!hasEarlier || !ts.isBefore(pageStartUtc)) &&
+                (pageEndUtc == null || ts.isBefore(pageEndUtc)))
+              msg
+            else if (!hasEarlier)
+              msg,
+    ]..sort((a, b) => a.seq.compareTo(b.seq));
+
+    void flushEligible({DateTime? upToUtc, int? upToSeq}) {
+      if (pending.isEmpty) return;
+      final remaining = <SwarmMessage>[];
+      for (final msg in pending) {
+        final ts = adjustedTime(msg);
+        final byTime = upToUtc != null && ts != null && !ts.isAfter(upToUtc);
+        final bySeq = upToSeq != null && msg.seq <= upToSeq;
+        if (byTime || bySeq) {
+          if (emitSwarmMessage(swarm.swarmId, msg)) {
+            seenSeqs.add(msg.seq);
+          }
+        } else {
+          remaining.add(msg);
+        }
+      }
+      pending
+        ..clear()
+        ..addAll(remaining);
+    }
+
+    final swarmBoardToolIds = <String>{};
+    for (final line in entries) {
+      final entryTs = _entryTimestampUtc(line);
+      final anchorSeq = _swarmBoardAnchorSeq(line, swarmBoardToolIds);
+      flushEligible(upToUtc: entryTs, upToSeq: anchorSeq);
+      onEntry?.call(line);
+      translate(line);
+    }
+
+    // Flush any remaining messages strictly after the last entry in this page
+    // (still within [pageStartUtc, pageEndUtc)), or timeless posts on the
+    // earliest page.
+    for (final msg in pending) {
+      final ts = adjustedTime(msg);
+      if (ts == null && !hasEarlier) {
+        if (emitSwarmMessage(swarm.swarmId, msg)) seenSeqs.add(msg.seq);
+      } else if (ts != null &&
+          (pageLastUtc == null || ts.isAfter(pageLastUtc)) &&
+          (pageEndUtc == null || ts.isBefore(pageEndUtc))) {
+        if (emitSwarmMessage(swarm.swarmId, msg)) seenSeqs.add(msg.seq);
+      }
+    }
+
+    // Populate in-page worker cards in place. Earlier pages' workers are left
+    // for their own page when scrolling up; on the earliest page, only
+    // synthesize workers that never appeared in any later page either.
+    for (final id in _agents.keys) {
+      if (isSwarmWorkerId(id)) seenSwarmWorkers?.add(id);
+    }
+    applySwarm(
+      swarm,
+      createMissingWorkers: !hasEarlier,
+      emitBoardMessages: false,
+      skipMissingWorkers: seenSwarmWorkers,
+    );
+    for (final id in _agents.keys) {
+      if (isSwarmWorkerId(id)) seenSwarmWorkers?.add(id);
+    }
+    return pageStartUtc;
+  }
+
+  static DateTime? _entryTimestampUtc(Map<String, Object?> entry) {
+    final raw = entry['timestamp'];
+    if (raw is! String || raw.isEmpty) return null;
+    return DateTime.tryParse(raw)?.toUtc();
+  }
+
+  /// Extracts a board sequence anchor when [entry] is a `SwarmBoard` call
+  /// (`since` input) or its result (JSON `"seq": N` entries), so board posts
+  /// read by the coordinator always appear before the read even under remote
+  /// clock skew.
+  static int? _swarmBoardAnchorSeq(
+    Map<String, Object?> entry,
+    Set<String> swarmBoardToolIds,
+  ) {
+    final body = _map(entry['message']);
+    final content = body['content'];
+    if (content is! List) return null;
+    int? maxSeq;
+    for (final raw in content) {
+      final block = _map(raw);
+      switch (block['type']) {
+        case 'tool_use' when block['name'] == 'SwarmBoard':
+          if (block['id'] case final String id) swarmBoardToolIds.add(id);
+          final since = _map(block['input'])['since'];
+          final parsed = switch (since) {
+            final num n => n.toInt(),
+            final String s => int.tryParse(s.trim()),
+            _ => null,
+          };
+          if (parsed != null && (maxSeq == null || parsed > maxSeq)) {
+            maxSeq = parsed;
+          }
+        case 'tool_result':
+          final id = block['tool_use_id'] as String?;
+          if (id == null || !swarmBoardToolIds.contains(id)) continue;
+          final text = _toolResultPlainText(block['content']);
+          for (final m in _boardResultSeqPattern.allMatches(text)) {
+            final seq = int.tryParse(m.group(1)!);
+            if (seq != null && (maxSeq == null || seq > maxSeq)) {
+              maxSeq = seq;
+            }
+          }
+      }
+    }
+    return maxSeq;
+  }
+
+  static String _toolResultPlainText(Object? content) => switch (content) {
+    final String s => s,
+    final List list => [
+      for (final raw in list)
+        if (raw is Map && raw['type'] == 'text' && raw['text'] is String)
+          raw['text'] as String,
+    ].join('\n'),
+    _ => '',
+  };
+
+  /// Estimates whole-timezone offset between `board.jsonl` local timestamps
+  /// (parsed in this host's local timezone) and session `.jsonl` UTC
+  /// timestamps using atomic `Swarm(action: add)` <-> `brief` pairs, returning
+  /// [Duration.zero] when clocks/timezones match.
+  static Duration _estimateBoardTimeOffset(
+    List<Map<String, Object?>> entries,
+    SwarmSnapshot swarm,
+  ) {
+    final briefByWorker = <String, DateTime>{};
+    for (final m in swarm.messages) {
+      if (!m.isBrief || m.timestamp == null) continue;
+      for (final target in m.mentions) {
+        briefByWorker.putIfAbsent(target, () => m.timestamp!.toUtc());
+      }
+    }
+    if (briefByWorker.isEmpty) return Duration.zero;
+    final samplesMinutes = <int>[];
+    for (final line in entries) {
+      final entryTs = _entryTimestampUtc(line);
+      if (entryTs == null) continue;
+      final content = _map(line['message'])['content'];
+      if (content is! List) continue;
+      for (final raw in content) {
+        final block = _map(raw);
+        if (block['type'] != 'tool_use' || block['name'] != 'Swarm') continue;
+        final input = _map(block['input']);
+        if (_string(input['action']) != 'add') continue;
+        for (final worker in _swarmAddedWorkers(input)) {
+          final briefTs = briefByWorker[worker.name];
+          if (briefTs == null) continue;
+          final diffSec = entryTs.difference(briefTs).inSeconds;
+          if (diffSec.abs() <= 20 * 60 || diffSec.abs() > 15 * 3600) continue;
+          // Real timezone offsets are multiples of 15/30 minutes and atomic
+          // `add` -> `brief` writes happen within seconds of each other.
+          final nearestHalfHour = (diffSec / 1800).round() * 30;
+          if ((diffSec - nearestHalfHour * 60).abs() <= 120) {
+            samplesMinutes.add(nearestHalfHour);
+          }
+        }
+      }
+    }
+    if (samplesMinutes.isEmpty) return Duration.zero;
+    samplesMinutes.sort();
+    return Duration(minutes: samplesMinutes[samplesMinutes.length ~/ 2]);
+  }
+
+  /// Projects an Antigravity native [SwarmSnapshot] onto BaoCode's native
+  /// subagent primitives: each worker becomes an [AgentItem] card (opening into
+  /// a [SubagentFeed] with its `brief`, live `transcript.jsonl` steps, and
+  /// board report), running workers appear in [ActivityStrip] as background
+  /// agent [KernelTask]s, and non-brief worker board posts appear in the chat
+  /// as [AgentMessageCard] bubbles (`UserMessageItem(fromAgent: ...)`).
+  void applySwarm(
+    SwarmSnapshot snapshot, {
+    bool createMissingWorkers = true,
+    bool emitBoardMessages = true,
+    Set<String>? skipMissingWorkers,
+  }) {
+    final now = DateTime.now();
+    final activeWorkerIds = <String>{};
+    var tasksChanged = false;
+
+    // Group non-brief messages by sender so each worker's subagent view shows
+    // its board reports cleanly.
+    final postsByMember = <String, List<SwarmMessage>>{};
+    for (final msg in snapshot.messages) {
+      if (msg.isBrief || msg.text.trim().isEmpty) continue;
+      (postsByMember[msg.agent] ??= []).add(msg);
+    }
+
+    for (final member in snapshot.members) {
+      if (member.role == SwarmMemberRole.coordinator) continue;
+      final workerId = '$swarmWorkerPrefix${member.name}';
+      final existing = _agents[workerId];
+      if (existing == null) {
+        if (!createMissingWorkers) continue;
+        if (skipMissingWorkers != null &&
+            skipMissingWorkers.contains(workerId)) {
+          continue;
+        }
+        if (!replaying &&
+            _swarmHistoryWorkers.contains(member.name) &&
+            member.status != SwarmMemberStatus.working) {
+          continue;
+        }
+      }
+      final status = switch (member.status) {
+        SwarmMemberStatus.working when !replaying => CommandStatus.running,
+        _ when member.failure != null && !member.isKilled =>
+          CommandStatus.failed,
+        _ => CommandStatus.succeeded,
+      };
+      final startedAt = _swarmStartedAt[workerId] ??=
+          existing?.item.startedAt ?? now;
+      final duration = status == CommandStatus.running
+          ? null
+          : existing?.item.duration ??
+                (replaying ? null : now.difference(startedAt));
+
+      final posts = postsByMember[member.name] ?? const <SwarmMessage>[];
+      final latestPost = posts.lastOrNull?.text.trim();
+      final result = switch (status) {
+        CommandStatus.failed => member.failure ?? latestPost,
+        CommandStatus.succeeded => latestPost ?? existing?.item.result,
+        CommandStatus.running => existing?.item.result,
+      };
+
+      final agent = _agents[workerId] ??= _Agent(
+        AgentItem(
+          description: '@${member.name}',
+          id: workerId,
+          agentType: 'Swarm',
+          prompt: member.brief,
+          status: status,
+          startedAt: replaying ? null : startedAt,
+          background: true,
+        ),
+      );
+
+      // Rebuild the worker's child items from its transcript.jsonl steps using
+      // BaoCode's native item types (ThinkingItem, ToolCallItem, TerminalItem,
+      // AssistantTextItem, NoticeItem) plus incoming board messages.
+      agent.children.clear();
+      for (final msg in snapshot.messages) {
+        if (msg.isBrief ||
+            msg.agent == member.name ||
+            msg.text.trim().isEmpty) {
+          continue;
+        }
+        if (msg.mentions.contains(member.name) || msg.isAll) {
+          agent.children['incoming:${msg.seq}'] = UserMessageItem(
+            text: msg.text.trim(),
+            sentAt: msg.timestamp,
+            fromAgent: '@${msg.agent}',
+          );
+        }
+      }
+      for (final (i, step) in member.steps.indexed) {
+        final stepKey = 'step:${step.index}:$i';
+        final live =
+            status == CommandStatus.running && i == member.steps.length - 1;
+        agent.children[stepKey] = _swarmStepToChatItem(step, live: live);
+      }
+      // Include earlier board posts in children when the worker posted more
+      // than once (the latest post is shown as `result`).
+      if (posts.length > 1) {
+        for (final post in posts.take(posts.length - 1)) {
+          agent.children['post:${post.seq}'] = AssistantTextItem(
+            post.text.trim(),
+            at: post.timestamp,
+          );
+        }
+      }
+
+      agent.item = agent.item.copyWith(
+        description: '@${member.name}',
+        agentType: 'Swarm',
+        prompt: existing?.item.prompt ?? member.brief,
+        status: status,
+        model: _ownModelOf(member.model) ?? existing?.item.model,
+        toolUses: member.stepsCount > 0 ? member.stepsCount : null,
+        tokens: member.totalTokens > 0 ? member.totalTokens : null,
+        activity: member.currentActivity,
+        duration: duration,
+        result: result,
+        background: true,
+      );
+      _putAgent(workerId);
+
+      // Sync running workers into ActivityStrip via native KernelTask.
+      if (!replaying && status == CommandStatus.running) {
+        activeWorkerIds.add(workerId);
+        final prev = _tasks[workerId];
+        if (prev == null || prev.status != CommandStatus.running) {
+          _tasks[workerId] = KernelTask(
+            id: workerId,
+            kind: KernelTaskKind.agent,
+            description: '@${member.name}',
+            status: CommandStatus.running,
+            startedAt: startedAt,
+            toolUseId: workerId,
+            background: true,
+          );
+          tasksChanged = true;
+        }
+      } else if (_tasks[workerId] case final prev?
+          when prev.status == CommandStatus.running) {
+        _tasks[workerId] = prev.copyWith(status: status);
+        tasksChanged = true;
+      }
+    }
+
+    // Settle any swarm worker tasks no longer reported as working.
+    for (final MapEntry(:key, :value) in [..._tasks.entries]) {
+      if (!isSwarmWorkerId(key) || value.status != CommandStatus.running) {
+        continue;
+      }
+      if (!activeWorkerIds.contains(key)) {
+        _tasks[key] = value.copyWith(status: CommandStatus.succeeded);
+        tasksChanged = true;
+      }
+    }
+    if (tasksChanged) _reportTasks();
+
+    // Surface non-brief worker board posts in the main conversation as native
+    // AgentMessageCard bubbles.
+    if (emitBoardMessages) {
+      for (final msg in snapshot.messages) {
+        if (msg.isBrief ||
+            msg.agent == 'coordinator' ||
+            msg.text.trim().isEmpty) {
+          continue;
+        }
+        if (!replaying &&
+            msg.seq <= _swarmHistoryMaxSeq &&
+            !_emittedSwarmMsgSeqs.contains(msg.seq)) {
+          continue;
+        }
+        emitSwarmMessage(snapshot.swarmId, msg);
+      }
+    }
+  }
+
+  /// Populates a subagent's [AgentItem] card (created by an `Agent` or `Task`
+  /// tool call) with parsed `transcript.jsonl` steps from Antigravity.
+  ///
+  /// Existing non-`substep:` children are preserved, and calls with an unknown
+  /// [toolUseId] or empty [steps] are ignored.
+  void applySubagentTranscript(String toolUseId, List<SwarmWorkerStep> steps) {
+    final agent = _agents[toolUseId];
+    if (agent == null || steps.isEmpty) return;
+    agent.children.removeWhere((key, _) => key.startsWith('substep:'));
+    var toolUses = 0;
+    var tokens = 0;
+    final isRunning = agent.item.status == CommandStatus.running;
+    for (final (i, step) in steps.indexed) {
+      final live = isRunning && i == steps.length - 1;
+      agent.children['substep:${step.index}:$i'] = _swarmStepToChatItem(
+        step,
+        live: live,
+      );
+      if (step.kind == 'tool') toolUses++;
+      tokens += step.inputTokens + step.outputTokens;
+    }
+    agent.item = agent.item.copyWith(
+      toolUses: toolUses > 0 ? toolUses : null,
+      tokens: tokens > 0 ? tokens : null,
+    );
+    _putAgent(toolUseId);
+  }
+
+  static ChatItem _swarmStepToChatItem(
+    SwarmWorkerStep step, {
+    bool live = false,
+  }) {
+    final toolStatus = step.isError ? ToolStatus.failed : ToolStatus.succeeded;
+    switch (step.kind) {
+      case 'thought':
+        return ThinkingItem(
+          text: step.detail ?? step.title,
+          seconds: live ? null : 0,
+          tokens: 0,
+        );
+      case 'reply':
+        return AssistantTextItem(step.detail ?? step.title);
+      case 'error':
+        return NoticeItem(NoticeKind.error, step.detail ?? step.title);
+      case 'tool':
+        switch (step.toolName) {
+          case 'read_file':
+            return ToolCallItem(
+              kind: ToolKind.read,
+              target: step.target ?? step.title,
+              path: step.path,
+              detail: step.range,
+              status: toolStatus,
+              output: step.detail,
+            );
+          case 'edit_file' || 'write_file':
+            return ToolCallItem(
+              kind: ToolKind.edit,
+              target: step.target ?? step.title,
+              path: step.path,
+              status: toolStatus,
+              output: step.detail,
+            );
+          case 'grep_search' || 'find_by_name' || 'list_dir':
+            return ToolCallItem(
+              kind: ToolKind.search,
+              target: step.target ?? step.title,
+              path: step.path,
+              status: toolStatus,
+              output: step.detail,
+            );
+          case 'run_command':
+            final cmd = step.target ?? step.title;
+            return TerminalItem(
+              command: cmd,
+              description: step.title == cmd ? null : step.title,
+              output: step.detail ?? '',
+              status: step.isError
+                  ? CommandStatus.failed
+                  : CommandStatus.succeeded,
+            );
+          case 'post_message' || 'send_message':
+            return ToolCallItem(
+              kind: ToolKind.message,
+              label: 'Sent message',
+              target: step.target ?? '',
+              status: toolStatus,
+              output: step.detail,
+            );
+          default:
+            return ToolCallItem(
+              kind: ToolKind.other,
+              label: step.title,
+              target: step.target ?? '',
+              status: toolStatus,
+              output: step.detail,
+            );
+        }
+      default:
+        return ToolCallItem(
+          kind: ToolKind.other,
+          label: step.title,
+          target: step.target ?? '',
+          status: toolStatus,
+          output: step.detail,
+        );
+    }
+  }
+
+  static List<({String name, String? prompt})> _swarmAddedWorkers(
+    Map<String, Object?> input,
+  ) {
+    final name = _string(input['name'])?.trim();
+    if (name == null || name.isEmpty) return const [];
+    final brief = _string(input['brief'])?.trim();
+    final tasks = input['tasks'];
+    if (tasks is List && tasks.isNotEmpty) {
+      return [
+        for (var i = 0; i < tasks.length; i++)
+          (
+            name: '$name-${i + 1}',
+            prompt: [
+              '${tasks[i]}'.trim(),
+              if (brief != null && brief.isNotEmpty) brief,
+            ].where((s) => s.isNotEmpty).join('\n\n'),
+          ),
+      ];
+    }
+    final count = input['n'];
+    if (count is num && count.toInt() > 1) {
+      return [
+        for (var i = 1; i <= count.toInt(); i++)
+          (name: '$name-$i', prompt: brief),
+      ];
+    }
+    return [(name: name, prompt: brief)];
+  }
 
   /// What a workflow's card says it is: the workflow's name, else its
   /// script's `meta` description.
@@ -2224,24 +3666,46 @@ class ClaudeTranslator {
 
   static String? _string(Object? value) => value is String ? value : null;
 
-  /// A background subagent stopped, as the CLI tells its agent: how, and
-  /// its report.
+  /// A background subagent or shell command stopped, as the CLI/ACP tells its
+  /// agent: how, and its report. Updates the originating card in place.
   void _agentNotified(String notification) {
-    final id = _agentCard(
-      _tag(notification, 'task-id'),
-      _tag(notification, 'tool-use-id'),
-    );
-    final agent = id == null ? null : _agents[id];
-    if (agent == null) return;
+    final taskId = _tag(notification, 'task-id');
+    final toolUseId = _tag(notification, 'tool-use-id');
     final status = _taskStatus(_tag(notification, 'status'));
     final failed = status == CommandStatus.failed;
-    agent.item = agent.item.copyWith(
-      status: status,
-      result:
-          _tag(notification, 'result')?.trim() ??
-          (failed ? _tag(notification, 'summary') : null),
-    );
-    _putAgent(id!);
+    final id = _agentCard(taskId, toolUseId);
+    final agent = id == null ? null : _agents[id];
+    if (agent != null) {
+      agent.item = agent.item.copyWith(
+        status: status,
+        result:
+            _tag(notification, 'result')?.trim() ??
+            (failed ? _tag(notification, 'summary') : null),
+      );
+      _putAgent(id!);
+      return;
+    }
+    if (toolUseId != null) {
+      final tool = _tools[toolUseId];
+      if (tool != null && tool.name == 'Bash') {
+        final output =
+            _tag(notification, 'result')?.trim() ??
+            _tag(notification, 'summary')?.trim() ??
+            '';
+        _put(
+          toolUseId,
+          TerminalItem(
+            command: _string(tool.input['command']) ?? '',
+            description: _string(tool.input['description']),
+            output: _tail(output),
+            status: status ?? CommandStatus.succeeded,
+            background: true,
+            startedAt: tool.startedAt,
+          ),
+          parent: tool.parent,
+        );
+      }
+    }
   }
 
   // --- Goal ------------------------------------------------------------------------
@@ -2297,6 +3761,40 @@ class ClaudeTranslator {
     ),
     null => null,
   };
+
+  /// A teammate's message as Claude Code Agent Teams delivers it
+  /// (`<teammate-message teammate_id="…" ...>...</teammate-message>`).
+  static final _teammateMessage = RegExp(
+    r'<teammate-message\b([^>]*)>([\s\S]*?)</teammate-message>',
+  );
+  static final _teammateIdAttr = RegExp(r'\bteammate_id="([^"]*)"');
+
+  /// Extracts non-protocol teammate messages from [text] (skipping JSON
+  /// control payloads such as `idle_notification` or `shutdown_approved`).
+  static List<({String from, String text})> teammateMessages(String text) {
+    final result = <({String from, String text})>[];
+    for (final match in _teammateMessage.allMatches(text)) {
+      final attrs = match[1] ?? '';
+      final body = (match[2] ?? '').trim();
+      if (body.isEmpty || _isTeammateProtocolJson(body)) continue;
+      final from = _teammateIdAttr.firstMatch(attrs)?[1]?.trim();
+      result.add((
+        from: from != null && from.isNotEmpty ? from : 'teammate',
+        text: body,
+      ));
+    }
+    return result;
+  }
+
+  static bool _isTeammateProtocolJson(String body) {
+    if (!body.startsWith('{') || !body.endsWith('}')) return false;
+    try {
+      final decoded = jsonDecode(body);
+      return decoded is Map && decoded['type'] is String;
+    } on FormatException {
+      return false;
+    }
+  }
 
   static String? _tag(String text, String tag) {
     final start = text.indexOf('<$tag>');
@@ -2368,6 +3866,20 @@ class ClaudeTranslator {
   static String? _short(String text) {
     if (text.isEmpty) return null;
     return text.length > 2000 ? '${text.substring(0, 2000)}…' : text;
+  }
+
+  /// A web search's output shortened as [_short], but its `Links: [...]`
+  /// line kept whole however long: the sites' icons are read from it, and
+  /// fifteen results with redirect URLs run past 2000 characters.
+  static String? _searchOutput(String text) {
+    if (text.isEmpty) return null;
+    if (text.length <= 2000) return text;
+    final lines = text.split('\n');
+    final at = lines.indexWhere((line) => line.startsWith('Links:'));
+    if (at < 0) return _short(text);
+    final links = lines[at];
+    final rest = _short([...lines.take(at), ...lines.skip(at + 1)].join('\n'));
+    return rest == null ? links : '$rest\n$links';
   }
 
   /// The end of a long output, where errors are.

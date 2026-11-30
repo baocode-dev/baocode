@@ -309,6 +309,109 @@ void main() {
     expect(workedOn(stopped), isNull);
   });
 
+  test('a turn finished normally marks its trailing answer as finalReply; '
+      'an interrupted turn does not (#709)', () {
+    final normal = Transcript()
+      ..apply(const TurnStarted(1, 'u1'))
+      ..apply(const ItemUpserted(2, 'u1', UserMessageItem(text: 'hi')))
+      ..apply(const ItemUpserted(3, 'w1', AssistantTextItem('Working...')))
+      ..apply(
+        const ItemUpserted(
+          4,
+          't1',
+          ToolCallItem(kind: ToolKind.read, target: 'a.dart'),
+        ),
+      )
+      ..apply(const ItemUpserted(5, 'a1', AssistantTextItem('Summary reply.')))
+      ..apply(const TurnEnded(6, 'u1', worked: Duration(seconds: 12)));
+    expect((normal.itemAt(1) as AssistantTextItem).finalReply, isFalse);
+    expect((normal.itemAt(3) as AssistantTextItem).finalReply, isTrue);
+
+    final stopped = Transcript()
+      ..apply(const TurnStarted(1, 'u2'))
+      ..apply(const ItemUpserted(2, 'u2', UserMessageItem(text: 'hi')))
+      ..apply(const ItemUpserted(3, 'a2', AssistantTextItem('Partial')))
+      ..apply(
+        const TurnEnded(
+          4,
+          'u2',
+          interrupted: true,
+          worked: Duration(seconds: 5),
+        ),
+      );
+    expect((stopped.itemAt(1) as AssistantTextItem).finalReply, isFalse);
+  });
+
+  test('an unprompted turn records worked, usage, and finishedAt on its '
+      'trailing assistant reply without touching earlier turns', () {
+    final firstAt = DateTime(2026, 11, 30, 10, 11);
+    final followUpAt = DateTime(2026, 11, 30, 10, 25);
+    const followUpUsage = TurnUsage(
+      inputTokens: 12000,
+      outputTokens: 450,
+      tokensPerSecond: 81.5,
+      costUsd: 0.042,
+    );
+    final transcript = Transcript()
+      ..apply(const TurnStarted(1, 'u1'))
+      ..apply(const ItemUpserted(2, 'u1', UserMessageItem(text: 'build')))
+      ..apply(
+        ItemUpserted(3, 'a1', AssistantTextItem('Initial reply', at: firstAt)),
+      )
+      ..apply(
+        TurnEnded(
+          4,
+          'u1',
+          worked: const Duration(minutes: 2),
+          finishedAt: firstAt,
+        ),
+      )
+      ..apply(const TurnStarted(5, 'own:5', unprompted: true))
+      ..apply(
+        const ItemUpserted(
+          6,
+          't1',
+          ToolCallItem(kind: ToolKind.command, target: 'get links'),
+        ),
+      )
+      ..apply(const ItemUpserted(7, 'a2', AssistantTextItem('Download links')))
+      ..apply(
+        TurnEnded(
+          8,
+          'own:5',
+          worked: const Duration(seconds: 18),
+          usage: followUpUsage,
+          finishedAt: followUpAt,
+        ),
+      );
+
+    final firstReply = transcript.itemAt(1) as AssistantTextItem;
+    expect(firstReply.worked, isNull);
+    expect(firstReply.usage, isNull);
+
+    final followUp = transcript.itemAt(3) as AssistantTextItem;
+    expect(followUp.finalReply, isTrue);
+    expect(followUp.worked, const Duration(seconds: 18));
+    expect(followUp.usage?.tokensPerSecond, 81.5);
+    expect(followUp.usage?.costUsd, 0.042);
+    expect(followUp.at, followUpAt);
+
+    // An unprompted turn that produced no assistant prose leaves the earlier
+    // reply's stats untouched.
+    transcript
+      ..apply(const TurnStarted(9, 'own:9', unprompted: true))
+      ..apply(
+        const ItemUpserted(
+          10,
+          't2',
+          ToolCallItem(kind: ToolKind.read, target: 'log.txt'),
+        ),
+      )
+      ..apply(const TurnEnded(11, 'own:9', worked: Duration(seconds: 3)));
+    final unchanged = transcript.itemAt(3) as AssistantTextItem;
+    expect(unchanged.worked, const Duration(seconds: 18));
+  });
+
   test('tasks are replaced whole', () {
     final started = DateTime(2026);
     final transcript = Transcript()

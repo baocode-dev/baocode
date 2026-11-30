@@ -122,16 +122,27 @@ class StepFolds {
         if (items[i] case UserMessageItem(queued: false)) i,
     ];
     for (var t = 0; t < prompts.length; t++) {
-      // The turn under way, and any queued after it, are not done.
-      if (live && t == prompts.length - 1) break;
       final prompt = prompts[t];
       final message = items[prompt] as UserMessageItem;
       final worked = message.worked;
-      if (worked == null) continue;
       var last = t + 1 < prompts.length ? prompts[t + 1] - 1 : count - 1;
-      while (last > prompt && items[last] is UserMessageItem) {
+      while (last > prompt &&
+          (items[last] is UserMessageItem ||
+              items[last] is LiveStatusItem ||
+              _isDivider(items[last]))) {
         last--;
       }
+      // If a finished reply was already delivered to the user before later
+      // unprompted work (e.g. a queued teammate message or background task
+      // notification), end this turn at that reply so later work never folds
+      // the completed summary back into the turn's work.
+      final replyEnd = _firstFinalReplyEnd(items, prompt, last);
+      // The turn under way, and any queued after it, are not done — unless
+      // its own finished reply already landed and later unprompted work is
+      // what is currently live.
+      if (live && t == prompts.length - 1 && replyEnd == null) break;
+      if (worked == null) continue;
+      if (replyEnd != null) last = replyEnd;
       // Ending in thoughts, it ends at the row they show in.
       if (last > prompt) turnEnds[thoughtOf[last] ?? last] = prompt;
       if (last <= prompt) continue;
@@ -288,10 +299,44 @@ bool isQuickStep(ChatItem item) => switch (item) {
   _ => false,
 };
 
+/// Index of the last item of the first finished reply in `(prompt, last]`,
+/// or null if none is marked [AssistantTextItem.finalReply].
+///
+/// Consecutive assistant text items (with only thoughts between them) remain
+/// part of that reply; any intervening step (tool call, subagent, edit, etc.)
+/// ends it so later unprompted work does not fold the finished reply.
+int? _firstFinalReplyEnd(List<ChatItem> items, int prompt, int last) {
+  int? first;
+  for (var i = prompt + 1; i <= last; i++) {
+    if (items[i] case AssistantTextItem(finalReply: true)) {
+      first = i;
+      break;
+    }
+  }
+  if (first == null) return null;
+  var end = first;
+  for (var i = first + 1; i <= last; i++) {
+    if (items[i] case AssistantTextItem(worked: null)) {
+      end = i;
+    } else if (items[i] is! ThinkingItem) {
+      break;
+    }
+  }
+  return end;
+}
+
+/// Whether [item] is a conversation divider (a kernel handoff or compaction
+/// boundary) rather than part of a turn's output.
+bool _isDivider(ChatItem item) => switch (item) {
+  KernelSwitchItem() || NoticeItem(kind: NoticeKind.compaction) => true,
+  _ => false,
+};
+
 /// Whether [item] shows though its turn's work is folded: pictures an
 /// image model made, which are what the user asked for; questions the user
 /// answered, and what they said.
 bool standsOutOfWork(ChatItem item) => switch (item) {
+  KernelSwitchItem() || NoticeItem(kind: NoticeKind.compaction) => true,
   ToolCallItem(kind: ToolKind.image, :final status, :final images) =>
     status == ToolStatus.succeeded && images.isNotEmpty,
   ToolCallItem(kind: ToolKind.question, :final status) =>
@@ -333,24 +378,30 @@ enum StepAction { read, search, list, fetch, run, browse, use }
 
 /// The steps of a run, counted by what they did.
 class StepTally {
-  StepTally(Iterable<ChatItem> items) {
+  StepTally([Iterable<ChatItem> items = const []]) {
     for (final item in items) {
-      final action = switch (item) {
-        ToolCallItem(:final kind) => switch (kind) {
-          ToolKind.read => StepAction.read,
-          ToolKind.grep || ToolKind.search => StepAction.search,
-          ToolKind.listDir => StepAction.list,
-          ToolKind.web => StepAction.fetch,
-          ToolKind.command => StepAction.run,
-          ToolKind.browser => StepAction.browse,
-          _ => StepAction.use,
-        },
-        TerminalItem(:final command) => commandAction(command),
-        _ => null,
-      };
-      if (action != null) counts[action] = (counts[action] ?? 0) + 1;
-      if (item case ThinkingItem(:final seconds?)) thought += seconds;
+      add(item);
     }
+  }
+
+  /// Counts [item] when it is a quick step.
+  void add(ChatItem item) {
+    if (!isQuickStep(item)) return;
+    final action = switch (item) {
+      ToolCallItem(:final kind) => switch (kind) {
+        ToolKind.read => StepAction.read,
+        ToolKind.grep || ToolKind.search => StepAction.search,
+        ToolKind.listDir => StepAction.list,
+        ToolKind.web => StepAction.fetch,
+        ToolKind.command => StepAction.run,
+        ToolKind.browser => StepAction.browse,
+        _ => StepAction.use,
+      },
+      TerminalItem(:final command) => commandAction(command),
+      _ => null,
+    };
+    if (action != null) counts[action] = (counts[action] ?? 0) + 1;
+    if (item case ThinkingItem(:final seconds?)) thought += seconds;
   }
 
   /// By action, in the order the line says them.
@@ -358,6 +409,9 @@ class StepTally {
 
   /// Seconds spent thinking, all thoughts together.
   int thought = 0;
+
+  /// Whether nothing was counted.
+  bool get isEmpty => counts.isEmpty && thought == 0;
 }
 
 /// What a shell command does, as far as its words tell: one that only

@@ -51,7 +51,7 @@ const release = {
 };
 
 // The site's own pages, each at /<page> and /zh/<page>.
-const PAGES = ["download", "changelog", "upstreams", "push", "browser-privacy", "mobile-privacy"];
+const PAGES = ["download", "changelog", "upstreams", "push", "sponsor", "browser-privacy", "mobile-privacy"];
 
 function make(lang) {
   const dict = words[lang];

@@ -31,6 +31,7 @@ import 'package:path/path.dart' as p;
 
 import '../../settings/user_settings.dart';
 import '../../theme/code_font.dart';
+import '../../theme/linux_code_fonts.dart';
 import 'pty.dart';
 import 'shell_integration/shell_integration.dart';
 import 'shell_integration/shell_integration_injection.dart';
@@ -210,12 +211,15 @@ class TerminalInstance extends ChangeNotifier {
     );
     _colorTheme.addListener(_updateTheme);
     CodeFont.families.addListener(_updateFont);
+    LinuxCodeFonts.resolved.addListener(_updateFont);
     source = TerminalCoreSource(terminal, decorationService: decorations);
     clipboard = TerminalClipboard(
       selection: selection,
       coreService: terminal.coreService,
       optionsService: terminal.optionsService,
+      copyOnSelection: TerminalCopyOnSelection.on.value,
     );
+    TerminalCopyOnSelection.on.addListener(_updateCopyOnSelection);
     mouse = TerminalMouse(
       bufferService: terminal.bufferService,
       coreService: terminal.coreService,
@@ -458,6 +462,10 @@ class TerminalInstance extends ChangeNotifier {
   /// remeasure terminal cells.
   void _updateFont() {
     xterm.options.fontFamily = vscodeTerminalFontFamily();
+  }
+
+  void _updateCopyOnSelection() {
+    clipboard.copyOnSelection = TerminalCopyOnSelection.on.value;
   }
 
   /// The find widget's theme listener, with `_updateFindColors`' new colors.
@@ -830,6 +838,8 @@ class TerminalInstance extends ChangeNotifier {
     _disposed = true;
     _colorTheme.removeListener(_updateTheme);
     CodeFont.families.removeListener(_updateFont);
+    LinuxCodeFonts.resolved.removeListener(_updateFont);
+    TerminalCopyOnSelection.on.removeListener(_updateCopyOnSelection);
     if (!_exited) _pty?.kill();
     unawaited(_printing?.cancel());
     unawaited(_output.close());

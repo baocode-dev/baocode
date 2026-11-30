@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 2.0.4+37
+version: 2.0.11+44
 
 environment:
   sdk: ^3.13.4
@@ -33,6 +33,7 @@ workspace:
   - packages/bao_pty
   - packages/bao_remote
   - packages/bao_sampler
+  - packages/bao_screen
   - packages/bao_websearch
   - packages/bao_xterm
 
@@ -55,6 +56,8 @@ dependencies:
     path: packages/bao_remote
   bao_sampler:
     path: packages/bao_sampler
+  bao_screen:
+    path: packages/bao_screen
   bao_websearch:
     path: packages/bao_websearch
   bao_xterm:
@@ -126,6 +129,9 @@ flutter:
     # Models' and their makers' logos, in one color (lib/icons/brand_logos.dart;
     # each says where it is from).
     - assets/model_icons/
+    # Antigravity's own logo, in its colors (antigravity.google's
+    # assets/image/antigravity-logo.png; lib/models/model_icons.dart).
+    - assets/provider_logos/
     # The app's icon (macos/Runner/Assets.xcassets' 128 px one), for About.
     - assets/branding/
     # Built-in keymaps: VS Code keymap extensions' keybindings (lib/keybindings/keymap.dart).
@@ -136,6 +142,8 @@ flutter:
     # Emojibase's emoji, for project icons (tool/generate_emoji.mjs).
     - assets/emoji/
     - assets/network/
+    # The demo conversation new users first see (tool/welcome_demo/export_test.dart).
+    - assets/welcome/
     # VS Code TextMate grammars and color themes (tool/generate_textmate_assets.mjs).
 
   # VS Code's icon font (tool/generate_codicons.mjs; lib/theme/codicons.dart).

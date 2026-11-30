@@ -251,30 +251,39 @@ abstract final class ChatCodec {
       'worked': ?item.worked?.inMilliseconds,
       if (item.stopped) 'stopped': true,
       'at': ?item.sentAt?.millisecondsSinceEpoch,
+      'finishedAt': ?item.finishedAt?.millisecondsSinceEpoch,
       'agent': ?item.fromAgent,
       'agentSession': ?switch (item.fromSession) {
         final id? => session(id),
         null => null,
       },
-      if (item.usage case final usage?)
-        'usage': {
-          'in': ?usage.inputTokens,
-          'out': ?usage.outputTokens,
-          'speed': ?usage.tokensPerSecond,
-          'cost': ?usage.costUsd,
-        },
+      if (item.usage case final usage?) 'usage': _encodeUsage(usage),
     },
     // Without the suggestions in it: a phone's app before them would show
     // their tags.
-    AssistantTextItem(:final text, :final suggestions) => {
-      't': 'text',
-      'text': text,
-      if (suggestions.isNotEmpty) 'suggest': suggestions,
-    },
+    AssistantTextItem(
+      :final text,
+      :final suggestions,
+      :final at,
+      :final finalReply,
+      :final worked,
+      :final usage,
+    ) =>
+      {
+        't': 'text',
+        'text': text,
+        'at': ?at?.millisecondsSinceEpoch,
+        if (suggestions.isNotEmpty) 'suggest': suggestions,
+        if (finalReply) 'final': true,
+        'worked': ?worked?.inMilliseconds,
+        if (usage != null) 'usage': _encodeUsage(usage),
+      },
     ThinkingItem() => {
       't': 'thinking',
       'text': item.text,
-      'tokens': item.tokens,
+      // While streaming, tokens ticks alongside text and would defeat
+      // LinkSessionSlimmer's single-string append patch on every chunk.
+      'tokens': item.streaming ? 0 : item.tokens,
       'seconds': ?item.seconds,
       'startedAt': ?item.startedAt?.millisecondsSinceEpoch,
     },
@@ -306,6 +315,16 @@ abstract final class ChatCodec {
           'action': ?(item.input['action'] as String?),
           if (item.input['url'] != null) 'url': true,
         },
+      // Todo items written by TodoWrite, for the phone's badges and list.
+      if (item.kind == ToolKind.todo && item.input['todos'] is List)
+        'todos': [
+          for (final todo in item.input['todos'] as List)
+            if (todo is Map)
+              {
+                'content': '${todo['content'] ?? ''}',
+                'status': '${todo['status'] ?? 'pending'}',
+              },
+        ],
       // The pictures it returned (an image model's, a file read), but for
       // a failed call's.
       if (item.images.isNotEmpty && item.status != ToolStatus.failed)
@@ -357,6 +376,13 @@ abstract final class ChatCodec {
           'window': ?compaction.window,
         },
     },
+    KernelSwitchItem() => {
+      't': 'kernel_switch',
+      'from': item.fromKernel,
+      'to': item.toKernel,
+      'fromName': ?item.fromName,
+      'toName': ?item.toName,
+    },
     PlanItem() => {
       't': 'plan',
       'path': item.path,
@@ -396,6 +422,7 @@ abstract final class ChatCodec {
       'startedAt': ?item.startedAt?.millisecondsSinceEpoch,
       'tokens': ?item.output?.tokens,
       'speed': ?item.output?.tokensPerSecond,
+      'estimatedSpeed': ?item.output?.estimatedTokensPerSecond,
     },
   };
 
@@ -424,23 +451,20 @@ abstract final class ChatCodec {
         worked: duration('worked'),
         stopped: json['stopped'] == true,
         sentAt: time('at'),
+        finishedAt: time('finishedAt'),
         fromAgent: json['agent'] as String?,
         fromSession: json['agentSession'] as String?,
-        usage: switch (json['usage']) {
-          final Map<String, Object?> usage => TurnUsage(
-            inputTokens: (usage['in'] as num?)?.toInt(),
-            outputTokens: (usage['out'] as num?)?.toInt(),
-            tokensPerSecond: (usage['speed'] as num?)?.toDouble(),
-            costUsd: (usage['cost'] as num?)?.toDouble(),
-          ),
-          _ => null,
-        },
+        usage: _decodeUsage(json['usage']),
       ),
       'text' => AssistantTextItem(
         ReplySuggestions.write(text('text'), [
           for (final said in json['suggest'] as List? ?? const [])
             if (said is String) said,
         ]),
+        at: time('at'),
+        finalReply: json['final'] == true,
+        worked: duration('worked'),
+        usage: _decodeUsage(json['usage']),
       ),
       'thinking' => ThinkingItem(
         text: text('text'),
@@ -460,6 +484,16 @@ abstract final class ChatCodec {
         tool: optional('tool'),
         images: _decodeImages(json['images']),
         input: switch ((json['making'], json['browse'])) {
+          _ when json['todos'] is List => {
+            'todos': [
+              for (final todo in json['todos'] as List)
+                if (todo is Map)
+                  {
+                    'content': '${todo['content'] ?? ''}',
+                    'status': '${todo['status'] ?? 'pending'}',
+                  },
+            ],
+          },
           _ when json['sticker'] is String => {'sticker': json['sticker']},
           _ when json['url'] is String => {'url': json['url']},
           _ when json['sent'] is String => {
@@ -514,6 +548,12 @@ abstract final class ChatCodec {
           _ => null,
         },
       ),
+      'kernel_switch' => KernelSwitchItem(
+        fromKernel: text('from'),
+        toKernel: text('to'),
+        fromName: optional('fromName'),
+        toName: optional('toName'),
+      ),
       'plan' => PlanItem(
         path: text('path'),
         round: number('round') ?? 1,
@@ -552,6 +592,8 @@ abstract final class ChatCodec {
           final num tokens => TurnOutput(
             tokens: tokens.toInt(),
             tokensPerSecond: (json['speed'] as num?)?.toDouble(),
+            estimatedTokensPerSecond: (json['estimatedSpeed'] as num?)
+                ?.toDouble(),
           ),
           _ => null,
         },
@@ -580,6 +622,23 @@ abstract final class ChatCodec {
           number: (image['n'] as num?)?.toInt(),
         ),
   ];
+
+  static Map<String, Object?> _encodeUsage(TurnUsage usage) => {
+    'in': ?usage.inputTokens,
+    'out': ?usage.outputTokens,
+    'speed': ?usage.tokensPerSecond,
+    'cost': ?usage.costUsd,
+  };
+
+  static TurnUsage? _decodeUsage(Object? raw) => switch (raw) {
+    final Map<String, Object?> usage => TurnUsage(
+      inputTokens: (usage['in'] as num?)?.toInt(),
+      outputTokens: (usage['out'] as num?)?.toInt(),
+      tokensPerSecond: (usage['speed'] as num?)?.toDouble(),
+      costUsd: (usage['cost'] as num?)?.toDouble(),
+    ),
+    _ => null,
+  };
 
   static String _same(String id) => id;
 

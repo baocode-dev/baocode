@@ -751,6 +751,7 @@ class AgentSidePanelView extends StatelessWidget {
                 watch: watchDirectory,
               ),
               root: explorer.root,
+              roots: roots,
               titleBorder: _titleBorder,
               background: AppColors.code,
               titleActions: [
@@ -832,6 +833,9 @@ class AgentSidePanelView extends StatelessWidget {
                               panel.open(session, FileOpenRequest(path)),
                           // A paste, rename or delete that failed.
                           onError: (error) => _showFileError(context, error),
+                          onOpenInTerminal: terminals == null
+                              ? null
+                              : _openInTerminal,
                         ),
                 ),
               ],
@@ -1091,6 +1095,17 @@ class AgentSidePanelView extends StatelessWidget {
       skipShell: terminalSkipShell,
       onOpenLink: onOpenTerminalLink,
     );
+  }
+
+  /// Open in Terminal, from the files' menu: a terminal started in
+  /// [folder], on the terminal page beside it, focused (as the IDE's
+  /// explorer opens one in its panel).
+  void _openInTerminal(String folder) {
+    final shell = terminals?.create(cwd: folder, activate: false);
+    if (shell == null) return;
+    (terminalHosts ?? _pageHosts).claim(shell, session);
+    panel.openTerminal(session, shell);
+    WidgetsBinding.instance.addPostFrameCallback((_) => shell.focus());
   }
 
   /// The plan the agent wrote, on its own: no list, its tab over it.
@@ -1394,6 +1409,7 @@ class AgentSidePanelView extends StatelessWidget {
     formatter: tab.request.local ? null : formatter,
     // Shown as a file, on this machine (see FileOpenScope.showLocal).
     files: tab.request.local ? _localFiles : files,
+    watchDirectory: tab.request.local ? null : watchDirectory,
     root: tab.request.local ? null : _rootOf(tab.path),
     readBytes: tab.request.local ? readFileBytes : readBytes,
     paths: tab.request.local ? null : paths,

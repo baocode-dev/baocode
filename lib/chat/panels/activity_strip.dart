@@ -39,6 +39,7 @@ class ActivityStrip extends StatefulWidget {
     this.onOpenFile,
     this.fileActions,
     this.onStopTask,
+    this.canStopTask,
     this.onOpenTask,
     this.canOpenTask,
     this.detailOf,
@@ -64,6 +65,7 @@ class ActivityStrip extends StatefulWidget {
 
   /// Stops a running task; null when tasks cannot be stopped.
   final ValueChanged<KernelTask>? onStopTask;
+  final bool Function(KernelTask)? canStopTask;
 
   /// Opens a subagent's conversation or background command's output.
   final ValueChanged<KernelTask>? onOpenTask;
@@ -109,12 +111,12 @@ class _ActivityStripState extends State<ActivityStrip> {
   /// Past this many rows, tasks scroll within the strip.
   static const _maxTaskRows = 4;
 
-  /// Past this many tasks, they fold under a line counting them, as the
-  /// files changed do.
+  /// Past this many tasks, a line counting them comes first, to fold them
+  /// under, as the files changed do; they show till it is clicked.
   static const _maxUnfoldedTasks = 3;
 
   bool _filesExpanded = false;
-  bool _tasksExpanded = false;
+  bool _tasksExpanded = true;
   Timer? _ticker;
 
   /// The files' tree's height as dragged; null for its own.
@@ -297,8 +299,10 @@ class _ActivityStripState extends State<ActivityStrip> {
                             _ => null,
                           },
                           onStop: switch (widget.onStopTask) {
-                            final stop? => () => stop(task),
-                            null => null,
+                            final stop?
+                                when widget.canStopTask?.call(task) ?? true =>
+                              () => stop(task),
+                            _ => null,
                           },
                         ),
                     ],

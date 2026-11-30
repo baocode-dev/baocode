@@ -19,8 +19,14 @@ extension _Branches on IdeGitLogViewState {
   );
 
   /// [ref]'s tip selected in the log; where the log has not loaded it, the
-  /// log of [ref] alone, its tip first.
+  /// log of [ref] alone, its tip first. With Cmd/Ctrl held, toggles [ref]
+  /// in the multi-branch filter.
   void _showRef(IdeGitRepository git, IdeGitRef ref) {
+    final keyboard = HardwareKeyboard.instance;
+    if (keyboard.isMetaPressed || keyboard.isControlPressed) {
+      git.toggleGraphBranch(ref.id);
+      return;
+    }
     final commit = ref.commit;
     if (commit == null) return;
     if (_ids(git).contains(commit)) {
@@ -74,6 +80,10 @@ class _LogBranchHost implements IdeGitBranchHost {
   @override
   void showOnly(IdeGitRepository git, String graphBranch) =>
       git.graphBranch = graphBranch;
+
+  @override
+  void toggleInLog(IdeGitRepository git, String ref) =>
+      git.toggleGraphBranch(ref);
 }
 
 /// The branch tree: a filter over HEAD's branch, the local branches, the
@@ -230,6 +240,7 @@ class _BranchPaneState extends State<_BranchPane> {
     }
     final current =
         ref.kind == IdeGitRefKind.branch && ref.name == git.state?.head.branch;
+    final filtered = git.graphBranches.contains(ref.id);
     final favorite = row.favorite;
     final track = [
       if ((ref.ahead ?? 0) > 0) '↑${ref.ahead}',
@@ -276,8 +287,10 @@ class _BranchPaneState extends State<_BranchPane> {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 12,
-                color: IdeListColors.foreground,
-                fontWeight: current ? FontWeight.w600 : null,
+                color: filtered
+                    ? themeColors['textLink.foreground']
+                    : IdeListColors.foreground,
+                fontWeight: current || filtered ? FontWeight.w600 : null,
               ),
             ),
           ),

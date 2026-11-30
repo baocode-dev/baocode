@@ -1,4 +1,5 @@
 import '../chat/chat_models.dart';
+import '../swarm/swarm_model.dart';
 import 'kernel_types.dart';
 
 /// What a kernel reports, translated from its own protocol by its adapter.
@@ -38,6 +39,7 @@ final class TurnEnded extends KernelEvent {
     this.interrupted = false,
     this.worked,
     this.usage,
+    this.finishedAt,
   });
 
   final String turnId;
@@ -49,6 +51,9 @@ final class TurnEnded extends KernelEvent {
 
   /// What it spent, when known: kept with [worked].
   final TurnUsage? usage;
+
+  /// When the turn finished, when known.
+  final DateTime? finishedAt;
 }
 
 /// Adds the item [id], or replaces it. A [streaming] item is still being
@@ -187,6 +192,13 @@ final class GoalReported extends KernelEvent {
   const GoalReported(super.seq, this.goal);
 
   final KernelGoal? goal;
+}
+
+/// The session's Antigravity native swarm snapshot; null with none.
+final class SwarmReported extends KernelEvent {
+  const SwarmReported(super.seq, this.swarm);
+
+  final SwarmSnapshot? swarm;
 }
 
 final class StatsReported extends KernelEvent {

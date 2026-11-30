@@ -123,8 +123,8 @@ abstract final class UsageFormat {
     return unit ? '$text tok/s' : text;
   }
 
-  static String percent(double ratio, {int digits = 0}) =>
-      '${(ratio * 100).toStringAsFixed(digits)}%';
+  static String percent(double? ratio, {int digits = 0}) =>
+      ratio == null ? '—' : '${(ratio * 100).toStringAsFixed(digits)}%';
 
   /// 840ms · 3.2s · 4m 12s · 2h 5m.
   static String duration(Duration? duration) {

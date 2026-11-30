@@ -1,5 +1,6 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_feed.dart';
@@ -105,13 +106,20 @@ void main() {
   ) async {
     await _pump(tester, _Feed(_turn(worked: const Duration(seconds: 65))));
 
-    expect(_text('Worked for 1m 5s · 1 file +1 -1'), findsOneWidget);
+    expect(
+      _text(
+        'Worked for 1m 5s · 1 file +1 -1 · read 2 files, searched 1 pattern · thought 3s',
+      ),
+      findsOneWidget,
+    );
     expect(_text('Done, fixed.'), findsOneWidget);
     expect(_text('Found it.'), findsNothing);
     expect(_text('main.dart'), findsNothing);
 
-    // Open: its words and edit, its run folded on its own.
+    // Open: its words and edit, its run folded on its own; work line drops
+    // the step tally so it does not repeat the child fold below.
     await _toggle(tester, find.byType(WorkFoldLine));
+    expect(_text('read 2 files'), findsNothing);
     expect(_text('Found it.'), findsOneWidget);
     expect(_text('main.dart'), findsOneWidget);
     expect(_text('b.dart'), findsOneWidget);
@@ -192,7 +200,10 @@ void main() {
       const AssistantTextItem('It was the needle.'),
     ], streaming: false);
     await tester.pump();
-    expect(_text('Worked for 9s'), findsOneWidget);
+    expect(
+      _text('Worked for 9s · read 1 file, searched 1 pattern · thought 2s'),
+      findsOneWidget,
+    );
     expect(_text('needle'), findsOneWidget, reason: 'in the answer only');
     expect(_text('It was the needle.'), findsOneWidget);
     expect(_text('Read 1 file'), findsNothing);
@@ -341,7 +352,165 @@ void main() {
     await tester.pump();
     expect(
       copied,
-      'Fix the bug\nWorked for 1m 5s · 1 file +1 -1\nDone, fixed.',
+      'Fix the bug\nWorked for 1m 5s · 1 file +1 -1 · read 2 files, searched 1 pattern · thought 3s\nDone, fixed.',
     );
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets(
+    'folding an earlier unfolded turn above the cache leaves no blank tail',
+    (tester) async {
+      final longPara = List.filled(
+        6,
+        'A long message body used to push the earlier turn above the cache.',
+      ).join('\n\n');
+      final turn1Work = <ChatItem>[
+        for (var i = 0; i < 10; i++)
+          ToolCallItem(
+            kind: ToolKind.message,
+            target: '@worker-$i',
+            detail: 'step $i',
+          ),
+      ];
+      final turn1Answer = AssistantTextItem(
+        'Turn 1 answer\n\n$longPara\n\n$longPara',
+      );
+      final turn2 = <ChatItem>[
+        UserMessageItem(text: 'Turn 2', worked: const Duration(seconds: 30)),
+        for (var i = 0; i < 12; i++)
+          UserMessageItem(
+            text: 'Worker $i:\n\n$longPara',
+            fromAgent: '@worker-$i',
+          ),
+        for (var i = 0; i < 15; i++)
+          ToolCallItem(
+            kind: ToolKind.message,
+            target: '@mobile-app',
+            detail: 'step $i',
+          ),
+      ];
+      final turn3 = <ChatItem>[
+        UserMessageItem(text: 'Install on phone'),
+        const AssistantTextItem('Started iOS release build'),
+        const ToolCallItem(
+          kind: ToolKind.message,
+          target: '@mobile-app',
+          detail: 'install',
+        ),
+        LiveStatusItem(
+          'Planning next move',
+          whimsical: true,
+          startedAt: DateTime.now(),
+        ),
+      ];
+
+      final feed = _Feed([
+        UserMessageItem(text: 'Turn 1'),
+        ...turn1Work,
+        turn1Answer,
+        const LiveStatusItem('Planning next move', visible: false),
+      ], streaming: true);
+
+      await _pump(tester, feed);
+      final scroll = tester
+          .widget<SuperListView>(find.byType(SuperListView))
+          .controller!;
+
+      // Scroll away from the bottom so Turn 1 stays unfolded when it finishes.
+      scroll.jumpTo(0);
+      await tester.pump();
+
+      final turn1Done = <ChatItem>[
+        UserMessageItem(text: 'Turn 1', worked: const Duration(seconds: 60)),
+        ...turn1Work,
+        turn1Answer,
+      ];
+      feed.update(turn1Done, streaming: false);
+      await tester.pump();
+
+      // Add tall Turn 2 content and scroll near the bottom without reaching it,
+      // measuring everything while Turn 1 remains unfolded above the cache.
+      feed.update([...turn1Done, ...turn2], streaming: false);
+      await tester.pump();
+      for (
+        double y = 400;
+        y < scroll.position.maxScrollExtent - 100;
+        y += 400
+      ) {
+        scroll.jumpTo(y);
+        await tester.pump();
+      }
+      scroll.jumpTo(scroll.position.maxScrollExtent - 100);
+      await tester.pump();
+
+      // Starting Turn 3 clears _unfoldedTurns, removing Turn 1's short work
+      // rows above firstChild while shifting taller rows upward.
+      feed.update([...turn1Done, ...turn2, ...turn3], streaming: true);
+      await tester.pump();
+      await tester.pump();
+
+      final render = tester.renderObject<RenderSliverMultiBoxAdaptor>(
+        find.byType(SuperSliverList),
+      );
+      final last = render.lastChild!;
+      final lastData = last.parentData! as SliverMultiBoxAdaptorParentData;
+      final lastEnd = lastData.layoutOffset! + last.size.height;
+      final scrollExtent = render.geometry!.scrollExtent;
+
+      expect(
+        (scrollExtent - lastEnd).abs(),
+        lessThan(1.0),
+        reason: 'no trailing blank gap between last child and scrollExtent',
+      );
+      expect(_text('Started iOS release build'), findsOneWidget);
+      final listBox = tester.renderObject<RenderBox>(
+        find.byType(SuperListView),
+      );
+      final bottom = tester
+          .getBottomLeft(_text('Started iOS release build'))
+          .dy;
+      expect(
+        bottom,
+        greaterThan(listBox.size.height / 2),
+        reason: 'tail items sit near the bottom, not stranded at the top',
+      );
+    },
+  );
+
+  testWidgets(
+    'a finished summary reply stays visible when a queued teammate follow-up runs (#709)',
+    (tester) async {
+      final feed = _Feed([
+        const UserMessageItem(
+          text: 'Coordinate with teammate',
+          worked: Duration(seconds: 40),
+        ),
+        const ToolCallItem(kind: ToolKind.read, target: 'a.dart'),
+        const ToolCallItem(kind: ToolKind.grep, target: 'foo'),
+        const AssistantTextItem('Initial summary for user.', finalReply: true),
+      ]);
+      await _pump(tester, feed);
+      expect(_text('Worked for 40s'), findsOneWidget);
+      expect(_text('Initial summary for user.'), findsOneWidget);
+
+      // Queued teammate message triggers unprompted follow-up work.
+      feed.update([
+        ...feed.items,
+        const ToolCallItem(kind: ToolKind.message, target: 'researcher'),
+        const LiveStatusItem('Planning next move', visible: false),
+      ], streaming: true);
+      await tester.pump();
+      expect(_text('Worked for 40s'), findsOneWidget);
+      expect(_text('Initial summary for user.'), findsOneWidget);
+
+      // Follow-up reply completes: prior summary must still remain unfolded.
+      feed.update([
+        ...feed.items.take(5),
+        const AssistantTextItem('Replied to teammate.', finalReply: true),
+      ], streaming: false);
+      await tester.pump();
+      expect(_text('Worked for 40s'), findsOneWidget);
+      expect(_text('Initial summary for user.'), findsOneWidget);
+      expect(_text('Replied to teammate.'), findsOneWidget);
+    },
+  );
 }

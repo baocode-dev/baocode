@@ -54,6 +54,39 @@ void main() {
   });
 
   group('webSearchResultSites', () {
+    test('reads the whole entries of a list cut short', () {
+      final links = jsonEncode([
+        {'title': 'A', 'url': 'https://a.example/one'},
+        {'title': 'B', 'url': 'https://b.example/two'},
+        {'title': 'C', 'url': 'https://c.example/three'},
+      ]);
+      final cut = links.substring(0, links.indexOf('c.example') + 3);
+      expect(
+        webSearchResultSites(
+          'Web search results for query: "x"\n\n'
+          'Links: $cut…',
+        ).map((u) => u.host),
+        ['a.example', 'b.example'],
+      );
+    });
+
+    test("skips search engines' own redirect links", () {
+      final output =
+          'Links: ${jsonEncode([
+            {'title': 'Brave', 'url': 'https://search.brave.com/go/v1/AfJz3j'},
+            {'title': '360', 'url': 'https://www.so.com/link?m=eVRDD4IRRT4'},
+            {'title': 'Sogou', 'url': 'https://www.sogou.com/link?url=hedJ'},
+            {'title': 'Bing', 'url': 'https://www.bing.com/ck/a?!&&p=1&u=a1'},
+            {'title': 'DDG', 'url': 'https://duckduckgo.com/l/?uddg=https'},
+            {'title': 'Real', 'url': 'https://en.wikipedia.org/wiki/2026'},
+            {'title': 'Brave itself', 'url': 'https://brave.com/search/'},
+          ])}';
+      expect(webSearchResultSites(output).map((u) => u.host), [
+        'en.wikipedia.org',
+        'brave.com',
+      ]);
+    });
+
     test('parses Results: and Links: JSON lines and deduplicates by host', () {
       final resultsOutput =
           'Search results for "flutter":\n\n'
@@ -173,6 +206,55 @@ void main() {
         FoldWebSiteIcon(Uri.parse('https://pub.dev')),
       ]);
     });
+
+    test('includes browser icon for local/tab actions and site favicons for public URLs', () {
+      expect(
+        foldWebIcons(const [
+          ToolCallItem(
+            kind: ToolKind.browser,
+            tool: 'browser_open',
+            target: 'localhost:3000',
+            input: {'url': 'http://localhost:3000'},
+          ),
+          ToolCallItem(
+            kind: ToolKind.browser,
+            tool: 'browser_click',
+            target: 'Submit',
+          ),
+        ]),
+        [const FoldWebBrowserIcon()],
+      );
+
+      final withSite = foldWebIcons(const [
+        ToolCallItem(
+          kind: ToolKind.browser,
+          tool: 'browser_tabs',
+          target: '',
+        ),
+        ToolCallItem(
+          kind: ToolKind.browser,
+          tool: 'browser_open',
+          target: 'github.com/flutter/flutter',
+          input: {'url': 'https://github.com/flutter/flutter'},
+        ),
+        ToolCallItem(
+          kind: ToolKind.browser,
+          tool: 'browser_snapshot',
+          target: 'Flutter',
+          output: 'Title: Flutter\nURL: https://docs.flutter.dev/ui\nElements:',
+        ),
+        ToolCallItem(
+          kind: ToolKind.browser,
+          tool: 'browser_click',
+          target: 'Docs',
+        ),
+      ]);
+      expect(withSite, [
+        FoldWebSiteIcon(Uri.parse('https://github.com/flutter/flutter')),
+        FoldWebSiteIcon(Uri.parse('https://docs.flutter.dev/ui')),
+      ]);
+      expect((withSite.first as FoldWebSiteIcon).fromBrowser, isTrue);
+    });
   });
 
   group('ToolCallRow web icons', () {
@@ -227,6 +309,54 @@ void main() {
         );
       },
     );
+
+    testWidgets('a site icon stands on a plate picked by how light it is', (
+      tester,
+    ) async {
+      final library = IconLibrary();
+      final dark = (await tester.runAsync(
+        () => library.add(_svgBytes('#000000'), name: 'dark'),
+      ))!;
+      final light = (await tester.runAsync(
+        () => library.add(_svgBytes('#ffffff'), name: 'light'),
+      ))!;
+      final mid = (await tester.runAsync(
+        () => library.add(_svgBytes('#336699'), name: 'mid'),
+      ))!;
+      expect(dark.luminance, isNotNull);
+      expect(dark.luminance, lessThan(0.25));
+      expect(light.luminance, greaterThan(0.75));
+      expect(mid.luminance, inInclusiveRange(0.3, 0.55));
+
+      Future<Color> plateOf(IconImage image) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Center(child: webSiteFaviconBadge(image)),
+          ),
+        );
+        final container = tester.widget<Container>(
+          find
+              .descendant(
+                of: find.byType(Center),
+                matching: find.byType(Container),
+              )
+              .first,
+        );
+        return (container.decoration! as BoxDecoration).color!;
+      }
+
+      final surface = AppColors.conversationSurface.computeLuminance();
+      // A dark mark on a light plate.
+      expect(
+        (await plateOf(dark)).computeLuminance(),
+        greaterThan(surface + 0.2),
+      );
+      // A light mark on a dark one.
+      expect((await plateOf(light)).computeLuminance(), lessThan(surface));
+      // Anything between on the faint plate of the header's badges.
+      expect((await plateOf(mid)).computeLuminance(), closeTo(surface, 0.08));
+    });
 
     testWidgets(
       'WebSearch row shows stacked result site icons when collapsed and hides when expanded',
@@ -382,6 +512,49 @@ void main() {
         ),
         findsNothing,
       );
+    });
+
+    testWidgets('only requests favicons for the first max visible badges', (
+      tester,
+    ) async {
+      final requested = <String>[];
+      SiteIcons.current = SiteIcons(
+        library: IconLibrary(),
+        fetch: (site, _) async {
+          requested.add(site.host);
+          return null;
+        },
+      );
+
+      final webIcons = <FoldWebIcon>[
+        for (var i = 0; i < 10; i++)
+          FoldWebSiteIcon(Uri.parse('https://site$i.example')),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: WorkFoldLine(
+              worked: const Duration(seconds: 20),
+              edits: (files: 0, added: 0, removed: 0),
+              webIcons: webIcons,
+              expanded: false,
+              onToggle: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(requested, [
+        'site0.example',
+        'site1.example',
+        'site2.example',
+        'site3.example',
+        'site4.example',
+      ]);
+      expect(find.text('+5'), findsOneWidget);
     });
   });
 }

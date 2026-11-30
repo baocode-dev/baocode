@@ -44,7 +44,9 @@ class SshPasswords {
   static bool keepable(SshPrompt prompt) {
     final text = prompt.text.toLowerCase();
     return (text.contains('password') || text.contains('passphrase')) &&
-        !RegExp(r'one-time|otp|verification|token|code').hasMatch(text);
+        !RegExp(
+          r'one-time|otp|verification|token|code|dynamic|passcode|mfa|2fa|totp|authenticator|动态|验证|一次性|令牌|口令',
+        ).hasMatch(text);
   }
 
   /// The keychain's name for [prompt]'s answer: the host's, and the
@@ -52,6 +54,19 @@ class SshPasswords {
   static String idOf(SshPrompt prompt) {
     final hash = crypto.sha256.convert(utf8.encode(prompt.text.trim()));
     return 'ssh:${prompt.target.text}:${'$hash'.substring(0, 16)}';
+  }
+
+  /// A cross-target keychain name when [prompt] itself identifies the remote
+  /// account (`user@host`, e.g. `(jump@198.51.100.241) Password:` or
+  /// `jump@bastion's password:`), so different targets sharing the same jump
+  /// host reuse the remembered jump-host password without prompting again.
+  /// Null for bare prompts like `Password:` or key passphrases.
+  static String? sharedIdOf(SshPrompt prompt) {
+    final text = prompt.text.trim();
+    if (!keepable(prompt)) return null;
+    if (!RegExp(r'''[^\s@()]+@[^\s@()'"]+''').hasMatch(text)) return null;
+    final hash = crypto.sha256.convert(utf8.encode(text));
+    return 'ssh-shared:${'$hash'.substring(0, 16)}';
   }
 
   /// The keychain's name for the password of [host], a server saved in the
@@ -81,28 +96,49 @@ class SshPasswords {
   Future<String?> answer(SshPrompt prompt) async {
     final keeps = keepable(prompt);
     final host = prompt.target.text;
-    final id = (keeps ? savedIdOf?.call(prompt) : null) ?? idOf(prompt);
+    final savedId = keeps ? savedIdOf?.call(prompt) : null;
+    final id = savedId ?? idOf(prompt);
+    final sharedId = (keeps && savedId == null) ? sharedIdOf(prompt) : null;
+    final ids = [id, ?sharedId];
     if (keeps) {
       if (prompt.retry) {
-        await _forget(host, id);
-      } else if (_answers[id] case final answer?) {
-        (_given[host] ??= {}).add(id);
-        return answer;
-      } else if (await _kept(id) case final kept?) {
-        _answers[id] = kept;
-        (_given[host] ??= {}).add(id);
-        return kept;
+        for (final key in ids) {
+          await _forget(host, key);
+        }
+      } else {
+        for (final key in ids) {
+          if (_answers[key] case final answer?) {
+            (_given[host] ??= {}).addAll(ids);
+            return answer;
+          }
+        }
+        for (final key in ids) {
+          if (await _kept(key) case final kept?) {
+            for (final k in ids) {
+              _answers[k] = kept;
+            }
+            (_given[host] ??= {}).addAll(ids);
+            return kept;
+          }
+        }
       }
     }
+    if (!prompt.interactive) return null;
     final asked = await ask?.call(prompt, keepable: keeps);
     if (asked == null) return null;
     if (keeps) {
-      _answers[id] = asked.answer;
-      (_given[host] ??= {}).add(id);
+      for (final key in ids) {
+        _answers[key] = asked.answer;
+      }
+      (_given[host] ??= {}).addAll(ids);
       if (asked.remember) {
-        (_toKeep[host] ??= {})[id] = asked.answer;
+        for (final key in ids) {
+          (_toKeep[host] ??= {})[key] = asked.answer;
+        }
       } else {
-        _toKeep[host]?.remove(id);
+        for (final key in ids) {
+          _toKeep[host]?.remove(key);
+        }
       }
     }
     return asked.answer;

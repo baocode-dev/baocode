@@ -384,6 +384,16 @@ final List<CommandInfo> workbenchExtraCommands = [
     'Expand All',
     category: _search,
   ),
+  const CommandInfo(
+    'search.action.viewAsTree',
+    'View as Tree',
+    category: _search,
+  ),
+  const CommandInfo(
+    'search.action.viewAsList',
+    'View as List',
+    category: _search,
+  ),
   const CommandInfo('search.action.copyMatch', 'Copy', category: _search),
   const CommandInfo('search.action.copyPath', 'Copy Path', category: _search),
   const CommandInfo('search.action.copyAll', 'Copy All', category: _search),
@@ -884,7 +894,7 @@ final List<KeybindingEntry> workbenchExtraKeybindings = [
     key: 'delete',
     mac: 'cmd+backspace',
     command: 'search.action.remove',
-    when: _searchRowFocus,
+    when: '$_searchVisible && (fileMatchOrMatchFocus || folderMatchFocus)',
   ),
   const KeybindingEntry(
     key: 'ctrl+shift+1',
@@ -930,7 +940,7 @@ final List<KeybindingEntry> workbenchExtraKeybindings = [
     key: 'ctrl+c',
     mac: 'cmd+c',
     command: 'search.action.copyMatch',
-    when: 'fileMatchOrMatchFocus',
+    when: 'fileMatchOrMatchFocus || folderMatchFocus',
   ),
   const KeybindingEntry(
     key: 'ctrl+alt+c',
@@ -973,6 +983,12 @@ final List<KeybindingEntry> workbenchExtraKeybindings = [
     key: 'ctrl+v',
     mac: 'cmd+v',
     linux: 'ctrl+shift+v',
+    command: 'workbench.action.terminal.paste',
+    when: _terminalFocus,
+  ),
+  const KeybindingEntry(
+    win: 'shift+insert',
+    mac: 'shift+insert',
     command: 'workbench.action.terminal.paste',
     when: _terminalFocus,
   ),
@@ -1275,7 +1291,7 @@ const _searchVisible = 'searchViewletVisible';
 const _searchFocus = 'searchViewletFocus';
 const _searchRowFocus = '$_searchVisible && fileMatchOrMatchFocus';
 const _replaceInFile =
-    '$_searchVisible && replaceActive && fileMatchFocus && isEditableItem';
+    '$_searchVisible && replaceActive && fileMatchOrFolderMatchFocus && isEditableItem';
 const _listFocus = 'listFocus && !inputFocus';
 
 const _terminalFocus = 'terminalFocus';

@@ -4,13 +4,17 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_feed.dart';
+import 'package:baocode/chat/chat_find.dart' show ChatFindMarks;
 import 'package:baocode/chat/chat_history_view.dart';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/selection/chat_selection.dart';
 import 'package:baocode/chat/composer/composer_draft.dart';
+import 'package:baocode/chat/widgets/code_citation.dart';
 import 'package:baocode/chat/widgets/step_header.dart';
+import 'package:baocode/ide/selection_bubble.dart';
 import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/theme/codicons.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
 /// The conversation's selection, as a test reads it.
@@ -815,6 +819,265 @@ void main() {
     }
   });
 
+  testWidgets('a cited file wrapped copies its blank lines, across its '
+      'paragraphs', (tester) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(700, 1600);
+    addTearDown(tester.view.reset);
+    final long = List.filled(40, 'word').join(' ');
+    // Its blank lines in the first of its paragraphs (40 lines each) and
+    // across into the second.
+    final lines = [
+      long,
+      for (var i = 0; i < 36; i++) 'line_$i',
+      'first',
+      '',
+      '',
+      'last',
+    ];
+    final feed = _Feed([
+      const UserMessageItem(text: 'Cite'),
+      AssistantTextItem('```1:${lines.length}:a.txt\n${lines.join('\n')}\n```'),
+    ])..streaming = false;
+    addTearDown(feed.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(body: ChatHistoryView(feed: feed)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tapAt(
+      tester.getTopLeft(find.byType(CodeCitationCard)) + const Offset(20, 40),
+      buttons: kSecondaryMouseButton,
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Word Wrap'));
+    await tester.pumpAndSettle();
+
+    final code = tester
+        .renderObjectList<RenderParagraph>(
+          find.descendant(
+            of: find.byType(ChatFindMarks),
+            matching: find.byType(RichText),
+          ),
+        )
+        .where((paragraph) => paragraph.text.toPlainText().contains('line_0'))
+        .toList();
+    final first = code.single;
+    final second = tester.renderObject<RenderParagraph>(
+      find.byWidgetPredicate(
+        (w) => w is RichText && w.text.toPlainText() == 'last',
+      ),
+    );
+    Offset at(RenderParagraph paragraph, int offset) => paragraph.localToGlobal(
+      paragraph.getOffsetForCaret(TextPosition(offset: offset), Rect.zero),
+    );
+    final mouse = await tester.startGesture(
+      at(first, first.text.toPlainText().indexOf('first')) +
+          const Offset(0.5, 4),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    await mouse.moveTo(at(second, 'last'.length) + const Offset(-0.5, 4));
+    await tester.pump();
+    await mouse.up();
+    await tester.pump();
+    final controller = tester
+        .renderObject<RenderChatSelectionItem>(
+          find.byType(ChatSelectionItem).first,
+        )
+        .controller;
+    expect(controller.selectedText(), 'first\n\n\nlast');
+  });
+
+  testWidgets('right-clicking overflowing code blocks and tables in chat '
+      'offers Word Wrap alongside Copy and Select All without breaking '
+      'selection', (tester) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(700, 1200);
+    addTearDown(tester.view.reset);
+
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+
+    final long = List.filled(40, 'word').join(' ');
+    final feed = _Feed([
+      const UserMessageItem(text: 'Show'),
+      AssistantTextItem(
+        '```sh\necho hi\n```\n\n'
+        '```sh\nalpha $long\n```\n\n'
+        '| a | b |\n| --- | --- |\n| 1 | 2 |\n\n'
+        '| col1 | col2 |\n| --- | --- |\n| $long | $long |\n',
+      ),
+    ])..streaming = false;
+    addTearDown(feed.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(body: ChatHistoryView(feed: feed)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Codicons.wordWrap), findsNothing);
+
+    Future<void> rightClick(Offset at) async {
+      await tester.tapAt(
+        at,
+        buttons: kSecondaryMouseButton,
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+    }
+
+    ScrollPosition sideways(Finder of) => tester
+        .stateList<ScrollableState>(
+          find.descendant(of: of, matching: find.byType(Scrollable)),
+        )
+        .singleWhere((scroll) => scroll.position.axis == Axis.horizontal)
+        .position;
+
+    // 1. Short code block & short table do not offer Word Wrap.
+    final shortCode = find.byType(MarkdownCodeBlock).first;
+    await rightClick(tester.getTopLeft(shortCode) + const Offset(20, 35));
+    expect(find.text('Copy'), findsOneWidget);
+    expect(find.text('Select All'), findsOneWidget);
+    expect(find.text('Word Wrap'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    final shortTable = find.byType(Table).first;
+    await rightClick(tester.getTopLeft(shortTable) + const Offset(15, 10));
+    expect(find.text('Copy'), findsOneWidget);
+    expect(find.text('Select All'), findsOneWidget);
+    expect(find.text('Word Wrap'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    // 2. Overflowing code block: Word Wrap appears alongside Copy & Select All.
+    final wideCode = find.byType(MarkdownCodeBlock).last;
+    expect(sideways(wideCode).maxScrollExtent, greaterThan(0));
+    final codePoint = tester.getTopLeft(wideCode) + const Offset(20, 40);
+    await rightClick(codePoint);
+    expect(find.text('Copy'), findsOneWidget);
+    expect(find.text('Select All'), findsOneWidget);
+    expect(find.text('Word Wrap'), findsOneWidget);
+    expect(find.byIcon(Codicons.menuSelection), findsNothing);
+
+    // Toggle Word Wrap ON.
+    await tester.tap(find.text('Word Wrap'));
+    await tester.pumpAndSettle();
+    expect(sideways(wideCode).maxScrollExtent, 0);
+
+    // Drag-select "alpha" inside the wrapped code block, toggle wrap OFF,
+    // verify selection survives and right-click Copy copies "alpha".
+    final paragraph = tester.renderObject<RenderParagraph>(
+      find.descendant(of: wideCode, matching: find.byType(RichText)).last,
+    );
+    Offset at(int offset) => paragraph.localToGlobal(
+      paragraph.getOffsetForCaret(TextPosition(offset: offset), Rect.zero),
+    );
+    final mouse = await tester.startGesture(
+      at(0) + const Offset(0.5, 4),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    await mouse.moveTo(at('alpha'.length) + const Offset(-0.5, 4));
+    await tester.pump();
+    await mouse.up();
+    await tester.pump();
+
+    final controller = tester
+        .renderObject<RenderChatSelectionItem>(
+          find.byType(ChatSelectionItem).first,
+        )
+        .controller;
+    expect(controller.selectedText(), 'alpha');
+
+    await rightClick(codePoint);
+    expect(find.text('Copy'), findsOneWidget);
+    expect(find.text('Word Wrap'), findsOneWidget);
+    expect(find.byIcon(Codicons.menuSelection), findsOneWidget);
+    await tester.tap(find.text('Word Wrap'));
+    await tester.pumpAndSettle();
+    expect(sideways(wideCode).maxScrollExtent, greaterThan(0));
+    expect(controller.selectedText(), 'alpha');
+
+    await rightClick(codePoint);
+    await tester.tap(find.text('Copy'));
+    await tester.pumpAndSettle();
+    expect(copied, 'alpha');
+
+    // 3. Overflowing table: Word Wrap appears alongside Copy & Select All.
+    final wideTable = find.byType(Table).last;
+    expect(
+      sideways(
+        find
+            .ancestor(
+              of: wideTable,
+              matching: find.byType(SingleChildScrollView),
+            )
+            .first,
+      ).maxScrollExtent,
+      greaterThan(0),
+    );
+    final tablePoint = tester.getTopLeft(wideTable) + const Offset(20, 15);
+    await rightClick(tablePoint);
+    expect(find.text('Copy'), findsOneWidget);
+    expect(find.text('Select All'), findsOneWidget);
+    expect(find.text('Word Wrap'), findsOneWidget);
+    expect(find.byIcon(Codicons.menuSelection), findsNothing);
+
+    await tester.tap(find.text('Word Wrap'));
+    await tester.pumpAndSettle();
+    expect(
+      sideways(
+        find
+            .ancestor(
+              of: wideTable,
+              matching: find.byType(SingleChildScrollView),
+            )
+            .first,
+      ).maxScrollExtent,
+      0,
+    );
+
+    await rightClick(tablePoint);
+    expect(find.byIcon(Codicons.menuSelection), findsOneWidget);
+    await tester.tap(find.text('Word Wrap'));
+    await tester.pumpAndSettle();
+    expect(
+      sideways(
+        find
+            .ancestor(
+              of: wideTable,
+              matching: find.byType(SingleChildScrollView),
+            )
+            .first,
+      ).maxScrollExtent,
+      greaterThan(0),
+    );
+  });
+
   testWidgets('a selection in a long reply holds its text as the reply\'s '
       'segments let go of above it are built again', (tester) async {
     tester.view
@@ -1468,6 +1731,305 @@ void main() {
     },
     variant: TargetPlatformVariant.desktop(),
   );
+
+  testWidgets('a selection has its bar over it as soon as it is made, the '
+      'drag still held; Quote hands its text over; it goes with the text as '
+      'the list scrolls, and fades out at the next press', (tester) async {
+    final quoted = <String>[];
+    const answer = 'The parser drops the last token.';
+    final feed = _Feed([
+      for (var i = 0; i < 12; i++) ...[
+        UserMessageItem(text: 'Question $i?'),
+        AssistantTextItem('Answer $i, long enough to scroll.\n\nMore of it.'),
+      ],
+      const UserMessageItem(text: 'Why does it fail?'),
+      const AssistantTextItem(answer),
+    ])..streaming = false;
+    addTearDown(feed.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: ChatHistoryView(feed: feed, onQuote: quoted.add),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final paragraph = tester.renderObject<RenderParagraph>(
+      find.byWidgetPredicate(
+        (widget) => widget is RichText && widget.text.toPlainText() == answer,
+      ),
+    );
+    final quote = find.text('Quote');
+    final mouse = await tester.startGesture(
+      paragraph.localToGlobal(Offset(0.5, paragraph.size.height / 2)),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    await mouse.moveTo(
+      paragraph.localToGlobal(
+        Offset(paragraph.size.width - 0.5, paragraph.size.height / 2),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(quote, findsOneWidget, reason: 'while the drag is held');
+    await mouse.up();
+    await tester.pumpAndSettle();
+    expect(quote, findsOneWidget);
+    expect(find.text('By the Way'), findsNothing, reason: 'nothing aside');
+    // One line selected: over it.
+    final line = paragraph.localToGlobal(Offset.zero).dy;
+    final bar = find.byType(SelectionBubble);
+    expect(tester.getRect(bar).bottom, lessThanOrEqualTo(line));
+
+    // Scrolled, it goes with the text in the same frame.
+    final before = tester.getRect(bar).top;
+    final position = tester
+        .state<ScrollableState>(find.byType(Scrollable).first)
+        .position;
+    position.jumpTo(position.pixels - 30);
+    await tester.pump();
+    expect(tester.getRect(bar).top, closeTo(before + 30, 0.5));
+
+    await tester.tap(quote);
+    await tester.pump();
+    expect(quoted, [answer]);
+    // Fading out, then gone.
+    expect(quote, findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(quote, findsNothing);
+
+    // Shown again, a press in the text takes it away.
+    final again = await tester.startGesture(
+      paragraph.localToGlobal(Offset(0.5, paragraph.size.height / 2)),
+      kind: PointerDeviceKind.mouse,
+    );
+    await again.moveTo(
+      paragraph.localToGlobal(
+        Offset(paragraph.size.width - 0.5, paragraph.size.height / 2),
+      ),
+    );
+    await again.up();
+    await tester.pumpAndSettle();
+    expect(quote, findsOneWidget);
+    // Away from the last press: not a second click of a double one
+    // (which selects a word, and has its bar).
+    await tester.tapAt(
+      paragraph.localToGlobal(
+        Offset(paragraph.size.width - 2, paragraph.size.height / 2),
+      ),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    expect(quote, findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('the bar is over the selection, in its middle, as a '
+      'document\'s editor has it: over the characters within a line, over the '
+      'text across lines; as it grows, there at once', (tester) async {
+    const first = 'The parser drops the last token of every line.';
+    const second = 'Then the printer has nothing to close the block with.';
+    final feed = _Feed([
+      const UserMessageItem(text: 'Why does it fail?'),
+      const AssistantTextItem('$first\n\n$second'),
+    ])..streaming = false;
+    addTearDown(feed.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: ChatHistoryView(feed: feed, onQuote: (_) {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    RenderParagraph paragraph(String text) =>
+        tester.renderObject<RenderParagraph>(
+          find.byWidgetPredicate(
+            (widget) => widget is RichText && widget.text.toPlainText() == text,
+          ),
+        );
+    final top = paragraph(first);
+    final bottom = paragraph(second);
+    Offset at(RenderParagraph p, double x) =>
+        p.localToGlobal(Offset(x, p.size.height / 2));
+    final bar = find.byType(SelectionBubble);
+    final firstLine = top.localToGlobal(Offset.zero).dy;
+
+    // Within a line: over the characters selected, in their middle (within
+    // a character of it: the selection ends at characters' edges).
+    final drag = await tester.startGesture(
+      at(top, 2),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    await drag.moveTo(at(top, 120));
+    await tester.pumpAndSettle();
+    var rect = tester.getRect(bar);
+    expect(rect.bottom, lessThanOrEqualTo(firstLine));
+    expect(rect.center.dx, closeTo((at(top, 2).dx + at(top, 120).dx) / 2, 16));
+
+    // Further along the line: in the middle again in the frame the
+    // selection is, not one behind it, there at once (it only comes and
+    // goes softly).
+    await drag.moveTo(at(top, 240));
+    await tester.pump();
+    rect = tester.getRect(bar);
+    expect(rect.center.dx, closeTo((at(top, 2).dx + at(top, 240).dx) / 2, 16));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(bar), rect);
+
+    // Across lines: over the first, in the middle of the text.
+    await drag.moveTo(at(bottom, 60));
+    await tester.pumpAndSettle();
+    rect = tester.getRect(bar);
+    expect(rect.bottom, lessThanOrEqualTo(firstLine));
+    final text = (top.localToGlobal(Offset.zero) & top.size).expandToInclude(
+      bottom.localToGlobal(Offset.zero) & bottom.size,
+    );
+    expect(rect.center.dx, closeTo(text.center.dx, 8));
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(bar, findsOneWidget, reason: 'left where it is');
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('a drag begun while the bar shows has a bar of its own; a press '
+      'outside the history takes it away', (tester) async {
+    const first = 'The parser drops the last token of every line.';
+    const second = 'Then the printer has nothing to close the block with.';
+    final feed = _Feed([
+      const UserMessageItem(text: 'Why does it fail?'),
+      const AssistantTextItem('$first\n\n$second'),
+    ])..streaming = false;
+    addTearDown(feed.dispose);
+    const outside = Key('outside');
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: Column(
+            children: [
+              Expanded(
+                child: ChatHistoryView(feed: feed, onQuote: (_) {}),
+              ),
+              const SizedBox(key: outside, height: 60),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    RenderParagraph paragraph(String text) =>
+        tester.renderObject<RenderParagraph>(
+          find.byWidgetPredicate(
+            (widget) => widget is RichText && widget.text.toPlainText() == text,
+          ),
+        );
+    Offset at(RenderParagraph p, double x) =>
+        p.localToGlobal(Offset(x, p.size.height / 2));
+    final bar = find.byType(SelectionBubble);
+    Future<void> select(RenderParagraph p) async {
+      final drag = await tester.startGesture(
+        at(p, 2),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pump();
+      await drag.moveTo(at(p, 160));
+      await tester.pumpAndSettle();
+      await drag.up();
+      await tester.pumpAndSettle();
+    }
+
+    await select(paragraph(first));
+    expect(bar, findsOneWidget);
+    // The next, the bar still there: its press in the history is not one
+    // outside the bar's, which would take the new one away (only every
+    // other selection had a bar).
+    final below = paragraph(second);
+    await select(below);
+    expect(bar, findsOneWidget);
+    expect(
+      tester.getRect(bar).bottom,
+      lessThanOrEqualTo(below.localToGlobal(Offset.zero).dy),
+    );
+    expect(
+      tester.getRect(bar).bottom,
+      greaterThan(paragraph(first).localToGlobal(Offset.zero).dy),
+      reason: 'over the second paragraph, not the first',
+    );
+
+    await tester.tapAt(
+      tester.getCenter(find.byKey(outside)),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    expect(bar, findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('dragged from the end of a message down into the reply, the '
+      'bar is over the reply\'s text, not over the message the drag began '
+      'beside', (tester) async {
+    const asked = 'Why does it fail?';
+    const answer = 'The parser drops the last token of every line.';
+    final feed = _Feed([
+      for (var i = 0; i < 3; i++) ...[
+        UserMessageItem(text: 'Question $i?'),
+        AssistantTextItem('Answer $i.'),
+      ],
+      const UserMessageItem(text: asked),
+      const AssistantTextItem(answer),
+    ])..streaming = false;
+    addTearDown(feed.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: ChatHistoryView(feed: feed, onQuote: (_) {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    RenderParagraph paragraph(String text) =>
+        tester.renderObject<RenderParagraph>(
+          find
+              .descendant(
+                of: find.byType(SuperListView),
+                matching: find.byWidgetPredicate(
+                  (widget) =>
+                      widget is RichText && widget.text.toPlainText() == text,
+                ),
+              )
+              .first,
+        );
+    final message = paragraph(asked);
+    final reply = paragraph(answer);
+    final drag = await tester.startGesture(
+      // Past the message's last character, in its bubble.
+      message.localToGlobal(
+        Offset(message.size.width + 2, message.size.height / 2),
+      ),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    await drag.moveTo(reply.localToGlobal(Offset(300, reply.size.height / 2)));
+    await tester.pumpAndSettle();
+    final rect = tester.getRect(find.byType(SelectionBubble));
+    final replyTop = reply.localToGlobal(Offset.zero).dy;
+    expect(rect.bottom, lessThanOrEqualTo(replyTop));
+    expect(
+      rect.top,
+      greaterThan(message.localToGlobal(Offset.zero).dy),
+      reason: 'not over the message\'s line',
+    );
+    // In the middle of what of the reply is selected.
+    expect(
+      rect.center.dx,
+      closeTo(reply.localToGlobal(const Offset(150, 0)).dx, 16),
+    );
+    await drag.up();
+    await tester.pumpAndSettle();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 }
 
 /// A piece of text, in a box of its own.

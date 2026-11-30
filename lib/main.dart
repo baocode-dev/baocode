@@ -24,6 +24,7 @@ import 'chat/composer/composer_files.dart' show ComposerFile, pastedAsPicture;
 import 'chat/chat_width.dart';
 import 'chat/reply_scroll.dart';
 import 'chat/edit_detail.dart';
+import 'chat/message_times.dart';
 import 'chat/user_message_style.dart';
 import 'chat/widgets/chat_minimap.dart';
 import 'chat/widgets/pixel_loader.dart';
@@ -41,6 +42,8 @@ import 'diagnostics/diagnostics_upload.dart';
 import 'extensions/theme_extensions.dart';
 import 'ide/editor_minimap_setting.dart';
 import 'ide/editor_word_wrap.dart';
+import 'ide/explorer_compact_folders.dart';
+import 'ide/git/commit_message.dart' show CommitMessagePromptSetting;
 import 'ide/git/git_repository.dart';
 import 'ide/git/repository_scan.dart';
 import 'ide/language_mode.dart';
@@ -48,6 +51,7 @@ import 'ide/lsp/language_features.dart';
 import 'ide/lsp/lsp_process.dart';
 import 'ide/lsp/packs/language_packs.dart';
 import 'ide/terminal/pty.dart';
+import 'ide/terminal/terminal_clipboard.dart' show TerminalCopyOnSelection;
 import 'ide/terminal/terminal_colors.dart';
 import 'ide/terminal/terminal_instance.dart';
 import 'icons/emoji_sheet.dart';
@@ -58,6 +62,7 @@ import 'kernel/claude_code/claude_code_kernel.dart';
 import 'kernel/claude_code/claude_core_setting.dart';
 import 'kernel/claude_code/claude_onboarding.dart';
 import 'kernel/claude_code/claude_path_setting.dart';
+import 'kernel/claude_code/forked_runs.dart';
 import 'kernel/claude_code/process_transport.dart';
 import 'kernel/claude_code/turn_stats_stub.dart'
     if (dart.library.io) 'kernel/claude_code/turn_stats_io.dart'
@@ -89,12 +94,14 @@ import 'platform/native_md_clipboard.dart';
 import 'platform/app_binding.dart';
 import 'platform/app_platform.dart';
 import 'platform/data_dir.dart';
+import 'platform/held_keys.dart';
 import 'platform/error_log.dart';
 import 'platform/event_log.dart';
 import 'platform/open_requests.dart';
 import 'platform/shell_command.dart';
 import 'remote/project_host.dart';
 import 'remote/remote_claude.dart';
+import 'remote/remote_skills.dart';
 import 'remote/ssh_host.dart';
 import 'search/claude_conversation_search.dart';
 import 'search/conversation_search.dart';
@@ -124,6 +131,7 @@ import 'telemetry/telemetry_service.dart';
 import 'telemetry/telemetry_store.dart';
 import 'theme/app_theme.dart';
 import 'theme/code_font.dart';
+import 'theme/linux_code_fonts.dart';
 import 'theme/pixel_snapped_text_scaler.dart';
 import 'theme/ui_zoom.dart';
 import 'theme/window_blur.dart';
@@ -148,6 +156,7 @@ import 'workspace/agent_title.dart';
 import 'workspace/main_window.dart';
 import 'workspace/preference_store.dart';
 import 'workspace/window_controls.dart';
+import 'workspace/welcome.dart';
 import 'workspace/workspace.dart';
 
 Future<void> main(List<String> arguments) async {
@@ -170,7 +179,7 @@ Future<void> main(List<String> arguments) async {
     final crashFolders = platformCrashReportFolders();
     EventLog.current = EventLog(
       DataDirectory.current.logsDir,
-      crashSince: (since) => crashReportSince(crashFolders, since),
+      crashSince: (since) => crashReportSinceAsync(crashFolders, since),
     );
     watchExit(DataDirectory.current.logsDir);
   }
@@ -206,6 +215,7 @@ Future<void> main(List<String> arguments) async {
       (key) => files.settings[key],
     ).timeout(const Duration(seconds: 1), onTimeout: () {});
     followSettingsFiles(files);
+    await LinuxCodeFonts.start();
     // The channel build's first start: set up before anything else shows.
     await _beginChannelSetup(files);
     _openChannelGate(files);
@@ -226,7 +236,9 @@ Future<void> main(List<String> arguments) async {
     unawaited(ResumeAfterReset.current.load());
   }
   final workspace = Workspace(
-    preferences: PreferenceStore.file(),
+    preferences: kIsWeb
+        ? PreferenceStore.file()
+        : PreferenceStore.file(null, true),
     // Beside state.json: written as the user types.
     drafts: kIsWeb
         ? null
@@ -239,6 +251,8 @@ Future<void> main(List<String> arguments) async {
     titler: claudeAgentTitle,
     l10n: () =>
         lookupAppLocalizations(locale.locale ?? AppLocale.systemLocale()),
+    // A new user: ~/BaoCode, and the demo conversation there.
+    welcome: kIsWeb ? null : Welcome.io(),
   )..load();
   // The conversations' titles and projects, kept with their calls.
   UsageLedger.titleOf = (session) => switch (workspace.threads
@@ -324,6 +338,7 @@ Future<void> main(List<String> arguments) async {
           ),
     hasTray: () =>
         AttentionSettings.parse(files?.settings.values ?? const {}).tray,
+    ensureTray: () => ChannelAttentionHost.instance.ensureTray(),
   );
   await windows.start();
   // The `code` command of the remote hosts' terminals (see ServerCli).
@@ -388,6 +403,9 @@ Future<void> main(List<String> arguments) async {
         .layoutAtLaunch(workspace.layout);
   }
   WindowControls.trackActiveView();
+  // The modifiers held as the system has them, not one the app missed
+  // going up.
+  if (WindowControls.isDesktop) HeldKeys.start();
   // What an editor copies, its tags and all, on the clipboard itself.
   if (WindowControls.isDesktop) {
     MdClipboard.instance = const NativeMdClipboard();
@@ -563,6 +581,11 @@ void followSettingsFiles(SettingsFiles files) {
   // agent starts.
   ClaudePathSetting.current = () =>
       ClaudePathSetting.parse(files.settings[ClaudePathSetting.settingKey]);
+  // Settings → SSH Servers: whether local user-level skills are projected to
+  // remote kernels on SSH/WSL hosts.
+  RemoteSkillsSetting.current = () => RemoteSkillsSetting.enabled(
+    files.settings[RemoteSkillsSetting.settingKey],
+  );
   // Settings → General → Claude Code: the core sessions run on (BaoCode's
   // own, or the CLI), read as each agent starts. Unset, the CLI where it
   // is installed (looked for on the app's PATH, then the shell's), else
@@ -591,6 +614,9 @@ void followSettingsFiles(SettingsFiles files) {
   ClaudeCodeKernel.turnStats = turnStatsIn(
     p.join(DataDirectory.current.path, 'turn-stats'),
   );
+  // A skill run from a slash command, read as it goes from what the CLI
+  // writes of it (it sends nothing of it until done).
+  ClaudeCodeKernel.forkedRuns = forkedRunsHere();
   // The calls to custom upstreams (Settings → Usage, the side panel's
   // Usage page): in the data folder, a file a day, kept as long as the
   // user says.
@@ -647,6 +673,11 @@ void followSettingsFiles(SettingsFiles files) {
     files.settings,
     () => files.settings[SidebarTimes.settingKey],
   );
+  // Settings → Appearance: whether conversation messages show their times.
+  MessageTimes.follow(
+    files.settings,
+    () => files.settings[MessageTimes.settingKey],
+  );
   // Settings → Browser: whether the agents may use the user's browsers,
   // and which one they use.
   BrowserBridge.instance
@@ -682,6 +713,18 @@ void followSettingsFiles(SettingsFiles files) {
   EditorWordWrap.follow(files.settings);
   // Whether the code editors show their minimap.
   EditorMinimap.follow(files.settings);
+  // Whether the explorer compresses single-child folders into one row.
+  ExplorerCompactFolders.follow(files.settings);
+  // Whether selecting text in a terminal copies it to the clipboard.
+  TerminalCopyOnSelection.follow(files.settings);
+  // settings.json's git.autofetchInterval: seconds between background
+  // fetches of the current branch's remote (180 s by default, 0 for off).
+  GitAutoFetchSetting.follow(files.settings);
+  // settings.json's git.commitMessagePrompt: custom rules for Generate Commit
+  // Message, read each time a commit message is generated.
+  CommitMessagePromptSetting.current = () => CommitMessagePromptSetting.parse(
+    files.settings[CommitMessagePromptSetting.settingKey],
+  );
 }
 
 /// The app's updates (lib/update/): looked for as settings.json's
@@ -877,6 +920,7 @@ class _BaoCodeAppState extends State<BaoCodeApp>
   /// windows' blur, which every surface over it is tinted for.
   static final Listenable _codeFont = Listenable.merge([
     CodeFont.families,
+    LinuxCodeFonts.resolved,
     CodeFont.size,
     CodeFont.ligatures,
     WindowBlur.enabled,
@@ -916,6 +960,8 @@ class _BaoCodeAppState extends State<BaoCodeApp>
         appEvent('app', 'quit cancelled: the update would not start');
         return AppExitResponse.cancel;
       }
+      // What is queued behind the turns stopped, back in the composers.
+      await _workspace.keepQueued();
       await Future.wait([
         stopClaudeProcesses(),
         RemoteClaudeTransport.stopAll(),
@@ -928,6 +974,9 @@ class _BaoCodeAppState extends State<BaoCodeApp>
       // The remote hosts' servers end, and all they run with them.
       await SshHosts.instance.closeAll();
       appExit(updating ? 'quit to update' : 'quit');
+      // The line that says how the run ended, on the disk before it goes:
+      // the next run reads it to tell a quit from a kill.
+      EventLog.current?.flush();
       return AppExitResponse.exit;
     },
   );
@@ -1079,39 +1128,42 @@ class _BaoCodeAppState extends State<BaoCodeApp>
       theme: buildAppTheme(),
       themeAnimationDuration: Duration.zero,
       scrollBehavior: const BaoScrollBehavior(),
-      builder: (context, child) => ValueListenableBuilder<int>(
-        valueListenable: CodeFont.uiScale,
-        builder: (context, percent, scaled) {
-          // The whole window is zoomed, not its text alone: its fixed heights,
-          // icons and gaps grow with the text they hold.
-          final zoom = percent / 100;
-          final media = UiZoom.zoomed(MediaQuery.of(context), zoom);
-          // The traffic lights in the middle of the title bar, as it grows.
-          WindowControls.setTitleBarDrop(
-            (AppMetrics.titleBarHeight * zoom -
-                    AppMetrics.nativeTitleBarHeight) /
-                2,
-            viewId: window.viewId,
-          );
-          // Windows blurs glyphs drawn at a fractional pixel size.
-          TextScaler snapped(TextScaler scaler) => AppPlatform.isWindows
-              ? PixelSnappedTextScaler(scaler, media.devicePixelRatio)
-              : scaler;
-          final system = media.textScaler;
-          return SystemTextScale(
-            // A terminal at a size of its own: the zoom taken back off.
-            scaler: snapped(
-              zoom == 1 ? system : TextScaler.linear(system.scale(1) / zoom),
-            ),
-            child: MediaQuery(
-              data: media.copyWith(textScaler: snapped(system)),
-              child: UiZoom(scale: zoom, child: scaled),
-            ),
-          );
-        },
-        child: _themeTransition.wrap(
-          child ?? const SizedBox.shrink(),
-          canvas: AppColors.windowCanvas,
+      builder: (context, child) => _roundCorners(
+        window.viewId,
+        ValueListenableBuilder<int>(
+          valueListenable: CodeFont.uiScale,
+          builder: (context, percent, scaled) {
+            // The whole window is zoomed, not its text alone: its fixed heights,
+            // icons and gaps grow with the text they hold.
+            final zoom = percent / 100;
+            final media = UiZoom.zoomed(MediaQuery.of(context), zoom);
+            // The traffic lights in the middle of the title bar, as it grows.
+            WindowControls.setTitleBarDrop(
+              (AppMetrics.titleBarHeight * zoom -
+                      AppMetrics.nativeTitleBarHeight) /
+                  2,
+              viewId: window.viewId,
+            );
+            // Windows blurs glyphs drawn at a fractional pixel size.
+            TextScaler snapped(TextScaler scaler) => AppPlatform.isWindows
+                ? PixelSnappedTextScaler(scaler, media.devicePixelRatio)
+                : scaler;
+            final system = media.textScaler;
+            return SystemTextScale(
+              // A terminal at a size of its own: the zoom taken back off.
+              scaler: snapped(
+                zoom == 1 ? system : TextScaler.linear(system.scale(1) / zoom),
+              ),
+              child: MediaQuery(
+                data: media.copyWith(textScaler: snapped(system)),
+                child: UiZoom(scale: zoom, child: scaled),
+              ),
+            );
+          },
+          child: _themeTransition.wrap(
+            child ?? const SizedBox.shrink(),
+            canvas: AppColors.windowCanvas,
+          ),
         ),
       ),
       locale: _locale.locale,
@@ -1166,4 +1218,20 @@ class _BaoCodeAppState extends State<BaoCodeApp>
           (AppPlatform.isWindowsHost || AppPlatform.isMacOSApp))
       ? ExcludeSemantics(child: app)
       : app;
+
+  /// [viewId]'s window's app kept inside its corners where they are round,
+  /// as GTK draws them on Linux (see WindowControls.roundCornersOf). The
+  /// clip stays when they turn square, only not clipping, so the app under
+  /// it is kept.
+  static Widget _roundCorners(int viewId, Widget app) => !AppPlatform.isLinux
+      ? app
+      : ValueListenableBuilder<double>(
+          valueListenable: WindowControls.roundCornersOf(viewId),
+          builder: (context, radius, app) => ClipRRect(
+            borderRadius: BorderRadius.circular(radius),
+            clipBehavior: radius > 0 ? Clip.antiAlias : Clip.none,
+            child: app,
+          ),
+          child: app,
+        );
 }

@@ -163,7 +163,11 @@ class CodexKernel
       ItemUpserted(
         nextSeq,
         turn.id,
-        UserMessageItem(text: turn.text, images: turn.images),
+        UserMessageItem(
+          text: turn.text,
+          images: turn.images,
+          sentAt: _turnStarted,
+        ),
       ),
     );
     unawaited(_start(turn));
@@ -409,7 +413,7 @@ class CodexKernel
           ItemCompleted(
             nextSeq,
             id,
-            item: AssistantTextItem(item['text'] as String),
+            item: AssistantTextItem(item['text'] as String, at: DateTime.now()),
           ),
         );
       case 'commandExecution':
@@ -551,6 +555,7 @@ class CodexKernel
           final started? => DateTime.now().difference(started),
           null => null,
         },
+        finishedAt: DateTime.now(),
       ),
     );
   }

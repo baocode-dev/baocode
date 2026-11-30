@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../acp/agy_release.dart';
+import '../acp/agy_transport_core.dart';
 import '../claude/claude_environment.dart';
 import '../claude/claude_sessions.dart';
 import '../claude/claude_settings_file.dart';
@@ -16,13 +18,16 @@ import '../git/git_runner.dart';
 import '../platform/app_paths.dart';
 import '../platform/machine_platform.dart';
 import '../protocol.dart';
+import '../rpc/resumable_channel.dart';
 import '../rpc/rpc_peer.dart';
 import '../search/local_search.dart';
+import 'server_agy.dart';
 import 'server_lsp.dart';
 import 'server_claude.dart';
 import 'server_cli.dart';
 import 'server_pty.dart';
 import 'server_review.dart';
+import 'server_skills.dart';
 import 'server_streams.dart';
 import 'server_tcp.dart';
 import '../platform/process_tree.dart';
@@ -43,10 +48,12 @@ class RemoteServer {
   RemoteServer(
     this.peer, {
     required this.dataDir,
+    String? agyRoot,
     this.version = '',
     String? cliExecutable,
     void Function(String message)? log,
-  }) : _log = log ?? ((_) {}) {
+  }) : agyRoot = agyRoot ?? p.join(dataDir, 'antigravity'),
+       _log = log ?? ((_) {}) {
     _streams = ServerStreams(peer);
     _cli = ServerCli(
       peer,
@@ -72,6 +79,12 @@ class RemoteServer {
       managed: ManagedClaude(p.join(dataDir, 'claude')),
       platform: ClaudeRelease.platformOf(currentPlatform()),
     );
+    _agy = ServerAgy(
+      peer,
+      _streams,
+      managed: ManagedAgy(this.agyRoot),
+      platform: currentPlatform(),
+    );
     _register();
     unawaited(peer.done.then((_) => shutdown()));
   }
@@ -80,6 +93,9 @@ class RemoteServer {
 
   /// Where the server keeps its state: `~/.baocode-server/data`.
   final String dataDir;
+
+  /// Where `ManagedAgy` keeps its binaries and `--gemini-dir` home.
+  final String agyRoot;
 
   /// The build of the server, said in [RemoteHello.version].
   final String version;
@@ -90,10 +106,30 @@ class RemoteServer {
   late final ServerTcp _tcp;
   late final ServerLsp _lsp;
   late final ServerClaude _claude;
+  late final ServerAgy _agy;
+  late final ServerSkills _skills = ServerSkills();
   final Map<String, LocalFiles> _files = {};
   final Map<int, _ServerProcess> _processes = {};
+  ResumableChannel? _channel;
   int _nextProcess = 0;
   Future<void>? _shutdown;
+
+  /// Binds the underlying [ResumableChannel] so watch streams coalesce while
+  /// unlinked and TCP / process outputs apply backpressure before hitting
+  /// [ResumableChannel.maxUnlinked].
+  void attachChannel(ResumableChannel channel) {
+    _channel?.removeDrainListener(_resumeProcesses);
+    _channel = channel;
+    channel.addDrainListener(_resumeProcesses);
+    _streams.attachChannel(channel);
+    _tcp.attachChannel(channel);
+  }
+
+  void _resumeProcesses() {
+    for (final process in [..._processes.values]) {
+      process.maybeResume();
+    }
+  }
 
   void _register() {
     final handlers = peer.handlers;
@@ -191,7 +227,10 @@ class RemoteServer {
       final args = paramsOf(params);
       final path = args['path'] as String;
       if (args['recursive'] != true) {
-        return _streams.open(watchDirectory(path).map((_) => null));
+        return _streams.open(
+          watchDirectory(path).map((_) => null),
+          coalesce: FlagStreamCoalescer(),
+        );
       }
       final excluded = {...?(args['excluded'] as List?)?.cast<String>()};
       return _streams.open(
@@ -200,6 +239,7 @@ class RemoteServer {
           skip: (dir) => excluded.contains(p.basename(dir)),
           onLimit: _log,
         ).map((event) => [event.path, event.change.index]),
+        coalesce: TreeWatchCoalescer(),
       );
     };
     handlers[RemoteProtocol.fsStat] = (params, _) async {
@@ -269,6 +309,7 @@ class RemoteServer {
     };
     handlers[RemoteProtocol.gitWatch] = (params, _) => _streams.open(
       watchRepositoryRecursively(paramsOf(params)['root'] as String),
+      coalesce: GitWatchCoalescer(),
     );
 
     // Processes.
@@ -301,6 +342,7 @@ class RemoteServer {
       final stderr = process.stderr
           .transform(const Utf8Decoder(allowMalformed: true))
           .join();
+      process.stdin.done.then<void>((_) {}, onError: (Object _) {});
       if (args['stdin'] case final String input) {
         process.stdin.add(utf8.encode(input));
       }
@@ -338,6 +380,19 @@ class RemoteServer {
         }
         return _track(
           await ServerClaude.startBuiltin(
+            cwd: cwd,
+            arguments: (args['arguments'] as List).cast<String>(),
+            settings: (args['settings'] as Map?)?.cast<String, Object?>(),
+            cleared: (args['cleared'] as List? ?? const []).cast<String>(),
+            environment:
+                (args['environment'] as Map?)?.cast<String, String>() ??
+                const {},
+          ),
+        );
+      }
+      if (args['core'] == 'agy') {
+        return _track(
+          await _agy.startAgy(
             cwd: cwd,
             arguments: (args['arguments'] as List).cast<String>(),
             settings: (args['settings'] as Map?)?.cast<String, Object?>(),
@@ -408,6 +463,8 @@ class RemoteServer {
           turns: turns,
           before: args['before'] as String?,
           bytes: args['bytes'] as int? ?? ClaudeSessions.pageBytes,
+          maxSingleTurnBytes:
+              args['maxSingleTurnBytes'] as int? ?? ClaudeSessions.maxTurnBytes,
         );
         return page.toJson();
       }
@@ -416,7 +473,16 @@ class RemoteServer {
     handlers[RemoteProtocol.claudeGoal] = (params, _) =>
         _sessions.goal(paramsOf(params)['id'] as String);
     handlers[RemoteProtocol.claudeDelete] = (params, _) async {
-      await _sessions.delete(paramsOf(params)['id'] as String);
+      final id = paramsOf(params)['id'] as String;
+      if (RegExp(r'^[0-9a-zA-Z][0-9a-zA-Z_-]*$').hasMatch(id)) {
+        final configDir = await ClaudeEnvironment.configDir();
+        await AgyTransportCore.forget(
+          id,
+          configDir,
+          runtime: _agy.defaultRuntime,
+        );
+      }
+      await _sessions.delete(id);
       return null;
     };
     handlers[RemoteProtocol.claudeFork] = (params, _) {
@@ -433,6 +499,8 @@ class RemoteServer {
       final value = (await ClaudeEnvironment.of())[setting];
       return value == null || value.isEmpty ? null : setting;
     };
+    handlers[RemoteProtocol.claudeStageSkills] = (params, _) =>
+        _skills.stage(paramsOf(params));
   }
 
   ClaudeSessions get _sessions =>
@@ -467,9 +535,13 @@ class RemoteServer {
 
   Map<String, Object?> _track(Process process) {
     final id = ++_nextProcess;
-    _processes[id] = _ServerProcess(peer, id, process, () {
-      _processes.remove(id);
-    });
+    _processes[id] = _ServerProcess(
+      peer,
+      id,
+      process,
+      () => _processes.remove(id),
+      channel: () => _channel,
+    );
     return {'id': id, 'pid': process.pid};
   }
 
@@ -488,13 +560,17 @@ class RemoteServer {
   /// Ends every process the server started (politely, then killed),
   /// closes its streams and listeners: once, however often asked.
   Future<void> shutdown() => _shutdown ??= () async {
+    _channel?.removeDrainListener(_resumeProcesses);
+    _channel = null;
     await Future.wait([
       for (final process in [..._processes.values]) process.stop(),
       _pty.stopAll(),
       _streams.closeAll(),
       _tcp.closeAll(),
       _lsp.cancelAll(),
+      _agy.stopAll(),
       _cli.close(),
+      _skills.dispose(),
     ]);
     peer.close();
   }();
@@ -503,21 +579,25 @@ class RemoteServer {
 /// A process the server started for the app: its output as
 /// [RemoteProtocol.processOutput], its end as [RemoteProtocol.processExit].
 class _ServerProcess {
-  _ServerProcess(this._peer, this.id, this._process, this._gone) {
+  _ServerProcess(
+    this._peer,
+    this.id,
+    this._process,
+    this._gone, {
+    required ResumableChannel? Function() channel,
+  }) : _getChannel = channel {
     _process.stdin.done.then<void>((_) {}, onError: (Object _) {});
     // Their ends, known from the start: a stream may close before the
     // exit is seen.
-    final out = _process.stdout
-        .listen((data) => _send(1, data))
-        .asFuture<void>()
-        .catchError((Object _) {});
-    final err = _process.stderr
-        .listen((data) => _send(2, data))
-        .asFuture<void>()
-        .catchError((Object _) {});
+    _outSub = _process.stdout.listen((data) => _send(1, data));
+    _errSub = _process.stderr.listen((data) => _send(2, data));
+    final out = _outSub.asFuture<void>().catchError((Object _) {});
+    final err = _errSub.asFuture<void>().catchError((Object _) {});
     unawaited(() async {
       final code = await _process.exitCode;
-      // Its last output first.
+      // Its last output first (unless already paused under extreme unlinked
+      // backpressure, in which case let the short timeout bound waiting).
+      if (_paused && (_getChannel()?.linked ?? true)) maybeResume();
       await Future.wait([out, err])
           .timeout(const Duration(seconds: 2), onTimeout: () => const []);
       _gone();
@@ -526,17 +606,58 @@ class _ServerProcess {
     }());
   }
 
+  /// Backpressure watermarks on [ResumableChannel.unackedLength]:
+  /// - while linked: pause stdout/stderr reads above 32 MB so a slow jump host
+  ///   cannot accumulate >128 MB unacked and trigger instant overflow on drop;
+  /// - while unlinked: let background agents run freely up to 128 MB, then
+  ///   pause before hitting the 256 MB [ResumableChannel.maxUnlinked] ceiling.
+  static const linkedHighWatermark = 32 << 20;
+  static const unlinkedHighWatermark = 128 << 20;
+  static const resumeLowWatermark = 16 << 20;
+
   final RpcPeer _peer;
   final int id;
   final Process _process;
   final void Function() _gone;
+  final ResumableChannel? Function() _getChannel;
   final Completer<void> _exited = Completer();
+  late final StreamSubscription<List<int>> _outSub;
+  late final StreamSubscription<List<int>> _errSub;
   bool _stdinClosed = false;
+  bool _paused = false;
 
-  void _send(int fd, List<int> data) => _peer.notify(
-    RemoteProtocol.processOutput,
-    {'id': id, 'fd': fd, 'data': encodeBytes(data)},
-  );
+  void _send(int fd, List<int> data) {
+    _peer.notify(RemoteProtocol.processOutput, {
+      'id': id,
+      'fd': fd,
+      'data': encodeBytes(data),
+    });
+    _maybePause();
+  }
+
+  void _maybePause() {
+    if (_paused) return;
+    final channel = _getChannel();
+    if (channel == null) return;
+    final limit = channel.linked ? linkedHighWatermark : unlinkedHighWatermark;
+    if (channel.unackedLength >= limit) {
+      _paused = true;
+      _outSub.pause();
+      _errSub.pause();
+    }
+  }
+
+  void maybeResume() {
+    if (!_paused) return;
+    final channel = _getChannel();
+    if (channel != null &&
+        (!channel.linked || channel.unackedLength > resumeLowWatermark)) {
+      return;
+    }
+    _paused = false;
+    _outSub.resume();
+    _errSub.resume();
+  }
 
   void write(List<int> data) {
     if (_stdinClosed) return;

@@ -14,10 +14,9 @@
 // commands (ide_workbench_keys.dart), on [IdeSearchViewState]'s
 // `focusNextInputBox`, `moveFocusToResults`… as upstream's on `SearchView`.
 //
-// Deviations: results are a list of files (no tree of folders), there is
-// no search editor or search history, "Search only in Open Editors" is
-// not offered, replacing does not preview a diff, and one row of the
-// results is both focused and selected.
+// Deviations: there is no search editor or search history, "Search only in
+// Open Editors" is not offered, replacing does not preview a diff, and one
+// row of the results is both focused and selected.
 
 import 'dart:async';
 import 'dart:math' as math;
@@ -35,7 +34,6 @@ import '../../theme/material_file_icons.dart';
 import '../../theme/workbench_theme.dart';
 import '../file_service.dart'
     show IdeBinaryFileException, IdeFileNotFoundException, IdeFileService;
-import '../host_paths.dart';
 import '../ide_commands.dart' show ideWithKeybinding;
 import '../ide_dialog.dart';
 import '../ide_hover.dart';
@@ -46,21 +44,24 @@ import '../ide_panes.dart';
 import '../ide_workspace.dart';
 import '../lsp/lsp_protocol.dart';
 import '../../workspace/islands.dart';
+import 'search_tree.dart';
 import 'text_search.dart';
+
+export 'search_tree.dart'
+    show
+        IdeSearchFileResult,
+        IdeSearchFileRow,
+        IdeSearchFileSelection,
+        IdeSearchFolderRow,
+        IdeSearchFolderSelection,
+        IdeSearchMatchRow,
+        IdeSearchMatchSelection,
+        IdeSearchRow,
+        IdeSearchRowList,
+        IdeSearchSelection;
 
 /// The inputs of the Search view, for [IdeSearchSession.requestFocus].
 enum IdeSearchInput { query, replace }
-
-/// A row of the results: a file's, or one of its matches.
-typedef IdeSearchRow = (IdeSearchFileResult file, IdeTextMatch? match);
-
-/// A file's results: its matches, less those dismissed or replaced.
-class IdeSearchFileResult {
-  IdeSearchFileResult(this.path, this.matches);
-
-  final String path;
-  final List<IdeTextMatch> matches;
-}
 
 /// The Search view's inputs and results, kept by the workbench while other
 /// views show; it runs the searches.
@@ -95,8 +96,29 @@ class IdeSearchSession extends ChangeNotifier {
   bool replaceShown = false;
   bool detailsShown = false;
 
+  /// Whether results show as a folder tree rather than a flat list of files.
+  bool get viewAsTree => _viewAsTree;
+  bool _viewAsTree = false;
+  set viewAsTree(bool value) {
+    if (_viewAsTree == value) return;
+    _viewAsTree = value;
+    if (!value) {
+      if (selected case IdeSearchFolderSelection(:final path)) {
+        final first = filesUnderFolder(path).firstOrNull;
+        selected = first == null ? null : IdeSearchFileSelection(first.path);
+      }
+    }
+    _rowsCache = null;
+    _changed();
+  }
+
   final List<IdeSearchFileResult> results = [];
   final Set<String> collapsed = {};
+  final Set<String> collapsedFolders = {};
+
+  final IdeSearchTree _tree = IdeSearchTree();
+  bool _treeDirty = true;
+  IdeSearchRowList? _rowsCache;
 
   /// The last search's query, while its results show.
   IdeTextQuery? searched;
@@ -116,9 +138,8 @@ class IdeSearchSession extends ChangeNotifier {
   int focusHandled = 0;
   IdeSearchInput focusInput = IdeSearchInput.query;
 
-  /// The selected (focused) row of the results: a file's path, and one of
-  /// its matches or none for the file's row.
-  (String, IdeTextMatch?)? selected;
+  /// The selected (focused) row of the results: a folder, a file, or a match.
+  IdeSearchSelection? selected;
 
   StreamSubscription<Object>? _search;
   Timer? _debounce;
@@ -149,9 +170,36 @@ class IdeSearchSession extends ChangeNotifier {
   int get matchCount =>
       results.fold(0, (count, file) => count + file.matches.length);
 
+  /// Sets the workspace root(s) used to build the folder tree and format
+  /// relative paths. Does not notify listeners.
+  void setScope(String root, [List<String> roots = const []]) {
+    if (_tree.setScope(root, roots)) {
+      _treeDirty = true;
+      _rowsCache = null;
+    }
+  }
+
+  void _ensureTree() {
+    if (!_treeDirty && _tree.fileCount == results.length) return;
+    _tree.rebuild(results);
+    _treeDirty = false;
+  }
+
+  /// Human-readable relative folder of [filePath] for list view.
+  String? relativeFolderOf(String filePath) => _tree.relativeFolderOf(filePath);
+
+  /// Human-readable relative path of [filePath] for Copy.
+  String relativeFileOf(String filePath) => _tree.relativeFileOf(filePath);
+
+  /// All files under [folderPath] in tree order.
+  List<IdeSearchFileResult> filesUnderFolder(String folderPath) {
+    _ensureTree();
+    return _tree.filesUnder(folderPath);
+  }
+
   /// What is kept of it for the next run, as VS Code keeps it with the
-  /// workspace: the files to include and exclude, the options (#268), and
-  /// whether the replace input and the files show.
+  /// workspace: the files to include and exclude, the options (#268),
+  /// whether the replace input and the files show, and list vs tree view.
   Map<String, Object?> get kept => {
     if (includes.text.isNotEmpty) 'includes': includes.text,
     if (excludes.text.isNotEmpty) 'excludes': excludes.text,
@@ -162,6 +210,7 @@ class IdeSearchSession extends ChangeNotifier {
     if (!useExcludesAndIgnoreFiles) 'useExcludesAndIgnoreFiles': false,
     if (replaceShown) 'replaceShown': true,
     if (detailsShown) 'detailsShown': true,
+    if (_viewAsTree) 'viewAsTree': true,
   };
 
   /// As [kept] gave it, before it searches.
@@ -184,6 +233,8 @@ class IdeSearchSession extends ChangeNotifier {
         kept['detailsShown'] == true ||
         includes.text.isNotEmpty ||
         excludes.text.isNotEmpty;
+    _viewAsTree = kept['viewAsTree'] == true;
+    _rowsCache = null;
   }
 
   /// Told when [kept] may have changed: as the inputs are typed in, and
@@ -217,28 +268,31 @@ class IdeSearchSession extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  /// The rows the results show: each file's, then its matches unless it
-  /// is collapsed.
-  List<IdeSearchRow> get rows => [
-    for (final file in results) ...[
-      (file, null),
-      if (!collapsed.contains(file.path))
-        for (final match in file.matches) (file, match),
-    ],
-  ];
-
-  /// The [selected] row's index in [rows]; -1 when none shows.
-  int get selectedIndex {
-    final selected = this.selected;
-    if (selected == null) return -1;
-    return rows.indexWhere(
-      (row) => row.$1.path == selected.$1 && row.$2 == selected.$2,
-    );
+  /// The visible rows (cached, O(files + folders) flat index): each folder (in
+  /// tree mode), each file, and its matches unless collapsed.
+  IdeSearchRowList get rows {
+    final cached = _rowsCache;
+    if (cached != null &&
+        (!_viewAsTree || (!_treeDirty && _tree.fileCount == results.length))) {
+      return cached;
+    }
+    if (_viewAsTree) {
+      _ensureTree();
+      return _rowsCache = IdeSearchRowList.tree(
+        _tree,
+        collapsed,
+        collapsedFolders,
+      );
+    }
+    return _rowsCache = IdeSearchRowList.flat(results, collapsed);
   }
 
-  /// Whether a file shows its matches (upstream
+  /// The [selected] row's index in [rows]; -1 when none shows.
+  int get selectedIndex => rows.indexOf(selected);
+
+  /// Whether any visible folder or file is expanded (upstream
   /// `viewHasSomeCollapsibleResult`).
-  bool get anyExpanded => collapsed.length < results.length;
+  bool get anyExpanded => results.isNotEmpty && rows.anyExpanded;
 
   /// Asks the view (shown, or once it shows) to focus [input].
   void requestFocus([IdeSearchInput input = IdeSearchInput.query]) {
@@ -249,39 +303,62 @@ class IdeSearchSession extends ChangeNotifier {
 
   /// Selects [row] (none: null).
   void select(IdeSearchRow? row) {
-    selected = row == null ? null : (row.$1.path, row.$2);
+    selected = row?.selection;
     _changed();
   }
 
-  /// Selects the next (or previous) match, expanding its file, from the
-  /// selected row, around the ends (upstream `SearchView.selectNextMatch`
-  /// and `selectPreviousMatch`); null when there are none.
-  IdeSearchRow? selectMatch({required bool next}) {
-    final all = [
-      for (final file in results)
+  /// Selects by [selection] key directly.
+  void selectBy(IdeSearchSelection? selection) {
+    selected = selection;
+    _changed();
+  }
+
+  /// Selects the next (or previous) match, expanding its file (and ancestor
+  /// folders in tree view), from the selected row, around the ends (upstream
+  /// `SearchView.selectNextMatch` and `selectPreviousMatch`); null when there
+  /// are none.
+  IdeSearchMatchRow? selectMatch({required bool next}) {
+    final orderedFiles = _viewAsTree
+        ? () {
+            _ensureTree();
+            return IdeSearchRowList.filesInTreeOrder(_tree);
+          }()
+        : results;
+    final all = <(IdeSearchFileResult, IdeTextMatch)>[
+      for (final file in orderedFiles)
         for (final match in file.matches) (file, match),
     ];
     if (all.isEmpty) return null;
     final selected = this.selected;
-    var at = selected == null
-        ? -1
-        : all.indexWhere(
-            (row) => row.$1.path == selected.$1 && row.$2 == selected.$2,
-          );
-    if (at < 0 && selected != null) {
-      // A file's row: its first match is next, the match before it
-      // previous.
-      final first = all.indexWhere((row) => row.$1.path == selected.$1);
-      at = next ? first - 1 : first;
-    }
+    var at = switch (selected) {
+      IdeSearchMatchSelection(:final path, :final match) => all.indexWhere(
+        (pair) => pair.$1.path == path && pair.$2 == match,
+      ),
+      IdeSearchFileSelection(:final path) => () {
+        final first = all.indexWhere((pair) => pair.$1.path == path);
+        return first < 0 ? -1 : (next ? first - 1 : first);
+      }(),
+      IdeSearchFolderSelection(:final path) => () {
+        final firstFile = filesUnderFolder(path).firstOrNull;
+        if (firstFile == null) return -1;
+        final first = all.indexWhere((pair) => pair.$1.path == firstFile.path);
+        return first < 0 ? -1 : (next ? first - 1 : first);
+      }(),
+      null => -1,
+    };
     final index = next
         ? (at + 1) % all.length
         : (at < 0 ? all.length - 1 : (at - 1) % all.length);
-    final row = all[index];
-    collapsed.remove(row.$1.path);
-    this.selected = (row.$1.path, row.$2);
+    final (file, match) = all[index];
+    collapsed.remove(file.path);
+    if (_viewAsTree) {
+      _ensureTree();
+      collapsedFolders.removeAll(_tree.ancestorFoldersOf(file.path));
+    }
+    this.selected = IdeSearchMatchSelection(file.path, match);
+    _rowsCache = null;
     _changed();
-    return row;
+    return IdeSearchMatchRow(file: file, match: match, depth: 0);
   }
 
   /// Cancel Search: the search running stops, with the results so far.
@@ -301,13 +378,23 @@ class IdeSearchSession extends ChangeNotifier {
   }
 
   /// Searches under [root] now, replacing the results.
-  void search(String root) {
+  void search(String root, {List<String>? roots}) {
     _debounce?.cancel();
     unawaited(_search?.cancel());
     _search = null;
     _forget();
+    if (roots != null) {
+      _tree.setScope(root, roots);
+    } else if (_tree.root.isEmpty ||
+        (!_tree.isMultiRoot && _tree.root != root)) {
+      _tree.setScope(root, const []);
+    }
     results.clear();
     collapsed.clear();
+    collapsedFolders.clear();
+    _tree.clear();
+    _treeDirty = !_viewAsTree;
+    _rowsCache = null;
     limitHit = false;
     error = null;
     replaced = null;
@@ -355,20 +442,34 @@ class IdeSearchSession extends ChangeNotifier {
     );
   }
 
-  /// Adds [result] among [results] in their order.
+  /// Adds [result] among [results] in their order, and incrementally into the
+  /// folder trie when tree view is active.
   void _insert(IdeSearchFileResult result) {
     // The first after it, by halves: a search may find thousands.
     var low = 0;
     var high = results.length;
     while (low < high) {
       final middle = (low + high) >> 1;
-      if (_comparePaths(results[middle].path, result.path) > 0) {
+      if (compareSearchFileResults(results[middle], result) > 0) {
         high = middle;
       } else {
         low = middle + 1;
       }
     }
     results.insert(low, result);
+    if (_viewAsTree && !_treeDirty) {
+      _tree.insert(result);
+    } else {
+      _treeDirty = true;
+    }
+    _rowsCache = null;
+  }
+
+  void _removeFile(IdeSearchFileResult file) {
+    results.remove(file);
+    collapsed.remove(file.path);
+    if (!_treeDirty) _tree.remove(file.path);
+    _rowsCache = null;
   }
 
   /// Stops following the last search's files.
@@ -444,29 +545,33 @@ class IdeSearchSession extends ChangeNotifier {
     if (file == null && matches.isEmpty) return false;
     final selected = this.selected;
     if (matches.isEmpty) {
-      results.remove(file);
-      collapsed.remove(path);
+      if (file != null) _removeFile(file);
     } else if (file == null) {
       _insert(IdeSearchFileResult(path, [...matches]));
     } else {
       file.matches
         ..clear()
         ..addAll(matches);
+      _rowsCache = null;
     }
     // The selected match, where its line still has it; else its file's
     // row, while it shows.
-    if (selected case (final selectedPath, final match)
-        when selectedPath == path) {
-      final same = match == null
-          ? null
-          : matches
-                .where((m) => m.line == match.line && m.start == match.start)
-                .firstOrNull;
-      this.selected = same != null
-          ? (path, same)
-          : matches.isEmpty
-          ? null
-          : (path, null);
+    switch (selected) {
+      case IdeSearchMatchSelection(path: final selectedPath, :final match)
+          when selectedPath == path:
+        final same = matches
+            .where((m) => m.line == match.line && m.start == match.start)
+            .firstOrNull;
+        this.selected = same != null
+            ? IdeSearchMatchSelection(path, same)
+            : matches.isEmpty
+            ? null
+            : IdeSearchFileSelection(path);
+      case IdeSearchFileSelection(path: final selectedPath)
+          when selectedPath == path && matches.isEmpty:
+        this.selected = null;
+      default:
+        break;
     }
     return true;
   }
@@ -527,20 +632,6 @@ class IdeSearchSession extends ChangeNotifier {
       (path.contains(r'\') && !path.startsWith('/') ? p.windows : p.posix)
           .dirname(path);
 
-  /// Folders before the files beside them, then by name.
-  static int _comparePaths(String a, String b) {
-    final aParts = p.split(a);
-    final bParts = p.split(b);
-    for (var i = 0; i < aParts.length && i < bParts.length; i++) {
-      final aLast = i == aParts.length - 1;
-      final bLast = i == bParts.length - 1;
-      if (aLast != bLast) return aLast ? 1 : -1;
-      final order = aParts[i].toLowerCase().compareTo(bParts[i].toLowerCase());
-      if (order != 0) return order;
-    }
-    return aParts.length.compareTo(bParts.length);
-  }
-
   /// Clear Search Results: the inputs too, as VS Code clears them.
   void clear() {
     _debounce?.cancel();
@@ -551,6 +642,10 @@ class IdeSearchSession extends ChangeNotifier {
     replace.clear();
     results.clear();
     collapsed.clear();
+    collapsedFolders.clear();
+    _tree.clear();
+    _treeDirty = !_viewAsTree;
+    _rowsCache = null;
     selected = null;
     searched = null;
     searching = false;
@@ -564,13 +659,41 @@ class IdeSearchSession extends ChangeNotifier {
     if (match == null) {
       // Dismissed: not to come back as the file changes.
       _followed.remove(file.path);
-      results.remove(file);
+      _removeFile(file);
     } else if (file.matches.length == 1) {
-      results.remove(file);
+      _removeFile(file);
     } else {
       file.matches.remove(match);
+      _rowsCache = null;
     }
     _changed();
+  }
+
+  /// Dismisses every file under [folderPath].
+  void dismissFolder(String folderPath) {
+    _ensureTree();
+    final files = _tree.filesUnder(folderPath);
+    if (files.isEmpty) return;
+    for (final file in files) {
+      _followed.remove(file.path);
+      _removeFile(file);
+    }
+    collapsedFolders.remove(folderPath);
+    _rowsCache = null;
+    _changed();
+  }
+
+  /// Removes [matches] from [file] (after Replace), dropping [file] when none
+  /// remain. Does not notify listeners (caller calls [notify] once done).
+  void removeMatches(IdeSearchFileResult file, Iterable<IdeTextMatch> matches) {
+    for (final match in matches) {
+      file.matches.remove(match);
+    }
+    if (file.matches.isEmpty) {
+      _removeFile(file);
+    } else {
+      _rowsCache = null;
+    }
   }
 
   /// Find in Folder...: searches in [relativeFolder].
@@ -588,25 +711,59 @@ class IdeSearchSession extends ChangeNotifier {
 
   void toggleCollapsed(String path) {
     if (!collapsed.remove(path)) collapsed.add(path);
+    _rowsCache = null;
+    _changed();
+  }
+
+  void toggleFolderCollapsed(String path) {
+    if (!collapsedFolders.remove(path)) collapsedFolders.add(path);
+    _rowsCache = null;
     _changed();
   }
 
   /// Collapse All when anything is expanded, else Expand All.
   void toggleCollapseAll() => anyExpanded ? collapseAll() : expandAll();
 
-  /// Collapse All: a match selected gives way to its file.
+  /// Collapse All: a match selected gives way to its file (or top folder in
+  /// tree view).
   void collapseAll() {
     collapsed.addAll(results.map((file) => file.path));
-    if (selected case (final path, _?)) selected = (path, null);
+    if (_viewAsTree) {
+      _ensureTree();
+      collapsedFolders.addAll(_tree.compactedFolderPaths());
+      switch (selected) {
+        case IdeSearchMatchSelection(:final path):
+        case IdeSearchFileSelection(:final path):
+          final top = _tree.topFolderOfPath(path, isFolder: false);
+          selected = top != null
+              ? IdeSearchFolderSelection(top)
+              : IdeSearchFileSelection(path);
+        case IdeSearchFolderSelection(:final path):
+          final top = _tree.topFolderOfPath(path, isFolder: true);
+          if (top != null) selected = IdeSearchFolderSelection(top);
+        case null:
+          break;
+      }
+    } else {
+      if (selected case IdeSearchMatchSelection(:final path)) {
+        selected = IdeSearchFileSelection(path);
+      }
+    }
+    _rowsCache = null;
     _changed();
   }
 
   void expandAll() {
     collapsed.clear();
+    collapsedFolders.clear();
+    _rowsCache = null;
     _changed();
   }
 
-  void notify() => _changed();
+  void notify() {
+    _rowsCache = null;
+    _changed();
+  }
 
   @override
   void dispose() {
@@ -661,6 +818,7 @@ class IdeSearchView extends StatefulWidget {
     super.key,
     required this.session,
     required this.root,
+    this.roots = const [],
     required this.onOpen,
     this.replaceBackend,
     this.onEscape,
@@ -674,6 +832,9 @@ class IdeSearchView extends StatefulWidget {
 
   /// The folder searched.
   final String root;
+
+  /// The folders of a multi-folder workspace; empty for a single-folder project.
+  final List<String> roots;
 
   /// Where replacing writes; null where only searching is offered (the
   /// side panel's), and the Replace inputs and buttons show not at all.
@@ -722,7 +883,7 @@ class IdeSearchViewState extends State<IdeSearchView>
   final ScrollController _scroll = SmoothScrollController();
 
   /// The selection last scrolled into view.
-  (String, IdeTextMatch?)? _revealed;
+  IdeSearchSelection? _revealed;
 
   IdeSearchSession get _session => widget.session;
   String get _root => widget.root;
@@ -743,6 +904,7 @@ class IdeSearchViewState extends State<IdeSearchView>
   @override
   void initState() {
     super.initState();
+    _session.setScope(widget.root, widget.roots);
     _session.addListener(_changed);
     for (final node in _focusNodes) {
       node.addListener(_focusChanged);
@@ -758,6 +920,7 @@ class IdeSearchViewState extends State<IdeSearchView>
       oldWidget.session.removeListener(_changed);
       widget.session.addListener(_changed);
     }
+    _session.setScope(widget.root, widget.roots);
   }
 
   @override
@@ -834,12 +997,14 @@ class IdeSearchViewState extends State<IdeSearchView>
       'patternIncludesInputBoxFocus' => _includesFocus.hasFocus,
       'patternExcludesInputBoxFocus' => _excludesFocus.hasFocus,
       'firstMatchFocus' => row != null && _session.selectedIndex == 0,
-      'fileMatchOrMatchFocus' => row != null,
+      'fileMatchOrMatchFocus' =>
+        row is IdeSearchFileRow || row is IdeSearchMatchRow,
       'fileMatchOrFolderMatchFocus' ||
-      'fileMatchOrFolderMatchWithResourceFocus' ||
-      'fileMatchFocus' => row != null && row.$2 == null,
-      'matchFocus' => row?.$2 != null,
-      'folderMatchFocus' => false,
+      'fileMatchOrFolderMatchWithResourceFocus' =>
+        row is IdeSearchFileRow || row is IdeSearchFolderRow,
+      'fileMatchFocus' => row is IdeSearchFileRow,
+      'matchFocus' => row is IdeSearchMatchRow,
+      'folderMatchFocus' => row is IdeSearchFolderRow,
       'isEditableItem' => true,
       _ => null,
     };
@@ -946,10 +1111,17 @@ class IdeSearchViewState extends State<IdeSearchView>
   /// Open Match: the focused match, or a file's first, opened in the
   /// editor, which is focused.
   void openFocused() {
-    final row = _focusedRow;
-    if (row == null) return;
-    final match = row.$2 ?? row.$1.matches.firstOrNull;
-    if (match != null) unawaited(_openMatch(row.$1, match, focusEditor: true));
+    switch (_focusedRow) {
+      case IdeSearchMatchRow(:final file, :final match):
+        unawaited(_openMatch(file, match, focusEditor: true));
+      case IdeSearchFileRow(:final file):
+        final match = file.matches.firstOrNull;
+        if (match != null) {
+          unawaited(_openMatch(file, match, focusEditor: true));
+        }
+      case IdeSearchFolderRow() || null:
+        break;
+    }
   }
 
   /// Dismiss: the focused row's matches gone from the results, the row
@@ -957,21 +1129,37 @@ class IdeSearchViewState extends State<IdeSearchView>
   void removeFocused() {
     final index = _session.selectedIndex;
     if (index < 0) return;
-    final (file, match) = _session.rows[index];
-    _session.dismiss(file, match);
+    switch (_session.rows[index]) {
+      case IdeSearchFolderRow(:final path):
+        _session.dismissFolder(path);
+      case IdeSearchFileRow(:final file):
+        _session.dismiss(file);
+      case IdeSearchMatchRow(:final file, :final match):
+        _session.dismiss(file, match);
+    }
     _focusRowNear(index);
   }
 
-  /// Replace, and Replace All in a file's row: the focused row's matches
-  /// replaced, the row now in its place focused.
+  /// Replace, and Replace All in a file or folder row: the focused row's
+  /// matches replaced, the row now in its place focused.
   void replaceFocused() {
     final index = _session.selectedIndex;
     if (index < 0 || !_session.replaceShown) return;
-    final (file, match) = _session.rows[index];
+    final targets = switch (_session.rows[index]) {
+      IdeSearchFolderRow(:final path) => {
+        for (final file in _session.filesUnderFolder(path))
+          file: [...file.matches],
+      },
+      IdeSearchFileRow(:final file) => {
+        file: [...file.matches],
+      },
+      IdeSearchMatchRow(:final file, :final match) => {
+        file: [match],
+      },
+    };
+    if (targets.isEmpty) return;
     unawaited(
-      _replace({
-        file: match == null ? [...file.matches] : [match],
-      }).then((_) {
+      _replace(targets).then((_) {
         if (mounted) _focusRowNear(index);
       }),
     );
@@ -988,15 +1176,19 @@ class IdeSearchViewState extends State<IdeSearchView>
   /// Replace All, confirmed.
   void replaceAll() => unawaited(_replaceAll());
 
-  /// Copy: the focused row's text; Copy Path: its file's path; Copy All.
+  /// Copy: the focused row's text; Copy Path: its file's or folder's path;
+  /// Copy All.
   void copyFocused({bool path = false}) {
-    final row = _focusedRow;
-    if (row == null) return;
-    unawaited(
-      Clipboard.setData(
-        ClipboardData(text: path ? row.$1.path : _copyText(row.$1, row.$2)),
-      ),
-    );
+    final text = switch (_focusedRow) {
+      IdeSearchFolderRow(path: final folderPath) =>
+        path ? folderPath : _copyFolderText(folderPath),
+      IdeSearchFileRow(:final file) => path ? file.path : _copyText(file),
+      IdeSearchMatchRow(:final file, :final match) =>
+        path ? file.path : _copyText(file, match),
+      null => null,
+    };
+    if (text == null) return;
+    unawaited(Clipboard.setData(ClipboardData(text: text)));
   }
 
   void copyAll() => unawaited(
@@ -1025,47 +1217,85 @@ class IdeSearchViewState extends State<IdeSearchView>
   @override
   void listFocusAt(int index) => _session.select(_session.rows[index]);
 
-  /// A file's row toggles, a match opens (upstream `selectElement`).
+  /// A folder or file row toggles, a match opens (upstream `selectElement`).
   @override
   void listSelect() {
-    final row = _focusedRow;
-    if (row == null) return;
-    if (row.$2 == null) {
-      _session.toggleCollapsed(row.$1.path);
-    } else {
-      openFocused();
+    switch (_focusedRow) {
+      case IdeSearchFolderRow(:final path):
+        _session.toggleFolderCollapsed(path);
+      case IdeSearchFileRow(:final file):
+        _session.toggleCollapsed(file.path);
+      case IdeSearchMatchRow():
+        openFocused();
+      case null:
+        break;
     }
   }
 
   @override
   void listToggleExpand() {
-    final row = _focusedRow;
-    if (row != null && row.$2 == null) {
-      _session.toggleCollapsed(row.$1.path);
-    } else {
-      listSelect();
+    switch (_focusedRow) {
+      case IdeSearchFolderRow(:final path):
+        _session.toggleFolderCollapsed(path);
+      case IdeSearchFileRow(:final file):
+        _session.toggleCollapsed(file.path);
+      default:
+        listSelect();
     }
   }
 
   @override
   void listExpand() {
-    final row = _focusedRow;
-    if (row == null || row.$2 != null) return;
-    if (_session.collapsed.contains(row.$1.path)) {
-      _session.toggleCollapsed(row.$1.path);
-    } else if (row.$1.matches.isNotEmpty) {
-      _session.select((row.$1, row.$1.matches.first));
+    final index = _session.selectedIndex;
+    if (index < 0 || !_resultsFocus.hasFocus) return;
+    final rows = _session.rows;
+    switch (rows[index]) {
+      case IdeSearchFolderRow(:final path, :final expanded):
+        if (!expanded) {
+          _session.toggleFolderCollapsed(path);
+        } else if (index + 1 < rows.length) {
+          _session.select(rows[index + 1]);
+        }
+      case IdeSearchFileRow(:final file, :final expanded):
+        if (!expanded) {
+          _session.toggleCollapsed(file.path);
+        } else if (file.matches.isNotEmpty) {
+          _session.selectBy(
+            IdeSearchMatchSelection(file.path, file.matches.first),
+          );
+        }
+      case IdeSearchMatchRow():
+        break;
     }
   }
 
   @override
   void listCollapse() {
-    final row = _focusedRow;
-    if (row == null) return;
-    if (row.$2 != null) {
-      _session.select((row.$1, null));
-    } else if (!_session.collapsed.contains(row.$1.path)) {
-      _session.toggleCollapsed(row.$1.path);
+    switch (_focusedRow) {
+      case IdeSearchMatchRow(:final file):
+        _session.selectBy(IdeSearchFileSelection(file.path));
+      case IdeSearchFileRow(
+        :final file,
+        :final expanded,
+        :final parentFolderPath,
+      ):
+        if (expanded) {
+          _session.toggleCollapsed(file.path);
+        } else if (parentFolderPath != null) {
+          _session.selectBy(IdeSearchFolderSelection(parentFolderPath));
+        }
+      case IdeSearchFolderRow(
+        :final path,
+        :final expanded,
+        :final parentFolderPath,
+      ):
+        if (expanded) {
+          _session.toggleFolderCollapsed(path);
+        } else if (parentFolderPath != null) {
+          _session.selectBy(IdeSearchFolderSelection(parentFolderPath));
+        }
+      case null:
+        break;
     }
   }
 
@@ -1076,14 +1306,27 @@ class IdeSearchViewState extends State<IdeSearchView>
   bool listTreeKey(String key) {
     final row = _focusedRow;
     if (row == null) return false;
-    final file = row.$2 == null;
-    final expanded = file && !_session.collapsed.contains(row.$1.path);
-    return switch (key) {
-      'treeElementCanCollapse' => expanded,
-      'treeElementCanExpand' => file && !expanded,
-      'treeElementHasChild' => expanded && row.$1.matches.isNotEmpty,
-      'treeElementHasParent' => !file,
-      _ => false,
+    return switch (row) {
+      IdeSearchFolderRow(:final expanded, :final parentFolderPath) =>
+        switch (key) {
+          'treeElementCanCollapse' => expanded,
+          'treeElementCanExpand' => !expanded,
+          'treeElementHasChild' => expanded,
+          'treeElementHasParent' => parentFolderPath != null,
+          _ => false,
+        },
+      IdeSearchFileRow(:final file, :final expanded, :final parentFolderPath) =>
+        switch (key) {
+          'treeElementCanCollapse' => expanded,
+          'treeElementCanExpand' => !expanded,
+          'treeElementHasChild' => expanded && file.matches.isNotEmpty,
+          'treeElementHasParent' => parentFolderPath != null,
+          _ => false,
+        },
+      IdeSearchMatchRow() => switch (key) {
+        'treeElementHasParent' => true,
+        _ => false,
+      },
     };
   }
 
@@ -1109,6 +1352,7 @@ class IdeSearchViewState extends State<IdeSearchView>
         final (updated, replaced) = _applyReplace(text, list, regExp);
         if (replaced == 0) continue;
         if (open != null) {
+          if (open.readOnly) continue;
           final wasDirty = open.dirty;
           backend.edit(file.path, updated);
           if (!wasDirty) await backend.save(open);
@@ -1116,10 +1360,7 @@ class IdeSearchViewState extends State<IdeSearchView>
           await backend.files.write(file.path, updated, expectedText: text);
         }
         count += replaced;
-        for (final match in list) {
-          file.matches.remove(match);
-        }
-        if (file.matches.isEmpty) _session.results.remove(file);
+        _session.removeMatches(file, list);
       } catch (error) {
         widget.onError?.call(error);
       }
@@ -1232,6 +1473,21 @@ class IdeSearchViewState extends State<IdeSearchView>
                 onPressed: session.query.text.isEmpty && session.results.isEmpty
                     ? null
                     : session.clear,
+              ),
+              IdePaneAction(
+                icon: session.viewAsTree
+                    ? Codicons.listFlat
+                    : Codicons.listTree,
+                tooltip: session.viewAsTree
+                    ? keys.titleWithKeybinding(
+                        context.l10n.scmViewAsList,
+                        'search.action.viewAsList',
+                      )
+                    : keys.titleWithKeybinding(
+                        context.l10n.scmViewAsTree,
+                        'search.action.viewAsTree',
+                      ),
+                onPressed: () => session.viewAsTree = !session.viewAsTree,
               ),
               IdePaneAction(
                 icon: anyExpanded ? Codicons.collapseAll : Codicons.expandAll,
@@ -1555,6 +1811,7 @@ class IdeSearchViewState extends State<IdeSearchView>
   Widget _results() {
     final session = _session;
     final rows = session.rows;
+    final treeView = session.viewAsTree;
     final selectedIndex = session.selectedIndex;
     final focused = _resultsFocus.hasFocus;
     final regExp = session.regExp;
@@ -1568,73 +1825,116 @@ class IdeSearchViewState extends State<IdeSearchView>
         itemExtent: IdeListColors.rowHeight,
         itemCount: rows.length,
         itemBuilder: (context, index) {
-          final (file, match) = rows[index];
+          final row = rows[index];
           final selected = index == selectedIndex;
           void select() {
             _resultsFocus.requestFocus();
-            session.select((file, match));
+            session.select(row);
           }
 
-          if (match == null) {
-            return _FileRow(
-              key: ValueKey(('file', file.path)),
-              root: _root,
-              file: file,
-              expanded: !session.collapsed.contains(file.path),
-              selected: selected,
-              focused: focused,
-              replacing: _replacing,
-              replaceAllKeys: replaceAllKeys,
-              dismissKeys: dismissKeys,
-              onTap: () {
-                select();
-                session.toggleCollapsed(file.path);
-              },
-              onReplaceAll: () => unawaited(
-                _replace({
-                  file: [...file.matches],
-                }),
+          return switch (row) {
+            IdeSearchFolderRow(
+              :final path,
+              :final label,
+              :final depth,
+              :final expanded,
+              :final isRoot,
+            ) =>
+              _FolderRow(
+                key: ValueKey(('folder', path)),
+                path: path,
+                label: label,
+                depth: depth,
+                expanded: expanded,
+                isRoot: isRoot,
+                selected: selected,
+                focused: focused,
+                replacing: _replacing,
+                replaceAllKeys: replaceAllKeys,
+                dismissKeys: dismissKeys,
+                onTap: () {
+                  select();
+                  session.toggleFolderCollapsed(path);
+                },
+                onReplaceAll: () => unawaited(
+                  _replace({
+                    for (final file in session.filesUnderFolder(path))
+                      file: [...file.matches],
+                  }),
+                ),
+                onDismiss: () => session.dismissFolder(path),
+                onContextMenu: (position) {
+                  select();
+                  unawaited(_showFolderMenu(position, path));
+                },
               ),
-              onDismiss: () => session.dismiss(file),
-              onContextMenu: (position) {
-                select();
-                unawaited(_showMenu(position, file, null));
-              },
-            );
-          }
-          return _MatchRow(
-            key: ValueKey(('match', file.path, match.line, match.start)),
-            match: match,
-            replacement: _replacing && regExp != null
-                ? ideReplaceString(
-                    match,
-                    session.replace.text,
-                    regExp: regExp,
-                    isRegExp: session.useRegExp,
-                    preserveCase: session.preserveCase,
-                  )
-                : null,
-            selected: selected,
-            focused: focused,
-            replaceKeys: replaceKeys,
-            dismissKeys: dismissKeys,
-            onTap: () {
-              select();
-              unawaited(_openMatch(file, match, focusEditor: false));
-            },
-            onDoubleTap: () =>
-                unawaited(_openMatch(file, match, focusEditor: true)),
-            onReplace: () => unawaited(
-              _replace({
-                file: [match],
-              }),
-            ),
-            onDismiss: () => session.dismiss(file, match),
-            onContextMenu: (position) {
-              select();
-              unawaited(_showMenu(position, file, match));
-            },
-          );
+            IdeSearchFileRow(:final file, :final depth, :final expanded) =>
+              _FileRow(
+                key: ValueKey(('file', file.path)),
+                file: file,
+                description: treeView
+                    ? null
+                    : session.relativeFolderOf(file.path),
+                depth: depth,
+                showGuides: treeView,
+                expanded: expanded,
+                selected: selected,
+                focused: focused,
+                replacing: _replacing,
+                replaceAllKeys: replaceAllKeys,
+                dismissKeys: dismissKeys,
+                onTap: () {
+                  select();
+                  session.toggleCollapsed(file.path);
+                },
+                onReplaceAll: () => unawaited(
+                  _replace({
+                    file: [...file.matches],
+                  }),
+                ),
+                onDismiss: () => session.dismiss(file),
+                onContextMenu: (position) {
+                  select();
+                  unawaited(_showMenu(position, file, null));
+                },
+              ),
+            IdeSearchMatchRow(:final file, :final match, :final depth) =>
+              _MatchRow(
+                key: ValueKey(('match', file.path, match.line, match.start)),
+                match: match,
+                depth: depth,
+                showGuides: treeView,
+                replacement: _replacing && regExp != null
+                    ? ideReplaceString(
+                        match,
+                        session.replace.text,
+                        regExp: regExp,
+                        isRegExp: session.useRegExp,
+                        preserveCase: session.preserveCase,
+                      )
+                    : null,
+                selected: selected,
+                focused: focused,
+                replaceKeys: replaceKeys,
+                dismissKeys: dismissKeys,
+                onTap: () {
+                  select();
+                  unawaited(_openMatch(file, match, focusEditor: false));
+                },
+                onDoubleTap: () =>
+                    unawaited(_openMatch(file, match, focusEditor: true)),
+                onReplace: () => unawaited(
+                  _replace({
+                    file: [match],
+                  }),
+                ),
+                onDismiss: () => session.dismiss(file, match),
+                onContextMenu: (position) {
+                  select();
+                  unawaited(_showMenu(position, file, match));
+                },
+              ),
+          };
         },
       ),
     );
@@ -1658,10 +1958,64 @@ class IdeSearchViewState extends State<IdeSearchView>
         '  ${match.line + 1},${match.start + 1}: ${match.text.trim()}';
     if (match != null) return line(match);
     return [
-      hostRelative(file.path, from: _root),
+      _session.relativeFileOf(file.path),
       for (final match in file.matches) line(match),
     ].join('\n');
   }
+
+  String _copyFolderText(String folderPath) => [
+    for (final file in _session.filesUnderFolder(folderPath)) _copyText(file),
+  ].join('\n\n');
+
+  /// A folder row's context menu: Copy, Copy Path, Copy All, Replace All,
+  /// and Dismiss.
+  Future<void> _showFolderMenu(Offset position, String folderPath) =>
+      showIdeMenu(
+        context,
+        position: position,
+        entries: ideMenuGroups([
+          [
+            IdeMenuAction(
+              context.l10n.commonCopy,
+              keybinding: _keybinding('search.action.copyMatch'),
+              onSelected: () => unawaited(
+                Clipboard.setData(
+                  ClipboardData(text: _copyFolderText(folderPath)),
+                ),
+              ),
+            ),
+            IdeMenuAction(
+              context.l10n.tabCopyPath,
+              keybinding: _keybinding('search.action.copyPath'),
+              onSelected: () =>
+                  unawaited(Clipboard.setData(ClipboardData(text: folderPath))),
+            ),
+            IdeMenuAction(
+              context.l10n.searchCopyAll,
+              keybinding: _keybinding('search.action.copyAll'),
+              onSelected: copyAll,
+            ),
+          ],
+          [
+            if (_replacing)
+              IdeMenuAction(
+                context.l10n.searchReplaceAll,
+                keybinding: _keybinding('search.action.replaceAllInFile'),
+                onSelected: () => unawaited(
+                  _replace({
+                    for (final file in _session.filesUnderFolder(folderPath))
+                      file: [...file.matches],
+                  }),
+                ),
+              ),
+            IdeMenuAction(
+              context.l10n.searchDismiss,
+              keybinding: _keybinding('search.action.remove'),
+              onSelected: () => _session.dismissFolder(folderPath),
+            ),
+          ],
+        ]),
+      );
 
   /// The results' context menu: Copy, Copy Path, Copy All, and Dismiss.
   Future<void> _showMenu(
@@ -1805,11 +2159,132 @@ class _ToggleDetails extends StatelessWidget {
   );
 }
 
+/// Indentation step per tree level, matching [IdeExplorer.indent].
+const _searchTreeIndent = 12.0;
+
+class _FolderRow extends StatelessWidget {
+  const _FolderRow({
+    super.key,
+    required this.path,
+    required this.label,
+    required this.depth,
+    required this.expanded,
+    required this.isRoot,
+    required this.selected,
+    required this.focused,
+    required this.replacing,
+    required this.replaceAllKeys,
+    required this.dismissKeys,
+    required this.onTap,
+    required this.onReplaceAll,
+    required this.onDismiss,
+    required this.onContextMenu,
+  });
+
+  final String path;
+  final String label;
+  final int depth;
+  final bool expanded;
+  final bool isRoot;
+  final bool selected;
+  final bool focused;
+  final bool replacing;
+  final String? replaceAllKeys;
+  final String? dismissKeys;
+  final VoidCallback onTap;
+  final VoidCallback onReplaceAll;
+  final VoidCallback onDismiss;
+  final ValueChanged<Offset> onContextMenu;
+
+  @override
+  Widget build(BuildContext context) {
+    final left = 4.0 + depth * _searchTreeIndent;
+    return IdeListRow(
+      selected: selected,
+      focused: focused,
+      onTap: onTap,
+      onContextMenu: onContextMenu,
+      tooltip: path,
+      builder: (context, hovered) {
+        final content = Padding(
+          padding: EdgeInsets.only(left: left),
+          child: Row(
+            children: [
+              Icon(
+                expanded ? Codicons.chevronDown : Codicons.chevronRight,
+                size: 16,
+                color: themeColors['sideBar.foreground'],
+              ),
+              const SizedBox(width: 2),
+              FolderIcon(path, size: 16, expanded: expanded),
+              const SizedBox(width: 5),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: isRoot ? FontWeight.w600 : null,
+                    color: selected
+                        ? _selectedForeground(focused: focused)
+                        : IdeListColors.foreground,
+                  ),
+                ),
+              ),
+              if (hovered || (selected && focused)) ...[
+                if (replacing)
+                  IdeActionButton(
+                    icon: Codicons.replaceAll,
+                    tooltip: ideWithKeybinding(
+                      context.l10n.searchReplaceAllKeys,
+                      replaceAllKeys,
+                    ),
+                    size: 20,
+                    onPressed: onReplaceAll,
+                  ),
+                IdeActionButton(
+                  icon: Codicons.close,
+                  tooltip: ideWithKeybinding(
+                    context.l10n.searchDismissKeys,
+                    dismissKeys,
+                  ),
+                  size: 20,
+                  onPressed: onDismiss,
+                ),
+                const SizedBox(width: 8),
+              ] else
+                const SizedBox(width: 12),
+            ],
+          ),
+        );
+        if (depth == 0) return content;
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: CustomPaint(
+                painter: _SearchIndentGuidesPainter(
+                  depth,
+                  themeColors['tree.inactiveIndentGuidesStroke'],
+                ),
+              ),
+            ),
+            content,
+          ],
+        );
+      },
+    );
+  }
+}
+
 class _FileRow extends StatelessWidget {
   const _FileRow({
     super.key,
-    required this.root,
     required this.file,
+    required this.description,
+    required this.depth,
+    required this.showGuides,
     required this.expanded,
     required this.selected,
     required this.focused,
@@ -1822,8 +2297,10 @@ class _FileRow extends StatelessWidget {
     required this.onContextMenu,
   });
 
-  final String root;
   final IdeSearchFileResult file;
+  final String? description;
+  final int depth;
+  final bool showGuides;
   final bool expanded;
   final bool selected;
   final bool focused;
@@ -1839,63 +2316,79 @@ class _FileRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final folder = hostRelative(hostDirname(file.path), from: root);
+    final left = 4.0 + depth * _searchTreeIndent;
     return IdeListRow(
       selected: selected,
       focused: focused,
       onTap: onTap,
       onContextMenu: onContextMenu,
       tooltip: file.path,
-      builder: (context, hovered) => Padding(
-        padding: const EdgeInsets.only(left: 4),
-        child: Row(
-          children: [
-            Icon(
-              expanded ? Codicons.chevronDown : Codicons.chevronRight,
-              size: 16,
-              color: themeColors['sideBar.foreground'],
-            ),
-            const SizedBox(width: 2),
-            FileIcon(file.path, size: 16),
-            const SizedBox(width: 5),
-            Expanded(
-              child: IdeResourceLabel(
-                name: hostBasename(file.path),
-                description: folder == '.' ? null : folder,
-                nameColor: selected
-                    ? _selectedForeground(focused: focused)
-                    : null,
+      builder: (context, hovered) {
+        final content = Padding(
+          padding: EdgeInsets.only(left: left),
+          child: Row(
+            children: [
+              Icon(
+                expanded ? Codicons.chevronDown : Codicons.chevronRight,
+                size: 16,
+                color: themeColors['sideBar.foreground'],
               ),
-            ),
-            if (hovered || (selected && focused)) ...[
-              if (replacing)
+              const SizedBox(width: 2),
+              FileIcon(file.path, size: 16),
+              const SizedBox(width: 5),
+              Expanded(
+                child: IdeResourceLabel(
+                  name: file.basename,
+                  description: description,
+                  nameColor: selected
+                      ? _selectedForeground(focused: focused)
+                      : null,
+                ),
+              ),
+              if (hovered || (selected && focused)) ...[
+                if (replacing)
+                  IdeActionButton(
+                    icon: Codicons.replaceAll,
+                    tooltip: ideWithKeybinding(
+                      context.l10n.searchReplaceAllKeys,
+                      replaceAllKeys,
+                    ),
+                    size: 20,
+                    onPressed: onReplaceAll,
+                  ),
                 IdeActionButton(
-                  icon: Codicons.replaceAll,
+                  icon: Codicons.close,
                   tooltip: ideWithKeybinding(
-                    context.l10n.searchReplaceAllKeys,
-                    replaceAllKeys,
+                    context.l10n.searchDismissKeys,
+                    dismissKeys,
                   ),
                   size: 20,
-                  onPressed: onReplaceAll,
+                  onPressed: onDismiss,
                 ),
-              IdeActionButton(
-                icon: Codicons.close,
-                tooltip: ideWithKeybinding(
-                  context.l10n.searchDismissKeys,
-                  dismissKeys,
+                const SizedBox(width: 8),
+              ] else
+                Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: IdeCountBadge(file.matches.length),
                 ),
-                size: 20,
-                onPressed: onDismiss,
+            ],
+          ),
+        );
+        if (!showGuides || depth == 0) return content;
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: CustomPaint(
+                painter: _SearchIndentGuidesPainter(
+                  depth,
+                  themeColors['tree.inactiveIndentGuidesStroke'],
+                ),
               ),
-              const SizedBox(width: 8),
-            ] else
-              Padding(
-                padding: const EdgeInsets.only(right: 12),
-                child: IdeCountBadge(file.matches.length),
-              ),
+            ),
+            content,
           ],
-        ),
-      ),
+        );
+      },
     );
   }
 }
@@ -1904,6 +2397,8 @@ class _MatchRow extends StatelessWidget {
   const _MatchRow({
     super.key,
     required this.match,
+    required this.depth,
+    required this.showGuides,
     required this.replacement,
     required this.selected,
     required this.focused,
@@ -1917,6 +2412,8 @@ class _MatchRow extends StatelessWidget {
   });
 
   final IdeTextMatch match;
+  final int depth;
+  final bool showGuides;
 
   /// The replace string, while replacing.
   final String? replacement;
@@ -1940,6 +2437,7 @@ class _MatchRow extends StatelessWidget {
     // filling them (not drawn here).
     final colors = themeColors;
     Color? fill(String id) => colors.highContrast ? null : colors[id];
+    final left = 4.0 + depth * _searchTreeIndent + 18.0;
     return IdeListRow(
       selected: selected,
       focused: focused,
@@ -1947,76 +2445,115 @@ class _MatchRow extends StatelessWidget {
       onDoubleTap: onDoubleTap,
       onContextMenu: onContextMenu,
       tooltip: replacement == null ? null : '${match.matched} → $replacement',
-      builder: (context, hovered) => Padding(
-        padding: const EdgeInsets.only(left: 4 + 12 + 18),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(text: preview.before),
-                    TextSpan(
-                      text: preview.inside,
-                      style: TextStyle(
-                        backgroundColor: fill(
-                          replacement == null
-                              ? 'editor.findMatchHighlightBackground'
-                              : 'diffEditor.removedTextBackground',
-                        ),
-                        decoration: replacement == null
-                            ? null
-                            : TextDecoration.lineThrough,
-                      ),
-                    ),
-                    if (replacement != null && replacement.isNotEmpty)
+      builder: (context, hovered) {
+        final content = Padding(
+          padding: EdgeInsets.only(left: left),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(text: preview.before),
                       TextSpan(
-                        text: replacement,
+                        text: preview.inside,
                         style: TextStyle(
                           backgroundColor: fill(
-                            'diffEditor.insertedTextBackground',
+                            replacement == null
+                                ? 'editor.findMatchHighlightBackground'
+                                : 'diffEditor.removedTextBackground',
                           ),
+                          decoration: replacement == null
+                              ? null
+                              : TextDecoration.lineThrough,
                         ),
                       ),
-                    TextSpan(text: preview.after),
-                  ],
+                      if (replacement != null && replacement.isNotEmpty)
+                        TextSpan(
+                          text: replacement,
+                          style: TextStyle(
+                            backgroundColor: fill(
+                              'diffEditor.insertedTextBackground',
+                            ),
+                          ),
+                        ),
+                      TextSpan(text: preview.after),
+                    ],
+                  ),
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: selected
+                        ? _selectedForeground(focused: focused)
+                        : colors['sideBar.foreground'],
+                  ),
                 ),
-                maxLines: 1,
-                softWrap: false,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 13,
-                  color: selected
-                      ? _selectedForeground(focused: focused)
-                      : colors['sideBar.foreground'],
+              ),
+              if (hovered || (selected && focused)) ...[
+                if (replacement != null)
+                  IdeActionButton(
+                    icon: Codicons.replace,
+                    tooltip: ideWithKeybinding(
+                      context.l10n.searchReplaceKeys,
+                      replaceKeys,
+                    ),
+                    size: 20,
+                    onPressed: onReplace,
+                  ),
+                IdeActionButton(
+                  icon: Codicons.close,
+                  tooltip: ideWithKeybinding(
+                    context.l10n.searchDismissKeys,
+                    dismissKeys,
+                  ),
+                  size: 20,
+                  onPressed: onDismiss,
+                ),
+                const SizedBox(width: 8),
+              ],
+            ],
+          ),
+        );
+        if (!showGuides || depth == 0) return content;
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: CustomPaint(
+                painter: _SearchIndentGuidesPainter(
+                  depth,
+                  colors['tree.inactiveIndentGuidesStroke'],
                 ),
               ),
             ),
-            if (hovered || (selected && focused)) ...[
-              if (replacement != null)
-                IdeActionButton(
-                  icon: Codicons.replace,
-                  tooltip: ideWithKeybinding(
-                    context.l10n.searchReplaceKeys,
-                    replaceKeys,
-                  ),
-                  size: 20,
-                  onPressed: onReplace,
-                ),
-              IdeActionButton(
-                icon: Codicons.close,
-                tooltip: ideWithKeybinding(
-                  context.l10n.searchDismissKeys,
-                  dismissKeys,
-                ),
-                size: 20,
-                onPressed: onDismiss,
-              ),
-              const SizedBox(width: 8),
-            ],
+            content,
           ],
-        ),
-      ),
+        );
+      },
     );
   }
+}
+
+class _SearchIndentGuidesPainter extends CustomPainter {
+  const _SearchIndentGuidesPainter(this.depth, this.color);
+
+  final int depth;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (depth == 0) return;
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1;
+    for (var level = 0; level < depth; level++) {
+      final x = 4.0 + level * _searchTreeIndent + 8.5;
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SearchIndentGuidesPainter oldDelegate) =>
+      oldDelegate.depth != depth || oldDelegate.color != color;
 }

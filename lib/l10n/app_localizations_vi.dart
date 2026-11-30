@@ -1864,6 +1864,13 @@ class AppLocalizationsVi extends AppLocalizations {
   String get agentImageUntitled => 'Hình ảnh';
 
   @override
+  String get welcomeDemoTitle => 'Demo: so sánh và viết lại bộ giới hạn tốc độ';
+
+  @override
+  String get welcomeDemoNoModel =>
+      'Đây là bản demo. Để bắt đầu cuộc trò chuyện thực, hãy thiết lập mô hình của bạn.';
+
+  @override
   String get chatTitleSummarize => 'Tóm tắt thành tiêu đề mới';
 
   @override
@@ -1996,6 +2003,33 @@ class AppLocalizationsVi extends AppLocalizations {
   String get sidebarExpandAll => 'Mở rộng tất cả';
 
   @override
+  String get sidebarAttentionTitle => 'Hoạt động cần chú ý gần đây';
+
+  @override
+  String get sidebarAttentionNeedsYou => 'Cần chú ý';
+
+  @override
+  String get sidebarAttentionRecentCompleted => 'Vừa hoàn thành';
+
+  @override
+  String get sidebarAttentionMarkAllRead => 'Đánh dấu tất cả là đã đọc';
+
+  @override
+  String get sidebarAttentionEmpty => 'Không có cuộc trò chuyện nào cần chú ý';
+
+  @override
+  String get sidebarAttentionApproval => 'Cần phê duyệt';
+
+  @override
+  String get sidebarAttentionQuestion => 'Cần trả lời';
+
+  @override
+  String get sidebarAttentionPlan => 'Kế hoạch đã sẵn sàng';
+
+  @override
+  String get sidebarAttentionNewReply => 'Phản hồi mới';
+
+  @override
   String get sidebarNoMatchingAgents => 'Không có agent phù hợp';
 
   @override
@@ -2007,33 +2041,6 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String sidebarArchivedCount(int count) {
     return 'Đã lưu trữ · $count';
-  }
-
-  @override
-  String get sidebarDeleteAgentTitle => 'Xóa agent?';
-
-  @override
-  String sidebarDeleteAgentMessage(String title) {
-    return '“$title” và cuộc trò chuyện của agent này sẽ bị xóa.';
-  }
-
-  @override
-  String get sidebarDeleteAgentsTitle => 'Xóa agent?';
-
-  @override
-  String sidebarDeleteAgentsMessage(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count agent và các cuộc trò chuyện tương ứng sẽ bị xóa',
-      one: 'Agent và cuộc trò chuyện của agent này sẽ bị xóa',
-    );
-    return '$_temp0, bao gồm cả dữ liệu trong kernel. Không thể hoàn tác.';
-  }
-
-  @override
-  String sidebarDeleteAgentMessageKernel(String title, String kernel) {
-    return '“$title” và cuộc trò chuyện của nó cũng sẽ bị xóa khỏi $kernel. Điều này không thể hoàn tác được.';
   }
 
   @override
@@ -2107,7 +2114,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String sidebarDeleteCount(int count) {
-    return 'Xóa $count agent…';
+    return 'Xóa $count agent';
   }
 
   @override
@@ -2125,17 +2132,6 @@ class AppLocalizationsVi extends AppLocalizations {
   String get sidebarDetachAside => 'Tách khỏi cuộc trò chuyện';
 
   @override
-  String sidebarDeleteAsidesToo(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count cuộc trò chuyện /btw đi kèm cũng sẽ bị xóa.',
-      one: 'Cuộc trò chuyện /btw đi kèm cũng sẽ bị xóa.',
-    );
-    return '$_temp0';
-  }
-
-  @override
   String get btwCommandDetail =>
       'Hỏi trong một cuộc trò chuyện riêng, bên cạnh cuộc trò chuyện này';
 
@@ -2148,15 +2144,15 @@ class AppLocalizationsVi extends AppLocalizations {
       'Cuộc trò chuyện này không thể được phân nhánh: trước tiên nó cần có một tin nhắn và agent của nó phải hỗ trợ việc phân nhánh.';
 
   @override
-  String get sidebarFoldAsides => 'Ẩn các cuộc trò chuyện /btw';
+  String get sidebarFoldAsides => 'Ẩn các cuộc trò chuyện phụ';
 
   @override
   String sidebarUnfoldAsides(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: 'Hiện $count cuộc trò chuyện /btw của agent',
-      one: 'Hiện cuộc trò chuyện /btw của agent',
+      other: 'Hiện $count cuộc trò chuyện phụ',
+      one: 'Hiện cuộc trò chuyện phụ',
     );
     return '$_temp0';
   }
@@ -2187,25 +2183,36 @@ class AppLocalizationsVi extends AppLocalizations {
   String get sidebarUnarchiveAll => 'Bỏ lưu trữ tất cả';
 
   @override
-  String get sidebarDeleteArchived => 'Xóa tất cả mục đã lưu trữ…';
-
-  @override
-  String get sidebarDeleteArchivedTitle => 'Xóa các agent đã lưu trữ?';
-
-  @override
-  String sidebarDeleteArchivedMessage(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other:
-          '$count agent đã lưu trữ và các cuộc trò chuyện tương ứng sẽ bị xóa',
-      one: 'Agent đã lưu trữ và cuộc trò chuyện tương ứng sẽ bị xóa',
-    );
-    return '$_temp0, bao gồm cả dữ liệu trong kernel. Không thể hoàn tác.';
-  }
+  String get sidebarDeleteArchived => 'Xóa tất cả mục đã lưu trữ';
 
   @override
   String get sidebarRemoveFromList => 'Xóa khỏi danh sách';
+
+  @override
+  String sidebarAgentDeleted(String title) {
+    return 'Đã xóa “$title”';
+  }
+
+  @override
+  String sidebarAgentsDeleted(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Đã xóa $count agent',
+      one: 'Đã xóa 1 agent',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String sidebarProjectRemoved(String name) {
+    return 'Đã loại “$name” khỏi danh sách';
+  }
+
+  @override
+  String sidebarWorkspaceDeleted(String name) {
+    return 'Đã xóa không gian làm việc “$name”';
+  }
 
   @override
   String get sidebarDropToPin => 'Thả vào đây để ghim';
@@ -2594,6 +2601,110 @@ class AppLocalizationsVi extends AppLocalizations {
   String get toolProposedGoal => 'Đề xuất mục tiêu';
 
   @override
+  String get toolReadingOutput => 'Đang đọc đầu ra';
+
+  @override
+  String get toolReadOutput => 'Đã đọc đầu ra';
+
+  @override
+  String get toolStopping => 'Đang dừng';
+
+  @override
+  String get toolStopped => 'Đã dừng';
+
+  @override
+  String get toolListingTasks => 'Đang liệt kê tác vụ nền';
+
+  @override
+  String get toolListedTasks => 'Đã liệt kê tác vụ nền';
+
+  @override
+  String get toolSendingTaskInput => 'Đang gửi đầu vào cho tác vụ';
+
+  @override
+  String get toolSentTaskInput => 'Đã gửi đầu vào cho tác vụ';
+
+  @override
+  String get toolManagingTask => 'Đang quản lý tác vụ';
+
+  @override
+  String get toolManagedTask => 'Đã quản lý tác vụ';
+
+  @override
+  String get toolSchedulingCron => 'Đang lập lịch cron';
+
+  @override
+  String get toolScheduledCron => 'Đã lập lịch cron';
+
+  @override
+  String get toolSettingTimer => 'Đang đặt bộ hẹn giờ';
+
+  @override
+  String get toolSetTimer => 'Đã đặt bộ hẹn giờ';
+
+  @override
+  String get toolScheduling => 'Đang lập lịch';
+
+  @override
+  String get toolScheduled => 'Đã lập lịch';
+
+  @override
+  String get toolScheduleDaemon => 'tiến trình nền';
+
+  @override
+  String get toolListingSubagents => 'Đang liệt kê agent phụ';
+
+  @override
+  String get toolListedSubagents => 'Đã liệt kê agent phụ';
+
+  @override
+  String get toolStoppingSubagent => 'Đang dừng agent phụ';
+
+  @override
+  String get toolStoppedSubagent => 'Đã dừng agent phụ';
+
+  @override
+  String get toolStoppingAllSubagents => 'Đang dừng tất cả agent phụ';
+
+  @override
+  String get toolStoppedAllSubagents => 'Đã dừng tất cả agent phụ';
+
+  @override
+  String get toolManagingSubagents => 'Đang quản lý agent phụ';
+
+  @override
+  String get toolManagedSubagents => 'Đã quản lý agent phụ';
+
+  @override
+  String toolSubagentCount(int count) {
+    return '$count agent phụ';
+  }
+
+  @override
+  String get toolDefiningSubagent => 'Đang định nghĩa agent phụ';
+
+  @override
+  String get toolDefinedSubagent => 'Đã định nghĩa agent phụ';
+
+  @override
+  String get toolReadingMcpResource => 'Đang đọc tài nguyên MCP';
+
+  @override
+  String get toolReadMcpResource => 'Đã đọc tài nguyên MCP';
+
+  @override
+  String get toolListingMcpResources => 'Đang liệt kê tài nguyên MCP';
+
+  @override
+  String get toolListedMcpResources => 'Đã liệt kê tài nguyên MCP';
+
+  @override
+  String get toolAccessingMcpResource => 'Đang truy cập tài nguyên MCP';
+
+  @override
+  String get toolAccessedMcpResource => 'Đã truy cập tài nguyên MCP';
+
+  @override
   String get goalAdopt => 'Đặt làm mục tiêu';
 
   @override
@@ -2663,6 +2774,17 @@ class AppLocalizationsVi extends AppLocalizations {
   String pastedTextChip(int number) {
     return 'Đã dán văn bản #$number';
   }
+
+  @override
+  String quoteChip(int number) {
+    return 'Trích dẫn #$number';
+  }
+
+  @override
+  String get chatQuote => 'Trích dẫn';
+
+  @override
+  String get chatQuoteAside => 'Nhân tiện';
 
   @override
   String pastedTextGone(String path) {
@@ -2775,6 +2897,9 @@ class AppLocalizationsVi extends AppLocalizations {
   String get turnFork => 'Ngã ba từ đây';
 
   @override
+  String get turnRetry => 'Chạy lại lượt này';
+
+  @override
   String get turnCopied => 'Đã sao chép';
 
   @override
@@ -2801,6 +2926,9 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String get turnSpeedLiveHint =>
       'Tốc độ đầu ra, được lấy mẫu trong 2 giây qua';
+
+  @override
+  String get turnSpeedEstimatedHint => 'Tốc độ đầu ra ước tính';
 
   @override
   String get turnDurationHint => 'Thời gian ở lượt này diễn ra';
@@ -2914,6 +3042,11 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String noticeCompactedFromTo(String before, String after) {
     return 'Mã thông báo $before → $after';
+  }
+
+  @override
+  String noticeKernelSwitch(String target) {
+    return 'Đã chuyển tiếp ngữ cảnh liền mạch sang $target';
   }
 
   @override
@@ -3400,8 +3533,9 @@ class AppLocalizationsVi extends AppLocalizations {
   String get queuedRemove => 'Xóa khỏi hàng đợi';
 
   @override
-  String get replySuggestionHint =>
-      'Bấm để đưa nó vào đầu vào, bấm đúp để gửi nó';
+  String replySuggestionHint(String key) {
+    return 'Nhấp để đưa vào ô nhập, nhấp đúp để gửi, giữ $key khi nhấp để chọn nhiều gợi ý';
+  }
 
   @override
   String get stopConfirmMessage => 'Dừng agent?';
@@ -3852,7 +3986,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get generalSettingsPromptSuggestionsDescription =>
-      'Sau mỗi lượt, hai hoặc ba gợi ý tin nhắn tiếp theo xuất hiện phía trên ô soạn: nhấp để đưa vào ô nhập và chỉnh sửa, nhấp đúp để gửi ngay; nhấn Tab khi ô nhập trống để chọn gợi ý đầu tiên. Agent tạo gợi ý ở cuối phản hồi mà không phát sinh yêu cầu bổ sung. Áp dụng từ tin nhắn tiếp theo.';
+      'Sau mỗi lượt, hai đến bốn gợi ý tin nhắn tiếp theo xuất hiện phía trên ô soạn: nhấp để đưa vào ô nhập và chỉnh sửa, nhấp đúp để gửi ngay; giữ ⌘ hoặc Ctrl khi nhấp để chọn nhiều gợi ý, mỗi gợi ý trên một dòng; nhấn Tab khi ô nhập trống để chọn gợi ý đầu tiên. Agent tạo chúng ở cuối phản hồi mà không phát sinh yêu cầu bổ sung. Áp dụng từ tin nhắn tiếp theo.';
 
   @override
   String generalSettingsCommitAttributionLabel(String name) {
@@ -4017,6 +4151,11 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String openInDefaultAppFailed(String name) {
     return 'Không thể mở \'$name\' trong ứng dụng mặc định.';
+  }
+
+  @override
+  String revealInFileManagerFailed(String name, String manager) {
+    return 'Không thể hiển thị “$name” trong $manager.';
   }
 
   @override
@@ -6225,6 +6364,57 @@ class AppLocalizationsVi extends AppLocalizations {
       'ví dụ. .git, node_modules, *.log';
 
   @override
+  String get explorerCompactFoldersSetting => 'Thư mục thu gọn';
+
+  @override
+  String get explorerCompactFoldersSettingDescription =>
+      'Hiển thị thư mục dạng thu gọn, gộp các thư mục chỉ có một thư mục con thành một dòng (ví dụ: java/com/example). (explorer.compactFolders)';
+
+  @override
+  String get gitAutoFetchSetting => 'Tự động fetch Git';
+
+  @override
+  String get gitAutoFetchSettingDescription =>
+      'Định kỳ fetch remote của nhánh hiện tại trong nền để hiển thị commit mới mà không cần fetch thủ công. (git.autofetchInterval)';
+
+  @override
+  String get gitAutoFetchOff => 'Tắt';
+
+  @override
+  String gitAutoFetchMinutes(int minutes) {
+    String _temp0 = intl.Intl.pluralLogic(
+      minutes,
+      locale: localeName,
+      other: 'Mỗi $minutes phút',
+      one: 'Mỗi 1 phút',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String gitAutoFetchSeconds(int seconds) {
+    return 'Mỗi $seconds giây';
+  }
+
+  @override
+  String get gitCommitMessagePromptSetting => 'Quy tắc thông điệp commit Git';
+
+  @override
+  String get gitCommitMessagePromptSettingDescription =>
+      'Quy tắc tùy chỉnh cho chức năng tạo thông điệp commit. Để trống để sử dụng quy tắc mặc định. (git.commitMessagePrompt)';
+
+  @override
+  String get gitCommitMessagePromptPlaceholder =>
+      'Ví dụ: Viết bằng tiếng Việt theo Conventional Commits, có tiền tố emoji (✨ feat:, 🐛 fix:), dưới 100 ký tự.';
+
+  @override
+  String get gitCommitMessagePromptReset => 'Đặt lại';
+
+  @override
+  String get settingsGeneralKeywords =>
+      'git commit thông điệp prompt quy tắc ghi công cửa sổ ide claude thư mục thu gọn trình khám phá';
+
+  @override
   String get claudePathSetting => 'Con đường';
 
   @override
@@ -6714,6 +6904,9 @@ class AppLocalizationsVi extends AppLocalizations {
   }
 
   @override
+  String get modelsDragToReorder => 'Kéo để sắp xếp lại';
+
+  @override
   String get modelsFeaturedWhy => 'Vì sao tôi thấy nội dung này?';
 
   @override
@@ -7094,6 +7287,9 @@ class AppLocalizationsVi extends AppLocalizations {
   String get modelsProtocolAnthropic => 'Tương thích Anthropic';
 
   @override
+  String get modelsProtocolGemini => 'Tương thích Gemini';
+
+  @override
   String get modelsConnection => 'Kết nối';
 
   @override
@@ -7114,7 +7310,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get modelsProtocolDescription =>
-      'API của OpenAI đi qua proxy cục bộ, dịch thuật các yêu cầu và câu trả lời của Claude Code.';
+      'API OpenAI và Gemini đi qua proxy cục bộ để chuyển đổi yêu cầu và phản hồi của Claude Code.';
 
   @override
   String get modelsBaseUrl => 'URL gốc';
@@ -7126,6 +7322,10 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String get modelsBaseUrlOpenAIHint =>
       'Như các tài liệu ngược dòng nó; không có phiên bản trong đường dẫn của nó (…/v1), /v1 sẽ được thêm vào.';
+
+  @override
+  String get modelsBaseUrlGeminiHint =>
+      'Theo tài liệu của nhà cung cấp (thường kết thúc bằng /v1beta); địa chỉ máy chủ không có đường dẫn sẽ được thêm /v1beta.';
 
   @override
   String get modelsCustomUrls => 'URL tùy chỉnh';
@@ -7169,6 +7369,166 @@ class AppLocalizationsVi extends AppLocalizations {
   String modelsApiKeyError(String error) {
     return 'Không thể lưu khóa: $error';
   }
+
+  @override
+  String get agyCli => 'Antigravity ACP';
+
+  @override
+  String get agyProtocolDescription =>
+      'BaoCode điều khiển Antigravity CLI trên máy này qua ACP (Agent Client Protocol), không thông qua proxy cục bộ.';
+
+  @override
+  String get agyCliDescription =>
+      'Antigravity CLI chính thức của Google, được BaoCode cài đặt và cập nhật. BaoCode giao tiếp với CLI chỉ qua ACP chính thức, tuân thủ chính sách ACP của Google.';
+
+  @override
+  String agyVersion(String version) {
+    return 'Phiên bản $version';
+  }
+
+  @override
+  String get agyNotInstalled => 'Chưa cài đặt';
+
+  @override
+  String agyUpdateAvailable(String version) {
+    return 'Đã có phiên bản $version';
+  }
+
+  @override
+  String get agyInstall => 'Cài đặt';
+
+  @override
+  String get agyUpdate => 'Cập nhật';
+
+  @override
+  String agyInstalling(int percent) {
+    return 'Đang cài đặt… $percent%';
+  }
+
+  @override
+  String get agyAccount => 'Tài khoản Google';
+
+  @override
+  String get agyAccountDescription =>
+      'Thao tác đăng nhập sẽ mở trình duyệt. Phiên đăng nhập dùng chung với agy trong terminal; đăng xuất cũng sẽ đăng xuất khỏi đó.';
+
+  @override
+  String get agySignIn => 'Đăng nhập';
+
+  @override
+  String get agySignOut => 'Đăng xuất';
+
+  @override
+  String get agySigningIn => 'Đang chờ trình duyệt…';
+
+  @override
+  String get agyCheckingAccount => 'Đang kiểm tra tài khoản…';
+
+  @override
+  String agySignedIn(int count) {
+    return 'Đã đăng nhập: $count mô hình';
+  }
+
+  @override
+  String agySignedInAs(String account, int count) {
+    return 'Đã đăng nhập với $account · $count mô hình';
+  }
+
+  @override
+  String get agyNotSignedIn => 'Chưa đăng nhập';
+
+  @override
+  String agyRemoteInstallTitle(String host) {
+    return 'Cài Antigravity CLI trên $host';
+  }
+
+  @override
+  String agyRemoteInstallHint(String host) {
+    return 'Không tìm thấy Antigravity CLI trên $host (~103 MB). Trước tiên hệ thống thử tải trực tiếp trên máy chủ; nếu không kết nối được, hệ thống tải về máy này (lưu đệm theo nền tảng) rồi tải lên.';
+  }
+
+  @override
+  String agyRemoteInstallingTitle(String host) {
+    return 'Đang cài Antigravity CLI trên $host';
+  }
+
+  @override
+  String agyRemoteInstallProbing(String host) {
+    return 'Đang kiểm tra kết nối trực tiếp từ $host…';
+  }
+
+  @override
+  String agyRemoteInstallDirect(String host) {
+    return 'Đang tải trực tiếp trên $host…';
+  }
+
+  @override
+  String agyRemoteInstallDirectProgress(String host, int percent) {
+    return 'Đang tải trực tiếp trên $host… $percent%';
+  }
+
+  @override
+  String agyRemoteInstallLocal(String host) {
+    return '$host không thể kết nối trực tiếp với Google. Đang tải trên máy này…';
+  }
+
+  @override
+  String agyRemoteInstallLocalProgress(String host, int percent) {
+    return '$host không thể kết nối trực tiếp với Google. Đang tải trên máy này… $percent%';
+  }
+
+  @override
+  String agyRemoteInstallUploading(String host, int percent) {
+    return 'Đang chuyển Antigravity CLI tới $host… $percent%';
+  }
+
+  @override
+  String agyRemoteSignInTitle(String host) {
+    return 'Đăng nhập Antigravity trên $host';
+  }
+
+  @override
+  String agyRemoteSignInPrompt(String host) {
+    return 'Antigravity CLI trên $host chưa đăng nhập. Mở trang đăng nhập Google trong trình duyệt để tiếp tục.';
+  }
+
+  @override
+  String get agyRemoteSignInPreparing =>
+      'Đang chuẩn bị liên kết đăng nhập Google…';
+
+  @override
+  String get agyRemoteSignInWaitingBrowser =>
+      'Trang đăng nhập Google đã được mở trong trình duyệt. Đang chờ hoàn tất xác thực…';
+
+  @override
+  String get agyRemoteSignInPasteHint =>
+      'Trang đăng nhập Google đã được mở trong trình duyệt. Hoàn tất xác thực rồi dán mã xác thực hoặc URL callback đầy đủ vào bên dưới.';
+
+  @override
+  String get agyRemoteSignInStart => 'Đăng nhập trong trình duyệt';
+
+  @override
+  String get agyRemoteOpenLink => 'Mở liên kết';
+
+  @override
+  String get agyRemoteCopyLink => 'Sao chép liên kết';
+
+  @override
+  String get agyRemoteLinkCopied => 'Đã sao chép';
+
+  @override
+  String get agyRemoteCodePlaceholder => 'Dán mã xác thực hoặc URL callback';
+
+  @override
+  String get agyRemoteCodeSubmit => 'Hoàn tất đăng nhập';
+
+  @override
+  String agyRemoteErrorTitle(String host) {
+    return 'Antigravity trên $host không khả dụng';
+  }
+
+  @override
+  String get agyRemoteRetry => 'Thử lại';
 
   @override
   String get modelsTest => 'Kiểm tra kết nối';
@@ -7261,6 +7621,9 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get modelsTestModelFailed => 'Thất bại';
+
+  @override
+  String get modelsCopyTestError => 'Sao chép lỗi';
 
   @override
   String modelsTestFirstText(String seconds) {
@@ -7540,7 +7903,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get modelsEndpointDescription =>
-      'Các yêu cầu của mô hình này sẽ chuyển đến API nào, tại URL cơ sở của thượng nguồn và với khóa của nó: trên một rơle phục vụ một số mô hình, các mô hình Claude của nó tại Anthropic và GPT của nó tại Phản hồi.';
+      'API nhận yêu cầu của mô hình này tại URL cơ sở của nhà cung cấp, sử dụng khóa tương ứng. Ví dụ, với dịch vụ trung gian hỗ trợ nhiều API: mô hình Claude dùng Anthropic, GPT dùng Responses, Gemini dùng API tương thích Gemini.';
 
   @override
   String get modelsModelEndpointUrlDescription =>
@@ -8031,6 +8394,33 @@ class AppLocalizationsVi extends AppLocalizations {
       'Hiển thị thời điểm hoạt động gần nhất của mỗi agent trong thanh bên. Khi tắt, thông tin chỉ xuất hiện lúc di chuột.';
 
   @override
+  String get appearanceSettingsMessageTimes => 'Thời gian tin nhắn';
+
+  @override
+  String get appearanceSettingsMessageTimesDescription =>
+      'Hiển thị thời điểm gửi tin nhắn và phản hồi, cùng vạch phân cách ngày. Di chuột hoặc nhấp vào thời gian để xem đầy đủ ngày giờ.';
+
+  @override
+  String chatDateYearMonthDay(int year, String month, int day) {
+    String _temp0 = intl.Intl.selectLogic(month, {
+      '1': 'Ngày $day tháng 1, $year',
+      '2': 'Ngày $day tháng 2, $year',
+      '3': 'Ngày $day tháng 3, $year',
+      '4': 'Ngày $day tháng 4, $year',
+      '5': 'Ngày $day tháng 5, $year',
+      '6': 'Ngày $day tháng 6, $year',
+      '7': 'Ngày $day tháng 7, $year',
+      '8': 'Ngày $day tháng 8, $year',
+      '9': 'Ngày $day tháng 9, $year',
+      '10': 'Ngày $day tháng 10, $year',
+      '11': 'Ngày $day tháng 11, $year',
+      '12': 'Ngày $day tháng 12, $year',
+      'other': '$day/$month/$year',
+    });
+    return '$_temp0';
+  }
+
+  @override
   String get appearanceSettingsMinimapGlass => 'Độ mờ kính';
 
   @override
@@ -8353,6 +8743,31 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String remoteUploadingClaude(String host, int percent) {
     return 'Đang gửi Claude Code tới $host… $percent%';
+  }
+
+  @override
+  String remoteStatusInstallingAgy(String kind, String host, int percent) {
+    return '$kind: $host (đang cài Antigravity CLI $percent%)';
+  }
+
+  @override
+  String remoteStatusInstallingAgyUnsized(String kind, String host) {
+    return '$kind: $host (đang cài Antigravity CLI...)';
+  }
+
+  @override
+  String remoteInstallingAgy(String host) {
+    return 'Đang cài Antigravity CLI trên $host…';
+  }
+
+  @override
+  String remoteInstallingAgyProgress(String host, int percent) {
+    return 'Đang cài Antigravity CLI trên $host… $percent%';
+  }
+
+  @override
+  String remoteUploadingAgy(String host, int percent) {
+    return 'Đang gửi Antigravity CLI tới $host… $percent%';
   }
 
   @override
@@ -9396,6 +9811,24 @@ class AppLocalizationsVi extends AppLocalizations {
       'Chưa có địa chỉ công cộng: hãy kiểm tra lại khi máy tính này trực tuyến hoặc chuyển tiếp cổng tới nó nếu nó ở phía sau bộ định tuyến.';
 
   @override
+  String get mobilePortmap => 'Tự động ánh xạ cổng';
+
+  @override
+  String get mobilePortmapDescription =>
+      'Yêu cầu router ánh xạ cổng qua UPnP, NAT-PMP hoặc PCP. Tắt nếu bạn đã cấu hình chuyển tiếp cổng tĩnh.';
+
+  @override
+  String get mobilePublicAddress => 'Địa chỉ công khai hoặc DDNS';
+
+  @override
+  String get mobilePublicAddressDescription =>
+      'IP công khai hoặc tên miền tùy chọn (ví dụ: home.example.com hoặc 203.0.113.7:47100). Nếu bỏ qua cổng, hệ thống sử dụng cổng trực tiếp.';
+
+  @override
+  String get mobilePublicAddressInvalid =>
+      'Nhập IPv4, [IPv6] hoặc tên miền, kèm cổng tùy chọn (1–65535).';
+
+  @override
   String get mobileStatusDirect => 'Bật, chỉ trực tiếp';
 
   @override
@@ -9673,6 +10106,9 @@ class AppLocalizationsVi extends AppLocalizations {
   String get stashPolishing => 'Đánh bóng…';
 
   @override
+  String get stashCancelPolish => 'Dừng trau chuốt';
+
+  @override
   String get stashPolishHint =>
       'Theo cách nói của bạn, AI có làm cho việc lựa chọn trở nên rõ ràng hơn mà không cần thêm cấu trúc không';
 
@@ -9681,6 +10117,9 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get composerPolishing => 'Tăng cường…';
+
+  @override
+  String get composerCancelPolish => 'Dừng cải thiện';
 
   @override
   String get composerPolishHint =>
@@ -10786,6 +11225,9 @@ class AppLocalizationsVi extends AppLocalizations {
   String get cmdModelWelcome => 'Thiết lập một mô hình...';
 
   @override
+  String get cmdWelcomeDemo => 'Hiển thị cuộc trò chuyện demo';
+
+  @override
   String get modelWelcomeTitle => 'Chọn một mô hình để bắt đầu';
 
   @override
@@ -10856,7 +11298,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get settingsSshKeywords =>
-      'ssh máy chủ từ xa máy chủ nhảy pháo đài lõi mật khẩu';
+      'ssh từ xa máy chủ host jump bastion khóa mật khẩu lõi kỹ năng';
 
   @override
   String get sshSettingsDescription =>
@@ -11055,6 +11497,10 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get remoteFailCancelled => 'Đăng nhập đã bị hủy.';
+
+  @override
+  String get remoteFailSignInRequired =>
+      'Cần đăng nhập để kết nối lại (ví dụ: mã xác minh hoặc mật khẩu). Nhấp Thử lại khi sẵn sàng.';
 
   @override
   String get remoteFailHostKey =>
@@ -12263,6 +12709,11 @@ class AppLocalizationsVi extends AppLocalizations {
   }
 
   @override
+  String gitLogBranchCount(int count) {
+    return '$count nhánh';
+  }
+
+  @override
   String gitLogLinesOf(String file, int start, int end) {
     return '$file: các đường $start–$end';
   }
@@ -12363,6 +12814,12 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get gitBranchShowOnly => 'Chỉ hiển thị điều này trong nhật ký';
+
+  @override
+  String get gitBranchAddToLog => 'Thêm vào bộ lọc nhật ký';
+
+  @override
+  String get gitBranchRemoveFromLog => 'Xóa khỏi bộ lọc nhật ký';
 
   @override
   String get gitBranchDelete => 'Xóa bỏ';
@@ -13262,6 +13719,9 @@ class AppLocalizationsVi extends AppLocalizations {
   String ustatCacheDetail(String read, String written) {
     return '$read đã đọc · $written đã viết';
   }
+
+  @override
+  String get ustatCacheUnreported => 'Chưa được báo cáo';
 
   @override
   String get ustatFirstToken => 'Thời gian nhận được mã thông báo đầu tiên';
@@ -14207,6 +14667,16 @@ class AppLocalizationsVi extends AppLocalizations {
   String get remoteLocalAccessAskAgain => 'Hỏi mỗi lần';
 
   @override
+  String get remoteShareUserSkillsGroup => 'Kỹ năng';
+
+  @override
+  String get remoteShareUserSkills => 'Chia sẻ kỹ năng người dùng cục bộ';
+
+  @override
+  String get remoteShareUserSkillsDetail =>
+      'Đưa các kỹ năng người dùng trên máy này (~/.claude/skills) vào thư mục tạm cho agent từ xa mà không thay đổi tệp trên máy chủ. Kỹ năng từ xa trùng tên được ưu tiên.';
+
+  @override
   String get sidePanelPorts => 'Cổng';
 
   @override
@@ -14618,4 +15088,167 @@ class AppLocalizationsVi extends AppLocalizations {
   String remoteBrowserReplace(String name) {
     return '“$name” đã tồn tại. Thay thế nó?';
   }
+
+  @override
+  String get tailStart => 'Theo dõi thay đổi tệp (Tail)';
+
+  @override
+  String get tailStop => 'Dừng theo dõi tệp';
+
+  @override
+  String get tailSaveFirst => 'Lưu thay đổi để bắt đầu theo dõi';
+
+  @override
+  String get tailResume => 'Cuộn xuống cuối và tiếp tục theo dõi';
+
+  @override
+  String get cmdToggleTail => 'Bật/tắt theo dõi tệp (Tail)';
+
+  @override
+  String get tailReadOnlyHint =>
+      'Chỉ đọc khi đang theo dõi (tail -f). Dừng theo dõi để chỉnh sửa.';
+
+  @override
+  String get mobileRemoteScreen => 'Màn hình và điều khiển từ xa';
+
+  @override
+  String get mobileRemoteScreenDescription =>
+      'Xem và điều khiển màn hình máy tính này từ điện thoại đã ghép nối qua kênh mã hóa đầu cuối.';
+
+  @override
+  String get mobileScreenAllowView => 'Cho phép xem màn hình';
+
+  @override
+  String get mobileScreenAllowViewDescription =>
+      'Điện thoại đã ghép nối có thể xem màn hình máy tính này theo thời gian thực. Thanh trạng thái xuất hiện khi đang xem.';
+
+  @override
+  String get mobileScreenAllowControl =>
+      'Cho phép điều khiển chuột và bàn phím từ xa';
+
+  @override
+  String get mobileScreenAllowControlDescription =>
+      'Điện thoại đã ghép nối có thể di chuyển con trỏ, nhấp, cuộn và nhập văn bản trên máy tính này.';
+
+  @override
+  String get mobileScreenPermissionScreen => 'Quyền ghi màn hình';
+
+  @override
+  String get mobileScreenPermissionScreenMissing =>
+      'macOS yêu cầu quyền này để ghi và truyền màn hình.';
+
+  @override
+  String get mobileScreenPermissionInput => 'Quyền trợ năng';
+
+  @override
+  String get mobileScreenPermissionInputMissing =>
+      'macOS yêu cầu quyền này để điều khiển chuột và bàn phím từ xa.';
+
+  @override
+  String get mobileScreenPermissionGranted => 'Đã cấp quyền';
+
+  @override
+  String get mobileScreenVirtualDisplay =>
+      'Màn hình ảo khi không có màn hình vật lý';
+
+  @override
+  String get mobileScreenVirtualDisplayDescription =>
+      'Tự động bật màn hình ảo khi máy Windows này không kết nối màn hình vật lý và tắt khi kết thúc xem từ xa.';
+
+  @override
+  String get mobileScreenVirtualDisplayInstall => 'Cài đặt';
+
+  @override
+  String get mobileScreenVirtualDisplayInstalling => 'Đang cài đặt...';
+
+  @override
+  String get mobileScreenVirtualDisplayRepair => 'Cài đặt lại dịch vụ';
+
+  @override
+  String get mobileScreenVirtualDisplayUninstall => 'Gỡ cài đặt';
+
+  @override
+  String get mobileScreenVirtualDisplayUninstalling => 'Đang gỡ cài đặt...';
+
+  @override
+  String get mobileScreenVirtualDisplayActive => 'Đang hoạt động';
+
+  @override
+  String get mobileScreenVirtualDisplayStandby => 'Đang chờ';
+
+  @override
+  String mobileScreenVirtualDisplayError(String error) {
+    return 'Thao tác màn hình ảo thất bại: $error';
+  }
+
+  @override
+  String get mobileScreenOpenSettings => 'Mở cài đặt hệ thống';
+
+  @override
+  String get mobileScreenRefreshPermissions => 'Làm mới quyền';
+
+  @override
+  String mobileScreenBannerViewing(String device) {
+    return '$device đang xem màn hình của bạn';
+  }
+
+  @override
+  String mobileScreenBannerViewingDisplay(String device, String display) {
+    return '$device đang xem $display';
+  }
+
+  @override
+  String mobileScreenBannerControlling(String device) {
+    return '$device đang điều khiển máy tính này';
+  }
+
+  @override
+  String mobileScreenBannerControllingDisplay(String device, String display) {
+    return '$device đang điều khiển $display';
+  }
+
+  @override
+  String get mobileScreenBannerStop => 'Dừng';
+
+  @override
+  String get mobileScreenBannerStopTooltip => 'Dừng phiên màn hình từ xa';
+
+  @override
+  String get mobileScreenDefaultDevice => 'Điện thoại';
+
+  @override
+  String get remoteHostDialogTitle => 'Mở dự án từ xa';
+
+  @override
+  String get remoteHostDialogSubtitle =>
+      'Chọn máy chủ đã lưu hoặc thêm kết nối SSH mới';
+
+  @override
+  String get remoteFileHostDialogTitle => 'Mở tệp từ xa';
+
+  @override
+  String get remoteFileHostDialogSubtitle => 'Chọn máy chủ để duyệt tệp';
+
+  @override
+  String get remoteHostSearchPlaceholder =>
+      'Lọc máy chủ hoặc nhập user@host[:port]';
+
+  @override
+  String get remoteNoMatchingHosts => 'Không có máy chủ phù hợp';
+
+  @override
+  String get remoteDirectConnectSubtitle => 'Kết nối trực tiếp qua SSH';
+
+  @override
+  String get remoteClearSearch => 'Xóa tìm kiếm';
+
+  @override
+  String get terminalCopyOnSelectionSetting => 'Terminal: sao chép khi chọn';
+
+  @override
+  String get terminalCopyOnSelectionSettingDescription =>
+      'Tự động sao chép văn bản được chọn trong terminal vào bộ nhớ tạm.';
+
+  @override
+  String get termCopyOnSelection => 'Sao chép khi chọn';
 }

@@ -168,8 +168,6 @@ void ViewWindow::SetObserver(WindowObserver* observer, int64_t view_id) {
 void ViewWindow::HostView(flutter::BinaryMessenger* messenger, HWND view,
                           const std::string& window_channel,
                           const std::string& drop_channel) {
-  SetChildContent(view);
-
   // The view covers the whole client area, and the cursor's hit test goes to
   // the window under it — the view, which would answer "the client" for every
   // pixel of the window. Its own procedure is what hands up the parts that
@@ -179,6 +177,7 @@ void ViewWindow::HostView(flutter::BinaryMessenger* messenger, HWND view,
       ::SetWindowLongPtrW(view_, GWLP_WNDPROC,
                           reinterpret_cast<LONG_PTR>(&ViewWindow::ViewProc)));
 
+  // Register channels before SetChildContent (MoveWindow can pump Dart tasks).
   // Window controls the Flutter side asks for (see window_controls.dart).
   window_channel_ =
       std::make_unique<WindowChannel>(messenger, GetHandle(), view,
@@ -187,6 +186,8 @@ void ViewWindow::HostView(flutter::BinaryMessenger* messenger, HWND view,
   // Files dragged onto the view from other apps (see file_drop.dart).
   drop_target_ = new DropTarget(messenger, view_, drop_channel);
   ::RegisterDragDrop(view_, drop_target_);
+
+  SetChildContent(view);
 }
 
 void ViewWindow::ReleaseView() {
@@ -327,6 +328,12 @@ LRESULT
 ViewWindow::MessageHandler(HWND hwnd, UINT const message,
                            WPARAM const wparam,
                            LPARAM const lparam) noexcept {
+  // Work the window channel did in the background, to finish on this thread.
+  if (message == WindowChannel::kRunMessage) {
+    WindowChannel::Run(lparam, window_channel_.get());
+    return 0;
+  }
+
   // What each part of the window is, and what it is around what the app
   // paints, are this window's own answers (the header is Flutter's; see
   // lib/workspace/window_header/), and they come before the engine, which

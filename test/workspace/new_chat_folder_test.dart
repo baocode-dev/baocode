@@ -8,12 +8,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_session.dart';
-import 'package:baocode/ide/ide_quick_input.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/remote/open_remote.dart';
 import 'package:baocode/remote/remote_browser_view.dart';
+import 'package:baocode/remote/remote_host_dialog.dart';
 import 'package:baocode/remote/ssh_host.dart';
 import 'package:baocode/workspace/new_chat_folder_bar.dart';
 import 'package:baocode/workspace/workspace.dart';
@@ -119,6 +119,27 @@ void main() {
       find.descendant(of: _bar, matching: find.text('No folder')),
       findsOneWidget,
     );
+  }, variant: _mac);
+
+  testWidgets('what is typed goes along to the folder picked after it', (
+    tester,
+  ) async {
+    final workspace = await _pumpNew(tester);
+    workspace.selected.session.draft.save(
+      'fix the build',
+      const TextSelection.collapsed(offset: 13),
+      const [],
+    );
+    await tester.pump();
+    await tester.tap(find.descendant(of: _bar, matching: find.text('baocode')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('No folder'));
+    await tester.pumpAndSettle();
+
+    final moved = workspace.selected;
+    expect(moved.project.path, _desktop);
+    expect(moved.session.draft.content, 'fix the build');
+    expect(find.text('fix the build', findRichText: true), findsOneWidget);
   }, variant: _mac);
 
   testWidgets('a folder picked in Finder becomes its project', (tester) async {
@@ -279,13 +300,14 @@ void main() {
     addTearDown(() => OpenRemoteFlow.defaultConfigHosts = configHosts);
     await tester.tap(find.text('Open Remote Project...'));
     await tester.pumpAndSettle();
-    expect(find.byType(IdeQuickInput), findsOneWidget);
+    expect(find.byType(RemoteHostDialog), findsOneWidget);
+    expect(find.text('Open Remote Project'), findsOneWidget);
     expect(
       tester
-          .widget<IdeQuickInput>(find.byType(IdeQuickInput))
-          .pick
-          ?.placeholder,
-      'Select a host, add one, or type user@host[:port]',
+          .widget<RemoteHostDialog>(find.byType(RemoteHostDialog))
+          .request
+          .placeholder,
+      'Filter hosts or enter user@host[:port]',
     );
   }, variant: _mac);
 

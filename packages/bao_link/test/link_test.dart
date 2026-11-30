@@ -191,4 +191,137 @@ void main() {
     expect(lunch.isQuiet(13 * 60), isFalse);
     expect(const BotProactive(quietFrom: 0, quietTo: 0).isQuiet(0), isFalse);
   });
+
+  test('screen capability goes through JSON and stays backward compatible', () {
+    expect(LinkMethods.screenStream, 'screenStream');
+    expect(LinkMethods.screenStatus, 'screenStatus');
+    expect(LinkMethods.screenClipboardRead, 'screenClipboardRead');
+    expect(LinkMethods.screenClipboardWrite, 'screenClipboardWrite');
+
+    const device = DeviceInfo(name: 'mac', kind: 'mac', system: 'macOS');
+    const plain = LinkState(device: device);
+    expect(plain.toJson().containsKey('screen'), isFalse);
+    expect(LinkState.fromJson(plain.toJson()).screen, isNull);
+
+    const capability = LinkScreenCapability(
+      enabled: true,
+      canControl: true,
+      permissionScreen: true,
+      permissionInput: false,
+      viewing: true,
+    );
+    const withScreen = LinkState(device: device, screen: capability);
+    final json =
+        jsonDecode(jsonEncode(withScreen.toJson())) as Map<String, Object?>;
+    expect(json.containsKey('screen'), isTrue);
+    final parsed = LinkState.fromJson(json);
+    expect(parsed.screen, capability);
+    expect(parsed.screen.hashCode, capability.hashCode);
+    expect(
+      capability.copyWith(viewing: false),
+      const LinkScreenCapability(
+        enabled: true,
+        canControl: true,
+        permissionScreen: true,
+        permissionInput: false,
+        viewing: false,
+      ),
+    );
+    expect(
+      LinkScreenCapability.fromJson(const {}),
+      const LinkScreenCapability(),
+    );
+  });
+
+  test(
+    'isLanAddress validates IPv4 octets and does not misclassify domains',
+    () {
+      expect(isLanAddress('10.0.0.1:47100'), isTrue);
+      expect(isLanAddress('192.168.1.5:47100'), isTrue);
+      expect(isLanAddress('172.16.0.2:47100'), isTrue);
+      expect(isLanAddress('100.64.0.1:47100'), isTrue);
+      expect(isLanAddress('127.0.0.1:47100'), isTrue);
+      expect(isLanAddress('[::1]:47100'), isTrue);
+      expect(isLanAddress('[fd12::1]:47100'), isTrue);
+      expect(isLanAddress('[fe80::1]:47100'), isTrue);
+
+      expect(isLanAddress('203.0.113.7:47100'), isFalse);
+      expect(isLanAddress('[2001:db8::7]:47100'), isFalse);
+      expect(isLanAddress('10.home.ddns.net:47100'), isFalse);
+      expect(isLanAddress('192.168.foo.bar:47100'), isFalse);
+      expect(isLanAddress('10.300.0.1:47100'), isFalse);
+      expect(isLanAddress('[::1'), isFalse);
+    },
+  );
+
+  test(
+    'PublicAddress parses IPv4, IPv6, and domain names with optional ports',
+    () {
+      final v4 = PublicAddress.parse('203.0.113.7')!;
+      expect(
+        (v4.host, v4.port, v4.isIp, v4.isIpv6),
+        ('203.0.113.7', null, true, false),
+      );
+      expect(v4.withDefaultPort(47100), '203.0.113.7:47100');
+      expect(v4.toString(), '203.0.113.7');
+
+      final v4Port = PublicAddress.parse('203.0.113.7:51000')!;
+      expect(
+        (v4Port.host, v4Port.port, v4Port.isIp),
+        ('203.0.113.7', 51000, true),
+      );
+      expect(v4Port.withDefaultPort(47100), '203.0.113.7:51000');
+
+      final v6Bare = PublicAddress.parse('2001:DB8::7')!;
+      expect(
+        (v6Bare.host, v6Bare.port, v6Bare.isIp, v6Bare.isIpv6),
+        ('2001:db8::7', null, true, true),
+      );
+      expect(v6Bare.withDefaultPort(47100), '[2001:db8::7]:47100');
+
+      final v6Port = PublicAddress.parse('[2001:DB8::7]:443')!;
+      expect(
+        (v6Port.host, v6Port.port, v6Port.isIp, v6Port.isIpv6),
+        ('2001:db8::7', 443, true, true),
+      );
+      expect(v6Port.toString(), '[2001:db8::7]:443');
+
+      final domain = PublicAddress.parse('Home.Example.COM.')!;
+      expect(
+        (domain.host, domain.port, domain.isIp),
+        ('home.example.com', null, false),
+      );
+      expect(domain.withDefaultPort(47100), 'home.example.com:47100');
+
+      final domainPort = PublicAddress.parse('10.home.ddns.net:65535')!;
+      expect(
+        (domainPort.host, domainPort.port, domainPort.isIp),
+        ('10.home.ddns.net', 65535, false),
+      );
+      expect(PublicAddress.parse('localhost:1')!.host, 'localhost');
+
+      for (final bad in const [
+        '',
+        '   ',
+        'https://home.example.com',
+        'home.example.com/path',
+        'home.example.com:0',
+        'home.example.com:65536',
+        'home.example.com:abc',
+        '1.2.3.999:47100',
+        '12345',
+        'foo.123:47100',
+        '-bad.example.com',
+        '[2001:db8::7]:0',
+        '[fe80::1%en0]:47100',
+        '2001:db8::7:47100:extra',
+      ]) {
+        expect(
+          PublicAddress.parse(bad),
+          isNull,
+          reason: 'should reject "$bad"',
+        );
+      }
+    },
+  );
 }

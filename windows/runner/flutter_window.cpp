@@ -44,8 +44,11 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   flutter::BinaryMessenger* messenger =
       flutter_controller_->engine()->messenger();
-  HostView(messenger, flutter_controller_->view()->GetNativeWindow(),
-           "baocode/window", "baocode/drop");
+
+  // Register every runner channel before sizing or parenting the view:
+  // HostView (MoveWindow) and PlaceMain (SetWindowPos) send synchronous
+  // WM_SIZE into the engine, which can pump Dart's startup and channel calls
+  // re-entrantly before OnCreate returns (#1107).
 
   // The data folder's logs\, which Flutter names (see log_folder.h).
   logs_ = log_folder::Listen(messenger);
@@ -64,9 +67,6 @@ bool FlutterWindow::OnCreate() {
   // The IDE's windows, views of this engine beside this one (see
   // lib/window/window_host.dart).
   app_windows_ = std::make_unique<AppWindows>(messenger, GetHandle());
-  SetObserver(app_windows_.get(), 0);
-  // Where it was left at the last quit, as big.
-  app_windows_->PlaceMain();
 
   // Notifications, the taskbar button's count and the tray icon (see
   // lib/notifications/).
@@ -79,6 +79,12 @@ bool FlutterWindow::OnCreate() {
 
   // The channel build's login window (see lib/channel/account/).
   login_window_ = std::make_unique<LoginWindow>(messenger, GetHandle());
+
+  HostView(messenger, flutter_controller_->view()->GetNativeWindow(),
+           "baocode/window", "baocode/drop");
+  SetObserver(app_windows_.get(), 0);
+  // Where it was left at the last quit, as big.
+  app_windows_->PlaceMain();
 
   // Shown with its first frame — unless the app starts in the IDE's windows
   // alone (see AppWindows::MainShownAtLaunch), which show themselves.

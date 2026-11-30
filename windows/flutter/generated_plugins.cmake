@@ -3,6 +3,7 @@
 #
 
 list(APPEND FLUTTER_PLUGIN_LIST
+  bao_screen
   bonsoir_windows
   file_selector_windows
 )

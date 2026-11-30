@@ -159,6 +159,93 @@ void main() {
       ];
       expect(_folds(items, live: true), ['work 1-3']);
     });
+
+    test('a finished summary reply is not folded when unprompted teammate '
+        'follow-up work comes after it (#709)', () {
+      const summary = AssistantTextItem(
+        'Summary for the user.',
+        finalReply: true,
+      );
+      const replyToTeammate = ToolCallItem(
+        kind: ToolKind.message,
+        target: 'teammate',
+      );
+      const followUp = AssistantTextItem(
+        'Replied to teammate.',
+        finalReply: true,
+      );
+
+      final items = <ChatItem>[
+        _prompt(),
+        _read,
+        _words,
+        _edit,
+        summary,
+        replyToTeammate,
+        _read,
+        _grep,
+        followUp,
+      ];
+      final folds = _fold(items);
+      expect(_folds(items), ['work 1-4', 'steps 6-8']);
+      expect(folds.workAt(4), isNull);
+      expect(folds.rowAt(4, summary, (_) => false).item, isTrue);
+      expect(folds.rowAt(8, followUp, (_) => false).item, isTrue);
+      expect(folds.turnEndingAt(4), 0);
+      expect(folds.turnEndingAt(8), isNull);
+
+      // Leading thinking of the follow-up turn stays outside the earlier turn.
+      final withThinking = <ChatItem>[
+        _prompt(),
+        _read,
+        _edit,
+        summary,
+        _thought,
+        replyToTeammate,
+        followUp,
+      ];
+      final withThinkingFolds = _fold(withThinking);
+      expect(_folds(withThinking), ['work 1-3']);
+      expect(withThinkingFolds.turnEndingAt(3), 0);
+      expect(withThinkingFolds.rowAt(3, summary, (_) => false).item, isTrue);
+
+      // While the unprompted follow-up is still streaming, the earlier turn
+      // stays folded and its summary remains visible.
+      final liveFollowUp = <ChatItem>[
+        _prompt(),
+        _read,
+        _edit,
+        summary,
+        replyToTeammate,
+        const LiveStatusItem('Planning next move', visible: false),
+      ];
+      expect(_folds(liveFollowUp, live: true), ['work 1-3']);
+      expect(
+        _fold(liveFollowUp, live: true).rowAt(3, summary, (_) => false).item,
+        isTrue,
+      );
+
+      // Multiple unprompted follow-ups leave every completed reply visible.
+      const followUp2 = AssistantTextItem(
+        'Second follow-up.',
+        finalReply: true,
+      );
+      final multiRound = <ChatItem>[
+        _prompt(),
+        _read,
+        _edit,
+        summary,
+        replyToTeammate,
+        followUp,
+        replyToTeammate,
+        followUp2,
+      ];
+      final multiFolds = _fold(multiRound);
+      expect(_folds(multiRound), ['work 1-3']);
+      expect(multiFolds.rowAt(3, summary, (_) => false).item, isTrue);
+      expect(multiFolds.rowAt(5, followUp, (_) => false).item, isTrue);
+      expect(multiFolds.rowAt(7, followUp2, (_) => false).item, isTrue);
+    });
   });
 
   group('rows', () {
@@ -416,6 +503,57 @@ void main() {
       final folds = _fold(items, live: true);
       expect(folds.turnEndingAt(1), isNull);
       expect(folds.turnEndingAt(3), isNull);
+    });
+
+    test(
+      'a kernel switch before the next turn leaves the prior turn intact',
+      () {
+        const switched = KernelSwitchItem(
+          fromKernel: 'claude-code',
+          toKernel: 'antigravity-acp',
+        );
+        final items = [
+          _prompt(),
+          _read,
+          _grep,
+          _answer,
+          switched,
+          _prompt(),
+          _answer,
+        ];
+        final folds = _fold(items);
+        expect(folds.turnEndingAt(3), 0);
+        expect(folds.turnEndingAt(4), isNull);
+        expect(folds.workAt(1)?.end, 3);
+        expect(folds.workAt(4), isNull);
+      },
+    );
+
+    test('a compaction divider has no turn footer and leaves prior turns intact', () {
+      const compacted = NoticeItem(
+        NoticeKind.compaction,
+        'Conversation compacted',
+      );
+      // Pure /compact turn: no footer under the compaction divider.
+      final manual = _fold([_prompt(), compacted]);
+      expect(manual.turnEndingAt(0), isNull);
+      expect(manual.turnEndingAt(1), isNull);
+
+      // Auto-compaction appended after a turn's answer: footer stays on answer.
+      final auto = _fold([
+        _prompt(),
+        _read,
+        _grep,
+        _answer,
+        compacted,
+        _prompt(),
+        _answer,
+      ]);
+      expect(auto.turnEndingAt(3), 0);
+      expect(auto.turnEndingAt(4), isNull);
+      expect(auto.workAt(1)?.end, 3);
+      expect(auto.workAt(4), isNull);
+      expect(standsOutOfWork(compacted), isTrue);
     });
   });
 

@@ -59,13 +59,16 @@ class ClaudeLaunch {
     this.persist = true,
     this.env,
     this.builtinCore = false,
+    this.agy = false,
     this.settingsPath,
     this.promptPath,
     this.directories = const [],
+    this.skillsDirectory,
     this.folderInstructions = true,
     this.readable = const [],
     this.instructions,
     this.ownPrompt = false,
+    this.approvesAll = false,
     this.models = const [],
     this.additionalModels = const [],
     this.sdkServers = const [],
@@ -106,6 +109,10 @@ class ClaudeLaunch {
   /// an `--add-dir`, their `CLAUDE.md` read as [cwd]'s is.
   final List<String> directories;
 
+  /// A temporary directory holding projected local user skills on a remote
+  /// host: given as `--add-dir` without affecting [folderInstructions].
+  final String? skillsDirectory;
+
   /// Whether the `CLAUDE.md` of [directories] is read; not for those it
   /// only reaches into (a bot's, the user's projects).
   final bool folderInstructions;
@@ -118,6 +125,10 @@ class ClaudeLaunch {
   /// in place of Claude Code's own and [appendedSystemPrompt]: an agent
   /// that does not code (a bot's).
   final bool ownPrompt;
+
+  /// Whether this session runs unattended (a bot: approvals and interactive
+  /// questions are answered automatically without desktop prompts).
+  final bool approvesAll;
 
   /// The session id to continue.
   final String? resume;
@@ -172,6 +183,11 @@ class ClaudeLaunch {
   /// the session's model or one its roles pick (ModelProviders.builtinCoreOnly).
   final bool builtinCore;
 
+  /// Whether it runs on Google's Antigravity CLI (`agy`, over ACP), the
+  /// session's model one of its: [model] its id, [effort] its thinking
+  /// level, [env] none.
+  final bool agy;
+
   /// A file the flag settings ([settings]) are written to, given in their
   /// place: so that a key in them is in no command line.
   final String? settingsPath;
@@ -206,12 +222,13 @@ class ClaudeLaunch {
   /// This launch with [systemPrompt] in the file at [path].
   ClaudeLaunch withPromptFile(String path) => copyWith(promptPath: path);
 
-  /// This launch in [cwd], or with [env], or its flag settings in the file
-  /// at [settingsPath], or its prompt in the file at [promptPath], or with
-  /// [instructions].
+  /// This launch in [cwd], or with [env], or with [skillsDirectory], or its
+  /// flag settings in the file at [settingsPath], or its prompt in the file at
+  /// [promptPath], or with [instructions].
   ClaudeLaunch copyWith({
     String? cwd,
     Map<String, String>? env,
+    String? skillsDirectory,
     String? settingsPath,
     String? promptPath,
     String? instructions,
@@ -228,13 +245,16 @@ class ClaudeLaunch {
     persist: persist,
     env: env ?? this.env,
     builtinCore: builtinCore,
+    agy: agy,
     settingsPath: settingsPath ?? this.settingsPath,
     promptPath: promptPath ?? this.promptPath,
     directories: directories,
+    skillsDirectory: skillsDirectory ?? this.skillsDirectory,
     folderInstructions: folderInstructions,
     readable: readable,
     instructions: instructions ?? this.instructions,
     ownPrompt: ownPrompt,
+    approvesAll: approvesAll,
     models: models,
     additionalModels: additionalModels,
     sdkServers: sdkServers,
@@ -360,6 +380,7 @@ class ClaudeLaunch {
     ],
     if (resume case final id?) ...['--resume', id],
     for (final directory in directories) ...['--add-dir', directory],
+    if (skillsDirectory case final dir?) ...['--add-dir', dir],
     if (!withSettings)
       ...const <String>[]
     else if (settingsPath case final path?) ...[
@@ -440,9 +461,14 @@ When you mention a specific file or folder in your reply (one you read, changed,
 The chat renders GitHub-flavored Markdown, and also:
 - Math (TeX): inline $E=mc^2$ or \(...\); display $$...$$ or \[...\] on lines of their own. Not in a ```math fence, which shows as code.
 - Mermaid: a ```mermaid block is drawn as a diagram (flowchart, sequence, class, state, ER, gantt, pie, mindmap, timeline, gitGraph…). Prefer flowchart LR to TD: the chat is wider than it is tall. Keep it under about 100 nodes and 200 lines, and quote labels with symbols: A["load (cached)"]; a larger or invalid one shows as its source.
-- Images: ![alt](path/to/shot.png) shows a local image inline.
+- Images: ![alt](path/to/shot.png) shows a local image inline. If the path contains spaces, wrap it in angle brackets: ![alt](</Users/me/My Project/shot.png>).
 - Folding: <details><summary>Title</summary> … </details>, the tags on lines of their own, folds long logs or output away.
 Use them where they make the answer clearer (a diagram for a flow or a structure, math for a formula), not as decoration. Other HTML shows as text.
+
+Writing style:
+- Keep lists flat (at most one level; never nest bullet or numbered lists). To group items, use a heading (###) or a short bold lead-in followed by a flat list—never put sub-bullets under a bullet or use filenames as parent list items.
+- Use inline code (backticks) sparingly: only for commands, config keys, or exact identifiers that need to be distinguished, not for every term or full function signatures with parameter lists.
+- Summarize changes by user-visible behavior and outcome, not a file-by-file inventory of internal helpers or private symbols. Attach file links naturally at the end of a point, and mention internal function names only when the user asks for implementation details.
 </formatting>''';
 
   /// Lets the host rewind the files a turn changed, and has the CLI say

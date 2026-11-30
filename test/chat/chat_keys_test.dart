@@ -11,8 +11,11 @@ import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/composer/composer_controller.dart';
 import 'package:baocode/chat/composer/composer_picker.dart';
+import 'package:baocode/chat/composer/file_mentions.dart';
 import 'package:baocode/chat/composer/suggestion_menu.dart';
 import 'package:baocode/chat/panels/interaction_panel.dart';
+import 'package:baocode/ide/file_service.dart';
+import 'package:baocode/ide/ide_quick_open.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
@@ -20,20 +23,29 @@ import 'package:baocode/keybindings/chat_keybindings.dart';
 import 'package:bao_editor/monaco/flutter/keybinding_entry.dart';
 import 'package:baocode/keybindings/keybinding_service.dart';
 import 'package:baocode/theme/app_theme.dart';
+import 'package:path/path.dart' as p;
+
+import '../ide/workbench/fake_files.dart';
 
 Future<ChatSession> pumpChat(
   WidgetTester tester, {
   KernelDescriptor? kernel,
+  KernelContext kernelContext = const KernelContext(),
   int historyCount = 16,
+  FileMentions? fileMentions,
 }) async {
   final session = kernel == null
-      ? ChatSession(historyCount: historyCount)
-      : ChatSession(kernel: kernel, historyCount: historyCount);
+      ? ChatSession(kernelContext: kernelContext, historyCount: historyCount)
+      : ChatSession(
+          kernel: kernel,
+          kernelContext: kernelContext,
+          historyCount: historyCount,
+        );
   addTearDown(session.dispose);
   await tester.pumpWidget(
     MaterialApp(
       theme: buildAppTheme(),
-      home: ChatScreen(session: session),
+      home: ChatScreen(session: session, fileMentions: fileMentions),
     ),
   );
   await tester.pump();
@@ -219,6 +231,142 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(SuggestionMenu), findsNothing);
     expect(composerText(tester), '/');
+  });
+
+  testWidgets('Tab drills into a highlighted folder in the @ menu while Enter '
+      'accepts it', (tester) async {
+    final paths = p.Context(style: p.Style.posix);
+    final files = TreeFiles({
+      '/home/me/notes/sub/todo.md': '',
+      '/home/me/readme.md': '',
+    });
+    final index = IdeFileIndex(
+      files,
+      '/code/app',
+      pathContext: paths,
+      lister: (_, _) async => IdeFileListing(const []),
+    );
+    addTearDown(index.dispose);
+    final mentions = FileMentions(
+      files: files,
+      paths: paths,
+      index: index,
+      home: () => '/home/me',
+    );
+    await pumpChat(
+      tester,
+      kernelContext: const KernelContext(cwd: '/code/app'),
+      historyCount: 0,
+      fileMentions: mentions,
+    );
+
+    await typeText(tester, '@~/');
+    await tester.pump(const Duration(milliseconds: 300));
+    SuggestionMenu menu() => tester.widget(find.byType(SuggestionMenu));
+    expect(menu().matches.first.suggestion.label, 'notes');
+
+    await press(tester, LogicalKeyboardKey.tab);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(SuggestionMenu), findsOneWidget);
+    expect(composerText(tester), '@~/notes/');
+    expect(menu().matches.first.suggestion.label, 'sub');
+
+    await press(tester, LogicalKeyboardKey.tab);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(composerText(tester), '@~/notes/sub/');
+    expect(menu().matches.first.suggestion.label, 'todo.md');
+
+    // Tab on a file accepts it normally.
+    await press(tester, LogicalKeyboardKey.tab);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(SuggestionMenu), findsNothing);
+    expect(composerMessage(tester), '@/home/me/notes/sub/todo.md');
+
+    // Enter on a folder accepts the folder tag instead of drilling in.
+    composer(tester).clear();
+    await typeText(tester, '@~/');
+    await tester.pump(const Duration(milliseconds: 300));
+    await press(tester, LogicalKeyboardKey.enter);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(SuggestionMenu), findsNothing);
+    expect(composerMessage(tester), '@/home/me/notes/');
+  });
+
+  testWidgets('Tab folder drill-down highlights last segment, accepts folders '
+      'with spaces, and respects keybinding overrides', (tester) async {
+    final paths = p.Context(style: p.Style.posix);
+    final files = TreeFiles({
+      '/code/app/pages/order/todo.md': '',
+      '/code/app/my docs/note.md': '',
+    });
+    final index = IdeFileIndex(
+      files,
+      '/code/app',
+      pathContext: paths,
+      lister: (_, _) async => IdeFileListing([
+        '/code/app/pages/order/todo.md',
+        '/code/app/my docs/note.md',
+      ]),
+    );
+    addTearDown(index.dispose);
+    final mentions = FileMentions(
+      files: files,
+      paths: paths,
+      index: index,
+      home: () => '/home/me',
+    );
+    await pumpChat(
+      tester,
+      kernelContext: const KernelContext(cwd: '/code/app'),
+      historyCount: 0,
+      fileMentions: mentions,
+    );
+
+    // Fuzzy highlight matches against the last segment when browsing a path.
+    await typeText(tester, '@pages/order/to');
+    await tester.pump(const Duration(milliseconds: 300));
+    SuggestionMenu menu() => tester.widget(find.byType(SuggestionMenu));
+    expect(menu().matches.first.suggestion.label, 'todo.md');
+    expect(menu().matches.first.matched, [0, 1]);
+
+    // Tab on a folder with whitespace accepts the quoted folder tag instead of
+    // inserting a space that would break the @ trigger.
+    composer(tester).clear();
+    await typeText(tester, '@./');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(menu().matches.first.suggestion.label, 'my docs');
+    await press(tester, LogicalKeyboardKey.tab);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(SuggestionMenu), findsNothing);
+    expect(composerMessage(tester), '@"my docs/"');
+
+    // Tab on a relative folder drills into it and keeps the menu open.
+    composer(tester).clear();
+    await typeText(tester, '@ord');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(menu().matches.first.suggestion.label, 'order');
+    await press(tester, LogicalKeyboardKey.tab);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(SuggestionMenu), findsOneWidget);
+    expect(composerText(tester), '@pages/order/');
+    expect(menu().matches.first.suggestion.label, 'todo.md');
+
+    // Unbinding Tab from acceptSelectedSuggestion leaves Tab to the editor
+    // instead of drilling in.
+    KeybindingService.instance.userEntries = const [
+      KeybindingEntry(
+        key: 'tab',
+        command: '-${ChatCommandIds.acceptSelectedSuggestion}',
+      ),
+    ];
+    addTearDown(() => KeybindingService.instance.userEntries = const []);
+    composer(tester).clear();
+    await typeText(tester, '@pages/');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(menu().matches.first.suggestion.label, 'order');
+    await press(tester, LogicalKeyboardKey.tab);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(composerText(tester), '@pages/\t');
   });
 
   testWidgets('a / starting a word within the message opens the menu too; '

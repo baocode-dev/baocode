@@ -50,6 +50,9 @@ class _MemoryStore implements CustomizationStore {
   @override
   Future<String> config() async => '/c';
 
+  @override
+  Future<String?> home() async => homeDir;
+
   /// The MCP servers listed.
   List<Customization> servers = const [];
 

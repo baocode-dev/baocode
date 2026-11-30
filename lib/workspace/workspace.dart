@@ -29,6 +29,7 @@ import 'editor_launcher.dart';
 import 'preference_store.dart';
 import 'project_workspace.dart';
 import 'temp_folder_stub.dart' if (dart.library.io) 'temp_folder_io.dart';
+import 'welcome.dart';
 
 /// The arrangement of the project and its conversation in the window.
 enum WorkspaceLayout { chat, ide }
@@ -200,6 +201,23 @@ class AgentThread {
   bool pinned;
   bool archived;
 
+  /// When the latest non-interrupted turn finished in this run; null until
+  /// a turn ends here.
+  DateTime? get lastCompletedAt => _lastCompletedAt;
+  DateTime? _lastCompletedAt;
+  int _completedSeq = 0;
+
+  /// Since when it has been waiting on the user ([ThreadStatus.needsInput]).
+  DateTime? get needsInputSince => _needsInputSince;
+  DateTime? _needsInputSince;
+
+  /// The pending approval or question, without opening a closed session.
+  InteractionRequest? get pendingInteraction => _session?.pendingInteraction;
+
+  /// Whether a written plan awaits the user's go-ahead, without opening a
+  /// closed session.
+  bool get canStartPlan => _session?.canStartPlan ?? false;
+
   /// The last turn end the user has seen (see [ChatSession.lastTurnEndSeq]).
   int _seenSeq;
 
@@ -253,6 +271,7 @@ class AgentThread {
   _Snapshot get _snapshot => (
     status: status,
     background: runsInBackground,
+    lastCompletedSeq: _completedSeq,
     title: title,
     diff: diff,
     kernel: kernel.id,
@@ -268,6 +287,7 @@ class AgentThread {
 typedef _Snapshot = ({
   ThreadStatus status,
   bool background,
+  int lastCompletedSeq,
   String title,
   ({int added, int removed})? diff,
   String kernel,
@@ -297,6 +317,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     AppLocalizations Function()? l10n,
     this.workspaceDirectories = const ProjectWorkspaceDirectories(),
     ResumeAfterReset? resumes,
+    this.welcome,
   }) : _projects = [...projects],
        resumes = resumes ?? ResumeAfterReset.current,
        icons = icons ?? IconLibrary(),
@@ -326,10 +347,19 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// are kept with the session, so are in the language of when given.
   final AppLocalizations Function() l10n;
 
+  /// What a new user is set up with, the first time: a folder to work in
+  /// and the demo conversation there (see [_welcomeNew]). None, nothing.
+  final Welcome? welcome;
+
   List<Project> get projects => List.unmodifiable(_projects);
   final List<Project> _projects;
 
-  List<AgentThread> get threads => List.unmodifiable(_threads);
+  /// The agents, but those about to be deleted ([deleteLater]).
+  List<AgentThread> get threads => List.unmodifiable(
+    _deleting.isEmpty
+        ? _threads
+        : _threads.where((t) => !_deleting.contains(t)),
+  );
   final List<AgentThread> _threads = [];
 
   /// The open agent, the one focused where several show; null only while
@@ -398,6 +428,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         unawaited(_listKept(project));
       }
     }
+    final demo = await _welcomeNew();
     // Only once all were read: what one failed to list is not gone. Nor
     // while remote projects' sessions are still to be listed (or cannot
     // be, their host away): what is kept of those must stay.
@@ -411,11 +442,116 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     }
     _restoreChatView();
     if (!_disposed) resumes.resume = _resumeAfterReset;
-    if (_selected == null && _projects.isNotEmpty) {
+    if (_selected == null && demo != null) {
+      select(demo);
+    } else if (_selected == null && _projects.isNotEmpty) {
       create();
     } else {
       notifyListeners();
     }
+  }
+
+  /// Whether a user was set up yet ([welcome]): once, the first time no
+  /// project was listed; never for one that had some.
+  bool _welcomed = false;
+
+  /// The demo conversation's folder and when it was first shown, while it
+  /// is listed (till deleted).
+  ({String folder, DateTime at})? _welcomeDemo;
+
+  /// The first time nothing is listed: [welcome]'s folder opened, and the
+  /// demo conversation in it. It is listed after as a kept one is, till
+  /// deleted; the one shown, the first time.
+  Future<AgentThread?> _welcomeNew() async {
+    final welcome = this.welcome;
+    if (welcome == null) return null;
+    var first = false;
+    if (!_welcomed) {
+      _welcomed = true;
+      if (_projects.isEmpty) {
+        final folder = await welcome.folder();
+        _welcomeDemo = (folder: folder, at: DateTime.now());
+        _openProject(folder);
+        first = true;
+      }
+      _save();
+    }
+    if (_welcomeDemo case (:final folder, :final at)) {
+      final demo = await _addDemo(welcome, folder, at);
+      if (first) return demo;
+    }
+    return null;
+  }
+
+  /// Opens the demo conversation, to play from the start: listed again if
+  /// it was deleted, in the folder it was in, else [welcome]'s.
+  Future<void> showWelcomeDemo() async {
+    final welcome = this.welcome;
+    if (welcome == null) return;
+    var demo = _threads
+        .where((thread) => thread.record?.id == WelcomeDemo.sessionId)
+        .firstOrNull;
+    if (demo == null) {
+      final folder = _welcomeDemo?.folder ?? await welcome.folder();
+      final at = DateTime.now();
+      _welcomeDemo = (folder: folder, at: at);
+      _removed.remove(WelcomeDemo.sessionId);
+      _openProject(folder);
+      _save();
+      demo = await _addDemo(welcome, folder, at);
+    }
+    if (demo == null || _disposed) return;
+    // Played already: from the start again.
+    if (canReload(demo)) reload(demo);
+    select(demo);
+  }
+
+  /// Lists the demo conversation, in [folder]: its note written there for
+  /// it, read as Claude Code's sessions are; played as it opens.
+  Future<AgentThread?> _addDemo(
+    Welcome welcome,
+    String folder,
+    DateTime at,
+  ) async {
+    final kernel = kernels
+        .where((kernel) => kernel.id == KernelRegistry.claudeCode.id)
+        .firstOrNull;
+    if (kernel == null || _removed.contains(WelcomeDemo.sessionId)) {
+      return null;
+    }
+    final demo = await welcome.demo(folder, l10n().localeName);
+    if (demo == null || _disposed) return null;
+    final project = _project(folder);
+    _addKept(
+      welcomeKernel(kernel, demo.recording),
+      project,
+      SessionRecord(
+        id: WelcomeDemo.sessionId,
+        title: l10n().welcomeDemoTitle,
+        updatedAt: at,
+        cwd: folder,
+        path: demo.path,
+      ),
+      // Played as it opens, after its note; again to whatever is sent.
+      opened: (session) {
+        session.healthAs = (health) =>
+            welcomeHealth(health, note: l10n().welcomeDemoNoModel);
+        void play() {
+          if (session.loadingHistory) return;
+          session.removeListener(play);
+          // Not from within the kernel's own event, as it is told.
+          scheduleMicrotask(
+            () => session.send(ComposerMessage(text: demo.recording.prompt)),
+          );
+        }
+
+        session.addListener(play);
+        play();
+      },
+    );
+    return _threads
+        .where((thread) => thread.record?.id == WelcomeDemo.sessionId)
+        .firstOrNull;
   }
 
   Future<void>? _refreshing;
@@ -559,7 +695,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   /// Has [thread], a new agent nothing was sent to yet, work in [path]
   /// instead: a new agent there (an untouched one reused) takes its pane,
-  /// and it goes. [path] is opened as a project if it was not one.
+  /// and it goes. [path] is opened as a project if it was not one. What is
+  /// typed goes along: the project is often picked after it.
   AgentThread moveNew(AgentThread thread, String path) {
     final project = _openProject(path);
     if (project == thread.project || !_threads.contains(thread)) {
@@ -568,6 +705,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     // Into its pane: the focused one is what [create] shows the new in.
     if (_grid.contains(thread)) _focus(thread);
     final moved = create(project: project);
+    final draft = thread.session.draft;
+    if (draft.content?.trim().isNotEmpty ?? false) {
+      moved.session.draft.save(draft.content!, draft.selection, draft.images);
+    }
     if (_isUntouched(thread)) _discard(thread);
     return moved;
   }
@@ -690,8 +831,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   void _addKept(
     KernelDescriptor kernel,
     Project project,
-    SessionRecord session,
-  ) {
+    SessionRecord session, {
+    void Function(ChatSession session)? opened,
+  }) {
     if (_removed.contains(session.id)) return;
     // Listed already, or it is an agent of this run.
     if (_threads.any(
@@ -718,21 +860,25 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         updatedAt: session.updatedAt,
         pinned: _pinned.contains(id),
         archived: _archived.contains(id),
-        open: () => ChatSession(
-          kernel: kernel,
-          kernels: kernels,
-          kernelContext: KernelContext(
-            cwd: session.cwd,
-            resume: session,
-            // As it was left, or as a new agent starts.
-            settings: _setUp(session.cwd, {
-              ..._preferredSettings,
-              ...?_agentSettings[session.id],
-            }),
-            workspace: () => _kernelWorkspace(session.cwd),
-          ),
-          historyCount: 0,
-        ),
+        open: () {
+          final chat = ChatSession(
+            kernel: kernel,
+            kernels: kernels,
+            kernelContext: KernelContext(
+              cwd: session.cwd,
+              resume: session,
+              // As it was left, or as a new agent starts.
+              settings: _setUp(session.cwd, {
+                ..._preferredSettings,
+                ...?_agentSettings[session.id],
+              }),
+              workspace: () => _kernelWorkspace(session.cwd),
+            ),
+            historyCount: 0,
+          );
+          opened?.call(chat);
+          return chat;
+        },
       ),
     );
   }
@@ -1527,6 +1673,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   bool isHidden(Project project) =>
       _hiddenProjects.containsKey(project.path) ||
+      _hiding.contains(project.path) ||
       isAppFolder(project.path) ||
       _isUnopenedTemp(project.path);
 
@@ -1585,15 +1732,50 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     notifyListeners();
   }
 
+  String? _appFolderRoot;
+  String? _appFolderRootTrimmed;
+
   /// The folder the app keeps its own things in (the bots'), whose every
   /// folder is its own: never listed, even one whose bot is gone.
-  String? appFolderRoot;
+  String? get appFolderRoot => _appFolderRoot;
+  set appFolderRoot(String? value) {
+    _appFolderRoot = value;
+    if (value == null || value.isEmpty) {
+      _appFolderRootTrimmed = null;
+      return;
+    }
+    var trimmed = value;
+    while (trimmed.length > 1 &&
+        (trimmed.endsWith('/') || trimmed.endsWith('\\'))) {
+      trimmed = trimmed.substring(0, trimmed.length - 1);
+    }
+    _appFolderRootTrimmed = trimmed;
+  }
 
   /// Whether [path] is a folder the app keeps for itself: never listed.
   bool isAppFolder(String path) {
     if (agentSetup?.call(path) != null) return true;
-    final root = appFolderRoot;
-    return root != null && (path == root || p.isWithin(root, path));
+    final root = _appFolderRoot;
+    if (root == null) return false;
+    if (path == root) return true;
+    final trimmed = _appFolderRootTrimmed;
+    // Fast path for normalized POSIX absolute paths: avoids `p.isWithin`,
+    // which invokes `Directory.current` (`getcwd` syscall) on every check.
+    if (trimmed != null &&
+        trimmed.length > 1 &&
+        p.style == p.Style.posix &&
+        trimmed.startsWith('/') &&
+        path.startsWith('/') &&
+        !trimmed.contains('..') &&
+        !trimmed.contains('//') &&
+        !path.contains('..') &&
+        !path.contains('//')) {
+      if (path == trimmed) return true;
+      return path.length > trimmed.length &&
+          path.startsWith(trimmed) &&
+          path.codeUnitAt(trimmed.length) == 0x2F;
+    }
+    return p.isWithin(root, path);
   }
 
   /// [settings] with those of the app's folder [cwd] over them.
@@ -1960,6 +2142,77 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _asides.removeWhere((id, _) => !ids.contains(id));
     _save();
     notifyListeners();
+  }
+
+  // --- Deleting a moment later ----------------------------------------------
+
+  /// How long a deletion waits to be done ([deleteLater],
+  /// [hideProjectLater], [deleteWorkspaceLater]), shown done meanwhile: as
+  /// long as it can be called off.
+  static const deleteDelay = Duration(seconds: 5);
+
+  /// What waits to be done ([_later]).
+  final Set<Timer> _waiting = {};
+
+  /// Does [act] once [deleteDelay] is over. What calls it off is given
+  /// back, [calledOff] then putting things as they were.
+  VoidCallback _later(VoidCallback act, VoidCallback calledOff) {
+    late final Timer timer;
+    timer = Timer(deleteDelay, () {
+      _waiting.remove(timer);
+      act();
+    });
+    _waiting.add(timer);
+    return () {
+      if (!_waiting.remove(timer) || _disposed) return;
+      timer.cancel();
+      calledOff();
+      notifyListeners();
+    };
+  }
+
+  /// The agents to be deleted once [deleteDelay] is over ([deleteLater]).
+  final Set<AgentThread> _deleting = {};
+
+  /// Deletes [threads] (their asides with them) as [deleteAll] does, once
+  /// [deleteDelay] is over; what calls it off is given back. Meanwhile
+  /// nothing of them changes (nor if the app quits first), but they are
+  /// not in [threads], so not on the sidebar nor the phone, nor in a pane.
+  VoidCallback deleteLater(Iterable<AgentThread> threads) {
+    final selected = {...threads, for (final t in threads) ...asidesOf(t)}
+      ..removeWhere((t) => !_threads.contains(t) || _deleting.contains(t));
+    if (selected.isEmpty) return () {};
+    _deleting.addAll(selected);
+    _leaveMany(selected);
+    notifyListeners();
+    return _later(() {
+      _deleting.removeAll(selected);
+      deleteAll(selected.where(_threads.contains));
+    }, () => _deleting.removeAll(selected));
+  }
+
+  /// The projects to be taken off the sidebar once [deleteDelay] is over,
+  /// by path ([hideProjectLater], [deleteWorkspaceLater]): hidden
+  /// meanwhile, nothing kept of it.
+  final Set<String> _hiding = {};
+
+  /// [hideProject] once [deleteDelay] is over; what calls it off is given
+  /// back.
+  VoidCallback hideProjectLater(Project project) =>
+      _hideLater(project.path, () => hideProject(project));
+
+  /// [deleteWorkspace] once [deleteDelay] is over; what calls it off is
+  /// given back.
+  VoidCallback deleteWorkspaceLater(ProjectWorkspace workspace) =>
+      _hideLater(workspace.path, () => deleteWorkspace(workspace));
+
+  VoidCallback _hideLater(String path, VoidCallback act) {
+    if (!_hiding.add(path)) return () {};
+    notifyListeners();
+    return _later(() {
+      _hiding.remove(path);
+      act();
+    }, () => _hiding.remove(path));
   }
 
   /// Archives [project]'s agents (not a new one nothing was sent to): the
@@ -2622,6 +2875,42 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _saveDrafts();
   }
 
+  /// As the app quits: the messages queued in each conversation would go
+  /// with the turn the quit stops. Each goes back in its composer instead,
+  /// after what is typed there, to be sent again; kept before this returns.
+  Future<void> keepQueued() async {
+    var kept = false;
+    for (final thread in _threads) {
+      if (!thread.isOpen) continue;
+      final queued = [
+        for (final (_, message) in thread.session.queued)
+          // Typed by the user; not a report another agent sent.
+          if (message.fromAgent == null && message.fromSession == null) message,
+      ];
+      if (queued.isEmpty) continue;
+      final draft = thread.session.draft;
+      final typed = draft.content ?? '';
+      final text = [
+        if (typed.trim().isNotEmpty) typed,
+        for (final message in queued) message.text,
+      ].join('\n\n');
+      draft
+        ..content = text
+        ..selection = TextSelection.collapsed(offset: text.length)
+        ..images = [
+          ...draft.images,
+          for (final message in queued) ...message.images,
+        ];
+      _draftChanged(thread);
+      kept = true;
+    }
+    if (!kept) return;
+    _draftTimer?.cancel();
+    await _draftStore?.write({..._drafts}).catchError((Object error) {
+      debugPrint('Workspace drafts not kept: $error');
+    });
+  }
+
   void _forgetDraft(String id) {
     if (_drafts.remove(id) != null) _saveDrafts();
   }
@@ -2821,6 +3110,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             int.tryParse(value) != null,
       );
     }
+    _welcomed = kept['welcomed'] == true;
+    if (kept['welcomeDemo']
+        case {'folder': final String folder, 'at': final String at}
+        when DateTime.tryParse(at) != null) {
+      _welcomeDemo = (folder: folder, at: DateTime.parse(at));
+    }
     if (kept['ignoredRecommendations'] case final List<Object?> ignored) {
       _ignoredRecommendations.addAll(ignored.whereType<String>());
     }
@@ -2993,6 +3288,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       'contextPicks': 1,
       'agents': _agentSettings,
       'ignoredRecommendations': [..._ignoredRecommendations],
+      if (_welcomed) 'welcomed': true,
+      if (_welcomeDemo case (:final folder, :final at))
+        'welcomeDemo': {'folder': folder, 'at': at.toIso8601String()},
       'sidebar': {
         'grouping': ?_sidebarGrouping,
         'projectSort': ?_projectSort?.name,
@@ -3183,8 +3481,21 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     }
     // What ends in view is seen, while the window is in front.
     if (_windowActive && isShown(thread)) thread._markSeen();
+    if (session.lastTurnEndSeq > thread._completedSeq) {
+      thread._completedSeq = session.lastTurnEndSeq;
+      if (!session.lastTurnInterrupted) {
+        thread._lastCompletedAt = DateTime.now();
+      }
+    }
+    if (thread.status == ThreadStatus.needsInput) {
+      thread._needsInputSince ??= DateTime.now();
+    } else {
+      thread._needsInputSince = null;
+    }
     // Pinned or archived before its first message gave it an id.
     if (thread.pinned || thread.archived) _keepMarks(thread);
+    // Attached under a parent before its first message gave it an id.
+    _keepAside(thread);
     final before = _snapshots[thread];
     final snapshot = thread._snapshot;
     if (snapshot == before) return;
@@ -3267,6 +3578,24 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
               },
             });
 
+  /// Marks every unread agent listed in the sidebar as seen without
+  /// touching those waiting on the user ([ThreadStatus.needsInput]).
+  void markAllUnreadSeen() {
+    var changed = false;
+    for (final thread in _threads) {
+      if (thread.archived ||
+          isHidden(thread.project) ||
+          !listsInSidebar(thread) ||
+          thread.shownStatus != ThreadStatus.unread) {
+        continue;
+      }
+      thread._markSeen();
+      _snapshots[thread] = thread._snapshot;
+      changed = true;
+    }
+    if (changed) notifyListeners();
+  }
+
   /// Marks what shows as seen, while the window is in front; whether any
   /// was unread.
   bool _markShownSeen() {
@@ -3290,9 +3619,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// What [_chatView] was last saved as.
   String? _chatViewSaved;
 
-  /// The agents shown side by side, the grid's cells, the one focused and
-  /// where the lines are; an agent by its session's id, a new one by its
-  /// folder. Each pane's other tabs too, by id: those under it ([ChatGrid.
+  /// The agents shown side by side, the grid's layout (see [ChatGrid.
+  /// toJson]), the one focused and where the lines are; an agent by its
+  /// session's id, a new one by its folder. Each pane's other tabs too, by id: those under it ([ChatGrid.
   /// under]'s order) and all its tabs in their order.
   Map<String, Object?>? get _chatView {
     if (_grid.isEmpty) return null;
@@ -3305,16 +3634,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       'panes': [
         for (final thread in panes) thread.id ?? {'new': thread.project.path},
       ],
-      'cells': [for (final pane in _grid.cells) panes.indexOf(pane)],
+      ..._grid.toJson(panes.indexOf),
       if (panes.any((pane) => _grid.under(pane).isNotEmpty)) ...{
         'under': ids(_grid.under),
         'tabs': ids(_grid.tabs),
       },
       if (focused != null && panes.contains(focused))
         'focused': panes.indexOf(focused),
-      'columnRatios': _grid.columnRatios,
-      'rowRatios': _grid.rowRatios,
-      'columnsFirst': _grid.columnsFirst,
     };
   }
 
@@ -3329,10 +3655,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       final List<Object?> panes => panes,
       _ => const <Object?>[],
     };
-    final cells = ChatGrid<int>();
-    if (kept['cells'] case final List<Object?> kept) {
-      cells.restore(kept.whereType<int>().toList());
-    }
+    final cells = ChatGrid.fromJson(kept) ?? ChatGrid<int>();
     final shown = <int, AgentThread>{};
     for (final pane in cells.panes) {
       final thread = switch (panes.elementAtOrNull(pane)) {
@@ -3365,7 +3688,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       if (!shown.containsKey(pane)) cells.remove(pane);
     }
     if (cells.isEmpty) return;
-    _grid.restore([for (final cell in cells.cells) shown[cell]!]);
+    _grid.adopt(cells, (pane) => shown[pane]!);
     // Each pane's other tabs, those whose agent is gone left out.
     List<AgentThread> keptTabs(String key, int pane) => [
       if (kept[key] case final List<Object?> lists)
@@ -3385,33 +3708,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         keptTabs('under', pane),
       );
     }
-    if (kept['columnsFirst'] case final bool columnsFirst) {
-      _grid.columnsFirst = columnsFirst;
-    }
-    if (_keptRatios(kept, 'columnRatio') case final ratios?) {
-      _grid.columnRatios = ratios;
-    }
-    if (_keptRatios(kept, 'rowRatio') case final ratios?) {
-      _grid.rowRatios = ratios;
-    }
     final focused = switch (kept['focused']) {
       final int pane => shown[pane],
       _ => null,
     };
-    _focus(focused ?? _grid.at(0)!);
-  }
-
-  /// A line's ratios as [_chatView] kept them under [name]`s`, one for each
-  /// of its parts; an earlier run's one ratio under [name], for both.
-  static List<double>? _keptRatios(Map<Object?, Object?> kept, String name) {
-    bool valid(Object? ratio) => ratio is num && ratio > 0 && ratio < 1;
-    if (kept['${name}s'] case [final a, final b] when valid(a) && valid(b)) {
-      return [(a as num).toDouble(), (b as num).toDouble()];
-    }
-    if (kept[name] case final num ratio when valid(ratio)) {
-      return [ratio.toDouble(), ratio.toDouble()];
-    }
-    return null;
+    _focus(focused ?? _grid.topLeft!);
   }
 
   /// A line between the panes moved: kept where it is now.
@@ -3754,11 +4055,17 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   // --- Asides (/btw) -----------------------------------------------------
 
-  /// The conversations asked beside others (`/btw`), by their session's
-  /// id: [parent] the one each is listed under, [from] the one it was
-  /// copied from (the parent, or another aside of it), [at] the id of the
-  /// last item of [from]'s it holds, where [from] shows it.
+  /// The conversations asked beside others (`/btw`) or started from another
+  /// conversation (`session_new`), by their session's id: [parent] the one
+  /// each is listed under, [from] the one it came from (the parent, or
+  /// another child of it), [at] the id of the last item of [from]'s it holds
+  /// (for `/btw` cards; null for delegated sub-conversations).
   final Map<String, ({String parent, String from, String? at})> _asides = {};
+
+  /// Sub-conversations attached before their session (or their parent's) had
+  /// an id, moved into [_asides] once both ids are known (see [_keepAside]).
+  final Map<AgentThread, ({AgentThread parent, AgentThread from})>
+  _pendingAsides = Map.identity();
 
   /// What an aside's agent is told with its first message.
   static const asideNote =
@@ -3770,24 +4077,42 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       'again before changing it, and do not undo or overwrite what it is '
       'changing.</system-reminder>';
 
-  /// The conversation [thread] was asked beside (see [askBeside]); null
-  /// for one that was not, or once that one is gone.
-  AgentThread? parentOf(AgentThread thread) => switch (_asides[thread.id]) {
-    (:final parent, from: _, at: _) => _threadWithId(parent),
-    null => null,
-  };
-
-  /// The conversations asked beside [thread], the first asked first.
-  List<AgentThread> asidesOf(AgentThread thread) {
-    final id = thread.id;
-    if (id == null) return const [];
-    return [
-      for (final MapEntry(key: aside, :value) in _asides.entries)
-        if (value.parent == id) ?_threadWithId(aside),
-    ];
+  /// The conversation [thread] is listed under (asked beside via [askBeside],
+  /// or started from via [attachChild]); null for one that is not, or once
+  /// that one is gone.
+  AgentThread? parentOf(AgentThread thread) {
+    if (_pendingAsides[thread] case (:final parent, from: _)) {
+      return _threads.contains(parent) ? parent : null;
+    }
+    return switch (_asides[thread.id]) {
+      (:final parent, from: _, at: _) => _threadWithId(parent),
+      null => null,
+    };
   }
 
-  /// The conversations each one has asked beside it, of those that have.
+  /// The sub-conversations listed under [thread], the first started first.
+  List<AgentThread> asidesOf(AgentThread thread) {
+    final result = <AgentThread>[];
+    final id = thread.id;
+    if (id != null) {
+      for (final MapEntry(key: aside, :value) in _asides.entries) {
+        if (value.parent == id) {
+          if (_threadWithId(aside) case final child?) result.add(child);
+        }
+      }
+    }
+    for (final MapEntry(key: child, :value) in _pendingAsides.entries) {
+      if (identical(value.parent, thread) &&
+          _threads.contains(child) &&
+          !result.contains(child)) {
+        result.add(child);
+      }
+    }
+    return result;
+  }
+
+  /// The sub-conversations each conversation has listed under it, of those
+  /// that have.
   Map<AgentThread, List<AgentThread>> get asidesByParent {
     final byId = {for (final thread in _threads) ?thread.id: thread};
     final asides = <AgentThread, List<AgentThread>>{};
@@ -3799,7 +4124,75 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         asides.putIfAbsent(parent, () => []).add(child);
       }
     }
+    for (final MapEntry(key: child, :value) in _pendingAsides.entries) {
+      if (!_threads.contains(child) || !_threads.contains(value.parent)) {
+        continue;
+      }
+      final list = asides.putIfAbsent(value.parent, () => []);
+      if (!list.contains(child)) list.add(child);
+    }
     return asides;
+  }
+
+  /// Lists [child] as a second-level conversation under [from] (or [from]'s
+  /// parent, keeping nesting to one level), persisting once both have session
+  /// ids.
+  void attachChild(AgentThread child, AgentThread from) {
+    final parent = parentOf(from) ?? from;
+    if (identical(child, parent) ||
+        !_threads.contains(child) ||
+        !_threads.contains(parent)) {
+      return;
+    }
+    final (childId, parentId) = (child.id, parent.id);
+    if (childId != null && parentId != null) {
+      _pendingAsides.remove(child);
+      _asides[childId] = (
+        parent: parentId,
+        from: from.id ?? parentId,
+        at: null,
+      );
+      _save();
+    } else {
+      _pendingAsides[child] = (parent: parent, from: from);
+    }
+    notifyListeners();
+  }
+
+  /// Moves pending sub-conversation links involving [thread] into [_asides]
+  /// once session ids are available.
+  void _keepAside(AgentThread thread) {
+    if (_pendingAsides.isEmpty) return;
+    final id = thread.id;
+    if (id == null) return;
+    var saved = false;
+    if (_pendingAsides[thread] case (:final parent, :final from)) {
+      final root = parentOf(parent) ?? parent;
+      if (root.id case final parentId?) {
+        _pendingAsides.remove(thread);
+        _asides[id] = (parent: parentId, from: from.id ?? parentId, at: null);
+        saved = true;
+      }
+    }
+    for (final entry in [..._pendingAsides.entries]) {
+      final child = entry.key;
+      final childId = child.id;
+      if (childId == null) continue;
+      if (identical(entry.value.parent, thread) ||
+          identical(entry.value.from, thread)) {
+        final root = parentOf(entry.value.parent) ?? entry.value.parent;
+        if (root.id case final parentId?) {
+          _pendingAsides.remove(child);
+          _asides[childId] = (
+            parent: parentId,
+            from: entry.value.from.id ?? parentId,
+            at: null,
+          );
+          saved = true;
+        }
+      }
+    }
+    if (saved) _save();
   }
 
   /// The conversations asked beside [thread] where it shows them: after
@@ -3874,23 +4267,35 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// Makes [aside] a conversation of its own, no longer listed under the
   /// one it was asked beside, nor shown from it.
   void detach(AgentThread aside) {
+    final pending = _pendingAsides.remove(aside) != null;
     final id = aside.id;
-    if (id == null || _asides.remove(id) == null) return;
-    _save();
+    final stored = id != null && _asides.remove(id) != null;
+    if (!pending && !stored) return;
+    if (stored) _save();
     notifyListeners();
   }
 
-  /// [thread]'s and its asides' panes: where an aside of theirs shows in
-  /// place of the one shown (see [_focus]).
+  /// [thread]'s and its sub-conversations' panes: where a sub-conversation
+  /// shows in place of the one shown (see [_focus]). When a parent and a
+  /// sibling are split side by side, opening another sibling replaces the
+  /// sibling pane so the parent stays visible beside it.
   AgentThread? _familyPane(AgentThread thread) {
     final root = parentOf(thread) ?? thread;
-    return _grid.panes
+    final family = _grid.panes
         .where(
           (pane) =>
               !identical(pane, thread) &&
               (identical(pane, root) || identical(parentOf(pane), root)),
         )
-        .firstOrNull;
+        .toList();
+    if (family.isEmpty) return null;
+    if (!identical(thread, root)) {
+      if (family.where((pane) => !identical(pane, root)).firstOrNull
+          case final sibling?) {
+        return sibling;
+      }
+    }
+    return family.first;
   }
 
   /// Forgets the asides of sessions gone, and those whose parent is.
@@ -3912,6 +4317,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (listener != null) thread.session.removeListener(listener);
     _snapshots.remove(thread);
     if (_draftKeys.remove(thread) case final key?) _forgetDraft(key);
+    _pendingAsides.remove(thread);
+    _pendingAsides.removeWhere((_, value) => identical(value.parent, thread));
     _threads.remove(thread);
     _leave(thread);
     _closeIdeChats(thread);
@@ -4163,6 +4570,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (!_threads.contains(thread)) return false;
     final id =
         thread.record?.id ?? (thread.isOpen ? thread.session.sessionId : null);
+    if (id == WelcomeDemo.sessionId && _welcomeDemo != null) {
+      _welcomeDemo = null;
+      if (save) _save();
+    }
     if (id != null) {
       _removed.add(id);
       _forgetDraft(id);
@@ -4171,7 +4582,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       final named = _names.remove(id) != null;
       if (save && (named || kept.contains(true))) _save();
     }
-    final catalog = thread.kernel.catalog;
+    // The demo's file is the app's, not one the kernel keeps.
+    final catalog = id == WelcomeDemo.sessionId ? null : thread.kernel.catalog;
     final listener = _listeners.remove(thread);
     if (listener != null) thread.session.removeListener(listener);
     _snapshots.remove(thread);
@@ -4180,6 +4592,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _threads.remove(thread);
     if (leave) _leave(thread);
     // Left: an aside no more (see [deleteAll] for those yet to leave).
+    _pendingAsides.remove(thread);
+    _pendingAsides.removeWhere((_, value) => identical(value.parent, thread));
     if (leave && id != null && _asides.remove(id) != null && save) _save();
     _closeIdeChats(thread, save: save);
     var stopped = Future<void>.value();
@@ -4216,6 +4630,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       final candidates = [
         for (final thread in _threads)
           if (!thread.archived &&
+              !_deleting.contains(thread) &&
               _projects.contains(thread.project) &&
               !isAppFolder(thread.project.path))
             thread,
@@ -4257,6 +4672,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       for (final thread in _threads)
         if (!thread.archived &&
             !identical(thread, gone) &&
+            !_deleting.contains(thread) &&
             _projects.contains(thread.project) &&
             !isAppFolder(thread.project.path))
           thread,
@@ -4275,6 +4691,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   @override
   void dispose() {
     _disposed = true;
+    // Not done, then: nothing of them changed (see [_later]).
+    for (final timer in _waiting) {
+      timer.cancel();
+    }
     if (resumes.resume == _resumeAfterReset) resumes.resume = null;
     icons.removeListener(notifyListeners);
     for (final MapEntry(key: path, value: listener) in _unreached.entries) {

@@ -1,5 +1,6 @@
 import Cocoa
 import FlutterMacOS
+import ImageIO
 import UniformTypeIdentifiers
 
 /// What each of the app's windows is: the main one (the chat's, from
@@ -288,6 +289,16 @@ class BaoWindow: NSWindow {
   /// The window controls Flutter asks this window for.
   func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     switch call.method {
+    case "heldModifiers":
+      // The modifiers held now, as the system has them: the app's own may
+      // have missed one going up (see held_keys.dart).
+      let flags = NSEvent.modifierFlags
+      result([
+        "shift": flags.contains(.shift),
+        "control": flags.contains(.control),
+        "alt": flags.contains(.option),
+        "meta": flags.contains(.command),
+      ])
     case "setAlwaysOnTop":
       // Floating: above other apps' windows, as a pinned window should be.
       level = (call.arguments as? Bool ?? false) ? .floating : .normal
@@ -347,7 +358,7 @@ class BaoWindow: NSWindow {
         result(response == .OK ? panel.url?.path : nil)
       }
     case "readPasteboardImages":
-      result(Self.pasteboardImages())
+      Self.readPasteboardImages(result: result)
     case "readPasteboardFiles":
       // Files copied in Finder (or the IDE's explorer, see below).
       result(FileDropView.files(on: NSPasteboard.general))
@@ -378,7 +389,7 @@ class BaoWindow: NSWindow {
         result(nil)
         return
       }
-      result(Self.image(at: URL(fileURLWithPath: path)))
+      Self.readImage(at: URL(fileURLWithPath: path), result: result)
     case "pickFiles":
       // Files and folders to put in the composer (Add Context…).
       let panel = NSOpenPanel()
@@ -456,10 +467,13 @@ class BaoWindow: NSWindow {
       }
     case "revealInFinder":
       // The IDE's Reveal in Finder: a Finder window with the item selected.
-      if let path = call.arguments as? String {
+      if let path = call.arguments as? String,
+         FileManager.default.fileExists(atPath: path) {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        result(true)
+      } else {
+        result(false)
       }
-      result(nil)
     case "showContextMenu":
       // A context menu of the system's own, where the user clicked;
       // answers the chosen item's id (nil for none) once it closes.
@@ -595,21 +609,61 @@ class BaoWindow: NSWindow {
     .png: "image/png", .jpeg: "image/jpeg", .gif: "image/gif", .webP: "image/webp",
   ]
 
+  private struct LoadedImage {
+    let data: Data
+    let mime: String
+    let name: String
+  }
+
+  /// Reads and, if needed, converts an image file to PNG. Pure Foundation and
+  /// ImageIO work; safe to run on a background queue.
+  private static func loadImageData(at url: URL) -> LoadedImage? {
+    guard let data = try? Data(contentsOf: url) else { return nil }
+    let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType
+    if let type, let mime = sentAsIs[type] {
+      return LoadedImage(data: data, mime: mime, name: url.lastPathComponent)
+    }
+    guard let png = pngData(data) else { return nil }
+    return LoadedImage(data: png, mime: "image/png", name: url.lastPathComponent)
+  }
+
+  private static func flutterImage(_ loaded: LoadedImage) -> [String: Any] {
+    [
+      "bytes": FlutterStandardTypedData(bytes: loaded.data),
+      "type": loaded.mime,
+      "name": loaded.name,
+    ]
+  }
+
   /// An image file as the Flutter side takes it: its bytes, media type and
   /// name; nil if it is not a readable image.
   static func image(at url: URL) -> [String: Any]? {
-    let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType
-    if let type, let mime = sentAsIs[type], let data = try? Data(contentsOf: url) {
-      return ["bytes": FlutterStandardTypedData(bytes: data), "type": mime,
-              "name": url.lastPathComponent]
-    }
-    guard let data = try? Data(contentsOf: url), let png = pngData(data) else { return nil }
-    return ["bytes": FlutterStandardTypedData(bytes: png), "type": "image/png",
-            "name": url.lastPathComponent]
+    loadImageData(at: url).map(flutterImage)
   }
 
+  /// Asynchronous [image(at:)]: performs file I/O and PNG conversion on a
+  /// background queue and delivers the result on the main queue.
+  static func readImage(at url: URL, result: @escaping FlutterResult) {
+    DispatchQueue.global(qos: .userInitiated).async {
+      let loaded = loadImageData(at: url)
+      DispatchQueue.main.async {
+        result(loaded.map(flutterImage))
+      }
+    }
+  }
+
+  /// Converts encoded image bytes to PNG via ImageIO (safe off the main thread).
   private static func pngData(_ data: Data) -> Data? {
-    NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:])
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
+    else { return nil }
+    let output = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(
+      output, UTType.png.identifier as CFString, 1, nil
+    ) else { return nil }
+    CGImageDestinationAddImage(destination, cgImage, nil)
+    guard CGImageDestinationFinalize(destination) else { return nil }
+    return output as Data
   }
 
   /// Puts an image's [data] on the clipboard, as PNG and TIFF: what apps
@@ -673,6 +727,67 @@ class BaoWindow: NSWindow {
       return [["bytes": FlutterStandardTypedData(bytes: png), "type": "image/png"]]
     }
     return []
+  }
+
+  /// Asynchronous [pasteboardImages()]: reads pasteboard entries on the main
+  /// thread, offloads file I/O and PNG conversion to a background queue, and
+  /// delivers the result on the main queue.
+  static func readPasteboardImages(result: @escaping FlutterResult) {
+    let pasteboard = NSPasteboard.general
+    let changeCount = pasteboard.changeCount
+    let urls = pasteboard.readObjects(
+      forClasses: [NSURL.self],
+      options: [
+        .urlReadingFileURLsOnly: true,
+        .urlReadingContentsConformToTypes: [UTType.image.identifier],
+      ]
+    ) as? [URL] ?? []
+
+    func readFallbackFromPasteboard() {
+      let pb = NSPasteboard.general
+      guard pb.changeCount == changeCount else {
+        result([])
+        return
+      }
+      if pb.string(forType: .string) != nil {
+        result([])
+        return
+      }
+      if let png = pb.data(forType: .png) {
+        result([["bytes": FlutterStandardTypedData(bytes: png), "type": "image/png"]])
+        return
+      }
+      if let tiff = pb.data(forType: .tiff) {
+        DispatchQueue.global(qos: .userInitiated).async {
+          let png = pngData(tiff)
+          DispatchQueue.main.async {
+            if let png {
+              result([["bytes": FlutterStandardTypedData(bytes: png), "type": "image/png"]])
+            } else {
+              result([])
+            }
+          }
+        }
+        return
+      }
+      result([])
+    }
+
+    if !urls.isEmpty {
+      DispatchQueue.global(qos: .userInitiated).async {
+        let loaded = urls.compactMap(loadImageData(at:))
+        DispatchQueue.main.async {
+          if !loaded.isEmpty {
+            result(loaded.map(flutterImage))
+          } else {
+            readFallbackFromPasteboard()
+          }
+        }
+      }
+      return
+    }
+
+    readFallbackFromPasteboard()
   }
 }
 

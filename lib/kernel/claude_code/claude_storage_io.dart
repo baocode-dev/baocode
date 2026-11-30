@@ -1,7 +1,10 @@
+import 'dart:io';
+
 import 'package:bao_remote/local.dart';
 import 'package:path/path.dart' as p;
 
 import '../../platform/data_dir.dart';
+import '../antigravity/agy_transport_io.dart';
 import '../agent_kernel.dart';
 
 /// Claude Code's own record of its sessions on this machine (see
@@ -31,7 +34,19 @@ class ClaudeStorage implements SessionCatalog, MovesSessions {
   );
 
   @override
-  Future<void> delete(String id) => _sessions.delete(id);
+  Future<void> delete(String id) async {
+    // What Antigravity kept of it, if it ran there: its process ended,
+    // its files gone with the conversation's.
+    try {
+      await AgyTransport.forget(
+        id,
+        configDir ?? await ClaudeEnvironment.configDir(),
+      );
+    } on Object {
+      // The conversation goes all the same.
+    }
+    await _sessions.delete(id);
+  }
 
   @override
   Future<int> moveSessions(String from, String to) => _sessions.move(from, to);
@@ -43,8 +58,50 @@ class ClaudeStorage implements SessionCatalog, MovesSessions {
 
   @override
   Future<List<SessionRecord>> sessionsIn(String cwd) async {
-    final all = await projects();
-    return all.where((p) => p.path == cwd).firstOrNull?.sessions ?? const [];
+    return sessionsFor(
+      await _sessions.projects(),
+      path: cwd,
+      realPath: _localRealPath(cwd),
+      cwd: cwd,
+    );
+  }
+
+  static String? _localRealPath(String path) {
+    try {
+      return p.normalize(Directory(path).resolveSymbolicLinksSync());
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  /// The sessions of every project in [projects] that refers to [path]
+  /// (matching through symbolic links via [realPath] and each project's
+  /// resolved path), newest first and deduplicated by id, with each record's
+  /// `cwd` set to [cwd].
+  static List<SessionRecord> sessionsFor(
+    Iterable<ClaudeProjectSummary> projects, {
+    required String path,
+    String? realPath,
+    required String cwd,
+    p.Context? paths,
+  }) {
+    final matched = [
+      for (final project in projects)
+        if (project.matchesPath(path, targetRealPath: realPath, context: paths))
+          ...project.sessions,
+    ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    final seen = <String>{};
+    return [
+      for (final session in matched)
+        if (seen.add(session.id))
+          SessionRecord(
+            id: session.id,
+            title: session.title,
+            updatedAt: session.updatedAt,
+            cwd: cwd,
+            path: session.path,
+          ),
+    ];
   }
 
   /// What the session [id] kept of its goal (see [ClaudeSessions.goal]).
@@ -66,15 +123,45 @@ class ClaudeStorage implements SessionCatalog, MovesSessions {
     return ClaudeSessions.read(path);
   }
 
+  /// Where per-session `.idx.gz` turn indexes are kept on this machine.
+  static String get indexCacheDir =>
+      p.join(DataDirectory.current.cacheDir, 'session-index');
+
   /// Some of it (see [ClaudeSessions.readPage]).
   static Future<ClaudeHistoryPage> readPage(
     SessionRecord session, {
     required int turns,
     String? before,
+    String? until,
   }) {
     final path = session.path;
     if (path == null) return Future.value(const ClaudeHistoryPage([]));
-    return ClaudeSessions.readPage(path, turns: turns, before: before);
+    return ClaudeSessions.readPage(
+      path,
+      turns: turns,
+      before: before,
+      until: until,
+      indexDir: indexCacheDir,
+    );
+  }
+
+  /// Searches unloaded turns of [session] before [before] using its persisted
+  /// [SessionIndex].
+  static Future<List<IndexedTurnHit>> searchEarlier(
+    SessionRecord session,
+    String patternSource, {
+    required bool caseSensitive,
+    String? before,
+  }) {
+    final path = session.path;
+    if (path == null) return Future.value(const []);
+    return ClaudeSessions.searchEarlier(
+      path,
+      patternSource,
+      caseSensitive: caseSensitive,
+      before: before,
+      indexDir: indexCacheDir,
+    );
   }
 
   /// [project] as the kernels list it, its folder and sessions' given by

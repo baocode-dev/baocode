@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("dist/", import.meta.url));
 const port = Number(process.env.PORT || 4322);
 const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript", ".json": "application/json",
-  ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp", ".woff2": "font/woff2", ".mp3": "audio/mpeg", ".wav": "audio/wav" };
+  ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp", ".woff2": "font/woff2", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".mp4": "video/mp4" };
 
 // dl.baocode.dev lets only baocode.dev read its manifests: here they are
 // read through this server.
@@ -54,7 +54,7 @@ addEventListener("load", () => {
   }
   if (path === "/__shot.css") {
     res.writeHead(200, { "content-type": TYPES[".css"], "cache-control": "no-store" });
-    return res.end(`.hdr { display: none !important; }
+    return res.end(`.top-banner, .hdr, .float-phone { display: none !important; }
 #baocodeWindowMount { opacity: 1 !important; transform: none !important; filter: none !important; transition: none !important; }
 html { scroll-behavior: auto !important; }
 `);

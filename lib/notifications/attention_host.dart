@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../platform/app_platform.dart';
+import '../platform/event_log.dart';
 import '../workspace/window_controls.dart';
 import 'system_sounds_stub.dart'
     if (dart.library.io) 'system_sounds_io.dart'
@@ -74,7 +75,11 @@ abstract interface class AttentionHost {
   Future<void> setBadge(int count);
 
   /// The tray icon; null for none (and the window's close button closes).
-  Future<void> setTray(TrayState? state);
+  /// Returns whether the host received the update.
+  Future<bool> setTray(TrayState? state);
+
+  /// Tries to put the tray icon up if missing (Windows); whether it is up.
+  Future<bool> ensureTray();
 
   /// A sound file the user picks; null if they cancel.
   Future<String?> pickSound();
@@ -110,7 +115,13 @@ class ChannelAttentionHost implements AttentionHost {
   set onOpen(void Function(String? id)? handler) => _onOpen = handler;
 
   Future<Object?> _handle(MethodCall call) async {
-    if (call.method == 'open') _onOpen?.call(call.arguments as String?);
+    switch (call.method) {
+      case 'open':
+        _onOpen?.call(call.arguments as String?);
+      // Windows: the tray icon could not go up (Shell_NotifyIcon's error).
+      case 'trayFailed':
+        appEvent('tray', 'icon not added: error ${call.arguments}');
+    }
     return null;
   }
 
@@ -149,7 +160,35 @@ class ChannelAttentionHost implements AttentionHost {
   Future<void> setBadge(int count) => _invoke('setBadge', count);
 
   @override
-  Future<void> setTray(TrayState? state) => _invoke('setTray', state?.encoded);
+  Future<bool> setTray(TrayState? state) async {
+    if (!_available) return true;
+    try {
+      await _channel.invokeMethod<void>('setTray', state?.encoded);
+      return true;
+    } on MissingPluginException {
+      appEvent('tray', 'setTray failed: MissingPluginException');
+      return false;
+    } on PlatformException catch (error) {
+      appEvent('tray', 'setTray failed: ${error.code} ${error.message}');
+      debugPrint('attention.setTray: $error');
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> ensureTray() async {
+    if (!_available) return true;
+    try {
+      return await _channel.invokeMethod<bool>('ensureTray') ?? false;
+    } on MissingPluginException {
+      appEvent('tray', 'ensureTray failed: MissingPluginException');
+      return false;
+    } on PlatformException catch (error) {
+      appEvent('tray', 'ensureTray failed: ${error.code} ${error.message}');
+      debugPrint('attention.ensureTray: $error');
+      return false;
+    }
+  }
 
   @override
   Future<String?> pickSound() async => AppPlatform.isLinux

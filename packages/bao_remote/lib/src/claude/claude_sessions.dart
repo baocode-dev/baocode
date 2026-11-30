@@ -11,6 +11,7 @@ import 'package:path/path.dart' as p;
 import '../platform/app_paths.dart';
 import 'claude_environment.dart';
 import 'claude_history_page.dart';
+import 'session_index.dart';
 
 /// A session Claude Code kept: its title, the folder it ran in, and when
 /// it was last talked in.
@@ -58,11 +59,16 @@ class ClaudeSessionSummary {
 
 /// A project directory and its sessions, newest first.
 class ClaudeProjectSummary {
-  const ClaudeProjectSummary({required this.path, required this.sessions});
+  const ClaudeProjectSummary({
+    required this.path,
+    required this.sessions,
+    this.realPath,
+  });
 
   factory ClaudeProjectSummary.fromJson(Map<String, Object?> json) =>
       ClaudeProjectSummary(
         path: json['path'] as String,
+        realPath: json['realPath'] as String?,
         sessions: [
           for (final session in json['sessions'] as List)
             ClaudeSessionSummary.fromJson(
@@ -72,12 +78,31 @@ class ClaudeProjectSummary {
       );
 
   final String path;
+
+  /// [path] with symbolic links resolved, when it differs from [path].
+  final String? realPath;
   final List<ClaudeSessionSummary> sessions;
 
   DateTime? get updatedAt => sessions.isEmpty ? null : sessions.first.updatedAt;
 
+  /// Whether this project is the same directory as [target] (optionally
+  /// resolved to [targetRealPath]), matching through symbolic links on
+  /// either side.
+  bool matchesPath(
+    String target, {
+    String? targetRealPath,
+    p.Context? context,
+  }) {
+    final paths = context ?? p.context;
+    if (paths.equals(path, target)) return true;
+    final a = realPath ?? path;
+    final b = targetRealPath ?? target;
+    return paths.equals(a, b);
+  }
+
   Map<String, Object?> toJson() => {
     'path': path,
+    if (realPath != null) 'realPath': realPath,
     'sessions': [for (final session in sessions) session.toJson()],
   };
 }
@@ -156,42 +181,90 @@ class ClaudeSessions {
   /// [ClaudeHistoryPage.earlier]). A long one is shown sooner so, from a
   /// remote project's host above all.
   ///
-  /// Fewer once they come to some [bytes]: a turn the agent worked long
-  /// at may be most of the session.
+  /// Whole-turn aligned: once at least one complete turn is in the page,
+  /// exceeding [bytes] stops cleanly at the already-completed turn boundary
+  /// rather than splitting an earlier turn in half. A single turn alone is
+  /// kept whole up to [maxSingleTurnBytes] so it arrives already folded
+  /// instead of unfolding and later collapsing on scroll-up.
+  ///
+  /// When [until] is given, extends the page back at least to the turn
+  /// starting at (or containing) [until] in one read (for ⌘F jump-to-match).
   static Future<ClaudeHistoryPage> readPage(
     String path, {
     required int turns,
     String? before,
+    String? until,
     int bytes = pageBytes,
+    int maxSingleTurnBytes = maxTurnBytes,
+    String? indexDir,
   }) async {
-    final kept = _linesKept[path];
-    final (lines, page) = await Isolate.run(() {
+    final kept = _indexKept[path];
+    final dir = indexDir ?? indexCacheDir;
+    final (index, page) = await Isolate.run(() {
+      final store = SessionIndexStore(cacheDir: dir);
+      final index = store.openSync(path, inMemory: kept);
       final file = File(path).openSync();
       try {
-        final lines =
-            (kept == null ? null : _Lines.readOn(file, kept)) ??
-            _Lines.readOn(file, null)!;
-        final branch = _Branch(file, lines);
+        final branch = _Branch(file, index);
         return (
-          lines,
-          _page(branch, turns: turns, before: before, bytes: bytes),
+          index,
+          _page(
+            branch,
+            turns: turns,
+            before: before,
+            until: until,
+            bytes: bytes,
+            maxSingleTurnBytes: maxSingleTurnBytes,
+          ),
         );
       } finally {
         file.closeSync();
       }
     });
-    _linesKept
-      ..remove(path)
-      ..[path] = lines;
-    if (_linesKept.length > 8) _linesKept.remove(_linesKept.keys.first);
+    _rememberIndex(path, index);
     return page;
   }
 
-  /// The lines of the sessions whose pages were read last (see [_Lines]).
-  static final _linesKept = <String, _Lines>{};
+  /// Searches turns on the active branch strictly before [before] (or all
+  /// turns when [before] is null) using the session's persisted
+  /// [SessionIndex], without re-reading `.jsonl` when unchanged.
+  static Future<List<IndexedTurnHit>> searchEarlier(
+    String path,
+    String patternSource, {
+    required bool caseSensitive,
+    String? before,
+    String? indexDir,
+  }) async {
+    final kept = _indexKept[path];
+    final dir = indexDir ?? indexCacheDir;
+    final (index, hits) = await Isolate.run(() {
+      final store = SessionIndexStore(cacheDir: dir);
+      final index = store.openSync(path, inMemory: kept);
+      final pattern = RegExp(patternSource, caseSensitive: caseSensitive);
+      return (index, index.searchTurns(pattern, beforeId: before));
+    });
+    _rememberIndex(path, index);
+    return hits;
+  }
+
+  static void _rememberIndex(String path, SessionIndex index) {
+    _indexKept
+      ..remove(path)
+      ..[path] = index;
+    if (_indexKept.length > 16) _indexKept.remove(_indexKept.keys.first);
+  }
+
+  /// Optional directory for persisted per-session `.idx.gz` sidecar files.
+  static String? indexCacheDir;
+
+  /// The indexes of the sessions whose pages were read or searched last.
+  static final _indexKept = <String, SessionIndex>{};
 
   /// How much a page of [readPage] comes to, about.
   static const pageBytes = 512 * 1024;
+
+  /// Safety cap for a single slimmed turn before forcing a mid-turn cut.
+  static const maxTurnBytes = 4 * 1024 * 1024;
 
   /// What the session [id] kept of its goal (`/goal`): its `goal_status`
   /// lines, as they are, in the order written. Empty with none, or no such
@@ -327,36 +400,47 @@ String _fork(
     for (final line in const LineSplitter().convert(file.readAsStringSync()))
       ?_decode(line),
   ];
-  final byId = <String, Map<String, Object?>>{
-    for (final entry in entries)
-      if (entry['uuid'] case final String uuid) uuid: entry,
+  final byId = <String, int>{
+    for (var i = 0; i < entries.length; i++)
+      if (entries[i]['uuid'] case final String uuid) uuid: i,
   };
   String? parentOf(Map<String, Object?> entry) =>
       (entry['parentUuid'] ?? entry['logicalParentUuid']) as String?;
-  final Map<String, Object?>? leaf;
+  final seen = <String>{};
+  int? previousKept(int before) {
+    for (var i = before - 1; i >= 0; i--) {
+      final entry = entries[i];
+      if (_kept(entry) && entry['isSidechain'] != true) {
+        final uuid = entry['uuid'];
+        if (uuid is String && !seen.contains(uuid)) return i;
+      }
+    }
+    return null;
+  }
+
+  final int? leaf;
   if (before != null) {
     final cut = byId[before];
     if (cut == null) throw StateError('No message $before in session $id');
-    leaf = switch (parentOf(cut)) {
-      final parent? => byId[parent],
+    leaf = switch (parentOf(entries[cut])) {
+      final parent? => byId[parent] ?? previousKept(cut),
       null => null,
     };
   } else {
-    leaf = entries.reversed
-        .where(
-          (e) => _kept(e) && e['isSidechain'] != true && e['uuid'] is String,
-        )
-        .firstOrNull;
+    leaf = previousKept(entries.length);
   }
   // The chain to it, every line of it as written (attachments, compaction
   // boundaries): what the CLI makes of the original, it makes of this.
   final chain = <Map<String, Object?>>[];
-  final seen = <String>{};
-  for (var entry = leaf; entry != null;) {
+  for (var row = leaf; row != null;) {
+    final entry = entries[row];
     if (!seen.add(entry['uuid'] as String)) break;
     chain.add(entry);
-    entry = switch (parentOf(entry)) {
-      final parent? => byId[parent],
+    row = switch (parentOf(entry)) {
+      // The CLI sometimes writes a dangling `logicalParentUuid` (or
+      // `parentUuid`) whose target is missing from the file, e.g. at a
+      // compaction boundary: fall back to the nearest earlier kept line.
+      final parent? => byId[parent] ?? previousKept(row),
       null => null,
     };
   }
@@ -533,11 +617,23 @@ List<ClaudeProjectSummary> _scan(String root, String cachePath) {
       if (Directory(cwd).existsSync())
         ClaudeProjectSummary(
           path: cwd,
+          realPath: _realPathOf(cwd),
           sessions: sessions
             ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt)),
         ),
   ]..sort((a, b) => b.updatedAt!.compareTo(a.updatedAt!));
   return projects;
+}
+
+/// [cwd] with symbolic links resolved, when it differs from [cwd]; null
+/// otherwise or when it cannot be resolved.
+String? _realPathOf(String cwd) {
+  try {
+    final resolved = p.normalize(Directory(cwd).resolveSymbolicLinksSync());
+    return p.equals(resolved, cwd) ? null : resolved;
+  } on FileSystemException {
+    return null;
+  }
 }
 
 /// What [_Summary] made of each session file, kept between runs: reading
@@ -551,7 +647,7 @@ class _SummaryCache {
   _SummaryCache._(this._path, this._root, this._old);
 
   /// Raise it whenever [_Summary] makes something else of a file.
-  static const _version = 5;
+  static const _version = 6;
 
   factory _SummaryCache.load(String path, String root) {
     var old = const <String, Object?>{};
@@ -646,6 +742,8 @@ class _Summary {
   const _Summary({
     this.cwd,
     this.prompt,
+    this.command,
+    this.replied = false,
     this.named,
     this.generated,
     this.said,
@@ -664,6 +762,8 @@ class _Summary {
       'mark': final String mark,
       'cwd': final String? cwd,
       'prompt': final String? prompt,
+      'command': final String? command,
+      'replied': final bool replied,
       'named': final String? named,
       'generated': final String? generated,
       'said': final int? said,
@@ -671,6 +771,8 @@ class _Summary {
       return _Summary(
         cwd: cwd,
         prompt: prompt,
+        command: command,
+        replied: replied,
         named: named,
         generated: generated,
         said: said,
@@ -689,6 +791,14 @@ class _Summary {
   /// The first line of the first thing the user typed, cut to 120
   /// characters: its title until it has one.
   final String? prompt;
+
+  /// The first argument-less slash command the user ran (e.g. `/review`):
+  /// used as a fallback title when the assistant actually replied and no
+  /// prompt or title was recorded.
+  final String? command;
+
+  /// Whether a non-synthetic assistant message appeared in the file.
+  final bool replied;
 
   /// The last title the user gave it (`/rename`), and the last Claude Code
   /// generated: as written, blank too (then it is not titled so).
@@ -713,6 +823,8 @@ class _Summary {
   _Summary at({required int size, required int modified}) => _Summary(
     cwd: cwd,
     prompt: prompt,
+    command: command,
+    replied: replied,
     named: named,
     generated: generated,
     said: said,
@@ -729,24 +841,31 @@ class _Summary {
     'mark': mark,
     'cwd': cwd,
     'prompt': prompt,
+    'command': command,
+    'replied': replied,
     'named': named,
     'generated': generated,
     'said': said,
   };
 
   /// The session it is; null for one with no conversation (e.g. only a
-  /// failed start).
+  /// failed start or an isolated local command).
   ClaudeSessionSummary? session(String path) {
     final cwd = this.cwd;
-    final prompt = this.prompt;
-    if (cwd == null || prompt == null) return null;
+    if (cwd == null) return null;
     String? titled(String? title) =>
         title == null || title.isEmpty ? null : title;
+    final title =
+        titled(named) ??
+        titled(generated) ??
+        prompt ??
+        (replied ? command : null);
+    if (title == null) return null;
     final name = p.basename(path);
     return ClaudeSessionSummary(
       id: name.substring(0, name.length - '.jsonl'.length),
       // The user's before the one Claude Code generated.
-      title: titled(named) ?? titled(generated) ?? prompt,
+      title: title,
       // When it was last talked in: the file is written to besides
       // (titles, the last prompt), by the CLI resuming it too.
       updatedAt: DateTime.fromMicrosecondsSinceEpoch(said ?? modified ?? 0),
@@ -792,6 +911,8 @@ class _Summary {
     }
     var cwd = kept.cwd;
     var prompt = kept.prompt;
+    var command = kept.command;
+    var replied = kept.replied;
     // Where the lines that may tell the rest are, read once all are seen:
     // only the last that does counts.
     (int, int)? named;
@@ -799,7 +920,7 @@ class _Summary {
     final said = ListQueue<(int, int)>();
     void line(Uint8List bytes, int start, int end) {
       if (prompt == null && _has(bytes, _userType)) {
-        if (_Lines._decode(bytes, 0, bytes.length) case final entry?) {
+        if (SessionIndex.decodeBytes(bytes) case final entry?) {
           cwd ??= entry['cwd'] as String?;
           if (entry['isSidechain'] != true && entry['isMeta'] != true) {
             if (_promptText(entry) case final typed?) {
@@ -807,9 +928,16 @@ class _Summary {
               prompt = first.length > 120
                   ? '${first.substring(0, 120)}…'
                   : first;
+            } else {
+              command ??= _commandOnly(entry);
             }
           }
         }
+      }
+      if (!replied &&
+          _has(bytes, _assistantType) &&
+          !_has(bytes, _syntheticModel)) {
+        replied = true;
       }
       if (_has(bytes, _customTitleType)) named = (start, end);
       if (_has(bytes, _aiTitleType)) generated = (start, end);
@@ -855,7 +983,7 @@ class _Summary {
       final (start, end) = where;
       file.setPositionSync(start);
       final bytes = file.readSync(end - start);
-      return _Lines._decode(bytes, 0, bytes.length);
+      return SessionIndex.decodeBytes(bytes);
     }
 
     String? title((int, int)? where, String key) {
@@ -886,6 +1014,8 @@ class _Summary {
     return _Summary(
       cwd: cwd,
       prompt: prompt,
+      command: command,
+      replied: replied,
       named: title(named, 'customTitle') ?? kept.named,
       generated: title(generated, 'aiTitle') ?? kept.generated,
       said: lastSaid() ?? kept.said,
@@ -896,6 +1026,7 @@ class _Summary {
 
   static final _userType = utf8.encode('"type":"user"');
   static final _assistantType = utf8.encode('"type":"assistant"');
+  static final _syntheticModel = utf8.encode('"<synthetic>"');
   static final _customTitleType = utf8.encode('"type":"custom-title"');
   static final _aiTitleType = utf8.encode('"type":"ai-title"');
   static final _timestamp = utf8.encode('"timestamp"');
@@ -962,21 +1093,85 @@ String? _promptText(Map<String, Object?> entry) {
   if (_botEvent.firstMatch(trimmed) case final event?) {
     return event[1]!.trim();
   }
-  if (trimmed.startsWith('<')) {
+  // A message handed from another conversation or subagent
+  // (`SessionTools.agentMessage`): a conversation started by another agent
+  // may have nothing else, so unwrap its body as the prompt.
+  if (_unwrapAgentMessage(trimmed) case final body?) {
+    return body;
+  }
+  if (_isCommandWrapper(trimmed)) {
     final name = _commandName.firstMatch(trimmed)?[1]?.trim();
     final args = _commandArgs.firstMatch(trimmed)?[1]?.trim();
     if (name == null || args == null || args.isEmpty) return null;
     return '${name.startsWith('/') ? name : '/$name'} $args';
   }
+  if (_isCliNote(trimmed)) return null;
   if (trimmed.startsWith('[Request interrupted')) return null;
   return trimmed;
 }
+
+/// The command name of an argument-less slash command (e.g. `/review`), or
+/// null when [entry] is not one.
+String? _commandOnly(Map<String, Object?> entry) {
+  final message = entry['message'];
+  if (message is! Map) return null;
+  final content = message['content'];
+  final text = switch (content) {
+    final String text => text,
+    final List<Object?> blocks => [
+      for (final block in blocks)
+        if (block is Map && block['type'] == 'text')
+          block['text'] as String? ?? '',
+    ].join('\n'),
+    _ => '',
+  };
+  final trimmed = text.trim();
+  if (!_isCommandWrapper(trimmed)) return null;
+  final name = _commandName.firstMatch(trimmed)?[1]?.trim();
+  if (name == null || name.isEmpty) return null;
+  return name.startsWith('/') ? name : '/$name';
+}
+
+String? _unwrapAgentMessage(String trimmed) {
+  if (!trimmed.startsWith('<agent-message')) return null;
+  if (_agentMessage.firstMatch(trimmed) case final match?) {
+    final body = match[1]!.trim();
+    final tail = match[2]?.trim() ?? '';
+    if (tail.isEmpty) return body;
+    return body.isEmpty ? tail : '$body\n$tail';
+  }
+  if (_agentMessageOpen.firstMatch(trimmed) case final match?) {
+    return match[1]!.trim();
+  }
+  return null;
+}
+
+bool _isCommandWrapper(String trimmed) =>
+    trimmed.startsWith('<command-name>') ||
+    trimmed.startsWith('<command-message>') ||
+    trimmed.startsWith('<command-args>');
+
+bool _isCliNote(String trimmed) =>
+    trimmed.startsWith('<local-command-') ||
+    trimmed.startsWith('<system-reminder>') ||
+    trimmed.startsWith('<task-notification>') ||
+    trimmed.startsWith('<bash-input>') ||
+    trimmed.startsWith('<bash-stdout>') ||
+    trimmed.startsWith('<bash-stderr>') ||
+    trimmed.startsWith('<ide_opened_file>') ||
+    trimmed.startsWith('<ide_selection>');
 
 /// A text block that is only an image's name, as the CLI puts ahead of it.
 final _imageName = RegExp(r'^\s*\[Image #\d+\]\s*$');
 
 /// A note of the app's to a bot (`bot_prompt.dart`'s `botEventMessage`).
 final _botEvent = RegExp(r'^<bao-event>([\s\S]*?)(?:</bao-event>|$)');
+
+/// A message handed from another conversation or subagent.
+final _agentMessage = RegExp(
+  r'^<agent-message\b[^>]*>([\s\S]*)</agent-message>(?:\s*([\s\S]*))?$',
+);
+final _agentMessageOpen = RegExp(r'^<agent-message\b[^>]*>([\s\S]*)$');
 
 /// A command the CLI ran, as it keeps it.
 final _commandName = RegExp(r'<command-name>([\s\S]*?)</command-name>');
@@ -996,28 +1191,31 @@ List<Map<String, Object?>> _branch(String path) {
       continue;
     }
   }
-  final byId = <String, Map<String, Object?>>{
-    for (final entry in entries)
-      if (entry['uuid'] case final String id) id: entry,
+  final byId = <String, int>{
+    for (var i = 0; i < entries.length; i++)
+      if (entries[i]['uuid'] case final String id) id: i,
   };
-  Map<String, Object?>? leaf;
-  for (final entry in entries.reversed) {
-    if (_kept(entry) &&
-        entry['isSidechain'] != true &&
-        entry['uuid'] is String) {
-      leaf = entry;
-      break;
-    }
-  }
   final branch = <Map<String, Object?>>[];
   final seen = <String>{};
-  for (var entry = leaf; entry != null;) {
+  int? previousKept(int before) {
+    for (var i = before - 1; i >= 0; i--) {
+      final entry = entries[i];
+      if (_kept(entry) && entry['isSidechain'] != true) {
+        final id = entry['uuid'];
+        if (id is String && !seen.contains(id)) return i;
+      }
+    }
+    return null;
+  }
+
+  for (var row = previousKept(entries.length); row != null;) {
+    final entry = entries[row];
     final id = entry['uuid'] as String;
     if (!seen.add(id)) break;
     branch.add(entry);
     final parent =
         (entry['parentUuid'] ?? entry['logicalParentUuid']) as String?;
-    entry = parent == null ? null : byId[parent];
+    row = parent == null ? null : (byId[parent] ?? previousKept(row));
   }
   return [
     for (final entry in branch.reversed)
@@ -1035,7 +1233,9 @@ ClaudeHistoryPage _page(
   _Branch branch, {
   required int turns,
   required int bytes,
+  int maxSingleTurnBytes = ClaudeSessions.maxTurnBytes,
   String? before,
+  String? until,
 }) {
   var end = branch.length;
   if (before != null) {
@@ -1043,12 +1243,22 @@ ClaudeHistoryPage _page(
     end = branch.indexOfId(before);
     if (end < 0) return const ClaudeHistoryPage([]);
   }
+  var untilIndex = -1;
+  if (until != null) {
+    final at = branch.indexOfId(until);
+    if (at >= 0 && at < end) untilIndex = at;
+  }
   var start = 0;
   var seen = 0;
   var size = 0;
+  int? lastTurnBoundary;
   // Calls answered after the line at hand, made at or before it.
   final answered = <String>{};
   for (var i = end - 1; i >= 0; i--) {
+    if (untilIndex < 0 && seen > 0 && size >= bytes) {
+      start = lastTurnBoundary!;
+      break;
+    }
     final entry = branch[i] = _slim(branch[i]);
     size += jsonEncode(entry).length;
     for (final block in _blocks(entry)) {
@@ -1059,10 +1269,23 @@ ClaudeHistoryPage _page(
           answered.remove(id);
       }
     }
-    final cut = _isPrompt(entry)
-        ? ++seen >= turns || size >= bytes
-        : size >= bytes && answered.isEmpty && _beginsMessage(branch, i);
-    if (cut) {
+    if (branch.isPromptAt(i)) {
+      seen++;
+      lastTurnBoundary = i;
+      if (untilIndex >= 0) {
+        if (i <= untilIndex) {
+          start = i;
+          break;
+        }
+      } else if (seen >= turns || size >= bytes) {
+        start = i;
+        break;
+      }
+    } else if (untilIndex < 0 &&
+        seen == 0 &&
+        size >= maxSingleTurnBytes &&
+        answered.isEmpty &&
+        _beginsMessage(branch, i)) {
       start = i;
       break;
     }
@@ -1076,139 +1299,13 @@ ClaudeHistoryPage _page(
   ], earlier: start > 0 ? branch.idAt(start) : null);
 }
 
-/// A session file's lines as its pages are read (see
-/// [ClaudeSessions.readPage]): where each is, and what of it places it in
-/// the conversation. Kept between pages, and read on from [scanned] once
-/// the file has grown, as [_Summary] is: every page of a long session read
-/// the whole of it again (hundreds of MB, decoded line by line), to show a
-/// few hundred KB of it.
-class _Lines {
-  _Lines();
-
-  final starts = <int>[];
-  final ends = <int>[];
-
-  /// [_keptLine], [_sidechain], [_goal].
-  final kinds = <int>[];
-  final ids = <String?>[];
-
-  /// `parentUuid`, else `logicalParentUuid` (across a compaction).
-  final parents = <String?>[];
-
-  /// To the end of the last line read whole; [mark], the bytes before it
-  /// (see [_Summary.scanned]).
-  var scanned = 0;
-  var mark = Uint8List(0);
-
-  static const _keptLine = 1;
-  static const _sidechain = 2;
-  static const _goal = 4;
-
-  static final _json = utf8.decoder.fuse(json.decoder);
-
-  /// The line at [start] to [end] of [bytes]; null when it does not read.
-  static Map<String, Object?>? _decode(Uint8List bytes, int start, int end) {
-    if (end <= start) return null;
-    try {
-      final entry = _json.convert(Uint8List.sublistView(bytes, start, end));
-      return entry is Map ? entry.cast<String, Object?>() : null;
-    } on Object {
-      return null;
-    }
-  }
-
-  /// [kept] (changed), with the lines [file] has after it; all its lines
-  /// when null. Null when it was not only appended to since.
-  static _Lines? readOn(RandomAccessFile file, _Lines? kept) {
-    final mark = kept?.mark ?? Uint8List(0);
-    final scanned = kept?.scanned ?? 0;
-    final from = scanned - mark.length;
-    final length = file.lengthSync();
-    if (from < 0 || length < scanned) return null;
-    file.setPositionSync(from);
-    final bytes = file.readSync(length - from);
-    if (bytes.length < mark.length) return null;
-    for (var i = 0; i < mark.length; i++) {
-      if (bytes[i] != mark[i]) return null;
-    }
-    final lines = kept ?? _Lines();
-    var at = mark.length;
-    var done = at;
-    while (at < bytes.length) {
-      var end = bytes.indexOf(0x0a, at);
-      final whole = end >= 0;
-      if (!whole) end = bytes.length;
-      final entry = _decode(bytes, at, end);
-      // Written halfway: read next time, whole.
-      if (!whole && entry == null) break;
-      if (entry != null) {
-        final parent = entry['parentUuid'] ?? entry['logicalParentUuid'];
-        lines.starts.add(from + at);
-        lines.ends.add(from + end);
-        lines.ids.add(entry['uuid'] is String ? entry['uuid'] as String : null);
-        lines.parents.add(parent is String ? parent : null);
-        lines.kinds.add(
-          (_kept(entry) ? _keptLine : 0) |
-              (entry['isSidechain'] == true ? _sidechain : 0) |
-              (_kept(entry) && entry['type'] == 'attachment' ? _goal : 0),
-        );
-      }
-      at = done = whole ? end + 1 : end;
-    }
-    lines
-      ..scanned = from + done
-      ..mark = Uint8List.fromList(
-        Uint8List.sublistView(
-          bytes,
-          math.max(0, done - _Summary._markLength),
-          done,
-        ),
-      );
-    return lines;
-  }
-
-  /// The lines along the branch that ends with the last message, oldest
-  /// first, as [_branch] has them.
-  List<int> branch() {
-    final byId = <String, int>{for (var i = 0; i < ids.length; i++) ?ids[i]: i};
-    int? leaf;
-    for (var i = kinds.length - 1; i >= 0; i--) {
-      if (kinds[i] & (_keptLine | _sidechain) == _keptLine && ids[i] != null) {
-        leaf = i;
-        break;
-      }
-    }
-    final rows = <int>[];
-    final seen = <String>{};
-    for (var row = leaf; row != null;) {
-      if (!seen.add(ids[row]!)) break;
-      rows.add(row);
-      row = switch (parents[row]) {
-        final parent? => byId[parent],
-        null => null,
-      };
-    }
-    return [
-      for (final row in rows.reversed)
-        if (kinds[row] & _keptLine != 0) row,
-    ];
-  }
-
-  /// Line [row], read from [file].
-  Map<String, Object?> entry(RandomAccessFile file, int row) {
-    file.setPositionSync(starts[row]);
-    final bytes = file.readSync(ends[row] - starts[row]);
-    return _decode(bytes, 0, bytes.length) ?? const {};
-  }
-}
-
-/// The conversation along the branch [_Lines.branch] gives, each line read
-/// only once asked for: a page is a few hundred of thousands.
+/// The conversation along the branch [SessionIndex.branch] gives, each line
+/// read only once asked for: a page is a few hundred of thousands.
 class _Branch extends ListBase<Map<String, Object?>> {
-  _Branch(this._file, this._lines) : _rows = _lines.branch();
+  _Branch(this._file, this._index) : _rows = _index.branch();
 
   final RandomAccessFile _file;
-  final _Lines _lines;
+  final SessionIndex _index;
   final List<int> _rows;
   final _read = <int, Map<String, Object?>>{};
 
@@ -1220,33 +1317,29 @@ class _Branch extends ListBase<Map<String, Object?>> {
 
   @override
   Map<String, Object?> operator [](int index) =>
-      _read[index] ??= _lines.entry(_file, _rows[index]);
+      _read[index] ??= _index.entry(_file, _rows[index]);
 
   @override
   void operator []=(int index, Map<String, Object?> entry) =>
       _read[index] = entry;
 
-  String? idAt(int index) => _lines.ids[_rows[index]];
+  String? idAt(int index) => _index.ids[_rows[index]];
 
   /// Whether line [index] is how the goal stood (see [_kept]).
-  bool isGoalAt(int index) => _lines.kinds[_rows[index]] & _Lines._goal != 0;
+  bool isGoalAt(int index) =>
+      _index.kinds[_rows[index]] & SessionIndex.flagGoal != 0;
+
+  /// Whether line [index] begins a user turn.
+  bool isPromptAt(int index) =>
+      _index.kinds[_rows[index]] & SessionIndex.flagPrompt != 0;
 
   int indexOfId(String id) {
     for (var i = 0; i < _rows.length; i++) {
-      if (_lines.ids[_rows[i]] == id) return i;
+      if (_index.ids[_rows[i]] == id) return i;
     }
     return -1;
   }
 }
-
-/// Whether [entry] is the user beginning a turn.
-bool _isPrompt(Map<String, Object?> entry) =>
-    entry['type'] == 'user' &&
-    entry['isSidechain'] != true &&
-    entry['isMeta'] != true &&
-    entry['isCompactSummary'] != true &&
-    entry['uuid'] is String &&
-    _promptText(entry) != null;
 
 /// [entry] without what is not shown of it, which may be most of it: a
 /// file read whole (kept twice, in the call's result for the model and in

@@ -370,4 +370,70 @@ void main() {
     expect(queries.last.includes, './lib');
     expect(find.text('3 results in 2 files'), findsOneWidget);
   });
+
+  testWidgets('toggles between list and tree view, collapses and dismisses '
+      'folders, and keeps the view mode', (tester) async {
+    await pumpSearch(tester);
+    await search(tester, 'foo');
+
+    // Starts in list view: files show their folder description, no folder row.
+    expect(tester.widget<IdeResourceLabel>(label('a.dart')).description, 'lib');
+    expect(find.byTooltip('View as Tree'), findsOneWidget);
+
+    // Switch to tree view.
+    await tester.tap(find.byTooltip('View as Tree'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('View as List'), findsOneWidget);
+    // Folder row `lib` appears; files no longer repeat the folder description.
+    expect(
+      find.descendant(
+        of: find.byType(IdeSearchView),
+        matching: find.text('lib'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<IdeResourceLabel>(label('a.dart')).description,
+      isNull,
+    );
+
+    // Tapping the folder row collapses its files.
+    final folderRow = find.ancestor(
+      of: find.descendant(
+        of: find.byType(IdeSearchView),
+        matching: find.text('lib'),
+      ),
+      matching: find.byType(IdeListRow),
+    );
+    await tester.tap(folderRow);
+    await tester.pumpAndSettle();
+    expect(label('a.dart'), findsNothing);
+    expect(label('b.dart'), findsNothing);
+    // All folders collapsed -> title button switches to Expand All.
+    expect(find.byTooltip('Expand All'), findsOneWidget);
+
+    // Expand All restores the folder and files.
+    await tester.tap(find.byTooltip('Expand All'));
+    await tester.pumpAndSettle();
+    expect(label('a.dart'), findsOneWidget);
+    expect(label('b.dart'), findsOneWidget);
+
+    // Hovering the folder row shows Dismiss, which removes every file inside.
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: tester.getCenter(folderRow));
+    addTearDown(mouse.removePointer);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Dismiss (Delete)'));
+    await tester.pumpAndSettle();
+    expect(label('a.dart'), findsNothing);
+    expect(label('b.dart'), findsNothing);
+
+    // Persistence of viewAsTree in kept/restore.
+    final session = IdeSearchSession()..viewAsTree = true;
+    addTearDown(session.dispose);
+    expect(session.kept, {'viewAsTree': true});
+    final restored = IdeSearchSession()..restore(session.kept);
+    addTearDown(restored.dispose);
+    expect(restored.viewAsTree, isTrue);
+  });
 }

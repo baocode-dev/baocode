@@ -3,20 +3,25 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>BaoCode — 开源 Claude Code 控制面，不仅仅是界面</title>
-  <meta name="description" content="开源的 Claude Code 控制面：360FPS 原生界面，远程任意电脑上的 Claude Code，手机随时接管，真实浏览器操控，任意模型与用量洞察。" />
+  <title>BaoCode — 开源 Antigravity、Claude Code 控制面，为极致用户体验</title>
+  <meta name="description" content="开源的 Antigravity、Claude Code 控制面：360FPS 原生界面，任意操作系统、服务器、移动端全平台远程控制，真实浏览器操控，任意模型与用量洞察。" />
   <link rel="alternate" hreflang="en" href="https://baocode.dev/" />
   <link rel="alternate" hreflang="zh" href="https://baocode.dev/zh/" />
   <link rel="icon" href="/icon.png" />
   <script src="/head.js"></script>
-  <link rel="stylesheet" href="/flutter-window.css?v=1122r" />
-  <script src="/home/3cc397fb24.js" defer></script>
+  <link rel="stylesheet" href="/flutter-window.css?v=1125l" />
+  <script src="/home/0d5f2d3104.js" defer></script>
   <script src="/assets/vendor/iconify-icon.min.js" defer></script>
-  <link rel="stylesheet" href="/home/3964bf1951.css" />
+  <link rel="stylesheet" href="/home/d3915d7020.css" />
   <script src="/home/dc40fe04a6.js"></script>
   <script src="/home/3c996761b9.js"></script>
 </head>
 <body>
+  <a class="top-banner" href="/zh/sponsor">
+    <span class="top-banner-tag" data-i18n="bannerTag">独家赞助招募</span>
+    <span class="top-banner-text" data-i18n="bannerText">正在寻找公益中继服务器赞助商 —— 一旦接受将标记独家赞助，并在官网与全端所有位置曝光</span>
+    <span class="top-banner-cta" data-i18n="bannerCta">了解详情 →</span>
+  </a>
   <header class="hdr">
     <div class="wrap hdr-in">
       <div class="hdr-left">
@@ -27,6 +32,7 @@
       </div>
       <div class="hdr-right">
         <a class="hdr-link" href="/zh/changelog" data-i18n="hdrLog">更新日志</a>
+        <button class="pill-outline theme-btn" type="button" data-theme-toggle aria-label="外观：跟随系统" data-tip="外观：跟随系统" data-i18n-attr="aria-label:themeBtn;data-tip:themeBtn"></button>
         <a class="pill-outline lang" href="/" hreflang="en" lang="en">
           <iconify-icon icon="lucide:globe" width="14" height="14"></iconify-icon>
           <span data-i18n="langOther">EN</span>
@@ -34,7 +40,7 @@
         <a class="pill-outline" href="https://github.com/baocode-dev/baocode" target="_blank" rel="noopener" aria-label="GitHub">
           <iconify-icon icon="simple-icons:github" width="14" height="14"></iconify-icon>
           <span class="gh-word">GitHub</span>
-          <span class="gh-stars"><iconify-icon icon="lucide:star" width="12" height="12"></iconify-icon><span data-gh-stars>775</span></span>
+          <span class="gh-stars"><iconify-icon icon="lucide:star" width="12" height="12"></iconify-icon><span data-gh-stars>971</span></span>
         </a>
         <a class="pill-white" id="hdrDl" href="/zh/download" data-i18n="hdrDl">下载</a>
       </div>
@@ -55,13 +61,13 @@
             <iconify-icon icon="logos:linux-tux" width="16" height="18"></iconify-icon>
             <svg class="finder-icon" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><defs><linearGradient id="fdLHero" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4fb8ff"/><stop offset="1" stop-color="#1477f0"/></linearGradient><linearGradient id="fdRHero" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f4f9ff"/><stop offset="1" stop-color="#cfe3f8"/></linearGradient><clipPath id="fdCHero"><rect x="1" y="1" width="22" height="22" rx="5.2"/></clipPath></defs><g clip-path="url(#fdCHero)"><rect width="24" height="24" fill="url(#fdRHero)"/><path d="M0 0H13.2C12.7 3.6 12.1 7.6 11.5 11.3L9.7 12.7L11.6 13.4C11.2 16.6 11.5 20.2 12.2 24H0Z" fill="url(#fdLHero)"/><path d="M7.4 7.3V10.1M16.6 7.3V10.1" stroke="#16304d" stroke-width="1.6" stroke-linecap="round"/><path d="M5.4 15.4C8.4 18.6 15.6 18.6 18.6 15.4" fill="none" stroke="#16304d" stroke-width="1.5" stroke-linecap="round"/></g></svg>
           </span>
-          <span data-i18n="heroPill">任意操作系统、服务器上的 Claude Code，随连随用</span>
+          <span data-i18n="heroPill">任意操作系统、服务器、移动端全平台远程控制</span>
         </div>
 
-        <h1 class="h1"><span data-i18n="heroH1a">开源 Claude Code 控制面</span> <span data-i18n="heroH1b">不仅仅是界面</span></h1>
+        <h1 class="h1"><span data-i18n="heroH1a">开源 Antigravity、Claude Code 控制面</span> <span data-i18n="heroH1b">为极致用户体验</span></h1>
         </div>
         <div class="hero-side">
-        <p class="hero-sub" data-i18n="heroSub" data-channel-subtitle>细节拉满的 360FPS 界面之外，还有远程其他电脑的 Claude Code、手机随时接管、Windows 深度优化、10 倍效率的浏览器操控、完整代码编辑器、任意自定义 API、用量洞察、对话编排与 Bot。</p>
+        <p class="hero-sub" data-i18n="heroSub" data-channel-subtitle>细节拉满的 360FPS 界面之外，还有跨设备远程控制、手机随时接管、Windows 深度优化、10 倍效率的浏览器操控、完整代码编辑器、任意自定义 API、用量洞察、对话编排与 Bot。</p>
 
         <div class="dl-hero-wrap">
           <a class="dl-hero-btn" id="heroDlBtn" href="/dl/macos-arm64">
@@ -72,7 +78,7 @@
             </div>
           </a>
           <a class="dl-all-link" href="/zh/download" data-i18n="heroAllDl">查看全部平台下载</a>
-          <p class="hero-meta"><span data-version>版本 2.0.4</span><span data-i18n="heroFree">免费开源</span><span data-updated>更新于 2026 年 11 月 22 日</span></p>
+          <p class="hero-meta"><span data-version>版本 2.0.11</span><span data-i18n="heroFree">免费开源</span><span data-updated>更新于 2026 年 11 月 30 日</span></p>
         </div>
         </div>
         </div>
@@ -88,7 +94,9 @@
           <!-- Narrow screens get pictures of the window instead of the live one. -->
           <div class="window-shots" id="windowShots">
             <img class="is-on" data-demo="agent" src="/assets/window-agent.webp" alt="BaoCode Agent" width="1600" height="1037" loading="lazy">
+            <img class="is-on on-light" data-demo="agent" src="/assets/window-agent-light.webp" alt="BaoCode Agent" width="1600" height="1037" loading="lazy">
             <img data-demo="editor" src="/assets/window-editor.webp" alt="BaoCode IDE" width="1600" height="1037" loading="lazy">
+            <img class="on-light" data-demo="editor" src="/assets/window-editor-light.webp" alt="BaoCode IDE" width="1600" height="1037" loading="lazy">
           </div>
         </div>
       </div>
@@ -121,7 +129,7 @@
               </div>
               <div class="v-fps-legend">
                 <span><i style="background:#e5ba7d"></i>BaoCode <b id="fpsBao">358</b></span>
-                <span><i style="background:rgba(255,255,255,0.35)"></i><em style="font-style:normal" data-i18n="fpsElectron">Electron 应用</em> <b id="fpsEl">72</b></span>
+                <span><i style="background:var(--chart-other)"></i><em style="font-style:normal" data-i18n="fpsElectron">Electron 应用</em> <b id="fpsEl">72</b></span>
               </div>
               <div id="fpsChart" aria-hidden="true"></div>
             </div>
@@ -158,8 +166,8 @@
               </div>
             </div>
             <div class="cap-body">
-              <h3 data-i18n="c2Title">全平台 SSH 远程 Claude Code</h3>
-              <p data-i18n="c2Body">任意连接多台服务器并使用其自身 Claude Code，同时无缝打通本机：云端编译直接调试插在本机 Type-C 的安卓真机与本机 Chrome。</p>
+              <h3 data-i18n="c2Title">全平台远程直连与 SSH 开发</h3>
+              <p data-i18n="c2Body">任意连接多台电脑与服务器并直接调用其本地环境，同时无缝打通本机：云端编译直接调试插在本机 Type-C 的安卓真机与本机 Chrome。</p>
             </div>
           </article>
 
@@ -178,7 +186,7 @@
                   <span data-i18n="b3Bar1">BaoCode 真实浏览器扩展</span>
                   <div class="v-track"><i style="width:94%;background:#e5ba7d;"></i></div>
                   <span style="color:var(--ink-3);" data-i18n="b3Bar2">盲目截屏方案</span>
-                  <div class="v-track"><i style="width:9.4%;background:#4a4945;"></i></div>
+                  <div class="v-track"><i style="width:9.4%;background:var(--bar-dim);"></i></div>
                 </div>
                 <div class="v-tags">
                   <span data-i18n="b3T1">0–1 压感拖拽</span>
@@ -201,7 +209,7 @@
             </div>
             <div class="cap-body">
               <h3 data-i18n="c4Title">全模型接入，换谁都好用</h3>
-              <p data-i18n="c4Body">DeepSeek、Kimi、ChatGPT、Gemini 等主流模型与 OpenRouter、Ollama 等平台直接接入，协议差异由 BaoCode 适配，在 Claude Code 里一样表现出色。</p>
+              <p data-i18n="c4Body">DeepSeek、Kimi、ChatGPT、Gemini 等主流模型与 OpenRouter、Ollama 等平台直接接入，协议差异由 BaoCode 统一适配，开箱即用、表现稳定。</p>
             </div>
           </article>
 
@@ -264,24 +272,24 @@
 
         <div class="mobile-strip" id="mobileStrip">
           <button class="mobile-item" type="button" data-shot-index="0">
-            <div class="mobile-frame"><img src="/assets/mobile-5.webp" alt="01 LIVE CHAT" width="945" height="2048" loading="lazy" decoding="async" /></div>
-            <span class="mobile-cap">01 LIVE CHAT</span>
+            <div class="mobile-frame"><img src="/assets/mobile-devices.webp" alt="01 MULTI-DEVICE" width="723" height="1568" loading="lazy" decoding="async" /></div>
+            <span class="mobile-cap">01 MULTI-DEVICE</span>
           </button>
           <button class="mobile-item" type="button" data-shot-index="1">
-            <div class="mobile-frame"><img src="/assets/mobile-4.webp" alt="02 CONTEXT 400K" width="945" height="2048" loading="lazy" decoding="async" /></div>
-            <span class="mobile-cap">02 CONTEXT 400K</span>
+            <div class="mobile-frame"><img src="/assets/mobile-desktop.webp" alt="02 REMOTE DESKTOP" width="723" height="1568" loading="lazy" decoding="async" /></div>
+            <span class="mobile-cap">02 REMOTE DESKTOP</span>
           </button>
           <button class="mobile-item" type="button" data-shot-index="2">
-            <div class="mobile-frame"><img src="/assets/mobile-3.webp" alt="03 MODELS &amp; QUOTA" width="945" height="2048" loading="lazy" decoding="async" /></div>
-            <span class="mobile-cap">03 MODELS &amp; QUOTA</span>
+            <div class="mobile-frame"><img src="/assets/mobile-chat.webp" alt="03 LIVE CHAT" width="723" height="1568" loading="lazy" decoding="async" /></div>
+            <span class="mobile-cap">03 LIVE CHAT</span>
           </button>
           <button class="mobile-item" type="button" data-shot-index="3">
-            <div class="mobile-frame"><img src="/assets/mobile-1.webp" alt="04 HOST &amp; SSH" width="945" height="2048" loading="lazy" decoding="async" /></div>
-            <span class="mobile-cap">04 HOST &amp; SSH</span>
+            <div class="mobile-frame"><img src="/assets/mobile-4.webp" alt="04 CONTEXT 400K" width="945" height="2048" loading="lazy" decoding="async" /></div>
+            <span class="mobile-cap">04 CONTEXT 400K</span>
           </button>
           <button class="mobile-item" type="button" data-shot-index="4">
-            <div class="mobile-frame"><img src="/assets/mobile-2.webp" alt="05 REMOTE FILES" width="945" height="2048" loading="lazy" decoding="async" /></div>
-            <span class="mobile-cap">05 REMOTE FILES</span>
+            <div class="mobile-frame"><img src="/assets/mobile-3.webp" alt="05 MODELS &amp; QUOTA" width="945" height="2048" loading="lazy" decoding="async" /></div>
+            <span class="mobile-cap">05 MODELS &amp; QUOTA</span>
           </button>
         </div>
       </div>
@@ -291,13 +299,13 @@
       <div class="wrap">
         <div class="sec-head-only">
           <h2 class="sec-h2" data-i18n="philH2">不重复造轮子，简单自然才好用</h2>
-          <p class="sec-sub" data-i18n="philSub">Claude Code 已经足够好，BaoCode 只补它缺的那部分。开箱即用，不用学新概念，用起来就像它本该如此。</p>
+          <p class="sec-sub" data-i18n="philSub">现有 Agent 已经足够智能，BaoCode 只补它们缺的那部分。开箱即用，不用学新概念，用起来就像它本该如此。</p>
         </div>
 
         <div class="phil-grid">
           <article class="phil-card">
-            <h3 data-i18n="p1Title">为什么是 Claude Code？</h3>
-            <p data-i18n="p1Body">无论基于哪个内核定制，做到最后都会长成 Claude Code 的样子：同样的工具、同样的上下文管理、同样的 Skill 与 MCP。与其绕一圈重造，不如直接用它，再在协议层接入其他模型，一套配置通用全部。</p>
+            <h3 data-i18n="p1Title">上下文无缝流转</h3>
+            <p data-i18n="p1Body">同一段对话，随时在 Antigravity、Claude Code 与任意模型间切换续聊，不必重头交代背景；也在电脑、服务器与手机间实时同步，换台设备立刻接着干。</p>
           </article>
           <article class="phil-card">
             <h3 data-i18n="p2Title">一个对话就能调度全部</h3>
@@ -316,7 +324,7 @@
 
         <div class="dl-matrix">
           <div class="dl-os">
-            <h3><iconify-icon icon="simple-icons:apple" width="16" height="16"></iconify-icon> macOS <small class="dl-ver" data-version>版本 2.0.4</small></h3>
+            <h3><iconify-icon icon="simple-icons:apple" width="16" height="16"></iconify-icon> macOS <small class="dl-ver" data-version>版本 2.0.11</small></h3>
             <div class="dl-list">
               <a class="dl-row" data-file="macos-arm64" href="/dl/macos-arm64">
                 <span>Apple Silicon <span class="fmt">.dmg</span></span>
@@ -330,7 +338,7 @@
           </div>
 
           <div class="dl-os">
-            <h3><iconify-icon icon="simple-icons:windows11" width="15" height="15"></iconify-icon> Windows <small class="dl-ver" data-version>版本 2.0.4</small></h3>
+            <h3><iconify-icon icon="simple-icons:windows11" width="15" height="15"></iconify-icon> Windows <small class="dl-ver" data-version>版本 2.0.11</small></h3>
             <div class="dl-list">
               <a class="dl-row" data-file="windows" href="/dl/windows">
                 <span>Windows 10 / 11 <span class="fmt">.exe</span></span>
@@ -344,7 +352,7 @@
           </div>
 
           <div class="dl-os">
-            <h3><iconify-icon icon="simple-icons:linux" width="16" height="16"></iconify-icon> Linux <small class="dl-ver" data-version>版本 2.0.4</small></h3>
+            <h3><iconify-icon icon="simple-icons:linux" width="16" height="16"></iconify-icon> Linux <small class="dl-ver" data-version>版本 2.0.11</small></h3>
             <div class="dl-list">
               <a class="dl-row" data-file="linux-x64" href="/dl/linux-x64">
                 <span>Linux x64 <span class="fmt">.deb</span></span>
@@ -394,6 +402,7 @@
       <div class="foot-links">
         <a href="/zh/download" data-i18n="fDl">下载</a>
         <a href="/zh/changelog" data-i18n="fLog">更新日志</a>
+        <a href="/zh/sponsor" data-i18n="fSponsor">公益中继赞助</a>
         <a href="https://github.com/baocode-dev/baocode" target="_blank" rel="noopener">GitHub</a>
         <a href="/zh/browser-privacy" data-i18n="fExt">浏览器扩展隐私</a>
         <a href="/zh/mobile-privacy" data-i18n="fMob">移动端隐私</a>
@@ -414,8 +423,20 @@
     </div>
   </div>
 
+  <!-- Floating Draggable Phone Demo (Desktop Only) -->
+  <aside class="float-phone" id="floatPhone" aria-label="移动端实时演示" data-i18n-attr="aria-label:phoneLabel">
+    <button class="fp-close" id="floatPhoneClose" type="button" aria-label="关闭手机演示" data-i18n-attr="aria-label:phoneClose;title:phoneClose" title="关闭手机演示">✕</button>
+    <div class="fp-chassis">
+      <div class="fp-screen">
+        <video id="floatPhoneVideo" data-src="/assets/mobile-demo.mp4" poster="/assets/mobile-demo-poster.webp" muted loop playsinline preload="none"></video>
+        <span class="fp-hint" data-i18n="phoneHint">拖动移动 · 点击暂停</span>
+      </div>
+    </div>
+  </aside>
+
   <script src="/home/df7e0f97c4.js"></script>
-  <script src="/home/43666397f1.js"></script>
+  <script src="/home/ee64726a80.js"></script>
+  <script src="/home/9ebfccaabf.js"></script>
 
   <!-- What a visitor says of BaoCode (site.js), sent to stats.baocode.dev's /v1/review. -->
   <dialog class="say" data-say aria-labelledby="say-title">
@@ -434,9 +455,9 @@
       <div class="get"><button class="say-btn" type="button" data-say-close data-i18n="sayClose">关闭</button></div>
     </div>
   </dialog>
-  <script src="/flutter-window.js?v=1122r"></script>
+  <script src="/flutter-window.js?v=1125l"></script>
   <script src="/home/e113fb4f79.js"></script>
-  <script src="/home/d62115106b.js"></script>
+  <script src="/home/b5db21746a.js"></script>
   <script src="/home/f3226c45c9.js"></script>
   <script src="/home/3609219eb7.js"></script>
   <script src="/site.js"></script>

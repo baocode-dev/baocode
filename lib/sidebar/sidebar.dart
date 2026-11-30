@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import '../base/give_way_row.dart';
@@ -13,6 +14,8 @@ import '../chat/floating/floating_placement.dart';
 import '../chat/widgets/hover_builder.dart';
 import '../chat/widgets/inline_rename_field.dart';
 import '../chat/widgets/pixel_loader.dart';
+import '../chat/widgets/scroll_edge_fade.dart';
+import '../chat/widgets/undo_toast.dart';
 import '../forge/forge_api.dart' show ForgeState;
 import '../forge/forge_ref.dart' show ForgeItemKind;
 import '../forge/forge_view.dart' show forgeStateLook;
@@ -45,6 +48,7 @@ import '../workspace/title_bar_double_click.dart';
 import '../workspace/window_controls.dart';
 import '../workspace/workspace.dart';
 import '../workspace/workspace_dialog.dart';
+import 'sidebar_attention.dart';
 import 'sidebar_menu.dart';
 import 'sidebar_times.dart';
 import '../theme/svg_icons.dart';
@@ -308,9 +312,13 @@ class Sidebar extends StatefulWidget {
 }
 
 class _SidebarState extends State<Sidebar>
-    with IdeKeyboardList<Sidebar>
+    with IdeKeyboardList<Sidebar>, SingleTickerProviderStateMixin<Sidebar>
     implements ChatDragList {
   static const _rowHeight = IdeListColors.rowHeight;
+  static const _selectionSlideMinMs = 180.0;
+  static const _selectionSlideMaxExtraMs = 70.0;
+  static const _selectionSlideMaxStepMs = 32.0;
+  static final Listenable _neverNotify = ChangeNotifier();
 
   /// The agents a project shows until asked for more (pinned ones apart).
   static const _recent = 5;
@@ -338,6 +346,24 @@ class _SidebarState extends State<Sidebar>
   final ScrollController _listScroll = SmoothScrollController();
   final FocusNode _listFocus = FocusNode();
   final IdeListSelection<AgentThread> _listSelection = IdeListSelection();
+
+  /// Slides the single-row selection highlight between agent rows.
+  final ValueNotifier<double> _selectionSlideProgress = ValueNotifier(0);
+
+  /// Fires only when a slide finishes so the overlay and target row hand off
+  /// locally without rebuilding the rest of the sidebar.
+  final ValueNotifier<int> _selectionSlideDone = ValueNotifier(0);
+  late final Listenable _selectionSlideRepaint = Listenable.merge([
+    _selectionSlideProgress,
+    _listScroll,
+  ]);
+  Ticker? _selectionTicker;
+  Duration? _lastSlideElapsed;
+  double _selectionDurationMs = _selectionSlideMinMs;
+  AgentThread? _selectionThread;
+  double? _selectionFrom;
+  double? _selectionTo;
+  bool _selectionSliding = false;
 
   bool _rowsDirty = true;
   AgentThread? _listedCurrent;
@@ -443,6 +469,7 @@ class _SidebarState extends State<Sidebar>
       oldWidget.workspace.removeListener(_markRowsDirty);
       widget.workspace.addListener(_markRowsDirty);
       _rowsDirty = true;
+      _resetSelectionSlide();
     }
     if (oldWidget.link != widget.link) {
       if (oldWidget.link?._state == this) oldWidget.link!._state = null;
@@ -472,6 +499,9 @@ class _SidebarState extends State<Sidebar>
     SidebarTimes.shown.removeListener(_timesChanged);
     _clock.cancel();
     _autoScroll?.cancel();
+    _selectionTicker?.dispose();
+    _selectionSlideProgress.dispose();
+    _selectionSlideDone.dispose();
     _listFocus.removeListener(_focusChanged);
     _listFocus.dispose();
     _listScroll.dispose();
@@ -930,9 +960,9 @@ class _SidebarState extends State<Sidebar>
             _workspace.listsInSidebar(thread))
           thread,
     ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-    // Asides under the one each was asked beside, where that one is
-    // listed with them (both archived, or neither): not in groups of
-    // their own.
+    // Sub-conversations (/btw asides and delegated child conversations)
+    // nested under their parent whenever the parent is listed with them
+    // (both archived, or neither), including cross-project children.
     final listed = threads.toSet();
     _asides = {
       for (final MapEntry(key: parent, value: asides)
@@ -940,7 +970,8 @@ class _SidebarState extends State<Sidebar>
         if (listed.contains(parent))
           parent: [
             for (final aside in asides)
-              if (listed.contains(aside) && aside.archived == parent.archived)
+              if (_workspace.listsInSidebar(aside) &&
+                  aside.archived == parent.archived)
                 aside,
           ],
     }..removeWhere((_, asides) => asides.isEmpty);
@@ -958,9 +989,6 @@ class _SidebarState extends State<Sidebar>
       for (final thread in active)
         if (!thread.pinned) thread,
     ];
-    List<AgentThread> where(bool Function(AgentThread) test) =>
-        rest.where(test).toList();
-
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     int daysAgo(AgentThread thread) {
@@ -968,65 +996,84 @@ class _SidebarState extends State<Sidebar>
       return today.difference(DateTime(time.year, time.month, time.day)).inDays;
     }
 
+    List<_Group> grouped() {
+      switch (_grouping) {
+        case SidebarGrouping.project:
+          final byProject = <Project, List<AgentThread>>{};
+          for (final thread in rest) {
+            (byProject[thread.project] ??= []).add(thread);
+          }
+          return [
+            for (final project in _workspace.sidebarProjectsHere)
+              _Group(
+                Workspace.projectGroup(project.path),
+                // Every host's together: a remote one's says where it is.
+                switch (project.host) {
+                  final host? when _workspace.sidebarAllHosts =>
+                    '${project.name} · ${_workspace.hostLabel(host)}',
+                  _ => project.name,
+                },
+                _workspace.inProjectOrder(
+                  project,
+                  byProject[project] ?? const [],
+                ),
+                project: project,
+              ),
+          ];
+        case SidebarGrouping.time:
+          final todayList = <AgentThread>[];
+          final yesterdayList = <AgentThread>[];
+          final weekList = <AgentThread>[];
+          final olderList = <AgentThread>[];
+          for (final thread in rest) {
+            final days = daysAgo(thread);
+            if (days <= 0) {
+              todayList.add(thread);
+            } else if (days == 1) {
+              yesterdayList.add(thread);
+            } else if (days <= 7) {
+              weekList.add(thread);
+            } else {
+              olderList.add(thread);
+            }
+          }
+          return [
+            _Group('today', l10n.sidebarToday, todayList),
+            _Group('yesterday', l10n.sidebarYesterday, yesterdayList),
+            _Group('week', l10n.sidebarPrevious7Days, weekList),
+            _Group('older', l10n.sidebarOlder, olderList),
+          ];
+        case SidebarGrouping.status:
+          final needsInput = <AgentThread>[];
+          final running = <AgentThread>[];
+          final unread = <AgentThread>[];
+          final idle = <AgentThread>[];
+          for (final thread in rest) {
+            switch (thread.shownStatus) {
+              case ThreadStatus.needsInput:
+                needsInput.add(thread);
+              case ThreadStatus.running:
+                running.add(thread);
+              case ThreadStatus.unread:
+                unread.add(thread);
+              case ThreadStatus.idle:
+                idle.add(thread);
+            }
+          }
+          return [
+            _Group('needsInput', l10n.sidebarNeedsInput, needsInput),
+            _Group('running', l10n.sidebarRunning, running),
+            _Group('unread', l10n.sidebarUnread, unread),
+            _Group('idle', l10n.sidebarDone, idle),
+          ];
+      }
+    }
+
     return [
       // While an agent is dragged, a place to pin it, if none is yet.
       if (pinned.isNotEmpty || _pinZone)
         _Group(_pinnedGroup, l10n.sidebarPinned, pinned),
-      ...switch (_grouping) {
-        SidebarGrouping.project => [
-          for (final project in _workspace.sidebarProjectsHere)
-            _Group(
-              Workspace.projectGroup(project.path),
-              // Every host's together: a remote one's says where it is.
-              switch (project.host) {
-                final host? when _workspace.sidebarAllHosts =>
-                  '${project.name} · ${_workspace.hostLabel(host)}',
-                _ => project.name,
-              },
-              _workspace.inProjectOrder(
-                project,
-                where((thread) => thread.project == project),
-              ),
-              project: project,
-            ),
-        ],
-        SidebarGrouping.time => [
-          _Group('today', l10n.sidebarToday, where((t) => daysAgo(t) <= 0)),
-          _Group(
-            'yesterday',
-            l10n.sidebarYesterday,
-            where((t) => daysAgo(t) == 1),
-          ),
-          _Group(
-            'week',
-            l10n.sidebarPrevious7Days,
-            where((t) => daysAgo(t) > 1 && daysAgo(t) <= 7),
-          ),
-          _Group('older', l10n.sidebarOlder, where((t) => daysAgo(t) > 7)),
-        ],
-        SidebarGrouping.status => [
-          _Group(
-            'needsInput',
-            l10n.sidebarNeedsInput,
-            where((t) => t.shownStatus == ThreadStatus.needsInput),
-          ),
-          _Group(
-            'running',
-            l10n.sidebarRunning,
-            where((t) => t.shownStatus == ThreadStatus.running),
-          ),
-          _Group(
-            'unread',
-            l10n.sidebarUnread,
-            where((t) => t.shownStatus == ThreadStatus.unread),
-          ),
-          _Group(
-            'idle',
-            l10n.sidebarDone,
-            where((t) => t.shownStatus == ThreadStatus.idle),
-          ),
-        ],
-      },
+      ...grouped(),
       // By folder, the one talked in last first.
       if (_showArchived)
         for (final project in {
@@ -1061,90 +1108,93 @@ class _SidebarState extends State<Sidebar>
   Widget _buildContent() {
     return ListenableBuilder(
       listenable: _workspace,
-      builder: (context, _) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // The toggle lives in the window's header on Windows (see
-          // window_header/), which is where this row would have been.
-          if (!WindowControls.drawsHeader) _buildTopBar(),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              8,
-              AppMetrics.contentInset,
-              8,
-              6,
-            ),
-            // A new chat picks its folder over its input (see
-            // NewChatFolderBar): a folder first only without any.
-            child: _NewAgentButton(
-              onTap: switch (_workspace.sidebarHost) {
-                final host? when _workspace.sidebarProjectsOn(host).isEmpty =>
-                  () => widget.onOpenFolderOn?.call(host),
-                null when _workspace.sidebarProjectsHere.isEmpty =>
-                  widget.onOpenFolder ?? () {},
-                _ => _create,
-              },
-            ),
-          ),
-          if (switch (_workspace.sidebarHost) {
-                final host? when widget.onOpenFolderOn != null =>
-                  () => widget.onOpenFolderOn!(host),
-                null => widget.onOpenFolder,
-                _ => null,
-              }
-              case final open?)
-            _NavRow(
-              icon: Codicons.folderOpened,
-              label: context.l10n.sidebarOpenProject,
-              onTap: open,
-            ),
-          if (widget.onSearch case final search?)
-            _NavRow(
-              icon: Codicons.search,
-              label: context.l10n.sidebarSearch,
-              hover: ChatKeys.titleWithKey(
-                context.l10n.cmdChatSearch,
-                ChatCommandIds.search,
-                ChatKeys.chatLayout,
+      builder: (context, _) {
+        _ensureRows();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // The toggle lives in the window's header on Windows (see
+            // window_header/), which is where this row would have been.
+            if (!WindowControls.drawsHeader) _buildTopBar(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                8,
+                AppMetrics.contentInset,
+                8,
+                6,
               ),
-              onTap: search,
+              // A new chat picks its folder over its input (see
+              // NewChatFolderBar): a folder first only without any.
+              child: _NewAgentButton(
+                onTap: switch (_workspace.sidebarHost) {
+                  final host? when _workspace.sidebarProjectsOn(host).isEmpty =>
+                    () => widget.onOpenFolderOn?.call(host),
+                  null when _workspace.sidebarProjectsHere.isEmpty =>
+                    widget.onOpenFolder ?? () {},
+                  _ => _create,
+                },
+              ),
             ),
-          if (widget.onCustomize case final customize?)
-            _NavRow(
-              icon: Codicons.plug,
-              label: context.l10n.sidebarCustomize,
-              selected: widget.customizing,
-              onTap: customize,
-            ),
-          if (widget.onStash case final stash?)
-            switch (widget.stashes) {
-              final stashes? => ListenableBuilder(
-                listenable: stashes.changes,
-                builder: (context, _) => _NavRow(
+            if (switch (_workspace.sidebarHost) {
+                  final host? when widget.onOpenFolderOn != null =>
+                    () => widget.onOpenFolderOn!(host),
+                  null => widget.onOpenFolder,
+                  _ => null,
+                }
+                case final open?)
+              _NavRow(
+                icon: Codicons.folderOpened,
+                label: context.l10n.sidebarOpenProject,
+                onTap: open,
+              ),
+            if (widget.onSearch case final search?)
+              _NavRow(
+                icon: Codicons.search,
+                label: context.l10n.sidebarSearch,
+                hover: ChatKeys.titleWithKey(
+                  context.l10n.cmdChatSearch,
+                  ChatCommandIds.search,
+                  ChatKeys.chatLayout,
+                ),
+                onTap: search,
+              ),
+            if (widget.onCustomize case final customize?)
+              _NavRow(
+                icon: Codicons.plug,
+                label: context.l10n.sidebarCustomize,
+                selected: widget.customizing,
+                onTap: customize,
+              ),
+            if (widget.onStash case final stash?)
+              switch (widget.stashes) {
+                final stashes? => ListenableBuilder(
+                  listenable: stashes.changes,
+                  builder: (context, _) => _NavRow(
+                    icon: Codicons.note,
+                    label: context.l10n.stashTitle,
+                    selected: widget.stashing,
+                    badge: stashes.news(),
+                    badgeHover: context.l10n.stashNewsSidebar(stashes.news()),
+                    onTap: stash,
+                  ),
+                ),
+                null => _NavRow(
                   icon: Codicons.note,
                   label: context.l10n.stashTitle,
                   selected: widget.stashing,
-                  badge: stashes.news(),
-                  badgeHover: context.l10n.stashNewsSidebar(stashes.news()),
                   onTap: stash,
                 ),
-              ),
-              null => _NavRow(
-                icon: Codicons.note,
-                label: context.l10n.stashTitle,
-                selected: widget.stashing,
-                onTap: stash,
-              ),
-            },
-          if (widget.onSearch != null ||
-              widget.onCustomize != null ||
-              widget.onStash != null)
-            const SizedBox(height: 4),
-          _buildGroupingBar(),
-          Expanded(child: _buildList()),
-          _buildFooter(),
-        ],
-      ),
+              },
+            if (widget.onSearch != null ||
+                widget.onCustomize != null ||
+                widget.onStash != null)
+              const SizedBox(height: 4),
+            _buildGroupingBar(),
+            Expanded(child: _buildList()),
+            _buildFooter(),
+          ],
+        );
+      },
     );
   }
 
@@ -1182,14 +1232,18 @@ class _SidebarState extends State<Sidebar>
         child: _buildSpeedHeading(),
       );
     }
+    final collapseAll = _buildCollapseAll();
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 6, 6, 2),
-      child: Row(
+      child: GiveWayRow(
         children: [
-          Expanded(
-            child: _workspace.sshHosts.isEmpty
+          GiveWay.fill(
+            minWidth: 44,
+            _workspace.sshHosts.isEmpty
                 ? Text(
                     context.l10n.sidebarAgents,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: AppColors.textFaint,
                       fontSize: 11.5,
@@ -1201,78 +1255,100 @@ class _SidebarState extends State<Sidebar>
                     child: _buildHostSwitcher(),
                   ),
           ),
-          ?_buildCollapseAll(),
-          SidebarMenu(
-            // `Recent activity` and its check whole.
-            width: 168,
-            placement: (side: FloatingSide.bottom, align: FloatingAlign.end),
-            items: () => [
-              for (final grouping in SidebarGrouping.values)
-                SidebarMenuItem(
-                  grouping.localizedLabel(context.l10n),
-                  icon: grouping.icon,
-                  checked: grouping == _grouping,
-                  onSelected: () => _workspace.sidebarGrouping = grouping.name,
-                ),
-              // How the projects are ordered: only while they are the groups.
-              if (_grouping == SidebarGrouping.project) ...[
-                const SidebarMenuItem.divider(),
-                for (final (sort, label, icon) in [
-                  (
-                    ProjectSort.recent,
-                    context.l10n.sidebarProjectSortRecent,
-                    Icons.update_rounded,
-                  ),
-                  (
-                    ProjectSort.manual,
-                    context.l10n.sidebarProjectSortManual,
-                    Icons.drag_indicator_rounded,
-                  ),
-                ])
-                  SidebarMenuItem(
-                    label,
-                    icon: icon,
-                    checked: sort == _workspace.projectSort,
-                    onSelected: () => _workspace.projectSort = sort,
-                  ),
-              ],
-            ],
-            builder: (context, menu) => HoverBuilder(
-              cursor: SystemMouseCursors.click,
-              builder: (context, hovered) => GestureDetector(
-                onTap: menu.open,
-                child: Container(
-                  height: 20,
-                  padding: const EdgeInsets.only(left: 6, right: 2),
-                  decoration: BoxDecoration(
-                    color: hovered || menu.isOpen
-                        ? AppColors.hover
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        _grouping.localizedBy(context.l10n),
-                        style: TextStyle(
-                          color: AppColors.textMuted,
-                          fontSize: 11.5,
-                        ),
-                      ),
-                      Icon(
-                        Icons.keyboard_arrow_down_rounded,
-                        size: 14,
-                        color: AppColors.textFaint,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+          GiveWay(
+            SidebarAttentionButton(
+              workspace: _workspace,
+              surface: widget.surface,
+              onSelect: _open,
             ),
+          ),
+          GiveWay(collapseAll ?? const SizedBox.shrink()),
+          GiveWay(
+            _buildGroupingMenu(compact: false),
+            priority: 0,
+            compact: _buildGroupingMenu(compact: true),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildGroupingMenu({required bool compact}) {
+    final label = _grouping.localizedBy(context.l10n);
+    return SidebarMenu(
+      // `Recent activity` and its check whole.
+      width: 168,
+      placement: (side: FloatingSide.bottom, align: FloatingAlign.end),
+      items: () => [
+        for (final grouping in SidebarGrouping.values)
+          SidebarMenuItem(
+            grouping.localizedLabel(context.l10n),
+            icon: grouping.icon,
+            checked: grouping == _grouping,
+            onSelected: () => _workspace.sidebarGrouping = grouping.name,
+          ),
+        // How the projects are ordered: only while they are the groups.
+        if (_grouping == SidebarGrouping.project) ...[
+          const SidebarMenuItem.divider(),
+          for (final (sort, label, icon) in [
+            (
+              ProjectSort.recent,
+              context.l10n.sidebarProjectSortRecent,
+              Icons.update_rounded,
+            ),
+            (
+              ProjectSort.manual,
+              context.l10n.sidebarProjectSortManual,
+              Icons.drag_indicator_rounded,
+            ),
+          ])
+            SidebarMenuItem(
+              label,
+              icon: icon,
+              checked: sort == _workspace.projectSort,
+              onSelected: () => _workspace.projectSort = sort,
+            ),
+        ],
+      ],
+      builder: (context, menu) {
+        final trigger = HoverBuilder(
+          cursor: SystemMouseCursors.click,
+          builder: (context, hovered) => GestureDetector(
+            onTap: menu.open,
+            child: Container(
+              height: 20,
+              padding: EdgeInsets.only(left: compact ? 4 : 6, right: 2),
+              decoration: BoxDecoration(
+                color: hovered || menu.isOpen
+                    ? AppColors.hover
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (compact)
+                    Icon(_grouping.icon, size: 13, color: AppColors.textMuted)
+                  else
+                    Text(
+                      label,
+                      style: TextStyle(
+                        color: AppColors.textMuted,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 14,
+                    color: AppColors.textFaint,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        return compact ? IdeHover(message: label, child: trigger) : trigger;
+      },
     );
   }
 
@@ -1289,7 +1365,7 @@ class _SidebarState extends State<Sidebar>
   /// shown where there are several to fold.
   Widget? _buildCollapseAll() {
     final groups = [
-      for (final group in _groups())
+      for (final group in _listGroups)
         if (_collapsible(group)) group.id,
     ];
     if (groups.length < 2) return null;
@@ -1298,7 +1374,7 @@ class _SidebarState extends State<Sidebar>
     return Padding(
       padding: const EdgeInsets.only(right: 2),
       child: SidebarIconButton(
-        icon: expand ? Codicons.expandAll : Codicons.collapseAll,
+        icon: expand ? SvgIcons.expandAll : SvgIcons.collapseAll,
         tooltip: expand ? l10n.sidebarExpandAll : l10n.sidebarCollapseAll,
         size: 20,
         onTap: () => _workspace.setCollapsed(groups, !expand),
@@ -1642,112 +1718,295 @@ class _SidebarState extends State<Sidebar>
   final Map<Object, BuildContext> _slots = {};
   static const _listSlot = #list;
 
-  Widget _buildList() {
+  void _stopSelectionSlide() {
+    _selectionTicker?.stop();
+    _lastSlideElapsed = null;
+    _selectionSlideProgress.value = 0;
+    _selectionSliding = false;
+  }
+
+  void _resetSelectionSlide() {
+    _stopSelectionSlide();
+    _selectionThread = null;
+    _selectionFrom = null;
+    _selectionTo = null;
+  }
+
+  void _onSelectionSlideTick(Duration elapsed) {
+    final last = _lastSlideElapsed;
+    _lastSlideElapsed = elapsed;
+    if (last == null) return;
+    final rawMs = (elapsed - last).inMicroseconds / 1000.0;
+    if (rawMs <= 0) return;
+    // Cap per-frame advancement so a heavy chat-switch frame (especially in
+    // debug builds) cannot swallow the whole slide in a single jump.
+    final stepMs = math.min(rawMs, _selectionSlideMaxStepMs);
+    final next = (_selectionSlideProgress.value + stepMs / _selectionDurationMs)
+        .clamp(0.0, 1.0);
+    _selectionSlideProgress.value = next;
+    if (next >= 1.0) {
+      _selectionTicker?.stop();
+      _lastSlideElapsed = null;
+      if (_selectionSliding && mounted) {
+        _selectionSliding = false;
+        _selectionFrom = _selectionTo;
+        _selectionSlideDone.value++;
+      }
+    }
+  }
+
+  /// The single visible thread row currently highlighted, if any; multi-select
+  /// or an empty/hidden selection returns null so each row paints itself.
+  ({AgentThread thread, double top})? _singleSelectedRow() {
+    final AgentThread? thread;
+    if (_listSelection.values.length == 1) {
+      thread = _listSelection.values.single;
+    } else if (_listSelection.values.isEmpty &&
+        !_onPage &&
+        !_listFocus.hasFocus) {
+      thread = _current;
+    } else {
+      thread = null;
+    }
+    if (thread == null) return null;
+    final index = _threadIndices[thread];
+    if (index == null) return null;
+    return (thread: thread, top: _rowOffsets[index]);
+  }
+
+  double _currentSelectionTop() {
+    final from = _selectionFrom ?? _selectionTo ?? 0;
+    final to = _selectionTo ?? from;
+    if (!_selectionSliding) return to;
+    final t = Curves.easeOutCubic.transform(_selectionSlideProgress.value);
+    return from + (to - from) * t;
+  }
+
+  double _selectionSlideScreenY() {
+    final scroll = _listScroll.hasClients ? _listScroll.offset : 0.0;
+    return _currentSelectionTop() - scroll;
+  }
+
+  void _syncSelectionSlide(bool disableAnimations) {
+    final target = _singleSelectedRow();
+    if (target == null) {
+      if (_selectionThread != null || _selectionSliding) {
+        _resetSelectionSlide();
+      }
+      return;
+    }
+    if (_selectionThread == null) {
+      _selectionThread = target.thread;
+      _selectionFrom = target.top;
+      _selectionTo = target.top;
+      _selectionSliding = false;
+      return;
+    }
+    if (identical(target.thread, _selectionThread)) {
+      final previous = _selectionTo ?? target.top;
+      if (target.top != previous) {
+        if (_selectionSliding) {
+          final delta = target.top - previous;
+          _selectionFrom = (_selectionFrom ?? previous) + delta;
+        } else {
+          _selectionFrom = target.top;
+        }
+        _selectionTo = target.top;
+      }
+      return;
+    }
+    final currentTop = _selectionSliding
+        ? _currentSelectionTop()
+        : (_selectionTo ?? target.top);
+    final rawDelta = target.top - currentTop;
+    if (disableAnimations || rawDelta.abs() < 0.5) {
+      _stopSelectionSlide();
+      _selectionThread = target.thread;
+      _selectionFrom = target.top;
+      _selectionTo = target.top;
+      return;
+    }
+    // Keep the slide exact whenever the previous row is on screen; when
+    // jumping across a long list from far offscreen, cap the travel so the
+    // highlight enters smoothly from the right direction.
+    var start = currentTop;
+    if (_listScroll.hasClients) {
+      final scroll = _listScroll.offset;
+      final viewport = _listScroll.position.viewportDimension;
+      final inView =
+          currentTop + _rowHeight >= scroll && currentTop <= scroll + viewport;
+      final maxTravel = math.max(viewport, 320.0);
+      if (!inView && rawDelta.abs() > maxTravel) {
+        start = target.top - rawDelta.sign * maxTravel;
+      }
+    }
+    final distance = (target.top - start).abs();
+    _selectionDurationMs =
+        _selectionSlideMinMs +
+        (distance / 8).clamp(0.0, _selectionSlideMaxExtraMs);
+    _selectionThread = target.thread;
+    _selectionFrom = start;
+    _selectionTo = target.top;
+    _selectionSliding = true;
+    _selectionSlideProgress.value = 0;
+    final ticker = _selectionTicker ??= createTicker(_onSelectionSlideTick);
+    if (!ticker.isActive) {
+      _lastSlideElapsed = null;
+      ticker.start();
+    }
+  }
+
+  Widget _buildSelectionSlide(
+    BuildContext context, {
+    required bool foreground,
+  }) {
+    final radius = BorderRadius.circular(
+      Islands.on(context) ? Islands.rowRadius : 4,
+    );
+    final colors = themeColors;
+    final outline =
+        colors.get('list.focusAndSelectionOutline') ??
+        colors.get('contrastActiveBorder') ??
+        colors.get('list.focusOutline');
+    if (foreground && outline == null) return const SizedBox.shrink();
+    return Flow(
+      delegate: _SelectionSlideDelegate(
+        offsetOf: _selectionSlideScreenY,
+        repaint: _selectionSlideRepaint,
+      ),
+      children: [
+        RepaintBoundary(
+          child: Container(
+            key: foreground
+                ? const ValueKey('sidebar.selectionSlide.outline')
+                : const ValueKey('sidebar.selectionSlide.fill'),
+            height: _rowHeight,
+            margin: const EdgeInsets.symmetric(horizontal: IdeListColors.inset),
+            decoration: foreground
+                ? BoxDecoration(
+                    borderRadius: radius,
+                    border: Border.all(color: outline!),
+                  )
+                : BoxDecoration(
+                    borderRadius: radius,
+                    color: IdeListColors.activeSelection,
+                  ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  void _ensureRows() {
     final switched = !identical(_listedCurrent, _current);
     if (switched) _rowsDirty = true;
-    if (_rowsDirty) {
-      _listedCurrent = _current;
-      final all = [
-        for (final group in _groups())
-          // Empty projects stay to start an agent in; other empty groups go.
-          if (group.threads.isNotEmpty || group.project != null || group.pinned)
+    if (!_rowsDirty) return;
+    _listedCurrent = _current;
+    final all = [
+      for (final group in _groups())
+        // Empty projects stay to start an agent in; other empty groups go.
+        if (group.threads.isNotEmpty || group.project != null || group.pinned)
+          group,
+    ];
+    _listGroups = all;
+    _listProjects = [for (final group in all) ?group.project];
+    // Searching, only the projects it matches.
+    final groups = _speedQuery.isEmpty
+        ? all
+        : [
+            for (final group in all)
+              if (_speedHits.containsKey(group.id)) group,
+          ];
+    final rows = <_ListRow>[];
+    for (final group in groups) {
+      rows.add(_ListRow(_ListRowKind.header, group, ValueKey(group.id), 32));
+      if (group.pinned && group.threads.isEmpty) {
+        rows.add(
+          _ListRow(_ListRowKind.pinZone, group, const ValueKey(#pinZone), 30),
+        );
+      }
+      final shown = _rows(group);
+      for (final thread in shown.threads) {
+        rows.add(
+          _ListRow(
+            _ListRowKind.thread,
             group,
-      ];
-      _listGroups = all;
-      _listProjects = [for (final group in all) ?group.project];
-      // Searching, only the projects it matches.
-      final groups = _speedQuery.isEmpty
-          ? all
-          : [
-              for (final group in all)
-                if (_speedHits.containsKey(group.id)) group,
-            ];
-      final rows = <_ListRow>[];
-      for (final group in groups) {
-        rows.add(_ListRow(_ListRowKind.header, group, ValueKey(group.id), 32));
-        if (group.pinned && group.threads.isEmpty) {
-          rows.add(
-            _ListRow(_ListRowKind.pinZone, group, const ValueKey(#pinZone), 30),
-          );
-        }
-        final shown = _rows(group);
-        for (final thread in shown.threads) {
+            ObjectKey(thread),
+            _rowHeight,
+            thread: thread,
+          ),
+        );
+        for (final aside in _asidesListed(thread)) {
           rows.add(
             _ListRow(
               _ListRowKind.thread,
               group,
-              ObjectKey(thread),
+              ObjectKey(aside),
               _rowHeight,
-              thread: thread,
-            ),
-          );
-          for (final aside in _asidesListed(thread)) {
-            rows.add(
-              _ListRow(
-                _ListRowKind.thread,
-                group,
-                ObjectKey(aside),
-                _rowHeight,
-                thread: aside,
-                aside: true,
-              ),
-            );
-          }
-        }
-        if (shown.more > 0 || shown.less) {
-          rows.add(
-            _ListRow(
-              _ListRowKind.more,
-              group,
-              ValueKey('${group.id}.more'),
-              24,
-              more: shown,
+              thread: aside,
+              aside: true,
             ),
           );
         }
       }
-      _listRows = rows;
-      final offsets = <double>[0];
-      for (final row in rows) {
-        offsets.add(offsets.last + row.extent);
-      }
-      _rowOffsets = offsets;
-      _rowIndices = {for (final (index, row) in rows.indexed) row.key: index};
-      _threadIndices = {
-        for (final (index, row) in rows.indexed) ?row.thread: index,
-      };
-      // Another agent shown, opened from wherever (a new one, the search,
-      // a shortcut): the rows picked follow it, not left on the one before.
-      if (switched && !_listSelection.values.contains(_current)) {
-        _listSelection.select(
-          _onPage || !_threadIndices.containsKey(_current) ? null : _current,
+      if (shown.more > 0 || shown.less) {
+        rows.add(
+          _ListRow(
+            _ListRowKind.more,
+            group,
+            ValueKey('${group.id}.more'),
+            24,
+            more: shown,
+          ),
         );
       }
-      // And the list goes to it, laid out first; not from its own row,
-      // clicked: that moving away under the pointer.
-      if (switched) {
-        final clicked = identical(_current, _clickedOpen);
-        _clickedOpen = null;
-        if (!clicked) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _revealCurrent();
-          });
-        }
-      }
-      // The rows picked stay while the search hides them.
-      if (_speedQuery.isEmpty) {
-        _listSelection.values.retainWhere(_threadIndices.containsKey);
-        if (!_threadIndices.containsKey(_listSelection.focused)) {
-          _listSelection.focused = null;
-        }
-        if (!_threadIndices.containsKey(_listSelection.anchor)) {
-          _listSelection.anchor = null;
-        }
-      }
-      _rowsDirty = false;
     }
+    _listRows = rows;
+    final offsets = <double>[0];
+    for (final row in rows) {
+      offsets.add(offsets.last + row.extent);
+    }
+    _rowOffsets = offsets;
+    _rowIndices = {for (final (index, row) in rows.indexed) row.key: index};
+    _threadIndices = {
+      for (final (index, row) in rows.indexed) ?row.thread: index,
+    };
+    // Another agent shown, opened from wherever (a new one, the search,
+    // a shortcut): the rows picked follow it, not left on the one before.
+    if (switched && !_listSelection.values.contains(_current)) {
+      _listSelection.select(
+        _onPage || !_threadIndices.containsKey(_current) ? null : _current,
+      );
+    }
+    // And the list goes to it, laid out first; not from its own row,
+    // clicked: that moving away under the pointer.
+    if (switched) {
+      final clicked = identical(_current, _clickedOpen);
+      _clickedOpen = null;
+      if (!clicked) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _revealCurrent();
+        });
+      }
+    }
+    // The rows picked stay while the search hides them.
+    if (_speedQuery.isEmpty) {
+      _listSelection.values.retainWhere(_threadIndices.containsKey);
+      if (!_threadIndices.containsKey(_listSelection.focused)) {
+        _listSelection.focused = null;
+      }
+      if (!_threadIndices.containsKey(_listSelection.anchor)) {
+        _listSelection.anchor = null;
+      }
+    }
+    _rowsDirty = false;
+  }
+
+  Widget _buildList() {
+    _ensureRows();
     final rows = _listRows;
     final projects = _listProjects;
+    _syncSelectionSlide(MediaQuery.disableAnimationsOf(context));
     if (rows.isEmpty && _speedQuery.isEmpty) {
       if (_workspace.sidebarHost case final host?) {
         return _buildNoProjectsOn(host);
@@ -1773,74 +2032,118 @@ class _SidebarState extends State<Sidebar>
             _listFocus.requestFocus();
             listClear();
           },
-          child: ListView.builder(
-            controller: _listScroll,
-            padding: const EdgeInsets.only(bottom: 12),
-            itemCount: rows.length,
-            itemExtentBuilder: (index, _) =>
-                index < rows.length ? rows[index].extent : null,
-            findChildIndexCallback: (key) => _rowIndices[key],
-            itemBuilder: (context, index) {
-              final row = rows[index];
-              final child = switch (row.kind) {
-                _ListRowKind.header => _Slot(
-                  slot: row.group.id,
-                  slots: _slots,
-                  child: _buildHeader(row.group, projects),
-                ),
-                _ListRowKind.thread => _buildRow(
-                  row.thread!,
-                  row.group,
-                  aside: row.aside,
-                ),
-                _ListRowKind.pinZone => _PinZone(
-                  height: _rowHeight,
-                  active: _spot?.group.id == row.group.id,
-                ),
-                _ListRowKind.more => _MoreRow(
-                  label: row.more!.less
-                      ? context.l10n.sidebarShowLess
-                      : context.l10n.sidebarShowMore(row.more!.more),
-                  onTap: () => _workspace.toggleExpanded(row.group.id),
-                ),
-              };
-              final spot = _spot;
-              final before =
-                  (row.thread != null && identical(spot?.before, row.thread)) ||
-                  (row.kind == _ListRowKind.header &&
-                      row.group.project != null &&
-                      _projectSpot == projects.indexOf(row.group.project!));
-              final after =
-                  (row.thread != null && identical(spot?.after, row.thread)) ||
-                  (row.kind == _ListRowKind.header &&
-                      spot != null &&
-                      spot.group.id == row.group.id &&
-                      spot.before == null &&
-                      spot.after == null &&
-                      row.group.threads.isNotEmpty) ||
-                  (index == rows.length - 1 && _projectSpot == projects.length);
-              return Stack(
-                key: row.key,
-                clipBehavior: Clip.none,
-                children: [
-                  Positioned.fill(child: child),
-                  if (before)
-                    const Positioned(
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                      child: _DropLine(),
+          // Faded out towards an edge scrolled past, as the conversation's
+          // list is. Keep the sliding highlight outside ScrollEdgeFade and in
+          // its own RepaintBoundary so animating frames never repaint the
+          // shader mask or list rows.
+          child: ClipRect(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: RepaintBoundary(
+                      child: ListenableBuilder(
+                        listenable: _selectionSlideDone,
+                        builder: (context, _) => _selectionSliding
+                            ? _buildSelectionSlide(context, foreground: false)
+                            : const SizedBox.shrink(),
+                      ),
                     ),
-                  if (after)
-                    const Positioned(
-                      bottom: 0,
-                      left: 0,
-                      right: 0,
-                      child: _DropLine(),
+                  ),
+                ),
+                RepaintBoundary(
+                  child: ScrollEdgeFade(
+                    child: ListView.builder(
+                      controller: _listScroll,
+                      padding: const EdgeInsets.only(bottom: 12),
+                      itemCount: rows.length,
+                      itemExtentBuilder: (index, _) =>
+                          index < rows.length ? rows[index].extent : null,
+                      findChildIndexCallback: (key) => _rowIndices[key],
+                      itemBuilder: (context, index) {
+                        final row = rows[index];
+                        final child = switch (row.kind) {
+                          _ListRowKind.header => _Slot(
+                            slot: row.group.id,
+                            slots: _slots,
+                            child: _buildHeader(row.group, projects),
+                          ),
+                          _ListRowKind.thread => _buildRow(
+                            row.thread!,
+                            row.group,
+                            aside: row.aside,
+                          ),
+                          _ListRowKind.pinZone => _PinZone(
+                            height: _rowHeight,
+                            active: _spot?.group.id == row.group.id,
+                          ),
+                          _ListRowKind.more => _MoreRow(
+                            label: row.more!.less
+                                ? context.l10n.sidebarShowLess
+                                : context.l10n.sidebarShowMore(row.more!.more),
+                            onTap: () =>
+                                _workspace.toggleExpanded(row.group.id),
+                          ),
+                        };
+                        final spot = _spot;
+                        final before =
+                            (row.thread != null &&
+                                identical(spot?.before, row.thread)) ||
+                            (row.kind == _ListRowKind.header &&
+                                row.group.project != null &&
+                                _projectSpot ==
+                                    projects.indexOf(row.group.project!));
+                        final after =
+                            (row.thread != null &&
+                                identical(spot?.after, row.thread)) ||
+                            (row.kind == _ListRowKind.header &&
+                                spot != null &&
+                                spot.group.id == row.group.id &&
+                                spot.before == null &&
+                                spot.after == null &&
+                                row.group.threads.isNotEmpty) ||
+                            (index == rows.length - 1 &&
+                                _projectSpot == projects.length);
+                        return Stack(
+                          key: row.key,
+                          clipBehavior: Clip.none,
+                          children: [
+                            Positioned.fill(child: child),
+                            if (before)
+                              const Positioned(
+                                top: 0,
+                                left: 0,
+                                right: 0,
+                                child: _DropLine(),
+                              ),
+                            if (after)
+                              const Positioned(
+                                bottom: 0,
+                                left: 0,
+                                right: 0,
+                                child: _DropLine(),
+                              ),
+                          ],
+                        );
+                      },
                     ),
-                ],
-              );
-            },
+                  ),
+                ),
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: RepaintBoundary(
+                      child: ListenableBuilder(
+                        listenable: _selectionSlideDone,
+                        builder: (context, _) => _selectionSliding
+                            ? _buildSelectionSlide(context, foreground: true)
+                            : const SizedBox.shrink(),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1959,78 +2262,88 @@ class _SidebarState extends State<Sidebar>
     _Group group, {
     bool aside = false,
   }) {
-    return _ThreadRow(
-      thread: thread,
-      status: _statusOf(thread),
-      model: () => _modelOf(thread),
-      height: _rowHeight,
-      stashes: switch ((widget.stashes, thread.id)) {
-        (final stashes?, final session?) => stashes.of(session),
-        _ => const [],
-      },
-      onOpenStash: widget.stashes?.open,
-      pulls: switch ((widget.stashes, thread.id)) {
-        (final stashes?, final session?) => stashes.pulls(session),
-        _ => const [],
-      },
-      onOpenPull: widget.stashes?.openPull,
-      selected:
-          _listSelection.values.contains(thread) ||
-          (!_onPage &&
-              !_listFocus.hasFocus &&
-              _listSelection.values.isEmpty &&
-              identical(thread, _current)),
-      focusedItem: identical(_listSelection.focused, thread),
-      focused: _listFocus.hasFocus,
-      menuTargets: () => _targetsFor(thread),
-      onContextMenu: () => _rowContext(thread),
-      onPinAll: (threads, pinned) => _workspace.setPinnedAll(threads, pinned),
-      onArchiveAll: (threads, archived) =>
-          _workspace.setArchivedAll(threads, archived),
-      onDeleteAll: (threads) => unawaited(_confirmDelete(threads)),
-      dragThreads: () => _targetsFor(thread),
-      drag: widget.drag,
-      // Archived ones are under a heading naming their folder.
-      showProject: group.project == null && group.archivedOf == null,
-      showTime: SidebarTimes.shown.value,
-      projectIcon: switch (_workspace.iconOf(thread.project)) {
-        null when _workspace.workspaceOf(thread.project) != null => Icon(
-          Codicons.folderLibrary,
-          size: 12,
-          color: AppColors.textFaint,
+    final isSlideTarget =
+        _selectionSliding && identical(thread, _selectionThread);
+    return ListenableBuilder(
+      listenable: isSlideTarget ? _selectionSlideDone : _neverNotify,
+      builder: (context, _) => _ThreadRow(
+        thread: thread,
+        status: _statusOf(thread),
+        model: () => _modelOf(thread),
+        height: _rowHeight,
+        stashes: switch ((widget.stashes, thread.id)) {
+          (final stashes?, final session?) => stashes.of(session),
+          _ => const [],
+        },
+        onOpenStash: widget.stashes?.open,
+        pulls: switch ((widget.stashes, thread.id)) {
+          (final stashes?, final session?) => stashes.pulls(session),
+          _ => const [],
+        },
+        onOpenPull: widget.stashes?.openPull,
+        selected:
+            _listSelection.values.contains(thread) ||
+            (!_onPage &&
+                !_listFocus.hasFocus &&
+                _listSelection.values.isEmpty &&
+                identical(thread, _current)),
+        paintSelection:
+            !(_selectionSliding && identical(thread, _selectionThread)),
+        focusedItem: identical(_listSelection.focused, thread),
+        focused: _listFocus.hasFocus,
+        menuTargets: () => _targetsFor(thread),
+        onContextMenu: () => _rowContext(thread),
+        onPinAll: (threads, pinned) => _workspace.setPinnedAll(threads, pinned),
+        onArchiveAll: (threads, archived) =>
+            _workspace.setArchivedAll(threads, archived),
+        onDeleteAll: _delete,
+        dragThreads: () => _targetsFor(thread),
+        drag: widget.drag,
+        // Archived ones are under a heading naming their folder. Cross-project
+        // sub-conversations keep their project label beside the title.
+        showProject:
+            (group.project == null && group.archivedOf == null) ||
+            (aside && _workspace.parentOf(thread)?.project != thread.project),
+        showTime: SidebarTimes.shown.value,
+        projectIcon: switch (_workspace.iconOf(thread.project)) {
+          null when _workspace.workspaceOf(thread.project) != null => Icon(
+            Codicons.folderLibrary,
+            size: 12,
+            color: AppColors.textFaint,
+          ),
+          null => null,
+          final icon => ProjectIconView(
+            icon: icon,
+            library: _workspace.icons,
+            size: 14,
+            color: AppColors.textFaint,
+          ),
+        },
+        renaming: identical(thread, _renaming),
+        onTap: () => _handleRowTap(thread),
+        onRename: () => setState(() => _renaming = thread),
+        onRenamed: (title) {
+          if (title != null) _workspace.rename(thread, title);
+          setState(() => _renaming = null);
+        },
+        onPin: () => _workspace.setPinned(thread, !thread.pinned),
+        onArchive: () => _workspace.setArchived(thread, !thread.archived),
+        onFork: () => unawaited(
+          _workspace.fork(thread).then((forked) {
+            if (forked != null && mounted) _open(forked);
+          }),
         ),
-        null => null,
-        final icon => ProjectIconView(
-          icon: icon,
-          library: _workspace.icons,
-          size: 14,
-          color: AppColors.textFaint,
-        ),
-      },
-      renaming: identical(thread, _renaming),
-      onTap: () => _handleRowTap(thread),
-      onRename: () => setState(() => _renaming = thread),
-      onRenamed: (title) {
-        if (title != null) _workspace.rename(thread, title);
-        setState(() => _renaming = null);
-      },
-      onPin: () => _workspace.setPinned(thread, !thread.pinned),
-      onArchive: () => _workspace.setArchived(thread, !thread.archived),
-      onFork: () => unawaited(
-        _workspace.fork(thread).then((forked) {
-          if (forked != null && mounted) _open(forked);
-        }),
+        onDetach: aside ? () => _workspace.detach(thread) : null,
+        asides: switch (_asides[thread]?.length) {
+          final count? when !aside => (
+            count: count,
+            folded: _workspace.asidesFolded(thread),
+            onToggle: () => _workspace.toggleAsidesFolded(thread),
+          ),
+          _ => null,
+        },
+        onDelete: () => _delete([thread]),
       ),
-      onDetach: aside ? () => _workspace.detach(thread) : null,
-      asides: switch (_asides[thread]?.length) {
-        final count? when !aside => (
-          count: count,
-          folded: _workspace.asidesFolded(thread),
-          onToggle: () => _workspace.toggleAsidesFolded(thread),
-        ),
-        _ => null,
-      },
-      onDelete: () => unawaited(_confirmDelete([thread])),
     );
   }
 
@@ -2112,13 +2425,23 @@ class _SidebarState extends State<Sidebar>
       SidebarMenuItem(
         l10n.sidebarRemoveFromList,
         icon: Icons.visibility_off_outlined,
-        onSelected: () => _workspace.hideProject(project),
+        onSelected: () => showUndoToast(
+          context,
+          l10n.sidebarProjectRemoved(project.name),
+          onUndo: _workspace.hideProjectLater(project),
+          shown: Workspace.deleteDelay,
+        ),
       ),
       if (multi != null)
         SidebarMenuItem(
           l10n.sidebarDeleteWorkspace,
           icon: Icons.delete_outline_rounded,
-          onSelected: () => _workspace.deleteWorkspace(multi),
+          onSelected: () => showUndoToast(
+            context,
+            l10n.sidebarWorkspaceDeleted(multi.name),
+            onUndo: _workspace.deleteWorkspaceLater(multi),
+            shown: Workspace.deleteDelay,
+          ),
         ),
     ];
   }
@@ -2296,6 +2619,7 @@ class _SidebarState extends State<Sidebar>
         (thread) =>
             _threadIndices.containsKey(thread) &&
             !thread.archived &&
+            _workspace.parentOf(thread) == null &&
             (group.pinned || group.project == thread.project),
       );
 
@@ -2325,7 +2649,9 @@ class _SidebarState extends State<Sidebar>
     if (index == null) return null;
     final row = _listRows[index];
     final group = row.group;
-    if (!_takes(group, threads) || row.kind == _ListRowKind.more) return null;
+    if (!_takes(group, threads) || row.kind == _ListRowKind.more || row.aside) {
+      return null;
+    }
     final thread = row.thread;
     if (thread == null) return _Spot(group);
     if (threads.contains(thread)) return null;
@@ -2512,33 +2838,19 @@ class _SidebarState extends State<Sidebar>
         l10n.sidebarDeleteArchived,
         icon: Icons.delete_outline_rounded,
         destructive: true,
-        onSelected: () => unawaited(_confirmDeleteArchived(where: of)),
+        onSelected: () => _deleteArchived(where: of),
       ),
     ];
   }
 
-  Future<void> _confirmDeleteArchived({
-    bool Function(AgentThread thread)? where,
-  }) async {
-    final count = _workspace.threads
-        .where((t) => t.archived && (where ?? _here)(t))
-        .length;
-    if (count == 0) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      // Black, not the theme's: as upstream's dialogs dim the window.
-      barrierColor: const Color(0x99000000),
-      builder: (context) {
-        final l10n = context.l10n;
-        return _ConfirmDialog(
-          title: l10n.sidebarDeleteArchivedTitle,
-          message: l10n.sidebarDeleteArchivedMessage(count),
-          action: l10n.commonDelete,
-        );
-      },
-    );
-    if (!(confirmed ?? false)) return;
-    _workspace.deleteArchived(where: where ?? _here);
+  /// Deletes the archived agents ([where] there is one, those it takes),
+  /// a moment left to undo it.
+  void _deleteArchived({bool Function(AgentThread thread)? where}) {
+    final archived = [
+      for (final thread in _workspace.threads)
+        if (thread.archived && (where ?? _here)(thread)) thread,
+    ];
+    _delete(archived);
     if (_archivedCount == 0) _workspace.showArchived = false;
   }
 
@@ -2571,46 +2883,43 @@ class _SidebarState extends State<Sidebar>
     );
   }
 
-  Future<void> _confirmDelete(List<AgentThread> threads) async {
+  /// Deletes [threads] at once, a moment left to undo it rather than a
+  /// question first (see [Workspace.deleteLater]).
+  void _delete(List<AgentThread> threads) {
     if (threads.isEmpty) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      // Black, not the theme's: as upstream's dialogs dim the window.
-      barrierColor: const Color(0x99000000),
-      builder: (context) {
-        final l10n = context.l10n;
-        final thread = threads.first;
-        final title = thread.localizedTitle(l10n);
-        // Their asides go with them.
-        final asides = {
-          for (final thread in threads) ..._workspace.asidesOf(thread),
-        }.difference(threads.toSet()).length;
-        return _ConfirmDialog(
-          title: threads.length == 1
-              ? l10n.sidebarDeleteAgentTitle
-              : l10n.sidebarDeleteAgentsTitle,
-          message: [
-            threads.length == 1
-                ? thread.kernel.catalog == null
-                      ? l10n.sidebarDeleteAgentMessage(title)
-                      : l10n.sidebarDeleteAgentMessageKernel(
-                          title,
-                          thread.kernel.label,
-                        )
-                : l10n.sidebarDeleteAgentsMessage(threads.length),
-            if (asides > 0) l10n.sidebarDeleteAsidesToo(asides),
-          ].join(' '),
-          action: l10n.commonDelete,
-        );
-      },
+    final l10n = context.l10n;
+    final message = threads.length == 1
+        ? l10n.sidebarAgentDeleted(threads.single.localizedTitle(l10n))
+        : l10n.sidebarAgentsDeleted(threads.length);
+    showUndoToast(
+      context,
+      message,
+      onUndo: _workspace.deleteLater(threads),
+      shown: Workspace.deleteDelay,
     );
-    if (!(confirmed ?? false)) return;
-    if (threads.length == 1) {
-      _workspace.delete(threads.first);
-    } else {
-      _workspace.deleteAll(threads);
-    }
   }
+}
+
+class _SelectionSlideDelegate extends FlowDelegate {
+  _SelectionSlideDelegate({required this.offsetOf, required super.repaint});
+
+  final double Function() offsetOf;
+
+  @override
+  BoxConstraints getConstraintsForChild(int i, BoxConstraints constraints) =>
+      BoxConstraints.tightFor(width: constraints.maxWidth);
+
+  @override
+  void paintChildren(FlowPaintingContext context) {
+    context.paintChild(
+      0,
+      transform: Matrix4.translationValues(0, offsetOf(), 0),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_SelectionSlideDelegate oldDelegate) =>
+      oldDelegate.offsetOf != offsetOf;
 }
 
 class _NewAgentButton extends StatelessWidget {
@@ -3484,6 +3793,7 @@ class _ThreadRow extends StatelessWidget {
     this.pulls = const [],
     this.onOpenPull,
     required this.selected,
+    this.paintSelection = true,
     required this.focusedItem,
     required this.focused,
     required this.drag,
@@ -3527,6 +3837,7 @@ class _ThreadRow extends StatelessWidget {
   final ValueChanged<String>? onOpenPull;
 
   final bool selected;
+  final bool paintSelection;
   final bool focusedItem;
   final bool focused;
 
@@ -3668,6 +3979,7 @@ class _ThreadRow extends StatelessWidget {
       builder: (context, menu) => IdeListRow(
         height: height,
         selected: selected,
+        paintSelection: paintSelection,
         focusedItem: focusedItem,
         focused: focused,
         keepSelectionActive: true,
@@ -3748,7 +4060,7 @@ class _ThreadRow extends StatelessWidget {
     );
     // Dragged out onto the conversations, it shows beside them.
     return ChatDragSource(
-      drag: renaming || onDetach != null ? null : drag,
+      drag: renaming ? null : drag,
       thread: thread,
       threads: dragThreads,
       child: Semantics(selected: selected, child: row),

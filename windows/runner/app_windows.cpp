@@ -586,6 +586,13 @@ void AppWindows::HandleMethodCall(
     result->Success();
     return;
   }
+  if (method == "minimize") {
+    if (id) {
+      Minimize(*id);
+    }
+    result->Success();
+    return;
+  }
   if (method == "setTitle") {
     if (const HWND window = id ? HandleOf(*id) : nullptr) {
       ::SetWindowTextW(window,
@@ -878,6 +885,12 @@ void AppWindows::ClosePendingWindows() {
 void AppWindows::Hide(int64_t view_id) {
   if (const HWND window = HandleOf(view_id)) {
     ::ShowWindow(window, SW_HIDE);
+  }
+}
+
+void AppWindows::Minimize(int64_t view_id) {
+  if (const HWND window = HandleOf(view_id)) {
+    ::ShowWindow(window, SW_MINIMIZE);
   }
 }
 

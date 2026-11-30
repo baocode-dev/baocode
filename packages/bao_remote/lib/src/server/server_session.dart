@@ -50,6 +50,7 @@ class ServerSession {
       heartbeat: millis == null || millis < 100
           ? defaultHeartbeat
           : Duration(milliseconds: millis),
+      tcp: arguments.contains('--tcp') || Platform.isWindows,
     );
   }
 
@@ -59,11 +60,18 @@ class ServerSession {
   /// How often each side says it is there (see [ResumableChannel]).
   static const defaultHeartbeat = Duration(seconds: 5);
 
+  /// How often each side emits a keepalive ACK while the link is completely
+  /// idle (see [ResumableChannel.idleHeartbeat]).
+  static const defaultIdleHeartbeat = Duration(seconds: 30);
+
+  Duration get _idleHeartbeat =>
+      heartbeat == defaultHeartbeat ? defaultIdleHeartbeat : heartbeat;
+
   /// How long a session waits for its first connection.
   static const firstWait = Duration(minutes: 2);
 
   /// What [runBridge] exits with when there is no session to resume.
-  static const goneExitCode = 3;
+  static const goneExitCode = ResumableChannel.goneExitCode;
 
   final String id;
   final String runDirectory;
@@ -158,6 +166,9 @@ class ServerSession {
       if (resume) {
         // A daemon's socket left behind (it was killed): no one's.
         await _deleteSockets();
+        final cause = readGoneCause();
+        stderr.writeln('baocode-server: session gone (cause=$cause)');
+        await stderr.flush().catchError((Object _) {});
         stdout.writeln(ResumableChannel.goneLine);
         await stdout.flush();
         return goneExitCode;
@@ -247,9 +258,12 @@ class ServerSession {
   /// This connection served over stdin and stdout by [serve], as the
   /// session's daemon would; ends with it.
   Future<int> _serveAlone(RemoteServer Function(RpcPeer peer) serve) async {
-    final channel = ResumableChannel(heartbeat: heartbeat);
+    final channel = ResumableChannel(
+      heartbeat: heartbeat,
+      idleHeartbeat: _idleHeartbeat,
+    );
     final peer = RpcPeer(channel.messages, channel.send);
-    final server = serve(peer);
+    final server = serve(peer)..attachChannel(channel);
     unawaited(stdout.done.then((_) {}, onError: (Object _) => channel.close()));
     final gone = channel.attach(
       ChannelLink(
@@ -300,9 +314,192 @@ class ServerSession {
       '${grace.inSeconds}',
       '--heartbeat',
       '${heartbeat.inMilliseconds}',
+      if (tcp) '--tcp',
       ...arguments,
     ], mode: ProcessStartMode.detached);
     return process.pid;
+  }
+
+  /// Reads [portPath] and verifies the loopback daemon is still listening.
+  /// Returns its port and token, or null if missing or dead.
+  Future<({int port, String token})?> _probeTcp() async {
+    final file = File(portPath);
+    if (!file.existsSync()) return null;
+    final parts = file.readAsStringSync().trim().split(' ');
+    if (parts.length != 2) return null;
+    final port = int.tryParse(parts[0]);
+    final token = parts[1];
+    if (port == null || token.isEmpty) return null;
+    try {
+      final probe = await Socket.connect(
+        InternetAddress.loopbackIPv4,
+        port,
+        timeout: const Duration(seconds: 2),
+      );
+      probe.destroy();
+      return (port: port, token: token);
+    } on SocketException {
+      return null;
+    }
+  }
+
+  /// Starts (or resumes) a loopback TCP session daemon for clients connecting
+  /// over SSH dynamic port forwarding (`ssh -D`): emits
+  /// `BAOCODE-TCP <port> <token>` on stdout and idles until stdin closes.
+  ///
+  /// If the client's SOCKS5 forward is refused (e.g. `AllowTcpForwarding no`),
+  /// the client sends `fallback\n` on stdin and this process seamlessly bridges
+  /// stdin/stdout to the local daemon socket over the same SSH connection with
+  /// zero extra sign-ins.
+  Future<int> runTcpSession({
+    required bool resume,
+    required Future<int?> Function() daemon,
+    required RemoteServer Function(RpcPeer peer) serve,
+  }) async {
+    var info = await _probeTcp();
+    if (info == null) {
+      if (resume) {
+        await _deleteSocket(portPath);
+        final cause = readGoneCause();
+        stderr.writeln('baocode-server: session gone (cause=$cause)');
+        await stderr.flush().catchError((Object _) {});
+        stdout.writeln(ResumableChannel.goneLine);
+        await stdout.flush();
+        return goneExitCode;
+      }
+      int? pid;
+      try {
+        pid = await daemon();
+      } on Object catch (error) {
+        stderr.writeln('baocode-server: the session did not start: $error');
+      }
+      if (pid != null) {
+        final deadline = DateTime.now().add(const Duration(seconds: 20));
+        while (info == null && DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          info = await _probeTcp();
+          if (info == null && !_alive(pid)) {
+            info = await _probeTcp();
+            break;
+          }
+        }
+      }
+      if (info == null) {
+        stderr.writeln(
+          'baocode-server: the session did not start (see $logPath); '
+          'serving this connection alone',
+        );
+        return _serveAlone(serve);
+      }
+    }
+
+    stdout.writeln('BAOCODE-TCP ${info.port} ${info.token}');
+    await stdout.flush();
+
+    // Wait quietly for stdin EOF (ssh -D closed) or `fallback\n` to switch
+    // to bridging stdin/stdout into the loopback daemon socket.
+    final fallback = Completer<List<int>?>();
+    final buffered = <int>[];
+    final subscription = stdin.listen(
+      (data) {
+        if (fallback.isCompleted) return;
+        buffered.addAll(data);
+        final newline = buffered.indexOf(10);
+        if (newline < 0) {
+          if (buffered.length > 64) fallback.complete(null);
+          return;
+        }
+        final command = utf8
+            .decode(buffered.sublist(0, newline), allowMalformed: true)
+            .trim();
+        if (command == 'fallback') {
+          fallback.complete(buffered.sublist(newline + 1));
+        } else {
+          fallback.complete(null);
+        }
+      },
+      onDone: () {
+        if (!fallback.isCompleted) fallback.complete(null);
+      },
+      onError: (Object _) {
+        if (!fallback.isCompleted) fallback.complete(null);
+      },
+    );
+    final signals = [
+      for (final signal in hangups)
+        signal.watch().listen((_) {
+          if (!fallback.isCompleted) fallback.complete(null);
+        }),
+    ];
+
+    final trailing = await fallback.future;
+    if (trailing == null) {
+      for (final signal in signals) {
+        await signal.cancel();
+      }
+      await subscription.cancel();
+      return 0;
+    }
+
+    final Socket connected;
+    try {
+      connected = await Socket.connect(
+        InternetAddress.loopbackIPv4,
+        info.port,
+        timeout: const Duration(seconds: 5),
+      );
+    } on SocketException {
+      for (final signal in signals) {
+        await signal.cancel();
+      }
+      await subscription.cancel();
+      return 1;
+    }
+
+    connected.add(utf8.encode('${info.token}\n'));
+    if (trailing.isNotEmpty) connected.add(trailing);
+    final ended = Completer<void>();
+    void end() {
+      if (!ended.isCompleted) ended.complete();
+    }
+
+    unawaited(connected.done.then((_) {}, onError: (Object _) {}));
+    unawaited(stdout.done.then((_) {}, onError: (Object _) => end()));
+    subscription.onData((data) {
+      try {
+        connected.add(data);
+      } on Object {
+        end();
+      }
+    });
+    subscription.onDone(end);
+    subscription.onError((Object _) => end());
+    final output = connected.listen(
+      (data) {
+        try {
+          stdout.add(data);
+        } on Object {
+          end();
+        }
+      },
+      onDone: end,
+      onError: (Object _) => end(),
+    );
+    for (final signal in signals) {
+      signal.onData((_) => end());
+    }
+    await ended.future;
+    for (final signal in signals) {
+      await signal.cancel();
+    }
+    await subscription.cancel();
+    await output.cancel();
+    connected.destroy();
+    await stdout
+        .flush()
+        .timeout(const Duration(seconds: 2), onTimeout: () {})
+        .catchError((Object _) {});
+    return 0;
   }
 
   /// Serves the session on its socket: [serve] answers over the channel's
@@ -313,7 +510,7 @@ class ServerSession {
   Future<bool> runDaemon({
     required RemoteServer Function(RpcPeer peer) serve,
     void Function(String message)? log,
-    Duration silence = const Duration(seconds: 45),
+    Duration silence = const Duration(seconds: 135),
   }) async {
     final say = log ?? (_) {};
     final ServerSocket listener;
@@ -328,22 +525,38 @@ class ServerSession {
     } on _AlreadyServed {
       return true;
     }
-    final channel = ResumableChannel(heartbeat: heartbeat, silence: silence);
+    final channel = ResumableChannel(
+      heartbeat: heartbeat,
+      idleHeartbeat: _idleHeartbeat,
+      silence: silence,
+      onOverflow: (summary) => say('overflow: $summary'),
+    );
     final peer = RpcPeer(channel.messages, channel.send);
-    final server = serve(peer);
+    final server = serve(peer)..attachChannel(channel);
     Socket? current;
     Timer? waiting;
     var ever = false;
+    var graceExpired = false;
+    var terminated = false;
     void wait() {
       waiting?.cancel();
       // Until the first connection, no longer than its start may take:
       // the app gave up on it otherwise.
       final limit = ever || grace < firstWait ? grace : firstWait;
       waiting = Timer(limit, () {
+        graceExpired = true;
         say('no connection for ${limit.inSeconds}s: ending the session');
         channel.close();
       });
     }
+
+    final sigterm = Platform.isWindows
+        ? null
+        : ProcessSignal.sigterm.watch().listen((_) {
+            terminated = true;
+            say('received SIGTERM: ending the session');
+            channel.close();
+          });
 
     wait();
     channel.linkChanges.listen((up) {
@@ -386,6 +599,7 @@ class ServerSession {
       channel.ended,
     ]);
     say('the session ended (${end.name})');
+    await sigterm?.cancel();
     waiting?.cancel();
     await server.shutdown();
     // The last answers (shutdown's) on their way.
@@ -397,7 +611,59 @@ class ServerSession {
     current?.destroy();
     await listener.close();
     await _deleteSocket(tcp ? portPath : _bound);
-    return end == ChannelEnd.closed;
+    return end == ChannelEnd.closed && !graceExpired && !terminated;
+  }
+
+  /// Reads [logPath] (if left behind by a dead daemon) and returns a
+  /// privacy-safe enum describing why the session is gone.
+  String readGoneCause() {
+    final file = File(logPath);
+    if (!file.existsSync()) return 'no_log';
+    try {
+      final length = file.lengthSync();
+      const maxTail = 16 * 1024;
+      final String content;
+      if (length <= maxTail) {
+        content = file.readAsStringSync();
+      } else {
+        final raf = file.openSync();
+        try {
+          raf.setPositionSync(length - maxTail);
+          content = utf8.decode(raf.readSync(maxTail), allowMalformed: true);
+        } finally {
+          raf.closeSync();
+        }
+      }
+      return classifyLog(content);
+    } on Object {
+      return 'log_unreadable';
+    }
+  }
+
+  /// Privacy-safe summary of why a daemon ended, parsed from its session log.
+  static String classifyLog(String? content) {
+    if (content == null) return 'no_log';
+    if (content.contains('the session ended (overflow)')) {
+      final top = RegExp(r'overflow: top=([a-zA-Z0-9_$/-]+)')
+          .firstMatch(content)
+          ?.group(1);
+      return switch (top) {
+        'process/output' => 'overflow_process',
+        'stream/data' => 'overflow_stream',
+        'tcp/data' => 'overflow_tcp',
+        'pty/output' => 'overflow_pty',
+        'rpc/result' || 'rpc/error' => 'overflow_rpc',
+        _ => 'overflow',
+      };
+    }
+    if (content.contains('the session ended (mismatch)')) return 'mismatch';
+    if (content.contains('no connection for ')) return 'grace_timeout';
+    if (content.contains('received SIGTERM')) return 'sigterm';
+    if (content.contains('uncaught:')) return 'uncaught';
+    if (content.contains('the session ended (closed)')) return 'closed';
+    if (content.contains('connection lost')) return 'killed_while_unlinked';
+    if (content.contains('connected')) return 'killed_while_linked';
+    return 'log_other';
   }
 
   static String _token() {
@@ -486,11 +752,18 @@ class ServerSession {
         }
       }
     }
-    await file.parent.create(recursive: true);
+    if (!Platform.isWindows) {
+      await _prepareFolder(portPath);
+    } else {
+      await file.parent.create(recursive: true);
+    }
     final listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     // Written whole, then put in place: never read half.
     final partial = File('$portPath.${_token().substring(0, 8)}');
     await partial.writeAsString('${listener.port} $token', flush: true);
+    if (!Platform.isWindows) {
+      await Process.run('chmod', ['600', partial.path]);
+    }
     await partial.rename(portPath);
     return listener;
   }
