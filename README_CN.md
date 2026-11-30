@@ -127,6 +127,14 @@ dart run tool/build_remote_server.dart    # SSH 远程服务端，用于 Linux�
 
 欢迎提交 Issue 和 Pull Request。改动请先在 Issue 里讨论；太大的 PR、未经讨论的 PR，不会被接受。详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
+## 代码签名政策（Code signing policy）
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **提交者与审查者（Committers and reviewers）：** [baocode-dev Owners](https://github.com/orgs/baocode-dev/people?query=role%3Aowner)（`@leookun`、`@kun6687`）
+- **审批者（Approvers）：** [baocode-dev Owners](https://github.com/orgs/baocode-dev/people?query=role%3Aowner)（`@leookun`、`@kun6687`）
+- **隐私政策：** 除非用户或安装、操作本程序的人员明确请求，本程序不会向任何其他网络系统传输信息。关于用户自行配置的 AI 模型服务商与可选网络功能，详见完整的[代码签名政策](https://baocode.dev/zh/code-signing)、[浏览器扩展隐私说明](https://baocode.dev/zh/browser-privacy)与[移动端隐私说明](https://baocode.dev/zh/mobile-privacy)。
+
 ## 许可证
 
 BaoCode 使用 [GNU General Public License v3.0](LICENSE)（GPL-3.0-only）许可证。[packages/](packages) 中的编辑器和终端相关包（bao_editor、bao_xterm、bao_pty）使用 MIT 许可证。第三方组件保留其自身许可证，具体文件位于对应源码旁。

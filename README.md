@@ -127,6 +127,14 @@ Releases are built and published by CI when a `v*` tag is pushed; versions, sign
 
 Issues and pull requests are welcome. Discuss a change in an issue before you write it; large pull requests, and pull requests for changes not discussed first, are not accepted. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Committers and reviewers:** [baocode-dev Owners](https://github.com/orgs/baocode-dev/people?query=role%3Aowner) (`@leookun`, `@kun6687`)
+- **Approvers:** [baocode-dev Owners](https://github.com/orgs/baocode-dev/people?query=role%3Aowner) (`@leookun`, `@kun6687`)
+- **Privacy policy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. See the full [Code signing policy](https://baocode.dev/code-signing), [Extension privacy](https://baocode.dev/browser-privacy), and [Mobile privacy](https://baocode.dev/mobile-privacy) pages for details on user-configured AI model providers and optional services.
+
 ## License
 
 BaoCode is licensed under the [GNU General Public License v3.0](LICENSE)
