@@ -1,4 +1,5 @@
 import 'acp_connection.dart';
+import 'agy_quota.dart';
 
 /// Google's Antigravity CLI (`agy`) as BaoCode runs it: installed from
 /// Google's own release feed, its conversations kept in a folder of
@@ -40,6 +41,16 @@ abstract interface class AgyRuntime {
   /// The signed-in account identifier (email) as last observed by [models],
   /// or `null` when unknown or signed out.
   String? get signedInAccount;
+
+  /// The last successfully fetched model quota snapshot cached in memory or on
+  /// disk, or `null` when none has been fetched (or after sign-out).
+  AgyQuota? get cachedQuota;
+
+  /// Fetches model quotas via `agy --print /usage --output-format json`.
+  /// Returns the cached snapshot when fresh unless [refresh] is `true`.
+  /// Throws [AgyUnavailable] on failure (with [AgyUnavailable.signIn] when not
+  /// signed in).
+  Future<AgyQuota> quota({bool refresh = false});
 
   /// Signs in with a Google account in the browser (ACP `authenticate`);
   /// completes once signed in. Given up once [cancel] completes.

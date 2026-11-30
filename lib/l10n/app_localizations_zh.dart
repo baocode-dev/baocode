@@ -6971,6 +6971,22 @@ class AppLocalizationsZh extends AppLocalizations {
   String get agyNotSignedIn => '未登录';
 
   @override
+  String get agyQuotaTitle => '套餐用量';
+
+  @override
+  String get agyQuotaHowWeCheck => '我们怎么查询的用量？';
+
+  @override
+  String get agyQuotaHowWeCheckDetail =>
+      'BaoCode 通过运行官方未修改的 Antigravity CLI 命令查询配额。该命令只执行 CLI 内置的本地 /usage 指令，不触发模型推理、不消耗 token；不会读取系统钥匙串或提取 OAuth 令牌，也不调用未公开的内部接口。查询结果会缓存在本地，仅在你点击刷新或打开上下文窗口面板时按需更新，不做后台轮询。';
+
+  @override
+  String get agyQuotaNotChecked => '尚未查询额度，点击刷新获取当前用量。';
+
+  @override
+  String get agyQuotaChecking => '正在获取额度…';
+
+  @override
   String agyRemoteInstallTitle(String host) {
     return '在 $host 上安装 Antigravity CLI';
   }

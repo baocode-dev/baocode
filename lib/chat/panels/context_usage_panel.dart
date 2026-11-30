@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../chat/widgets/hover_builder.dart';
 import '../../ide/ide_hover.dart';
+import '../../ide/ide_spinning.dart';
 import '../../kernel/kernel_types.dart';
 import '../../keybindings/chat_keybindings.dart';
 import '../../l10n/l10n.dart';
@@ -31,11 +32,13 @@ class ContextUsagePanel extends StatefulWidget {
     required this.usage,
     required this.onClose,
     this.stats,
+    this.onRefreshUsage,
   });
 
   final ContextUsage usage;
   final UsageStats? stats;
   final VoidCallback onClose;
+  final VoidCallback? onRefreshUsage;
 
   static String _format(int tokens) => tokens >= 1000000
       ? '${(tokens / 1000000).toStringAsFixed(1)}M'
@@ -442,7 +445,7 @@ class _ContextUsagePanelState extends State<ContextUsagePanel>
               const SizedBox(height: 12),
               Divider(height: 1, color: AppColors.partBorder),
               const SizedBox(height: 10),
-              _PlanUsage(stats: stats),
+              _PlanUsage(stats: stats, onRefresh: widget.onRefreshUsage),
             ],
           ],
         ),
@@ -634,27 +637,46 @@ class _PromptCacheMeter extends StatelessWidget {
 
 /// The account's limits, one row each, and what the session cost.
 class _PlanUsage extends StatelessWidget {
-  const _PlanUsage({required this.stats});
+  const _PlanUsage({required this.stats, this.onRefresh});
 
   final UsageStats stats;
+  final VoidCallback? onRefresh;
 
   @override
   Widget build(BuildContext context) {
+    final checking = stats.limitsState == LimitsState.checking;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
           children: [
-            Expanded(
-              child: Text(
-                context.l10n.usagePlanUsage,
-                style: TextStyle(
-                  color: AppColors.text,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                ),
+            Text(
+              context.l10n.usagePlanUsage,
+              style: TextStyle(
+                color: AppColors.text,
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
               ),
             ),
+            if (onRefresh case final refresh?) ...[
+              const SizedBox(width: 4),
+              IdeActionButton(
+                icon: Codicons.refresh,
+                iconSize: 13,
+                iconWidget: checking
+                    ? IdeSpinning(
+                        Icon(
+                          Codicons.sync,
+                          size: 13,
+                          color: AppColors.textFaint,
+                        ),
+                      )
+                    : null,
+                tooltip: context.l10n.modelsRefreshQuota,
+                onPressed: checking ? null : refresh,
+              ),
+            ],
+            const Spacer(),
             if (stats.costUsd case final cost?)
               _Stat(
                 label: context.l10n.usageThisSession,

@@ -530,9 +530,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// Asks for the account's limits now (see [ReportsUsage.refreshUsage]);
   /// done once they came.
-  Future<void> refreshUsage() async {
+  Future<void> refreshUsage({bool force = false}) async {
     if (_kernel case final ReportsUsage kernel) {
-      await kernel.refreshUsage();
+      await kernel.refreshUsage(force: force);
     }
   }
 

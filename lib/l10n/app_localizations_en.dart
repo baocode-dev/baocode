@@ -7393,6 +7393,23 @@ class AppLocalizationsEn extends AppLocalizations {
   String get agyNotSignedIn => 'Not signed in';
 
   @override
+  String get agyQuotaTitle => 'Plan usage';
+
+  @override
+  String get agyQuotaHowWeCheck => 'How do we check usage?';
+
+  @override
+  String get agyQuotaHowWeCheckDetail =>
+      'BaoCode runs the official unmodified Antigravity CLI command to fetch your quota. It executes the CLI\'s built-in local /usage command with zero model calls or token cost, never reads your keychain or extracts OAuth tokens, and never calls undocumented internal APIs. Results are cached locally and refreshed only on demand when you click Refresh or open the context panel—no background polling.';
+
+  @override
+  String get agyQuotaNotChecked =>
+      'Quota has not been checked yet. Click Refresh to fetch.';
+
+  @override
+  String get agyQuotaChecking => 'Checking quota…';
+
+  @override
   String agyRemoteInstallTitle(String host) {
     return 'Install Antigravity CLI on $host';
   }

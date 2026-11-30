@@ -254,7 +254,8 @@ abstract interface class ReportsUsage {
 
   /// Asks for the account's usage now, rather than wait for a reply to
   /// report it; the limits come as [StatsReported], in every session.
-  Future<void> refreshUsage();
+  /// When [force] is `true`, bypasses any freshness cooldown.
+  Future<void> refreshUsage({bool force = false});
 }
 
 /// Tells when the account's usage limit, hit, resets: the agent stopped

@@ -1819,6 +1819,8 @@ class _ChatScreenState extends State<ChatScreen>
               usage: usage,
               stats: _session.stats,
               onClose: _toggleContextPanel,
+              onRefreshUsage: () =>
+                  unawaited(_session.refreshUsage(force: true)),
             ),
             _ => null,
           },

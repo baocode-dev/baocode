@@ -29,7 +29,8 @@ import '../../usage/claude_usage_meter.dart';
 import '../../usage/usage_ledger.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
 import '../agent_kernel.dart';
-import '../antigravity/agy_runtime.dart' show agyLocalBrainDir;
+import '../antigravity/agy_runtime.dart'
+    show AgyQuota, AgyRuntime, agyLocalBrainDir, agyLocalQuotaUpdates;
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
 import '../kernel_event.dart';
@@ -2749,8 +2750,61 @@ class ClaudeCodeKernel
     }
   }
 
+  static List<RateLimitWindow> _agyLimits = const [];
+  static LimitsState _agyLimitsState = LimitsState.idle;
+  static Future<void>? _fetchingAgyUsage;
+  static StreamSubscription<AgyQuota?>? _agyQuotaSub;
+
+  static void _ensureAgyQuotaSubscription() {
+    _agyQuotaSub ??= agyLocalQuotaUpdates.listen((quota) {
+      _agyLimits = quota == null ? const [] : agyQuotaToLimits(quota);
+      _agyLimitsState = LimitsState.idle;
+      _reportAll();
+    });
+  }
+
+  /// Converts an [AgyQuota] snapshot from `agy --print /usage --output-format json`
+  /// into [RateLimitWindow] rows for the context usage panel.
+  @visibleForTesting
+  static List<RateLimitWindow> agyQuotaToLimits(AgyQuota quota) {
+    String shortGroup(String name) => switch (name.toLowerCase().trim()) {
+      'gemini models' => 'Gemini',
+      'claude and gpt models' => 'Claude & GPT',
+      _ => name.trim(),
+    };
+    String shortWindow(String window, String fallback) =>
+        switch (window.toLowerCase().trim()) {
+          '5h' || 'five_hour' => '5-hour',
+          'weekly' || '7d' => 'Weekly',
+          'daily' || '24h' || '1d' => 'Daily',
+          final other when other.isNotEmpty => other,
+          _ => fallback,
+        };
+    return [
+      for (final group in quota.groups)
+        for (final bucket in group.buckets)
+          RateLimitWindow(
+            '${shortGroup(group.name)} · ${shortWindow(bucket.window, bucket.name)}',
+            bucket.usedFraction,
+            resetsAt: bucket.resetTime?.toLocal(),
+          ),
+    ];
+  }
+
+  static List<RateLimitWindow> get _currentAgyLimits {
+    _ensureAgyQuotaSubscription();
+    if (_agyLimits.isEmpty) {
+      final cached = AgyRuntime.local.cachedQuota;
+      if (cached != null && cached.isNotEmpty) {
+        _agyLimits = agyQuotaToLimits(cached);
+      }
+    }
+    return _agyLimits;
+  }
+
   @override
-  List<RateLimitWindow> get accountLimits => _onAgy ? const [] : _limits;
+  List<RateLimitWindow> get accountLimits =>
+      _onAgy ? _currentAgyLimits : _limits;
 
   // The account's usage, asked for (as `/usage` does): no more than once in
   // [_usageFresh], and one request at a time for all sessions.
@@ -2759,6 +2813,7 @@ class ClaudeCodeKernel
   static LimitsState _limitsState = LimitsState.idle;
   static String? _limitsOffBy;
   static const _usageFresh = Duration(seconds: 30);
+  static const _agyUsageFresh = Duration(seconds: 60);
 
   /// How often, and how far apart, the usage is asked for while Claude
   /// Code has none to give: its own fetch of it may still be under way.
@@ -2774,22 +2829,66 @@ class ClaudeCodeKernel
     _usageFetchedAt = null;
     _limitsState = LimitsState.idle;
     _limitsOffBy = null;
+    _agyLimits = const [];
+    _agyLimitsState = LimitsState.idle;
   }
 
   @override
-  Future<void> refreshUsage() {
-    // Antigravity ACP has no official quota API.
+  Future<void> refreshUsage({bool force = false}) {
     if (_onAgy) {
-      _reportStats();
-      return Future.value();
+      return _refreshAgyUsage(force: force);
     }
-    if (_usageFetchedAt case final at?
-        when DateTime.now().difference(at) < _usageFresh) {
+    if (!force &&
+        _usageFetchedAt != null &&
+        DateTime.now().difference(_usageFetchedAt!) < _usageFresh) {
       return Future.value();
     }
     return _fetchingUsage ??= _fetchUsage().whenComplete(
       () => _fetchingUsage = null,
     );
+  }
+
+  Future<void> _refreshAgyUsage({bool force = false}) {
+    _ensureAgyQuotaSubscription();
+    final cached = AgyRuntime.local.cachedQuota;
+    if (cached != null && cached.isNotEmpty) {
+      final converted = agyQuotaToLimits(cached);
+      if (_agyLimits.isEmpty) _agyLimits = converted;
+      if (!force &&
+          DateTime.now().difference(cached.fetchedAt) < _agyUsageFresh) {
+        _agyLimits = converted;
+        _setAgyLimitsState(LimitsState.idle);
+        _reportStats();
+        return Future.value();
+      }
+    }
+    _reportStats();
+    return _fetchingAgyUsage ??= _fetchAgyUsage(force: force)
+        .whenComplete(() => _fetchingAgyUsage = null);
+  }
+
+  Future<void> _fetchAgyUsage({required bool force}) async {
+    _setAgyLimitsState(LimitsState.checking);
+    try {
+      final fetched = await AgyRuntime.local.quota(refresh: force);
+      _agyLimits = agyQuotaToLimits(fetched);
+      _agyLimitsState = _agyLimits.isEmpty
+          ? LimitsState.unavailable
+          : LimitsState.idle;
+      _reportAll();
+    } on Exception {
+      // Keep any previously cached limits when a refresh fails; only report
+      // unavailable when nothing is known yet.
+      _setAgyLimitsState(
+        _agyLimits.isEmpty ? LimitsState.unavailable : LimitsState.idle,
+      );
+    }
+  }
+
+  static void _setAgyLimitsState(LimitsState state) {
+    if (_agyLimitsState == state) return;
+    _agyLimitsState = state;
+    _reportAll();
   }
 
   Future<void> _fetchUsage() async {
@@ -2893,8 +2992,8 @@ class ClaudeCodeKernel
       nextSeq,
       UsageStats(
         costUsd: _cost,
-        limits: _onAgy ? const [] : _limits,
-        limitsState: _onAgy ? LimitsState.idle : _limitsState,
+        limits: _onAgy ? _currentAgyLimits : _limits,
+        limitsState: _onAgy ? _agyLimitsState : _limitsState,
         limitsOffBy: _onAgy ? null : _limitsOffBy,
         cache: switch (_requests[_lastRequest]) {
           final last? when _cachingModels.contains(_lastModel) => PromptCache(

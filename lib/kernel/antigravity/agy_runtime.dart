@@ -9,11 +9,16 @@ export 'package:bao_remote/acp.dart'
         AgyAccountCache,
         AgyModel,
         AgyModelsCache,
+        AgyQuota,
+        AgyQuotaBucket,
+        AgyQuotaCache,
+        AgyQuotaGroup,
         AgyUnavailable,
         agyEfforts,
         agyHello,
         parseAgyAccountFromLog,
-        parseAgyModels;
+        parseAgyModels,
+        parseAgyUsageOutput;
 
 /// Google's Antigravity CLI (`agy`) as BaoCode runs it: extends the pure-Dart
 /// [acp.AgyRuntime] interface with this machine's [local] singleton.
@@ -29,3 +34,7 @@ abstract interface class AgyRuntime implements acp.AgyRuntime {
 /// The local Antigravity `brain/` directory, where native swarm state lives;
 /// null on platforms without a local runtime.
 String? agyLocalBrainDir() => platform.localAgyBrainDir();
+
+/// Broadcast stream emitting updated local Antigravity quotas (or `null` after
+/// sign-out), so open context panels and settings stay in sync.
+Stream<acp.AgyQuota?> get agyLocalQuotaUpdates => platform.localAgyQuotaUpdates;
