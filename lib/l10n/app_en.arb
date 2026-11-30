@@ -7176,6 +7176,11 @@
       }
     }
   },
+  "generalSettingsComposerSendShortcut": "Send message",
+  "generalSettingsComposerSendShortcutDescription": "Choose which key sends a message in the chat input.",
+  "generalSettingsComposerSendEnter": "Enter",
+  "generalSettingsComposerSendCtrlEnter": "Ctrl+Enter",
+  "generalSettingsComposerSendCmdEnter": "⌘Enter",
   "generalSettingsComposerPolish": "Enhance Prompt button",
   "generalSettingsComposerPolishDescription": "A button in the message box that has the auxiliary model make what you wrote a clearer, more specific prompt before you send it",
   "generalSettingsLiveTurnStats": "Live Speed and Time",

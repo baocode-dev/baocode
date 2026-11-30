@@ -9554,6 +9554,22 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get generalSettingsComposerSendShortcut => '发送消息';
+
+  @override
+  String get generalSettingsComposerSendShortcutDescription =>
+      '选择在聊天输入框中用于发送消息的按键。';
+
+  @override
+  String get generalSettingsComposerSendEnter => 'Enter';
+
+  @override
+  String get generalSettingsComposerSendCtrlEnter => 'Ctrl+Enter';
+
+  @override
+  String get generalSettingsComposerSendCmdEnter => '⌘Enter';
+
+  @override
   String get generalSettingsComposerPolish => '提示词增强按钮';
 
   @override

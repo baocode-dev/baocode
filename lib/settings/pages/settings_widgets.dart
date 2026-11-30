@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../base/smooth_scroll.dart';
 import '../../chat/chat_width.dart';
+import '../../chat/widgets/hover_builder.dart';
 import '../../chat/widgets/scroll_edge_fade.dart';
 import '../../ide/ide_step_slider.dart';
 import '../../ide/ide_switch.dart';
@@ -694,5 +695,93 @@ class SettingsButtons extends StatelessWidget {
         child,
       ],
     ],
+  );
+}
+
+/// One of a few [options] in a pill track, as a row's control.
+class SettingsSegmented<T> extends StatelessWidget {
+  const SettingsSegmented({
+    super.key,
+    required this.value,
+    required this.options,
+    required this.onChanged,
+  });
+
+  final T value;
+  final List<({T value, String label})> options;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.all(2),
+    decoration: BoxDecoration(
+      color: AppColors.code,
+      borderRadius: BorderRadius.circular(999),
+      border: Border.all(color: SettingsColors.stroke),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final option in options)
+          _SettingsSegment(
+            label: option.label,
+            selected: option.value == value,
+            onTap: () {
+              if (option.value != value) onChanged(option.value);
+            },
+          ),
+      ],
+    ),
+  );
+}
+
+class _SettingsSegment extends StatelessWidget {
+  const _SettingsSegment({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    selected: selected,
+    label: label,
+    child: HoverBuilder(
+      cursor: SystemMouseCursors.click,
+      builder: (context, hovered) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          decoration: BoxDecoration(
+            color: selected
+                ? Color.alphaBlend(SettingsColors.hover, SettingsColors.card)
+                : hovered
+                ? SettingsColors.hover
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: selected ? SettingsColors.stroke : Colors.transparent,
+            ),
+          ),
+          child: Text(
+            label,
+            style: SettingsText.description.copyWith(
+              color: selected
+                  ? SettingsColors.textPrimary
+                  : SettingsColors.textSecondary,
+              fontWeight: selected ? FontWeight.w500 : FontWeight.normal,
+              height: 1.2,
+            ),
+          ),
+        ),
+      ),
+    ),
   );
 }

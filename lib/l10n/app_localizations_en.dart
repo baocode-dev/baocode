@@ -10093,6 +10093,22 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get generalSettingsComposerSendShortcut => 'Send message';
+
+  @override
+  String get generalSettingsComposerSendShortcutDescription =>
+      'Choose which key sends a message in the chat input.';
+
+  @override
+  String get generalSettingsComposerSendEnter => 'Enter';
+
+  @override
+  String get generalSettingsComposerSendCtrlEnter => 'Ctrl+Enter';
+
+  @override
+  String get generalSettingsComposerSendCmdEnter => '⌘Enter';
+
+  @override
   String get generalSettingsComposerPolish => 'Enhance Prompt button';
 
   @override

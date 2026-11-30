@@ -92,6 +92,11 @@ void main() {
 
     expect(mac(ChatCommandIds.submit), 'Enter');
     expect(windows(ChatCommandIds.submit), 'Enter');
+    service.composerSendShortcut = ComposerSendShortcut.ctrlEnter;
+    expect(mac(ChatCommandIds.submit), '⌘Enter');
+    expect(windows(ChatCommandIds.submit), 'Ctrl+Enter');
+    expect(linux(ChatCommandIds.submit), 'Ctrl+Enter');
+    service.composerSendShortcut = ComposerSendShortcut.enter;
     expect(mac(ChatCommandIds.cancelEdit), 'Escape');
     expect(mac(ChatCommandIds.showPreviousPrompt), '↑');
     expect(linux(ChatCommandIds.showNextPrompt), 'DownArrow');
