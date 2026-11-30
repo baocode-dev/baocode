@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../chat/floating/floating_layer.dart';
@@ -15,16 +17,39 @@ import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/workspace.dart';
 import 'sidebar.dart' show StatusIndicator, relativeTime;
 
-/// How long an idle thread completed in this run stays in "Recently completed".
+/// How long an idle thread completed in this run gets the live-completion boost.
 const sidebarAttentionRecentWindow = Duration(hours: 2);
 
-/// Cold-start fallback window when no thread has completed yet in this run.
+/// Window for idle unpinned threads to appear based on their last update time.
 const sidebarAttentionColdStartWindow = Duration(hours: 24);
 
-/// Maximum number of entries in "Recently completed".
+/// Maximum number of non-active (pinned-idle / recently completed) entries.
 const sidebarAttentionMaxRecent = 8;
 
-/// Which bucket an entry falls into inside the attention popover.
+/// Recency half-life used by the attention ranking formula.
+const _recencyHalfLifeMinutes = 30.0;
+
+/// Maximum recency points added to a conversation's rank score.
+const _maxRecencyScore = 120.0;
+
+/// Base scores by conversation state.
+///
+/// The gaps guarantee that any conversation blocked on user input always ranks
+/// above non-blocking states, while allowing pinned running/completed threads
+/// to rise naturally above older unpinned threads.
+const _baseNeedsInput = 1200.0;
+const _baseUnread = 700.0;
+const _baseRunning = 550.0;
+const _baseRunCompleted = 260.0;
+const _baseRecentIdle = 120.0;
+const _basePinnedIdle = 40.0;
+
+/// Additive focus boosts.
+const _boostPinnedThread = 220.0;
+const _boostPinnedProject = 40.0;
+const _boostPendingDiff = 30.0;
+
+/// Which category an entry falls into inside the attention popover.
 enum AttentionBucket {
   /// Waiting on the user: approval, question, or a plan to start.
   needsInput,
@@ -32,12 +57,18 @@ enum AttentionBucket {
   /// Finished unseen since the user last looked.
   unread,
 
-  /// Recently completed and already idle.
+  /// Actively streaming or running background tasks.
+  running,
+
+  /// Pinned by the user and currently idle.
+  pinned,
+
+  /// Recently completed or active and currently idle.
   recentCompleted,
 }
 
-/// Specific reason shown on the row's subtitle.
-enum AttentionReason { approval, question, plan, unread, completed }
+/// Specific reason shown on the row's subtitle badge.
+enum AttentionReason { approval, question, plan, unread, running, completed }
 
 @immutable
 class AttentionEntry {
@@ -46,56 +77,80 @@ class AttentionEntry {
     required this.bucket,
     required this.reason,
     required this.at,
+    required this.score,
+    required this.pinned,
   });
 
   final AgentThread thread;
   final AttentionBucket bucket;
   final AttentionReason reason;
   final DateTime at;
+  final double score;
+  final bool pinned;
+
+  bool get isActive =>
+      bucket == AttentionBucket.needsInput ||
+      bucket == AttentionBucket.unread ||
+      bucket == AttentionBucket.running;
 }
 
 /// The snapshot rendered by the bell button and its popover.
 @immutable
 class SidebarAttentionSnapshot {
-  const SidebarAttentionSnapshot({
-    required this.needsAttention,
-    required this.recentCompleted,
-  });
+  const SidebarAttentionSnapshot({required this.entries});
 
-  /// P0 ([AttentionBucket.needsInput]) followed by P1 ([AttentionBucket.unread]).
-  final List<AttentionEntry> needsAttention;
+  /// All selected conversations in descending rank order.
+  final List<AttentionEntry> entries;
 
-  /// Idle threads recently completed, capped at [sidebarAttentionMaxRecent].
-  final List<AttentionEntry> recentCompleted;
-
-  bool get isEmpty => needsAttention.isEmpty && recentCompleted.isEmpty;
+  bool get isEmpty => entries.isEmpty;
 
   bool get hasUnread =>
-      needsAttention.any((entry) => entry.bucket == AttentionBucket.unread);
+      entries.any((entry) => entry.bucket == AttentionBucket.unread);
 
   /// The badge dot on the bell button: amber when any conversation waits on
   /// the user, accent when any is unread, null otherwise. Intentionally
   /// includes conversations currently visible on screen.
   ThreadStatus? get badge =>
-      needsAttention.any((entry) => entry.bucket == AttentionBucket.needsInput)
+      entries.any((entry) => entry.bucket == AttentionBucket.needsInput)
       ? ThreadStatus.needsInput
       : hasUnread
       ? ThreadStatus.unread
       : null;
 }
 
-/// Collects and orders conversations for the sidebar attention popover across
-/// all hosts (local + SSH). Each conversation appears at most once, in its
-/// highest-priority bucket.
+double _recencyScore(DateTime at, DateTime clock) {
+  final ageMinutes = math.max(0.0, clock.difference(at).inSeconds / 60.0);
+  return _maxRecencyScore / (1.0 + ageMinutes / _recencyHalfLifeMinutes);
+}
+
+int _compareEntries(AttentionEntry a, AttentionEntry b) {
+  final byScore = b.score.compareTo(a.score);
+  if (byScore != 0) return byScore;
+  return b.at.compareTo(a.at);
+}
+
+/// Collects and ranks conversations for the sidebar attention popover across
+/// all hosts (local + SSH).
+///
+/// Ranking combines three signals:
+/// - **State base weight**: `needsInput` (1200) > `unread` (700) >
+///   `running` (550) > live-completed within 2h (260) > recent idle within
+///   24h (120) > older pinned idle (40).
+/// - **Focus boosts**: pinned thread (+220), pinned project (+40), pending
+///   code diff (+30).
+/// - **Smooth recency decay**: `120 / (1 + ageMinutes / 30)` (30-minute
+///   half-life).
+///
+/// Active items (`needsInput`, `unread`, `running`) are always kept; idle
+/// candidates (pinned or recent) are capped at [sidebarAttentionMaxRecent],
+/// and the combined list is ordered by descending score.
 SidebarAttentionSnapshot collectSidebarAttention(
   Workspace workspace, {
   DateTime? now,
 }) {
   final clock = now ?? DateTime.now();
-  final needsInput = <AttentionEntry>[];
-  final unread = <AttentionEntry>[];
-  final runCompleted = <AttentionEntry>[];
-  final idleCandidates = <AgentThread>[];
+  final active = <AttentionEntry>[];
+  final passive = <AttentionEntry>[];
 
   for (final thread in workspace.threads) {
     if (thread.archived ||
@@ -105,72 +160,87 @@ SidebarAttentionSnapshot collectSidebarAttention(
       continue;
     }
 
+    final pinned = thread.pinned;
+    final boosts =
+        (pinned ? _boostPinnedThread : 0.0) +
+        (workspace.isPinnedProject(thread.project)
+            ? _boostPinnedProject
+            : 0.0) +
+        (thread.diff != null ? _boostPendingDiff : 0.0);
+
     switch (thread.shownStatus) {
       case ThreadStatus.needsInput:
-        needsInput.add(
+        final at = thread.needsInputSince ?? thread.updatedAt;
+        active.add(
           AttentionEntry(
             thread: thread,
             bucket: AttentionBucket.needsInput,
             reason: _needsInputReason(thread),
-            at: thread.needsInputSince ?? thread.updatedAt,
+            at: at,
+            score: _baseNeedsInput + boosts + _recencyScore(at, clock),
+            pinned: pinned,
           ),
         );
       case ThreadStatus.unread:
-        unread.add(
+        final at = thread.lastCompletedAt ?? thread.updatedAt;
+        active.add(
           AttentionEntry(
             thread: thread,
             bucket: AttentionBucket.unread,
             reason: AttentionReason.unread,
-            at: thread.lastCompletedAt ?? thread.updatedAt,
+            at: at,
+            score: _baseUnread + boosts + _recencyScore(at, clock),
+            pinned: pinned,
+          ),
+        );
+      case ThreadStatus.running:
+        final at = thread.runningSince ?? thread.updatedAt;
+        active.add(
+          AttentionEntry(
+            thread: thread,
+            bucket: AttentionBucket.running,
+            reason: AttentionReason.running,
+            at: at,
+            score: _baseRunning + boosts + _recencyScore(at, clock),
+            pinned: pinned,
           ),
         );
       case ThreadStatus.idle:
-        idleCandidates.add(thread);
         final completedAt = thread.lastCompletedAt;
-        if (completedAt != null &&
-            clock.difference(completedAt) <= sidebarAttentionRecentWindow) {
-          runCompleted.add(
-            AttentionEntry(
-              thread: thread,
-              bucket: AttentionBucket.recentCompleted,
-              reason: AttentionReason.completed,
-              at: completedAt,
-            ),
-          );
-        }
-      case ThreadStatus.running:
-        break;
+        final isLiveCompleted =
+            completedAt != null &&
+            clock.difference(completedAt) <= sidebarAttentionRecentWindow;
+        final isRecent =
+            clock.difference(thread.updatedAt) <=
+            sidebarAttentionColdStartWindow;
+        if (!isLiveCompleted && !isRecent && !pinned) continue;
+
+        final at = isLiveCompleted ? completedAt : thread.updatedAt;
+        final base = isLiveCompleted
+            ? _baseRunCompleted
+            : isRecent
+            ? _baseRecentIdle
+            : _basePinnedIdle;
+        passive.add(
+          AttentionEntry(
+            thread: thread,
+            bucket: pinned
+                ? AttentionBucket.pinned
+                : AttentionBucket.recentCompleted,
+            reason: AttentionReason.completed,
+            at: at,
+            score: base + boosts + _recencyScore(at, clock),
+            pinned: pinned,
+          ),
+        );
     }
   }
 
-  int newestFirst(AttentionEntry a, AttentionEntry b) => b.at.compareTo(a.at);
-  needsInput.sort(newestFirst);
-  unread.sort(newestFirst);
+  passive.sort(_compareEntries);
+  final combined = [...active, ...passive.take(sidebarAttentionMaxRecent)]
+    ..sort(_compareEntries);
 
-  final List<AttentionEntry> recent;
-  if (runCompleted.isNotEmpty) {
-    runCompleted.sort(newestFirst);
-    recent = runCompleted.take(sidebarAttentionMaxRecent).toList();
-  } else {
-    // Cold-start fallback before any turn completes in this run.
-    final fallback = <AttentionEntry>[
-      for (final thread in idleCandidates)
-        if (clock.difference(thread.updatedAt) <=
-            sidebarAttentionColdStartWindow)
-          AttentionEntry(
-            thread: thread,
-            bucket: AttentionBucket.recentCompleted,
-            reason: AttentionReason.completed,
-            at: thread.updatedAt,
-          ),
-    ]..sort(newestFirst);
-    recent = fallback.take(sidebarAttentionMaxRecent).toList();
-  }
-
-  return SidebarAttentionSnapshot(
-    needsAttention: [...needsInput, ...unread],
-    recentCompleted: recent,
-  );
+  return SidebarAttentionSnapshot(entries: combined);
 }
 
 AttentionReason _needsInputReason(AgentThread thread) {
@@ -185,7 +255,8 @@ AttentionReason _needsInputReason(AgentThread thread) {
 const sidebarAttentionButtonKey = Key('sidebar-attention-button');
 
 /// Bell button in the sidebar heading with a status dot badge and a popover
-/// listing conversations needing attention and recently completed.
+/// listing ranked conversations needing attention, running, pinned, or
+/// recently completed.
 class SidebarAttentionButton extends StatefulWidget {
   const SidebarAttentionButton({
     super.key,
@@ -382,47 +453,26 @@ class _AttentionPopover extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (snapshot.needsAttention.isNotEmpty) ...[
-                        _SectionHeader(
-                          label: l10n.sidebarAttentionNeedsYou,
-                          count: snapshot.needsAttention.length,
-                          trailing: snapshot.hasUnread
-                              ? _MarkAllReadButton(
-                                  label: l10n.sidebarAttentionMarkAllRead,
-                                  onTap: workspace.markAllUnreadSeen,
-                                )
-                              : null,
-                        ),
-                        for (final entry in snapshot.needsAttention)
-                          _AttentionRow(
-                            workspace: workspace,
-                            entry: entry,
-                            now: clock,
-                            onTap: () => onSelect(entry.thread),
+                      if (snapshot.hasUnread)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 2, 4, 2),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              _MarkAllReadButton(
+                                label: l10n.sidebarAttentionMarkAllRead,
+                                onTap: workspace.markAllUnreadSeen,
+                              ),
+                            ],
                           ),
-                      ],
-                      if (snapshot.needsAttention.isNotEmpty &&
-                          snapshot.recentCompleted.isNotEmpty)
-                        Container(
-                          height: 1,
-                          margin: const EdgeInsets.symmetric(
-                            vertical: 4,
-                            horizontal: 6,
-                          ),
-                          color: colors['menu.separatorBackground'],
                         ),
-                      if (snapshot.recentCompleted.isNotEmpty) ...[
-                        _SectionHeader(
-                          label: l10n.sidebarAttentionRecentCompleted,
+                      for (final entry in snapshot.entries)
+                        _AttentionRow(
+                          workspace: workspace,
+                          entry: entry,
+                          now: clock,
+                          onTap: () => onSelect(entry.thread),
                         ),
-                        for (final entry in snapshot.recentCompleted)
-                          _AttentionRow(
-                            workspace: workspace,
-                            entry: entry,
-                            now: clock,
-                            onTap: () => onSelect(entry.thread),
-                          ),
-                      ],
                     ],
                   ),
                 ),
@@ -466,36 +516,6 @@ class _MarkAllReadButton extends StatelessWidget {
   }
 }
 
-class _SectionHeader extends StatelessWidget {
-  const _SectionHeader({required this.label, this.count, this.trailing});
-
-  final String label;
-  final int? count;
-  final Widget? trailing;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 3, 4, 3),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              count == null ? label : '$label · $count',
-              style: TextStyle(
-                color: AppColors.textFaint,
-                fontSize: 11,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-          ?trailing,
-        ],
-      ),
-    );
-  }
-}
-
 class _AttentionRow extends StatefulWidget {
   const _AttentionRow({
     required this.workspace,
@@ -521,6 +541,7 @@ class _AttentionRowState extends State<_AttentionRow> {
     AttentionReason.question => l10n.sidebarAttentionQuestion,
     AttentionReason.plan => l10n.sidebarAttentionPlan,
     AttentionReason.unread => l10n.sidebarAttentionNewReply,
+    AttentionReason.running => l10n.sidebarRunning,
     AttentionReason.completed => null,
   };
 
@@ -529,7 +550,22 @@ class _AttentionRowState extends State<_AttentionRow> {
     AttentionReason.question ||
     AttentionReason.plan => StatusIndicator.needsInputColor,
     AttentionReason.unread => AppColors.accent,
+    AttentionReason.running => AppColors.textMuted,
     AttentionReason.completed => AppColors.textFaint,
+  };
+
+  Widget? _leadingIndicator() => switch (widget.entry.bucket) {
+    AttentionBucket.needsInput => const StatusIndicator(
+      ThreadStatus.needsInput,
+    ),
+    AttentionBucket.unread => const StatusIndicator(ThreadStatus.unread),
+    AttentionBucket.running => const StatusIndicator(ThreadStatus.running),
+    AttentionBucket.pinned => Icon(
+      Icons.push_pin,
+      size: 11,
+      color: AppColors.textMuted,
+    ),
+    AttentionBucket.recentCompleted => null,
   };
 
   @override
@@ -547,7 +583,9 @@ class _AttentionRowState extends State<_AttentionRow> {
     final reason = _reasonLabel(l10n);
     final reasonColor = _reasonColor();
     final diff = thread.diff;
-    final hasDot = entry.bucket != AttentionBucket.recentCompleted;
+    final leading = _leadingIndicator();
+    final emphasized = entry.isActive || entry.pinned;
+    final showInlinePin = entry.pinned && entry.isActive;
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -576,14 +614,7 @@ class _AttentionRowState extends State<_AttentionRow> {
             children: [
               Row(
                 children: [
-                  if (hasDot) ...[
-                    StatusIndicator(
-                      entry.bucket == AttentionBucket.needsInput
-                          ? ThreadStatus.needsInput
-                          : ThreadStatus.unread,
-                    ),
-                    const SizedBox(width: 6),
-                  ],
+                  if (leading != null) ...[leading, const SizedBox(width: 6)],
                   Expanded(
                     child: Text(
                       thread.localizedTitle(l10n),
@@ -592,10 +623,20 @@ class _AttentionRowState extends State<_AttentionRow> {
                       style: TextStyle(
                         color: titleColor,
                         fontSize: 12.5,
-                        fontWeight: hasDot ? FontWeight.w500 : FontWeight.w400,
+                        fontWeight: emphasized
+                            ? FontWeight.w500
+                            : FontWeight.w400,
                       ),
                     ),
                   ),
+                  if (showInlinePin) ...[
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.push_pin,
+                      size: 10.5,
+                      color: AppColors.textFaint,
+                    ),
+                  ],
                   if (diff != null) ...[
                     const SizedBox(width: 6),
                     Text.rich(

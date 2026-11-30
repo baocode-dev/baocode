@@ -211,6 +211,11 @@ class AgentThread {
   DateTime? get needsInputSince => _needsInputSince;
   DateTime? _needsInputSince;
 
+  /// Since when it has been running ([ThreadStatus.running]), including
+  /// background tasks.
+  DateTime? get runningSince => _runningSince;
+  DateTime? _runningSince;
+
   /// The pending approval or question, without opening a closed session.
   InteractionRequest? get pendingInteraction => _session?.pendingInteraction;
 
@@ -3491,6 +3496,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       thread._needsInputSince ??= DateTime.now();
     } else {
       thread._needsInputSince = null;
+    }
+    if (thread.shownStatus == ThreadStatus.running) {
+      thread._runningSince ??= DateTime.now();
+    } else {
+      thread._runningSince = null;
     }
     // Pinned or archived before its first message gave it an id.
     if (thread.pinned || thread.archived) _keepMarks(thread);
