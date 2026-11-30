@@ -103,7 +103,10 @@ class _FakeRuntime implements AgyRuntime {
   Future<void> install({void Function(double progress)? onProgress}) async {}
 
   @override
-  Future<List<AgyModel>> models() async => const [];
+  Future<List<AgyModel>> models({bool refresh = false}) async => const [];
+
+  @override
+  List<AgyModel>? get cachedModels => null;
 
   @override
   String? get signedInAccount => null;
@@ -173,10 +176,7 @@ void main() {
               'name': 'write_file',
               'kind': 'edit',
               'status': 'pending',
-              'rawInput': {
-                'Path': memoryEditFile,
-                'Content': 'remember this',
-              },
+              'rawInput': {'Path': memoryEditFile, 'Content': 'remember this'},
             });
             final memAnswer = await agent.ask('session/request_permission', {
               'sessionId': session,
@@ -306,9 +306,8 @@ void main() {
             m['type'] == 'control_response' &&
             (m['response'] as Map?)?['request_id'] == 'ctx-mem',
       );
-      final usage =
-          ((ctxResponse['response'] as Map)['response'] as Map)
-              .cast<String, Object?>();
+      final usage = ((ctxResponse['response'] as Map)['response'] as Map)
+          .cast<String, Object?>();
       final memoryFiles = (usage['memoryFiles'] as List).cast<Map>();
       expect(
         memoryFiles.any(

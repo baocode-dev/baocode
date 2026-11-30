@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -1411,21 +1412,20 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
 
   void _mergeAgyModels(List<RemoteModel> listed) {
     final now = _providerNow;
-    unawaited(
-      _save(
-        now.copyWith(
-          models: mergeModelList(
-            now.models,
-            listed,
-            // Listed first: all of them on.
-            enable: now.models.isEmpty
-                ? {for (final model in listed) model.id}
-                : const {},
-            follow: true,
-          ),
-        ),
-      ),
+    final merged = mergeModelList(
+      now.models,
+      listed,
+      // Listed first: all of them on.
+      enable: now.models.isEmpty
+          ? {for (final model in listed) model.id}
+          : const {},
+      follow: true,
     );
+    if (jsonEncode([for (final m in merged) m.toJson()]) ==
+        jsonEncode([for (final m in now.models) m.toJson()])) {
+      return;
+    }
+    unawaited(_save(now.copyWith(models: merged)));
   }
 
   Widget _page(BuildContext context) {

@@ -94,3 +94,59 @@ Future<({List<AgyModel> models, String? account})> runAgyModels({
     }
   }
 }
+
+/// Disk persistence for the last successful `agy models` lookup under
+/// `<root>/account_cache.json`.
+///
+/// Keeping this small JSON file avoids re-spawning `agy models` (which cold-starts
+/// the Antigravity backend for ~10s and flashes a console window on Windows)
+/// every time the user opens the Antigravity settings page or restarts the app.
+class AgyAccountCache {
+  AgyAccountCache(this.root);
+
+  final String root;
+
+  File get file => File(p.join(root, 'account_cache.json'));
+
+  /// Reads the cached models and account synchronously; returns `null` when
+  /// absent, empty, or malformed.
+  AgyModelsCache? readSync() {
+    try {
+      final target = file;
+      if (!target.existsSync()) return null;
+      final decoded = jsonDecode(target.readAsStringSync());
+      if (decoded is! Map) return null;
+      final parsed = AgyModelsCache.fromJson(decoded.cast<String, Object?>());
+      if (parsed.models.isEmpty) return null;
+      return parsed;
+    } on Object {
+      return null;
+    }
+  }
+
+  /// Writes [cache] atomically (temp file + rename). Best-effort: I/O errors
+  /// are ignored so caching never blocks listing models.
+  Future<void> write(AgyModelsCache cache) async {
+    try {
+      final dir = Directory(root);
+      if (!dir.existsSync()) await dir.create(recursive: true);
+      final target = file;
+      final temp = File('${target.path}.tmp.$pid');
+      await temp.writeAsString(jsonEncode(cache.toJson()));
+      await temp.rename(target.path);
+    } on Object {
+      // Best-effort persistence.
+    }
+  }
+
+  /// Removes any cached file (e.g. on sign-out or when `agy models` reports
+  /// the account is signed out).
+  Future<void> clear() async {
+    try {
+      final target = file;
+      if (target.existsSync()) await target.delete();
+    } on Object {
+      // Best-effort cleanup.
+    }
+  }
+}

@@ -184,10 +184,8 @@ class ServerAgyRuntime implements AgyRuntime {
         HttpClient.findProxyFromEnvironment(uri, environment: proxyEnv);
   }
 
-  Future<Map<String, String>> runEnvironment() async => buildProcessEnvironment(
-    await _baseEnvironment(),
-    extraEnvironment,
-  );
+  Future<Map<String, String>> runEnvironment() async =>
+      buildProcessEnvironment(await _baseEnvironment(), extraEnvironment);
 
   AgyRelease _agyRelease({Duration? probeTimeout}) {
     if (_releaseOverride case final release?) return release;
@@ -236,11 +234,7 @@ class ServerAgyRuntime implements AgyRuntime {
         cancel: cancel,
       );
     }
-    await managed.installArchive(
-      build,
-      part,
-      prunePrevious: _live.isEmpty,
-    );
+    await managed.installArchive(build, part, prunePrevious: _live.isEmpty);
     dropSpare();
     return build;
   }
@@ -283,10 +277,7 @@ class ServerAgyRuntime implements AgyRuntime {
         includeParentEnvironment: Platform.isWindows,
       );
       _live.add(process);
-      return AcpProcessTransport(
-        process,
-        onExit: (_) => _live.remove(process),
-      );
+      return AcpProcessTransport(process, onExit: (_) => _live.remove(process));
     } on ProcessException catch (error) {
       throw AgyUnavailable(
         'Antigravity could not start',
@@ -351,13 +342,35 @@ class ServerAgyRuntime implements AgyRuntime {
     onNotification: (_, _) {},
   );
 
-  String? _signedInAccount;
+  bool _cacheLoaded = false;
+  AgyModelsCache? _cache;
+
+  void _ensureCacheLoaded() {
+    if (_cacheLoaded) return;
+    _cacheLoaded = true;
+    _cache = AgyAccountCache(managed.root).readSync();
+  }
 
   @override
-  String? get signedInAccount => _signedInAccount;
+  String? get signedInAccount {
+    _ensureCacheLoaded();
+    return _cache?.account;
+  }
 
   @override
-  Future<List<AgyModel>> models() async {
+  List<AgyModel>? get cachedModels {
+    _ensureCacheLoaded();
+    final models = _cache?.models;
+    return models == null || models.isEmpty ? null : models;
+  }
+
+  @override
+  Future<List<AgyModel>> models({bool refresh = false}) async {
+    _ensureCacheLoaded();
+    if (!refresh) {
+      final cached = _cache?.models;
+      if (cached != null && cached.isNotEmpty) return cached;
+    }
     final env = await runEnvironment();
     final executable = await resolveExecutable(env);
     try {
@@ -366,10 +379,20 @@ class ServerAgyRuntime implements AgyRuntime {
         environment: env,
         timeout: _wait,
       );
-      _signedInAccount = result.account;
+      final updated = AgyModelsCache(
+        models: result.models,
+        account: result.account,
+      );
+      _cacheLoaded = true;
+      _cache = updated;
+      await AgyAccountCache(managed.root).write(updated);
       return result.models;
     } on AgyUnavailable catch (error) {
-      if (error.signIn) _signedInAccount = null;
+      if (error.signIn) {
+        _cacheLoaded = true;
+        _cache = null;
+        await AgyAccountCache(managed.root).clear();
+      }
       rethrow;
     }
   }
@@ -410,7 +433,9 @@ class ServerAgyRuntime implements AgyRuntime {
   Future<void> signOut() => _session((connection) async {
     try {
       await connection.request('logout', {}).timeout(_wait);
-      _signedInAccount = null;
+      _cacheLoaded = true;
+      _cache = null;
+      await AgyAccountCache(managed.root).clear();
     } on AcpError catch (error) {
       throw AgyUnavailable(
         'Signing out of Antigravity did not finish',
@@ -463,7 +488,9 @@ class ServerAgy {
     handlers[RemoteProtocol.agyLatestVersion] = (params, _) =>
         _runtimeFor(paramsOf(params)).latestVersion();
     handlers[RemoteProtocol.agyModels] = (params, _) async => [
-      for (final model in await _runtimeFor(paramsOf(params)).models())
+      for (final model in await _runtimeFor(
+        paramsOf(params),
+      ).models(refresh: true))
         model.toJson(),
     ];
     handlers[RemoteProtocol.agyInstall] = (params, _) =>
@@ -730,7 +757,9 @@ class ServerAgy {
         }
         process = started;
         _signInProcess = started;
-        unawaited(started.stdin.done.then<void>((_) {}, onError: (Object _) {}));
+        unawaited(
+          started.stdin.done.then<void>((_) {}, onError: (Object _) {}),
+        );
 
         final recentLines = <String>[];
         void handleLine(String line) {

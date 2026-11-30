@@ -28,9 +28,14 @@ abstract interface class AgyRuntime {
   /// sending a message would otherwise wait out.
   void warm();
 
-  /// The models the account has, as `agy models` lists them. Throws
+  /// The models the account has, as `agy models` lists them. Returns cached
+  /// models when available unless [refresh] is `true`. Throws
   /// [AgyUnavailable] (with [AgyUnavailable.signIn] when not signed in).
-  Future<List<AgyModel>> models();
+  Future<List<AgyModel>> models({bool refresh = false});
+
+  /// The last successfully listed models cached in memory or on disk, or
+  /// `null` when none have been cached (or after sign-out).
+  List<AgyModel>? get cachedModels;
 
   /// The signed-in account identifier (email) as last observed by [models],
   /// or `null` when unknown or signed out.
@@ -87,6 +92,32 @@ class AgyModel {
 
   @override
   String toString() => 'AgyModel($id, $label, $efforts)';
+}
+
+/// Cached result of a successful `agy models` lookup: the listed [models] and
+/// the signed-in [account] email (if observed in the CLI's log).
+class AgyModelsCache {
+  const AgyModelsCache({required this.models, this.account});
+
+  factory AgyModelsCache.fromJson(Map<String, Object?> json) => AgyModelsCache(
+    models: [
+      for (final item in json['models'] as List? ?? const [])
+        if (item is Map) AgyModel.fromJson(item.cast<String, Object?>()),
+    ],
+    account: switch (json['account']) {
+      final String s when s.trim().isNotEmpty => s.trim(),
+      _ => null,
+    },
+  );
+
+  final List<AgyModel> models;
+  final String? account;
+
+  Map<String, Object?> toJson() => {
+    'version': 1,
+    'models': [for (final model in models) model.toJson()],
+    if (account != null && account!.isNotEmpty) 'account': account,
+  };
 }
 
 bool _listEquals<T>(List<T> a, List<T> b) {

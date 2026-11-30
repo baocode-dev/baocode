@@ -6955,6 +6955,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get agySigningIn => '等待浏览器完成登录…';
 
   @override
+  String get agyCheckingAccount => '正在检查账号状态…';
+
+  @override
   String agySignedIn(int count) {
     return '已登录：$count 个模型';
   }
