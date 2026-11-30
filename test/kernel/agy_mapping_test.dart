@@ -814,6 +814,46 @@ Note: Source URLs are HTTP redirects; check where they resolve if you need the d
         'reddit.com',
       ]);
     });
+    test('normalizes Windows slashed-drive paths from ACP tool calls', () {
+      const slashed =
+          '/E:/Data/BaoCode/antigravity/home/antigravity-cli/brain/s1/implementation_plan.md';
+      const cleaned =
+          'E:/Data/BaoCode/antigravity/home/antigravity-cli/brain/s1/implementation_plan.md';
+
+      expect(normalizeAcpPath(slashed), cleaned);
+      expect(normalizeAcpPath(r'/c:\proj\a.dart'), r'c:\proj\a.dart');
+      expect(normalizeAcpPath('/Users/me/a.md'), '/Users/me/a.md');
+      expect(normalizeAcpPath(cleaned), cleaned);
+
+      final writeDiff = call({
+        'kind': 'edit',
+        'status': 'completed',
+        'locations': [
+          {'path': slashed},
+        ],
+        'content': [
+          {'type': 'diff', 'path': slashed, 'newText': '# Plan\n'},
+        ],
+      });
+      expect(writeDiff.location, cleaned);
+      expect(writeDiff.diff?.path, cleaned);
+      expect(claudeToolUse(writeDiff).input['file_path'], cleaned);
+      final res = claudeToolResult(writeDiff, 'Write');
+      expect(res.structured!['filePath'], cleaned);
+      expect(res.content, 'File created successfully at: $cleaned');
+
+      final readCall = call({
+        'kind': 'read',
+        'rawInput': {'Path': slashed},
+      });
+      expect(claudeToolUse(readCall).input['file_path'], cleaned);
+
+      final grepCall = call({
+        'kind': 'search',
+        'rawInput': {'Query': 'foo', 'SearchPath': '/E:/Data/BaoCode'},
+      });
+      expect(claudeToolUse(grepCall).input['path'], 'E:/Data/BaoCode');
+    });
   });
 
   test('agy models: thinking levels as one model', () {

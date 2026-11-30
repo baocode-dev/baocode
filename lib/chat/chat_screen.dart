@@ -6,6 +6,7 @@ import 'package:bao_editor/textmate/textmate_syntax.dart' show TextMateSyntax;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 
 import '../base/mouse_navigation.dart';
 import '../ide/ide_menu.dart';
@@ -1074,11 +1075,15 @@ class _ChatScreenState extends State<ChatScreen>
   void _openFile(FileOpenRequest request) {
     final links = widget.fileLinks;
     if (links == null) return;
-    var opened = request;
-    if (request.diff && request.change == null) {
+    final paths = request.local ? p.context : (links.paths ?? _session.paths);
+    final native = nativePath(request.path, paths);
+    var opened = native == request.path
+        ? request
+        : request.copyWith(path: paths.normalize(native));
+    if (opened.diff && opened.change == null) {
       for (final change in _session.fileChanges) {
-        if (change.path == request.path) {
-          opened = request.copyWith(
+        if (change.path == opened.path) {
+          opened = opened.copyWith(
             change: change,
             original: _session.originalOf(change),
           );

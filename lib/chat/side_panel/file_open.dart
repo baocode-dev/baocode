@@ -73,11 +73,12 @@ class FileOpenRequest {
   final Future<String> Function()? modified;
 
   FileOpenRequest copyWith({
+    String? path,
     FileLineRange? range,
     FileChange? change,
     Future<String> Function()? original,
   }) => FileOpenRequest(
-    path,
+    path ?? this.path,
     range: range ?? this.range,
     diff: diff,
     change: change ?? this.change,

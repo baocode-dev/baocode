@@ -41,7 +41,7 @@ class AcpToolCall {
       this.content = content;
     }
     if (update['locations'] case [{'path': final String path}, ...]) {
-      location = path;
+      location = normalizeAcpPath(path);
     }
   }
 
@@ -86,7 +86,7 @@ class AcpToolCall {
         'newText': final String newText,
       }) {
         return (
-          path: path,
+          path: normalizeAcpPath(path),
           oldText: (block as Map)['oldText'] as String?,
           newText: newText,
         );
@@ -96,12 +96,15 @@ class AcpToolCall {
   }
 
   /// The file it is about, as its input or its locations name it.
-  String? get path =>
-      _string(input['Path']) ??
-      _string(input['AbsolutePath']) ??
-      _string(input['File']) ??
-      _string(input['TargetFile']) ??
-      location;
+  String? get path {
+    final raw =
+        _string(input['Path']) ??
+        _string(input['AbsolutePath']) ??
+        _string(input['File']) ??
+        _string(input['TargetFile']) ??
+        location;
+    return raw == null ? null : normalizeAcpPath(raw);
+  }
 
   /// What agy said it does (`toolSummary`), if it did.
   String? get summary => _string(input['toolSummary']);
@@ -222,13 +225,17 @@ Map<String, Object?> _todo(String content, Object? status) => {
     );
   }
   if (name == 'run_workflow') {
-    final scriptPath = _string(input['ScriptPath']);
+    final rawScriptPath = _string(input['ScriptPath']);
+    final scriptPath = rawScriptPath == null
+        ? null
+        : normalizeAcpPath(rawScriptPath);
+    final rawCwd = _string(input['Cwd']);
     return (
       name: 'Workflow',
       input: {
         'name': ?(_string(input['Description']) ?? _basename(scriptPath)),
         'script': ?(_string(input['Script']) ?? scriptPath),
-        'cwd': ?_string(input['Cwd']),
+        'cwd': ?(rawCwd == null ? null : normalizeAcpPath(rawCwd)),
       },
     );
   }
@@ -417,6 +424,8 @@ Map<String, Object?> _todo(String content, Object? status) => {
         return (name: 'Read', input: {'file_path': path});
       }
     case 'search':
+      final rawSearchPath =
+          _string(input['SearchPath']) ?? _string(input['DirectoryPath']);
       return (
         name: 'Grep',
         input: {
@@ -426,9 +435,9 @@ Map<String, Object?> _todo(String content, Object? status) => {
               _string(input['SearchPattern']) ??
               call.title ??
               '',
-          'path':
-              ?(_string(input['SearchPath']) ??
-              _string(input['DirectoryPath'])),
+          'path': ?(rawSearchPath == null
+              ? null
+              : normalizeAcpPath(rawSearchPath)),
         },
       );
     case 'fetch':
@@ -932,6 +941,13 @@ String _cut(String text) => text.length <= maxResultChars
 
 String? _string(Object? value) =>
     value is String && value.trim().isNotEmpty ? value : null;
+
+final _slashedDrive = RegExp(r'^/[A-Za-z]:([/\\]|$)');
+
+/// Strips a URL-style leading `/` before a Windows drive letter
+/// (`/E:/Data/...` -> `E:/Data/...`) that `agy acp` can emit on Windows.
+String normalizeAcpPath(String path) =>
+    _slashedDrive.hasMatch(path) ? path.substring(1) : path;
 
 String? _basename(String? path) {
   if (path == null) return null;
