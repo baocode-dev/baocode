@@ -18,7 +18,14 @@ import 'step_header.dart';
 import 'todo_step_icons.dart';
 import 'web_step_icons.dart';
 
-export 'todo_step_icons.dart' show StepTodoIcons, TodoStepLeading, todoInitial;
+export 'todo_step_icons.dart'
+    show
+        TodoMilestoneRow,
+        TodoNumberedList,
+        TodoProgressRing,
+        TodoStepCard,
+        TodoStepLeading,
+        todoInitial;
 
 /// A message to another agent's icon (Remix Icon's speak-ai-line).
 const speakIcon = 'assets/icons/speak-ai-line.svg';
@@ -58,6 +65,8 @@ class ToolCallRow extends StatelessWidget {
     this.images = const [],
     this.imageFiles = const [],
     this.expanded = false,
+    this.latestTodo = false,
+    this.historicalTodo = false,
     this.onToggle,
     this.onSetGoal,
   });
@@ -87,6 +96,15 @@ class ToolCallRow extends StatelessWidget {
       ? const []
       : chatImagesOf(images, imageFilesOf(kind, path, imageFiles));
   final bool expanded;
+
+  /// Whether this is the latest todo-list call of its turn: renders as the
+  /// unified numbered task card ([TodoStepCard]).
+  final bool latestTodo;
+
+  /// Whether this is an earlier todo-list snapshot superseded by a newer one
+  /// in the same turn: renders as an ultra-light [TodoMilestoneRow] without
+  /// the `Todos x/y` prefix.
+  final bool historicalTodo;
   final VoidCallback? onToggle;
 
   /// Sets a proposed goal ([ToolKind.goal]; its condition the output).
@@ -158,6 +176,26 @@ class ToolCallRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (kind == ToolKind.todo) {
+      if (_todos case final todos?) {
+        if (latestTodo) {
+          return TodoStepCard(
+            todos: todos,
+            expanded: expanded,
+            target: target,
+            onToggle: onToggle,
+          );
+        }
+        if (historicalTodo) {
+          return TodoMilestoneRow(
+            todos: todos,
+            expanded: expanded,
+            target: target,
+            onToggle: onToggle,
+          );
+        }
+      }
+    }
     final files = FileOpenScope.maybeOf(context);
     final file = _file(files);
     final todo = kind == ToolKind.todo
@@ -286,7 +324,7 @@ class ToolCallRow extends StatelessWidget {
         if (_answered case final answered?)
           StepBody(child: _QuestionAnswers(answered: answered))
         else if (_todos case final todos? when expanded)
-          StepBody(child: _TodoList(todos: todos))
+          StepBody(child: TodoNumberedList(todos: todos))
         else if (expanded && (results.isNotEmpty || _shown != null))
           StepBody(
             child: results.isNotEmpty && files != null
@@ -410,58 +448,6 @@ class _QuestionAnswers extends StatelessWidget {
             ],
           ),
         ],
-      ],
-    );
-  }
-}
-
-/// A todo list, each item after its mark: done ones faint and struck
-/// through, as the todo panel had them.
-class _TodoList extends StatelessWidget {
-  const _TodoList({required this.todos});
-
-  final List<TodoItem> todos;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [for (final todo in todos) _item(todo)],
-    );
-  }
-
-  Widget _item(TodoItem todo) {
-    final done = todo.status == 'completed';
-    final (icon, color) = switch (todo.status) {
-      'completed' => (todoDoneIcon, themeColors['charts.green']),
-      'in_progress' => (todoDoingIcon, themeColors['charts.blue']),
-      _ => (todoOpenIcon, AppColors.textMuted),
-    };
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 4),
-          child: SvgPicture.asset(
-            icon,
-            width: 14,
-            height: 14,
-            colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            todo.content,
-            style: TextStyle(
-              color: done ? AppColors.textFaint : AppColors.text,
-              fontSize: 12.5,
-              height: 1.6,
-              decoration: done ? TextDecoration.lineThrough : null,
-              decorationColor: AppColors.textFaint,
-            ),
-          ),
-        ),
       ],
     );
   }
@@ -612,10 +598,7 @@ final _taskLine = RegExp(r'^#\S+ \[(\w+)\] (.+)$');
         object: target,
       );
     case 'KillShell' || 'KillBash' || 'TaskStop':
-      return (
-        verb: running ? s.toolStopping : s.toolStopped,
-        object: target,
-      );
+      return (verb: running ? s.toolStopping : s.toolStopped, object: target);
     case 'ManageTask':
       final action = input['action'] as String? ?? '';
       return (
@@ -680,12 +663,10 @@ final _taskLine = RegExp(r'^#\S+ \[(\w+)\] (.+)$');
       final action = input['action'] as String? ?? '';
       return (
         verb: switch (action) {
-          'read' =>
-            running ? s.toolReadingMcpResource : s.toolReadMcpResource,
+          'read' => running ? s.toolReadingMcpResource : s.toolReadMcpResource,
           'list' =>
             running ? s.toolListingMcpResources : s.toolListedMcpResources,
-          _ =>
-            running ? s.toolAccessingMcpResource : s.toolAccessedMcpResource,
+          _ => running ? s.toolAccessingMcpResource : s.toolAccessedMcpResource,
         },
         object: target,
       );
