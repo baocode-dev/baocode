@@ -187,6 +187,27 @@ void main() {
     await stopTurn(tester, session);
   });
 
+  testWidgets('on macOS, Cmd+Enter sends and Ctrl+Enter does not', (
+    tester,
+  ) async {
+    KeybindingService.instance.composerSendShortcut =
+        ComposerSendShortcut.ctrlEnter;
+    final session = await pumpChat(tester);
+    final before = sentMessages(session).length;
+    await typeText(tester, 'hello');
+    await press(tester, LogicalKeyboardKey.enter);
+    expect(composerText(tester), 'hello\n');
+    expect(sentMessages(session), hasLength(before));
+
+    await press(tester, LogicalKeyboardKey.enter, control: true);
+    expect(sentMessages(session), hasLength(before));
+
+    await typeText(tester, 'hello');
+    await press(tester, LogicalKeyboardKey.enter, meta: true);
+    expect(sentMessages(session).last, 'hello');
+    await stopTurn(tester, session);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
   testWidgets('bound to Ctrl+Enter in keybindings.json, Send leaves Enter '
       'to the text', (tester) async {
     KeybindingService.instance.userEntries = const [
@@ -195,11 +216,7 @@ void main() {
         command: ChatCommandIds.submit,
         when: ChatContextKeys.inChatInput,
       ),
-      KeybindingEntry(
-        key: 'enter',
-        command: '-${ChatCommandIds.submit}',
-        when: ChatContextKeys.inChatInput,
-      ),
+      KeybindingEntry(key: 'enter', command: '-${ChatCommandIds.submit}'),
     ];
     final session = await pumpChat(tester);
     final before = sentMessages(session).length;
@@ -589,6 +606,43 @@ void main() {
     expect(composerText(tester), 'next prompt');
     await stopTurn(tester, session);
   });
+
+  testWidgets('on macOS, Cmd+Enter approves a tool instead of sending draft', (
+    tester,
+  ) async {
+    KeybindingService.instance.composerSendShortcut =
+        ComposerSendShortcut.ctrlEnter;
+    final session = await pumpChat(
+      tester,
+      kernel: MockKernels.codex,
+      historyCount: 0,
+    );
+    session.send(const ComposerMessage(text: 'fix the composer'));
+    for (var i = 0; i < 400 && session.isStreaming; i++) {
+      switch (session.pendingInteraction) {
+        case ApprovalRequest():
+          break;
+        case QuestionRequest():
+          session.answer(const QuestionAnswer([], skipped: true));
+        case null:
+      }
+      if (session.pendingInteraction is ApprovalRequest) break;
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    final request = session.pendingInteraction;
+    expect(request, isA<ApprovalRequest>());
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(InteractionPanel), findsOneWidget);
+    final editor = tester.widget<MarkdownEditor>(find.byType(MarkdownEditor));
+    editor.focusNode!.requestFocus();
+    await tester.pump();
+    await typeText(tester, 'next prompt');
+
+    await press(tester, LogicalKeyboardKey.enter, meta: true);
+    expect(session.pendingInteraction, isNot(same(request)));
+    expect(composerText(tester), 'next prompt');
+    await stopTurn(tester, session);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
   group('a prompt\'s options', () {
     const request = QuestionRequest(

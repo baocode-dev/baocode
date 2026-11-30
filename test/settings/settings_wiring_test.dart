@@ -432,14 +432,14 @@ void main() {
         findsNWidgets(plainEnter ? 2 : 1),
       );
       expect(find.text('Enter'), plainEnter ? findsOneWidget : findsNothing);
-      expect(find.text('⌃Enter'), findsOneWidget);
+      expect(find.text('⌘Enter'), findsOneWidget);
 
       await openTab(l10n.settingsSectionGeneral);
     }
 
     await expectSendRows(plainEnter: true);
 
-    await choose(l10n.generalSettingsComposerSendCtrlEnter);
+    await choose(l10n.generalSettingsComposerSendCmdEnter);
     await settle(tester, () => files.settings[key] == 'ctrlEnter');
     await tester.pump();
     expect(current(), ComposerSendShortcut.ctrlEnter);

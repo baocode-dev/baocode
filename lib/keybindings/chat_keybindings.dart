@@ -320,7 +320,7 @@ const _tool =
     '${ChatContextKeys.hasToolConfirmation} && !textInputFocus || '
     '${ChatContextKeys.hasToolConfirmation} && $_input';
 
-/// The default Send binding omitted in Ctrl+Enter-only mode.
+/// The default Send binding omitted when only Ctrl+Enter / Cmd+Enter sends.
 const chatSubmitEnter = KeybindingEntry(
   key: 'enter',
   command: ChatCommandIds.submit,
@@ -583,9 +583,10 @@ final List<KeybindingEntry> chatExtraKeybindings = [
   // Its input's.
   const KeybindingEntry(
     key: 'ctrl+enter',
+    mac: 'cmd+enter',
     command: ChatCommandIds.submit,
-    // On Windows and Linux this key also approves a pending tool request.
-    when: '$_input && (!${ChatContextKeys.hasToolConfirmation} || isMac)',
+    // Approving a pending tool request takes precedence over sending a draft.
+    when: '$_input && !${ChatContextKeys.hasToolConfirmation}',
   ),
   chatSubmitEnter,
   const KeybindingEntry(

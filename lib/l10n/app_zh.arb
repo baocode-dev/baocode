@@ -2715,6 +2715,7 @@
   "generalSettingsComposerSendShortcutDescription": "选择在聊天输入框中用于发送消息的按键。",
   "generalSettingsComposerSendEnter": "Enter",
   "generalSettingsComposerSendCtrlEnter": "Ctrl+Enter",
+  "generalSettingsComposerSendCmdEnter": "⌘Enter",
   "generalSettingsComposerPolish": "提示词增强按钮",
   "generalSettingsComposerPolishDescription": "在输入框里显示提示词增强按钮，发送前用辅助模型把写的内容改写成更清楚、更具体的提示词",
   "generalSettingsLiveTurnStats": "运行时实时显示详细速率和时间",

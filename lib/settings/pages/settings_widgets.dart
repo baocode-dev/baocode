@@ -726,7 +726,9 @@ class SettingsSegmented<T> extends StatelessWidget {
           _SettingsSegment(
             label: option.label,
             selected: option.value == value,
-            onTap: () => onChanged(option.value),
+            onTap: () {
+              if (option.value != value) onChanged(option.value);
+            },
           ),
       ],
     ),

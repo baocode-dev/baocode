@@ -446,7 +446,9 @@ class GeneralSettingsPage extends StatelessWidget {
                       ),
                       (
                         value: ComposerSendShortcut.ctrlEnter,
-                        label: l10n.generalSettingsComposerSendCtrlEnter,
+                        label: AppPlatform.isMacOS
+                            ? l10n.generalSettingsComposerSendCmdEnter
+                            : l10n.generalSettingsComposerSendCtrlEnter,
                       ),
                     ],
                     onChanged: (value) => _write(

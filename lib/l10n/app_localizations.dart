@@ -16395,6 +16395,12 @@ abstract class AppLocalizations {
   /// **'Ctrl+Enter'**
   String get generalSettingsComposerSendCtrlEnter;
 
+  /// No description provided for @generalSettingsComposerSendCmdEnter.
+  ///
+  /// In en, this message translates to:
+  /// **'⌘Enter'**
+  String get generalSettingsComposerSendCmdEnter;
+
   /// No description provided for @generalSettingsComposerPolish.
   ///
   /// In en, this message translates to:
