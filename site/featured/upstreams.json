@@ -65,6 +65,19 @@
       "hosts": [
         "www.mxouai.com"
       ]
+    },
+    {
+      "id": "novapi",
+      "name": "NovAPI",
+      "url": "https://novapi.xyz/register?aff=79MXQMMTJ2B7",
+      "logo": "novapi.svg",
+      "description": {
+        "en": "No token inflation or fake cache; tested routes, transparent billing",
+        "zh": "不玩翻倍 Token 和假缓存，线路实测、扣费透明"
+      },
+      "hosts": [
+        "novapi.xyz"
+      ]
     }
   ]
 }
