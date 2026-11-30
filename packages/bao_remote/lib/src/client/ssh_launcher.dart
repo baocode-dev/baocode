@@ -135,6 +135,7 @@ class SshConnectException implements Exception {
     this.message, {
     this.detail,
     this.prompted = false,
+    this.needsInteraction = false,
   });
 
   final SshFailure failure;
@@ -146,6 +147,11 @@ class SshConnectException implements Exception {
   /// Whether `ssh` asked to sign in during this attempt (a password, a
   /// one-time code): retrying automatically would ask again.
   final bool prompted;
+
+  /// Whether a silent (non-interactive) attempt stopped because `ssh` asked
+  /// for user input (such as a one-time code or an unstored password), rather
+  /// than because the host refused a cached credential.
+  final bool needsInteraction;
 
   @override
   String toString() => detail == null ? message : '$message\n$detail';
@@ -485,6 +491,10 @@ class _SessionKeeper {
         }),
       );
     }
+    // Async socket write errors surface on `socket.done` (e.g. WSAECONNABORTED
+    // when the local ssh -D tunnel drops); swallow them here as we do for
+    // `process.stdin.done` so they do not become uncaught zone errors.
+    socket.done.then<void>((_) {}, onError: (Object _) {});
     return channel.attach(
       ChannelLink(
         input: input,
@@ -656,6 +666,10 @@ class _SessionKeeper {
         'redial failed (session=$_shortId, failure=${error.failure.name}, '
         'prompted=${error.prompted}, elapsed=${started.elapsedMilliseconds}ms)',
       );
+      await _launcher.onRedialFailed?.call(
+        target,
+        error.needsInteraction ? null : error.failure,
+      );
       _failed(error);
       return;
     }
@@ -666,6 +680,7 @@ class _SessionKeeper {
     final needsInteraction = askpass?.needsInteraction ?? false;
     await askpass?.close();
     if (channel.linked) {
+      await _launcher.onRedialSignedIn?.call(target);
       _launcher._log(
         target,
         'redial ok (session=$_shortId, prompted=$prompted, '
@@ -718,6 +733,10 @@ class _SessionKeeper {
         target,
         'redial failed (session=$_shortId, failure=${error.failure.name}, '
         'prompted=${error.prompted}, elapsed=${started.elapsedMilliseconds}ms)',
+      );
+      await _launcher.onRedialFailed?.call(
+        target,
+        error.needsInteraction ? null : error.failure,
       );
       _failed(error);
       return;
@@ -854,6 +873,7 @@ class _SessionKeeper {
               unawaited(nextConnection.close());
               return;
             }
+            await _launcher.onRedialSignedIn?.call(target);
             replacement = nextConnection;
             _goneCause = SshLauncher.goneCause(said.join('\n'));
             _launcher._log(
@@ -865,6 +885,10 @@ class _SessionKeeper {
             channel.markGone();
             return;
           } on SshConnectException catch (error) {
+            await _launcher.onRedialFailed?.call(
+              target,
+              error.needsInteraction ? null : error.failure,
+            );
             lastError = error;
             _goneCause = SshLauncher.goneCause(said.join('\n'));
             _launcher._log(
@@ -907,6 +931,7 @@ class _SessionKeeper {
         );
         await Future.any([linked, gone]);
         if (channel.linked) {
+          await _launcher.onRedialSignedIn?.call(target);
           _launcher._log(
             target,
             'redial ok (session=$_shortId, transport=$transport, '
@@ -942,6 +967,7 @@ class _SessionKeeper {
         final gone = attachProcess(process, stream.rest, null, said: said);
         await Future.any([linked, gone]);
         if (channel.linked) {
+          await _launcher.onRedialSignedIn?.call(target);
           _launcher._log(
             target,
             'redial ok (session=$_shortId, transport=stdio, '
@@ -1001,6 +1027,10 @@ class _SessionKeeper {
       timedOut: timedOut,
       fallback: 'The connection could not be made again (exit $code).',
       wsl: target.wslDistro != null,
+    );
+    await _launcher.onRedialFailed?.call(
+      target,
+      error.needsInteraction ? null : error.failure,
     );
     _failed(error, waiting: waiting);
     _launcher._log(
@@ -1122,6 +1152,8 @@ class SshLauncher {
     this.silence = const Duration(seconds: 120),
     bool? useDynamicForward,
     this.onMuxError,
+    this.onRedialSignedIn,
+    this.onRedialFailed,
     this.log,
   }) : _start = start ?? Process.start,
        _askpass = askpass ?? SshAskpass(),
@@ -1178,6 +1210,16 @@ class SshLauncher {
   /// Called when `ssh` fails with a ControlMaster / mux error so stale
   /// jump-host control sockets can be torn down before the next attempt.
   final Future<void> Function()? onMuxError;
+
+  /// Called when an automatic or user-initiated redial signs in and resumes
+  /// (or reborns) a session, so remembered passwords can be committed.
+  final Future<void> Function(SshTarget target)? onRedialSignedIn;
+
+  /// Called when a redial fails so rejected credentials can be forgotten
+  /// instead of being replayed on the next retry. [failure] is null when a
+  /// silent redial merely deferred for interactive input (`needsInteraction`).
+  final Future<void> Function(SshTarget target, SshFailure? failure)?
+  onRedialFailed;
 
   /// Privacy-safe diagnostic log sink (never receives hostnames, IPs,
   /// usernames, passwords, or prompt text).
@@ -1918,6 +1960,9 @@ exit 2
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
     }
+    // Ensure async write errors on the loopback SOCKS5 socket never surface as
+    // unhandled zone exceptions if the tunnel drops during handshake or I/O.
+    socket.done.then<void>((_) {}, onError: (Object _) {});
     final reader = _SocketReader(socket);
     try {
       final remaining = deadline.difference(DateTime.now());
@@ -2267,20 +2312,52 @@ exit 2
       if (state == 'BAOCODE-NEED') {
         progress('Installing the BaoCode server on ${target.name}');
         final List<int>? payload;
-        if (hasGzip && binaries is GzippedRemoteServerBinaries) {
-          payload = await (binaries as GzippedRemoteServerBinaries).readGzipped(
-            platform,
+        try {
+          if (hasGzip && binaries is GzippedRemoteServerBinaries) {
+            payload = await (binaries as GzippedRemoteServerBinaries)
+                .readGzipped(platform);
+          } else {
+            final binary = await binaries.read(platform);
+            payload = binary == null
+                ? null
+                : hasGzip
+                ? await _gzipLevel6Aside(binary)
+                : binary;
+          }
+        } on SshConnectException catch (error) {
+          await abortProcess();
+          _log(
+            target,
+            'connect failed (stage=server_binary, session=$shortId, '
+            'platform=$platform, failure=${error.failure.name}, '
+            'prompted=${prompted || error.prompted}, '
+            'elapsed=${started.elapsedMilliseconds}ms)',
           );
-        } else {
-          final binary = await binaries.read(platform);
-          payload = binary == null
-              ? null
-              : hasGzip
-              ? await _gzipLevel6Aside(binary)
-              : binary;
+          throw SshConnectException(
+            error.failure,
+            error.message,
+            detail: error.detail,
+            prompted: prompted || error.prompted,
+            needsInteraction: error.needsInteraction,
+          );
+        } on Object {
+          await abortProcess();
+          _log(
+            target,
+            'connect failed (stage=server_binary, session=$shortId, '
+            'platform=$platform, prompted=$prompted, '
+            'elapsed=${started.elapsedMilliseconds}ms)',
+          );
+          rethrow;
         }
         if (payload == null) {
           await abortProcess();
+          _log(
+            target,
+            'connect failed (stage=server_binary, session=$shortId, '
+            'platform=$platform, failure=server, prompted=$prompted, '
+            'elapsed=${started.elapsedMilliseconds}ms)',
+          );
           throw SshConnectException(
             SshFailure.server,
             'This build of the app has no server for ${describe(platform)}',
@@ -2335,6 +2412,12 @@ exit 2
           await stream.cancel();
           await keeper.close();
           final saidText = said.join('\n');
+          _log(
+            target,
+            'connect failed (stage=server_upload_ack, session=$shortId, '
+            'exit=$code, prompted=$prompted, hint=${stderrHint(saidText)}, '
+            'elapsed=${started.elapsedMilliseconds}ms)',
+          );
           if (!wsl && code == 255 && isMuxFailure(saidText)) {
             await onMuxError?.call();
           }
@@ -2374,6 +2457,12 @@ exit 2
           await stream.cancel();
           await keeper.close();
           final saidText = said.join('\n');
+          _log(
+            target,
+            'connect failed (stage=server_upload_ready, session=$shortId, '
+            'exit=$code, prompted=$prompted, hint=${stderrHint(saidText)}, '
+            'elapsed=${started.elapsedMilliseconds}ms)',
+          );
           if (!wsl && code == 255 && isMuxFailure(saidText)) {
             await onMuxError?.call();
           }
@@ -2832,6 +2921,7 @@ exit 2
       message,
       detail: detail.isEmpty ? null : detail,
       prompted: prompted || needsInteraction,
+      needsInteraction: needsInteraction,
     );
   }
 }

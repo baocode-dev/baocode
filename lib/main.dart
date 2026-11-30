@@ -101,6 +101,7 @@ import 'platform/open_requests.dart';
 import 'platform/shell_command.dart';
 import 'remote/project_host.dart';
 import 'remote/remote_claude.dart';
+import 'remote/remote_location.dart';
 import 'remote/remote_skills.dart';
 import 'remote/ssh_host.dart';
 import 'search/claude_conversation_search.dart';
@@ -254,6 +255,15 @@ Future<void> main(List<String> arguments) async {
     // A new user: ~/BaoCode, and the demo conversation there.
     welcome: kIsWeb ? null : Welcome.io(),
   )..load();
+  // Wire saved SSH servers and the active remote host before any background
+  // remote session listing starts during `workspace.load()`, so startup
+  // restores never race `WorkbenchState.initState()` and pop 2FA dialogs for
+  // background hosts.
+  SshHosts.instance.savedServers = () => workspace.sshServers;
+  SshHosts.instance.activeHost = () {
+    final location = workspace.current?.project.path;
+    return location == null ? null : RemoteLocation.hostOf(location);
+  };
   // The conversations' titles and projects, kept with their calls.
   UsageLedger.titleOf = (session) => switch (workspace.threads
       .where((thread) => thread.id == session)
