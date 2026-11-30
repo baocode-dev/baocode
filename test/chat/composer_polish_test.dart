@@ -142,20 +142,23 @@ void main() {
       expect(prompts.last, '<message>\ndo 2\n</message>');
     });
 
-    test('a reply far longer (written on), or empty, is not taken', () async {
+    test('a long expanded reply for a short CJK message is taken', () async {
+      final asked = composerPolishText('帮我改一下这个 bug');
+      final expanded = '请修复以下问题：\n${'检查并补充边界条件与对应测试。' * 80}';
+      String? capturedSystem;
+      composerPolishAsker =
+          (system, prompt, {cancel, model, exact = false, location}) async {
+            capturedSystem = system;
+            return expanded;
+          };
+      expect(await polishComposerText(asked), expanded);
+      expect(capturedSystem, isNot(contains('\n')));
+      expect(capturedSystem, contains('not the language of <agent_reply>'));
+      expect(capturedSystem, contains('in the language of <message>'));
+    });
+
+    test('an empty reply is not taken', () async {
       final asked = composerPolishText('fix it');
-      composerPolishAsker = (
-        system,
-        prompt, {
-        cancel,
-        model,
-        exact = false,
-        location,
-      }) async => 'x' * 1000;
-      await expectLater(
-        polishComposerText(asked),
-        throwsA(isA<ComposerPolishException>()),
-      );
       composerPolishAsker = (
         system,
         prompt, {
