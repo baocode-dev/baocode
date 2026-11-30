@@ -2191,7 +2191,13 @@ class ClaudeCodeKernel
           if (sent >= 0) {
             _sentTitles.removeRange(0, sent + 1);
           } else if (_pendingTitle == null) {
-            emit(SessionRenamed(nextSeq, title));
+            emit(
+              SessionRenamed(
+                nextSeq,
+                title,
+                automatic: message['automatic'] == true,
+              ),
+            );
           }
         }
       case 'system' when message['subtype'] == 'commands_changed':

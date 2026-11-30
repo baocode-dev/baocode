@@ -664,6 +664,139 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
+  testWidgets(
+    'auxiliary title wins over a faster backend automatic title (#1449)',
+    (tester) async {
+      final renames = <String>[];
+      final generated = Completer<String?>();
+      final workspace = await pumpLoaded(
+        tester,
+        kernel: titledClaude(renames),
+        titler: (_, {model, location, session}) => generated.future,
+      );
+      final thread = workspace.selected;
+      thread.session.send(const ComposerMessage(text: '修复登录测试'));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      // Backend (e.g. Antigravity) pushes its own English title first.
+      _Renames.last!.say({
+        'type': 'system',
+        'subtype': 'session_title_changed',
+        'title': 'Fix Login Test',
+        'automatic': true,
+      });
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      // Held back while the auxiliary titler is still running: does not flash
+      // the English title or lock the session as user-renamed.
+      expect(thread.title, '修复登录测试');
+      expect(renames, isEmpty);
+
+      // Auxiliary model finishes: its title wins and is persisted via rename.
+      generated.complete('修复登录问题');
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(thread.title, '修复登录问题');
+      expect(inSidebar(find.text('修复登录问题')), findsOneWidget);
+      expect(renames, ['修复登录问题']);
+
+      // A late backend automatic title cannot overwrite it either.
+      _Renames.last!.say({
+        'type': 'system',
+        'subtype': 'session_title_changed',
+        'title': 'Late English Title',
+        'automatic': true,
+      });
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(thread.title, '修复登录问题');
+      expect(renames, ['修复登录问题']);
+
+      thread.session.stop();
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'backend automatic title falls back when auxiliary titler gives none (#1449)',
+    (tester) async {
+      final renames = <String>[];
+      final generated = Completer<String?>();
+      final workspace = await pumpLoaded(
+        tester,
+        kernel: titledClaude(renames),
+        titler: (_, {model, location, session}) => generated.future,
+      );
+      final thread = workspace.selected;
+      thread.session.send(const ComposerMessage(text: 'Fix login'));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      _Renames.last!.say({
+        'type': 'system',
+        'subtype': 'session_title_changed',
+        'title': 'Fix Login Bug',
+        'automatic': true,
+      });
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(thread.title, 'Fix login');
+
+      // Auxiliary titler returns null: falls back to the backend's automatic
+      // title without forging a custom rename.
+      generated.complete(null);
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(thread.title, 'Fix Login Bug');
+      expect(inSidebar(find.text('Fix Login Bug')), findsOneWidget);
+      expect(renames, isEmpty);
+
+      // User can still explicitly rename afterwards.
+      workspace.rename(thread, 'My Custom Name');
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(thread.title, 'My Custom Name');
+      expect(renames, ['My Custom Name']);
+
+      thread.session.stop();
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets(
+    'backend automatic title arriving after failed auxiliary titler is applied (#1449)',
+    (tester) async {
+      final renames = <String>[];
+      final workspace = await pumpLoaded(
+        tester,
+        kernel: titledClaude(renames),
+        titler: (_, {model, location, session}) async => null,
+      );
+      final thread = workspace.selected;
+      thread.session.send(const ComposerMessage(text: 'Fix login'));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(thread.title, 'Fix login');
+
+      _Renames.last!.say({
+        'type': 'system',
+        'subtype': 'session_title_changed',
+        'title': 'Fix Login Bug',
+        'automatic': true,
+      });
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(thread.title, 'Fix Login Bug');
+      expect(renames, isEmpty);
+
+      thread.session.stop();
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
   testWidgets('a kept session keeps its title', (tester) async {
     final asked = <String>[];
     final workspace = await pumpLoaded(

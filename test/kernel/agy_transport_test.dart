@@ -932,14 +932,15 @@ void main() {
       await kernel.send('remove mcp');
       final id = kernel.seen.first['session_id']! as String;
 
-      // Untitled session takes agy's generated title once.
+      // Untitled session takes agy's generated title once, marked automatic so
+      // the auxiliary titler can still take precedence.
       final initialTitleEvents = [
         for (final message in kernel.seen)
           if (message['type'] == 'system' &&
               message['subtype'] == 'session_title_changed')
-            message['title'],
+            (message['title'], message['automatic']),
       ];
-      expect(initialTitleEvents, ['Uninstall MCP Servers']);
+      expect(initialTitleEvents, [('Uninstall MCP Servers', true)]);
       expect(
         lines(id)
             .where((l) => l['type'] == 'ai-title')

@@ -3098,6 +3098,7 @@ class AgyTransportCore {
               'type': 'system',
               'subtype': 'session_title_changed',
               'title': title,
+              'automatic': true,
             });
           }
         }
