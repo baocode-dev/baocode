@@ -421,23 +421,26 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   Map<int, UsageCost> _computeTurnCosts() {
     if (_usageCalls.isEmpty) return const {};
-    final prompts = <int>[];
+    final indices = <int>[];
     final spans = <TurnSpan>[];
     final count = _feed.itemCount;
     for (var i = 0; i < count; i++) {
-      if (_feed.itemAt(i) case UserMessageItem(
-        queued: false,
-        :final sentAt,
-        :final worked,
-      )) {
-        prompts.add(i);
-        spans.add((sentAt: sentAt, worked: worked));
+      switch (_feed.itemAt(i)) {
+        case UserMessageItem(queued: false, :final sentAt, :final worked):
+          indices.add(i);
+          spans.add((sentAt: sentAt, worked: worked));
+        case AssistantTextItem(:final at?, :final worked?)
+            when _folds.turnEndingAt(i) == null:
+          indices.add(i);
+          spans.add((sentAt: at.subtract(worked), worked: worked));
+        default:
+          break;
       }
     }
     final costs = turnCostsOf(_usageCalls, spans);
     return {
-      for (var i = 0; i < prompts.length; i++)
-        if (spans[i].worked != null && costs[i] != null) prompts[i]: costs[i]!,
+      for (var i = 0; i < indices.length; i++)
+        if (spans[i].worked != null && costs[i] != null) indices[i]: costs[i]!,
     };
   }
 
@@ -499,26 +502,69 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     return null;
   }
 
-  /// Standalone timestamp under a finished [AssistantTextItem] that has no
-  /// [TurnFooter] (e.g. an unprompted reply or one without recorded duration).
-  Widget? _standaloneAssistantTime(int index) {
-    if (!MessageTimes.shown.value) return null;
-    if (_feed.isStreaming && _isLive(index)) return null;
+  /// Footer under a finished [AssistantTextItem] that has no prompt-owned
+  /// [TurnFooter] (e.g. an unprompted background-task follow-up reply, or an
+  /// older reply whose prompt has no recorded duration): copy, fork, timestamp,
+  /// and any duration, usage, or cost recorded on the reply itself.
+  Widget? _standaloneFooter(int index) {
     final item = _feed.itemAt(index);
     if (item is! AssistantTextItem) return null;
-    final at = item.at;
-    if (at == null) return null;
+    final finalized = item.finalReply || item.worked != null;
+    var hasFollowUp = false;
     for (var i = index + 1; i < _feed.itemCount; i++) {
       final next = _feed.itemAt(i);
-      if (next is ThinkingItem) continue;
-      if (next is UserMessageItem || next is KernelSwitchItem) break;
+      if (next is ThinkingItem || next is LiveStatusItem) continue;
+      if (next is AssistantTextItem) {
+        if (next.worked == null) {
+          // Consecutive assistant prose belongs to the same reply; show the
+          // footer only under its last item.
+          return null;
+        }
+        // The next item carries its own unprompted turn stats, so it starts a
+        // separate follow-up reply.
+        if (!finalized) return null;
+        hasFollowUp = true;
+        break;
+      }
+      if (next is UserMessageItem ||
+          next is KernelSwitchItem ||
+          (next is NoticeItem && next.kind == NoticeKind.compaction)) {
+        break;
+      }
+      // Mid-turn commentary before a tool call has no footer unless this reply
+      // was finalized before later unprompted work.
+      if (!finalized) return null;
+      hasFollowUp = true;
+      break;
+    }
+    if (!hasFollowUp && _feed.isStreaming && _isLive(index)) return null;
+    final words = <String>[];
+    for (var i = index; i >= 0; i--) {
+      if (i < index && _folds.turnEndingAt(i) != null) break;
+      final current = _feed.itemAt(i);
+      if (current is AssistantTextItem) {
+        if (i < index && current.worked != null) break;
+        if (current.text.isNotEmpty) words.insert(0, current.text);
+      } else if (current is! ThinkingItem) {
+        break;
+      }
+    }
+    final answer = words.isEmpty ? null : words.join('\n\n');
+    final onFork = widget.forkAfter?.call(index);
+    if (answer == null &&
+        onFork == null &&
+        item.at == null &&
+        item.worked == null &&
+        item.usage == null) {
       return null;
     }
-    return ChatUnselectable(
-      child: Padding(
-        padding: const EdgeInsets.only(top: 6),
-        child: MessageTimeLabel(at: at, fontSize: 12),
-      ),
+    return TurnFooter(
+      answer: answer,
+      onFork: onFork,
+      at: item.at,
+      worked: item.worked,
+      usage: item.usage,
+      cost: _turnCosts[index],
     );
   }
 
@@ -3847,9 +3893,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     final row = _rowAt(index);
     final folds = [?row.work, ?row.steps];
     final footer = switch ((
-      _turnFooter(index) ??
-          _liveFooter(index) ??
-          _standaloneAssistantTime(index),
+      _turnFooter(index) ?? _liveFooter(index) ?? _standaloneFooter(index),
       widget.after?.call(index),
     )) {
       (final footer, null) => footer,
