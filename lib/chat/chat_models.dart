@@ -161,7 +161,13 @@ final imageReferencePattern = RegExp(r'\[Image #(\d+)\]');
 
 /// Plain assistant prose. Supports `inline code` and `- ` bullet lines.
 class AssistantTextItem extends ChatItem {
-  const AssistantTextItem(this.raw, {this.at, this.finalReply = false});
+  const AssistantTextItem(
+    this.raw, {
+    this.at,
+    this.finalReply = false,
+    this.worked,
+    this.usage,
+  });
 
   /// All of it, as the agent wrote it.
   final String raw;
@@ -174,6 +180,28 @@ class AssistantTextItem extends ChatItem {
   /// teammate message or background task notification, must not fold it into
   /// the turn's work.
   final bool finalReply;
+
+  /// How long an unprompted turn (one with no [UserMessageItem] of its own,
+  /// e.g. a background task notification follow-up) took to produce this
+  /// reply, when known.
+  final Duration? worked;
+
+  /// What that unprompted turn spent, kept with [worked], when known.
+  final TurnUsage? usage;
+
+  AssistantTextItem copyWith({
+    String? raw,
+    DateTime? at,
+    bool? finalReply,
+    Duration? worked,
+    TurnUsage? usage,
+  }) => AssistantTextItem(
+    raw ?? this.raw,
+    at: at ?? this.at,
+    finalReply: finalReply ?? this.finalReply,
+    worked: worked ?? this.worked,
+    usage: usage ?? this.usage,
+  );
 
   /// What it said: without what it suggests the user send next, at its end
   /// ([suggestions]).

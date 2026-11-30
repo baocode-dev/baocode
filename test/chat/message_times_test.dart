@@ -6,6 +6,7 @@ import 'package:baocode/chat/composer/composer_draft.dart';
 import 'package:baocode/chat/message_times.dart';
 import 'package:baocode/chat/selection/chat_selection.dart';
 import 'package:baocode/chat/widgets/agent_message_card.dart';
+import 'package:baocode/chat/widgets/copy_button.dart';
 import 'package:baocode/chat/widgets/message_time.dart';
 import 'package:baocode/chat/widgets/turn_footer.dart';
 import 'package:baocode/ide/ide_color_theme_picker.dart';
@@ -371,12 +372,109 @@ void main() {
       ]);
       addTearDown(feed.dispose);
 
-      await _pump(tester, ChatHistoryView(feed: feed));
+      var forkedAt = -1;
+      await _pump(
+        tester,
+        ChatHistoryView(
+          feed: feed,
+          forkAfter: (index) =>
+              () => forkedAt = index,
+        ),
+      );
       await tester.pumpAndSettle();
 
       expect(find.byType(AgentMessageCard), findsOneWidget);
       expect(find.text('2025-06-15 14:30'), findsOneWidget);
       expect(find.text('2025-06-15 14:32'), findsOneWidget);
+      expect(find.byType(TurnFooter), findsOneWidget);
+      expect(find.byType(CopyButton), findsOneWidget);
+      final forkHover = find.byWidgetPredicate(
+        (w) => w is IdeHover && w.message == 'Fork from here',
+      );
+      expect(forkHover, findsOneWidget);
+      await tester.tap(forkHover);
+      expect(forkedAt, 1);
+
+      // Turning timestamps off hides the time label while keeping copy/fork.
+      MessageTimes.shown.value = false;
+      await tester.pump();
+      expect(find.text('2025-06-15 14:32'), findsNothing);
+      expect(find.byType(CopyButton), findsOneWidget);
+      expect(forkHover, findsOneWidget);
+    });
+
+    testWidgets('unprompted follow-up replies show copy, fork, time, and '
+        'stats while mid-turn commentary has no footer', (tester) async {
+      final now = DateTime.now();
+      final sent = DateTime(now.year, now.month, now.day, 10, 0);
+      final firstAt = DateTime(now.year, now.month, now.day, 10, 11);
+      final followUpAt = DateTime(now.year, now.month, now.day, 10, 25);
+      final feed = _Feed([
+        UserMessageItem(
+          text: 'Build and check links',
+          sentAt: sent,
+          worked: const Duration(minutes: 11),
+          finishedAt: firstAt,
+          usage: const TurnUsage(
+            inputTokens: 100000,
+            outputTokens: 2000,
+            tokensPerSecond: 74.52,
+            costUsd: 0.835,
+          ),
+        ),
+        const AssistantTextItem('Checking build status...'),
+        const ToolCallItem(kind: ToolKind.command, target: 'start build'),
+        AssistantTextItem(
+          'Initial summary for user.',
+          at: firstAt,
+          finalReply: true,
+        ),
+        const ToolCallItem(
+          kind: ToolKind.command,
+          target: 'Get test build download links',
+        ),
+        AssistantTextItem(
+          'Build artifacts are ready.',
+          at: followUpAt,
+          finalReply: true,
+          worked: const Duration(seconds: 24),
+          usage: const TurnUsage(
+            inputTokens: 50000,
+            outputTokens: 600,
+            tokensPerSecond: 62.10,
+            costUsd: 0.12,
+          ),
+        ),
+      ]);
+      addTearDown(feed.dispose);
+
+      final forkedIndices = <int>[];
+      await _pump(
+        tester,
+        ChatHistoryView(
+          feed: feed,
+          forkAfter: (index) =>
+              () => forkedIndices.add(index),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Both the initial reply and the unprompted follow-up get full footers,
+      // while the mid-turn commentary before the first tool call gets none.
+      expect(find.byType(TurnFooter), findsNWidgets(2));
+      expect(find.byType(CopyButton), findsNWidgets(2));
+      expect(find.text('10:11'), findsOneWidget);
+      expect(find.text('10:25'), findsOneWidget);
+      expect(find.text('24s'), findsOneWidget);
+      expect(find.text('62.10 tok/s'), findsOneWidget);
+      expect(find.text(r'$0.12'), findsOneWidget);
+
+      final forkButtons = find.byWidgetPredicate(
+        (w) => w is IdeHover && w.message == 'Fork from here',
+      );
+      expect(forkButtons, findsNWidgets(2));
+      await tester.tap(forkButtons.last);
+      expect(forkedIndices, [5]);
     });
 
     testWidgets('timestamps and date dividers are excluded from text copy', (
@@ -525,7 +623,7 @@ void main() {
       expect(user.finishedAt, done);
     });
 
-    test('ChatCodec round-trips finishedAt and AssistantTextItem.at', () {
+    test('ChatCodec round-trips finishedAt and AssistantTextItem stats', () {
       final sent = DateTime(2026, 11, 29, 10, 0);
       final finished = DateTime(2026, 11, 29, 10, 1);
       final user = ChatCodec.decode(
@@ -537,10 +635,161 @@ void main() {
       expect(user.finishedAt, finished);
 
       final assistant = ChatCodec.decode(
-        ChatCodec.encode(AssistantTextItem('world', at: finished)),
+        ChatCodec.encode(
+          AssistantTextItem(
+            'world',
+            at: finished,
+            finalReply: true,
+            worked: const Duration(seconds: 19),
+            usage: const TurnUsage(
+              inputTokens: 4000,
+              outputTokens: 320,
+              tokensPerSecond: 58.4,
+              costUsd: 0.031,
+            ),
+          ),
+        ),
       ) as AssistantTextItem;
       expect(assistant.text, 'world');
       expect(assistant.at, finished);
+      expect(assistant.finalReply, isTrue);
+      expect(assistant.worked, const Duration(seconds: 19));
+      expect(assistant.usage?.inputTokens, 4000);
+      expect(assistant.usage?.outputTokens, 320);
+      expect(assistant.usage?.tokensPerSecond, 58.4);
+      expect(assistant.usage?.costUsd, 0.031);
+    });
+
+    test('ClaudeTranslator replays unprompted task-notification follow-up '
+        'duration and keptTurns stats', () {
+      // 1. Without keptTurns: duration is derived from notification -> reply.
+      var seq = 0;
+      final transcript = Transcript();
+      final translator = ClaudeTranslator(
+        nextSeq: () => ++seq,
+        emit: transcript.apply,
+      )..replaying = true;
+
+      translator
+        ..translate({
+          'type': 'user',
+          'uuid': 'u1',
+          'timestamp': '2026-11-30T02:00:00.000Z',
+          'message': {'role': 'user', 'content': 'Start build'},
+        })
+        ..translate({
+          'type': 'assistant',
+          'uuid': 'a1',
+          'timestamp': '2026-11-30T02:01:00.000Z',
+          'message': {
+            'id': 'm1',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': 'Build started.'},
+            ],
+          },
+        })
+        ..translate({
+          'type': 'user',
+          'uuid': 'tn1',
+          'timestamp': '2026-11-30T02:14:30.000Z',
+          'message': {
+            'role': 'user',
+            'content':
+                '<task-notification>\n<task-id>b1</task-id>\n'
+                '<status>completed</status>\n</task-notification>',
+          },
+        })
+        ..translate({
+          'type': 'assistant',
+          'uuid': 'a2',
+          'timestamp': '2026-11-30T02:14:55.000Z',
+          'message': {
+            'id': 'm2',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': 'Download links ready.'},
+            ],
+          },
+        })
+        ..endReplay();
+
+      final user = transcript.itemAt(0) as UserMessageItem;
+      final first = transcript.itemAt(1) as AssistantTextItem;
+      final followUp = transcript.itemAt(2) as AssistantTextItem;
+      expect(user.worked, const Duration(minutes: 1));
+      expect(first.finalReply, isTrue);
+      expect(first.worked, isNull);
+      expect(followUp.finalReply, isTrue);
+      expect(followUp.worked, const Duration(seconds: 25));
+
+      // 2. With keptTurns keyed by the follow-up assistant uuid: restores
+      // exact duration and usage.
+      var seq2 = 0;
+      final transcript2 = Transcript();
+      final translator2 =
+          ClaudeTranslator(nextSeq: () => ++seq2, emit: transcript2.apply)
+            ..replaying = true
+            ..keptTurns = {
+              'a2': (
+                worked: const Duration(seconds: 17),
+                usage: const TurnUsage(
+                  inputTokens: 9000,
+                  outputTokens: 500,
+                  tokensPerSecond: 77.2,
+                  costUsd: 0.055,
+                ),
+              ),
+            };
+      translator2
+        ..translate({
+          'type': 'user',
+          'uuid': 'u1',
+          'timestamp': '2026-11-30T02:00:00.000Z',
+          'message': {'role': 'user', 'content': 'Start build'},
+        })
+        ..translate({
+          'type': 'assistant',
+          'uuid': 'a1',
+          'timestamp': '2026-11-30T02:01:00.000Z',
+          'message': {
+            'id': 'm1',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': 'Build started.'},
+            ],
+          },
+        })
+        ..translate({
+          'type': 'user',
+          'uuid': 'tn1',
+          'timestamp': '2026-11-30T02:14:30.000Z',
+          'message': {
+            'role': 'user',
+            'content':
+                '<task-notification>\n<task-id>b1</task-id>\n'
+                '<status>completed</status>\n</task-notification>',
+          },
+        })
+        ..translate({
+          'type': 'assistant',
+          'uuid': 'a2',
+          'timestamp': '2026-11-30T02:14:55.000Z',
+          'message': {
+            'id': 'm2',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': 'Download links ready.'},
+            ],
+          },
+        })
+        ..endReplay();
+
+      final restored = transcript2.itemAt(2) as AssistantTextItem;
+      expect(restored.worked, const Duration(seconds: 17));
+      expect(restored.usage?.tokensPerSecond, 77.2);
+      expect(restored.usage?.costUsd, 0.055);
+      expect(restored.usage?.totalTokens, 9500);
     });
   });
 }

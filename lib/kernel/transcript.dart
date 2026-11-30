@@ -76,6 +76,7 @@ class Transcript {
   /// (see [TurnStarted.unprompted]).
   bool lastTurnUnprompted = false;
   bool _activeUnprompted = false;
+  int? _activeTurnStart;
 
   /// Whether the turn under way is one the agent took up on its own.
   bool get activeTurnUnprompted => activeTurn != null && _activeUnprompted;
@@ -170,6 +171,7 @@ class Transcript {
         activeTurn = turnId;
         turnStartedAt = DateTime.now();
         _activeUnprompted = unprompted;
+        _activeTurnStart = _items.length;
         output = null;
       case TurnEnded(
         :final turnId,
@@ -179,10 +181,13 @@ class Transcript {
         :final finishedAt,
       ):
         if (!_endedTurns.add(turnId)) return false;
-        lastTurnUnprompted = activeTurn == turnId && _activeUnprompted;
+        final unprompted = activeTurn == turnId && _activeUnprompted;
+        final turnStart = activeTurn == turnId ? _activeTurnStart : null;
+        lastTurnUnprompted = unprompted;
         if (activeTurn == turnId) {
           activeTurn = null;
           turnStartedAt = null;
+          _activeTurnStart = null;
         }
         activity = null;
         output = null;
@@ -191,13 +196,15 @@ class Transcript {
         _pending.clear();
         _settleStreaming();
         if (!interrupted) _markFinalReply();
-        if (worked != null || finishedAt != null) {
+        if (worked != null || finishedAt != null || usage != null) {
           _timeTurn(
             turnId,
             worked,
             usage,
             stopped: interrupted,
             finishedAt: finishedAt,
+            unprompted: unprompted,
+            turnStart: turnStart,
           );
         }
       case ItemUpserted(:final id, :final item, :final streaming):
@@ -297,6 +304,9 @@ class Transcript {
     ];
     if (fresh.isEmpty) return false;
     prepended += fresh.length;
+    if (_activeTurnStart != null) {
+      _activeTurnStart = _activeTurnStart! + fresh.length;
+    }
     _ids.insertAll(0, [for (final (id, _) in fresh) id]);
     _items.insertAll(0, [for (final (_, item) in fresh) item]);
     for (var i = 0; i < _ids.length; i++) {
@@ -351,7 +361,7 @@ class Transcript {
           seconds: seconds,
           startedAt: startedAt,
         ),
-      AssistantTextItem(:final at) => AssistantTextItem(merged, at: at),
+      final AssistantTextItem text => text.copyWith(raw: merged),
       _ => AssistantTextItem(merged),
     };
     return true;
@@ -375,16 +385,40 @@ class Transcript {
     TurnUsage? usage, {
     required bool stopped,
     DateTime? finishedAt,
+    bool unprompted = false,
+    int? turnStart,
   }) {
     final index = _indexOf[id];
-    if (index == null) return;
-    if (_items[index] case final UserMessageItem message) {
-      _items[index] = message.copyWith(
-        worked: worked,
-        usage: usage,
-        stopped: stopped,
-        finishedAt: finishedAt,
-      );
+    if (index != null) {
+      if (_items[index] case final UserMessageItem message) {
+        _items[index] = message.copyWith(
+          worked: worked,
+          usage: usage,
+          stopped: stopped,
+          finishedAt: finishedAt,
+        );
+      }
+      return;
+    }
+    if (!unprompted) return;
+    final floor = turnStart ?? 0;
+    for (var i = _items.length - 1; i >= floor; i--) {
+      switch (_items[i]) {
+        case UserMessageItem(queued: true) ||
+            KernelSwitchItem() ||
+            NoticeItem(kind: NoticeKind.compaction) ||
+            ThinkingItem():
+          continue;
+        case final AssistantTextItem text:
+          _items[i] = text.copyWith(
+            worked: worked,
+            usage: usage,
+            at: text.at ?? finishedAt,
+          );
+          return;
+        default:
+          return;
+      }
     }
   }
 
@@ -404,8 +438,8 @@ class Transcript {
     }
     for (; i >= 0; i--) {
       switch (_items[i]) {
-        case AssistantTextItem(:final raw, :final at, finalReply: false):
-          _items[i] = AssistantTextItem(raw, at: at, finalReply: true);
+        case final AssistantTextItem text when !text.finalReply:
+          _items[i] = text.copyWith(finalReply: true);
         case AssistantTextItem() || ThinkingItem():
           continue;
         default:
@@ -454,6 +488,9 @@ class Transcript {
       }
       _items.removeRange(from, _items.length);
       _ids.removeRange(from, _ids.length);
+    }
+    if (_activeTurnStart case final start? when start > _items.length) {
+      _activeTurnStart = _items.length;
     }
     _streaming.removeWhere((id) => !_indexOf.containsKey(id));
     _pending.clear();

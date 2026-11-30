@@ -316,7 +316,7 @@ int? _firstFinalReplyEnd(List<ChatItem> items, int prompt, int last) {
   if (first == null) return null;
   var end = first;
   for (var i = first + 1; i <= last; i++) {
-    if (items[i] is AssistantTextItem) {
+    if (items[i] case AssistantTextItem(worked: null)) {
       end = i;
     } else if (items[i] is! ThinkingItem) {
       break;
