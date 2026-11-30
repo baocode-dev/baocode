@@ -2567,6 +2567,116 @@ void main() {
         expect(transcript.length, 1);
         expect((transcript.itemAt(0) as AssistantTextItem).text, '\nHi there');
       });
+
+      test('repeated message ids across replies do not overwrite earlier '
+          'items', () {
+        event({
+          'type': 'message_start',
+          'message': {'id': 'resp_0'},
+        });
+        streamText('resp_0', 0, 'Checking file');
+        event({
+          'type': 'content_block_start',
+          'index': 1,
+          'content_block': {'type': 'tool_use', 'id': 'call-1', 'name': 'Read'},
+        });
+        event({'type': 'content_block_stop', 'index': 1});
+        translator.translate(
+          whole('u-1', 'resp_0', [
+            {'type': 'text', 'text': 'Checking file'},
+            {
+              'type': 'tool_use',
+              'id': 'call-1',
+              'name': 'Read',
+              'input': {'file_path': 'a.dart'},
+            },
+          ]),
+        );
+        event({'type': 'message_stop'});
+        translator.translate({
+          'type': 'user',
+          'uuid': 'u-r1',
+          'parent_tool_use_id': null,
+          'message': {
+            'role': 'user',
+            'content': [
+              {'type': 'tool_result', 'tool_use_id': 'call-1', 'content': 'ok'},
+            ],
+          },
+        });
+        // Second reply reuses the same upstream id `resp_0`.
+        event({
+          'type': 'message_start',
+          'message': {'id': 'resp_0'},
+        });
+        streamText('resp_0', 0, 'Done.');
+        expect(shown(transcript), [
+          'text: Checking file',
+          'tool: read a.dart',
+          'text: Done.',
+        ]);
+        translator.translate(
+          whole('u-2', 'resp_0', [
+            {'type': 'text', 'text': 'Done.'},
+          ]),
+        );
+        event({'type': 'message_stop'});
+        expect(shown(transcript), [
+          'text: Checking file',
+          'tool: read a.dart',
+          'text: Done.',
+        ]);
+      });
+
+      test('stale unclaimed blocks from an earlier reply with the same id '
+          'are not claimed by the next reply', () {
+        event({
+          'type': 'message_start',
+          'message': {'id': 'resp_0'},
+        });
+        streamText('resp_0', 0, 'First');
+        event({'type': 'message_stop'});
+        // No whole `assistant` event arrived for the first reply.
+        event({
+          'type': 'message_start',
+          'message': {'id': 'resp_0'},
+        });
+        streamText('resp_0', 0, 'Second');
+        translator.translate(
+          whole('u-2', 'resp_0', [
+            {'type': 'text', 'text': 'Second'},
+          ]),
+        );
+        event({'type': 'message_stop'});
+        expect(shown(transcript), ['text: First', 'text: Second']);
+      });
+
+      test('empty message ids across replies do not overwrite each other', () {
+        event({
+          'type': 'message_start',
+          'message': {'id': ''},
+        });
+        streamText('', 0, 'First');
+        translator.translate(
+          whole('u-1', '', [
+            {'type': 'text', 'text': 'First'},
+          ]),
+        );
+        event({'type': 'message_stop'});
+
+        event({
+          'type': 'message_start',
+          'message': {'id': ''},
+        });
+        streamText('', 0, 'Second');
+        translator.translate(
+          whole('u-2', '', [
+            {'type': 'text', 'text': 'Second'},
+          ]),
+        );
+        event({'type': 'message_stop'});
+        expect(shown(transcript), ['text: First', 'text: Second']);
+      });
     });
   });
 

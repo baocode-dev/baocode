@@ -87,7 +87,7 @@ class ResponsesResponseTranslator {
           sseEvent('message_start', {
             'type': 'message_start',
             'message': {
-              'id': root.get('response.id').string,
+              'id': claudeMessageId(root.get('response.id').string),
               'type': 'message',
               'role': 'assistant',
               'model': root.get('response.model').string,
@@ -704,7 +704,7 @@ Map<String, Object?>? convertResponsesResponseToClaudeNonStream(
   };
   _setReasoningUsage(usage, response.get('usage'));
   final out = <String, Object?>{
-    'id': response.get('id').string,
+    'id': claudeMessageId(response.get('id').string),
     'type': 'message',
     'role': 'assistant',
     'model': response.get('model').string,

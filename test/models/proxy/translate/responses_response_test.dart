@@ -1281,4 +1281,47 @@ void main() {
     expect(stopReason(outputs), 'tool_use');
     expect(messageDelta(outputs)!.get('usage.output_tokens').integer, 7);
   });
+
+  group('message ids', () {
+    String startId(List<String> outputs) => firstPayloadForEvent(
+      outputs.join(),
+      'message_start',
+    )!.get('message.id').string;
+
+    test('a reply keeps the non-empty id its upstream gave it', () {
+      final withModel = translate([
+        'data: {"type":"response.created","response":{"id":"resp_abc","model":"gpt-5"}}',
+      ]);
+      expect(startId(withModel), 'resp_abc');
+
+      final withoutModel = translate([
+        'data: {"type":"response.created","response":{"id":"resp_0","object":"response","status":"in_progress"}}',
+      ]);
+      expect(startId(withoutModel), 'resp_0');
+    });
+
+    test('a reply whose upstream gives an empty id gets a unique msg_ id', () {
+      const empty =
+          'data: {"type":"response.created","response":{"id":"","object":"response","status":"in_progress"}}';
+      final first = startId(translate([empty]));
+      final second = startId(translate([empty]));
+      expect(first, startsWith('msg_'));
+      expect(second, startsWith('msg_'));
+      expect(first, isNot(second));
+    });
+
+    test('a whole reply with an empty id gets a unique msg_ id too', () {
+      final first = convertResponsesResponseToClaudeNonStream(
+        '{"messages":[]}',
+        '{"type":"response.completed","response":{"id":"","status":"completed"}}',
+      )!;
+      final second = convertResponsesResponseToClaudeNonStream(
+        '{"messages":[]}',
+        '{"type":"response.completed","response":{"status":"completed"}}',
+      )!;
+      expect(first['id'], startsWith('msg_'));
+      expect(second['id'], startsWith('msg_'));
+      expect(first['id'], isNot(second['id']));
+    });
+  });
 }
