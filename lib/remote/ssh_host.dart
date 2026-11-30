@@ -787,7 +787,9 @@ class SshHosts extends ChangeNotifier {
           onError: (Object error, StackTrace stack) async {
             await passwords.failed(
               target.text,
-              error is SshConnectException ? error.failure : null,
+              error is SshConnectException && !error.needsInteraction
+                  ? error.failure
+                  : null,
             );
             Error.throwWithStackTrace(error, stack);
           },
@@ -851,6 +853,9 @@ class SshHosts extends ChangeNotifier {
       binaries: await _serverBinaries(),
       prompter: _promptWithLog,
       onMuxError: _closeControlSockets,
+      onRedialSignedIn: (target) => passwords.signedIn(target.text),
+      onRedialFailed: (target, failure) =>
+          passwords.failed(target.text, failure),
       log: (message) => appEvent('ssh', message),
     );
   }

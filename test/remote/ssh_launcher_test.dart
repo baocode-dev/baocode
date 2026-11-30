@@ -1365,6 +1365,173 @@ exec /bin/sh -c "$*"
     },
     timeout: const Timeout(Duration(minutes: 2)),
   );
+
+  test(
+    'redial callbacks pass null failure on silent needsInteraction, report '
+    'authentication failure on rejected retry, and commit on redial success',
+    () async {
+      final binaries = FakeBinaries('1-redial-cb', {
+        'linux-x64': serverScript(),
+      });
+      final rejectAuth = File(p.join(sandbox.path, 'reject-auth'));
+      final customSsh = p.join(sandbox.path, 'auth-cb-ssh');
+      File(customSsh).writeAsStringSync(r'''#!/bin/sh
+config=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -G) config=1; shift ;;
+    -o|-e|-p|-i|-F|-J|-l|-D) shift 2 ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+dest="$1"; shift
+if [ -n "$config" ]; then
+  printf 'hostname %s\nport 22\nstricthostkeychecking accept-new\n' "$dest"
+  exit 0
+fi
+if [ -n "$SSH_ASKPASS" ]; then
+  ans=$("$SSH_ASKPASS" "(jump@10.0.0.1) Verification code: ")
+  rc=$?
+  if [ "$rc" -ne 0 ] || [ -z "$ans" ]; then
+    echo "Permission denied (keyboard-interactive)." >&2
+    exit 255
+  fi
+fi
+if [ -f "$REJECT_AUTH" ]; then
+  echo "Permission denied (password)." >&2
+  exit 255
+fi
+cd "$HOME" || exit 255
+exec /bin/sh -c "$*"
+''');
+      Process.runSync('chmod', ['+x', customSsh]);
+
+      final signedInTargets = <String>[];
+      final failedCalls = <(String, SshFailure?)>[];
+      final launcher = SshLauncher(
+        ssh: customSsh,
+        binaries: binaries,
+        maxBackoff: const Duration(seconds: 1),
+        start: starter(extra: {'REJECT_AUTH': rejectAuth.path}),
+        prompter: (prompt) async {
+          if (!prompt.interactive) return null;
+          return 'otp-code';
+        },
+        onRedialSignedIn: (target) async => signedInTargets.add(target.text),
+        onRedialFailed: (target, failure) async =>
+            failedCalls.add((target.text, failure)),
+      );
+      final connection = await launcher.connect(SshTarget.parse('otp-box'));
+      try {
+        final sessionId = lastSessionId();
+        final stalled = connection.changes.firstWhere(
+          (_) => connection.stalled,
+        );
+        await Process.run('pkill', ['-f', 'session $sessionId']);
+        await stalled.timeout(const Duration(seconds: 20));
+        // Silent auto-redial hit needsInteraction -> failure passed as null so
+        // previously remembered passwords are NOT erased.
+        expect(failedCalls, [('otp-box', null)]);
+        expect(signedInTargets, isEmpty);
+
+        // User retryNow() where ssh genuinely rejects the credential ->
+        // onRedialFailed receives SshFailure.authentication to forget it.
+        rejectAuth.writeAsStringSync('1');
+        await expectLater(
+          connection.retryNow().timeout(const Duration(seconds: 20)),
+          throwsA(
+            isA<SshConnectException>().having(
+              (e) => e.failure,
+              'failure',
+              SshFailure.authentication,
+            ),
+          ),
+        );
+        expect(failedCalls, [
+          ('otp-box', null),
+          ('otp-box', SshFailure.authentication),
+        ]);
+
+        // Next interactive retryNow() succeeds -> onRedialSignedIn fires.
+        rejectAuth.deleteSync();
+        await connection.retryNow().timeout(const Duration(seconds: 20));
+        expect(connection.linked, isTrue);
+        expect(signedInTargets, ['otp-box']);
+      } finally {
+        await connection.close();
+      }
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  test('server binary download failure aborts ssh, logs stage=server_binary, '
+      'and preserves prompted=true', () async {
+    final events = <String>[];
+    final launcher = SshLauncher(
+      ssh: fakeSsh,
+      binaries: _FailingBinaries('1-fail-dl'),
+      start: starter(),
+      prompter: (prompt) async => 'otp-1',
+      log: events.add,
+    );
+    await expectLater(
+      launcher.connect(SshTarget.parse('otp-box')),
+      throwsA(
+        isA<SshConnectException>()
+            .having((e) => e.failure, 'failure', SshFailure.server)
+            .having((e) => e.prompted, 'prompted', isTrue),
+      ),
+    );
+    expect(events.join('\n'), contains('connect failed (stage=server_binary,'));
+  });
+
+  test('connectViaSocks5 swallows async write errors on socket.done when '
+      'the tunnel drops abruptly', () async {
+    final target = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(target.close);
+    final accepted = Completer<Socket>();
+    target.listen((client) {
+      if (!accepted.isCompleted) accepted.complete(client);
+    });
+    final proxy = await _startTestSocks5(allowForward: true);
+    addTearDown(proxy.close);
+
+    final uncaught = <Object>[];
+    await runZonedGuarded(() async {
+      final (:socket, :stream) = await SshLauncher.connectViaSocks5(
+        proxy.port,
+        '127.0.0.1',
+        target.port,
+      );
+      final sub = stream.listen((_) {}, onError: (Object _) {});
+      final remote = await accepted.future;
+      remote.destroy();
+      // Write a chunk large enough to trigger an async write failure after
+      // the peer destroys the socket, without crashing the zone.
+      socket.add(List<int>.filled(64 * 1024, 0x41));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await sub.cancel();
+      socket.destroy();
+    }, (error, _) => uncaught.add(error));
+
+    expect(uncaught, isEmpty);
+  });
+}
+
+class _FailingBinaries implements RemoteServerBinaries {
+  _FailingBinaries(this.version);
+
+  @override
+  final String version;
+
+  @override
+  Future<List<int>?> read(String platform) async {
+    throw const SshConnectException(
+      SshFailure.server,
+      'Simulated download failure',
+    );
+  }
 }
 
 /// Minimal local SOCKS5 server used in tests to emulate `ssh -D`.

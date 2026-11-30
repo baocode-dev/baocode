@@ -419,6 +419,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     for (final workspace in _workspaces.values) {
       _project(workspace.path);
     }
+    final remoteToList = <Project>[];
     for (final folder in _folders) {
       if (listed.contains(folder)) continue;
       final project = _project(folder);
@@ -430,7 +431,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       if (isHidden(project)) {
         _unlisted.add(folder);
       } else {
-        unawaited(_listKept(project));
+        remoteToList.add(project);
       }
     }
     final demo = await _welcomeNew();
@@ -453,6 +454,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       create();
     } else {
       notifyListeners();
+    }
+    // Trigger background remote session listing only after the active view /
+    // selected project is restored, so `SshHosts.instance.activeHost` knows
+    // which host (if any) is foreground and keeps all others silent.
+    for (final project in remoteToList) {
+      unawaited(_listKept(project));
     }
   }
 

@@ -671,10 +671,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     // Only the currently viewed remote host may pop an interactive sign-in
     // dialog during automatic startup restores; background hosts connect
     // silently if cached credentials suffice and wait for Reconnect otherwise.
-    SshHosts.instance.activeHost = () {
-      final location = (_agentThread ?? _workspace.current)?.project.path;
-      return location == null ? null : RemoteLocation.hostOf(location);
-    };
+    SshHosts.instance.activeHost = _activeSshHost;
     unawaited(_loadSshConfigHosts());
     FileDrops.listen(_viewId);
     if (_windows?.started ?? false) {
@@ -936,6 +933,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     );
   }
 
+  String? _activeSshHost() {
+    final location = (_agentThread ?? _workspace.current)?.project.path;
+    return location == null ? null : RemoteLocation.hostOf(location);
+  }
+
   Future<SshPasswordAnswer?> _askSshPassword(
     SshPrompt prompt, {
     required bool keepable,
@@ -952,6 +954,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     }
     if (SshHosts.instance.passwords.ask == _askSshPassword) {
       SshHosts.instance.passwords.ask = null;
+    }
+    if (SshHosts.instance.activeHost == _activeSshHost) {
       SshHosts.instance.activeHost = null;
     }
     if (StashController.current case final stash?
