@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:bao_agent/encoding.dart';
+
 import '../acp/agy_release.dart';
 import '../acp/agy_runtime.dart';
 import '../acp/swarm_model.dart';
@@ -454,6 +456,43 @@ class RemoteClient {
     {'root': root, 'path': path, 'force': force},
   );
 
+  Future<DecodedFileText> readEncoded(
+    String root,
+    String path, {
+    bool force = false,
+    String? encoding,
+    String defaultEncoding = TextEncodings.utf8Id,
+    bool autoGuess = true,
+  }) async {
+    try {
+      final raw = await peer.request(RemoteProtocol.fsReadEncoded, {
+        'root': root,
+        'path': path,
+        'force': force,
+        'encoding': ?encoding,
+        'defaultEncoding': defaultEncoding,
+        'autoGuess': autoGuess,
+      });
+      final map = _map(raw);
+      return DecodedFileText(
+        map['text'] as String? ?? '',
+        encoding: map['encoding'] as String? ?? TextEncodings.utf8Id,
+        guessed: map['guessed'] == true,
+      );
+    } on RpcError catch (error) {
+      if (error.code == RpcError.methodNotFound) {
+        final text = await read(root, path, force: force);
+        final enc =
+            encoding ??
+            (text.startsWith('\uFEFF')
+                ? TextEncodings.utf8BomId
+                : TextEncodings.utf8Id);
+        return DecodedFileText(text, encoding: enc);
+      }
+      throw error.toException();
+    }
+  }
+
   Future<void> write(
     String root,
     String path,
@@ -465,6 +504,30 @@ class RemoteClient {
     'text': text,
     'expectedText': ?expectedText,
   });
+
+  Future<void> writeEncoded(
+    String root,
+    String path,
+    String text, {
+    String? expectedText,
+    String? encoding,
+  }) async {
+    try {
+      await peer.request(RemoteProtocol.fsWriteEncoded, {
+        'root': root,
+        'path': path,
+        'text': text,
+        'expectedText': ?expectedText,
+        'encoding': ?encoding,
+      });
+    } on RpcError catch (error) {
+      if (error.code == RpcError.methodNotFound) {
+        await write(root, path, text, expectedText: expectedText);
+        return;
+      }
+      throw error.toException();
+    }
+  }
 
   Future<void> create(String root, String path, {bool directory = false}) =>
       _call(RemoteProtocol.fsCreate, {

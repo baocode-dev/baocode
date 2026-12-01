@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:bao_agent/encoding.dart';
 import 'package:path/path.dart' as p;
 
 import '../files/ide_file.dart';
@@ -72,13 +73,15 @@ Future<IdeGitOutput> _runGit(
       _gitArguments(arguments),
       workingDirectory: workingDirectory,
       environment: _gitEnvironment,
-      stdoutEncoding: utf8,
-      stderrEncoding: utf8,
+      stdoutEncoding: null,
+      stderrEncoding: null,
     ).timeout(const Duration(seconds: 60));
+    final stdoutBytes = result.stdout as List<int>;
+    final stderrBytes = result.stderr as List<int>;
     return IdeGitOutput(
       result.exitCode,
-      result.stdout as String,
-      result.stderr as String,
+      _decodeGitText(stdoutBytes),
+      utf8.decode(stderrBytes, allowMalformed: true),
     );
   } on ProcessException catch (error) {
     // Started in a folder there is not, the error is the same as for no Git.
@@ -90,9 +93,14 @@ Future<IdeGitOutput> _runGit(
     );
   } on TimeoutException {
     throw const IdeGitException('Git did not respond within 60 seconds.');
-  } on FormatException {
-    throw const IdeGitException('Git returned text that is not UTF-8.');
   }
+}
+
+String _decodeGitText(List<int> bytes) {
+  if (bytes.isEmpty) return '';
+  if (checkUtf8(bytes).valid) return utf8.decode(bytes);
+  if (isBinaryBytes(bytes)) return utf8.decode(bytes, allowMalformed: true);
+  return decodeTextBytes(bytes).text;
 }
 
 /// [runGit] with [stdin] written to it and [environment] added.

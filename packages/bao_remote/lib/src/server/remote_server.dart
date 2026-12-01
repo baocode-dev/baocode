@@ -153,12 +153,37 @@ class RemoteServer {
       return _filesOf(args)
           .read(args['path'] as String, force: args['force'] == true);
     };
+    handlers[RemoteProtocol.fsReadEncoded] = (params, _) async {
+      final args = paramsOf(params);
+      final decoded = await _filesOf(args).readEncoded(
+        args['path'] as String,
+        force: args['force'] == true,
+        encoding: args['encoding'] as String?,
+        defaultEncoding: args['defaultEncoding'] as String? ?? 'utf8',
+        autoGuess: args['autoGuess'] != false,
+      );
+      return {
+        'text': decoded.text,
+        'encoding': decoded.encoding,
+        'guessed': decoded.guessed,
+      };
+    };
     handlers[RemoteProtocol.fsWrite] = (params, _) async {
       final args = paramsOf(params);
       await _filesOf(args).write(
         args['path'] as String,
         args['text'] as String,
         expectedText: args['expectedText'] as String?,
+      );
+      return null;
+    };
+    handlers[RemoteProtocol.fsWriteEncoded] = (params, _) async {
+      final args = paramsOf(params);
+      await _filesOf(args).writeEncoded(
+        args['path'] as String,
+        args['text'] as String,
+        expectedText: args['expectedText'] as String?,
+        encoding: args['encoding'] as String?,
       );
       return null;
     };

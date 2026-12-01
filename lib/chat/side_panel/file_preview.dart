@@ -15,6 +15,7 @@ import 'package:super_sliver_list/super_sliver_list.dart';
 import '../../base/shown_when_ready.dart';
 import '../../base/smooth_scroll.dart';
 import '../../ide/editor_word_wrap.dart';
+import '../../ide/file_encoding.dart';
 import '../../ide/file_service.dart';
 import '../../ide/ide_agent_edits.dart';
 import '../../ide/ide_code_diff.dart';
@@ -233,6 +234,8 @@ class _FilePreviewState extends State<FilePreview> {
   Timer? _tailDebounce;
   Timer? _tailPoll;
   bool _tailReading = false;
+  String _encoding = TextEncodings.utf8Id;
+  bool _encodingGuessed = false;
 
   /// [FilePreview.agentEdit] in the editor, and where it is among its parts.
   IdeAgentDiff? _agent;
@@ -421,11 +424,25 @@ class _FilePreviewState extends State<FilePreview> {
   Future<void> _read(int load) async {
     final request = _request;
     String? text;
+    var encoding = _edit?.encoding ?? TextEncodings.utf8Id;
+    var encodingGuessed = false;
     Object? error;
     try {
-      text =
-          await (request.modified?.call() ??
-              widget.files.read(request.path, force: _force));
+      if (request.modified case final modified?) {
+        text = await modified();
+      } else {
+        final decoded = await readEncodedThrough(
+          widget.files,
+          request.path,
+          force: _force,
+          encoding: FileEncodingOverrides.instance.of(request.path),
+          defaultEncoding: FileEncodingSettings.defaultEncoding.value,
+          autoGuess: FileEncodingSettings.autoGuess.value,
+        );
+        text = decoded.text;
+        encoding = decoded.encoding;
+        encodingGuessed = decoded.guessed;
+      }
     } catch (e) {
       error = e;
     }
@@ -454,7 +471,9 @@ class _FilePreviewState extends State<FilePreview> {
     }
     setState(() {
       _loaded = loaded;
-      if (_editable && text != null) _edited(text);
+      _encoding = encoding;
+      _encodingGuessed = encodingGuessed;
+      if (_editable && text != null) _edited(text, encoding: encoding);
       if (_isMarkdown && text != null) {
         _dropMarkdown();
         _markdown = _edit?.controller.document ?? EditorDocumentModel(text);
@@ -465,15 +484,16 @@ class _FilePreviewState extends State<FilePreview> {
   }
 
   /// The file's [text], read: in its edit, made now unless there is one.
-  void _edited(String text) {
+  void _edited(String text, {String encoding = TextEncodings.utf8Id}) {
     if (_edit case final edit?) {
-      edit.reload(text, reveal: !_tailing);
+      edit.reload(text, reveal: !_tailing, encoding: encoding);
       return;
     }
     final edit = SidePanelFileEdit(
       path: _request.path,
       files: widget.files,
       text: text,
+      encoding: encoding,
     );
     // Where it was left; the lines asked for, if any, shown after.
     final view = widget.viewState;
@@ -608,9 +628,16 @@ class _FilePreviewState extends State<FilePreview> {
     if (!mounted || !_tailing || _tailReading) return;
     _tailReading = true;
     final path = _request.path;
-    String? text;
+    DecodedFileText decoded;
     try {
-      text = await widget.files.read(path, force: true);
+      decoded = await readEncodedThrough(
+        widget.files,
+        path,
+        force: true,
+        encoding: FileEncodingOverrides.instance.of(path),
+        defaultEncoding: FileEncodingSettings.defaultEncoding.value,
+        autoGuess: FileEncodingSettings.autoGuess.value,
+      );
     } catch (_) {
       return;
     } finally {
@@ -619,7 +646,7 @@ class _FilePreviewState extends State<FilePreview> {
     if (!mounted || !_tailing || _request.path != path) return;
     final edit = _edit;
     if (edit == null) return;
-    if (edit.reload(text, reveal: false)) {
+    if (edit.reload(decoded.text, reveal: false, encoding: decoded.encoding)) {
       if (!_tailPaused) _editor.currentState?.scrollToBottom();
     }
   }
@@ -628,9 +655,7 @@ class _FilePreviewState extends State<FilePreview> {
     if (!_tailing) return;
     final view = _editor.currentState?.view;
     if (view == null) return;
-    final atBottom = view.isAtBottom(
-      tolerance: math.max(8.0, view.lineHeight),
-    );
+    final atBottom = view.isAtBottom(tolerance: math.max(8.0, view.lineHeight));
     if (!atBottom && !_tailPaused) {
       setState(() => _tailPaused = true);
     } else if (atBottom && _tailPaused) {
@@ -642,6 +667,88 @@ class _FilePreviewState extends State<FilePreview> {
     if (!_tailing) return;
     if (_tailPaused) setState(() => _tailPaused = false);
     _editor.currentState?.scrollToBottom();
+  }
+
+  void _openEncodingPicker(BuildContext context) {
+    final path = _request.path;
+    final current = _edit?.encoding ?? _encoding;
+    final canReopen = _request.modified == null;
+    final canSave = _editable && _edit != null;
+    changeFileEncoding(
+      context,
+      currentEncoding: current,
+      canReopen: canReopen,
+      canSave: canSave,
+      guessedEncoding: _encodingGuessed ? current : null,
+      onReopen: (encodingId) =>
+          unawaited(_reopenWithEncoding(path, encodingId)),
+      onSave: (encodingId) => unawaited(_saveWithEncoding(path, encodingId)),
+    );
+  }
+
+  Future<void> _reopenWithEncoding(String path, String? encodingId) async {
+    if (!mounted || _request.path != path) return;
+    final edit = _edit;
+    if (edit != null && edit.dirty) {
+      final l10n = context.l10n;
+      final chosen = await showIdeDialog(
+        context,
+        message: l10n.encodingDirtyReopenTitle,
+        detail: l10n.encodingDirtyReopenMessage,
+        buttons: [l10n.encodingDiscardAndReopen],
+      );
+      if (chosen != 0 || !mounted || _request.path != path) return;
+    }
+    FileEncodingOverrides.instance.set(path, encodingId);
+    final load = ++_load;
+    DecodedFileText decoded;
+    try {
+      decoded = await readEncodedThrough(
+        widget.files,
+        path,
+        force: _force,
+        encoding: encodingId,
+        defaultEncoding: FileEncodingSettings.defaultEncoding.value,
+        autoGuess: FileEncodingSettings.autoGuess.value,
+      );
+    } catch (_) {
+      return;
+    }
+    if (!mounted || load != _load || _request.path != path) return;
+    setState(() {
+      _encoding = decoded.encoding;
+      _encodingGuessed = decoded.guessed;
+      if (_edit case final activeEdit?) {
+        activeEdit.reloadWithEncoding(decoded.text, decoded.encoding);
+      }
+      _loaded = _Text(diffLines(decoded.text), noOriginal: _request.diff);
+      if (_isMarkdown) {
+        _dropMarkdown();
+        _markdown =
+            _edit?.controller.document ?? EditorDocumentModel(decoded.text);
+      }
+    });
+    if (_edit == null) {
+      unawaited(_colorize(load, _loaded!, null, decoded.text));
+    }
+  }
+
+  Future<void> _saveWithEncoding(String path, String encodingId) async {
+    final edit = _edit;
+    if (!mounted || _request.path != path || edit == null) return;
+    final normalized = TextEncodings.normalizeId(encodingId);
+    await edit.saveWithEncoding(normalized);
+    if (!mounted || _request.path != path) return;
+    if (edit.error == null) {
+      FileEncodingOverrides.instance.set(
+        path,
+        normalized == TextEncodings.utf8Id ? null : normalized,
+      );
+      setState(() {
+        _encoding = normalized;
+        _encodingGuessed = false;
+      });
+    }
   }
 
   @override
@@ -703,6 +810,15 @@ class _FilePreviewState extends State<FilePreview> {
               ),
             ),
           ),
+          if (!_image &&
+              widget.language &&
+              _loaded != null &&
+              _loaded is! _Failed)
+            _TextButton(
+              label: TextEncodings.labelShortOf(_edit?.encoding ?? _encoding),
+              tooltip: l10n.wbSelectEncoding,
+              onPressed: () => _openEncodingPicker(context),
+            ),
           if (!_image && widget.language)
             _TextButton(
               label: IdeLanguageNames.forPath(path),

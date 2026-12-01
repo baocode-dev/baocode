@@ -12,7 +12,7 @@ import 'host_paths.dart';
 export 'package:bao_remote/local.dart'
     show listProjectFilesSync, readFileBytes, walkProjectFiles, watchDirectory;
 
-class LocalIdeFileService extends LocalFiles implements IdeFileService {
+class LocalIdeFileService extends LocalFiles implements IdeEncodedFiles {
   LocalIdeFileService(super.root);
 }
 

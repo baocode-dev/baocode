@@ -30,6 +30,8 @@ abstract final class RemoteProtocol {
   static const fsList = 'fs/list';
   static const fsRead = 'fs/read';
   static const fsWrite = 'fs/write';
+  static const fsReadEncoded = 'fs/readEncoded';
+  static const fsWriteEncoded = 'fs/writeEncoded';
   static const fsCreate = 'fs/create';
   static const fsRename = 'fs/rename';
   static const fsCopy = 'fs/copy';

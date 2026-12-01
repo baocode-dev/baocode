@@ -65,6 +65,45 @@ void main() {
       expect(File(at('b.txt')).readAsStringSync(), 'one\r\ntwo\r\nthree\r\n');
     });
 
+    test(
+      'readEncoded and writeEncoded round-trip GBK and convert encodings',
+      () async {
+        const source = '-- 远程服务端脚本配置\r\nlocal id = 1\r\n';
+        File(at('gbk.lua'))
+            .writeAsBytesSync(TextEncodings.encode(source, 'gbk'));
+
+        final decoded = await client().readEncoded(root, at('gbk.lua'));
+        expect(decoded.encoding, 'gbk');
+        expect(decoded.text, source);
+
+        // Saving keeps GBK and CRLF.
+        await client().writeEncoded(
+          root,
+          at('gbk.lua'),
+          '-- 远程服务端脚本配置\nlocal id = 2\n',
+          expectedText: source,
+        );
+        expect(
+          File(at('gbk.lua')).readAsBytesSync(),
+          TextEncodings.encode('-- 远程服务端脚本配置\r\nlocal id = 2\r\n', 'gbk'),
+        );
+
+        // Converting to UTF-8 with BOM via writeEncoded.
+        await client().writeEncoded(
+          root,
+          at('gbk.lua'),
+          '-- 远程服务端脚本配置\nlocal id = 2\n',
+          encoding: 'utf8bom',
+        );
+        final converted = File(at('gbk.lua')).readAsBytesSync();
+        expect(converted.sublist(0, 3), [0xEF, 0xBB, 0xBF]);
+        expect(
+          TextEncodings.decode(converted, 'utf8bom'),
+          '-- 远程服务端脚本配置\r\nlocal id = 2\r\n',
+        );
+      },
+    );
+
     test('a file changed on disk since it was read is not saved', () async {
       File(at('a.txt')).writeAsStringSync('mine');
       await client().read(root, at('a.txt'));
