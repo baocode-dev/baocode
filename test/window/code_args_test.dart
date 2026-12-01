@@ -15,6 +15,17 @@ void main() {
       expect(args.goto, isFalse);
     });
 
+    test('saved SSH locations are not made relative to the local cwd', () {
+      final args = CodeArgs.parse([
+        'ssh://dev:2222/srv/my app#1+',
+        'ssh://win/C:/Users/me/app',
+      ], cwd: '/work');
+      expect(args.paths, const [
+        CodeTarget('ssh://dev:2222/srv/my app#1+'),
+        CodeTarget('ssh://win/C:/Users/me/app'),
+      ]);
+    });
+
     test('-n, -r and their long names; -n wins over -r', () {
       expect(CodeArgs.parse(['-n'], cwd: '/w').newWindow, isTrue);
       expect(CodeArgs.parse(['--new-window'], cwd: '/w').newWindow, isTrue);

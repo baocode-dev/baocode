@@ -1,5 +1,7 @@
 import 'package:path/path.dart' as p;
 
+import '../remote/remote_location.dart';
+
 /// What the `code` command asks, as VS Code's CLI takes it: the paths to
 /// open (relative ones from [cwd]) and how.
 ///
@@ -207,9 +209,16 @@ class CodeTarget {
     final target = (goto ? _split(arg) : null) ?? CodeTarget(arg);
     final context = _contextFor(cwd);
     final path = target.path;
-    final absolute = context.isAbsolute(path) ? path : context.join(cwd, path);
+    // Remote locations are already absolute on their host. Treating an
+    // `ssh://` location as a local relative path would silently turn it into
+    // a path under the caller's cwd.
+    final absolute = RemoteLocation.isRemote(path)
+        ? path
+        : context.isAbsolute(path)
+        ? path
+        : context.join(cwd, path);
     return CodeTarget(
-      context.normalize(absolute),
+      RemoteLocation.isRemote(absolute) ? absolute : context.normalize(absolute),
       line: target.line,
       column: target.column,
     );

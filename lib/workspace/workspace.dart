@@ -370,6 +370,22 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   List<Project> get projects => List.unmodifiable(_projects);
   final List<Project> _projects;
 
+  /// Whether [path] is a saved, visible project that may be reopened by a
+  /// local launcher. This deliberately does not accept an arbitrary host or
+  /// directory from an external request.
+  bool isSavedVisibleProject(String path) {
+    final host = RemoteLocation.hostOf(path);
+    if (!RemoteLocation.isRemote(path) || host == null || host.isEmpty) {
+      return false;
+    }
+    final project = _projects
+        .where((project) => project.path == path)
+        .firstOrNull;
+    if (project != null) return !isHidden(project);
+    if (!_folders.contains(path) && !_recentFolders.contains(path)) return false;
+    return !_hiddenProjects.containsKey(path) && !_hiding.contains(path);
+  }
+
   /// The agents, but those about to be deleted ([deleteLater]).
   List<AgentThread> get threads => List.unmodifiable(
     _deleting.isEmpty

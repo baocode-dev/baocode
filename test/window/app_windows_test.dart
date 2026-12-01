@@ -297,6 +297,19 @@ void main() {
       expect(harness.order.first, '/w/a');
     });
 
+    testWidgets('code reopens a saved SSH project but rejects an unknown one', (
+      tester,
+    ) async {
+      final harness = await started(tester);
+      const saved = 'ssh://dev:2222/srv/my app#1+';
+      harness.workspace.openIdeFolder(saved);
+      await code(harness, [saved]);
+      expect(harness.folders, [saved]);
+
+      await code(harness, ['ssh://dev:2222/srv/other']);
+      expect(harness.folders, [saved]);
+    });
+
     testWidgets('code <file>: the window that has it, at the line', (
       tester,
     ) async {
