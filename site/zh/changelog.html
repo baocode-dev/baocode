@@ -36,6 +36,29 @@
   <h1>更新日志</h1>
   <p class="subtitle">BaoCode 每个版本的变化。</p>
 
+  <section class="release" id="v2.0.12">
+    <h2 class="plain"><a href="#v2.0.12">2.0.12</a></h2>
+    <p>这一版带来了 VS Code 兼容的多编码文件支持、SSH 窗口拖入本地文件打开本地标签页、<code>~/.ssh/config</code> 主机独立内核选择、Antigravity 模型配额展示、可自定义的对话发送快捷键，以及多项 SSH、Antigravity、Windows 与模型代理稳定性修复。</p>
+    <p>新功能</p>
+    <ul>
+    <li>IDE 与文件：新增 VS Code 兼容的多字符编码文件支持（自动检测、切换编码重新打开与保存）；在 SSH 远程窗口中拖入本地文件时可直接以本地标签页打开。</li>
+    <li>远程 SSH：在「设置 → SSH 服务器」中支持为 <code>~/.ssh/config</code> 里的主机单独指定运行内核（自动 / 内置 / Claude Code CLI）。</li>
+    <li>Antigravity ACP：在上下文面板与设置页展示 <code>/usage</code> 模型配额，持久化账号与模型列表缓存，并支持手动刷新。</li>
+    <li>对话与侧边栏：新增发送快捷键设置（macOS 支持 Cmd+Enter）；侧边栏「最近关注」弹层综合运行中、置顶与最近对话排序展示。</li>
+    </ul>
+    <p>改进</p>
+    <ul>
+    <li>提示词润色：取消润色长度拦截，保持润色结果精炼并明确跟随原消息语言。</li>
+    <li>Antigravity 与模型上游：优先保留辅助模型生成的会话标题，不被自动标题覆盖；精选上游新增 NovAPI。</li>
+    </ul>
+    <p>修复</p>
+    <ul>
+    <li>远程 SSH：启动时延后连接未选中的主机，修复认证顺序、启动 2FA 竞态、重连密码缓存、无效 OTP 重拨与 SOCKS5 套接字报错，隔离远程 SSH 的 Claude Code 模型选择与 CLI 查找，并恢复 Windows SSH 的 PowerShell 探测。</li>
+    <li>Antigravity 与 Windows：禁用 Windows 上 <code>agy</code> 自动更新引发的终端窗口闪烁，修复 ACP 和计划文件打开时 Windows 盘符前多余斜杠的问题，修复无头 Linux 上隔离 <code>gemini-dir</code> 的模型与 <code>/usage</code> 令牌读取，并将 Windows 浏览器桥接端口文件定位改到 <code>LocalAppData</code>。</li>
+    <li>对话与代理：为重复返回相同消息 ID 的上游隔离流式块与回复 ID，并恢复无用户触发的后续回复底部的复制、分支按钮和轮次统计。</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.0.11">
     <h2 class="plain"><a href="#v2.0.11">2.0.11</a></h2>
     <p>这一版带来了手机远程桌面分辨率切换与 Windows 无头虚拟显示器支持、对话消息时间戳与日期分割线、文件树紧凑单目录折叠、搜索结果树形视图、Git 日志多分支筛选、Antigravity ACP 已登录账号展示，以及多项 Windows 与远程 SSH 稳定性修复。</p>
