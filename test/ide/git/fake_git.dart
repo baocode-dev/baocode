@@ -82,9 +82,17 @@ class FakeGit {
   final List<String> stdins = [];
   final List<Map<String, String>> environments = [];
 
+  static String subcommand(List<String> arguments) {
+    var i = 0;
+    while (i + 1 < arguments.length && arguments[i] == '-c') {
+      i += 2;
+    }
+    return i < arguments.length ? arguments[i] : '';
+  }
+
   List<List<String>> callsTo(String command) => [
     for (final call in calls)
-      if (call.first == command) call,
+      if (subcommand(call) == command) call,
   ];
 
   Future<IdeGitOutput> run(
@@ -117,7 +125,7 @@ class FakeGit {
     if (environment != null) environments.add(environment);
     await hold?.call(arguments);
     onCommand?.call(arguments);
-    if (answers[arguments.first] case final answer?) return answer;
+    if (answers[subcommand(arguments)] case final answer?) return answer;
     switch (arguments) {
       case ['rev-parse', '--show-toplevel']:
         return isRepository
