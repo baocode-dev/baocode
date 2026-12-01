@@ -103,10 +103,7 @@ abstract final class KeyWatch {
     if (data.isControlPressed || data.isMetaPressed || data.isAltPressed) {
       return;
     }
-    final focus = FocusManager.instance.primaryFocus;
-    if (focus?.context?.findAncestorStateOfType<EditableTextState>() == null &&
-        focus?.context?.findAncestorStateOfType<MarkdownEditorState>() ==
-            null) {
+    if (!_isTextField(FocusManager.instance.primaryFocus)) {
       return;
     }
     final physical = raw.physicalKey.usbHidUsage;
@@ -124,6 +121,18 @@ abstract final class KeyWatch {
           '${_resolved ?? 'no keybinding, a widget of its own'}; '
           '${describe(pressing: raw.physicalKey)}',
     );
+  }
+
+  static bool _isTextField(FocusNode? focus) {
+    final context = focus?.context;
+    if (context == null) return false;
+    if (context.findAncestorStateOfType<EditableTextState>() != null) {
+      return true;
+    }
+    final markdown = context.findAncestorStateOfType<MarkdownEditorState>();
+    return markdown != null &&
+        markdown.hasPrimaryFocus &&
+        !markdown.widget.readOnly;
   }
 
   /// The keys the app has as held, but [pressing]: a key the app missed

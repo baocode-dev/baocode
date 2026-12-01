@@ -146,4 +146,86 @@ void main() {
       ),
     ]);
   });
+
+  testWidgets('a typing key taken from a read-only MarkdownEditor is ignored', (
+    tester,
+  ) async {
+    KeyWatch.start();
+    final controller = MarkdownController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Material(
+          child: Focus(
+            onKeyEvent: (_, event) =>
+                event is KeyDownEvent &&
+                    event.logicalKey == LogicalKeyboardKey.slash
+                ? KeyEventResult.handled
+                : KeyEventResult.ignored,
+            child: MarkdownEditor(
+              controller: controller,
+              style: const MarkdownEditorStyle(text: TextStyle(fontSize: 14)),
+              autofocus: true,
+              readOnly: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.slash, platform: 'windows');
+    expect(lines(), isEmpty);
+  });
+
+  testWidgets(
+    'a typing key taken while a non-text child inside MarkdownEditor has focus is ignored',
+    (tester) async {
+      KeyWatch.start();
+      final controller = MarkdownController(text: '![a](b)');
+      final childFocus = FocusNode();
+      addTearDown(() {
+        controller.dispose();
+        childFocus.dispose();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: Focus(
+              onKeyEvent: (_, event) =>
+                  event is KeyDownEvent &&
+                      event.logicalKey == LogicalKeyboardKey.slash
+                  ? KeyEventResult.handled
+                  : KeyEventResult.ignored,
+              child: MarkdownEditor(
+                controller: controller,
+                style: const MarkdownEditorStyle(text: TextStyle(fontSize: 14)),
+                embeds: _FocusableEmbeds(childFocus),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      childFocus.requestFocus();
+      await tester.pump();
+      expect(childFocus.hasPrimaryFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.slash, platform: 'windows');
+      expect(lines(), isEmpty);
+    },
+  );
+}
+
+class _FocusableEmbeds extends MarkdownEmbeds {
+  const _FocusableEmbeds(this.focusNode);
+
+  final FocusNode focusNode;
+
+  @override
+  InlineSpan inline(BuildContext context, MdEmbed embed) => WidgetSpan(
+    alignment: PlaceholderAlignment.middle,
+    child: Focus(
+      focusNode: focusNode,
+      child: const SizedBox(width: 8, height: 8),
+    ),
+  );
 }
