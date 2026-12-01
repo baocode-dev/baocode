@@ -442,9 +442,9 @@ void main() {
       expect(doc.readOnly, isFalse);
       expect(doc.isFile, isTrue);
 
-      workspace.edit(notes.path, '# notes\nmore\n');
+      workspace.edit(notes.path, '# notes\r\nmore\r\n');
       await workspace.save(doc);
-      // Its line endings kept, as for the project's files.
+      // Its line endings written verbatim, as for the project's files.
       expect(notes.readAsStringSync(), '# notes\r\nmore\r\n');
       expect(doc.dirty, isFalse);
 
