@@ -5492,6 +5492,12 @@ abstract class AppLocalizations {
   /// **'Keep all'**
   String get stripKeepAll;
 
+  /// Context menu item on the changed files header and the IDE agent edits menu: keeps all current changes and enables automatic acceptance for future agent edits.
+  ///
+  /// In en, this message translates to:
+  /// **'Always accept'**
+  String get stripAlwaysAccept;
+
   /// No description provided for @stripKeep.
   ///
   /// In en, this message translates to:
@@ -23910,6 +23916,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Keep the Changes'**
   String get generalSettingsRewindKeep;
+
+  /// No description provided for @generalSettingsAutoKeepChanges.
+  ///
+  /// In en, this message translates to:
+  /// **'Always Accept File Changes'**
+  String get generalSettingsAutoKeepChanges;
+
+  /// No description provided for @generalSettingsAutoKeepChangesDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Accept the agent\'s file changes automatically without showing the pending changes bar or review actions. Editing an earlier message can still undo files.'**
+  String get generalSettingsAutoKeepChangesDescription;
 
   /// No description provided for @settingsTransferTitle.
   ///

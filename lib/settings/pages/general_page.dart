@@ -21,6 +21,7 @@ import '../../kernel/claude_code/claude_core_setting.dart';
 import '../../kernel/claude_code/claude_path_setting.dart';
 import '../../kernel/commit_attribution.dart';
 import '../../kernel/prompt_suggestions.dart';
+import '../../chat/auto_keep_changes_setting.dart';
 import '../../chat/composer/composer_polish.dart' show ComposerPolishSetting;
 import '../../chat/rewind_files_setting.dart';
 import '../../chat/widgets/turn_footer.dart' show LiveTurnStatsSetting;
@@ -434,6 +435,17 @@ class GeneralSettingsPage extends StatelessWidget {
                     RewindFilesSetting.keep.name:
                         l10n.generalSettingsRewindKeep,
                   },
+                ),
+                SettingsSwitchRow(
+                  label: l10n.generalSettingsAutoKeepChanges,
+                  description: l10n.generalSettingsAutoKeepChangesDescription,
+                  value: AutoKeepChangesSetting.enabled(
+                    settings?[AutoKeepChangesSetting.settingKey],
+                  ),
+                  onChanged: (on) => _write(
+                    AutoKeepChangesSetting.settingKey,
+                    on ? AutoKeepChangesSetting.on : null,
+                  ),
                 ),
                 SettingsRow(
                   label: l10n.generalSettingsComposerSendShortcut,

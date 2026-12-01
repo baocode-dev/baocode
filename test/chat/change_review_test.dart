@@ -26,8 +26,12 @@ void main() {
 
   String read(String relative) => File(path(relative)).readAsStringSync();
 
-  ChangeReview open({String? session}) {
-    final review = ChangeReview(BlobReviewStore.open(checkpoints), root: root);
+  ChangeReview open({String? session, bool Function()? autoKeep}) {
+    final review = ChangeReview(
+      BlobReviewStore.open(checkpoints),
+      root: root,
+      autoKeep: autoKeep,
+    );
     addTearDown(review.dispose);
     if (session != null) review.session = session;
     return review;
@@ -503,5 +507,67 @@ void main() {
       await reopened.rewind({'t1'});
       expect(read('a.txt'), '1\n2\n3\n4\n5\n');
     });
+  });
+
+  group('autoKeep', () {
+    test(
+      'skips pending changes while still recording per-turn rewind',
+      () async {
+        var autoKeep = true;
+        final review = open(session: 'auto-1', autoKeep: () => autoKeep);
+        await edit(review, 'a.txt', 'one\n2\n3\n4\n5\n', turn: 't1');
+
+        expect(review.changes, isEmpty);
+        expect(review.changedIn({'t1'}), isTrue);
+        expect(outcomes(await review.planRewind({'t1'})), {
+          'a.txt': RewindOutcome.restore,
+        });
+
+        // Turning autoKeep off later does not resurface already-accepted edits,
+        // and tracks only new edits made afterward.
+        autoKeep = false;
+        await review.look();
+        expect(review.changes, isEmpty);
+
+        await edit(review, 'lib/b.txt', 'B\n', turn: 't2');
+        expect(changesOf(review).keys, ['lib/b.txt']);
+
+        // Rewind still restores the turn edited while autoKeep was on.
+        await review.rewind({'t1'});
+        expect(read('a.txt'), '1\n2\n3\n4\n5\n');
+      },
+    );
+
+    test('ignores reported edits while on', () async {
+      final review = open(autoKeep: () => true);
+      write('a.txt', 'changed\n');
+      review.report(
+        FileChange(path: path('a.txt'), added: 1, removed: 1),
+        original: const OriginalText('1\n2\n3\n4\n5\n'),
+      );
+      await review.look();
+      expect(review.changes, isEmpty);
+    });
+
+    test(
+      'clears previously persisted pending changes on resume but keeps turns',
+      () async {
+        final review = open(session: 'auto-resume');
+        await edit(review, 'a.txt', 'one\n2\n3\n4\n5\n', turn: 't1');
+        expect(changesOf(review).keys, ['a.txt']);
+
+        final reopened = await ChangeReview.resume(
+          BlobReviewStore.open(checkpoints),
+          'auto-resume',
+          root: root,
+          autoKeep: () => true,
+        );
+        addTearDown(reopened.dispose);
+        expect(reopened.changes, isEmpty);
+        expect(reopened.changedIn({'t1'}), isTrue);
+        await reopened.rewind({'t1'});
+        expect(read('a.txt'), '1\n2\n3\n4\n5\n');
+      },
+    );
   });
 }

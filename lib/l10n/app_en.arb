@@ -1995,6 +1995,10 @@
   },
   "stripUndoAll": "Undo all",
   "stripKeepAll": "Keep all",
+  "stripAlwaysAccept": "Always accept",
+  "@stripAlwaysAccept": {
+    "description": "Context menu item on the changed files header and the IDE agent edits menu: keeps all current changes and enables automatic acceptance for future agent edits."
+  },
   "stripKeep": "Keep",
   "stripUndo": "Undo",
   "agentKeepFile": "Keep file",
@@ -9327,6 +9331,8 @@
   "generalSettingsRewindAsk": "Ask Each Time",
   "generalSettingsRewindRevert": "Undo the Changes",
   "generalSettingsRewindKeep": "Keep the Changes",
+  "generalSettingsAutoKeepChanges": "Always Accept File Changes",
+  "generalSettingsAutoKeepChangesDescription": "Accept the agent's file changes automatically without showing the pending changes bar or review actions. Editing an earlier message can still undo files.",
   "settingsTransferTitle": "Move to Another Computer",
   "settingsTransferDescription": "Your settings, keybindings and upstreams with their models, in one file to import on the other computer.",
   "settingsTransferLabel": "Settings file",

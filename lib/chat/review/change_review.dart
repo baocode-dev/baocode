@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../../platform/native_path.dart';
 import '../../remote/remote_location.dart';
+import '../auto_keep_changes_setting.dart';
 import '../chat_models.dart';
 import 'review_store.dart';
 import 'unpatch.dart';
@@ -138,11 +139,19 @@ class ChangeReview extends ChangeNotifier {
     required this.root,
     p.Context? paths,
     this.realRoot,
-  }) : _paths = paths ?? p.context;
+    bool Function()? autoKeep,
+  }) : _paths = paths ?? p.context,
+       _autoKeep = autoKeep ?? _defaultAutoKeep;
+
+  static bool _defaultAutoKeep() => AutoKeepChangesSetting.current();
 
   /// The review of the agent working in [root], continuing what [session]
   /// left; null where there can be none (see [openReviewStore]).
-  static Future<ChangeReview?> open(String root, {String? session}) async {
+  static Future<ChangeReview?> open(
+    String root, {
+    String? session,
+    bool Function()? autoKeep,
+  }) async {
     final store = await openReviewStore(root);
     if (store == null) return null;
     // A remote project's paths are its host's (POSIX), whatever this
@@ -151,9 +160,22 @@ class ChangeReview extends ChangeNotifier {
     final realRoot = await realRootOf(root);
     root = RemoteLocation.pathOf(root);
     if (session == null) {
-      return ChangeReview(store, root: root, paths: paths, realRoot: realRoot);
+      return ChangeReview(
+        store,
+        root: root,
+        paths: paths,
+        realRoot: realRoot,
+        autoKeep: autoKeep,
+      );
     }
-    return resume(store, session, root: root, paths: paths, realRoot: realRoot);
+    return resume(
+      store,
+      session,
+      root: root,
+      paths: paths,
+      realRoot: realRoot,
+      autoKeep: autoKeep,
+    );
   }
 
   /// The review over [store], with the changes [session] left pending.
@@ -163,12 +185,14 @@ class ChangeReview extends ChangeNotifier {
     required String root,
     p.Context? paths,
     String? realRoot,
+    bool Function()? autoKeep,
   }) async {
     final review = ChangeReview(
       store,
       root: root,
       paths: paths,
       realRoot: realRoot,
+      autoKeep: autoKeep,
     );
     await review._load(session);
     return review;
@@ -176,6 +200,7 @@ class ChangeReview extends ChangeNotifier {
 
   final ReviewStore _store;
   final p.Context _paths;
+  final bool Function() _autoKeep;
 
   /// The agent's directory (on its host): a path it tells relative is in
   /// it.
@@ -339,6 +364,7 @@ class ChangeReview extends ChangeNotifier {
       if (entry == null) return;
       if (entry.writing > 0) entry.writing--;
       await _taken(entry, key, turn: turn);
+      if (_autoKeep() && entry.writing == 0) _entries.remove(key);
       await _refresh();
       await _persist();
     });
@@ -365,7 +391,8 @@ class ChangeReview extends ChangeNotifier {
         if (_entries[key] case final entry?) {
           // Its last edit done: what it left, once more.
           if (entry.writing == 0) await _taken(entry, key);
-        } else {
+          if (_autoKeep() && entry.writing == 0) _entries.remove(key);
+        } else if (!_autoKeep()) {
           await _adopt(key, change, original);
         }
         await _refresh();
@@ -436,22 +463,29 @@ class ChangeReview extends ChangeNotifier {
   /// the agent's, and edits it began and did not tell the end of (denied,
   /// stopped) are over.
   Future<void> look() => _enqueue(() async {
+    final autoKeep = _autoKeep();
     for (final MapEntry(key: path, value: entry) in _entries.entries) {
       if (entry.writing > 0) {
         entry.writing = 0;
         await _taken(entry, path);
         continue;
       }
+      if (autoKeep) continue;
       final now = await _store.current(path);
       if (_same(now, entry.current)) continue;
       entry
         ..current = now
         ..conflict = false;
     }
-    // Those it cannot undo that are gone since (a script the agent wrote
-    // and deleted): nothing is left of them to keep.
-    for (final path in [..._unseen.keys]) {
-      if (await _store.current(path) == null) _unseen.remove(path);
+    if (autoKeep) {
+      _unseen.clear();
+      _entries.removeWhere((_, entry) => entry.writing == 0);
+    } else {
+      // Those it cannot undo that are gone since (a script the agent wrote
+      // and deleted): nothing is left of them to keep.
+      for (final path in [..._unseen.keys]) {
+        if (await _store.current(path) == null) _unseen.remove(path);
+      }
     }
     await _refresh();
     await _persist();
@@ -472,6 +506,15 @@ class ChangeReview extends ChangeNotifier {
 
   /// [changes] anew, with their line counts.
   Future<void> _refresh() async {
+    if (_autoKeep()) {
+      _unseen.clear();
+      _entries.removeWhere((_, entry) => entry.writing == 0);
+      if (_changes.isNotEmpty) {
+        _changes = const [];
+        if (!_disposed) notifyListeners();
+      }
+      return;
+    }
     _entries.removeWhere((_, entry) => !entry.pending && entry.writing == 0);
     final listed = <FileChange>[];
     for (final path in _entries.keys.toList()..sort()) {
@@ -906,7 +949,9 @@ class ChangeReview extends ChangeNotifier {
         }
       }
       _persisted = '$session\x00$data';
+      final hadPending = _entries.isNotEmpty || _unseen.isNotEmpty;
       await _refresh();
+      if (_autoKeep() && hadPending) await _persist();
     } on Object {
       // Begun anew.
       _entries.clear();

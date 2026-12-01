@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:bao_editor/monaco/flutter/editor_surface.dart';
+import 'package:baocode/chat/auto_keep_changes_setting.dart';
 import 'package:baocode/chat/chat_models.dart' show FileChange;
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/review/change_review.dart';
@@ -55,9 +56,16 @@ class _Review extends ChangeReview {
   int _version = 0;
   final kept = <String>[];
   final settled = <String>[];
+  int keptAllCount = 0;
 
   /// What keeping and settling wait on, as the store does.
   Completer<void>? hold;
+
+  @override
+  Future<void> keepAll() async {
+    keptAllCount++;
+    notifyListeners();
+  }
 
   @override
   List<FileChange> get changes => [
@@ -293,6 +301,27 @@ void main() {
     final surface = tester.widget<EditorSurface>(find.byType(EditorSurface));
     expect(surface.viewZones, isEmpty);
     expect(find.text('Keep'), findsNothing);
+  });
+
+  testWidgets('more actions menu offers Always accept and writes setting', (
+    tester,
+  ) async {
+    final savedWrite = AutoKeepChangesSetting.write;
+    final written = <bool>[];
+    AutoKeepChangesSetting.write = written.add;
+    addTearDown(() => AutoKeepChangesSetting.write = savedWrite);
+
+    review = _Review(_root, _file, '1\n2\n');
+    await pump(tester, now: 'one\n2\n');
+
+    await tester.tap(find.byIcon(Codicons.chevronDown));
+    await tester.pumpAndSettle();
+    expect(find.text('Always accept'), findsOneWidget);
+
+    await tester.tap(find.text('Always accept'));
+    await tester.pumpAndSettle();
+    expect(review.keptAllCount, 1);
+    expect(written, [true]);
   });
 }
 

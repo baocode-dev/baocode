@@ -3194,6 +3194,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get stripKeepAll => 'Keep all';
 
   @override
+  String get stripAlwaysAccept => 'Always accept';
+
+  @override
   String get stripKeep => 'Keep';
 
   @override
@@ -14766,6 +14769,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get generalSettingsRewindKeep => 'Keep the Changes';
+
+  @override
+  String get generalSettingsAutoKeepChanges => 'Always Accept File Changes';
+
+  @override
+  String get generalSettingsAutoKeepChangesDescription =>
+      'Accept the agent\'s file changes automatically without showing the pending changes bar or review actions. Editing an earlier message can still undo files.';
 
   @override
   String get settingsTransferTitle => 'Move to Another Computer';

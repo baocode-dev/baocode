@@ -3097,6 +3097,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get stripKeepAll => '全部保留';
 
   @override
+  String get stripAlwaysAccept => '永久接受';
+
+  @override
   String get stripKeep => '保留';
 
   @override
@@ -13947,6 +13950,13 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get generalSettingsRewindKeep => '保留改动';
+
+  @override
+  String get generalSettingsAutoKeepChanges => '永久接受文件更改';
+
+  @override
+  String get generalSettingsAutoKeepChangesDescription =>
+      '自动保留智能体的文件更改，不再显示更改列表和保留/撤销确认。修改历史消息时仍可撤回文件。';
 
   @override
   String get settingsTransferTitle => '迁移到另一台电脑';
