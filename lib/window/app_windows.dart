@@ -776,7 +776,13 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
     final folders = <CodeTarget>[], files = <CodeTarget>[];
     for (final path in args.paths) {
       final target = await _located(path);
-      (await _isDirectory(target.path) ? folders : files).add(target);
+      if (await _isDirectory(target.path)) {
+        folders.add(target);
+      } else {
+        files.add(
+          RemoteLocation.isRemote(target.path) ? target : target.asLocal(),
+        );
+      }
     }
     await _openCode(args, folders, files);
   }
@@ -1049,7 +1055,7 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
       }
       await openFiles([
         for (final file in files)
-          if (!file.directory) CodeTarget(file.path),
+          if (!file.directory) CodeTarget(file.path, local: true),
       ], from: window != null && window.isIde ? window : null);
     }());
     return true;

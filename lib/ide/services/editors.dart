@@ -11,6 +11,7 @@ import 'dart:math' as math;
 import 'package:bao_editor/monaco/vs/editor/common/core/position.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:path/path.dart' as p;
 
 import '../../l10n/l10n.dart';
 import '../../workspace/window_controls.dart';
@@ -91,13 +92,15 @@ class EditorService extends ChangeNotifier
     final workspace = _ws;
     final editors = [
       for (final doc in workspace.documents)
-        if (doc.label == null && (doc.isFile || doc.isMedia)) doc.path,
+        if (doc.label == null && (doc.isFile || doc.isMedia)) doc.key,
     ];
     final active = workspace.active?.key;
     editor?.keepViewStates();
     final paths = workspace.paths;
     final views = workspace.viewStates.toJson(
-      (key) => !key.contains('\u0000') && paths.isAbsolute(key),
+      (key) => key.startsWith(IdeDocument.localPrefix)
+          ? p.isAbsolute(key.substring(IdeDocument.localPrefix.length))
+          : !key.contains('\u0000') && paths.isAbsolute(key),
     );
     into['editors'] = editors;
     if (editors.contains(active)) into['active'] = active;
@@ -198,7 +201,11 @@ class EditorService extends ChangeNotifier
         unawaited(Clipboard.setData(ClipboardData(text: doc.path)));
       case IdeTabAction.copyRelativePath:
         unawaited(
-          Clipboard.setData(ClipboardData(text: relativePath(doc.path))),
+          Clipboard.setData(
+            ClipboardData(
+              text: doc.isLocal ? doc.path : relativePath(doc.path),
+            ),
+          ),
         );
       case IdeTabAction.saveAs:
         unawaited(saveAs(doc));
@@ -286,9 +293,10 @@ class EditorService extends ChangeNotifier
     bool select = false,
     bool center = false,
     bool focusEditor = false,
+    bool local = false,
     VoidCallback? afterReveal,
   }) => _whileBusy(() async {
-    await _ws.open(path);
+    await _ws.open(path, local: local);
     if (host.context == null) return;
     onShowEditor?.call();
     // The active one opened again changes nothing the workbench follows,
@@ -465,7 +473,11 @@ class EditorService extends ChangeNotifier
     if (doc == null) return;
     try {
       if (!doc.isFile && !doc.isUntitled) {
-        await saveFileCopyAs(workspace.files, doc.path, context: host.context);
+        await saveFileCopyAs(
+          workspace.filesFor(doc),
+          doc.path,
+          context: host.context,
+        );
         return;
       }
       if (identical(doc, workspace.active)) await flush();
