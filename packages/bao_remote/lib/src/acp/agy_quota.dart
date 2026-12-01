@@ -285,7 +285,12 @@ Future<AgyQuota> runAgyQuota({
     result = await Process.run(
       executable,
       const ['--print', '/usage', '--output-format', 'json'],
-      environment: environment,
+      environment: {
+        ...environment,
+        // `agy` only disables its background auto-updater on `'true'` (not
+        // `'1'`); on Windows that updater spawns a visible console window.
+        'AGY_CLI_DISABLE_AUTO_UPDATE': 'true',
+      },
       includeParentEnvironment: Platform.isWindows,
       stdoutEncoding: const Utf8Codec(allowMalformed: true),
       stderrEncoding: const Utf8Codec(allowMalformed: true),

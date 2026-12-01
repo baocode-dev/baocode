@@ -105,7 +105,7 @@ void main() {
         {'HTTPS_PROXY': 'http://127.0.0.1:7890'},
         isLinux: true,
       );
-      expect(headless['AGY_CLI_DISABLE_AUTO_UPDATE'], '1');
+      expect(headless['AGY_CLI_DISABLE_AUTO_UPDATE'], 'true');
       expect(headless['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'], '1');
       expect(headless['HTTPS_PROXY'], 'http://127.0.0.1:7890');
 
@@ -128,7 +128,7 @@ void main() {
         const {},
         isLinux: false,
       );
-      expect(macos['AGY_CLI_DISABLE_AUTO_UPDATE'], '1');
+      expect(macos['AGY_CLI_DISABLE_AUTO_UPDATE'], 'true');
       expect(macos.containsKey('AGY_CLI_FORCE_FILE_TOKEN_STORAGE'), isFalse);
     });
 
@@ -973,6 +973,10 @@ I1129 23:35:22.152389 1 server_oauth.go:221] applyAuthResult: email=, authMethod
 
         final withLog = File(p.join(tmp.path, 'agy-with-log'))
           ..writeAsStringSync('''#!/bin/sh
+if [ "\$AGY_CLI_DISABLE_AUTO_UPDATE" != "true" ]; then
+  echo "expected AGY_CLI_DISABLE_AUTO_UPDATE=true, got: \$AGY_CLI_DISABLE_AUTO_UPDATE" >&2
+  exit 3
+fi
 if [ "\$1" = "--log-file" ] && [ "\$3" = "models" ]; then
   printf 'I1129 23:35:22.152389 1 server_oauth.go:221] applyAuthResult: email=carol@gmail.com, authMethod=consumer, quotaProject=\\n' > "\$2"
   printf 'gemini-4-neon-low\\tGemini 4 Neon (Low)\\n'
