@@ -24,6 +24,13 @@ void main() {
         CodeTarget('ssh://dev:2222/srv/my app#1+'),
         CodeTarget('ssh://win/C:/Users/me/app'),
       ]);
+
+      // `-g` must not split a trailing `:digits` off a remote directory name.
+      final goto = CodeArgs.parse([
+        '-g',
+        'ssh://dev:2222/srv/app:2',
+      ], cwd: '/work');
+      expect(goto.paths, const [CodeTarget('ssh://dev:2222/srv/app:2')]);
     });
 
     test('-n, -r and their long names; -n wins over -r', () {

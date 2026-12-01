@@ -370,10 +370,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   List<Project> get projects => List.unmodifiable(_projects);
   final List<Project> _projects;
 
-  /// Whether [path] is a saved, visible project that may be reopened by a
-  /// local launcher. This deliberately does not accept an arbitrary host or
+  /// Whether [path] is a saved, visible remote project that may be reopened by
+  /// a local launcher. This deliberately does not accept an arbitrary host or
   /// directory from an external request.
-  bool isSavedVisibleProject(String path) {
+  bool isSavedVisibleRemoteProject(String path) {
     final host = RemoteLocation.hostOf(path);
     if (!RemoteLocation.isRemote(path) || host == null || host.isEmpty) {
       return false;
@@ -382,8 +382,32 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         .where((project) => project.path == path)
         .firstOrNull;
     if (project != null) return !isHidden(project);
-    if (!_folders.contains(path) && !_recentFolders.contains(path)) return false;
+    if (!_folders.contains(path) && !_recentFolders.contains(path)) {
+      return false;
+    }
     return !_hiddenProjects.containsKey(path) && !_hiding.contains(path);
+  }
+
+  /// Whether [path] is a remote file the user already opened here (e.g. from
+  /// the File menu's Open Recent) on a host that is still known and visible.
+  bool isSavedVisibleRemoteFile(String path) {
+    final host = RemoteLocation.hostOf(path);
+    if (!RemoteLocation.isRemote(path) || host == null || host.isEmpty) {
+      return false;
+    }
+    if (!_recentFiles.contains(path)) return false;
+    if (_sshHosts.contains(host)) return true;
+    for (final project in _projects) {
+      if (project.host == host && !isHidden(project)) return true;
+    }
+    for (final folder in [..._folders, ..._recentFolders]) {
+      if (RemoteLocation.hostOf(folder) == host &&
+          !_hiddenProjects.containsKey(folder) &&
+          !_hiding.contains(folder)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// The agents, but those about to be deleted ([deleteLater]).
@@ -2007,6 +2031,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final hidden = {
       for (final project in _projects)
         if (project.host == host) project.path: ?_hiddenProjects[project.path],
+      for (final path in [..._folders, ..._recentFolders])
+        if (RemoteLocation.hostOf(path) == host) path: ?_hiddenProjects[path],
     };
     if (hidden.isNotEmpty) {
       // Taken off with the host: at the time it went, the last.
@@ -2032,6 +2058,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       // Those off already stay as they were (see [addSshHost]).
       if (project.host == host) {
         _hiddenProjects.putIfAbsent(project.path, () => now);
+      }
+    }
+    for (final path in [..._folders, ..._recentFolders]) {
+      if (RemoteLocation.hostOf(path) == host) {
+        _hiddenProjects.putIfAbsent(path, () => now);
       }
     }
     if (_sidebarHost == host) _sidebarHost = null;

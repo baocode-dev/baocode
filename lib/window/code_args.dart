@@ -206,19 +206,17 @@ class CodeTarget {
 
   /// [arg] from [cwd]; with [goto], `path:line[:col]`.
   static CodeTarget parse(String arg, String cwd, {bool goto = false}) {
+    // Remote locations are already absolute on their host. Treating an
+    // `ssh://` location as a local relative path would silently turn it into
+    // a path under the caller's cwd, and `-g` must not strip a trailing
+    // `:digits` from a remote project directory name.
+    if (RemoteLocation.isRemote(arg)) return CodeTarget(arg);
     final target = (goto ? _split(arg) : null) ?? CodeTarget(arg);
     final context = _contextFor(cwd);
     final path = target.path;
-    // Remote locations are already absolute on their host. Treating an
-    // `ssh://` location as a local relative path would silently turn it into
-    // a path under the caller's cwd.
-    final absolute = RemoteLocation.isRemote(path)
-        ? path
-        : context.isAbsolute(path)
-        ? path
-        : context.join(cwd, path);
+    final absolute = context.isAbsolute(path) ? path : context.join(cwd, path);
     return CodeTarget(
-      RemoteLocation.isRemote(absolute) ? absolute : context.normalize(absolute),
+      context.normalize(absolute),
       line: target.line,
       column: target.column,
     );
