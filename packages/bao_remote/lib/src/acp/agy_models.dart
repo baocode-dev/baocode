@@ -6,11 +6,6 @@ import 'package:path/path.dart' as p;
 
 import 'agy_runtime.dart';
 
-final _signInHintPattern = RegExp(
-  r'log ?in|sign ?in|logged',
-  caseSensitive: false,
-);
-
 /// Runs [action] with an environment that resolves `~/.gemini` to [geminiDir]
 /// when file-based OAuth token storage is active (headless Linux via
 /// `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, or when a file token already lives in
@@ -150,7 +145,7 @@ Future<({List<AgyModel> models, String? account})> runAgyModels({
       }
 
       var said = '$output\n${result.stderr}'.trim();
-      if (!_signInHintPattern.hasMatch(said) && !logFile.existsSync()) {
+      if (!isAgySignInRequired(said) && !logFile.existsSync()) {
         result = await invoke(const ['models']);
         output = '${result.stdout}';
         models = parseAgyModels(output);
@@ -158,7 +153,7 @@ Future<({List<AgyModel> models, String? account})> runAgyModels({
         said = '$output\n${result.stderr}'.trim();
       }
 
-      if (_signInHintPattern.hasMatch(said)) {
+      if (isAgySignInRequired(said)) {
         throw AgyUnavailable(
           'Sign in to Antigravity',
           signIn: true,

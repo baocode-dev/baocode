@@ -3885,5 +3885,50 @@ void main() {
       expect(alphaContent, contains('"title":"github.com"'));
       expect(alphaContent, contains('"title":"augmentcode.com"'));
     });
+
+    test('drops ACP connection on Authentication required so the next turn reconnects cleanly', () async {
+      var starts = 0;
+      final runtime = FakeRuntime(() {
+        final attempt = ++starts;
+        return FakeAgent((agent, method, params) async {
+          switch (method) {
+            case 'initialize':
+              return {'protocolVersion': 1};
+            case 'session/new':
+              return {'sessionId': 'agy-auth-$attempt'};
+            case 'session/set_config_option':
+            case 'session/set_mode':
+              return {};
+            case 'session/prompt':
+              if (attempt == 1) {
+                throw 'Authentication required';
+              }
+              agent.say('agy-auth-$attempt', {
+                'sessionUpdate': 'agent_message_chunk',
+                'content': {'type': 'text', 'text': 'Signed in now.'},
+              });
+              return {'stopReason': 'end_turn'};
+            default:
+              return {};
+          }
+        });
+      });
+
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, agy: true),
+        runtime: runtime,
+      );
+      addTearDown(transport.close);
+      final kernel = Kernel(transport);
+
+      await kernel.send('hi', uuid: 'u-auth-1');
+      expect(kernel.results.last['is_error'], isTrue);
+      expect(kernel.results.last['result'], 'Authentication required');
+      expect(starts, 1);
+
+      await kernel.send('hi again', uuid: 'u-auth-2');
+      expect(kernel.results.last['is_error'], isFalse);
+      expect(starts, 2);
+    });
   });
 }

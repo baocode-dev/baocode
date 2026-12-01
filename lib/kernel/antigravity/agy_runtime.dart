@@ -16,6 +16,8 @@ export 'package:bao_remote/acp.dart'
         AgyUnavailable,
         agyEfforts,
         agyHello,
+        agySignInHintPattern,
+        isAgySignInRequired,
         parseAgyAccountFromLog,
         parseAgyModels,
         parseAgyUsageOutput;

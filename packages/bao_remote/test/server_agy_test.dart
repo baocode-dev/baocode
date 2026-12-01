@@ -1101,5 +1101,36 @@ exit 1
       );
       expect(envDump.readAsStringSync(), contains('HOME=${origHome.path}\n'));
     }, skip: Platform.isWindows ? 'POSIX shell test' : false);
+
+    test('isAgySignInRequired matches auth required phrases without false positives', () {
+      expect(isAgySignInRequired('Authentication required'), isTrue);
+      expect(isAgySignInRequired('auth required'), isTrue);
+      expect(isAgySignInRequired('Not authenticated'), isTrue);
+      expect(isAgySignInRequired('Please sign in first'), isTrue);
+      expect(isAgySignInRequired('Please log in to continue'), isTrue);
+      expect(isAgySignInRequired('User is not logged in'), isTrue);
+      expect(isAgySignInRequired('Account logged out'), isTrue);
+      expect(isAgySignInRequired('Error logged to /tmp/agy.log'), isFalse);
+      expect(isAgySignInRequired('Network connection reset'), isFalse);
+    });
+
+    test('runAgyModels maps "Authentication required" output to signIn AgyUnavailable', () async {
+      final tmp = Directory.systemTemp.createTempSync('agy-models-auth-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+
+      final script = File(p.join(tmp.path, 'agy-auth-req'))
+        ..writeAsStringSync('''#!/bin/sh
+echo "Authentication required" >&2
+exit 1
+''');
+      Process.runSync('chmod', ['+x', script.path]);
+
+      await expectLater(
+        runAgyModels(executable: script.path, environment: const {}),
+        throwsA(
+          isA<AgyUnavailable>().having((e) => e.signIn, 'signIn', isTrue),
+        ),
+      );
+    }, skip: Platform.isWindows ? 'POSIX shell test' : false);
   });
 }

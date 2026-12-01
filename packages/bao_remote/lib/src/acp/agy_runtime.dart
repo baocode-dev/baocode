@@ -229,6 +229,17 @@ String? parseAgyAccountFromLog(String log) {
   return null;
 }
 
+/// Matches CLI / ACP error text saying Antigravity is not signed in or needs
+/// re-authentication.
+final agySignInHintPattern = RegExp(
+  r'auth(?:entication)?\s+required|log ?in|sign ?in|logged\s+(?:in|out)|not\s+authenticated',
+  caseSensitive: false,
+);
+
+/// Whether [text] says Antigravity is not signed in or requires
+/// authentication.
+bool isAgySignInRequired(String text) => agySignInHintPattern.hasMatch(text);
+
 /// agy could not be run: not installed, not signed in, or failing.
 class AgyUnavailable implements Exception {
   const AgyUnavailable(
