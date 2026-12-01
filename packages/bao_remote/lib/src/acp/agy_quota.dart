@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'agy_models.dart' show withAgyGeminiHome;
 import 'agy_runtime.dart';
 
 final _quotaSignInHintPattern = RegExp(
@@ -278,42 +279,56 @@ Map<String, Object?>? _decodeJsonEnvelope(String stdout) {
 Future<AgyQuota> runAgyQuota({
   required String executable,
   required Map<String, String> environment,
+  String? geminiDir,
   Duration timeout = const Duration(seconds: 60),
-}) async {
-  final ProcessResult result;
-  try {
-    result = await Process.run(
-      executable,
-      const ['--print', '/usage', '--output-format', 'json'],
-      environment: {
-        ...environment,
-        // `agy` only disables its background auto-updater on `'true'` (not
-        // `'1'`); on Windows that updater spawns a visible console window.
-        'AGY_CLI_DISABLE_AUTO_UPDATE': 'true',
-      },
-      includeParentEnvironment: Platform.isWindows,
-      stdoutEncoding: const Utf8Codec(allowMalformed: true),
-      stderrEncoding: const Utf8Codec(allowMalformed: true),
-    ).timeout(timeout);
-  } on TimeoutException {
-    throw const AgyUnavailable('Antigravity did not report its quota in time');
-  } on ProcessException catch (error) {
-    throw AgyUnavailable('Antigravity could not start', detail: error.message);
-  }
+}) => withAgyGeminiHome(
+  environment: environment,
+  geminiDir: geminiDir,
+  action: (effectiveEnv) async {
+    final ProcessResult result;
+    try {
+      result = await Process.run(
+        executable,
+        const ['--print', '/usage', '--output-format', 'json'],
+        environment: {
+          ...effectiveEnv,
+          // `agy` only disables its background auto-updater on `'true'` (not
+          // `'1'`); on Windows that updater spawns a visible console window.
+          'AGY_CLI_DISABLE_AUTO_UPDATE': 'true',
+        },
+        includeParentEnvironment: Platform.isWindows,
+        stdoutEncoding: const Utf8Codec(allowMalformed: true),
+        stderrEncoding: const Utf8Codec(allowMalformed: true),
+      ).timeout(timeout);
+    } on TimeoutException {
+      throw const AgyUnavailable(
+        'Antigravity did not report its quota in time',
+      );
+    } on ProcessException catch (error) {
+      throw AgyUnavailable(
+        'Antigravity could not start',
+        detail: error.message,
+      );
+    }
 
-  final stdout = '${result.stdout}';
-  final parsed = parseAgyUsageOutput(stdout);
-  if (parsed != null && parsed.isNotEmpty) return parsed;
+    final stdout = '${result.stdout}';
+    final parsed = parseAgyUsageOutput(stdout);
+    if (parsed != null && parsed.isNotEmpty) return parsed;
 
-  final said = '$stdout\n${result.stderr}'.trim();
-  if (_quotaSignInHintPattern.hasMatch(said)) {
-    throw AgyUnavailable('Sign in to Antigravity', signIn: true, detail: said);
-  }
-  throw AgyUnavailable(
-    'Antigravity reported no quota',
-    detail: said.isEmpty ? null : said,
-  );
-}
+    final said = '$stdout\n${result.stderr}'.trim();
+    if (_quotaSignInHintPattern.hasMatch(said)) {
+      throw AgyUnavailable(
+        'Sign in to Antigravity',
+        signIn: true,
+        detail: said,
+      );
+    }
+    throw AgyUnavailable(
+      'Antigravity reported no quota',
+      detail: said.isEmpty ? null : said,
+    );
+  },
+);
 
 /// Disk persistence for the last successful `agy --print /usage` lookup under
 /// `<root>/quota_cache.json`.

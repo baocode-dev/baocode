@@ -45,8 +45,8 @@ class LocalAgyRuntime implements AgyRuntime {
     runQuota,
   }) : _rootOverride = root,
        _environment = environment ?? ClaudeEnvironment.of,
-       _runModels = runModels ?? runAgyModels,
-       _runQuota = runQuota ?? runAgyQuota;
+       _runModelsOverride = runModels,
+       _runQuotaOverride = runQuota;
 
   final String? _rootOverride;
   final Future<Map<String, String>> Function() _environment;
@@ -54,14 +54,14 @@ class LocalAgyRuntime implements AgyRuntime {
     required String executable,
     required Map<String, String> environment,
     Duration timeout,
-  })
-  _runModels;
+  })?
+  _runModelsOverride;
   final Future<AgyQuota> Function({
     required String executable,
     required Map<String, String> environment,
     Duration timeout,
-  })
-  _runQuota;
+  })?
+  _runQuotaOverride;
 
   static String? _adoptedForTarget;
 
@@ -323,11 +323,19 @@ class LocalAgyRuntime implements AgyRuntime {
     final currentRoot = root;
     final executable = await _executable();
     try {
-      final fetched = await _runQuota(
-        executable: executable,
-        environment: await _runEnvironment(),
-        timeout: _wait,
-      );
+      final env = await _runEnvironment();
+      final fetched = _runQuotaOverride != null
+          ? await _runQuotaOverride(
+              executable: executable,
+              environment: env,
+              timeout: _wait,
+            )
+          : await runAgyQuota(
+              executable: executable,
+              environment: env,
+              geminiDir: home,
+              timeout: _wait,
+            );
       _cacheRoot = currentRoot;
       _quotaCache = fetched;
       await AgyQuotaCache(currentRoot).write(fetched);
@@ -360,11 +368,19 @@ class LocalAgyRuntime implements AgyRuntime {
     final currentRoot = root;
     final executable = await _executable();
     try {
-      final result = await _runModels(
-        executable: executable,
-        environment: await _runEnvironment(),
-        timeout: _wait,
-      );
+      final env = await _runEnvironment();
+      final result = _runModelsOverride != null
+          ? await _runModelsOverride(
+              executable: executable,
+              environment: env,
+              timeout: _wait,
+            )
+          : await runAgyModels(
+              executable: executable,
+              environment: env,
+              geminiDir: home,
+              timeout: _wait,
+            );
       final updated = AgyModelsCache(
         models: result.models,
         account: result.account,

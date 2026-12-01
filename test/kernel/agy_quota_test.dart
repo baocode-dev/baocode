@@ -304,5 +304,43 @@ printf '{"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","bu
       );
       expect(quota.groups.single.buckets.single.remainingFraction, 0.9);
     }, skip: Platform.isWindows ? 'POSIX shell test' : false);
+
+    test('runAgyQuota maps ~/.gemini to geminiDir when file token storage is active', () async {
+      final origHome = Directory(p.join(tempDir.path, 'orig-home'))
+        ..createSync();
+      final managedHome = Directory(p.join(tempDir.path, 'managed-home'))
+        ..createSync();
+      final tokenFile =
+          File(
+              p.join(
+                managedHome.path,
+                'antigravity-cli',
+                'antigravity-oauth-token',
+              ),
+            )
+            ..parent.createSync(recursive: true)
+            ..writeAsStringSync('mock-oauth-token');
+
+      final script = File(p.join(tempDir.path, 'fake-agy-quota-token'))
+        ..writeAsStringSync(r'''#!/bin/sh
+if [ ! -f "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" ]; then
+  printf '{"status":"ERROR","error":"authentication required"}'
+  exit 1
+fi
+printf '{"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.75}]}]}}}'
+''');
+      Process.runSync('chmod', ['+x', script.path]);
+
+      final quota = await runAgyQuota(
+        executable: script.path,
+        environment: {
+          'HOME': origHome.path,
+          'AGY_CLI_FORCE_FILE_TOKEN_STORAGE': '1',
+        },
+        geminiDir: managedHome.path,
+      );
+      expect(quota.groups.single.buckets.single.remainingFraction, 0.75);
+      expect(tokenFile.existsSync(), isTrue);
+    }, skip: Platform.isWindows ? 'POSIX shell test' : false);
   });
 }

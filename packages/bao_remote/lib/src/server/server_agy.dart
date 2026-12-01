@@ -403,6 +403,7 @@ class ServerAgyRuntime implements AgyRuntime {
       final fetched = await runAgyQuota(
         executable: executable,
         environment: env,
+        geminiDir: home,
         timeout: _wait,
       );
       _cacheLoaded = true;
@@ -432,6 +433,7 @@ class ServerAgyRuntime implements AgyRuntime {
       final result = await runAgyModels(
         executable: executable,
         environment: env,
+        geminiDir: home,
         timeout: _wait,
       );
       final updated = AgyModelsCache(

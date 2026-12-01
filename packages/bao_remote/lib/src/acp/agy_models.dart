@@ -11,6 +11,79 @@ final _signInHintPattern = RegExp(
   caseSensitive: false,
 );
 
+/// Runs [action] with an environment that resolves `~/.gemini` to [geminiDir]
+/// when file-based OAuth token storage is active (headless Linux via
+/// `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, or when a file token already lives in
+/// `<geminiDir>/antigravity-cli/antigravity-oauth-token`).
+///
+/// Unlike `antigravity acp --gemini-dir <dir>`, CLI subcommands such as
+/// `antigravity models` and `antigravity --print /usage` do not accept
+/// `--gemini-dir` and always read `<HOME>/.gemini/antigravity-cli/`. On hosts
+/// using file-based token storage, that causes them to miss the OAuth token
+/// stored under BaoCode's isolated [geminiDir]. Native-keychain hosts (macOS,
+/// Windows, desktop Linux with Secret Service) keep `HOME` untouched so their
+/// system keyrings continue to resolve normally.
+Future<T> withAgyGeminiHome<T>({
+  required Map<String, String> environment,
+  required String? geminiDir,
+  required Future<T> Function(Map<String, String> environment) action,
+}) async {
+  final target = geminiDir?.trim();
+  final forceFile = (environment['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'] ?? '')
+      .trim()
+      .isNotEmpty;
+  final hasFileToken =
+      target != null &&
+      target.isNotEmpty &&
+      File(p.join(target, 'antigravity-cli', 'antigravity-oauth-token'))
+          .existsSync();
+  if (Platform.isWindows ||
+      target == null ||
+      target.isEmpty ||
+      (!forceFile && !hasFileToken)) {
+    return action(environment);
+  }
+
+  Directory? tempHome;
+  Link? geminiLink;
+  try {
+    await Directory(target).create(recursive: true);
+    tempHome = await Directory.systemTemp.createTemp('baocode-agy-home-');
+    geminiLink = Link(p.join(tempHome.path, '.gemini'));
+    await geminiLink.create(target);
+    final adjusted = Map<String, String>.of(environment);
+    final origHome = (environment['HOME'] ?? '').trim();
+    if (origHome.isNotEmpty) {
+      adjusted.putIfAbsent(
+        'XDG_CONFIG_HOME',
+        () => p.join(origHome, '.config'),
+      );
+      adjusted.putIfAbsent('XDG_CACHE_HOME', () => p.join(origHome, '.cache'));
+      adjusted.putIfAbsent(
+        'XDG_DATA_HOME',
+        () => p.join(origHome, '.local', 'share'),
+      );
+    }
+    adjusted['HOME'] = tempHome.path;
+    return await action(adjusted);
+  } finally {
+    if (geminiLink != null) {
+      try {
+        await geminiLink.delete();
+      } on Object {
+        // Best-effort cleanup.
+      }
+    }
+    if (tempHome != null) {
+      try {
+        await tempHome.delete(recursive: true);
+      } on Object {
+        // Best-effort cleanup.
+      }
+    }
+  }
+}
+
 /// Runs `agy models` and returns the parsed models alongside the signed-in
 /// account email observed in the CLI's temporary log file (if available).
 ///
@@ -21,84 +94,89 @@ final _signInHintPattern = RegExp(
 Future<({List<AgyModel> models, String? account})> runAgyModels({
   required String executable,
   required Map<String, String> environment,
+  String? geminiDir,
   Duration timeout = const Duration(seconds: 60),
-}) async {
-  Future<ProcessResult> invoke(List<String> args) async {
+}) => withAgyGeminiHome(
+  environment: environment,
+  geminiDir: geminiDir,
+  action: (effectiveEnv) async {
+    Future<ProcessResult> invoke(List<String> args) async {
+      try {
+        return await Process.run(
+          executable,
+          args,
+          environment: {
+            ...effectiveEnv,
+            // `agy` only disables its background auto-updater on `'true'` (not
+            // `'1'`); on Windows that updater spawns a visible console window.
+            'AGY_CLI_DISABLE_AUTO_UPDATE': 'true',
+          },
+          includeParentEnvironment: Platform.isWindows,
+          stdoutEncoding: const Utf8Codec(allowMalformed: true),
+          stderrEncoding: const Utf8Codec(allowMalformed: true),
+        ).timeout(timeout);
+      } on TimeoutException {
+        throw const AgyUnavailable('Antigravity did not list its models');
+      } on ProcessException catch (error) {
+        throw AgyUnavailable(
+          'Antigravity could not start',
+          detail: error.message,
+        );
+      }
+    }
+
+    Directory? tempDir;
     try {
-      return await Process.run(
-        executable,
-        args,
-        environment: {
-          ...environment,
-          // `agy` only disables its background auto-updater on `'true'` (not
-          // `'1'`); on Windows that updater spawns a visible console window.
-          'AGY_CLI_DISABLE_AUTO_UPDATE': 'true',
-        },
-        includeParentEnvironment: Platform.isWindows,
-        stdoutEncoding: const Utf8Codec(allowMalformed: true),
-        stderrEncoding: const Utf8Codec(allowMalformed: true),
-      ).timeout(timeout);
-    } on TimeoutException {
-      throw const AgyUnavailable('Antigravity did not list its models');
-    } on ProcessException catch (error) {
-      throw AgyUnavailable(
-        'Antigravity could not start',
-        detail: error.message,
-      );
-    }
-  }
+      tempDir = await Directory.systemTemp.createTemp('baocode-agy-models-');
+      final logFile = File(p.join(tempDir.path, 'models.log'));
 
-  Directory? tempDir;
-  try {
-    tempDir = await Directory.systemTemp.createTemp('baocode-agy-models-');
-    final logFile = File(p.join(tempDir.path, 'models.log'));
-
-    var result = await invoke(['--log-file', logFile.path, 'models']);
-    var output = '${result.stdout}';
-    var models = parseAgyModels(output);
-    if (models.isNotEmpty) {
-      String? account;
-      try {
-        if (logFile.existsSync()) {
-          account = parseAgyAccountFromLog(
-            await logFile.readAsString(
-              encoding: const Utf8Codec(allowMalformed: true),
-            ),
-          );
+      var result = await invoke(['--log-file', logFile.path, 'models']);
+      var output = '${result.stdout}';
+      var models = parseAgyModels(output);
+      if (models.isNotEmpty) {
+        String? account;
+        try {
+          if (logFile.existsSync()) {
+            account = parseAgyAccountFromLog(
+              await logFile.readAsString(
+                encoding: const Utf8Codec(allowMalformed: true),
+              ),
+            );
+          }
+        } on Object {
+          // Account display is best-effort; models already succeeded.
         }
-      } on Object {
-        // Account display is best-effort; models already succeeded.
+        return (models: models, account: account);
       }
-      return (models: models, account: account);
-    }
 
-    var said = '$output\n${result.stderr}'.trim();
-    if (!_signInHintPattern.hasMatch(said) && !logFile.existsSync()) {
-      result = await invoke(const ['models']);
-      output = '${result.stdout}';
-      models = parseAgyModels(output);
-      if (models.isNotEmpty) return (models: models, account: null);
-      said = '$output\n${result.stderr}'.trim();
-    }
+      var said = '$output\n${result.stderr}'.trim();
+      if (!_signInHintPattern.hasMatch(said) && !logFile.existsSync()) {
+        result = await invoke(const ['models']);
+        output = '${result.stdout}';
+        models = parseAgyModels(output);
+        if (models.isNotEmpty) return (models: models, account: null);
+        said = '$output\n${result.stderr}'.trim();
+      }
 
-    if (_signInHintPattern.hasMatch(said)) {
-      throw AgyUnavailable(
-        'Sign in to Antigravity',
-        signIn: true,
-        detail: said,
-      );
-    }
-    throw AgyUnavailable('Antigravity listed no models', detail: said);
-  } finally {
-    if (tempDir != null) {
-      try {
-        await tempDir.delete(recursive: true);
-      } on Object {
-        // Best-effort cleanup.
+      if (_signInHintPattern.hasMatch(said)) {
+        throw AgyUnavailable(
+          'Sign in to Antigravity',
+          signIn: true,
+          detail: said,
+        );
+      }
+      throw AgyUnavailable('Antigravity listed no models', detail: said);
+    } finally {
+      if (tempDir != null) {
+        try {
+          await tempDir.delete(recursive: true);
+        } on Object {
+          // Best-effort cleanup.
+        }
       }
     }
-  }
-}
+  },
+);
 
 /// Disk persistence for the last successful `agy models` lookup under
 /// `<root>/account_cache.json`.
