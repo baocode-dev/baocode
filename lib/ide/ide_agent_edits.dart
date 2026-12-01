@@ -872,14 +872,25 @@ class IdeAgentEditActions extends StatelessWidget {
         context,
         anchor: box.localToGlobal(Offset.zero) & box.size,
         alignRight: true,
-        entries: [
-          IdeMenuAction(l10n.stripKeepAll, onSelected: session.keepAllChanges),
-          IdeMenuAction(
-            l10n.stripUndoAll,
-            enabled: undoAll != null,
-            onSelected: undoAll,
-          ),
-        ],
+        entries: ideMenuGroups([
+          [
+            IdeMenuAction(
+              l10n.stripKeepAll,
+              onSelected: session.keepAllChanges,
+            ),
+            IdeMenuAction(
+              l10n.stripUndoAll,
+              enabled: undoAll != null,
+              onSelected: undoAll,
+            ),
+          ],
+          [
+            IdeMenuAction(
+              l10n.stripAlwaysAccept,
+              onSelected: session.keepAllChangesPermanently,
+            ),
+          ],
+        ]),
       ),
     );
   }

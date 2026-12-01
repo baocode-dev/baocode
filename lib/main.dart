@@ -72,6 +72,7 @@ import 'kernel/commit_attribution.dart';
 import 'kernel/extension_switches.dart';
 import 'kernel/prompt_suggestions.dart';
 import 'workspace/session_tools.dart';
+import 'chat/auto_keep_changes_setting.dart';
 import 'chat/composer/composer_polish.dart' show ComposerPolishSetting;
 import 'kernel/queued_messages.dart';
 import 'keybindings/keybindings_sync.dart';
@@ -576,6 +577,22 @@ void followSettingsFiles(SettingsFiles files) {
         )
         .catchError((Object error) {
           debugPrint('${RewindFilesSetting.settingKey} not kept: $error');
+        }),
+  );
+  // Agent file changes: kept automatically when on, skipping pending review UI
+  // while still keeping per-turn rewind snapshots.
+  AutoKeepChangesSetting.current = () => AutoKeepChangesSetting.enabled(
+    files.settings[AutoKeepChangesSetting.settingKey],
+  );
+  AutoKeepChangesSetting.changes = files.settings;
+  AutoKeepChangesSetting.write = (on) => unawaited(
+    files.settings
+        .update(
+          AutoKeepChangesSetting.settingKey,
+          on ? AutoKeepChangesSetting.on : null,
+        )
+        .catchError((Object error) {
+          debugPrint('${AutoKeepChangesSetting.settingKey} not kept: $error');
         }),
   );
   // Settings → Customize's switches: the skills, MCP servers and tools

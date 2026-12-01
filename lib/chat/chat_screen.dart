@@ -900,6 +900,7 @@ class _ChatScreenState extends State<ChatScreen>
       root: _session.root ?? '.',
       paths: _session.paths,
       onKeep: _session.keepAllChanges,
+      onKeepPermanently: _session.keepAllChangesPermanently,
       onUndo: _session.undoAllChanges,
       onKeepFiles: _session.keepChanges,
       onUndoFiles: _session.undoChanges,
