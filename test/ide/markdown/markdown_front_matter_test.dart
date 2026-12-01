@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/ide/markdown/markdown_front_matter.dart';
 
@@ -55,10 +56,19 @@ void main() {
       setFrontMatterValue(source, 'note', "it's"),
       contains("note: 'it''s'\n"),
     );
-    expect(setFrontMatterValue(source, 'name', 'pdf-2'), contains('name: pdf-2\n'));
+    expect(
+      setFrontMatterValue(source, 'name', 'pdf-2'),
+      contains('name: pdf-2\n'),
+    );
     // Bare where YAML would read it otherwise.
-    expect(setFrontMatterValue(source, 'name', 'a: b'), contains('name: "a: b"\n'));
-    expect(setFrontMatterValue(source, 'name', 'true'), contains('name: "true"\n'));
+    expect(
+      setFrontMatterValue(source, 'name', 'a: b'),
+      contains('name: "a: b"\n'),
+    );
+    expect(
+      setFrontMatterValue(source, 'name', 'true'),
+      contains('name: "true"\n'),
+    );
     expect(setFrontMatterValue(source, 'name', ''), contains('name: ""\n'));
     // Each read back as written.
     for (final value in ['Says "hi": \\o/', 'a: b', 'true', "it's", '']) {
@@ -76,4 +86,20 @@ void main() {
     )!;
     expect([for (final p in properties) p.inline], [true, true, false, false]);
   });
+
+  testWidgets(
+    'duplicate front matter keys render without duplicate widget keys',
+    (tester) async {
+      final properties = parseFrontMatterProperties(
+        'title: First\ntitle: Second\n',
+      )!;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(child: MarkdownFrontMatter(properties: properties)),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.text('title'), findsNWidgets(2));
+    },
+  );
 }

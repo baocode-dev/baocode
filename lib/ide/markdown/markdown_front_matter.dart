@@ -153,6 +153,7 @@ class MarkdownFrontMatter extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final separator = themeColors['textSeparator.foreground'];
+    final seen = <String, int>{};
     return Container(
       padding: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
@@ -167,7 +168,10 @@ class MarkdownFrontMatter extends StatelessWidget {
         children: [
           for (final property in properties)
             _Row(
-              key: ValueKey(property.key),
+              key: ValueKey((
+                property.key,
+                seen[property.key] = (seen[property.key] ?? 0) + 1,
+              )),
               property: property,
               onChanged: property.inline ? onChanged : null,
             ),

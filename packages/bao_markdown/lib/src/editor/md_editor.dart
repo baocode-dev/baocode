@@ -1784,7 +1784,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
       _imeGeometryScheduled = false;
       if (!mounted || !_hasInput) return;
       final editor = context.findRenderObject();
-      if (editor is! RenderBox || !editor.hasSize) return;
+      if (editor is! RenderBox || !editor.attached || !editor.hasSize) return;
       final connection = _connection!;
       connection.setEditableSizeAndTransform(
         editor.size,
