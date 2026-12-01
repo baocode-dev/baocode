@@ -2809,8 +2809,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// takes them once it is, until then the catalog lists the old title.
   final Map<String, String> _names = {};
 
-  /// Folders opened where no kernel keeps a session yet; those in the
-  /// system's temporary folder opened here, sessions kept there or not.
+  /// Folders opened where no kernel keeps a session yet, or where it kept
+  /// none since the last one was deleted; those in the system's temporary
+  /// folder opened here, sessions kept there or not.
   final List<String> _folders = [];
 
   /// Forgets what was kept for sessions and folders the catalogs no longer
@@ -4736,6 +4737,17 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _turnsRun.remove(thread);
     if (_draftKeys.remove(thread) case final key?) _forgetDraft(key);
     _threads.remove(thread);
+    // Its project's last agent gone, the project stays listed: no catalog
+    // lists a folder with no sessions (see [_folders]). A remote one is
+    // there already: it is listed only for being opened.
+    final project = thread.project;
+    if (_projects.contains(project) &&
+        !_threads.any((t) => t.project == project && !t.untouched) &&
+        !isHidden(project) &&
+        !_folders.contains(project.path)) {
+      _folders.add(project.path);
+      if (save) _save();
+    }
     if (leave) _leave(thread);
     // Left: an aside no more (see [deleteAll] for those yet to leave).
     _pendingAsides.remove(thread);
