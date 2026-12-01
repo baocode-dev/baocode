@@ -4,6 +4,7 @@ import 'package:baocode/diagnostics/key_watch.dart';
 import 'package:baocode/keybindings/keybinding_service.dart';
 import 'package:baocode/platform/event_log.dart';
 import 'package:bao_editor/monaco/flutter/keybinding_entry.dart';
+import 'package:bao_markdown/bao_markdown.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -110,5 +111,39 @@ void main() {
 
   test('what is held is said at the upload', () {
     expect(KeyWatch.describe(), 'held none');
+  });
+
+  testWidgets('a typing key taken from a MarkdownEditor is also written', (
+    tester,
+  ) async {
+    KeyWatch.start();
+    final controller = MarkdownController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Material(
+          child: Focus(
+            onKeyEvent: (_, event) =>
+                event is KeyDownEvent &&
+                    event.logicalKey == LogicalKeyboardKey.digit1
+                ? KeyEventResult.handled
+                : KeyEventResult.ignored,
+            child: MarkdownEditor(
+              controller: controller,
+              style: MarkdownEditorStyle(text: const TextStyle(fontSize: 14)),
+              autofocus: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit1, platform: 'windows');
+    expect(lines(), [
+      contains(
+        'a text field did not get 1 (0x7001e): '
+        'no keybinding, a widget of its own; held none',
+      ),
+    ]);
   });
 }

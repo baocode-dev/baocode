@@ -307,6 +307,10 @@ class MarkdownController extends ChangeNotifier {
     final removed = _lines.substring(start, end);
     if (removed == replacement &&
         (selection == null || selection == this.selection)) {
+      if (composing != _composing) {
+        _composing = composing;
+        notifyListeners();
+      }
       return;
     }
     final before = this.selection;

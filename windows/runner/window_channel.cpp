@@ -23,6 +23,7 @@
 #include "context_menu.h"
 #include "drag_source.h"
 #include "drop_target.h"
+#include "view_window.h"
 #include "win32_window.h"
 #include "utils.h"
 
@@ -849,7 +850,10 @@ void WindowChannel::HandleMethodCall(
 
   if (method == "heldModifiers") {
     // The modifiers held now, as the system has them: the app's own may
-    // have missed one going up (see held_keys.dart).
+    // have missed one going up (see held_keys.dart). Also clear any stale
+    // thread keyboard state and release unpressed modifiers in the engine so
+    // GetKeyState()-based synchronization does not re-press them (R5EXWM9N).
+    ReleaseModifiersLetGoElsewhere(view_);
     const auto held = [](int key) {
       return flutter::EncodableValue((::GetAsyncKeyState(key) & 0x8000) != 0);
     };
