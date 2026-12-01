@@ -91,6 +91,7 @@ class WorkspaceBridge {
     this.bots,
     this.quota,
     this.screenHost,
+    this.desktop = false,
     this.throttle = const Duration(milliseconds: 150),
     this.outputEvery = const Duration(milliseconds: 500),
     this.acks = false,
@@ -136,6 +137,7 @@ class WorkspaceBridge {
 
   /// Remote screen host service; none told without.
   final ScreenHostService? screenHost;
+  final bool desktop;
 
   /// How often a phone hears of changes at most: a turn's text streams in
   /// many more times than that.
@@ -241,6 +243,9 @@ class WorkspaceBridge {
   /// are this run's alone: a phone keeps what it had of the last run's
   /// `new-0`, not to be shown as this one's.
   static final Expando<String> _ids = Expando('link id');
+  // Keep access to a requested draft across reconnects. The workspace owns
+  // the thread, so the grant goes away with the draft.
+  static final Expando<Set<String>> _desktopDrafts = Expando('desktop drafts');
   static int _nextId = 0;
   static final _run = DateTime.now().millisecondsSinceEpoch.toRadixString(36);
 
@@ -288,7 +293,18 @@ class WorkspaceBridge {
   AgentThread _thread(Object? id) {
     if (id is String) {
       for (final thread in workspace.threads) {
-        if (idOf(thread) == id) return thread;
+        if (idOf(thread) != id) continue;
+        if (!desktop) return thread;
+        if (thread.archived ||
+            !workspace.sidebarProjects.contains(thread.project)) {
+          continue;
+        }
+        final ownDraft =
+            thread.untouched &&
+            _desktopDrafts[thread]?.contains(peer.remote) == true;
+        if (ownDraft || workspace.listsInSidebar(thread)) {
+          return thread;
+        }
       }
     }
     throw LinkRemoteException(LinkErrors.notFound, 'No agent $id');
@@ -527,6 +543,7 @@ class WorkspaceBridge {
       try {
         thread = _thread(id);
       } on LinkRemoteException {
+        if (desktop) _follows.remove(id)?.dispose();
         continue;
       }
       if (!thread.isOpen || identical(thread.session, follow.session)) {
@@ -547,8 +564,11 @@ class WorkspaceBridge {
 
   /// Where the user writes to [thread] from, as its agent is told: the
   /// phone; for a bot, nothing (its prompt has it so already).
-  UserPlace? _from(AgentThread thread) =>
-      bots?.botAt(thread.project.path) == null ? UserPlace.phone : null;
+  UserPlace? _from(AgentThread thread) => desktop
+      ? UserPlace.computer
+      : bots?.botAt(thread.project.path) == null
+      ? UserPlace.phone
+      : null;
 
   /// Sends [params]' message ([LinkMethods.send]).
   Future<Object?> _send(Map<String, Object?> params) async {
@@ -716,7 +736,7 @@ class WorkspaceBridge {
             'Nothing is asked',
           );
         }
-        if (answer == null) {
+        if (answer == null || (desktop && pending is! ApprovalRequest)) {
           throw const LinkRemoteException('bad', 'Not an answer');
         }
         session.answer(answer);
@@ -871,9 +891,11 @@ class WorkspaceBridge {
           'items': [for (final item in await _extensions()) item.toJson()],
         };
       case LinkMethods.draft:
-        return {
-          'session': idOf(workspace.startAgent(_project(params['project']))),
-        };
+        final draft = workspace.startAgent(_project(params['project']));
+        if (desktop) {
+          (_desktopDrafts[draft] ??= {}).add(peer.remote);
+        }
+        return {'session': idOf(draft)};
       case LinkMethods.saveBot:
         final bots = _bots();
         final saved = bots.save(

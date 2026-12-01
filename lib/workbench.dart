@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:bao_editor/textmate/textmate_syntax.dart';
+import 'package:bao_link/bao_link.dart' show ProjectInfo;
 import 'package:bao_remote/client.dart' show SshPrompt;
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, kIsWeb, listEquals;
@@ -99,6 +100,9 @@ import 'keybindings/keybinding_service.dart';
 import 'keybindings/window_keybindings.dart';
 import 'l10n/command_titles.dart';
 import 'l10n/l10n.dart';
+import 'link/desktop_conversations.dart';
+import 'link/desktop_link.dart';
+import 'link/desktop_pairing_dialog.dart';
 import 'link/screen_host_service.dart';
 import 'notifications/attention_host.dart';
 import 'notifications/attention_service.dart';
@@ -120,6 +124,7 @@ import 'settings/pages/upstream_import_dialog.dart';
 import 'settings/settings_dialog.dart';
 import 'settings/shell_command_actions.dart';
 import 'sidebar/sidebar.dart';
+import 'sidebar/sidebar_menu.dart';
 import 'theme/code_font.dart';
 import 'theme/codicons.dart';
 import 'icons/project_icon_view.dart';
@@ -413,6 +418,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// once (its notifications, the system's requests, the File menu) is
   /// done here.
   bool get _main => !_ideWindow && !_agentWindow;
+  DesktopLink? get _desktopLink =>
+      _main ? widget.settings?.link?.desktops : null;
 
   int get _viewId => widget.window?.viewId ?? 0;
 
@@ -1080,6 +1087,17 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// runs its own, and [_settingsCommands] besides; a chat, its own: see
   /// [ChatKeys]).
   Map<String, VoidCallback> _chatCommands() {
+    if (_desktopLink case final link? when link.host != null) {
+      return {
+        if (link.canCreateSession) ChatCommandIds.newChat: _newLinkedChat,
+        'workbench.action.toggleSidebarVisibility': _toggle,
+        openSettingsCommandId: () => unawaited(openSettings()),
+        openKeybindingsCommandId: () =>
+            unawaited(openSettings(SettingsSection.keyboard)),
+        ideSelectColorThemeCommandId: _selectColorTheme,
+        ..._windowCommands(),
+      };
+    }
     // An agent's window has its agent alone (and the sidebar to pick
     // another: see _buildContent), and the search palette for the window's
     // commands.
@@ -1410,6 +1428,52 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _closeDrawer();
     _closeCustomize();
     _focusChat(_workspace.create());
+  }
+
+  void _newLinkedChat([ProjectInfo? project]) {
+    final link = _desktopLink;
+    if (link == null || !link.canCreateSession) return;
+    final projects = link.state!.projects;
+    final host = link.host?.id;
+    if (project != null || projects.length == 1) {
+      unawaited(_createLinkedChat(link, project ?? projects.single));
+      return;
+    }
+    showQuickPick(
+      IdeQuickPick(
+        placeholder: context.l10n.newChatWorkingFolder,
+        matchOnDescription: true,
+        sortByLabel: false,
+        onDidAccept: (item) => item?.onAccept?.call(),
+        items: [
+          for (final project in projects)
+            IdeQuickPickItem(
+              label: project.name,
+              description: project.path,
+              icon: const Icon(Codicons.folder),
+              onAccept: () {
+                if (link.host?.id == host) {
+                  unawaited(_createLinkedChat(link, project));
+                }
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _createLinkedChat(DesktopLink link, ProjectInfo project) async {
+    final host = link.host?.id;
+    try {
+      if (await link.createSession(project) && mounted) _closeDrawer();
+    } on Object {
+      if (mounted && link.host?.id == host) {
+        _notifications.notify(
+          IdeSeverity.error,
+          context.l10n.desktopLinkNewChatError,
+        );
+      }
+    }
   }
 
   /// The search palette, on its agents.
@@ -1997,7 +2061,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   bool _handleKey(KeyEvent event) {
     if (event is KeyDownEvent) _noteTyping();
     if (event is KeyUpEvent ||
-        _showsIde ||
+        (_showsIde && _desktopLink?.host == null) ||
         KeyChord.fromEvent(event) == null ||
         !mounted ||
         !_hasKeyboard) {
@@ -2943,7 +3007,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             children: [
               // The header too: it opens the current session's project.
               ListenableBuilder(
-                listenable: _workspace,
+                listenable: Listenable.merge([_workspace, _desktopLink]),
                 builder: (context, _) => Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -3027,6 +3091,20 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final folder = _ideFolder;
     // An IDE window has its folder's alone.
     if (_ideWindow) return _buildIde(folder, _ideSpace(folder), shown: true);
+    if (_desktopLink case final link? when link.host != null) {
+      final sidebarHidden = narrow || !_sidebarDocked;
+      final body = DesktopConversationView(
+        link: link,
+        host: link.host!,
+        sidebarToggle: sidebarHidden ? _showSidebarButton() : null,
+        sidebarAtRight: _sidebarAtRight,
+        titleBarInset: sidebarHidden || _sidebarAtRight
+            ? AppMetrics.trafficLightsWidth + 8
+            : 12,
+        titleBarEnd: _titleBarEnd,
+      );
+      return narrow ? _buildNarrow(body: body) : _buildWide(body: body);
+    }
     final ide = _showsIde;
     if (ide) _ideSpace(folder);
     _hiddenIdes.removeWhere((path, _) => !_ideSpaces.containsKey(path));
@@ -3394,7 +3472,34 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     // An agent's window shows what is picked or made here in its place;
     // the chat's window and Customize are not its.
     final agent = _agentThread;
+    final link = _desktopLink;
+    final desktop = link?.host;
+    final l10n = context.l10n;
     return Sidebar(
+      linkedDesktop: link,
+      onNewLinkedChat: _newLinkedChat,
+      linkedDesktopItems: [
+        if (link != null && widget.settings!.link!.ready) ...[
+          const SidebarMenuItem.divider(),
+          for (final linked in link.hosts)
+            SidebarMenuItem(
+              linked.name,
+              icon: Codicons.deviceDesktop,
+              checked: desktop?.id == linked.id,
+              onSelected: () {
+                _closeCustomize();
+                _closeDrawer();
+                link.selectHost(linked.id);
+              },
+            ),
+          SidebarMenuItem(
+            l10n.desktopLinkConnect,
+            icon: Codicons.add,
+            onSelected: () => unawaited(showDesktopPairing(context, link)),
+          ),
+        ],
+      ],
+      leaveLinkedDesktop: desktop == null ? null : () => link!.selectHost(null),
       surface: onWindow ? Colors.transparent : null,
       atRight: _sidebarAtRight,
       workspace: _workspace,
@@ -3584,8 +3689,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   }
 
   Widget _buildHeader() {
-    final ide = _showsIde;
-    final project = ide
+    final linked = _desktopLink?.host != null;
+    final ide = _showsIde && !linked;
+    final project = linked
+        ? null
+        : ide
         ? switch (_ideFolder) {
             _noFolder => null,
             final folder => _workspace.projectAt(folder),
@@ -3619,19 +3727,20 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       pinned: _pinned,
       onTogglePin: _setPinned,
       reloadChat: switch (agent ?? _workspace.current) {
-        final thread? when !ide && _reloadable(thread) => _reloadButton(thread),
+        final thread? when !linked && !ide && _reloadable(thread) =>
+          _reloadButton(thread),
         _ => null,
       },
       terminalShown: _terminals?.shown ?? false,
-      onToggleTerminal: ide || _terminals?.root == null
+      onToggleTerminal: linked || ide || _terminals?.root == null
           ? null
           : _toggleTerminal,
       sidePanelShown:
           _sidePanel.isShown && !_sidePanelHidden && !_sidePanel.givenWay,
-      onToggleSidePanel: ide || (agent ?? _workspace.current) == null
+      onToggleSidePanel: linked || ide || (agent ?? _workspace.current) == null
           ? null
           : _toggleSidePanel,
-      chatTools: ide || (!_toolsInPanes && _titleInHeader),
+      chatTools: !linked && (ide || (!_toolsInPanes && _titleInHeader)),
       onOpenFolder: _openFolder,
       onOpenSettings: () => unawaited(openSettings()),
       onToggleContextPanel: () {
@@ -3646,7 +3755,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       autoSave: _autoSaveOn,
       compact: _narrow,
       settingsShown: _settingsOpen,
-      title: _titleInHeader
+      title: !linked && _titleInHeader
           ? (agent ?? _workspace.current)?.localizedTitle(context.l10n)
           : null,
     );
@@ -5777,7 +5886,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   @override
   void showQuickPick(IdeQuickPick pick) {
-    if (_ide case final ide? when _showsIde) {
+    if (_ide case final ide? when _showsIde && _desktopLink?.host == null) {
       ide.showQuickPick(pick);
       return;
     }
