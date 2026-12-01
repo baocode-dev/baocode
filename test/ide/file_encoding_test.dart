@@ -9,6 +9,7 @@ import 'package:baocode/chat/side_panel/file_preview.dart';
 import 'package:baocode/ide/file_encoding.dart';
 import 'package:baocode/ide/file_service.dart';
 import 'package:baocode/ide/ide_quick_input.dart';
+import 'package:baocode/ide/ide_status_bar.dart' show ideEolEdits, ideEolLabel;
 import 'package:baocode/ide/ide_workspace.dart';
 import 'package:baocode/settings/user_settings.dart';
 import 'package:flutter/material.dart';
@@ -55,17 +56,92 @@ void main() {
 
       // Edit and save: must stay GBK and CRLF on disk.
       const updated =
-          '-- 初始化全局脚本\n'
-          '_M.Lib_Global = require("Envir/QuestDiary/_lib/_lib_global") -- 公共函数库\n'
-          '_M.Lib_Player = require("player") -- 玩家属性配置\n';
+          '-- 初始化全局脚本\r\n'
+          '_M.Lib_Global = require("Envir/QuestDiary/_lib/_lib_global") -- 公共函数库\r\n'
+          '_M.Lib_Player = require("player") -- 玩家属性配置\r\n';
       workspace.edit(luaPath, updated);
       await workspace.save(doc);
 
       final savedBytes = File(luaPath).readAsBytesSync();
-      expect(
-        savedBytes,
-        TextEncodings.encode(updated.replaceAll('\n', '\r\n'), 'gbk'),
+      expect(savedBytes, TextEncodings.encode(updated, 'gbk'));
+    });
+
+    test(
+      'persists LF <-> CRLF line ending changes across save and reload',
+      () async {
+        final filePath = p.join(tempDir.path, 'main.go');
+        const lfText = 'package main\n\nfunc main() {}\n';
+        const crlfText = 'package main\r\n\r\nfunc main() {}\r\n';
+        File(filePath).writeAsStringSync(lfText);
+
+        final files = IdeFileService(tempDir.path);
+        final workspace = IdeWorkspace(tempDir.path, files: files);
+        addTearDown(workspace.dispose);
+
+        await workspace.open(filePath);
+        final doc = workspace.active!;
+        expect(ideEolLabel(doc.model.snapshot), 'LF');
+
+        // Switch LF -> CRLF without editing content, then save and reload.
+        expect(
+          doc.model.applyOffsetEdits(ideEolEdits(doc.model.snapshot, '\r\n')),
+          isTrue,
+        );
+        expect(ideEolLabel(doc.model.snapshot), 'CRLF');
+        expect(doc.dirty, isTrue);
+
+        await workspace.save(doc);
+        expect(doc.dirty, isFalse);
+        expect(File(filePath).readAsStringSync(), crlfText);
+
+        await workspace.reload([filePath]);
+        expect(doc.text, crlfText);
+        expect(ideEolLabel(doc.model.snapshot), 'CRLF');
+
+        // Switch CRLF -> LF along with a text edit, then save and reload.
+        const editedLf = 'package main\n\nfunc main() { println("ok") }\n';
+        workspace.edit(filePath, editedLf);
+        await workspace.save(doc);
+        expect(File(filePath).readAsStringSync(), editedLf);
+
+        await workspace.reload([filePath]);
+        expect(doc.text, editedLf);
+        expect(ideEolLabel(doc.model.snapshot), 'LF');
+      },
+    );
+
+    test('persists mixed line endings normalized to CRLF and detects EOL conflicts', () async {
+      final filePath = p.join(tempDir.path, 'mixed.txt');
+      File(filePath).writeAsStringSync('one\ntwo\r\nthree\n');
+
+      final files = IdeFileService(tempDir.path);
+      final workspace = IdeWorkspace(tempDir.path, files: files);
+      addTearDown(workspace.dispose);
+
+      await workspace.open(filePath);
+      final doc = workspace.active!;
+      expect(ideEolLabel(doc.model.snapshot), 'Mixed');
+
+      // Stale expectedText differing only in line endings is a conflict.
+      await expectLater(
+        files.write(
+          filePath,
+          'one\r\ntwo\r\nthree\r\n',
+          expectedText: 'one\ntwo\nthree\n',
+        ),
+        throwsA(isA<IdeFileConflictException>()),
       );
+
+      // Normalize to CRLF and save.
+      expect(
+        doc.model.applyOffsetEdits(ideEolEdits(doc.model.snapshot, '\r\n')),
+        isTrue,
+      );
+      await workspace.save(doc);
+      expect(File(filePath).readAsStringSync(), 'one\r\ntwo\r\nthree\r\n');
+
+      await workspace.reload([filePath]);
+      expect(ideEolLabel(doc.model.snapshot), 'CRLF');
     });
 
     test('opens UTF-8 BOM, UTF-16 LE/BE, Shift JIS, Big5, EUC-KR, Windows-1251/1252', () async {
