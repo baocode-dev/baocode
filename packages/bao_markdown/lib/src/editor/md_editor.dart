@@ -331,6 +331,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
   }
 
   bool get hasFocus => _focus.hasFocus;
+  bool get hasPrimaryFocus => _focus.hasPrimaryFocus;
 
   // --- Tables ------------------------------------------------------------------------
 
