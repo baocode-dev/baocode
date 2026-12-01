@@ -172,7 +172,7 @@ String sshServersConfig(
           out.writeln('  IdentitiesOnly yes');
         }
       case SshAuth.password:
-        out.writeln('  PreferredAuthentications password,keyboard-interactive');
+        out.writeln('  PreferredAuthentications keyboard-interactive,password');
       case SshAuth.auto:
         break;
     }
