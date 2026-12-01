@@ -165,9 +165,13 @@ class MarkdownView extends StatefulWidget {
 
   /// GitHub's, but struck through only between `~~`: a single `~` is how
   /// a range is written (`10-12~10-16`), and two of them on a line would
-  /// strike out what is between.
+  /// strike out what is between. Also wraps blockquotes to retain their
+  /// unquoted markdown source for the quote card's copy button.
   static final _extensions = md.ExtensionSet(
-    md.ExtensionSet.gitHubFlavored.blockSyntaxes,
+    [
+      ...md.ExtensionSet.gitHubFlavored.blockSyntaxes,
+      const _SourceBlockquoteSyntax(),
+    ],
     [
       for (final syntax in md.ExtensionSet.gitHubFlavored.inlineSyntaxes)
         if (syntax is! md.StrikethroughSyntax) syntax,
@@ -781,8 +785,11 @@ Widget? _block(md.Node node, TextStyle style, MarkdownOptions options) {
     case 'blockquote':
       final children = node.children ?? const <md.Node>[];
       return MarkdownQuoteBlock(
-        // Its paragraphs' text, as they read.
-        text: children.map((child) => child.textContent).join('\n\n'),
+        // Its inner markdown (outer `>` stripped), falling back to rendered
+        // text if the node did not come from [MarkdownView.document].
+        text:
+            _blockquoteSource[node] ??
+            children.map((child) => child.textContent).join('\n\n'),
         child: MarkdownBlocks(
           nodes: children,
           style: style.copyWith(color: AppColors.textMuted),
@@ -1475,4 +1482,54 @@ class _SpacedLocalLinkSyntax extends md.InlineSyntax {
 
   @override
   bool onMatch(md.InlineParser parser, Match match) => false;
+}
+
+/// Raw inner markdown (with the outer `>` markers stripped) for each
+/// `blockquote` element parsed by [_SourceBlockquoteSyntax]. Stored out of
+/// band so `element.attributes` (and `md.renderToHtml`) stay untouched.
+final _blockquoteSource = Expando<String>('blockquoteSource');
+
+/// Records each blockquote's inner markdown lines as [md.BlockquoteSyntax]
+/// parses them, supporting nested blockquotes via a parse stack.
+class _SourceBlockquoteSyntax extends md.BlockquoteSyntax {
+  const _SourceBlockquoteSyntax();
+
+  static final List<List<md.Line>?> _captured = [];
+
+  @override
+  List<md.Line> parseChildLines(md.BlockParser parser) {
+    final lines = super.parseChildLines(parser);
+    if (_captured.isNotEmpty) {
+      _captured[_captured.length - 1] = lines;
+    }
+    return lines;
+  }
+
+  @override
+  md.Node parse(md.BlockParser parser) {
+    _captured.add(null);
+    final md.Node node;
+    final List<md.Line>? lines;
+    try {
+      node = super.parse(parser);
+    } finally {
+      lines = _captured.removeLast();
+    }
+    if (node is md.Element && lines != null) {
+      _blockquoteSource[node] = _quoteSource(lines);
+    }
+    return node;
+  }
+
+  static String _quoteSource(List<md.Line> lines) {
+    var start = 0;
+    var end = lines.length;
+    while (start < end && lines[start].isBlankLine) {
+      start++;
+    }
+    while (end > start && lines[end - 1].isBlankLine) {
+      end--;
+    }
+    return [for (var i = start; i < end; i++) lines[i].content].join('\n');
+  }
 }
