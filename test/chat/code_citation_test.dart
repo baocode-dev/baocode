@@ -376,7 +376,9 @@ void main() {}
       expect(find.byIcon(Codicons.copy), findsOneWidget);
     });
 
-    testWidgets('a quote is a card that copies its text', (tester) async {
+    testWidgets('a quote is a card that copies its markdown source', (
+      tester,
+    ) async {
       String? copied;
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         SystemChannels.platform,
@@ -410,7 +412,106 @@ void main() {}
       expect(decoration.border, isNotNull);
       await tester.tap(find.byIcon(Codicons.copy));
       await tester.pump();
-      expect(copied, 'A demo plan.\n\nNot run.');
+      expect(copied, 'A **demo** plan.\n\nNot run.');
+      await tester.pump(const Duration(seconds: 2));
+    });
+
+    testWidgets(
+      'quote copy preserves ordered lists, line breaks, and inline markdown',
+      (tester) async {
+        String? copied;
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          (call) async {
+            if (call.method == 'Clipboard.setData') {
+              copied = (call.arguments as Map)['text'] as String;
+            }
+            return null;
+          },
+        );
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            SystemChannels.platform,
+            null,
+          ),
+        );
+        const raw =
+            '> /goal 完成一次本地功能验收。\n'
+            '>\n'
+            '> 1. **准备环境。** 核对 `dev` 基线。\n'
+            '>\n'
+            '> 2. **运行测试。** 用 `Edge` 验证页面。\n'
+            '>\n'
+            '> 3. **记录结果。** 保留日志并清理临时资源。';
+        await pumpMarkdown(tester, raw);
+        await tester.tap(find.byIcon(Codicons.copy));
+        await tester.pump();
+        expect(
+          copied,
+          '/goal 完成一次本地功能验收。\n'
+          '\n'
+          '1. **准备环境。** 核对 `dev` 基线。\n'
+          '\n'
+          '2. **运行测试。** 用 `Edge` 验证页面。\n'
+          '\n'
+          '3. **记录结果。** 保留日志并清理临时资源。',
+        );
+        // Plain-text extraction for selection fallback remains intact.
+        expect(
+          MarkdownView.copyText(raw),
+          '/goal 完成一次本地功能验收。\n'
+          '1. 准备环境。 核对  dev  基线。\n'
+          '2. 运行测试。 用  Edge  验证页面。\n'
+          '3. 记录结果。 保留日志并清理临时资源。',
+        );
+        await tester.pump(const Duration(seconds: 2));
+      },
+    );
+
+    testWidgets('nested quotes each copy their own unquoted markdown source', (
+      tester,
+    ) async {
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = (call.arguments as Map)['text'] as String;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      await pumpMarkdown(
+        tester,
+        '>\n> Outer **text**\n>\n> > Inner `code`\n> > - item 1\n> > - item 2\n>',
+      );
+      final quotes = tester
+          .widgetList<MarkdownQuoteBlock>(find.byType(MarkdownQuoteBlock))
+          .toList();
+      expect(quotes, hasLength(2));
+      expect(
+        quotes[0].text,
+        'Outer **text**\n\n> Inner `code`\n> - item 1\n> - item 2',
+      );
+      expect(quotes[1].text, 'Inner `code`\n- item 1\n- item 2');
+      // Tap the outer quote's copy button (the second copy icon in paint order
+      // belongs to the outer stack, which is placed after its child subtree).
+      final outerCopy = find.descendant(
+        of: find.byWidget(quotes[0]),
+        matching: find.byIcon(Codicons.copy),
+      );
+      await tester.tap(outerCopy.last);
+      await tester.pump();
+      expect(
+        copied,
+        'Outer **text**\n\n> Inner `code`\n> - item 1\n> - item 2',
+      );
       await tester.pump(const Duration(seconds: 2));
     });
 
