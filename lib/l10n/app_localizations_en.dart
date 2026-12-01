@@ -15208,4 +15208,69 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get termCopyOnSelection => 'Copy on Selection';
+
+  @override
+  String get wbSelectEncoding => 'Select Encoding';
+
+  @override
+  String get cmdChangeEncoding => 'Change File Encoding';
+
+  @override
+  String get encodingSelectAction => 'Select Action';
+
+  @override
+  String get encodingReopenWith => 'Reopen with Encoding';
+
+  @override
+  String get encodingReopenWithDescription =>
+      'Reopen active file with a specific encoding';
+
+  @override
+  String get encodingSaveWith => 'Save with Encoding';
+
+  @override
+  String get encodingSaveWithDescription =>
+      'Save active file with a specific encoding';
+
+  @override
+  String get encodingSelectToReopen =>
+      'Select file encoding to reopen the file';
+
+  @override
+  String get encodingSelectToSave => 'Select file encoding to save the file';
+
+  @override
+  String get encodingAutoDetect => 'Auto Detect';
+
+  @override
+  String get encodingGuessed => 'Guessed from content';
+
+  @override
+  String get encodingDirtyReopenTitle => 'Reopen with Encoding';
+
+  @override
+  String get encodingDirtyReopenMessage =>
+      'This file has unsaved changes. Reopening with a different encoding will discard those changes.';
+
+  @override
+  String get encodingDiscardAndReopen => 'Discard & Reopen';
+
+  @override
+  String get generalSettingsFileEncoding => 'Default File Encoding';
+
+  @override
+  String get generalSettingsFileEncodingDescription =>
+      'Default character set encoding used when reading and writing files (files.encoding).';
+
+  @override
+  String generalSettingsFileEncodingLabel(String encoding) {
+    return 'Default File Encoding: $encoding';
+  }
+
+  @override
+  String get generalSettingsAutoGuessEncoding => 'Auto Guess Encoding';
+
+  @override
+  String get generalSettingsAutoGuessEncodingDescription =>
+      'Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).';
 }

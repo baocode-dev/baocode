@@ -20,7 +20,10 @@ import 'package:flutter/widgets.dart';
 
 import '../../../l10n/l10n.dart';
 import '../../../workspace/window_controls.dart';
-import '../../file_service.dart' show IdeHostFiles;
+import '../../file_encoding.dart';
+import '../../file_service.dart' show IdeHostFiles, localizedFileError;
+import '../../ide_dialog.dart';
+import '../../ide_notifications.dart' show IdeSeverity;
 import '../../ide_quick_input.dart';
 import '../../ide_status_bar.dart' show IdeLanguageNames, ideEolLabel;
 import '../../ide_tab_bar.dart' show IdeTabAction;
@@ -112,6 +115,12 @@ class EditorCommandsContribution extends WorkbenchRegistrations {
           title: 'Change End of Line Sequence',
           precondition: textual,
           run: (_, _) => _changeEndOfLine(services),
+        ),
+        WorkbenchAction(
+          id: FileEncodingSettings.commandId,
+          title: 'Change File Encoding',
+          precondition: textual,
+          run: (_, _) => _changeEncoding(services),
         ),
         WorkbenchAction(
           id: 'actions.find',
@@ -429,6 +438,103 @@ class EditorCommandsContribution extends WorkbenchRegistrations {
           editors.editor?.setEndOfLine(identical(item, crlf) ? '\r\n' : '\n');
           editors.focus();
         },
+      ),
+    );
+  }
+
+  /// VS Code's Change File Encoding (`ChangeEncodingAction`): two-step picker
+  /// offering "Reopen with Encoding" and "Save with Encoding".
+  static void _changeEncoding(WorkbenchServices services) {
+    final editors = services.get<EditorService>();
+    final quick = services.get<QuickInputService>();
+    final workspace = services.find<IdeWorkspace>();
+    final active = workspace?.active;
+    final context = editors.host.context;
+    if (active == null || context == null || workspace == null) return;
+    final l10n = context.l10n;
+    final canReopen = active.isFile;
+    final canSave = !active.readOnly;
+    if (!canReopen && !canSave) {
+      quick.showModel(
+        IdeQuickPick(items: [IdeQuickPickItem(label: l10n.wbEditorReadOnly)]),
+      );
+      return;
+    }
+
+    void showEncodingList({required bool reopen}) {
+      quick.showModel(
+        selectEncodingPick(
+          l10n,
+          reopen: reopen,
+          currentEncoding: active.encoding,
+          guessedEncoding: active.encodingGuessed ? active.encoding : null,
+          onSelect: (encodingId) {
+            if (!identical(workspace.active, active)) return;
+            if (reopen) {
+              unawaited(() async {
+                if (active.dirty) {
+                  final ctx = editors.host.context;
+                  if (ctx == null) return;
+                  final chosen = await showIdeDialog(
+                    ctx,
+                    message: l10n.encodingDirtyReopenTitle,
+                    detail: l10n.encodingDirtyReopenMessage,
+                    buttons: [l10n.encodingDiscardAndReopen],
+                  );
+                  if (chosen != 0 || !identical(workspace.active, active)) {
+                    return;
+                  }
+                }
+                try {
+                  await workspace.reopenWithEncoding(active, encodingId);
+                  editors.focus();
+                } catch (error) {
+                  final ctx = editors.host.context;
+                  if (ctx != null && ctx.mounted) {
+                    workspace.notifications.notify(
+                      IdeSeverity.error,
+                      localizedFileError(ctx.l10n, error),
+                    );
+                  }
+                }
+              }());
+            } else if (encodingId != null) {
+              unawaited(() async {
+                try {
+                  await workspace.saveWithEncoding(active, encodingId);
+                  editors.focus();
+                } catch (error) {
+                  final ctx = editors.host.context;
+                  if (ctx != null && ctx.mounted) {
+                    workspace.notifications.notify(
+                      IdeSeverity.error,
+                      localizedFileError(ctx.l10n, error),
+                    );
+                  }
+                }
+              }());
+            }
+          },
+        ),
+      );
+    }
+
+    if (canReopen && !canSave) {
+      showEncodingList(reopen: true);
+      return;
+    }
+    if (!canReopen && canSave) {
+      showEncodingList(reopen: false);
+      return;
+    }
+
+    quick.showModel(
+      changeEncodingActionPick(
+        l10n,
+        canReopen: canReopen,
+        canSave: canSave,
+        onReopen: () => scheduleMicrotask(() => showEncodingList(reopen: true)),
+        onSave: () => scheduleMicrotask(() => showEncodingList(reopen: false)),
       ),
     );
   }

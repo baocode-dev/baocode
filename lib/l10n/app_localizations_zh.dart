@@ -14371,4 +14371,65 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get termCopyOnSelection => '选中时自动复制';
+
+  @override
+  String get wbSelectEncoding => '选择编码';
+
+  @override
+  String get cmdChangeEncoding => '更改文件编码';
+
+  @override
+  String get encodingSelectAction => '选择操作';
+
+  @override
+  String get encodingReopenWith => '通过编码重新打开';
+
+  @override
+  String get encodingReopenWithDescription => '使用指定编码重新打开当前文件';
+
+  @override
+  String get encodingSaveWith => '通过编码保存';
+
+  @override
+  String get encodingSaveWithDescription => '使用指定编码保存当前文件';
+
+  @override
+  String get encodingSelectToReopen => '选择用于重新打开文件的编码';
+
+  @override
+  String get encodingSelectToSave => '选择用于保存文件的编码';
+
+  @override
+  String get encodingAutoDetect => '自动检测';
+
+  @override
+  String get encodingGuessed => '从内容推测';
+
+  @override
+  String get encodingDirtyReopenTitle => '通过编码重新打开';
+
+  @override
+  String get encodingDirtyReopenMessage => '此文件有未保存的更改。使用其他编码重新打开将放弃这些更改。';
+
+  @override
+  String get encodingDiscardAndReopen => '放弃并重新打开';
+
+  @override
+  String get generalSettingsFileEncoding => '默认文件编码';
+
+  @override
+  String get generalSettingsFileEncodingDescription =>
+      '读写文件时使用的默认字符集编码（files.encoding）。';
+
+  @override
+  String generalSettingsFileEncodingLabel(String encoding) {
+    return '默认文件编码：$encoding';
+  }
+
+  @override
+  String get generalSettingsAutoGuessEncoding => '自动推测文件编码';
+
+  @override
+  String get generalSettingsAutoGuessEncodingDescription =>
+      '打开非 UTF-8 文件时自动推测其字符集编码（如 GBK、Shift JIS、Big5 等）。';
 }

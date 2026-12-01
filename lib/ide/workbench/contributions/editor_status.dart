@@ -8,6 +8,8 @@ import 'package:flutter/foundation.dart';
 
 import '../../../keybindings/keybinding_service.dart';
 import '../../../l10n/l10n.dart';
+import '../../file_encoding.dart';
+import '../../file_service.dart' show TextEncodings;
 import '../../ide_status_bar.dart';
 import '../../ide_workspace.dart';
 import '../../services/editors.dart';
@@ -77,14 +79,18 @@ class EditorStatusContribution extends WorkbenchRegistrations {
         tooltip: l10n.wbIndentation,
       );
     });
-    entry(
-      'status.editor.encoding',
-      EditorStatusPriority.encoding,
-      (context) => IdeStatusBarItem(
-        ideEncodingLabel(text()!.model.snapshot.text),
-        tooltip: context.l10n.wbEncoding,
-      ),
-    );
+    entry('status.editor.encoding', EditorStatusPriority.encoding, (context) {
+      final doc = text()!;
+      final l10n = context.l10n;
+      return IdeStatusBarItem(
+        TextEncodings.labelShortOf(doc.encoding),
+        tooltip: keys.titleWithKeybinding(
+          l10n.wbSelectEncoding,
+          FileEncodingSettings.commandId,
+        ),
+        onTap: () => host.executeCommand(FileEncodingSettings.commandId),
+      );
+    });
     // Read again only once the text has changed.
     Object? eolOf;
     var eol = 'LF';

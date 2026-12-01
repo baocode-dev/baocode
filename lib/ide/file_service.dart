@@ -50,6 +50,77 @@ abstract interface class IdeFileService {
   Future<void> writeBytes(String path, Uint8List bytes);
 }
 
+/// A file service that decodes and writes text files with character encodings
+/// (UTF-8, UTF-8 with BOM, UTF-16 LE/BE, GBK, GB18030, Shift JIS, Big5, …).
+abstract interface class IdeEncodedFiles implements IdeFileService {
+  /// Reads [path] as text, decoded with [encoding] when specified or
+  /// auto-detected (falling back to [defaultEncoding]).
+  Future<DecodedFileText> readEncoded(
+    String path, {
+    bool force = false,
+    String? encoding,
+    String defaultEncoding = TextEncodings.utf8Id,
+    bool autoGuess = true,
+  });
+
+  /// Writes [text] to [path], encoded with [encoding] (or the file's
+  /// previously read/written encoding when null).
+  Future<void> writeEncoded(
+    String path,
+    String text, {
+    String? expectedText,
+    String? encoding,
+  });
+}
+
+/// Reads [path] through [files] with encoding support when [files] implements
+/// [IdeEncodedFiles], falling back to [IdeFileService.read] otherwise.
+Future<DecodedFileText> readEncodedThrough(
+  IdeFileService files,
+  String path, {
+  bool force = false,
+  String? encoding,
+  String defaultEncoding = TextEncodings.utf8Id,
+  bool autoGuess = true,
+}) async {
+  if (files is IdeEncodedFiles) {
+    return files.readEncoded(
+      path,
+      force: force,
+      encoding: encoding,
+      defaultEncoding: defaultEncoding,
+      autoGuess: autoGuess,
+    );
+  }
+  final text = await files.read(path, force: force);
+  final resolved = encoding != null && encoding.isNotEmpty
+      ? TextEncodings.normalizeId(encoding)
+      : (text.startsWith('\uFEFF')
+            ? TextEncodings.utf8BomId
+            : TextEncodings.utf8Id);
+  return DecodedFileText(text, encoding: resolved);
+}
+
+/// Writes [text] to [path] through [files] with encoding support when [files]
+/// implements [IdeEncodedFiles], falling back to [IdeFileService.write].
+Future<void> writeEncodedThrough(
+  IdeFileService files,
+  String path,
+  String text, {
+  String? expectedText,
+  String? encoding,
+}) {
+  if (files is IdeEncodedFiles) {
+    return files.writeEncoded(
+      path,
+      text,
+      expectedText: expectedText,
+      encoding: encoding,
+    );
+  }
+  return files.write(path, text, expectedText: expectedText);
+}
+
 /// A file service of files on another machine (a remote project's host):
 /// what the IDE does on the disk besides reading and writing text, it does
 /// through it too.

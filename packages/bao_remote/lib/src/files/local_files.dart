@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'dart:math' show min;
 import 'dart:typed_data';
 
+import 'package:bao_agent/encoding.dart';
 import 'package:path/path.dart' as p;
 
 import 'git_ignore.dart';
@@ -87,101 +88,133 @@ class LocalFiles {
     return files;
   }
 
-  Future<String> read(String path, {bool force = false}) =>
-      _serialize(() async {
-        if (!await File(path).exists()) throw IdeFileNotFoundException(path);
-        final resolved = await _regularFile(path);
-        final handle = await File(resolved).open();
-        final limit = force ? _forcedMaximumFileBytes : _maximumFileBytes;
-        void checkSize(int length) => _checkSize(path, length, limit: limit);
-        late Uint8List bytes;
-        try {
-          checkSize(await handle.length());
-          // Bound the read itself, not just the earlier stat: files may grow.
-          bytes = await handle.read(limit + 1);
-          checkSize(bytes.length);
-          checkSize(await handle.length());
-          if (await _regularFile(path) != resolved) {
-            throw IdeFileConflictException(path);
-          }
-        } finally {
-          await handle.close();
-        }
-        final text = force
-            ? utf8.decode(bytes, allowMalformed: true)
-            : _decode(path, bytes);
-        _snapshots[_key(path)] = _FileSnapshot(
-          resolved,
-          bytes,
-          text,
-          RegExp(r'\r\n|\n|\r').firstMatch(text)?.group(0) ?? '\n',
-          bytes.length >= 3 &&
-              bytes[0] == 0xef &&
-              bytes[1] == 0xbb &&
-              bytes[2] == 0xbf,
-          forced: force,
-        );
-        return text;
-      });
+  Future<String> read(String path, {bool force = false}) async =>
+      (await readEncoded(path, force: force)).text;
+
+  /// Reads [path] as text with character encoding detection (or the explicit
+  /// [encoding] when provided).
+  Future<DecodedFileText> readEncoded(
+    String path, {
+    bool force = false,
+    String? encoding,
+    String defaultEncoding = TextEncodings.utf8Id,
+    bool autoGuess = true,
+  }) => _serialize(() async {
+    if (!await File(path).exists()) throw IdeFileNotFoundException(path);
+    final resolved = await _regularFile(path);
+    final handle = await File(resolved).open();
+    final limit = force ? _forcedMaximumFileBytes : _maximumFileBytes;
+    void checkSize(int length) => _checkSize(path, length, limit: limit);
+    late Uint8List bytes;
+    try {
+      checkSize(await handle.length());
+      // Bound the read itself, not just the earlier stat: files may grow.
+      bytes = await handle.read(limit + 1);
+      checkSize(bytes.length);
+      checkSize(await handle.length());
+      if (await _regularFile(path) != resolved) {
+        throw IdeFileConflictException(path);
+      }
+    } finally {
+      await handle.close();
+    }
+    final DecodedFileText decoded;
+    if (encoding != null && encoding.isNotEmpty) {
+      decoded = decodeTextBytes(bytes, encoding: encoding);
+    } else if (force) {
+      decoded = decodeTextBytes(
+        bytes,
+        defaultEncoding: defaultEncoding,
+        autoGuess: autoGuess,
+      );
+    } else {
+      if (isBinaryBytes(bytes)) throw IdeBinaryFileException(path);
+      decoded = decodeTextBytes(
+        bytes,
+        defaultEncoding: defaultEncoding,
+        autoGuess: autoGuess,
+      );
+    }
+    _snapshots[_key(path)] = _FileSnapshot(
+      resolved,
+      bytes,
+      decoded.text,
+      RegExp(r'\r\n|\n|\r').firstMatch(decoded.text)?.group(0) ?? '\n',
+      decoded.encoding,
+      forced: force || (encoding != null && encoding.isNotEmpty),
+    );
+    return decoded;
+  });
 
   Future<void> write(String path, String text, {String? expectedText}) =>
-      _serialize(() async {
-        final snapshot = _snapshots[_key(path)];
-        if (snapshot == null) {
-          throw StateError('Read the file before saving it: $path');
-        }
-        final resolved = await _regularFile(path);
-        if (snapshot.path != resolved ||
-            (expectedText != null && _lf(expectedText) != _lf(snapshot.text))) {
-          throw IdeFileConflictException(path);
-        }
-        // A no-op preserves even mixed line endings byte for byte. Otherwise,
-        // retain the original BOM and newline convention, regardless of the
-        // line endings emitted by the editor.
-        final bytes = _lf(text) == _lf(snapshot.text)
-            ? snapshot.bytes
-            : Uint8List.fromList([
-                if (snapshot.hasBom) ...[0xef, 0xbb, 0xbf],
-                ...utf8.encode(_lf(text).replaceAll('\n', snapshot.lineEnding)),
-              ]);
-        if (!snapshot.forced) {
-          _checkSize(path, bytes.length);
-          _decode(path, bytes);
-        }
+      writeEncoded(path, text, expectedText: expectedText);
 
-        // Compare the complete file before opening it for writing. Opening in
-        // FileMode.write would truncate before a conflict could be detected;
-        // writeOnly keeps the existing bytes until the comparison is done.
-        final current = await File(resolved).readAsBytes();
-        if (await _regularFile(path) != resolved ||
-            !_sameBytes(current, snapshot.bytes)) {
-          throw IdeFileConflictException(path);
-        }
-        final handle = await File(resolved).open(mode: FileMode.writeOnly);
-        var locked = false;
-        try {
-          await handle.lock(FileLock.blockingExclusive);
-          locked = true;
-          await handle.setPosition(0);
-          await handle.writeFrom(bytes);
-          await handle.truncate(bytes.length);
-          await handle.flush();
-          _snapshots[_key(path)] = _FileSnapshot(
-            resolved,
-            bytes,
-            text,
-            snapshot.lineEnding,
-            snapshot.hasBom,
-            forced: snapshot.forced,
+  /// Saves [text] to [path] using [encoding] (or the encoding the file was
+  /// read/written with when null), rejecting changes to its on-disk baseline.
+  Future<void> writeEncoded(
+    String path,
+    String text, {
+    String? expectedText,
+    String? encoding,
+  }) => _serialize(() async {
+    final snapshot = _snapshots[_key(path)];
+    if (snapshot == null) {
+      throw StateError('Read the file before saving it: $path');
+    }
+    final resolved = await _regularFile(path);
+    if (snapshot.path != resolved ||
+        (expectedText != null && _lf(expectedText) != _lf(snapshot.text))) {
+      throw IdeFileConflictException(path);
+    }
+    final targetEncoding = encoding == null || encoding.isEmpty
+        ? snapshot.encoding
+        : TextEncodings.normalizeId(encoding);
+    final sameEncoding = targetEncoding == snapshot.encoding;
+    // A no-op preserves even mixed line endings byte for byte. Otherwise,
+    // retain the original newline convention and encode in [targetEncoding].
+    final bytes = _lf(text) == _lf(snapshot.text) && sameEncoding
+        ? snapshot.bytes
+        : TextEncodings.encode(
+            _lf(text).replaceAll('\n', snapshot.lineEnding),
+            targetEncoding,
           );
-        } finally {
-          try {
-            if (locked) await handle.unlock();
-          } finally {
-            await handle.close();
-          }
-        }
-      });
+    if (!snapshot.forced) {
+      _checkSize(path, bytes.length);
+    }
+
+    // Compare the complete file before opening it for writing. Opening in
+    // FileMode.write would truncate before a conflict could be detected;
+    // writeOnly keeps the existing bytes until the comparison is done.
+    final current = await File(resolved).readAsBytes();
+    if (await _regularFile(path) != resolved ||
+        !_sameBytes(current, snapshot.bytes)) {
+      throw IdeFileConflictException(path);
+    }
+    final handle = await File(resolved).open(mode: FileMode.writeOnly);
+    var locked = false;
+    try {
+      await handle.lock(FileLock.blockingExclusive);
+      locked = true;
+      await handle.setPosition(0);
+      await handle.writeFrom(bytes);
+      await handle.truncate(bytes.length);
+      await handle.flush();
+      _snapshots[_key(path)] = _FileSnapshot(
+        resolved,
+        bytes,
+        text,
+        snapshot.lineEnding,
+        targetEncoding,
+        forced: snapshot.forced,
+      );
+    } finally {
+      try {
+        if (locked) await handle.unlock();
+      } finally {
+        await handle.close();
+      }
+    }
+  });
 
   /// [path] resolved in its (existing) parent; [path] itself need not
   /// exist.
@@ -339,18 +372,6 @@ class LocalFiles {
     if (length > limit) throw IdeFileTooLargeException(path, length);
   }
 
-  /// [bytes] as text. Binary, as VS Code has it, is a NUL byte or what is
-  /// not UTF-8; other control characters, such as a log's ANSI colour
-  /// escapes, are text.
-  static String _decode(String path, List<int> bytes) {
-    if (bytes.contains(0)) throw IdeBinaryFileException(path);
-    try {
-      return utf8.decode(bytes, allowMalformed: false);
-    } on FormatException {
-      throw IdeBinaryFileException(path);
-    }
-  }
-
   static bool _sameBytes(List<int> a, List<int> b) {
     if (a.length != b.length) return false;
     for (var i = 0; i < a.length; i++) {
@@ -366,7 +387,7 @@ class _FileSnapshot {
     this.bytes,
     this.text,
     this.lineEnding,
-    this.hasBom, {
+    this.encoding, {
     this.forced = false,
   });
 
@@ -374,7 +395,7 @@ class _FileSnapshot {
   final Uint8List bytes;
   final String text;
   final String lineEnding;
-  final bool hasBom;
+  final String encoding;
 
   /// Opened anyway: saved without the binary and size checks.
   final bool forced;
