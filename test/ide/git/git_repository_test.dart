@@ -145,23 +145,18 @@ void main() {
     });
 
     test('parses and serializes git.autofetchInterval settings', () {
-      expect(
-        GitAutoFetchSetting.parse(null),
-        GitAutoFetchSetting.defaultInterval,
-      );
+      expect(GitAutoFetchSetting.defaultInterval, Duration.zero);
+      expect(GitAutoFetchSetting.parse(null), Duration.zero);
       expect(GitAutoFetchSetting.parse(0), Duration.zero);
       expect(GitAutoFetchSetting.parse(-10), Duration.zero);
       expect(GitAutoFetchSetting.parse(false), Duration.zero);
       expect(GitAutoFetchSetting.parse(60), const Duration(seconds: 60));
-      expect(
-        GitAutoFetchSetting.setting(GitAutoFetchSetting.defaultInterval),
-        isNull,
-      );
-      expect(GitAutoFetchSetting.setting(Duration.zero), 0);
+      expect(GitAutoFetchSetting.setting(Duration.zero), isNull);
+      expect(GitAutoFetchSetting.setting(const Duration(minutes: 3)), 180);
       expect(GitAutoFetchSetting.setting(const Duration(minutes: 5)), 300);
     });
 
-    test('fetches only the tracking remote without flipping busy and refreshes behind', () async {
+    test('fetches only the tracking remote non-interactively without flipping busy and refreshes behind', () async {
       GitAutoFetchSetting.interval.value = const Duration(milliseconds: 40);
       git.remotes = 'origin\nupstream\n';
       git.status = '## main...upstream/main\x00';
@@ -180,12 +175,22 @@ void main() {
       });
       await auto.refresh();
       git.calls.clear();
+      git.environments.clear();
 
       git.status = '## main...upstream/main [behind 1]\x00';
       await Future<void>.delayed(const Duration(milliseconds: 140));
 
       expect(git.callsTo('fetch'), isNotEmpty);
-      expect(git.callsTo('fetch').first, ['fetch', 'upstream']);
+      expect(git.callsTo('fetch').first, [
+        '-c',
+        'credential.interactive=false',
+        '-c',
+        'core.askPass=',
+        'fetch',
+        'upstream',
+      ]);
+      expect(git.environments, isNotEmpty);
+      expect(git.environments.first, nonInteractiveGitEnvironment);
       expect(auto.state!.head.behind, 1);
       expect(sawBusy, isFalse);
     });
@@ -231,7 +236,7 @@ void main() {
       git.status = '## main...origin/main\x00';
       final release = Completer<void>();
       git.hold = (arguments) =>
-          arguments.first == 'fetch' ? release.future : null;
+          FakeGit.subcommand(arguments) == 'fetch' ? release.future : null;
       final auto = IdeGitRepository(
         IdeGitService(git.root, runner: git.run),
         refreshDelay: const Duration(milliseconds: 10),

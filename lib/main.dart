@@ -751,7 +751,7 @@ void followSettingsFiles(SettingsFiles files) {
   // Whether selecting text in a terminal copies it to the clipboard.
   TerminalCopyOnSelection.follow(files.settings);
   // settings.json's git.autofetchInterval: seconds between background
-  // fetches of the current branch's remote (180 s by default, 0 for off).
+  // fetches of the current branch's remote (off by default).
   GitAutoFetchSetting.follow(files.settings);
   // settings.json's git.commitMessagePrompt: custom rules for Generate Commit
   // Message, read each time a commit message is generated.

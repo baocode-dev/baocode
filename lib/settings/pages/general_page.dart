@@ -231,7 +231,7 @@ class GeneralSettingsPage extends StatelessWidget {
   static const _autoFetchChoices = [
     Duration.zero,
     Duration(minutes: 1),
-    GitAutoFetchSetting.defaultInterval,
+    Duration(minutes: 3),
     Duration(minutes: 5),
     Duration(minutes: 10),
   ];
