@@ -26,9 +26,18 @@ abstract final class ClaudeEnvironment {
       'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC';
 
   static Future<Map<String, String>>? _environment;
+  static bool _pinned = false;
 
   /// The login shell's environment over the app's own.
   static Future<Map<String, String>> of() => _environment ??= _login();
+
+  /// Re-reads the login shell's environment unless pinned by [use], so tools
+  /// installed or PATH changes made after the server started are picked up.
+  static Future<Map<String, String>> refresh() {
+    if (_pinned) return of();
+    _environment = null;
+    return of();
+  }
 
   /// Where Claude Code keeps its state: [dataPathVariable], else
   /// `CLAUDE_CONFIG_DIR`, else `<home>/.claude`.
@@ -50,8 +59,10 @@ abstract final class ClaudeEnvironment {
 
   /// Replaces the environment looked up, e.g. with one set up under test.
   /// Null asks the login shell again.
-  static void use(Map<String, String>? environment) =>
-      _environment = environment == null ? null : Future.value(environment);
+  static void use(Map<String, String>? environment) {
+    _pinned = environment != null;
+    _environment = environment == null ? null : Future.value(environment);
+  }
 
   /// The shell asked instead of the user's `SHELL`, under test.
   @visibleForTesting

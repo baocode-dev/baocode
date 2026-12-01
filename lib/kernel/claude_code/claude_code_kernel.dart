@@ -473,18 +473,14 @@ class ClaudeCodeKernel
   }
 
   /// The model asked for, as the CLI names it (e.g. `opus[1m]`), or a
-  /// provider's ([modelRef]). BaoCode's own core has no model of its own:
-  /// on it, one of no upstream is the first upstream's model. A provider's
-  /// removed since (or not offered here, such as Antigravity ACP over SSH)
-  /// falls back as the picker shows it: to Claude Code's own if offered
-  /// there, else to the first offered upstream's.
+  /// provider's ([modelRef]). When Claude Code as set up here is not offered
+  /// (BaoCode's own core, or hidden in Settings → Models on this machine),
+  /// anything not resolving to an offered upstream falls back as the picker
+  /// shows it: to the first offered upstream's model.
   String? get _model {
     final picked = _pickedModel;
     if (_resolveCustom(picked) != null) return picked;
-    if (_builtinAvailable &&
-        (parseModelRef(picked) == null || _builtinOffered)) {
-      return picked;
-    }
+    if (_builtinOffered) return picked;
     return _firstModel ?? (_builtinAvailable ? picked : null);
   }
 
@@ -3876,8 +3872,12 @@ class ClaudeCodeKernel
     return _providers.builtinAvailable;
   }
 
-  /// Whether Claude Code as set up where this session runs is in the picker.
-  bool get _builtinOffered => _builtinAvailable && !_providers.builtinHidden;
+  /// Whether Claude Code as set up where this session runs is in the picker:
+  /// Settings → Models' built-in toggle hides this machine's setup alone; an
+  /// SSH host is governed by its own [SshCore] setting.
+  bool get _builtinOffered =>
+      _builtinAvailable &&
+      (RemoteLocation.isRemote(_cwd) || !_providers.builtinHidden);
 
   /// The provider and model [ref] picks if offered in this session
   /// (see [_agyOffered]).

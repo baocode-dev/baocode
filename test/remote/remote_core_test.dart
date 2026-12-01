@@ -34,6 +34,7 @@ void main() {
     required bool model,
     required bool installed,
     bool install = false,
+    bool hasUpstreams = false,
   }) async {
     final tried = <String?>[];
     Object? outcome;
@@ -42,6 +43,7 @@ void main() {
         hosts[host],
         model: model,
         install: install,
+        hasUpstreams: hasUpstreams,
         start: (core) async {
           tried.add(core);
           if (core == null && !installed) {
@@ -65,7 +67,8 @@ void main() {
   });
 
   test("automatic, on Claude Code's own model: the CLI the host has; else "
-      'a model asked for, nothing installed', () async {
+      'a model asked for when no upstreams exist, or ClaudeNotInstalled when '
+      'upstreams are already configured', () async {
     expect((await start('auto', model: false, installed: true)).$1, [null]);
     final (tried, outcome) = await start(
       'auto',
@@ -74,7 +77,24 @@ void main() {
       install: true,
     );
     expect(tried, [null]);
-    expect(outcome, isA<ClaudeNoModel>());
+    expect(
+      outcome,
+      isA<ClaudeNoModel>().having(
+        (e) => e.message,
+        'message',
+        contains('Settings → SSH'),
+      ),
+    );
+
+    final (triedWithUpstreams, outcomeWithUpstreams) = await start(
+      'auto',
+      model: false,
+      installed: false,
+      install: true,
+      hasUpstreams: true,
+    );
+    expect(triedWithUpstreams, [null]);
+    expect(outcomeWithUpstreams, isA<ClaudeNotInstalled>());
   });
 
   test('a host not saved in the app: automatic', () async {

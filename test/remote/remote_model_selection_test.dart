@@ -8,6 +8,8 @@ import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/remote/remote_location.dart';
 import 'package:baocode/remote/ssh_host.dart';
+import 'package:baocode/workspace/preference_store.dart';
+import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -172,6 +174,129 @@ void main() {
 
       expect(kernel.model.selected, modelRef(agyProvider.id, 'gemini-3-pro'));
       expect(kernel.mode.options.map((o) => o.id), contains('plan'));
+    },
+  );
+
+  test('hiding local Claude Code hides it on local projects only, keeping SSH '
+      'Claude Code offered and selected', () async {
+    ClaudeCore.current = () => ClaudeCore.cli;
+    final providers = ModelProviders.memory(providers: [agyProvider]);
+    await providers.setBuiltinHidden(true);
+
+    final local = makeKernel(cwd: '/Users/me/app', providers: providers);
+    addTearDown(local.dispose);
+    expect(
+      local.model.options.any((o) => o.group?.id == builtinProviderId),
+      isFalse,
+    );
+    expect(local.model.selected, modelRef(agyProvider.id, 'gemini-3-pro'));
+
+    final remote = makeKernel(
+      cwd: RemoteLocation.of('dev', '/home/me/app'),
+      providers: providers,
+    );
+    addTearDown(remote.dispose);
+    expect(
+      remote.model.options.any((o) => o.group?.id == builtinProviderId),
+      isTrue,
+    );
+    expect(remote.model.selected, 'default');
+  });
+
+  test(
+    'Workspace keeps last picked model separate for local vs each SSH host',
+    () async {
+      ClaudeCore.current = () => ClaudeCore.cli;
+      final previousProviders = ModelProviders.current;
+      final providers = ModelProviders.memory(
+        providers: [agyProvider, customApiProvider],
+      );
+      await providers.setBuiltinHidden(true);
+      ModelProviders.current = providers;
+      addTearDown(() => ModelProviders.current = previousProviders);
+
+      final descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        description: '',
+        icon: MockKernels.claudeCode.icon,
+        create: (context) => ClaudeCodeKernel(
+          MockKernels.claudeCode,
+          context,
+          start: (_) async => MockClaudeCodeTransport(),
+          providers: providers,
+        ),
+      );
+      final store = MemoryPreferenceStore();
+      final localProject = const Project('local-app', '/Users/me/app');
+      final remoteDev = Project(
+        'remote-app',
+        RemoteLocation.of('dev', '/home/me/app'),
+      );
+      final remoteCli = Project(
+        'remote-cli',
+        RemoteLocation.of('cli-host', '/home/me/app'),
+      );
+
+      final workspace = Workspace(
+        projects: [localProject, remoteDev, remoteCli],
+        kernels: [descriptor],
+        preferences: store,
+      );
+      await workspace.load();
+      addTearDown(workspace.dispose);
+
+      // Local project selects Antigravity ACP (and switches to DeepSeek so the
+      // change is recorded in local _settings).
+      final localThread = workspace.startAgent(localProject);
+      expect(
+        localThread.session.models?.selected.id,
+        modelRef(agyProvider.id, 'gemini-3-pro'),
+      );
+      localThread.session.models!.onSelected(
+        localThread.session.models!.options.firstWhere(
+          (o) => o.id == modelRef(customApiProvider.id, 'deepseek-chat'),
+        ),
+      );
+      expect(
+        localThread.session.models?.selected.id,
+        modelRef(customApiProvider.id, 'deepseek-chat'),
+      );
+
+      // Opening a new agent on an SSH host must NOT inherit the local pick: it
+      // starts on remote Claude Code instead.
+      final devThread = workspace.startAgent(remoteDev);
+      expect(devThread.session.models?.selected.id, 'default');
+
+      // Picking Antigravity ACP on `dev` remembers it for `dev` only, without
+      // touching local or another SSH host (`cli-host`).
+      devThread.session.models!.onSelected(
+        devThread.session.models!.options.firstWhere(
+          (o) => o.id == modelRef(agyProvider.id, 'gemini-3-pro'),
+        ),
+      );
+      await pumpEventQueue();
+
+      final reloaded = Workspace(
+        projects: [localProject, remoteDev, remoteCli],
+        kernels: [descriptor],
+        preferences: store,
+      );
+      await reloaded.load();
+      addTearDown(reloaded.dispose);
+
+      expect(
+        reloaded.startAgent(localProject).session.models?.selected.id,
+        modelRef(customApiProvider.id, 'deepseek-chat'),
+      );
+      expect(
+        reloaded.startAgent(remoteDev).session.models?.selected.id,
+        modelRef(agyProvider.id, 'gemini-3-pro'),
+      );
+      expect(
+        reloaded.startAgent(remoteCli).session.models?.selected.id,
+        'default',
+      );
     },
   );
 }

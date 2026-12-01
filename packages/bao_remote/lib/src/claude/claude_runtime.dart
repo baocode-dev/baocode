@@ -66,12 +66,23 @@ class ClaudeRuntime {
   /// the current one is installed (its progress told to it); else this
   /// throws ClaudeNotInstalled.
   Future<ClaudeCli> locate({ClaudeDownloadProgress? onDownload}) async {
-    final environment = await ClaudeEnvironment.of();
+    var environment = await ClaudeEnvironment.of();
     if (named(environment) case (:final path, :final undo)?) {
       return CliLocator.named(path, environment, undo: undo);
     }
-    final users = CliLocator.installed(environment);
-    final own = _own(environment);
+    var users = CliLocator.installed(environment);
+    var own = _own(environment);
+    if (users.isEmpty && own == null) {
+      // Tools installed or PATH changes made after the server started are
+      // missed by the cached shell environment: re-read once before
+      // concluding Claude Code is not installed.
+      environment = await ClaudeEnvironment.refresh();
+      if (named(environment) case (:final path, :final undo)?) {
+        return CliLocator.named(path, environment, undo: undo);
+      }
+      users = CliLocator.installed(environment);
+      own = _own(environment);
+    }
     final options = [...users, ?own];
     if (options.isEmpty) {
       if (onDownload == null) throw CliLocator.notInstalled(environment);
