@@ -108,7 +108,31 @@ void main() {
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
     expect(workspace.sshServers['prod']!.core, SshCore.auto);
-    expect(find.textContaining('Core: Automatic'), findsOneWidget);
+    expect(
+      find.text(
+        'Not connected · deploy@10.0.0.5 · Password · through bastion · '
+        'Core: Automatic',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('~/.ssh/config host core is picked and kept in '
+      'RemoteHostSettings', (tester) async {
+    await pumpPage(tester);
+    expect(settings.core('gpu'), SshCore.auto);
+    final gpuDropdown = find.bySemanticsLabel('gpu, Core: Automatic');
+    expect(gpuDropdown, findsOneWidget);
+
+    await tester.tap(gpuDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Built-in'));
+    await tester.pumpAndSettle();
+
+    expect(settings.core('gpu'), SshCore.builtin);
+    expect(settings.core('bastion'), SshCore.auto);
+    expect(find.bySemanticsLabel('gpu, Core: Built-in'), findsOneWidget);
+    expect(find.bySemanticsLabel('bastion, Core: Automatic'), findsOneWidget);
   });
 
   testWidgets('added from the page', (tester) async {
