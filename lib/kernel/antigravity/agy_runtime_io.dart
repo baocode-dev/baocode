@@ -106,9 +106,11 @@ class LocalAgyRuntime implements AgyRuntime {
   Future<Map<String, String>> _runEnvironment() async => {
     ...await _environment(),
     ...await NetworkProxy.instance.environment(),
-    // BaoCode updates it (see [install]): agy's own updater would swap the
-    // build under the sessions running on it.
-    'AGY_CLI_DISABLE_AUTO_UPDATE': '1',
+    // BaoCode updates it (see [install]): agy's own updater checks for exact
+    // `'true'` (not `'1'`), and when enabled it both swaps the binary under
+    // running sessions and spawns a background updater that flashes a console
+    // window on Windows every 15 minutes.
+    'AGY_CLI_DISABLE_AUTO_UPDATE': 'true',
   };
 
   /// `agy acp` as each conversation runs it: its conversations in [home].

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_remote/acp.dart' show runAgyQuota;
 import 'package:baocode/kernel/antigravity/agy_runtime.dart';
 import 'package:baocode/kernel/antigravity/agy_runtime_io.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
@@ -187,6 +188,7 @@ void main() {
 
     test('persists quota to disk, reuses fresh cache, deduplicates concurrent calls, and broadcasts updates', () async {
       var calls = 0;
+      Map<String, String>? capturedEnv;
       final gate = Completer<void>();
       final seen = <AgyQuota?>[];
       final sub = agyLocalQuotaUpdates.listen(seen.add);
@@ -202,6 +204,7 @@ void main() {
               timeout = const Duration(seconds: 60),
             }) async {
               calls++;
+              capturedEnv = environment;
               await gate.future;
               return sampleQuota(0.75);
             },
@@ -214,6 +217,7 @@ void main() {
       final results = await Future.wait([f1, f2]);
       await Future<void>.delayed(Duration.zero);
       expect(calls, 1);
+      expect(capturedEnv?['AGY_CLI_DISABLE_AUTO_UPDATE'], 'true');
       expect(results[0].groups.single.buckets.single.remainingFraction, 0.75);
       expect(results[1].groups.single.buckets.single.remainingFraction, 0.75);
       expect(runtime1.cachedQuota, isNotNull);
@@ -282,5 +286,23 @@ void main() {
       expect(runtime.cachedQuota, isNull);
       expect(AgyQuotaCache(tempDir.path).file.existsSync(), isFalse);
     });
+
+    test('runAgyQuota always sets AGY_CLI_DISABLE_AUTO_UPDATE=true', () async {
+      final script = File(p.join(tempDir.path, 'fake-agy'))
+        ..writeAsStringSync(r'''#!/bin/sh
+if [ "$AGY_CLI_DISABLE_AUTO_UPDATE" != "true" ]; then
+  echo "unexpected AGY_CLI_DISABLE_AUTO_UPDATE=$AGY_CLI_DISABLE_AUTO_UPDATE" >&2
+  exit 3
+fi
+printf '{"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.9}]}]}}}'
+''');
+      Process.runSync('chmod', ['+x', script.path]);
+
+      final quota = await runAgyQuota(
+        executable: script.path,
+        environment: const {'AGY_CLI_DISABLE_AUTO_UPDATE': '1'},
+      );
+      expect(quota.groups.single.buckets.single.remainingFraction, 0.9);
+    }, skip: Platform.isWindows ? 'POSIX shell test' : false);
   });
 }
