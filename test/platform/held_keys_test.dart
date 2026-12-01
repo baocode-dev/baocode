@@ -100,4 +100,26 @@ void main() {
     expect(toggled, ['two']);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
   });
+
+  testWidgets('a non-modifier key up triggers sync when a modifier is stuck', (
+    tester,
+  ) async {
+    HeldKeys.debugReset();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    system(const {});
+    // Simulates Backspace pressed and released while Meta Left is stuck in
+    // HardwareKeyboard (R5EXWM9N).
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.backspace);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.backspace);
+    final handled = HeldKeys.handleKeyForTest(
+      const KeyUpEvent(
+        physicalKey: PhysicalKeyboardKey.backspace,
+        logicalKey: LogicalKeyboardKey.backspace,
+        timeStamp: Duration.zero,
+      ),
+    );
+    expect(handled, isFalse);
+    await tester.pump();
+    expect(HardwareKeyboard.instance.isMetaPressed, isFalse);
+  });
 }

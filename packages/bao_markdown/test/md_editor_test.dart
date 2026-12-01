@@ -756,6 +756,43 @@ void main() {
     );
   });
 
+  testWidgets('committing identical composing text clears composing and '
+      're-enables Backspace', (tester) async {
+    final controller = MarkdownController();
+    final state = await _pump(tester, controller);
+    state.requestFocus();
+    await tester.pump();
+    state.updateEditingValueWithDeltas([
+      const TextEditingDeltaInsertion(
+        oldText: '',
+        textInserted: 'abc',
+        insertionOffset: 0,
+        selection: TextSelection.collapsed(offset: 3),
+        composing: TextRange(start: 0, end: 3),
+      ),
+    ]);
+    expect(controller.text, 'abc');
+    expect(controller.isComposing, isTrue);
+
+    // Committing raw ASCII in a Chinese IME sends a replacement whose text
+    // and selection are unchanged, differing only in clearing composing.
+    state.updateEditingValueWithDeltas([
+      const TextEditingDeltaReplacement(
+        oldText: 'abc',
+        replacementText: 'abc',
+        replacedRange: TextRange(start: 0, end: 3),
+        selection: TextSelection.collapsed(offset: 3),
+        composing: TextRange.empty,
+      ),
+    ]);
+    await tester.pump();
+    expect(controller.isComposing, isFalse);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    await tester.pump();
+    expect(controller.text, 'ab');
+  });
+
   testWidgets('what an input method put in a while ago it replaces there', (
     tester,
   ) async {

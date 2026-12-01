@@ -85,41 +85,81 @@ std::optional<WPARAM> CommandForButton(HWND window, LRESULT part) {
   }
 }
 
-// Tells the engine behind |view| of the Alt and Windows keys let go while
-// another window had the keyboard. The engine brings Shift and Control in
-// line with every pointer event, but these only with the next key: the Alt
-// of an Alt+Tab, released in the window switched to, would stay pressed for
-// Flutter — in every window, they share the one engine — and each click in
-// the editor would add a cursor (an Alt+click) and select nothing. The
-// release is told as the key's own would be, as the engine does for a
-// Control it forges (see its KeyboardManager); one of a key it does not hold
-// is let go of there. An Alt's own is a WM_SYSKEYUP, and it must be: the
-// engine hands a WM_KEYUP the framework leaves alone back to the view, whose
-// default procedure takes a lone Alt let go for the window menu's — the
-// window would sit in menu mode, its next key lost and its frames stalled
-// until a click. A WM_SYSKEYUP the engine neither hands back nor lets reach
-// the default procedure.
-void ReleaseModifiersLetGoElsewhere(HWND view) {
-  for (const int key : {VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN}) {
-    if (::GetAsyncKeyState(key) & 0x8000) {
-      continue;
-    }
-    // 0xE0 in the high byte for the extended keys (the right Alt, the
-    // Windows keys), which is how the engine tells the sides apart.
-    const UINT scancode =
-        ::MapVirtualKeyW(static_cast<UINT>(key), MAPVK_VK_TO_VSC_EX);
-    if ((scancode & 0xFF) == 0) {
-      continue;
-    }
-    const bool extended = (scancode & 0xFF00) == 0xE000;
-    const LPARAM lparam = static_cast<LPARAM>(
-        1 /* repeat count */ | ((scancode & 0xFF) << 16) |
-        (extended ? 1u << 24 : 0u) | (1u << 30) /* was down */ |
-        (1u << 31) /* going up */);
-    const bool alt = key == VK_LMENU || key == VK_RMENU;
-    ::SendMessageW(view, alt ? WM_SYSKEYUP : WM_KEYUP,
-                   static_cast<WPARAM>(alt ? VK_MENU : key), lparam);
+// Tells the engine behind |view| of modifier keys let go while another window
+// had the keyboard. The engine brings Shift and Control in line with every
+// pointer event, but Alt and Win only with the next key — and its
+// KeyboardKeyEmbedderHandler::SynchronizeCriticalPressedStates reads the
+// thread's cached GetKeyState() table, NOT GetAsyncKeyState(). If a modifier
+// (commonly VK_LWIN after Win+V / Win+Shift+S / Win+Space) stayed marked
+// pressed in the thread's keyboard state table, a synthetic WM_KEYUP alone
+// would not clear GetKeyState(), so the very next key event (even the next
+// synthetic WM_KEYUP in this loop) would make the engine re-synthesize a key
+// down for it (R5EXWM9N). Clear the stale high bit in GetKeyboardState()
+// first, then tell the engine the keys are up.
+//
+// An Alt's own is a WM_SYSKEYUP, and it must be: the engine hands a WM_KEYUP
+// the framework leaves alone back to the view, whose default procedure takes
+// a lone Alt let go for the window menu's — the window would sit in menu
+// mode, its next key lost and its frames stalled until a click. A
+// WM_SYSKEYUP the engine neither hands back nor lets reach the default
+// procedure.
+void SyncThreadModifierKeyboardState() {
+  BYTE state[256] = {};
+  if (!::GetKeyboardState(state)) {
+    return;
   }
+  bool changed = false;
+  const auto clear_if_up = [&](int key) {
+    if ((::GetAsyncKeyState(key) & 0x8000) == 0 && (state[key] & 0x80) != 0) {
+      state[key] &= static_cast<BYTE>(~0x80);
+      changed = true;
+    }
+  };
+  for (const int key : {VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL,
+                        VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN}) {
+    clear_if_up(key);
+  }
+  const auto sync_generic = [&](int generic_key, int left, int right) {
+    const bool down =
+        ((::GetAsyncKeyState(left) | ::GetAsyncKeyState(right)) & 0x8000) != 0;
+    if (!down && (state[generic_key] & 0x80) != 0) {
+      state[generic_key] &= static_cast<BYTE>(~0x80);
+      changed = true;
+    }
+  };
+  sync_generic(VK_SHIFT, VK_LSHIFT, VK_RSHIFT);
+  sync_generic(VK_CONTROL, VK_LCONTROL, VK_RCONTROL);
+  sync_generic(VK_MENU, VK_LMENU, VK_RMENU);
+  if (changed) {
+    ::SetKeyboardState(state);
+  }
+}
+
+// Fast path before any non-Win key reaches Flutter's KeyboardKeyEmbedderHandler:
+// if GetKeyState() still has VK_LWIN/VK_RWIN stuck pressed while the hardware
+// key is up, clear it right before the engine's SynchronizeCriticalPressedStates
+// runs so the very first Backspace/Ctrl+V succeeds (#1444, R5EXWM9N). Shift and
+// Control are left untouched here so SendInput paste bursts (Win+V, Ditto) keep
+// their queued modifier state intact.
+void ClearStaleWinKeyState() {
+  const bool left_stale = (::GetAsyncKeyState(VK_LWIN) & 0x8000) == 0 &&
+                          (::GetKeyState(VK_LWIN) & 0x80) != 0;
+  const bool right_stale = (::GetAsyncKeyState(VK_RWIN) & 0x8000) == 0 &&
+                           (::GetKeyState(VK_RWIN) & 0x80) != 0;
+  if (!left_stale && !right_stale) {
+    return;
+  }
+  BYTE state[256] = {};
+  if (!::GetKeyboardState(state)) {
+    return;
+  }
+  if (left_stale) {
+    state[VK_LWIN] &= static_cast<BYTE>(~0x80);
+  }
+  if (right_stale) {
+    state[VK_RWIN] &= static_cast<BYTE>(~0x80);
+  }
+  ::SetKeyboardState(state);
 }
 
 // The bits of a key or character message's lparam that name the key: its
@@ -155,6 +195,41 @@ constexpr UINT_PTR kFrameTimer = 0x4241;
 constexpr UINT kFrameSettleMilliseconds = 300;
 
 }  // namespace
+
+void ReleaseModifiersLetGoElsewhere(HWND view) {
+  SyncThreadModifierKeyboardState();
+  if (view == nullptr) {
+    return;
+  }
+  for (const int key : {VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL,
+                        VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN}) {
+    if (::GetAsyncKeyState(key) & 0x8000) {
+      continue;
+    }
+    // 0xE0 in the high byte for the extended keys (the right Control, right
+    // Alt, and Windows keys), which is how the engine tells the sides apart.
+    const UINT scancode =
+        ::MapVirtualKeyW(static_cast<UINT>(key), MAPVK_VK_TO_VSC_EX);
+    if ((scancode & 0xFF) == 0) {
+      continue;
+    }
+    const bool extended = (scancode & 0xFF00) == 0xE000;
+    const LPARAM lparam = static_cast<LPARAM>(
+        1 /* repeat count */ | ((scancode & 0xFF) << 16) |
+        (extended ? 1u << 24 : 0u) | (1u << 30) /* was down */ |
+        (1u << 31) /* going up */);
+    const bool alt = key == VK_LMENU || key == VK_RMENU;
+    WPARAM wparam = static_cast<WPARAM>(key);
+    if (key == VK_LSHIFT || key == VK_RSHIFT) {
+      wparam = VK_SHIFT;
+    } else if (key == VK_LCONTROL || key == VK_RCONTROL) {
+      wparam = VK_CONTROL;
+    } else if (alt) {
+      wparam = VK_MENU;
+    }
+    ::SendMessageW(view, alt ? WM_SYSKEYUP : WM_KEYUP, wparam, lparam);
+  }
+}
 
 ViewWindow::ViewWindow() {}
 
@@ -304,6 +379,10 @@ LRESULT CALLBACK ViewWindow::ViewProc(HWND hwnd, UINT const message,
   // down. VK_PACKET (text sent as such) has none, and the engine leaves it
   // to the character it comes with.
   LPARAM key_lparam = lparam;
+  if (that != nullptr && IsKeyMessage(message) && wparam != VK_LWIN &&
+      wparam != VK_RWIN) {
+    ClearStaleWinKeyState();
+  }
   if (that != nullptr && IsKeyMessage(message) &&
       (lparam & kScancodeBits) == 0 && wparam != VK_PACKET) {
     key_lparam = lparam | ScancodeBitsOf(wparam);

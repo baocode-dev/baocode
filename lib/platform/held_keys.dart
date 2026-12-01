@@ -36,9 +36,14 @@ abstract final class HeldKeys {
   };
 
   static bool _started = false;
+  static bool _syncing = false;
+  static DateTime? _lastKeySync;
 
   /// How long the system is waited for: then the app's taken as it is.
   static const _patience = Duration(milliseconds: 300);
+
+  /// Minimum interval between key-triggered modifier checks.
+  static const _keySyncGap = Duration(milliseconds: 200);
 
   /// The system asked, from the app's start: on the desktop.
   static void start() {
@@ -47,7 +52,39 @@ abstract final class HeldKeys {
     GestureBinding.instance.pointerRouter.addGlobalRoute((event) {
       if (event is PointerDownEvent && _anyHeld) unawaited(sync('a press'));
     });
+    HardwareKeyboard.instance.addHandler(_handleKey);
     AppLifecycleListener(onResume: () => unawaited(sync('back in front')));
+  }
+
+  /// Checks with the system after a non-modifier key goes up while a modifier
+  /// still appears held (e.g. Backspace or Ctrl+X ignored while Meta Left is
+  /// stuck, without the user clicking the mouse, R5EXWM9N).
+  @visibleForTesting
+  static bool handleKeyForTest(KeyEvent event) => _handleKey(event);
+
+  static bool _handleKey(KeyEvent event) {
+    if (event is! KeyUpEvent || !_anyHeld || _isModifier(event.logicalKey)) {
+      return false;
+    }
+    if (_syncing) return false;
+    final now = DateTime.now();
+    final last = _lastKeySync;
+    if (last != null && now.difference(last) < _keySyncGap) return false;
+    _lastKeySync = now;
+    unawaited(sync('a key'));
+    return false;
+  }
+
+  static bool _isModifier(LogicalKeyboardKey key) {
+    for (final keys in _modifiers.values) {
+      if (keys.contains(key)) return true;
+    }
+    return false;
+  }
+
+  @visibleForTesting
+  static void debugReset() {
+    _lastKeySync = null;
   }
 
   /// Whether ⌘ or Ctrl is held, either on any platform, for a click now:
@@ -64,6 +101,7 @@ abstract final class HeldKeys {
   /// [why], for the log.
   static Future<void> sync(String why) async {
     if (!_anyHeld) return;
+    _syncing = true;
     final keyboard = HardwareKeyboard.instance;
     final before = keyboard.physicalKeysPressed.toSet();
     final Map<String, bool> system;
@@ -79,6 +117,8 @@ abstract final class HeldKeys {
       return;
     } on TimeoutException {
       return;
+    } finally {
+      _syncing = false;
     }
     // A key pressed or let go meanwhile: what was answered may be old.
     final after = keyboard.physicalKeysPressed;

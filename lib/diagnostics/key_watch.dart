@@ -1,3 +1,4 @@
+import 'package:bao_markdown/bao_markdown.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -103,7 +104,9 @@ abstract final class KeyWatch {
       return;
     }
     final focus = FocusManager.instance.primaryFocus;
-    if (focus?.context?.findAncestorStateOfType<EditableTextState>() == null) {
+    if (focus?.context?.findAncestorStateOfType<EditableTextState>() == null &&
+        focus?.context?.findAncestorStateOfType<MarkdownEditorState>() ==
+            null) {
       return;
     }
     final physical = raw.physicalKey.usbHidUsage;
