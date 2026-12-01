@@ -59,8 +59,35 @@ int lspOffsetOf(DocumentSnapshot snapshot, LspPosition position) {
 LspRange lspRangeOf(DocumentSnapshot snapshot, int start, int end) =>
     LspRange(lspPositionAt(snapshot, start), lspPositionAt(snapshot, end));
 
+final _lspLineBreak = RegExp(r'\r\n|\r|\n');
+
+/// The dominant line break of [snapshot], or null when [snapshot] has no
+/// line breaks yet.
+String? _dominantEol(DocumentSnapshot snapshot) {
+  var lf = 0, crlf = 0, cr = 0;
+  final text = snapshot.text;
+  for (var i = 0; i < snapshot.lineCount - 1; i++) {
+    if (snapshot.newlineLengths[i] == 2) {
+      crlf++;
+    } else if (text.codeUnitAt(snapshot.contentEnds[i]) == 0x0D) {
+      cr++;
+    } else {
+      lf++;
+    }
+  }
+  if (lf + crlf + cr == 0) return null;
+  if (crlf > lf && crlf >= cr) return '\r\n';
+  if (cr > lf && cr > crlf) return '\r';
+  return '\n';
+}
+
 /// Text edits as disjoint offset edits against [snapshot], in document order;
 /// null when two of them overlap (the protocol forbids it).
+///
+/// Line breaks in each edit's text are normalized to [snapshot]'s dominant
+/// line ending (as VS Code's `TextModel.applyEdits` does and
+/// `workspaceEdit.normalizesLineEndings` advertises), so language servers that
+/// emit LF (e.g. `gopls`) keep a CRLF document in CRLF.
 List<EditorOffsetEdit>? lspOffsetEdits(
   DocumentSnapshot snapshot,
   List<LspTextEdit> edits,
@@ -92,6 +119,21 @@ List<EditorOffsetEdit>? lspOffsetEdits(
       }
     }
     result.add(EditorOffsetEdit(start, end, text));
+  }
+  String? eol;
+  var eolResolved = false;
+  for (var i = 0; i < result.length; i++) {
+    final edit = result[i];
+    if (!edit.text.contains('\n') && !edit.text.contains('\r')) continue;
+    if (!eolResolved) {
+      eol = _dominantEol(snapshot);
+      eolResolved = true;
+    }
+    if (eol == null) break;
+    final normalized = edit.text.replaceAll(_lspLineBreak, eol);
+    if (normalized != edit.text) {
+      result[i] = EditorOffsetEdit(edit.start, edit.end, normalized);
+    }
   }
   return result;
 }
