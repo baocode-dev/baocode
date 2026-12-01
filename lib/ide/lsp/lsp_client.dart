@@ -197,10 +197,7 @@ class LspClient {
     },
     'workspace': {
       'applyEdit': true,
-      'workspaceEdit': {
-        'documentChanges': true,
-        'normalizesLineEndings': false,
-      },
+      'workspaceEdit': {'documentChanges': true, 'normalizesLineEndings': true},
       'didChangeConfiguration': {'dynamicRegistration': false},
       'didChangeWatchedFiles': {
         'dynamicRegistration': true,

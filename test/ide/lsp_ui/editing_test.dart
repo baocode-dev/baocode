@@ -344,6 +344,36 @@ void main() {
     expect(workspace.active!.text, before);
   });
 
+  testWidgets('Format Document keeps CRLF when the server returns LF edits', (
+    tester,
+  ) async {
+    const before = 'void main(){\r\nprint( 1 );\r\n}\r\n';
+    const serverLf = 'void main() {\n  print(1);\n}\n';
+    const expectedCrlf = 'void main() {\r\n  print(1);\r\n}\r\n';
+    final fake = FakeLanguageFeatures()
+      ..onFormat = (path, range) => [
+        LspTextEdit(lspRange(0, 0, 0, endLine: 3), serverLf),
+      ];
+    final workspace = await pumpLanguageWorkbench(
+      tester,
+      {_a: before},
+      fake,
+      open: [_a],
+    );
+    await caretAt(tester, before.indexOf('print'));
+
+    await press(tester, LogicalKeyboardKey.keyF, shift: true, alt: true);
+    await settle(tester);
+    expect(workspace.active!.text, expectedCrlf);
+
+    // A second format returning the same text in LF is a no-op.
+    final versionAfterFirst = workspace.active!.model.version;
+    await press(tester, LogicalKeyboardKey.keyF, shift: true, alt: true);
+    await settle(tester);
+    expect(workspace.active!.model.version, versionAfterFirst);
+    expect(workspace.active!.text, expectedCrlf);
+  });
+
   testWidgets('Quick Fix (Ctrl/Cmd+.) lists actions, preferred first, and '
       'applies the chosen edit; the lightbulb appears', (tester) async {
     final diagnostic = LspDiagnostic(
