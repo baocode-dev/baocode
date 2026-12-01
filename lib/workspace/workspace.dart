@@ -467,10 +467,21 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       notifyListeners();
     }
     // Trigger background remote session listing only after the active view /
-    // selected project is restored, so `SshHosts.instance.activeHost` knows
-    // which host (if any) is foreground and keeps all others silent.
+    // selected project is restored, and only for hosts currently shown in the
+    // sidebar or open in a window/pane. Other remote hosts stay idle in
+    // `_unlisted` until the user switches to them, avoiding simultaneous
+    // startup connections against shared jump hosts.
+    final openFolders = {
+      ?_ideFolder,
+      ..._windowFolders,
+      ?_selected?.project.path,
+    };
     for (final project in remoteToList) {
-      unawaited(_listKept(project));
+      if (listsHost(project.host) || openFolders.contains(project.path)) {
+        unawaited(_listKept(project));
+      } else {
+        _unlisted.add(project.path);
+      }
     }
   }
 
@@ -1826,6 +1837,21 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (_unlisted.remove(path)) unawaited(_listKept(_project(path)));
   }
 
+  /// Lists deferred remote projects whose host is now shown in the sidebar.
+  void _listShownRemoteProjects() {
+    if (_unlisted.isEmpty) return;
+    final due = <String>[];
+    for (final path in _unlisted) {
+      final project = _project(path);
+      if (isHidden(project)) continue;
+      if (listsHost(project.host)) due.add(path);
+    }
+    for (final path in due) {
+      _unlisted.remove(path);
+      unawaited(_listKept(_project(path)));
+    }
+  }
+
   /// The order the user dragged projects in, by path.
   final List<String> _projectOrder = [];
 
@@ -1996,6 +2022,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _sidebarAll = false;
     _save();
     notifyListeners();
+    _listShownRemoteProjects();
   }
 
   /// Whether the sidebar lists the projects and agents of this machine and
@@ -2019,6 +2046,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _sidebarAll = all;
     _save();
     notifyListeners();
+    if (all) _listShownRemoteProjects();
   }
 
   /// Whether the sidebar lists what is on [host] (this machine for null).
@@ -2095,6 +2123,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (listsHost(host) || isHidden(thread.project)) return;
     _sidebarHost = host;
     _save();
+    _listShownRemoteProjects();
   }
 
   /// Moves [project] in [sidebarProjects] to just before [before], or

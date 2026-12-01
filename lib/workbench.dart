@@ -935,7 +935,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   String? _activeSshHost() {
     final location = (_agentThread ?? _workspace.current)?.project.path;
-    return location == null ? null : RemoteLocation.hostOf(location);
+    return (location == null ? null : RemoteLocation.hostOf(location)) ??
+        _workspace.sidebarHost;
   }
 
   Future<SshPasswordAnswer?> _askSshPassword(

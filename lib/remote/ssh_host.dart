@@ -506,6 +506,12 @@ class SshHosts extends ChangeNotifier {
   /// What `ssh` asks while signing in to the hosts.
   final SshPasswords passwords;
   final Map<String, SshHost> _hosts = {};
+
+  /// Hosts that have asked for a non-keepable (one-time / OTP) prompt in this
+  /// run. When their tunnel drops without jump-host multiplexing, automatic
+  /// background redials defer straight to stalled instead of spawning a doomed
+  /// `ssh` run that hammers the jump host with a rejected OTP attempt.
+  final Set<String> _otpHosts = {};
   Future<SshLauncher>? _launcher;
   Future<SshLauncher>? _wslLauncher;
 
@@ -856,12 +862,14 @@ class SshHosts extends ChangeNotifier {
       onRedialSignedIn: (target) => passwords.signedIn(target.text),
       onRedialFailed: (target, failure) =>
           passwords.failed(target.text, failure),
+      requiresInteractiveAuth: (target) => _otpHosts.contains(target.text),
       log: (message) => appEvent('ssh', message),
     );
   }
 
   Future<String?> _promptWithLog(SshPrompt prompt) async {
     final keepable = SshPasswords.keepable(prompt);
+    if (!keepable) _otpHosts.add(prompt.target.text);
     var expired = false;
     unawaited(prompt.expired?.whenComplete(() => expired = true));
     final started = Stopwatch()..start();

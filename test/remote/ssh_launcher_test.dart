@@ -1517,6 +1517,56 @@ exec /bin/sh -c "$*"
 
     expect(uncaught, isEmpty);
   });
+
+  test('known OTP host skips doomed background ssh redial without spawning a '
+      'process, while manual retryNow() reconnects cleanly', () async {
+    final binaries = FakeBinaries('1-otp-skip', {'linux-x64': serverScript()});
+    final events = <String>[];
+    var resumeStarts = 0;
+    var promptCalls = 0;
+    final baseStarter = starter();
+    final launcher = SshLauncher(
+      ssh: fakeSsh,
+      binaries: binaries,
+      maxBackoff: const Duration(seconds: 1),
+      start: (executable, arguments, {environment}) {
+        if (arguments.any((a) => a.contains('--resume'))) {
+          resumeStarts++;
+        }
+        return baseStarter(executable, arguments, environment: environment);
+      },
+      prompter: (prompt) async {
+        promptCalls++;
+        return 'otp-$promptCalls';
+      },
+      requiresInteractiveAuth: (target) => target.text == 'otp-box',
+      log: events.add,
+    );
+    final connection = await launcher.connect(SshTarget.parse('otp-box'));
+    try {
+      expect(promptCalls, 1);
+      final id = lastSessionId();
+      final stalled = connection.changes.firstWhere((_) => connection.stalled);
+      await Process.run('pkill', ['-f', 'session $id']);
+      await stalled.timeout(const Duration(seconds: 20));
+
+      // Zero background ssh processes spawned and zero jump-host hits.
+      expect(resumeStarts, 0);
+      expect(promptCalls, 1);
+      expect(connection.stalled, isTrue);
+      expect(connection.lastError?.needsInteraction, isTrue);
+      expect(events.join('\n'), contains('redial deferred (session='));
+      expect(events.join('\n'), contains('reason=otp_host'));
+
+      // Explicit user retryNow() runs interactively and succeeds on first try.
+      await connection.retryNow().timeout(const Duration(seconds: 20));
+      expect(connection.linked, isTrue);
+      expect(resumeStarts, 1);
+      expect(promptCalls, 2);
+    } finally {
+      await connection.close();
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }
 
 class _FailingBinaries implements RemoteServerBinaries {

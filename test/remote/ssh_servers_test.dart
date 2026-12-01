@@ -47,7 +47,7 @@ void main() {
       );
       expect(
         config,
-        contains('  PreferredAuthentications password,keyboard-interactive\n'),
+        contains('  PreferredAuthentications keyboard-interactive,password\n'),
       );
       expect(config, contains('Host *\nInclude /home/me/.ssh/config\n'));
       expect(

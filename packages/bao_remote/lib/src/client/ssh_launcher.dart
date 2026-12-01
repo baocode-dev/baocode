@@ -305,6 +305,7 @@ class _SessionKeeper {
   final String id;
   final bool tcp;
   String get _shortId => id.length > 8 ? id.substring(0, 8) : id;
+  bool get _usesControlMaster => _extra.contains('ControlMaster=no');
 
   /// A Windows host's session: its daemon's port there and the token it
   /// asks first (see [SshLauncher.windowsSessionScript]), reached by
@@ -423,7 +424,7 @@ class _SessionKeeper {
     if (old == null) return;
     _tunnelAlive = false;
     _socksPort = null;
-    old.kill();
+    _launcher._killProcessTree(old);
   }
 
   /// Attaches an already-started [process] and its [input] stream (after any
@@ -448,7 +449,7 @@ class _SessionKeeper {
       ChannelLink(
         input: input,
         write: (bytes) => process.stdin.add(bytes),
-        close: process.kill,
+        close: () => _launcher._killProcessTree(process),
         // Signing in: the user is being asked (or just answered).
         patient: () =>
             !channel.linked && (askpass?.busy(_launcher.silence) ?? false),
@@ -581,7 +582,43 @@ class _SessionKeeper {
     _changed();
     if (windows == null) {
       if (await _tryReuseTcpTunnel(started)) return;
+      if (!interactive &&
+          !_usesControlMaster &&
+          (_launcher.requiresInteractiveAuth?.call(target) ?? false)) {
+        _launcher._log(
+          target,
+          'redial deferred (session=$_shortId, reason=otp_host, '
+          'elapsed=${started.elapsedMilliseconds}ms)',
+        );
+        _failed(
+          const SshConnectException(
+            SshFailure.authentication,
+            SshLauncher.interactionRequiredMessage,
+            prompted: true,
+            needsInteraction: true,
+          ),
+        );
+        return;
+      }
       await _redialPosix(started, interactive: interactive);
+      return;
+    }
+    if (!interactive &&
+        !_usesControlMaster &&
+        (_launcher.requiresInteractiveAuth?.call(target) ?? false)) {
+      _launcher._log(
+        target,
+        'redial deferred (session=$_shortId, reason=otp_host, '
+        'elapsed=${started.elapsedMilliseconds}ms)',
+      );
+      _failed(
+        const SshConnectException(
+          SshFailure.authentication,
+          SshLauncher.interactionRequiredMessage,
+          prompted: true,
+          needsInteraction: true,
+        ),
+      );
       return;
     }
     await _redialWindows(started, interactive: interactive);
@@ -752,7 +789,7 @@ class _SessionKeeper {
       _dialAskpass = null;
       await askpass?.close();
       await stream.cancel();
-      if (kill) process.kill();
+      if (kill) _launcher._killProcessTree(process);
     }
 
     while (true) {
@@ -1004,7 +1041,7 @@ class _SessionKeeper {
     final code = await process.exitCode.timeout(
       const Duration(seconds: 2),
       onTimeout: () {
-        process.kill();
+        _launcher._killProcessTree(process);
         return -1;
       },
     );
@@ -1095,7 +1132,7 @@ class _SessionKeeper {
     _dialAskpass = null;
     final dialProcess = _dialProcess;
     _dialProcess = null;
-    dialProcess?.kill();
+    if (dialProcess != null) _launcher._killProcessTree(dialProcess);
     _tcpSocket?.destroy();
     _tcpSocket = null;
     _socksPort = null;
@@ -1114,12 +1151,12 @@ class _SessionKeeper {
         } on Object {
           // Ignore already-closed stdin.
         }
-        process.kill();
+        _launcher._killProcessTree(process);
       }
       await process.exitCode.timeout(
         const Duration(seconds: 3),
         onTimeout: () {
-          process.kill();
+          _launcher._killProcessTree(process);
           return -1;
         },
       );
@@ -1154,8 +1191,10 @@ class SshLauncher {
     this.onMuxError,
     this.onRedialSignedIn,
     this.onRedialFailed,
+    this.requiresInteractiveAuth,
     this.log,
   }) : _start = start ?? Process.start,
+       _usesRealProcess = start == null,
        _askpass = askpass ?? SshAskpass(),
        idleHeartbeat =
            idleHeartbeat ??
@@ -1172,6 +1211,7 @@ class SshLauncher {
   final String wsl;
   final RemoteServerBinaries binaries;
   final SshProcessStarter _start;
+  final bool _usesRealProcess;
   final List<String> options;
 
   /// Answers what `ssh` asks while signing in (a password, a key's
@@ -1220,6 +1260,34 @@ class SshLauncher {
   /// silent redial merely deferred for interactive input (`needsInteraction`).
   final Future<void> Function(SshTarget target, SshFailure? failure)?
   onRedialFailed;
+
+  /// Returns true when [target] is known to require an interactive one-time
+  /// code (OTP / 2FA) for new SSH connections. Without jump-host ControlMaster
+  /// multiplexing, background auto-redials defer directly to stalled instead
+  /// of spawning a doomed `ssh` run that hammers the jump host.
+  final bool Function(SshTarget target)? requiresInteractiveAuth;
+
+  /// Terminates [process] and, on Windows, its entire child process tree
+  /// (including `ProxyJump` child `ssh.exe` and `askpass` helpers) so
+  /// cancelled/deferred runs do not leave orphan jump-host processes retrying
+  /// authentication in the background.
+  void _killProcessTree(Process process) {
+    if (_usesRealProcess && Platform.isWindows) {
+      unawaited(
+        Process.run('taskkill', ['/PID', '${process.pid}', '/T', '/F'])
+            .catchError((Object _) => ProcessResult(process.pid, 1, '', ''))
+            .whenComplete(() {
+              try {
+                process.kill();
+              } on Object {
+                // Already exited.
+              }
+            }),
+      );
+      return;
+    }
+    process.kill();
+  }
 
   /// Privacy-safe diagnostic log sink (never receives hostnames, IPs,
   /// usernames, passwords, or prompt text).
@@ -1644,7 +1712,7 @@ class SshLauncher {
       );
       // Cancelled: ended, lest it ask again (up to NumberOfPasswordPrompts
       // times for each way of signing in).
-      askpass?.onCancelled = process.kill;
+      askpass?.onCancelled = () => _killProcessTree(process);
       return (process, askpass);
     } on ProcessException catch (error) {
       await askpass?.close();
@@ -2161,7 +2229,7 @@ exit 2
       } on Object {
         // Already closed.
       }
-      process.kill();
+      _killProcessTree(process);
       await process.exitCode.timeout(
         const Duration(seconds: 2),
         onTimeout: () => -1,
@@ -2188,7 +2256,7 @@ exit 2
           final cancelled = askpass?.cancelled ?? false;
           final needsInteraction = askpass?.needsInteraction ?? false;
           await askpass?.close();
-          process.kill();
+          _killProcessTree(process);
           final code = await process.exitCode.timeout(
             const Duration(seconds: 2),
             onTimeout: () => -1,
@@ -2235,7 +2303,7 @@ exit 2
         final code = await process.exitCode.timeout(
           const Duration(seconds: 10),
           onTimeout: () {
-            process.kill();
+            _killProcessTree(process);
             return -1;
           },
         );
@@ -2404,7 +2472,7 @@ exit 2
           }
         }
         if (ack != 'BAOCODE-SEND') {
-          process.kill();
+          _killProcessTree(process);
           final code = await process.exitCode.timeout(
             const Duration(seconds: 2),
             onTimeout: () => -1,
@@ -2449,7 +2517,7 @@ exit 2
           }
         }
         if (ready != 'BAOCODE-READY') {
-          process.kill();
+          _killProcessTree(process);
           final code = await process.exitCode.timeout(
             const Duration(seconds: 2),
             onTimeout: () => -1,
@@ -2741,7 +2809,7 @@ exit 2
         }
       }
     } on Object catch (error) {
-      process.kill();
+      _killProcessTree(process);
       final code = await process.exitCode.timeout(
         const Duration(seconds: 2),
         onTimeout: () => -1,
@@ -2803,7 +2871,7 @@ exit 2
       code = await process.exitCode.timeout(
         const Duration(minutes: 10),
         onTimeout: () {
-          process.kill();
+          _killProcessTree(process);
           return -1;
         },
       );

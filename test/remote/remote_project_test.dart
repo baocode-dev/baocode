@@ -33,6 +33,7 @@ import 'package:baocode/remote/remote_location.dart';
 import 'package:baocode/remote/remote_services.dart';
 import 'package:baocode/remote/remote_status.dart';
 import 'package:baocode/remote/ssh_host.dart';
+import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -274,6 +275,47 @@ void main() {
       await hosts['dev'].reconnect();
       await until(
         () => workspace.threads.any((thread) => thread.title == 'Kept there'),
+      );
+    });
+
+    test('load connects only the active sidebar host and defers other remote '
+        'hosts until switched to', () async {
+      final mock = MockKernels.claudeCode;
+      final store = MemoryPreferenceStore({
+        'sidebar': {
+          'folders': [
+            RemoteLocation.of('box-a', root),
+            RemoteLocation.of('box-b', root),
+          ],
+          'sshHosts': ['box-a', 'box-b'],
+          'host': 'box-a',
+        },
+      });
+      final workspace = Workspace(
+        projects: const [],
+        preferences: store,
+        kernels: [
+          KernelDescriptor(
+            id: mock.id,
+            label: mock.label,
+            icon: mock.icon,
+            description: mock.description,
+            create: mock.create,
+            catalog: _HostCatalog(),
+          ),
+        ],
+      );
+      addTearDown(workspace.dispose);
+      await workspace.load();
+      await until(() => hosts['box-a'].state == SshHostState.connected);
+      // Unselected remote host must remain idle (never dialed at startup).
+      expect(hosts['box-b'].state, SshHostState.idle);
+
+      // Switching the sidebar to box-b triggers on-demand connection & listing.
+      workspace.sidebarHost = 'box-b';
+      await until(() => hosts['box-b'].state == SshHostState.connected);
+      await until(
+        () => workspace.threads.any((t) => t.project.host == 'box-b'),
       );
     });
 
@@ -1553,7 +1595,7 @@ class _HostCatalog implements SessionCatalog {
     await SshHosts.instance[RemoteLocation.hostOf(cwd)!].ready;
     return [
       SessionRecord(
-        id: 'kept',
+        id: 'kept-${RemoteLocation.hostOf(cwd) ?? 'local'}',
         title: 'Kept there',
         updatedAt: DateTime(2026, 10, 7),
         cwd: cwd,

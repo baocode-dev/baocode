@@ -262,7 +262,8 @@ Future<void> main(List<String> arguments) async {
   SshHosts.instance.savedServers = () => workspace.sshServers;
   SshHosts.instance.activeHost = () {
     final location = workspace.current?.project.path;
-    return location == null ? null : RemoteLocation.hostOf(location);
+    return (location == null ? null : RemoteLocation.hostOf(location)) ??
+        workspace.sidebarHost;
   };
   // The conversations' titles and projects, kept with their calls.
   UsageLedger.titleOf = (session) => switch (workspace.threads
