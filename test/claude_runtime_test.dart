@@ -385,6 +385,87 @@ void main() {
     await tester.pump();
     expect(find.byType(LinearProgressIndicator), findsNothing);
   });
+
+  test(
+    'CliLocator finds claude in nvm / npm-global fallback directories and adds '
+    'its bin folder to PATH',
+    () {
+      if (Platform.isWindows) return;
+      CliLocator.candidatesOverride = null;
+      final nvmOld = p.join(
+        home.path,
+        '.nvm',
+        'versions',
+        'node',
+        'v20.11.0',
+        'bin',
+        'claude',
+      );
+      final nvmNew = p.join(
+        home.path,
+        '.nvm',
+        'versions',
+        'node',
+        'v22.14.0',
+        'bin',
+        'claude',
+      );
+      final npmGlobal = p.join(home.path, '.npm-global', 'bin', 'claude');
+      for (final filePath in [nvmOld, nvmNew, npmGlobal]) {
+        File(filePath)
+          ..createSync(recursive: true)
+          ..writeAsStringSync('#!/usr/bin/env node\n');
+      }
+      final found = CliLocator.installed({
+        'HOME': home.path,
+        'PATH': '/usr/bin:/bin',
+      });
+      final paths = found.map((c) => c.executable).toList();
+      expect(paths, containsAll([npmGlobal, nvmNew, nvmOld]));
+      expect(paths.indexOf(nvmNew), lessThan(paths.indexOf(nvmOld)));
+      final nvmCli = found.firstWhere((c) => c.executable == nvmNew);
+      expect(nvmCli.environment['PATH']!.split(':').first, p.dirname(nvmNew));
+    },
+  );
+
+  test('ClaudeRuntime.locate refreshes cached login environment when initial '
+      'lookup finds nothing', () async {
+    if (Platform.isWindows) return;
+    CliLocator.candidatesOverride = (env) => [
+      for (final dir in (env['PATH'] ?? '').split(':'))
+        if (dir.isNotEmpty) '$dir/claude',
+    ];
+    ClaudeEnvironment.use(null);
+    final dir = Directory(p.join(home.path, 'late-bin'))..createSync();
+    final markerFile = File(p.join(home.path, 'shell-count'));
+    final fakeShell = File(p.join(home.path, 'fake-shell.sh'))
+      ..writeAsStringSync(
+        '#!/bin/sh\n'
+        'count=0\n'
+        'if [ -f "${markerFile.path}" ]; then count=\$(cat "${markerFile.path}"); fi\n'
+        'count=\$((count + 1))\n'
+        'echo \$count > "${markerFile.path}"\n'
+        'if [ \$count -eq 1 ]; then export PATH="/usr/bin:/bin"; else export PATH="${dir.path}:/usr/bin:/bin"; fi\n'
+        'export HOME="${home.path}"\n'
+        'shift; while [ "\$1" != "-c" ] && [ \$# -gt 0 ]; do shift; done; shift\n'
+        'eval "\$1"\n',
+      );
+    Process.runSync('chmod', ['+x', fakeShell.path]);
+    ClaudeEnvironment.shellOverride = fakeShell.path;
+    addTearDown(() {
+      ClaudeEnvironment.shellOverride = null;
+      ClaudeEnvironment.use(null);
+    });
+
+    // Prime the cached environment before claude is installed.
+    final initial = await ClaudeEnvironment.of();
+    expect(initial['PATH'], '/usr/bin:/bin');
+
+    // Install claude into late-bin afterwards; locate() refreshes once.
+    final installed = build('late-bin', '2.5.0');
+    final cli = await runtime.locate();
+    expect(cli.executable, installed);
+  });
 }
 
 /// downloads.claude.ai as the installer reads it: `/stable`, a version's
