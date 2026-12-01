@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:bao_agent/encoding.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
@@ -415,14 +416,19 @@ class ChangeReview extends ChangeNotifier {
       case OriginalByPatch() || OriginalByEdits():
         final after = await _store.take(path);
         if (after == null || after.isLink) return null;
-        final now = utf8.decode(await _store.read(after), allowMalformed: true);
+        final decoded = decodeTextBytes(await _store.read(after));
         final text = switch (original) {
-          OriginalByPatch(:final diff) => unpatch(now, diff),
-          OriginalByEdits() => original.undo(now),
+          OriginalByPatch(:final diff) => unpatch(decoded.text, diff),
+          OriginalByEdits() => original.undo(decoded.text),
           OriginalText() => null,
         };
         if (text == null) return null;
-        return (base: await _store.store(utf8.encode(text), mode: after.mode));
+        return (
+          base: await _store.store(
+            TextEncodings.encode(text, decoded.encoding),
+            mode: after.mode,
+          ),
+        );
     }
   }
 
@@ -788,7 +794,7 @@ class ChangeReview extends ChangeNotifier {
     return () async {
       final base = _entries[key]?.base;
       if (base == null) return '';
-      return utf8.decode(await _store.read(base), allowMalformed: true);
+      return decodeTextBytes(await _store.read(base)).text;
     };
   }
 

@@ -24,6 +24,7 @@ String localizedCommandLabel(AppLocalizations l10n, String id, String english) {
     'workbench.action.quickOpen' => l10n.cmdQuickOpen,
     'workbench.action.gotoLine' => l10n.cmdGotoLine,
     'workbench.action.editor.changeEOL' => l10n.cmdChangeEol,
+    'workbench.action.editor.changeEncoding' => l10n.cmdChangeEncoding,
     'actions.find' => l10n.cmdFind,
     'editor.action.startFindReplaceAction' => l10n.cmdReplace,
     'workbench.action.files.save' => l10n.cmdSave,

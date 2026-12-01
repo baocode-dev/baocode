@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import 'package:bao_editor/monaco/flutter/editor_document_model.dart';
 
+import 'file_encoding.dart';
 import 'file_service.dart';
 import 'file_views.dart';
 import 'git/git_repository.dart';
@@ -54,7 +55,10 @@ class IdeDocument {
     String text, {
     this.forced = false,
     this.isLocal = false,
+    String encoding = TextEncodings.utf8Id,
+    this.encodingGuessed = false,
   }) : model = EditorDocumentModel(text),
+       encoding = TextEncodings.normalizeId(encoding),
        openError = null,
        label = null,
        readRevision = null,
@@ -65,8 +69,12 @@ class IdeDocument {
 
   /// A new file, not saved anywhere yet: [path] is its name alone
   /// (`Untitled-1`), and saving it asks where to (Save As).
-  IdeDocument.untitled(this.path)
+  IdeDocument.untitled(this.path, {String? encoding})
     : model = EditorDocumentModel(''),
+      encoding = TextEncodings.normalizeId(
+        encoding ?? FileEncodingSettings.defaultEncoding.value,
+      ),
+      encodingGuessed = false,
       openError = null,
       label = null,
       readRevision = null,
@@ -82,6 +90,8 @@ class IdeDocument {
   /// it has no text.
   IdeDocument.media(this.path, {this.view, this.isLocal = false})
     : model = EditorDocumentModel(''),
+      encoding = TextEncodings.utf8Id,
+      encodingGuessed = false,
       openError = null,
       label = null,
       readRevision = null,
@@ -97,6 +107,8 @@ class IdeDocument {
     Object this.openError, {
     this.isLocal = false,
   }) : model = EditorDocumentModel(''),
+       encoding = TextEncodings.utf8Id,
+       encodingGuessed = false,
        label = null,
        readRevision = null,
        diff = null,
@@ -112,7 +124,9 @@ class IdeDocument {
     String text, {
     required String this.label,
     required Future<String> Function() this.readRevision,
+    this.encoding = TextEncodings.utf8Id,
   }) : model = EditorDocumentModel(text),
+       encodingGuessed = false,
        openError = null,
        diff = null,
        isMedia = false,
@@ -130,7 +144,10 @@ class IdeDocument {
     required String this.label,
     required IdeDiffOriginal this.diff,
     this.readRevision,
-  }) : openError = null,
+    String encoding = TextEncodings.utf8Id,
+    this.encodingGuessed = false,
+  }) : encoding = TextEncodings.normalizeId(encoding),
+       openError = null,
        isMedia = false,
        view = null,
        isUntitled = false,
@@ -138,19 +155,25 @@ class IdeDocument {
        isLocal = false;
 
   /// [path]'s own tab of the [model] its diff tab has.
-  IdeDocument._shared(this.path, this.model, {this.isLocal = false})
-    : openError = null,
+  IdeDocument._shared(this.path, IdeDocument existing)
+    : model = existing.model,
+      encoding = existing.encoding,
+      encodingGuessed = existing.encodingGuessed,
+      openError = null,
       label = null,
       readRevision = null,
       diff = null,
       isMedia = false,
       view = null,
       isUntitled = false,
-      forced = false;
+      forced = existing.forced,
+      isLocal = existing.isLocal;
 
   /// [document], new, saved to [path]: the same text and history.
   IdeDocument._saved(this.path, IdeDocument document)
     : model = document.model,
+      encoding = document.encoding,
+      encodingGuessed = false,
       openError = null,
       label = null,
       readRevision = null,
@@ -165,6 +188,8 @@ class IdeDocument {
   /// and unsaved changes.
   IdeDocument._moved(this.path, IdeDocument document)
     : model = document.model,
+      encoding = document.encoding,
+      encodingGuessed = document.encodingGuessed,
       openError = document.openError,
       label = document.label,
       readRevision = document.readRevision,
@@ -178,6 +203,13 @@ class IdeDocument {
 
   final String path;
   final EditorDocumentModel model;
+
+  /// Canonical character encoding id for this document (e.g. `utf8`, `utf8bom`,
+  /// `utf16le`, `gbk`, `shiftjis`, `windows1252`).
+  String encoding;
+
+  /// Whether [encoding] was auto-guessed from the file's raw bytes.
+  bool encodingGuessed;
 
   /// Why the file is not shown ([IdeBinaryFileException],
   /// [IdeFileTooLargeException], or the read's error); null when it is.
@@ -637,7 +669,21 @@ class IdeWorkspace extends ChangeNotifier
   final Map<EditorDocumentModel, StreamSubscription<EditorContentChangeEvent>>
   _syncing = {};
   final List<IdeDocument> _documents = [];
-  final Map<String, Future<String>> _reads = {};
+  final Map<String, Future<DecodedFileText>> _reads = {};
+
+  Future<DecodedFileText> _readFile(
+    String path, {
+    bool force = false,
+    String? encoding,
+    bool local = false,
+  }) => readEncodedThrough(
+    local && files is IdeHostFiles ? _local : files,
+    path,
+    force: force,
+    encoding: encoding ?? FileEncodingOverrides.instance.of(path),
+    defaultEncoding: FileEncodingSettings.defaultEncoding.value,
+    autoGuess: FileEncodingSettings.autoGuess.value,
+  );
 
   /// The folders of the open files, watched for changes made outside the
   /// editor (an agent's edit, another program's): VS Code's file watcher.
@@ -686,12 +732,15 @@ class IdeWorkspace extends ChangeNotifier
     _ => null,
   };
 
-  /// The open model of [path]'s file, which its tabs share.
-  EditorDocumentModel? _fileModel(String path, {bool local = false}) =>
+  /// The open file document of [path], which its tabs share.
+  IdeDocument? _existingFileDocument(String path, {bool local = false}) =>
       _documents
           .where((d) => d.path == path && d.isFile && d.isLocal == local)
-          .firstOrNull
-          ?.model;
+          .firstOrNull;
+
+  /// The open model of [path]'s file, which its tabs share.
+  EditorDocumentModel? _fileModel(String path, {bool local = false}) =>
+      _existingFileDocument(path, local: local)?.model;
 
   /// The open model of [path]: its tab's.
   EditorDocumentModel? modelOf(String path) =>
@@ -724,18 +773,27 @@ class IdeWorkspace extends ChangeNotifier
       return;
     }
     IdeDocument doc;
-    if (_fileModel(path, local: isLocal) case final model?) {
-      // Its diff tab's: the same text and history.
-      doc = IdeDocument._shared(path, model, isLocal: isLocal);
+    if (_existingFileDocument(path, local: isLocal) case final existing?) {
+      // Its diff tab's: the same text, encoding and history.
+      doc = IdeDocument._shared(path, existing);
     } else if (FileViews.of(path) case final view?) {
       doc = IdeDocument.media(path, view: view.id, isLocal: isLocal);
     } else if (ideIsImagePath(path)) {
       doc = IdeDocument.media(path, isLocal: isLocal);
     } else {
-      final service = isLocal ? _local : files;
-      final read = _reads.putIfAbsent(key, () => service.read(path));
+      final read = _reads.putIfAbsent(
+        key,
+        () => _readFile(path, local: isLocal),
+      );
       try {
-        doc = IdeDocument(path, await read, isLocal: isLocal);
+        final decoded = await read;
+        doc = IdeDocument(
+          path,
+          decoded.text,
+          isLocal: isLocal,
+          encoding: decoded.encoding,
+          encodingGuessed: decoded.guessed,
+        );
       } catch (error) {
         doc = IdeDocument.unopenable(path, error, isLocal: isLocal);
       } finally {
@@ -797,15 +855,18 @@ class IdeWorkspace extends ChangeNotifier
         doc = IdeDocument.media(normal, view: view.id, isLocal: isLocal);
       } else if (ideIsImagePath(normal)) {
         doc = IdeDocument.media(normal, isLocal: isLocal);
-      } else if (_fileModel(normal, local: isLocal) case final model?) {
-        doc = IdeDocument._shared(normal, model, isLocal: isLocal);
+      } else if (_existingFileDocument(normal, local: isLocal)
+          case final existing?) {
+        doc = IdeDocument._shared(normal, existing);
       } else {
         try {
-          final service = isLocal ? _local : files;
+          final decoded = await _readFile(normal, local: isLocal);
           doc = IdeDocument(
             normal,
-            await service.read(normal),
+            decoded.text,
             isLocal: isLocal,
+            encoding: decoded.encoding,
+            encodingGuessed: decoded.guessed,
           );
         } catch (_) {
           continue;
@@ -868,6 +929,8 @@ class IdeWorkspace extends ChangeNotifier
     final side = IdeDiffOriginal(original);
     final reading = side.reload();
     EditorDocumentModel model;
+    var encoding = TextEncodings.utf8Id;
+    var encodingGuessed = false;
     if (modified != null) {
       String text;
       try {
@@ -876,11 +939,16 @@ class IdeWorkspace extends ChangeNotifier
         text = '';
       }
       model = EditorDocumentModel(text);
-    } else if (_fileModel(path) case final shared?) {
-      model = shared;
+    } else if (_existingFileDocument(path) case final shared?) {
+      model = shared.model;
+      encoding = shared.encoding;
+      encodingGuessed = shared.encodingGuessed;
     } else {
       try {
-        model = EditorDocumentModel(await files.read(path));
+        final decoded = await _readFile(path);
+        model = EditorDocumentModel(decoded.text);
+        encoding = decoded.encoding;
+        encodingGuessed = decoded.guessed;
       } catch (_) {
         side.dispose();
         // As VS Code opens a file it cannot read: its own tab says why.
@@ -896,6 +964,8 @@ class IdeWorkspace extends ChangeNotifier
         label: label,
         diff: side,
         readRevision: modified,
+        encoding: encoding,
+        encodingGuessed: encodingGuessed,
       ),
       select: request == _selection,
     );
@@ -973,11 +1043,18 @@ class IdeWorkspace extends ChangeNotifier
     }
     IdeDocument replacement;
     try {
+      final decoded = await _readFile(
+        doc.path,
+        force: force,
+        local: doc.isLocal,
+      );
       replacement = IdeDocument(
         doc.path,
-        await filesFor(doc).read(doc.path, force: force),
+        decoded.text,
         forced: force,
         isLocal: doc.isLocal,
+        encoding: decoded.encoding,
+        encodingGuessed: decoded.guessed,
       );
     } catch (error) {
       replacement = IdeDocument.unopenable(
@@ -997,6 +1074,59 @@ class IdeWorkspace extends ChangeNotifier
     notifyListeners();
   }
 
+  /// Re-reads [doc] from disk using [encodingId] (or auto-detection when null),
+  /// matching VS Code's "Reopen with Encoding".
+  Future<void> reopenWithEncoding(IdeDocument doc, String? encodingId) async {
+    if (_disposed || !_documents.contains(doc) || !doc.isFile) return;
+    final normalized = encodingId == null || encodingId.isEmpty
+        ? null
+        : TextEncodings.normalizeId(encodingId);
+    FileEncodingOverrides.instance.set(doc.path, normalized);
+    final decoded = await readEncodedThrough(
+      filesFor(doc),
+      doc.path,
+      force: doc.forced,
+      encoding: normalized,
+      defaultEncoding: FileEncodingSettings.defaultEncoding.value,
+      autoGuess: FileEncodingSettings.autoGuess.value,
+    );
+    if (_disposed || !_documents.contains(doc)) return;
+    for (final tab in _documents) {
+      if (identical(tab.model, doc.model)) {
+        tab.encoding = decoded.encoding;
+        tab.encodingGuessed = decoded.guessed;
+      }
+    }
+    doc.text = decoded.text;
+    doc.savedText = decoded.text;
+    notifyListeners();
+  }
+
+  /// Changes [doc]'s encoding to [encodingId] and saves it to disk, matching
+  /// VS Code's "Save with Encoding".
+  Future<void> saveWithEncoding(IdeDocument doc, String encodingId) async {
+    if (_disposed || !_documents.contains(doc) || doc.readOnly) return;
+    final normalized = TextEncodings.normalizeId(encodingId);
+    for (final tab in _documents) {
+      if (identical(tab.model, doc.model)) {
+        tab.encoding = normalized;
+        tab.encodingGuessed = false;
+      }
+    }
+    if (doc.isUntitled) {
+      notifyListeners();
+      await saveAs(doc);
+      return;
+    }
+    if (!doc.isFile) return;
+    FileEncodingOverrides.instance.set(
+      doc.path,
+      normalized == TextEncodings.utf8Id ? null : normalized,
+    );
+    notifyListeners();
+    await save(doc, encoding: normalized);
+  }
+
   /// Reads the open documents among [paths] again, after something else
   /// changed their files (a discard, an undone commit, an agent's edit), as
   /// VS Code reloads an editor whose file changed on disk. Documents with
@@ -1011,12 +1141,15 @@ class IdeWorkspace extends ChangeNotifier
       if (doc.isLocal != isLocal || !wanted.contains(doc.path) || !doc.isFile) {
         continue;
       }
-      final String text;
+      final DecodedFileText decoded;
       try {
         // A modified document's too, for whether its file is there: the
         // read's baseline does not let a save write over the change.
-        text = await filesFor(doc)
-            .read(doc.path, force: doc.forced || doc.tailing);
+        decoded = await _readFile(
+          doc.path,
+          force: doc.forced || doc.tailing,
+          local: doc.isLocal,
+        );
       } on IdeFileNotFoundException {
         if (_disposed || !_documents.contains(doc) || doc.deleted) continue;
         doc.deleted = true;
@@ -1030,9 +1163,15 @@ class IdeWorkspace extends ChangeNotifier
         doc.deleted = false;
         changed = true;
       }
-      if (doc.dirty || text == doc.text) continue;
-      doc.text = text;
-      doc.savedText = text;
+      if (doc.dirty) continue;
+      if (doc.encoding != decoded.encoding) {
+        doc.encoding = decoded.encoding;
+        doc.encodingGuessed = decoded.guessed;
+        changed = true;
+      }
+      if (decoded.text == doc.text) continue;
+      doc.text = decoded.text;
+      doc.savedText = decoded.text;
       changed = true;
     }
     if (changed && !_disposed) notifyListeners();
@@ -1162,6 +1301,7 @@ class IdeWorkspace extends ChangeNotifier
           : paths.join(to, paths.relative(doc.path, from: from));
       _stopSync(doc, force: true);
       final next = IdeDocument._moved(path, doc);
+      FileEncodingOverrides.instance.move(doc.path, path);
       _succeeded(doc, next);
       _documents[index] = next;
       moved.add(next);
@@ -1508,7 +1648,7 @@ class IdeWorkspace extends ChangeNotifier
       // Written over: the dialog asked.
     }
     await service.read(path, force: true);
-    await service.write(path, text);
+    await writeEncodedThrough(service, path, text, encoding: doc.encoding);
     if (_disposed || !_documents.contains(doc)) return null;
     for (final other in [..._documents]) {
       if (other.isLocal == doc.isLocal &&
@@ -1533,9 +1673,10 @@ class IdeWorkspace extends ChangeNotifier
   }
 
   @override
-  Future<void> save(IdeDocument doc) {
+  Future<void> save(IdeDocument doc, {String? encoding}) {
     if (doc.isUntitled) return saveAs(doc);
     final text = doc.text;
+    final targetEncoding = encoding ?? doc.encoding;
     final result = _saves.then((_) async {
       if (_disposed || !_documents.contains(doc) || !doc.isFile) {
         return;
@@ -1555,7 +1696,13 @@ class IdeWorkspace extends ChangeNotifier
       if (expectedText != null) {
         unawaited(localHistory?.record(doc.path, expectedText));
       }
-      await service.write(doc.path, text, expectedText: expectedText);
+      await writeEncodedThrough(
+        service,
+        doc.path,
+        text,
+        expectedText: expectedText,
+        encoding: targetEncoding,
+      );
       unawaited(localHistory?.record(doc.path, text));
       if (_disposed || !_documents.contains(doc)) return;
       doc.deleted = false;
