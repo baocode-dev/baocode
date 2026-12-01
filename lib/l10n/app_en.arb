@@ -7921,7 +7921,7 @@
   "@sshSettingsVia": {"placeholders": {"host": {"type": "String"}}},
   "sshSettingsTyped": "As typed",
   "sshSettingsConfigHosts": "Hosts of ~/.ssh/config",
-  "sshSettingsConfigHostsDescription": "Changed in that file; their core is Automatic.",
+  "sshSettingsConfigHostsDescription": "Changed in that file; pick the core each runs here.",
   "sshSettingsOpenConfig": "Open File",
   "sshServerAddTitle": "Add SSH Server",
   "sshServerAddSubtitle": "Saved to the remote list: connect to it in one click.",

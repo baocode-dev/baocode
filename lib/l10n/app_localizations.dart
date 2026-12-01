@@ -18430,7 +18430,7 @@ abstract class AppLocalizations {
   /// No description provided for @sshSettingsConfigHostsDescription.
   ///
   /// In en, this message translates to:
-  /// **'Changed in that file; their core is Automatic.'**
+  /// **'Changed in that file; pick the core each runs here.'**
   String get sshSettingsConfigHostsDescription;
 
   /// No description provided for @sshSettingsOpenConfig.

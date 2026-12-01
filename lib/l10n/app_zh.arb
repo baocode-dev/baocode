@@ -3061,7 +3061,7 @@
   "sshSettingsVia": "经 {host}",
   "sshSettingsTyped": "按输入的地址",
   "sshSettingsConfigHosts": "~/.ssh/config 里的主机",
-  "sshSettingsConfigHostsDescription": "在这个文件里修改；内核按“自动”。",
+  "sshSettingsConfigHostsDescription": "连接配置在文件中修改，内核可在此单独指定。",
   "sshSettingsOpenConfig": "打开文件",
   "sshServerAddTitle": "新增 SSH 服务器",
   "sshServerAddSubtitle": "保存后会出现在远程列表里，点一下就能连接。",

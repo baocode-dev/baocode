@@ -10735,7 +10735,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sshSettingsConfigHosts => '~/.ssh/config 里的主机';
 
   @override
-  String get sshSettingsConfigHostsDescription => '在这个文件里修改；内核按“自动”。';
+  String get sshSettingsConfigHostsDescription => '连接配置在文件中修改，内核可在此单独指定。';
 
   @override
   String get sshSettingsOpenConfig => '打开文件';

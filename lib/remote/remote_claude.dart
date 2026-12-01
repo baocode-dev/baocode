@@ -24,6 +24,7 @@ import '../kernel/claude_code/process_transport.dart';
 import '../models/launch_environment.dart';
 import 'remote_agy.dart';
 import 'remote_claude_install.dart';
+import 'remote_host_settings.dart';
 import 'remote_location.dart';
 import 'remote_proxy.dart';
 import 'remote_skills.dart';
@@ -56,11 +57,13 @@ Future<ClaudeCodeTransport> startClaude(ClaudeLaunch launch) async {
   return RemoteClaudeTransport.start(SshHosts.instance[host], launch);
 }
 
-/// What runs Claude Code on [host]: as its server saved in the app says;
-/// as ssh reaches it otherwise (one of ~/.ssh/config, one typed), the CLI
-/// where it has one, else BaoCode's own core: the CLI never installed.
+/// What runs Claude Code on [host]: as its server saved in the app says,
+/// else as kept for the host ([RemoteHostSettings.core], e.g. one of
+/// `~/.ssh/config`), defaulting to [SshCore.auto] (the CLI where it has
+/// one, else BaoCode's own core: the CLI never installed).
 SshCore remoteCoreOf(String host) =>
-    SshHosts.instance.savedServers()[host]?.core ?? SshCore.auto;
+    SshHosts.instance.savedServers()[host]?.core ??
+    RemoteHostSettings.instance.core(host);
 
 /// Starts Claude Code on [host] with [start], given the core to run
 /// ([RemoteClient.startClaude]'s `core`: `builtin`, or null for the CLI; a

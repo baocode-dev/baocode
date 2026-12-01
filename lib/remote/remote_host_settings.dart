@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_remote/client.dart' show SshCore;
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
@@ -78,7 +79,9 @@ class PortForwardSpec {
 ///   Servers), so only an off one is kept;
 /// - whether commands run here need no asking each time
 ///   ([runsWithoutAsking]), as the user answered on a card;
-/// - the ports forwarded ([forwards]), made again as it connects.
+/// - the ports forwarded ([forwards]), made again as it connects;
+/// - what runs Claude Code there ([core]), for hosts not saved in the app's
+///   server list (e.g. `~/.ssh/config`), defaulting to [SshCore.auto].
 class RemoteHostSettings extends ChangeNotifier {
   RemoteHostSettings({this._file});
 
@@ -178,6 +181,11 @@ class RemoteHostSettings extends ChangeNotifier {
       ],
     ),
   );
+
+  SshCore core(String host) => _of(host).core;
+
+  void setCore(String host, SshCore core) =>
+      _change(host, (settings) => settings.copyWith(core: core));
 }
 
 @immutable
@@ -186,6 +194,7 @@ class _HostSettings {
     this.localAccess = true,
     this.runsWithoutAsking = false,
     this.forwards = const [],
+    this.core = SshCore.auto,
   });
 
   factory _HostSettings.fromJson(Map<String, Object?> json) => _HostSettings(
@@ -197,22 +206,33 @@ class _HostSettings {
             when json['port'] is int)
           PortForwardSpec.fromJson(json),
     ],
+    core: SshCore.values.firstWhere(
+      (core) => core.name == json['core'],
+      orElse: () => SshCore.auto,
+    ),
   );
 
   final bool localAccess;
   final bool runsWithoutAsking;
   final List<PortForwardSpec> forwards;
+  final SshCore core;
 
-  bool get isEmpty => localAccess && !runsWithoutAsking && forwards.isEmpty;
+  bool get isEmpty =>
+      localAccess &&
+      !runsWithoutAsking &&
+      forwards.isEmpty &&
+      core == SshCore.auto;
 
   _HostSettings copyWith({
     bool? localAccess,
     bool? runsWithoutAsking,
     List<PortForwardSpec>? forwards,
+    SshCore? core,
   }) => _HostSettings(
     localAccess: localAccess ?? this.localAccess,
     runsWithoutAsking: runsWithoutAsking ?? this.runsWithoutAsking,
     forwards: forwards ?? this.forwards,
+    core: core ?? this.core,
   );
 
   Map<String, Object?> toJson() => {
@@ -220,6 +240,7 @@ class _HostSettings {
     if (runsWithoutAsking) 'runsWithoutAsking': true,
     if (forwards.isNotEmpty)
       'forwards': [for (final forward in forwards) forward.toJson()],
+    if (core != SshCore.auto) 'core': core.name,
   };
 
   @override
@@ -227,9 +248,14 @@ class _HostSettings {
       other is _HostSettings &&
       other.localAccess == localAccess &&
       other.runsWithoutAsking == runsWithoutAsking &&
-      listEquals(other.forwards, forwards);
+      listEquals(other.forwards, forwards) &&
+      other.core == core;
 
   @override
-  int get hashCode =>
-      Object.hash(localAccess, runsWithoutAsking, Object.hashAll(forwards));
+  int get hashCode => Object.hash(
+    localAccess,
+    runsWithoutAsking,
+    Object.hashAll(forwards),
+    core,
+  );
 }
