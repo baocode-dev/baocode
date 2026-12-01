@@ -275,7 +275,7 @@ class _IdeTabBarState extends State<IdeTabBar>
               command: 'workbench.action.files.saveAs',
             ),
           // Not a revision's tab, whose file may be gone.
-          if (widget.local &&
+          if ((widget.local || doc.isLocal) &&
               WindowControls.canRevealInFileManager &&
               doc.readRevision == null)
             item(
@@ -283,11 +283,12 @@ class _IdeTabBarState extends State<IdeTabBar>
               l10n.revealInFileManager,
               command: 'revealFileInOS',
             ),
-          if (widget.local &&
+          if ((widget.local || doc.isLocal) &&
               WindowControls.canOpenInDefaultApp &&
               doc.readRevision == null)
             item(IdeTabAction.openInDefaultApp, l10n.openInDefaultApp),
-          item(IdeTabAction.revealInExplorer, l10n.tabRevealInExplorerView),
+          if (!doc.isLocal)
+            item(IdeTabAction.revealInExplorer, l10n.tabRevealInExplorerView),
         ],
         // A code tab's: one choice for every editor (EditorMinimap), plus
         // per-tab Tail monitoring. Not a diff's, whose editors have none.
@@ -389,10 +390,9 @@ class _IdeTabBarState extends State<IdeTabBar>
             final onChanged?,
           ))
             MarkdownSwitch(preview: preview, onChanged: onChanged),
-          if ((widget.active, widget.onToggleTail) case (
-            final active?,
-            final onToggleTail?,
-          ) when active.tailing && widget.markdownPreview != true)
+          if ((widget.active, widget.onToggleTail)
+              case (final active?, final onToggleTail?)
+              when active.tailing && widget.markdownPreview != true)
             Padding(
               padding: const EdgeInsets.only(left: 4),
               child: IdeTailActionButton(
@@ -526,10 +526,19 @@ class _Tab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final tabDescription = switch ((
+      doc.isLocal ? l10n.sidebarThisMachine : null,
+      description,
+    )) {
+      (final tag?, final desc?) => '$tag · $desc',
+      (final tag?, null) => tag,
+      (null, final desc?) => desc,
+      (null, null) => null,
+    };
     return IdeEditorTab(
       icon: FileIcon(doc.path, size: 16),
       label: doc.deleted ? l10n.tabDeleted(doc.title) : doc.title,
-      description: description,
+      description: tabDescription,
       // Upstream strikes a deleted file's label through.
       labelStyle: doc.deleted
           ? const TextStyle(decoration: TextDecoration.lineThrough)

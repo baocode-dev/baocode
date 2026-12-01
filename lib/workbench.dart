@@ -2351,10 +2351,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// With windows of its own: in this one, unless ⌘ (Ctrl) was [held] or
   /// `window.openFilesInNewWindow` says a new one; from the chat's window,
   /// as the `code` command opens them.
-  void _openIdeFiles(List<String> paths, {bool held = false}) {
+  void _openIdeFiles(
+    List<String> paths, {
+    bool held = false,
+    bool local = false,
+  }) {
     if (paths.isEmpty) return;
     if (_multi) {
-      final targets = [for (final path in paths) CodeTarget(path)];
+      final targets = [
+        for (final path in paths) CodeTarget(path, local: local),
+      ];
       final newWindow = _windowSettings.fileInNewWindow(held: held);
       if (_ideWindow && !newWindow) {
         paths.forEach(_workspace.addRecentFile);
@@ -2368,7 +2374,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _workspace.layout = WorkspaceLayout.ide;
     _afterBuild(() async {
       for (final path in paths) {
-        await _ide?.openFile(path);
+        await _ide?.openFile(path, local: local);
       }
     });
   }
@@ -2378,16 +2384,19 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   Future<void> _openLspSettings() async {
     final path = DataDirectory.current.lspSettingsFile;
     await ensureLspSettingsFile(path);
-    if (mounted) _openIdeFiles([path]);
+    if (mounted) _openIdeFiles([path], local: true);
   }
 
   Future<void> _pickIdeFiles() async {
     final held = _newWindowHeld;
+    final folder = _ideFolder;
     final paths = await WindowControls.pickOpenFiles(
-      directory: _ideFolder == _noFolder ? null : _ideFolder,
+      directory: folder == _noFolder || RemoteLocation.isRemote(folder)
+          ? null
+          : folder,
     );
     if (!mounted) return;
-    _openIdeFiles(paths, held: held);
+    _openIdeFiles(paths, held: held, local: true);
   }
 
   /// What the system asks to open (the `code` command, Finder's Open With,
@@ -2417,7 +2426,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (!mounted) return;
     // One window, one folder: the last given.
     if (folders.lastOrNull case final folder?) _openIdeFolder(folder);
-    _openIdeFiles(files);
+    _openIdeFiles(files, local: true);
   }
 
   /// The IDE's Open Recent: the folders and files it opened, to open again.
@@ -2456,7 +2465,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         item(
           file,
           Codicons.file,
-          () => _openIdeFiles([file], held: _newWindowHeld),
+          () => _openIdeFiles(
+            [file],
+            held: _newWindowHeld,
+            local: !RemoteLocation.isRemote(file),
+          ),
         ),
     ];
     ide.showQuickPick(
@@ -2513,13 +2526,15 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     IdeDocument doc, {
     String? host,
   }) async {
+    final pathContext = space.pathsFor(doc);
     final directory = doc.isUntitled
         ? (space.hasFolder ? space.root : null)
-        : space.paths.dirname(doc.path);
-    final name = doc.isUntitled ? doc.path : space.paths.basename(doc.path);
+        : pathContext.dirname(doc.path);
+    final name = doc.isUntitled ? doc.path : pathContext.basename(doc.path);
     // A remote project's: its host's folders, not this machine's, where
-    // the save panel is.
-    if (host != null) {
+    // the save panel is. Local tabs opened alongside a remote project still
+    // save on this machine.
+    if (host != null && !doc.isLocal) {
       return _browseRemote(
         RemoteBrowseRequest(
           host: host,
@@ -4897,7 +4912,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       titleBarInset: !header && (showToggle || _sidebarAtRight)
           ? AppMetrics.trafficLightsWidth + 8
           : 12.0,
-      onOpenFile: (path) => _openIdeFiles([path]),
+      onOpenFile: (path) => _openIdeFiles([path], local: host == null),
       island: AppColors.conversationSurface,
     );
   }
@@ -5668,14 +5683,21 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (!mounted) return;
     final space = _ideSpace(_ideFolder);
     for (final file in files) {
+      final isRemoteTarget = RemoteLocation.isRemote(file.path);
+      final path = isRemoteTarget
+          ? RemoteLocation.pathOf(file.path)
+          : file.path;
+      final local = file.local && !isRemoteTarget;
       if (file.line case final line?) {
         final at = LspPosition(
           math.max(0, line - 1),
           math.max(0, (file.column ?? 1) - 1),
         );
-        await space.openAt(file.path, LspRange(at, at));
+        await space.openAt(path, LspRange(at, at), local: local);
+      } else if (_ide case final ide?) {
+        await ide.openFile(path, local: local);
       } else {
-        await _ide?.openFile(file.path);
+        await space.open(path, local: local);
       }
     }
   }

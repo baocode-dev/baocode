@@ -588,10 +588,13 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
 
   /// The file in front in the editor, its cursor and the lines selected:
   /// what the chat beside it tells the agent. None for a tab of no file of
-  /// its own (untitled, a revision, one that could not open).
+  /// its own (untitled, a revision, one that could not open, or a local
+  /// file viewed alongside a remote project).
   OpenEditor? get openEditor {
     final doc = widget.workspace.active;
-    if (doc == null || doc.isUntitled || doc.openError != null) return null;
+    if (doc == null || doc.isUntitled || doc.openError != null || doc.isLocal) {
+      return null;
+    }
     if (doc.isMedia) return OpenEditor(doc.path);
     if (!doc.isFile) return null;
     return OpenEditor.at(doc.path, doc.model.snapshot, _editor?.selection);
@@ -737,7 +740,8 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
   void showQuickPick(IdeQuickInputModel model) => _quickInput.showModel(model);
 
   /// Opens [path] in an editor and focuses it (the host's Open File…).
-  Future<void> openFile(String path) => _editors.open(path, focusEditor: true);
+  Future<void> openFile(String path, {bool local = false}) =>
+      _editors.open(path, focusEditor: true, local: local);
 
   /// Shows the chat, if hidden (e.g. for an agent a notification opens).
   void showChat() => _layout.showChat();
@@ -893,12 +897,14 @@ class _Host implements WorkbenchHost, WorkbenchEnvironment {
     int? column,
     LspRange? range,
     bool focusEditor = false,
+    bool local = false,
   }) => _state._editors.open(
     path,
     line: line,
     column: column,
     range: range,
     focusEditor: focusEditor,
+    local: local,
   );
 
   @override

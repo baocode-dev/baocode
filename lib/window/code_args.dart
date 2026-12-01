@@ -185,13 +185,22 @@ class CodeArgs {
 
 /// A path the `code` command gave, absolute, with where to go in it.
 class CodeTarget {
-  const CodeTarget(this.path, {this.line, this.column});
+  const CodeTarget(this.path, {this.line, this.column, this.local = false});
 
   final String path;
 
   /// From 1; null for none.
   final int? line;
   final int? column;
+
+  /// Whether [path] is on this machine (e.g. dragged from Finder/Explorer or
+  /// passed to the local `code` command), so a remote SSH IDE window opens it
+  /// from the local filesystem instead of looking for it on the remote host.
+  final bool local;
+
+  /// Returns a copy marked as a local-machine file.
+  CodeTarget asLocal() =>
+      local ? this : CodeTarget(path, line: line, column: column, local: true);
 
   /// [arg] from [cwd]; with [goto], `path:line[:col]`.
   static CodeTarget parse(String arg, String cwd, {bool goto = false}) {
@@ -235,10 +244,11 @@ class CodeTarget {
       other is CodeTarget &&
       other.path == path &&
       other.line == line &&
-      other.column == column;
+      other.column == column &&
+      other.local == local;
 
   @override
-  int get hashCode => Object.hash(path, line, column);
+  int get hashCode => Object.hash(path, line, column, local);
 
   @override
   String toString() => [path, ?line, ?column].join(':');

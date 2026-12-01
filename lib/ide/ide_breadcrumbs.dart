@@ -39,7 +39,7 @@ class IdeBreadcrumbs extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final paths = hostContext(path);
-    final inside = paths.isWithin(root, path);
+    final inside = root.isNotEmpty && paths.isWithin(root, path);
     final parts = paths.split(inside ? paths.relative(path, from: root) : path);
     var base = inside ? root : '';
     final segments = <(String, String, bool)>[];
