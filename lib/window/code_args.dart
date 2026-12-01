@@ -1,5 +1,7 @@
 import 'package:path/path.dart' as p;
 
+import '../remote/remote_location.dart';
+
 /// What the `code` command asks, as VS Code's CLI takes it: the paths to
 /// open (relative ones from [cwd]) and how.
 ///
@@ -204,6 +206,11 @@ class CodeTarget {
 
   /// [arg] from [cwd]; with [goto], `path:line[:col]`.
   static CodeTarget parse(String arg, String cwd, {bool goto = false}) {
+    // Remote locations are already absolute on their host. Treating an
+    // `ssh://` location as a local relative path would silently turn it into
+    // a path under the caller's cwd, and `-g` must not strip a trailing
+    // `:digits` from a remote project directory name.
+    if (RemoteLocation.isRemote(arg)) return CodeTarget(arg);
     final target = (goto ? _split(arg) : null) ?? CodeTarget(arg);
     final context = _contextFor(cwd);
     final path = target.path;

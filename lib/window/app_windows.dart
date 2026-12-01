@@ -774,15 +774,35 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
       return;
     }
     final folders = <CodeTarget>[], files = <CodeTarget>[];
+    var rejectedRemote = false;
     for (final path in args.paths) {
       final target = await _located(path);
+      if (RemoteLocation.isRemote(target.path)) {
+        // A local launcher may reopen a remote project only when BaoCode has
+        // already saved it. Never let an arbitrary request start an SSH
+        // connection to a host or folder the user did not choose in BaoCode.
+        if (workspace.isSavedVisibleRemoteProject(target.path)) {
+          folders.add(target);
+        } else if (workspace.isSavedVisibleRemoteFile(target.path)) {
+          files.add(target);
+        } else {
+          rejectedRemote = true;
+        }
+        continue;
+      }
       if (await _isDirectory(target.path)) {
         folders.add(target);
       } else {
-        files.add(
-          RemoteLocation.isRemote(target.path) ? target : target.asLocal(),
-        );
+        files.add(target.asLocal());
       }
+    }
+    // Do not turn a rejected remote request into an empty IDE window. Local
+    // targets in a mixed request still open normally. If the app was started
+    // solely for this request and no window is shown yet, show the chat window
+    // instead of leaving the app windowless.
+    if (rejectedRemote && folders.isEmpty && files.isEmpty) {
+      if (_started && !_mru.any((window) => window.shown)) showChat();
+      return;
     }
     await _openCode(args, folders, files);
   }

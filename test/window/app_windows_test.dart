@@ -297,6 +297,77 @@ void main() {
       expect(harness.order.first, '/w/a');
     });
 
+    testWidgets(
+      'code reopens a saved SSH project, focuses it once open, and rejects '
+      'unknown or hidden ones',
+      (tester) async {
+        final harness = await started(tester);
+        const saved = 'ssh://dev:2222/srv/my app#1+';
+        const hidden = 'ssh://dev:2222/srv/hidden';
+        harness.workspace.noteIdeFolder(saved);
+        harness.workspace.noteIdeFolder(hidden);
+        harness.workspace.hideProject(const Project('hidden', hidden));
+
+        await code(harness, [saved]);
+        expect(harness.folders, [saved]);
+        expect(harness.host.created, hasLength(1));
+
+        // Open a local window, then reopen the saved SSH project: focuses the
+        // existing window instead of opening a second one.
+        await code(harness, ['a']);
+        expect(harness.order.first, '/w/a');
+        await code(harness, [saved]);
+        expect(harness.folders, [saved, '/w/a']);
+        expect(harness.order.first, saved);
+
+        // Unknown and hidden remote locations are ignored without opening a
+        // new window.
+        await code(harness, ['ssh://dev:2222/srv/other']);
+        await code(harness, [hidden]);
+        expect(harness.folders, [saved, '/w/a']);
+
+        // A mixed request still opens valid local targets.
+        await code(harness, ['ssh://dev:2222/srv/other', 'b']);
+        expect(harness.folders, [saved, '/w/a', '/w/b']);
+      },
+    );
+
+    testWidgets(
+      'code opens a saved recent remote file without marking it local',
+      (tester) async {
+        final harness = await started(tester);
+        const saved = 'ssh://dev:2222/srv/app';
+        const remoteFile = 'ssh://dev:2222/srv/app/lib/main.dart';
+        harness.workspace.noteIdeFolder(saved);
+        harness.workspace.addRecentFile(remoteFile);
+
+        await code(harness, [saved]);
+        await code(harness, [remoteFile]);
+        expect(harness.delegateOf(saved).opened, [
+          [const CodeTarget(remoteFile)],
+        ]);
+
+        // An unknown remote file is rejected.
+        await code(harness, ['ssh://dev:2222/srv/app/lib/other.dart']);
+        expect(harness.delegateOf(saved).opened, hasLength(1));
+      },
+    );
+
+    testWidgets(
+      'cold launch for a rejected SSH request shows the chat window instead '
+      'of leaving the app windowless',
+      (tester) async {
+        final harness = await started(tester);
+        await harness.windows.prepareLaunch(request: LaunchRequest.ide);
+        await harness.windows.restore();
+        expect(harness.windows.chat.shown, isFalse);
+
+        await code(harness, ['ssh://unknown/srv/app']);
+        expect(harness.folders, isEmpty);
+        expect(harness.windows.chat.shown, isTrue);
+      },
+    );
+
     testWidgets('code <file>: the window that has it, at the line', (
       tester,
     ) async {
