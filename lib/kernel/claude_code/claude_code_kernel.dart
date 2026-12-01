@@ -18,6 +18,7 @@ import '../../models/model_provider.dart';
 import '../../models/model_providers.dart';
 import '../../models/model_runtime.dart';
 import '../../remote/port_forwards.dart';
+import '../../remote/remote_agy.dart' show RemoteAgySetups;
 import '../../remote/remote_claude.dart' show remoteCoreOf;
 import '../../remote/remote_location.dart';
 import '../../remote/ssh_host.dart' show SshHosts;
@@ -30,7 +31,12 @@ import '../../usage/usage_ledger.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
 import '../agent_kernel.dart';
 import '../antigravity/agy_runtime.dart'
-    show AgyQuota, AgyRuntime, agyLocalBrainDir, agyLocalQuotaUpdates;
+    show
+        AgyQuota,
+        AgyRuntime,
+        agyLocalBrainDir,
+        agyLocalQuotaUpdates,
+        isAgySignInRequired;
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
 import '../kernel_event.dart';
@@ -2458,23 +2464,46 @@ class ClaudeCodeKernel
       turnCost = _cost! >= before ? _cost! - before : _cost;
       _reportStats();
     }
+    var agySignInNeeded = false;
     if (message['is_error'] == true && message['result'] is String) {
       final error = message['result'] as String;
       if (_limitResetsAt == null) _limitSaid(error);
       _accountsLimited();
       if (error.isNotEmpty) {
         final host = _remoteHost;
+        final agy = _launched?.agy ?? false;
+        final builtinLogin = _launchedProvider.isEmpty;
+        final String noticeText;
+        if (agy && isAgySignInRequired(error)) {
+          agySignInNeeded = true;
+          if (host != null) {
+            RemoteAgySetups.instance.of(host).markNeedsSignIn();
+            final hint =
+                'Sign in to Antigravity on ${RemoteLocation.hostName(host)} '
+                'in the card above the input box.';
+            noticeText = error.contains('Settings → Models')
+                ? hint
+                : '$error\n\n$hint';
+          } else {
+            const hint =
+                'Sign in to Antigravity in Settings → Models → Antigravity.';
+            noticeText = error.contains('Settings → Models')
+                ? error
+                : '$error\n\n$hint';
+          }
+        } else if (builtinLogin && host != null && _notLoggedIn(error)) {
+          // On a host over SSH running Claude Code's built-in login: explain
+          // why it may appear logged out (e.g. locked macOS keychain) and how
+          // to fix it. Never attach this to Antigravity or custom upstreams.
+          noticeText = '$error\n\n${remoteLoginHint(host)}';
+        } else {
+          noticeText = error;
+        }
         emit(
           ItemUpserted(
             nextSeq,
             'error:${message['uuid'] ?? _turn}',
-            NoticeItem(
-              NoticeKind.error,
-              // On a host over SSH: what may be why, and what to do.
-              host != null && _notLoggedIn(error)
-                  ? '$error\n\n${remoteLoginHint(host)}'
-                  : error,
-            ),
+            NoticeItem(NoticeKind.error, noticeText),
           ),
         );
       }
@@ -2500,7 +2529,13 @@ class ClaudeCodeKernel
         _ => TurnUsage(costUsd: turnCost),
       },
     );
-    unawaited(_refreshContext(completed: _custom == null || _onAgy));
+    if (agySignInNeeded) {
+      // Drop the unauthenticated transport so the next turn after signing in
+      // starts a fresh process that picks up the new credentials.
+      release();
+    } else {
+      unawaited(_refreshContext(completed: _custom == null || _onAgy));
+    }
   }
 
   // --- Goal ------------------------------------------------------------------------
@@ -3223,9 +3258,11 @@ class ClaudeCodeKernel
         ItemUpserted(
           nextSeq,
           'exit:${_turn!}',
-          const NoticeItem(
+          NoticeItem(
             NoticeKind.error,
-            'Claude Code stopped unexpectedly',
+            (_launched?.agy ?? false)
+                ? 'Antigravity stopped unexpectedly'
+                : 'Claude Code stopped unexpectedly',
           ),
         ),
       );
@@ -3250,13 +3287,23 @@ class ClaudeCodeKernel
     final printed = lines
         .skip(lines.length > 12 ? lines.length - 12 : 0)
         .join('\n');
+    final agy = _launched?.agy ?? false;
+    final host = _remoteHost;
+    if (agy && host != null && isAgySignInRequired(stderr)) {
+      RemoteAgySetups.instance.of(host).markNeedsSignIn();
+    }
     _setHealth(
       KernelHealth(
         KernelHealthStatus.failed,
-        message: _failureMessage(stderr, remote: _remoteHost),
+        message: _failureMessage(
+          stderr,
+          remote: host,
+          builtinLogin: _launchedProvider.isEmpty,
+          agy: agy,
+        ),
         // Which one, when it is too old: another, newer, may be the
         // terminal's.
-        detail: _tooOld(stderr) && executable != null
+        detail: !agy && _tooOld(stderr) && executable != null
             ? '$printed\n\nThe one run: $executable'
             : printed,
       ),
@@ -3305,13 +3352,27 @@ class ClaudeCodeKernel
       'or run `claude setup-token` there and set the token it gives as '
       '`CLAUDE_CODE_OAUTH_TOKEN`. Otherwise, run `claude` there and log in.';
 
-  static String _failureMessage(String stderr, {String? remote}) {
+  static String _failureMessage(
+    String stderr, {
+    String? remote,
+    bool builtinLogin = true,
+    bool agy = false,
+  }) {
+    if (agy) {
+      if (isAgySignInRequired(stderr)) {
+        if (remote != null) {
+          return 'Sign in to Antigravity on ${RemoteLocation.hostName(remote)}';
+        }
+        return 'Sign in to Antigravity in Settings → Models → Antigravity.';
+      }
+      return 'Antigravity stopped';
+    }
     if (_tooOld(stderr)) {
       return 'Claude Code is older than BaoCode needs. Update it '
           '(`claude update`) and try again.';
     }
     final lower = stderr.toLowerCase();
-    if (_notLoggedIn(stderr)) {
+    if (builtinLogin && _notLoggedIn(stderr)) {
       if (remote != null) return remoteLoginHint(remote);
       return 'Claude Code is not logged in. Run `claude` in a terminal and '
           'log in.';

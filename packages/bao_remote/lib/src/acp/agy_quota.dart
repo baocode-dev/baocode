@@ -7,11 +7,6 @@ import 'package:path/path.dart' as p;
 import 'agy_models.dart' show withAgyGeminiHome;
 import 'agy_runtime.dart';
 
-final _quotaSignInHintPattern = RegExp(
-  r'auth(?:entication)?\s+required|log ?in|sign ?in|logged\s+out|not\s+authenticated',
-  caseSensitive: false,
-);
-
 /// A single rate-limit bucket inside an [AgyQuotaGroup], e.g. the 5-hour or
 /// weekly window reported by `agy --print /usage --output-format json`.
 class AgyQuotaBucket {
@@ -214,7 +209,7 @@ AgyQuota? parseAgyUsageOutput(String stdout, {DateTime? now}) {
   final status = '${decoded['status'] ?? ''}'.toUpperCase();
   if (status == 'ERROR') {
     final message = '${decoded['error'] ?? decoded['response'] ?? ''}'.trim();
-    if (_quotaSignInHintPattern.hasMatch(message)) {
+    if (isAgySignInRequired(message)) {
       throw AgyUnavailable(
         'Sign in to Antigravity',
         signIn: true,
@@ -316,7 +311,7 @@ Future<AgyQuota> runAgyQuota({
     if (parsed != null && parsed.isNotEmpty) return parsed;
 
     final said = '$stdout\n${result.stderr}'.trim();
-    if (_quotaSignInHintPattern.hasMatch(said)) {
+    if (isAgySignInRequired(said)) {
       throw AgyUnavailable(
         'Sign in to Antigravity',
         signIn: true,

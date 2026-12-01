@@ -704,7 +704,9 @@ class AgyTransportCore {
           : failure.closed && turn.cancelled
           ? null
           : _said(failure.message, failure.data);
-      if (failure.closed) _dropConnection();
+      if (failure.closed || (error != null && isAgySignInRequired(error))) {
+        _dropConnection();
+      }
     } finally {
       watchdog.cancel();
       if (isCompact) {
@@ -2162,7 +2164,10 @@ class AgyTransportCore {
         _updateCommands(resumedInfo);
         resumed = true;
       } on AcpError catch (error) {
-        if (error.closed) rethrow;
+        if (error.closed ||
+            isAgySignInRequired(_said(error.message, error.data))) {
+          rethrow;
+        }
         // Gone (deleted, another account's): a new one, told all of it.
       }
     }
