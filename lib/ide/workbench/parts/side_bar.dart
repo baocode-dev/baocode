@@ -177,15 +177,6 @@ class SideBarPart extends StatelessWidget {
           hunks: scm.hunks,
           changelists: scm.changelists,
           onShowDiff: (files, index) => scm.session.log.showDiff(files, index),
-          onOpenAt: (path, line) {
-            scm.leaveGitLog();
-            return editors.open(
-              path,
-              line: line,
-              center: true,
-              focusEditor: true,
-            );
-          },
         ),
       ),
       IdeSideView.debug => switch (debugView.service) {
