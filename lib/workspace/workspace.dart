@@ -4742,7 +4742,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     // there already: it is listed only for being opened.
     final project = thread.project;
     if (_projects.contains(project) &&
-        !_threads.any((t) => t.project == project && !t.untouched) &&
+        !_threads.any((t) => t.project == project && t.id != null) &&
         !isHidden(project) &&
         !_folders.contains(project.path)) {
       _folders.add(project.path);

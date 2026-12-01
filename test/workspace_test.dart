@@ -1528,6 +1528,85 @@ void main() {
     );
     expect(kept.sidebar, contains('/tmp/kept'));
   });
+
+  testWidgets('a renamed or archived unsent agent still keeps its project '
+      'listed when the last kept session is deleted', (tester) async {
+    final kept = await _deleteLastAgent(
+      tester,
+      before: (workspace, project) {
+        final renamed = workspace.create(project: project);
+        workspace.rename(renamed, 'Draft');
+        final archived = workspace.create(project: project);
+        workspace.setArchived(archived, true);
+        expect(renamed.untouched, isFalse);
+        expect(renamed.id, isNull);
+        expect(archived.untouched, isFalse);
+        expect(archived.id, isNull);
+      },
+    );
+    expect((kept.store.preferences['sidebar'] as Map)['folders'], [
+      '/tmp/kept',
+    ]);
+    expect(kept.sidebar, contains('/tmp/kept'));
+    expect(kept.threads, isEmpty);
+  });
+
+  testWidgets('deleting all archived agents keeps an emptied project listed', (
+    tester,
+  ) async {
+    final kept = await _deleteLastAgent(
+      tester,
+      remove: (workspace, only) {
+        workspace
+          ..setArchived(only, true)
+          ..deleteArchived();
+      },
+    );
+    expect((kept.store.preferences['sidebar'] as Map)['folders'], [
+      '/tmp/kept',
+    ]);
+    expect(kept.sidebar, contains('/tmp/kept'));
+    expect(kept.threads, isEmpty);
+  });
+
+  testWidgets('deleting the last agent of a hidden project does not keep it '
+      'in folders', (tester) async {
+    final catalog = _DeletingCatalog([
+      SessionRecord(
+        id: 'only',
+        title: 'Only',
+        updatedAt: DateTime(2026, 9, 28),
+        cwd: '/tmp/kept',
+        path: 'test/fixtures/claude_code/history.jsonl',
+      ),
+    ]);
+    final store = MemoryPreferenceStore();
+    var workspace = await pumpLoaded(
+      tester,
+      preferences: store,
+      kernel: _deletingClaude(catalog),
+    );
+    final project = workspace.projects.singleWhere(
+      (project) => project.path == '/tmp/kept',
+    );
+    workspace
+      ..archiveAll(project)
+      ..deleteArchived();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    expect((store.preferences['sidebar'] as Map)['folders'], isEmpty);
+
+    await tester.pumpWidget(const SizedBox());
+    workspace = await pumpLoaded(
+      tester,
+      preferences: store,
+      kernel: _deletingClaude(catalog),
+    );
+    expect(
+      workspace.sidebarProjects.map((project) => project.path),
+      isNot(contains('/tmp/kept')),
+    );
+    expect((store.preferences['sidebar'] as Map)['folders'], isEmpty);
+  });
 }
 
 /// [Workspace] as the next run reads it, after a project's last agent was
@@ -1544,6 +1623,7 @@ typedef _NextRun = ({
 Future<_NextRun> _deleteLastAgent(
   WidgetTester tester, {
   void Function(Workspace workspace, Project project)? before,
+  void Function(Workspace workspace, AgentThread only)? remove,
 }) async {
   final catalog = _DeletingCatalog([
     SessionRecord(
@@ -1564,9 +1644,14 @@ Future<_NextRun> _deleteLastAgent(
     (project) => project.path == '/tmp/kept',
   );
   before?.call(workspace, project);
-  workspace.delete(
-    workspace.threads.singleWhere((thread) => thread.record?.id == 'only'),
+  final only = workspace.threads.singleWhere(
+    (thread) => thread.record?.id == 'only',
   );
+  if (remove != null) {
+    remove(workspace, only);
+  } else {
+    workspace.delete(only);
+  }
   await tester.runAsync(() => Future<void>.delayed(Duration.zero));
 
   // The next run.
