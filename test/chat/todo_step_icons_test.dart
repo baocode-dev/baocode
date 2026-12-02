@@ -84,6 +84,103 @@ void main() {
   );
 
   testWidgets(
+    'TodoStepCard hugs content up to maxWidth 560, stays stable when toggled, '
+    'and shrinks inside narrow columns',
+    (tester) async {
+      Finder cardContainer() => find
+          .descendant(
+            of: find.byType(TodoStepCard),
+            matching: find.byType(Container),
+          )
+          .first;
+
+      Widget wrap(Widget child, {double width = 1040}) => MaterialApp(
+        theme: buildAppTheme(),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        locale: const Locale('zh'),
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: width,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [child],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // 1. Short items hug content (between minWidth and maxWidth) and keep
+      // the exact same width when collapsed.
+      var expanded = true;
+      await tester.pumpWidget(
+        StatefulBuilder(
+          builder: (context, setState) => wrap(
+            TodoStepCard(
+              todos: const [
+                (content: '删除重复的 Issue #1499', status: 'completed'),
+                (content: '标记 #1500 并准备收录分支', status: 'completed'),
+                (content: '提交 PR 合并并回复 #1500', status: 'completed'),
+              ],
+              expanded: expanded,
+              onToggle: () => setState(() => expanded = !expanded),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final expandedWidth = tester.getSize(cardContainer()).width;
+      expect(expandedWidth, greaterThanOrEqualTo(TodoStepCard.minWidth));
+      expect(expandedWidth, lessThan(TodoStepCard.maxWidth));
+
+      await tester.tap(find.text('3/3'));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(cardContainer()).width, expandedWidth);
+
+      // 2. Very long items cap cleanly at TodoStepCard.maxWidth (560).
+      await tester.pumpWidget(
+        wrap(
+          TodoStepCard(
+            todos: const [
+              (
+                content: '这是一条非常非常长的待办条目，用来验证卡片宽度会被稳稳限制在五百六十像素上限以内而不会把整个宽屏撑爆',
+                status: 'in_progress',
+              ),
+            ],
+            expanded: true,
+            onToggle: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getSize(cardContainer()).width, TodoStepCard.maxWidth);
+
+      // 3. Narrow column (< maxWidth) shrinks card to fit available width.
+      await tester.pumpWidget(
+        wrap(
+          TodoStepCard(
+            todos: const [
+              (
+                content: '这是一条非常非常长的待办条目，用来验证卡片宽度在窄列里能自然收窄不溢出',
+                status: 'in_progress',
+              ),
+            ],
+            expanded: true,
+            onToggle: () {},
+          ),
+          width: 360,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getSize(cardContainer()).width, 360);
+    },
+  );
+
+  testWidgets(
     'historical todo renders as ultra-light TodoMilestoneRow without prefix '
     'and expands to numbered snapshot on tap',
     (tester) async {

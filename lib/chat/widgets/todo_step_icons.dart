@@ -209,6 +209,8 @@ class TodoStepCard extends StatelessWidget {
   final VoidCallback? onToggle;
 
   static const _radius = 8.0;
+  static const minWidth = 260.0;
+  static const maxWidth = 560.0;
 
   static const _headerTextHeight = TextHeightBehavior(
     applyHeightToFirstAscent: false,
@@ -230,6 +232,63 @@ class TodoStepCard extends StatelessWidget {
     return todos.first.content;
   }
 
+  /// Measures the card's natural width across both its header and every todo
+  /// row so collapsing/expanding never jumps horizontally, clamped to
+  /// `[minWidth, maxWidth]`.
+  double _desiredWidth(
+    BuildContext context, {
+    required String headline,
+    required String countText,
+    required TextStyle headerStyle,
+    required TextStyle countStyle,
+  }) {
+    final baseStyle = DefaultTextStyle.of(context).style;
+    final textDirection = Directionality.of(context);
+    final textScaler = MediaQuery.textScalerOf(context);
+
+    double measure(String text, TextStyle style, TextScaler scaler) {
+      if (text.isEmpty) return 0;
+      final painter = TextPainter(
+        text: TextSpan(text: text, style: baseStyle.merge(style)),
+        maxLines: 1,
+        textDirection: textDirection,
+        textScaler: scaler,
+      )..layout();
+      final width = painter.width;
+      painter.dispose();
+      return width;
+    }
+
+    // Border (2) + header padding (12+10) + ring (15) + gap (8) +
+    // breathing gap before counter (24) + optional chevron (4+16).
+    final headerChrome =
+        2.0 + 22.0 + 15.0 + 8.0 + 24.0 + (onToggle != null ? 20.0 : 0.0);
+    var needed =
+        headerChrome +
+        measure(headline, headerStyle, textScaler) +
+        measure(countText, countStyle, TextScaler.noScaling);
+
+    // Border (2) + body padding (12+12) + index + gap (6) + icon (14) +
+    // gap (8) + right breathing room (16).
+    final numWidth = todos.length >= 100 ? 24.0 : 18.0;
+    final rowChrome = 2.0 + 24.0 + numWidth + 6.0 + 14.0 + 8.0 + 16.0;
+    for (final todo in todos) {
+      final active = todo.status == 'in_progress';
+      final itemStyle = TextStyle(
+        fontSize: StepHeader.fontSize,
+        fontWeight: active ? FontWeight.w500 : FontWeight.normal,
+        height: 1.55,
+      );
+      for (final line in todo.content.split('\n')) {
+        final width = rowChrome + measure(line, itemStyle, textScaler);
+        if (width > needed) needed = width;
+        if (needed >= maxWidth) return maxWidth;
+      }
+    }
+
+    return needed.ceilToDouble().clamp(minWidth, maxWidth).toDouble();
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -238,126 +297,143 @@ class TodoStepCard extends StatelessWidget {
     final allDone = total > 0 && done == total;
     final hasInProgress = todos.any((t) => t.status == 'in_progress');
     final headline = _headline(l10n);
+    final countText = '$done/$total';
     final line = AppColors.partBorder;
     final green = themeColors['charts.green'];
+    final headerStyle = TextStyle(
+      color: AppColors.textPrimary,
+      fontSize: StepHeader.fontSize,
+      fontWeight: FontWeight.w500,
+      height: 1.15,
+    );
+    final countStyle = TextStyle(
+      fontFamily: AppFonts.mono,
+      fontFamilyFallback: AppFonts.monoFallbacks,
+      fontSize: 11.5,
+      height: 1.15,
+      fontWeight: allDone ? FontWeight.w600 : FontWeight.w500,
+      color: allDone ? green : AppColors.textFaint,
+    );
+    final desiredWidth = _desiredWidth(
+      context,
+      headline: headline,
+      countText: countText,
+      headerStyle: headerStyle,
+      countStyle: countStyle,
+    );
 
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.only(top: 4, bottom: 6),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(_radius),
-        border: Border.all(color: line),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          HoverBuilder(
-            cursor: onToggle == null
-                ? MouseCursor.defer
-                : SystemMouseCursors.click,
-            builder: (context, hovered) {
-              final headerFill = hovered && onToggle != null
-                  ? AppColors.hover.withValues(alpha: AppColors.hover.a * 0.5)
-                  : Colors.transparent;
-              return GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: onToggle,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 120),
-                  color: headerFill,
-                  padding: const EdgeInsets.fromLTRB(12, 9, 10, 9),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      ChatUnselectable(
-                        child: TodoProgressRing(
-                          done: done,
-                          total: total,
-                          hasInProgress: hasInProgress,
-                          size: 15,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          headline,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textHeightBehavior: _headerTextHeight,
-                          style: TextStyle(
-                            color: AppColors.textPrimary,
-                            fontSize: StepHeader.fontSize,
-                            fontWeight: FontWeight.w500,
-                            height: 1.15,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      ChatUnselectable(
-                        child: Text(
-                          '$done/$total',
-                          textScaler: TextScaler.noScaling,
-                          textHeightBehavior: _headerTextHeight,
-                          style: TextStyle(
-                            fontFamily: AppFonts.mono,
-                            fontFamilyFallback: AppFonts.monoFallbacks,
-                            fontSize: 11.5,
-                            height: 1.15,
-                            fontWeight: allDone
-                                ? FontWeight.w600
-                                : FontWeight.w500,
-                            color: allDone ? green : AppColors.textFaint,
-                          ),
-                        ),
-                      ),
-                      if (onToggle != null) ...[
-                        const SizedBox(width: 4),
-                        ChatUnselectable(
-                          child: AnimatedRotation(
-                            turns: expanded ? 0.5 : 0,
-                            duration: const Duration(milliseconds: 150),
-                            curve: Curves.easeOutCubic,
-                            child: Icon(
-                              Icons.keyboard_arrow_down_rounded,
-                              size: 16,
-                              color: hovered
-                                  ? AppColors.text
-                                  : AppColors.textMuted,
+    return Align(
+      alignment: Alignment.centerLeft,
+      widthFactor: 1.0,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: desiredWidth),
+        child: Container(
+          width: double.infinity,
+          margin: const EdgeInsets.only(top: 4, bottom: 6),
+          decoration: BoxDecoration(
+            color: AppColors.surface,
+            borderRadius: BorderRadius.circular(_radius),
+            border: Border.all(color: line),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              HoverBuilder(
+                cursor: onToggle == null
+                    ? MouseCursor.defer
+                    : SystemMouseCursors.click,
+                builder: (context, hovered) {
+                  final headerFill = hovered && onToggle != null
+                      ? AppColors.hover.withValues(
+                          alpha: AppColors.hover.a * 0.5,
+                        )
+                      : Colors.transparent;
+                  return GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onToggle,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 120),
+                      color: headerFill,
+                      padding: const EdgeInsets.fromLTRB(12, 9, 10, 9),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          ChatUnselectable(
+                            child: TodoProgressRing(
+                              done: done,
+                              total: total,
+                              hasInProgress: hasInProgress,
+                              size: 15,
                             ),
                           ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-          AnimatedSize(
-            duration: const Duration(milliseconds: 170),
-            curve: Curves.easeOutCubic,
-            alignment: Alignment.topCenter,
-            child: expanded
-                ? Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Divider(height: 1, thickness: 1, color: line),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 240),
-                        child: SingleChildScrollView(
-                          padding: const EdgeInsets.fromLTRB(12, 8, 12, 9),
-                          child: TodoNumberedList(todos: todos),
-                        ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              headline,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textHeightBehavior: _headerTextHeight,
+                              style: headerStyle,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          ChatUnselectable(
+                            child: Text(
+                              countText,
+                              textScaler: TextScaler.noScaling,
+                              textHeightBehavior: _headerTextHeight,
+                              style: countStyle,
+                            ),
+                          ),
+                          if (onToggle != null) ...[
+                            const SizedBox(width: 4),
+                            ChatUnselectable(
+                              child: AnimatedRotation(
+                                turns: expanded ? 0.5 : 0,
+                                duration: const Duration(milliseconds: 150),
+                                curve: Curves.easeOutCubic,
+                                child: Icon(
+                                  Icons.keyboard_arrow_down_rounded,
+                                  size: 16,
+                                  color: hovered
+                                      ? AppColors.text
+                                      : AppColors.textMuted,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
-                    ],
-                  )
-                : const SizedBox(width: double.infinity, height: 0),
+                    ),
+                  );
+                },
+              ),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 170),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: expanded
+                    ? Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Divider(height: 1, thickness: 1, color: line),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxHeight: 240),
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.fromLTRB(12, 8, 12, 9),
+                              child: TodoNumberedList(todos: todos),
+                            ),
+                          ),
+                        ],
+                      )
+                    : const SizedBox(width: double.infinity, height: 0),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
