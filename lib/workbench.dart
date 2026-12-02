@@ -165,6 +165,9 @@ import 'workspace/new_chat_folder_bar.dart';
 import 'workspace/open_in_editor_button.dart';
 import 'workspace/pin_window_button.dart';
 import 'workspace/project_workspace.dart' show ProjectWorkspace;
+import 'workspace/temp_folder_stub.dart'
+    if (dart.library.io) 'workspace/temp_folder_io.dart'
+    show tempFolderRoots;
 import 'workspace/title_bar_double_click.dart';
 import 'workspace/window_controls.dart';
 import 'workspace/window_header/window_header.dart';
@@ -4653,23 +4656,31 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     );
   }
 
-  /// Managed folders on [location]'s host whose images may render inline in
-  /// chat messages even when created by a shell command rather than a tracked
-  /// file tool (Antigravity's `brain/` artifact directory and BaoCode's
-  /// `images/` directory).
+  /// Managed and temporary folders on [location]'s host whose images may render
+  /// inline in chat messages even when created by a shell command or CLI tool
+  /// rather than a tracked file tool (Antigravity's `brain/` artifact
+  /// directory, BaoCode's `images/` directory, and the OS temp directories).
   static List<String> _shownImageRoots(String location, p.Context paths) {
     final host = ProjectHost.of(location);
     if (host is LocalHost) {
       return [
         if (agyLocalBrainDir() case final brain? when brain.isNotEmpty) brain,
         DataDirectory.current.imagesDir,
+        ...tempFolderRoots,
       ];
     }
     final dataDir = host.dataDir;
-    if (dataDir == null || dataDir.isEmpty) return const [];
     return [
-      paths.join(dataDir, 'antigravity', 'home', 'antigravity-cli', 'brain'),
-      paths.join(dataDir, 'images'),
+      if (dataDir != null && dataDir.isNotEmpty) ...[
+        paths.join(dataDir, 'antigravity', 'home', 'antigravity-cli', 'brain'),
+        paths.join(dataDir, 'images'),
+      ],
+      if (paths.style == p.Style.posix) ...[
+        '/tmp',
+        '/private/tmp',
+        '/var/tmp',
+        '/private/var/folders',
+      ],
     ];
   }
 

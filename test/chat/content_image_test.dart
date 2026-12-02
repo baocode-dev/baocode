@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:baocode/base/step_clock.dart';
@@ -17,9 +18,11 @@ import 'package:baocode/chat/widgets/tool_call_row.dart';
 import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/workspace/temp_folder_io.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 // A 1×1 PNG.
 const _pixel =
@@ -644,77 +647,19 @@ void main() {
       },
     );
 
-    testWidgets(
-      'reloads a cached image when its file stamp changes on disk',
-      (tester) async {
-        final v1 = (await tester.runAsync(() => _png(100, 50)))!;
-        final v2 = (await tester.runAsync(() => _png(200, 50)))!;
-        var version = 1;
-        var reads = 0;
-        Future<Uint8List> readBytes(String path) async {
-          reads++;
-          return version == 1 ? v1 : v2;
-        }
-
-        Future<Object?> stamp(String path) async => version;
-
-        final existence = FileExistence((_) async => true);
-        addTearDown(existence.dispose);
-        Future<void> mount(Key key) async {
-          await tester.pumpWidget(
-            MaterialApp(
-              theme: buildAppTheme(),
-              home: Scaffold(
-                body: FileOpenScope(
-                  root: '/p',
-                  onOpen: (_) {},
-                  existence: existence,
-                  readBytes: readBytes,
-                  fileStamp: stamp,
-                  child: MarkdownView(key: key, '![shot](shots/same.png)'),
-                ),
-              ),
-            ),
-          );
-          await _decode(tester);
-          await _decode(tester);
-        }
-
-        await mount(const ValueKey('first'));
-        expect(reads, 1);
-        expect(
-          tester.widget<ContentImage>(find.byType(ContentImage)).image.bytes,
-          v1,
-        );
-
-        // Same stamp: reuses cache without re-reading.
-        await mount(const ValueKey('second'));
-        expect(reads, 1);
-        expect(
-          tester.widget<ContentImage>(find.byType(ContentImage)).image.bytes,
-          v1,
-        );
-
-        // Overwritten on disk: detects new stamp and reloads v2.
-        version = 2;
-        await mount(const ValueKey('third'));
-        expect(reads, 2);
-        expect(
-          tester.widget<ContentImage>(find.byType(ContentImage)).image.bytes,
-          v2,
-        );
-      },
-    );
-
-    testWidgets('retries a previously failed image read instead of caching null', (
+    testWidgets('reloads a cached image when its file stamp changes on disk', (
       tester,
     ) async {
-      final bytes = base64Decode(_pixel);
-      var available = false;
+      final v1 = (await tester.runAsync(() => _png(100, 50)))!;
+      final v2 = (await tester.runAsync(() => _png(200, 50)))!;
+      var version = 1;
+      var reads = 0;
       Future<Uint8List> readBytes(String path) async {
-        if (!available) throw Exception('not ready yet');
-        return bytes;
+        reads++;
+        return version == 1 ? v1 : v2;
       }
+
+      Future<Object?> stamp(String path) async => version;
 
       final existence = FileExistence((_) async => true);
       addTearDown(existence.dispose);
@@ -728,7 +673,8 @@ void main() {
                 onOpen: (_) {},
                 existence: existence,
                 readBytes: readBytes,
-                child: MarkdownView(key: key, '![later](shots/later.png)'),
+                fileStamp: stamp,
+                child: MarkdownView(key: key, '![shot](shots/same.png)'),
               ),
             ),
           ),
@@ -737,13 +683,161 @@ void main() {
         await _decode(tester);
       }
 
-      await mount(const ValueKey('missing'));
-      expect(find.byType(ContentImage), findsNothing);
-      expect(find.text('[later]'), findsOneWidget);
+      await mount(const ValueKey('first'));
+      expect(reads, 1);
+      expect(
+        tester.widget<ContentImage>(find.byType(ContentImage)).image.bytes,
+        v1,
+      );
 
-      available = true;
-      await mount(const ValueKey('present'));
+      // Same stamp: reuses cache without re-reading.
+      await mount(const ValueKey('second'));
+      expect(reads, 1);
+      expect(
+        tester.widget<ContentImage>(find.byType(ContentImage)).image.bytes,
+        v1,
+      );
+
+      // Overwritten on disk: detects new stamp and reloads v2.
+      version = 2;
+      await mount(const ValueKey('third'));
+      expect(reads, 2);
+      expect(
+        tester.widget<ContentImage>(find.byType(ContentImage)).image.bytes,
+        v2,
+      );
+    });
+
+    testWidgets(
+      'retries a previously failed image read instead of caching null',
+      (tester) async {
+        final bytes = base64Decode(_pixel);
+        var available = false;
+        Future<Uint8List> readBytes(String path) async {
+          if (!available) throw Exception('not ready yet');
+          return bytes;
+        }
+
+        final existence = FileExistence((_) async => true);
+        addTearDown(existence.dispose);
+        Future<void> mount(Key key) async {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: buildAppTheme(),
+              home: Scaffold(
+                body: FileOpenScope(
+                  root: '/p',
+                  onOpen: (_) {},
+                  existence: existence,
+                  readBytes: readBytes,
+                  child: MarkdownView(key: key, '![later](shots/later.png)'),
+                ),
+              ),
+            ),
+          );
+          await _decode(tester);
+          await _decode(tester);
+        }
+
+        await mount(const ValueKey('missing'));
+        expect(find.byType(ContentImage), findsNothing);
+        expect(find.text('[later]'), findsOneWidget);
+
+        available = true;
+        await mount(const ValueKey('present'));
+        expect(find.byType(ContentImage), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Windows temp directory image with forward slashes renders inline',
+      (tester) async {
+        final readPaths = <String>[];
+        final bytes = base64Decode(_pixel);
+        final existence = FileExistence((_) async => true);
+        addTearDown(existence.dispose);
+        const tempRoot = r'C:\Users\XPENG_USER\AppData\Local\Temp';
+        const message =
+            '飞书 CLI 的登录已过期，请扫码：\n\n'
+            '![飞书授权二维码](C:/Users/XPENG_USER/AppData/Local/Temp/locany-feishu-6ZLip26s/feishu-qr.png)';
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: FileOpenScope(
+                root: r'D:\work\proj',
+                paths: p.windows,
+                onOpen: (_) {},
+                existence: existence,
+                shownRoots: const [tempRoot],
+                readBytes: (path) async {
+                  readPaths.add(path);
+                  return bytes;
+                },
+                child: SingleChildScrollView(child: MarkdownView(message)),
+              ),
+            ),
+          ),
+        );
+        await _decode(tester);
+        await _decode(tester);
+        expect(readPaths, [
+          r'C:\Users\XPENG_USER\AppData\Local\Temp\locany-feishu-6ZLip26s\feishu-qr.png',
+        ]);
+        expect(find.byType(ContentImage), findsOneWidget);
+      },
+    );
+
+    testWidgets('system temp image renders inline through tempFolderRoots', (
+      tester,
+    ) async {
+      final tempImage = p.join(
+        Directory.systemTemp.path,
+        'locany-feishu-test',
+        'feishu-qr.png',
+      );
+      await pump(tester, '![飞书授权二维码]($tempImage)', shownRoots: tempFolderRoots);
+      expect(read, [p.normalize(tempImage)]);
       expect(find.byType(ContentImage), findsOneWidget);
     });
+
+    testWidgets(
+      'seen images match tilde and Git Bash Windows paths in resolveShown',
+      (tester) async {
+        final readPaths = <String>[];
+        final bytes = base64Decode(_pixel);
+        final existence = FileExistence((_) async => true);
+        addTearDown(existence.dispose);
+        const target = r'C:\Users\XPENG_USER\Desktop\qr.png';
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: FileOpenScope(
+                root: r'D:\work\proj',
+                paths: p.windows,
+                home: r'C:\Users\XPENG_USER',
+                onOpen: (_) {},
+                existence: existence,
+                seen: const [target],
+                readBytes: (path) async {
+                  readPaths.add(path);
+                  return bytes;
+                },
+                child: SingleChildScrollView(
+                  child: MarkdownView(
+                    '![a](~/Desktop/qr.png)\n\n![b](/c/Users/XPENG_USER/Desktop/qr.png)',
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await _decode(tester);
+        await _decode(tester);
+        expect(readPaths, [target]);
+        expect(find.byType(ContentImage), findsNWidgets(2));
+      },
+    );
   });
 }
