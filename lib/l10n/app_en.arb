@@ -1428,6 +1428,9 @@
     }
   },
   "todoAllDone": "All done",
+  "todoBoardDismiss": "Dismiss",
+  "todoBoardExpand": "Show the plan",
+  "todoBoardCollapse": "Hide the plan",
   "todoNone": "List empty",
   "todoAdded": "Added todo",
   "todoStarted": "Started todo",

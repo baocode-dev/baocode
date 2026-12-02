@@ -19,168 +19,6 @@ void main() {
   });
 
   testWidgets(
-    'latest todo renders as unified numbered TodoStepCard and toggles cleanly',
-    (tester) async {
-      final todos = [
-        {
-          'content': 'Inspect PR 1440 and translator code',
-          'status': 'completed',
-        },
-        {
-          'content': 'Implement fix in translator and proxy',
-          'status': 'completed',
-        },
-        {'content': 'Run related tests and format', 'status': 'in_progress'},
-        {'content': 'Push PR and explain rationale', 'status': 'pending'},
-      ];
-
-      var expanded = true;
-      await tester.pumpWidget(
-        StatefulBuilder(
-          builder: (context, setState) => MaterialApp(
-            theme: buildAppTheme(),
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            locale: const Locale('zh'),
-            home: Scaffold(
-              body: ToolCallRow(
-                kind: ToolKind.todo,
-                tool: 'TodoWrite',
-                target: 'Run related tests and format',
-                input: {'todos': todos},
-                output: 'Todos updated',
-                expanded: expanded,
-                latestTodo: true,
-                onToggle: () => setState(() => expanded = !expanded),
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.byType(TodoStepCard), findsOneWidget);
-      expect(find.byType(TodoProgressRing), findsOneWidget);
-      expect(find.text('2/4'), findsOneWidget);
-      expect(find.text('01'), findsOneWidget);
-      expect(find.text('02'), findsOneWidget);
-      expect(find.text('03'), findsOneWidget);
-      expect(find.text('04'), findsOneWidget);
-      expect(find.text('Inspect PR 1440 and translator code'), findsOneWidget);
-      expect(find.text('Push PR and explain rationale'), findsOneWidget);
-
-      // Tap card header to collapse.
-      await tester.tap(find.text('2/4'));
-      await tester.pumpAndSettle();
-      expect(find.text('01'), findsNothing);
-      expect(find.text('Push PR and explain rationale'), findsNothing);
-      expect(find.text('Run related tests and format'), findsOneWidget);
-
-      // Tap again to expand back.
-      await tester.tap(find.text('2/4'));
-      await tester.pumpAndSettle();
-      expect(find.text('04'), findsOneWidget);
-    },
-  );
-
-  testWidgets(
-    'TodoStepCard hugs content up to maxWidth 560, stays stable when toggled, '
-    'and shrinks inside narrow columns',
-    (tester) async {
-      Finder cardContainer() => find
-          .descendant(
-            of: find.byType(TodoStepCard),
-            matching: find.byType(Container),
-          )
-          .first;
-
-      Widget wrap(Widget child, {double width = 1040}) => MaterialApp(
-        theme: buildAppTheme(),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        locale: const Locale('zh'),
-        home: Scaffold(
-          body: Align(
-            alignment: Alignment.topLeft,
-            child: SizedBox(
-              width: width,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [child],
-              ),
-            ),
-          ),
-        ),
-      );
-
-      // 1. Short items hug content (between minWidth and maxWidth) and keep
-      // the exact same width when collapsed.
-      var expanded = true;
-      await tester.pumpWidget(
-        StatefulBuilder(
-          builder: (context, setState) => wrap(
-            TodoStepCard(
-              todos: const [
-                (content: '删除重复的 Issue #1499', status: 'completed'),
-                (content: '标记 #1500 并准备收录分支', status: 'completed'),
-                (content: '提交 PR 合并并回复 #1500', status: 'completed'),
-              ],
-              expanded: expanded,
-              onToggle: () => setState(() => expanded = !expanded),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      final expandedWidth = tester.getSize(cardContainer()).width;
-      expect(expandedWidth, greaterThanOrEqualTo(TodoStepCard.minWidth));
-      expect(expandedWidth, lessThan(TodoStepCard.maxWidth));
-
-      await tester.tap(find.text('3/3'));
-      await tester.pumpAndSettle();
-      expect(tester.getSize(cardContainer()).width, expandedWidth);
-
-      // 2. Very long items cap cleanly at TodoStepCard.maxWidth (560).
-      await tester.pumpWidget(
-        wrap(
-          TodoStepCard(
-            todos: const [
-              (
-                content: '这是一条非常非常长的待办条目，用来验证卡片宽度会被稳稳限制在五百六十像素上限以内而不会把整个宽屏撑爆',
-                status: 'in_progress',
-              ),
-            ],
-            expanded: true,
-            onToggle: () {},
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(tester.getSize(cardContainer()).width, TodoStepCard.maxWidth);
-
-      // 3. Narrow column (< maxWidth) shrinks card to fit available width.
-      await tester.pumpWidget(
-        wrap(
-          TodoStepCard(
-            todos: const [
-              (
-                content: '这是一条非常非常长的待办条目，用来验证卡片宽度在窄列里能自然收窄不溢出',
-                status: 'in_progress',
-              ),
-            ],
-            expanded: true,
-            onToggle: () {},
-          ),
-          width: 360,
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(tester.getSize(cardContainer()).width, 360);
-    },
-  );
-
-  testWidgets(
     'historical todo renders as ultra-light TodoMilestoneRow without prefix '
     'and expands to numbered snapshot on tap',
     (tester) async {
@@ -206,7 +44,6 @@ void main() {
                 input: {'todos': todos},
                 output: 'Todos updated',
                 expanded: expanded,
-                latestTodo: false,
                 historicalTodo: true,
                 onToggle: () => setState(() => expanded = !expanded),
               ),
@@ -216,7 +53,6 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byType(TodoStepCard), findsNothing);
       expect(find.byType(TodoMilestoneRow), findsOneWidget);
       expect(find.textContaining('待办', findRichText: true), findsNothing);
       expect(find.text('run related tests'), findsOneWidget);
@@ -231,17 +67,14 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(TodoNumberedList), findsOneWidget);
-      expect(find.text('01'), findsOneWidget);
-      expect(find.text('02'), findsOneWidget);
-      expect(find.text('03'), findsOneWidget);
+      // A mark and a line each: no numbers.
+      expect(find.text('01'), findsNothing);
       expect(find.text('修复行内代码'), findsOneWidget);
     },
   );
 
-  testWidgets('standalone non-latest todo keeps StepHeader with progress ring '
-      'and expands to numbered list without header height shift', (
-    tester,
-  ) async {
+  testWidgets('a todo step keeps StepHeader with progress ring '
+      'and expands to its list without header height shift', (tester) async {
     final todos = [
       {'content': '修复行内代码', 'status': 'completed'},
       {'content': 'run related tests', 'status': 'in_progress'},
@@ -261,7 +94,6 @@ void main() {
           input: {'todos': todos},
           output: 'Todos updated',
           expanded: expanded,
-          latestTodo: false,
           onToggle: () {},
         ),
       ),
@@ -270,7 +102,6 @@ void main() {
     await tester.pumpWidget(buildRow(expanded: false));
     await tester.pumpAndSettle();
 
-    expect(find.byType(TodoStepCard), findsNothing);
     expect(find.byType(StepHeader), findsOneWidget);
     expect(find.byType(TodoProgressRing), findsOneWidget);
     expect(find.textContaining('待办 1/3', findRichText: true), findsOneWidget);
@@ -284,9 +115,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(TodoNumberedList), findsOneWidget);
-    expect(find.text('01'), findsOneWidget);
-    expect(find.text('02'), findsOneWidget);
-    expect(find.text('03'), findsOneWidget);
+    expect(find.text('01'), findsNothing);
     expect(find.text('修复行内代码'), findsOneWidget);
     expect(
       tester.getSize(find.byType(StepHeader)).height,
@@ -307,19 +136,17 @@ void main() {
             kind: ToolKind.todo,
             tool: 'TaskCreate',
             target: 'Ship release',
-            latestTodo: true,
           ),
         ),
       ),
     );
 
-    expect(find.byType(TodoStepCard), findsNothing);
     expect(find.byType(TodoProgressRing), findsNothing);
     expect(find.byIcon(Icons.checklist_rounded), findsOneWidget);
   });
 
-  test('StepFolds keeps only the latest todo per turn visible and hides '
-      'earlier snapshots in the same turn', () {
+  test('StepFolds shows the latest todo per turn as a step and the '
+      'earlier snapshots in the same turn as light milestones', () {
     ToolCallItem makeTodo(int done) => ToolCallItem(
       kind: ToolKind.todo,
       tool: 'TodoWrite',
@@ -352,11 +179,6 @@ void main() {
     ];
 
     final folds = StepFolds.of(items.length, (i) => items[i], live: true);
-    expect(folds.isLatestTodo(2), isFalse);
-    expect(folds.isLatestTodo(4), isTrue);
-    expect(folds.isLatestTodo(6), isFalse);
-    expect(folds.isLatestTodo(9), isTrue);
-
     expect(folds.isSupersededTodo(2), isTrue);
     expect(folds.isSupersededTodo(4), isFalse);
     expect(folds.isSupersededTodo(6), isTrue);

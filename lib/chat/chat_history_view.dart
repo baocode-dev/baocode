@@ -1374,12 +1374,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     super.dispose();
   }
 
-  /// Open as the user left it; else the latest todo card of each turn opens by
-  /// default while earlier todo calls collapse back to milestones, and other
-  /// items follow [defaultExpanded] (steadied for streaming thoughts).
+  /// Open as the user left it; else items follow [defaultExpanded] (steadied
+  /// for streaming thoughts).
   bool _isExpanded(int index) {
     if (_expanded[index] case final open?) return open;
-    if (_folds.isLatestTodo(index)) return true;
     final item = _shownAt(index);
     final open = defaultExpanded(item);
     if (!_isLive(index) || item is! ThinkingItem) return open;
@@ -3930,7 +3928,6 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         key: item is LiveStatusItem ? _statusKey : ValueKey(index),
         item: item,
         expanded: _isExpanded(index),
-        latestTodo: _folds.isLatestTodo(index),
         historicalTodo: _folds.isSupersededTodo(index),
         onToggle: () => _toggle(index),
         onEdit: item is UserMessageItem && item.fromAgent == null

@@ -2414,6 +2414,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get todoAllDone => '全部完成';
 
   @override
+  String get todoBoardDismiss => '关闭';
+
+  @override
+  String get todoBoardExpand => '展开计划';
+
+  @override
+  String get todoBoardCollapse => '收起计划';
+
+  @override
   String get todoNone => '列表为空';
 
   @override

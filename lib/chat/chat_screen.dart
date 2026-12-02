@@ -57,11 +57,13 @@ import 'panels/limit_reset_panel.dart';
 import 'panels/context_usage_panel.dart';
 import 'panels/goal_panel.dart';
 import 'panels/queue_panel.dart';
+import 'panels/todo_panel.dart';
 import 'panels/reply_suggestion_bar.dart';
 import 'panels/reset_credits_hint.dart';
 import 'side_panel/file_link.dart';
 import 'side_panel/file_open.dart';
 import 'stop_confirmation.dart';
+import 'todo_board.dart';
 import 'widgets/agent_step.dart';
 import 'widgets/chat_minimap.dart';
 import 'widgets/code_citation.dart';
@@ -1838,6 +1840,14 @@ class _ChatScreenState extends State<ChatScreen>
             ),
             _ => null,
           },
+        ),
+        // The agent's plan, where it stands: one line, opening to the list.
+        TodoDock(
+          board: todoBoardOf(
+            _session.itemCount,
+            _session.itemAt,
+            running: _session.isStreaming,
+          ),
         ),
         _activityStrip(),
         ChatComposer(

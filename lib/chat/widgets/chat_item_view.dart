@@ -29,7 +29,6 @@ class ChatItemView extends StatelessWidget {
     super.key,
     required this.item,
     this.expanded = false,
-    this.latestTodo = false,
     this.historicalTodo = false,
     this.onToggle,
     this.onEdit,
@@ -41,10 +40,6 @@ class ChatItemView extends StatelessWidget {
 
   final ChatItem item;
   final bool expanded;
-
-  /// Whether this item is the latest todo-list call of its turn (rendered as
-  /// the numbered task card).
-  final bool latestTodo;
 
   /// Whether this item is an earlier todo-list snapshot superseded by a newer
   /// one in the same turn (rendered as an ultra-light milestone row without
@@ -145,7 +140,6 @@ class ChatItemView extends StatelessWidget {
           images: images,
           imageFiles: imageFiles,
           expanded: expanded,
-          latestTodo: latestTodo,
           historicalTodo: historicalTodo,
           onToggle: onToggle,
           onSetGoal: onSetGoal,

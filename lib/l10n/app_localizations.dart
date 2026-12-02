@@ -4430,6 +4430,24 @@ abstract class AppLocalizations {
   /// **'All done'**
   String get todoAllDone;
 
+  /// No description provided for @todoBoardDismiss.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss'**
+  String get todoBoardDismiss;
+
+  /// No description provided for @todoBoardExpand.
+  ///
+  /// In en, this message translates to:
+  /// **'Show the plan'**
+  String get todoBoardExpand;
+
+  /// No description provided for @todoBoardCollapse.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide the plan'**
+  String get todoBoardCollapse;
+
   /// No description provided for @todoNone.
   ///
   /// In en, this message translates to:

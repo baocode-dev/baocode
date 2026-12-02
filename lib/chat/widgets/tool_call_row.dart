@@ -23,7 +23,6 @@ export 'todo_step_icons.dart'
         TodoMilestoneRow,
         TodoNumberedList,
         TodoProgressRing,
-        TodoStepCard,
         TodoStepLeading,
         todoInitial;
 
@@ -65,7 +64,6 @@ class ToolCallRow extends StatelessWidget {
     this.images = const [],
     this.imageFiles = const [],
     this.expanded = false,
-    this.latestTodo = false,
     this.historicalTodo = false,
     this.onToggle,
     this.onSetGoal,
@@ -97,13 +95,10 @@ class ToolCallRow extends StatelessWidget {
       : chatImagesOf(images, imageFilesOf(kind, path, imageFiles));
   final bool expanded;
 
-  /// Whether this is the latest todo-list call of its turn: renders as the
-  /// unified numbered task card ([TodoStepCard]).
-  final bool latestTodo;
-
   /// Whether this is an earlier todo-list snapshot superseded by a newer one
   /// in the same turn: renders as an ultra-light [TodoMilestoneRow] without
-  /// the `Todos x/y` prefix.
+  /// the `Todos x/y` prefix. The latest is a step like any other: the plan
+  /// itself is docked over the composer (see `TodoDock`).
   final bool historicalTodo;
   final VoidCallback? onToggle;
 
@@ -178,14 +173,6 @@ class ToolCallRow extends StatelessWidget {
   Widget build(BuildContext context) {
     if (kind == ToolKind.todo) {
       if (_todos case final todos?) {
-        if (latestTodo) {
-          return TodoStepCard(
-            todos: todos,
-            expanded: expanded,
-            target: target,
-            onToggle: onToggle,
-          );
-        }
         if (historicalTodo) {
           return TodoMilestoneRow(
             todos: todos,
