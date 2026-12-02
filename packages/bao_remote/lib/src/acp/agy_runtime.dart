@@ -100,8 +100,8 @@ class AgyCredentialSyncResult {
 
 /// Masks an email address for UI notices (e.g. `alice.smith@gmail.com` ->
 /// `al***th@gmail.com`, `bob@gmail.com` -> `b***@gmail.com`).
-String maskAgyAccount(String account) {
-  final trimmed = account.trim();
+String maskEmail(String email) {
+  final trimmed = email.trim();
   final at = trimmed.indexOf('@');
   if (at <= 0 || at >= trimmed.length - 1) return trimmed;
   final local = trimmed.substring(0, at);

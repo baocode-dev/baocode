@@ -2119,7 +2119,7 @@ class AgyTransportCore {
       final account = result.account?.trim();
       final masked = (account == null || account.isEmpty)
           ? null
-          : maskAgyAccount(account);
+          : maskEmail(account);
       final entry = _store.append({
         'type': 'system',
         'subtype': 'account_switch',
