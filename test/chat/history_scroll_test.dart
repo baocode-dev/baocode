@@ -9,6 +9,7 @@ import 'package:baocode/chat/composer/composer_draft.dart';
 import 'package:baocode/chat/reply_scroll.dart';
 import 'package:baocode/chat/widgets/command_step.dart';
 import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/theme/pixel_snapped_text_scaler.dart';
 
 /// A conversation held in a list, changed by hand.
 class _Feed extends ChangeNotifier implements ChatFeed {
@@ -564,4 +565,48 @@ void main() {
 
     expect(_position(tester).pixels, pixels);
   });
+
+  testWidgets(
+    'under Windows zoom, streaming bottom-anchor snaps to whole device pixels',
+    (tester) async {
+      const dpr = 0.9;
+      tester.view.physicalSize = const Size(1000, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final items = <ChatItem>[
+        ..._turn(0),
+        UserMessageItem(text: 'Streaming turn'),
+        AssistantTextItem('Line 1'),
+      ];
+      final feed = _Feed(items, streaming: true);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(1000 / dpr, 700 / dpr),
+              devicePixelRatio: dpr,
+              textScaler: PixelSnappedTextScaler(TextScaler.noScaling, dpr),
+            ),
+            child: Scaffold(body: ChatHistoryView(feed: feed)),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      for (var line = 2; line <= 6; line++) {
+        feed.update([
+          ...items,
+          AssistantTextItem(
+            List.generate(line, (i) => 'Streamed line $i').join('\n\n'),
+          ),
+        ], streaming: true);
+        await tester.pump();
+        final pixels = _position(tester).pixels;
+        final physical = pixels * dpr;
+        expect(physical, closeTo(physical.roundToDouble(), 1e-6));
+      }
+    },
+  );
 }
