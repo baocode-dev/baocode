@@ -3,6 +3,7 @@ import 'package:bao_remote/client.dart'
 import 'package:flutter/material.dart';
 
 import '../chat/panels/health_banner.dart';
+import '../chat/panels/panel_card.dart' show DockRadius;
 import '../ide/ide_status_bar.dart';
 import '../kernel/claude_code/claude_install_progress.dart';
 import '../kernel/kernel_types.dart';
@@ -242,10 +243,10 @@ class _InstallCard extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Container(
-        padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 11),
         decoration: BoxDecoration(
           color: themeColors['editorWidget.background'],
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(DockRadius.interactive),
           border: Border.all(color: themeColors['editorWidget.border']),
         ),
         child: Column(

@@ -14,7 +14,7 @@ TodoBoard _board(TodoBoardPhase phase, [List<String>? statuses]) => TodoBoard([
     (content: 'Step ${i + 1}', status: status),
 ], phase);
 
-Widget _host(TodoBoard? board) => MaterialApp(
+Widget _host(TodoBoard? board, {Key? dockKey, Object? stateKey}) => MaterialApp(
   theme: buildAppTheme(),
   localizationsDelegates: AppLocalizations.localizationsDelegates,
   supportedLocales: AppLocalizations.supportedLocales,
@@ -22,7 +22,7 @@ Widget _host(TodoBoard? board) => MaterialApp(
   home: Scaffold(
     body: Align(
       alignment: Alignment.bottomCenter,
-      child: TodoDock(board: board),
+      child: TodoDock(key: dockKey, stateKey: stateKey, board: board),
     ),
   ),
 );
@@ -36,26 +36,27 @@ Future<void> _settle(WidgetTester tester) async {
 }
 
 void main() {
-  testWidgets('at work: expanded by default without numbers, and toggles '
-      'closed and open on tap', (tester) async {
+  testWidgets('at work: collapsed by default without numbers, and toggles '
+      'open and closed on tap', (tester) async {
     await tester.pumpWidget(_host(_board(TodoBoardPhase.working)));
     await _settle(tester);
 
     expect(find.text('待办 1/3  Step 2'), findsOneWidget);
     expect(find.byType(TodoProgressRing), findsWidgets);
-    expect(find.text('Step 1'), findsOneWidget);
-    expect(find.text('Step 3'), findsOneWidget);
+    expect(find.text('Step 1'), findsNothing);
+    expect(find.text('Step 3'), findsNothing);
     expect(find.text('01'), findsNothing);
     // No dismissing a plan at work.
     expect(find.byIcon(Icons.close), findsNothing);
 
     await tester.tap(find.text('待办 1/3  Step 2'));
     await _settle(tester);
-    expect(find.text('Step 1'), findsNothing);
+    expect(find.text('Step 1'), findsOneWidget);
+    expect(find.text('Step 3'), findsOneWidget);
 
     await tester.tap(find.text('待办 1/3  Step 2'));
     await _settle(tester);
-    expect(find.text('Step 1'), findsOneWidget);
+    expect(find.text('Step 1'), findsNothing);
   });
 
   testWidgets('completing a step celebrates in place then flips to the next', (
@@ -189,15 +190,51 @@ void main() {
     );
     await _settle(tester);
 
-    // Header shows the failed item rather than an empty bar, and list starts
-    // open with skipped/pending items visible.
+    // Header shows the failed item rather than an empty bar; tapping opens the
+    // list with skipped/pending items visible.
     expect(find.text('待办 2/4  Step 3'), findsOneWidget);
-    expect(find.text('Step 2'), findsOneWidget);
-    expect(find.text('Step 4'), findsOneWidget);
+    expect(find.text('Step 2'), findsNothing);
 
     await tester.tap(find.text('待办 2/4  Step 3'));
     await _settle(tester);
-    expect(find.text('Step 2'), findsNothing);
+    expect(find.text('Step 2'), findsOneWidget);
+    expect(find.text('Step 4'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('remembers open/collapsed state across conversation switches', (
+    tester,
+  ) async {
+    final sessionA = Object();
+    final sessionB = Object();
+    final boardA = _board(TodoBoardPhase.working);
+    final boardB = _board(TodoBoardPhase.working, ['in_progress', 'pending']);
+
+    await tester.pumpWidget(
+      _host(boardA, dockKey: ObjectKey(sessionA), stateKey: sessionA),
+    );
+    await _settle(tester);
+    expect(find.text('Step 1'), findsNothing);
+
+    // User expands todo in conversation A.
+    await tester.tap(find.text('待办 1/3  Step 2'));
+    await _settle(tester);
+    expect(find.text('Step 1'), findsOneWidget);
+
+    // Switch to conversation B (independent, starts collapsed).
+    await tester.pumpWidget(
+      _host(boardB, dockKey: ObjectKey(sessionB), stateKey: sessionB),
+    );
+    await _settle(tester);
+    expect(find.text('待办 0/2  Step 1'), findsOneWidget);
+    expect(find.text('Step 2'), findsNothing);
+
+    // Switch back to conversation A: stays expanded.
+    await tester.pumpWidget(
+      _host(boardA, dockKey: ObjectKey(sessionA), stateKey: sessionA),
+    );
+    await _settle(tester);
+    expect(find.text('待办 1/3  Step 2'), findsOneWidget);
+    expect(find.text('Step 1'), findsOneWidget);
   });
 }

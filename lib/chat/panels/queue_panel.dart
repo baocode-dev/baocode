@@ -8,6 +8,13 @@ import '../../theme/codicons.dart';
 import '../../theme/ui_zoom.dart';
 import '../chat_models.dart';
 import '../widgets/hover_builder.dart';
+import 'panel_card.dart' show DockRadius;
+
+/// Remembers which queued messages were expanded in each conversation across
+/// switches.
+final Expando<Set<String>> _rememberedQueueExpanded = Expando(
+  'queue panel expanded',
+);
 
 /// The messages sent while the agent works, docked above the composer
 /// until their turn: each to be clicked to preview in full, dragged into
@@ -21,6 +28,7 @@ class QueuePanel extends StatefulWidget {
     required this.onEdit,
     required this.onSendNow,
     required this.onRemove,
+    this.stateKey,
   });
 
   /// With their ids, the next first.
@@ -32,6 +40,9 @@ class QueuePanel extends StatefulWidget {
   final ValueChanged<String> onSendNow;
   final ValueChanged<String> onRemove;
 
+  /// Conversation object used to remember expanded items across switches.
+  final Object? stateKey;
+
   @override
   State<QueuePanel> createState() => _QueuePanelState();
 }
@@ -39,18 +50,49 @@ class QueuePanel extends StatefulWidget {
 class _QueuePanelState extends State<QueuePanel> {
   final Set<String> _expanded = {};
 
+  void _restoreExpanded() {
+    _expanded.clear();
+    if (widget.stateKey case final key?) {
+      final saved = _rememberedQueueExpanded[key];
+      if (saved != null && saved.isNotEmpty) {
+        final ids = {for (final (id, _) in widget.messages) id};
+        _expanded.addAll(saved.where(ids.contains));
+      }
+    }
+  }
+
+  void _saveExpanded() {
+    if (widget.stateKey case final key?) {
+      _rememberedQueueExpanded[key] = _expanded.isEmpty
+          ? null
+          : Set<String>.of(_expanded);
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _restoreExpanded();
+  }
+
   @override
   void didUpdateWidget(QueuePanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.stateKey, widget.stateKey)) {
+      _restoreExpanded();
+      return;
+    }
     if (_expanded.isNotEmpty) {
       final ids = {for (final (id, _) in widget.messages) id};
       _expanded.removeWhere((id) => !ids.contains(id));
+      _saveExpanded();
     }
   }
 
   void _toggle(String id) {
     setState(() {
       if (!_expanded.remove(id)) _expanded.add(id);
+      _saveExpanded();
     });
   }
 
@@ -61,79 +103,83 @@ class _QueuePanelState extends State<QueuePanel> {
     // UiZoom.zoomed multiplies the media ratio by the window's UI scale.
     final viewRatio = View.of(context).devicePixelRatio;
     final zoom = MediaQuery.devicePixelRatioOf(context) / viewRatio;
+    final borderRadius = BorderRadius.circular(DockRadius.card);
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
         color: AppColors.bubbleFill,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: borderRadius,
         border: Border.all(color: AppColors.bubbleBorder()),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 6, 10, 2),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.schedule_rounded,
-                  size: 13,
-                  color: AppColors.textMuted,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  l10n.queuedMessages(messages.length),
-                  style: TextStyle(
+      child: ClipRRect(
+        borderRadius: borderRadius,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 7, 12, 3),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.schedule_rounded,
+                    size: 13,
                     color: AppColors.textMuted,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
                   ),
-                ),
-              ],
-            ),
-          ),
-          _QueueViewport(
-            zoom: zoom,
-            maxHeight: _expanded.isEmpty ? 150 : 280,
-            child: ReorderableListView(
-              shrinkWrap: true,
-              padding: const EdgeInsets.fromLTRB(4, 0, 4, 4) * zoom,
-              buildDefaultDragHandles: false,
-              proxyDecorator: (child, index, animation) {
-                final proxy = Material(
-                  color: AppColors.surface,
-                  elevation: 3,
-                  borderRadius: BorderRadius.circular(5 * zoom),
-                  child: child,
-                );
-                return zoom == 1
-                    ? proxy
-                    : ExcludeSemantics(
-                        child: _QueueDragProxy(zoom: zoom, child: proxy),
-                      );
-              },
-              // The index given is where it goes, the one it came from
-              // already taken out.
-              onReorderItem: (oldIndex, newIndex) =>
-                  widget.onMove(messages[oldIndex].$1, newIndex),
-              children: [
-                for (var i = 0; i < messages.length; i++)
-                  _QueuedRow(
-                    key: ValueKey(messages[i].$1),
-                    index: i,
-                    zoom: zoom,
-                    message: messages[i].$2,
-                    expanded: _expanded.contains(messages[i].$1),
-                    onToggle: () => _toggle(messages[i].$1),
-                    onEdit: () => widget.onEdit(messages[i].$1),
-                    onSendNow: () => widget.onSendNow(messages[i].$1),
-                    onRemove: () => widget.onRemove(messages[i].$1),
+                  const SizedBox(width: 6),
+                  Text(
+                    l10n.queuedMessages(messages.length),
+                    style: TextStyle(
+                      color: AppColors.textMuted,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
+            _QueueViewport(
+              zoom: zoom,
+              maxHeight: _expanded.isEmpty ? 150 : 280,
+              child: ReorderableListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(5, 0, 5, 5) * zoom,
+                buildDefaultDragHandles: false,
+                proxyDecorator: (child, index, animation) {
+                  final proxy = Material(
+                    color: AppColors.surface,
+                    elevation: 3,
+                    borderRadius: BorderRadius.circular(8 * zoom),
+                    child: child,
+                  );
+                  return zoom == 1
+                      ? proxy
+                      : ExcludeSemantics(
+                          child: _QueueDragProxy(zoom: zoom, child: proxy),
+                        );
+                },
+                // The index given is where it goes, the one it came from
+                // already taken out.
+                onReorderItem: (oldIndex, newIndex) =>
+                    widget.onMove(messages[oldIndex].$1, newIndex),
+                children: [
+                  for (var i = 0; i < messages.length; i++)
+                    _QueuedRow(
+                      key: ValueKey(messages[i].$1),
+                      index: i,
+                      zoom: zoom,
+                      message: messages[i].$2,
+                      expanded: _expanded.contains(messages[i].$1),
+                      onToggle: () => _toggle(messages[i].$1),
+                      onEdit: () => widget.onEdit(messages[i].$1),
+                      onSendNow: () => widget.onSendNow(messages[i].$1),
+                      onRemove: () => widget.onRemove(messages[i].$1),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -247,7 +293,7 @@ class _QueuedRow extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(4, 3, 4, 3),
           decoration: BoxDecoration(
             color: hovered || expanded ? AppColors.bubbleHover : null,
-            borderRadius: BorderRadius.circular(5),
+            borderRadius: BorderRadius.circular(8),
           ),
           child: Row(
             crossAxisAlignment: expanded

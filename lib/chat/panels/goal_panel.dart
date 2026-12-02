@@ -10,6 +10,7 @@ import '../../theme/workbench_theme.dart' show themeColors;
 import '../widgets/agent_step.dart';
 import '../widgets/hover_builder.dart';
 import '../widgets/shimmer_text.dart';
+import 'panel_card.dart' show DockBar, DockRadius;
 import '../../ide/ide_hover.dart';
 
 /// What the session's goal is up to, for [GoalPanel].
@@ -24,6 +25,9 @@ enum GoalActivity {
   waiting,
 }
 
+/// Remembers each conversation's goal panel open/collapsed state across switches.
+final Expando<bool> _rememberedGoalOpen = Expando('goal panel open');
+
 /// The goal the agent works toward (`/goal`), first above the composer:
 /// whether it is still being worked on, and, opened, all of it, why it is
 /// not met yet, and ways to edit or clear it.
@@ -35,6 +39,7 @@ class GoalPanel extends StatefulWidget {
     super.key,
     required this.goal,
     required this.activity,
+    this.stateKey,
     this.onSet,
     this.onClear,
     required this.onDismiss,
@@ -43,6 +48,9 @@ class GoalPanel extends StatefulWidget {
 
   final KernelGoal goal;
   final GoalActivity activity;
+
+  /// Conversation object used to retain open/collapsed state across switches.
+  final Object? stateKey;
 
   /// Sets the condition as the goal instead; null when it cannot be now.
   final ValueChanged<String>? onSet;
@@ -85,9 +93,27 @@ class _GoalPanelState extends State<GoalPanel> {
 
   static const _leave = Duration(milliseconds: 220);
 
+  bool _savedOpenFor(Object? key) =>
+      key == null ? false : (_rememberedGoalOpen[key] ?? false);
+
+  void _saveOpen(bool open) {
+    if (widget.stateKey case final key?) {
+      _rememberedGoalOpen[key] = open;
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _open = _savedOpenFor(widget.stateKey);
+  }
+
   @override
   void didUpdateWidget(GoalPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.stateKey, widget.stateKey)) {
+      _open = _savedOpenFor(widget.stateKey);
+    }
     if (widget.goal.condition != oldWidget.goal.condition ||
         widget.goal.setAt != oldWidget.goal.setAt) {
       _editing = false;
@@ -145,6 +171,7 @@ class _GoalPanelState extends State<GoalPanel> {
       // Read through, open: it stays until closed.
       if (!mounted || _open) return;
       setState(() => _leaving = true);
+      if (widget.stateKey case final key?) _rememberedGoalOpen[key] = null;
       Timer(_leave, () {
         if (mounted) widget.onDismiss();
       });
@@ -168,6 +195,7 @@ class _GoalPanelState extends State<GoalPanel> {
     );
     setState(() {
       _open = true;
+      _saveOpen(true);
       _editing = true;
       _confirmingClear = false;
     });
@@ -187,26 +215,36 @@ class _GoalPanelState extends State<GoalPanel> {
   @override
   Widget build(BuildContext context) {
     final goal = widget.goal;
+    final targetRadius = _open ? DockRadius.card : DockRadius.pill;
     return AnimatedSize(
       duration: _leave,
       curve: Curves.easeOutCubic,
       alignment: Alignment.bottomCenter,
       child: _leaving
           ? const SizedBox(width: double.infinity)
-          : Container(
-              margin: const EdgeInsets.symmetric(horizontal: 10),
-              decoration: BoxDecoration(
-                color: AppColors.bubbleFill,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: switch (goal.state) {
-                    GoalState.active
-                        when widget.activity == GoalActivity.working =>
-                      _amber.withValues(alpha: 0.55),
-                    _ => AppColors.bubbleBorder(),
-                  },
-                ),
-              ),
+          : TweenAnimationBuilder<double>(
+              tween: Tween<double>(end: targetRadius),
+              duration: DockRadius.morphDuration,
+              curve: Curves.easeOutCubic,
+              builder: (context, radius, content) {
+                final borderRadius = BorderRadius.circular(radius);
+                return Container(
+                  margin: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: AppColors.bubbleFill,
+                    borderRadius: borderRadius,
+                    border: Border.all(
+                      color: switch (goal.state) {
+                        GoalState.active
+                            when widget.activity == GoalActivity.working =>
+                          _amber.withValues(alpha: 0.55),
+                        _ => AppColors.bubbleBorder(),
+                      },
+                    ),
+                  ),
+                  child: ClipRRect(borderRadius: borderRadius, child: content),
+                );
+              },
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 mainAxisSize: MainAxisSize.min,
@@ -226,6 +264,7 @@ class _GoalPanelState extends State<GoalPanel> {
       onTap: () {
         setState(() {
           _open = !_open;
+          _saveOpen(_open);
           if (!_open) _confirmingClear = false;
         });
         // Closed after being read: a met one goes in a while still.
@@ -233,8 +272,10 @@ class _GoalPanelState extends State<GoalPanel> {
       },
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
+        child: Container(
+          height: DockBar.innerHeight,
+          padding: const EdgeInsets.fromLTRB(13, 0, 9, 0),
+          alignment: Alignment.centerLeft,
           child: Row(
             children: [
               Icon(
@@ -255,7 +296,7 @@ class _GoalPanelState extends State<GoalPanel> {
                 l10n.goalLabel,
                 style: TextStyle(
                   color: AppColors.text,
-                  fontSize: 12,
+                  fontSize: DockBar.fontSize,
                   fontWeight: FontWeight.w500,
                 ),
               ),
@@ -266,7 +307,10 @@ class _GoalPanelState extends State<GoalPanel> {
                   _open ? '' : goal.condition.replaceAll(RegExp(r'\s+'), ' '),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: AppColors.textMuted, fontSize: 12),
+                  style: TextStyle(
+                    color: AppColors.textMuted,
+                    fontSize: DockBar.fontSize,
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
@@ -298,7 +342,10 @@ class _GoalPanelState extends State<GoalPanel> {
   Widget _buildState(BuildContext context) {
     final l10n = context.l10n;
     final goal = widget.goal;
-    final style = TextStyle(color: AppColors.textMuted, fontSize: 12);
+    final style = TextStyle(
+      color: AppColors.textMuted,
+      fontSize: DockBar.fontSize,
+    );
     final state = switch (goal.state) {
       GoalState.met => Text(
         [
@@ -317,7 +364,7 @@ class _GoalPanelState extends State<GoalPanel> {
           l10n.goalWorking,
           ellipsis: false,
           padding: EdgeInsets.zero,
-          style: const TextStyle(fontSize: 12),
+          style: const TextStyle(fontSize: DockBar.fontSize),
         ),
         GoalActivity.needsYou => Text(
           l10n.goalNeedsYou,

@@ -691,7 +691,7 @@ void main() {
     final stop = tester.getRect(find.byIcon(Icons.stop_rounded));
     final strip = tester.getRect(find.byType(ActivityStrip));
     // The strip's margin and border, the row's margin and padding.
-    expect(stop.right, strip.right - (10 + 1 + 3 + 7));
+    expect(stop.right, strip.right - (10 + 1 + 3 + 10));
     final description = tester.getRect(find.text('比较三份飞机大战代码'));
     final detail = tester.getRect(find.text('· Read game.js'));
     expect(detail.left, greaterThan(description.right));
@@ -732,7 +732,7 @@ void main() {
       ),
     );
     final strip = tester.getRect(find.byType(ActivityStrip));
-    expect(keep.right, strip.right - (10 + 1 + 3 + 7));
+    expect(keep.right, strip.right - (10 + 1 + 3 + 10));
     expect(
       tester.getRect(find.text('-0')).right,
       lessThan(tester.getRect(find.text('Undo all')).left),
@@ -806,7 +806,7 @@ void main() {
     // Under a line counting them, shown.
     expect(find.text('10 background tasks running'), findsOneWidget);
     // That line and four rows, the strip's padding and its border.
-    expect(tester.getSize(find.byType(ActivityStrip)).height, 28 * 5 + 6 + 2);
+    expect(tester.getSize(find.byType(ActivityStrip)).height, 26 * 5 + 4 + 2);
     expect(find.text('task 0').hitTestable(), findsOneWidget);
     expect(find.text('task 9').hitTestable(), findsNothing);
 

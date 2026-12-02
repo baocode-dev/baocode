@@ -892,6 +892,7 @@ class _ChatScreenState extends State<ChatScreen>
             ),
           );
     return ActivityStrip(
+      stateKey: _session,
       tasks: tasks,
       changes: changes,
       handed: handed,
@@ -1604,6 +1605,7 @@ class _ChatScreenState extends State<ChatScreen>
                         _PanelSlot(
                           child: showHealthBanner
                               ? HealthBanner(
+                                  stateKey: _session,
                                   health: health,
                                   kernelName: _session.kernel.label,
                                   onRetry: _session.restart,
@@ -1661,6 +1663,7 @@ class _ChatScreenState extends State<ChatScreen>
                 child: switch (_session.pendingInteraction) {
                   final request? => InteractionPanel(
                     key: ObjectKey(request),
+                    stateKey: _session,
                     request: request,
                     onAnswer: _answer,
                   ),
@@ -1797,6 +1800,7 @@ class _ChatScreenState extends State<ChatScreen>
         // Right beneath suggestions and above all cards: the agent's live plan.
         TodoDock(
           key: ObjectKey(_session),
+          stateKey: _session,
           board: todoBoardOf(
             _session.itemCount,
             _session.itemAt,
@@ -1812,6 +1816,7 @@ class _ChatScreenState extends State<ChatScreen>
         _PanelSlot(
           child: switch (_session.goal) {
             final goal? => GoalPanel(
+              stateKey: _session,
               goal: goal,
               activity: switch (_session) {
                 ChatSession(pendingInteraction: _?) => GoalActivity.needsYou,
@@ -1841,6 +1846,7 @@ class _ChatScreenState extends State<ChatScreen>
         _PanelSlot(
           child: switch (_session.queued) {
             final queued when queued.isNotEmpty => QueuePanel(
+              stateKey: _session,
               messages: queued,
               onMove: _session.moveQueued,
               onEdit: (id) => unawaited(_session.editQueued(id)),

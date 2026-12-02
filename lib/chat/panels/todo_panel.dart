@@ -14,6 +14,12 @@ import '../widgets/todo_step_icons.dart'
     show AnimatedTodoDoneMark, todoDoneGreen;
 import '../widgets/tool_call_row.dart'
     show TodoItem, TodoProgressRing, todoOpenIcon;
+import 'panel_card.dart' show DockBar, DockRadius;
+
+/// Remembers each conversation's collapse choice while its live plan runs,
+/// so switching away to another conversation and back never re-expands a
+/// collapsed dock.
+final Expando<bool> _rememberedOpen = Expando('todo dock open');
 
 /// The agent's plan, docked over the composer only while the turn runs: one
 /// line of progress (a ring filling as items are done, the one in progress
@@ -22,10 +28,13 @@ import '../widgets/tool_call_row.dart'
 /// Once the turn ends [board] is null and the dock clears immediately. One
 /// that finishes mid-turn stays a moment, then fades out.
 class TodoDock extends StatefulWidget {
-  const TodoDock({super.key, required this.board});
+  const TodoDock({super.key, required this.board, this.stateKey});
 
   /// What the live turn holds; null when idle or no plan exists.
   final TodoBoard? board;
+
+  /// Conversation object to retain the open/collapsed state across switches.
+  final Object? stateKey;
 
   /// How long a finished plan stays while the turn wraps up.
   static const doneFor = Duration(seconds: 2);
@@ -35,7 +44,7 @@ class TodoDock extends StatefulWidget {
 }
 
 class _TodoDockState extends State<TodoDock> {
-  bool _open = true;
+  late bool _open;
 
   /// Whether the plan was seen at work since it last was not shown: a
   /// finished one seen only so is not worth the room.
@@ -48,22 +57,33 @@ class _TodoDockState extends State<TodoDock> {
   DateTime? _since;
   Timer? _tick;
 
+  bool _savedOpenFor(Object? key) =>
+      key == null ? false : (_rememberedOpen[key] ?? false);
+
   @override
   void initState() {
     super.initState();
-    _sync();
+    _open = _savedOpenFor(widget.stateKey);
+    _sync(hadBoard: false);
   }
 
   @override
   void didUpdateWidget(TodoDock oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _sync();
+    if (!identical(oldWidget.stateKey, widget.stateKey)) {
+      _open = _savedOpenFor(widget.stateKey);
+    }
+    _sync(
+      hadBoard:
+          identical(oldWidget.stateKey, widget.stateKey) &&
+          oldWidget.board != null,
+    );
   }
 
-  void _sync() {
+  void _sync({required bool hadBoard}) {
     final board = widget.board;
     if (board == null) {
-      _reset();
+      _reset(clearRemembered: hadBoard);
       return;
     }
     switch (board.phase) {
@@ -102,11 +122,25 @@ class _TodoDockState extends State<TodoDock> {
     _doneGone = false;
   }
 
-  void _reset() {
+  void _reset({required bool clearRemembered}) {
     _stopMotion();
     _stopDone();
     _sawWorking = false;
-    _open = true;
+    if (clearRemembered) {
+      if (widget.stateKey case final key?) {
+        _rememberedOpen[key] = null;
+      }
+      _open = false;
+    }
+  }
+
+  void _toggle() {
+    setState(() {
+      _open = !_open;
+      if (widget.stateKey case final key?) {
+        _rememberedOpen[key] = _open;
+      }
+    });
   }
 
   @override
@@ -157,7 +191,7 @@ class _TodoDockState extends State<TodoDock> {
                   board: board,
                   open: _open,
                   since: _since,
-                  onToggle: () => setState(() => _open = !_open),
+                  onToggle: _toggle,
                 ),
               ),
       ),
@@ -187,22 +221,17 @@ class _TodoBoardCard extends StatefulWidget {
 
 class _TodoBoardCardState extends State<_TodoBoardCard>
     with SingleTickerProviderStateMixin {
-  static const _headerHeight = 36.0;
-  static const _collapsedRadius = 18.0;
-  static const _expandedRadius = 12.0;
-  static const _iconLeft = 10.0;
-  static const _iconSize = 20.0;
-  static const _iconGap = 10.0;
+  static const _headerHeight = DockBar.innerHeight;
+  static const _collapsedRadius = DockRadius.pill;
+  static const _expandedRadius = DockRadius.card;
+  static const _iconLeft = 11.0;
+  static const _iconSize = 18.0;
+  static const _iconGap = 7.0;
   static const _textIndent = _iconLeft + _iconSize + _iconGap;
   static const _celebrateFor = Duration(milliseconds: 800);
   static const _titleStyle = TextStyle(
-    fontSize: 13,
+    fontSize: DockBar.fontSize,
     fontFeatures: [FontFeature.tabularFigures()],
-  );
-  static const _lineStrut = StrutStyle(
-    fontSize: 13,
-    height: 1.4,
-    forceStrutHeight: true,
   );
 
   late final AnimationController _expand = AnimationController(
@@ -413,13 +442,11 @@ class _TodoBoardCardState extends State<_TodoBoardCard>
                                               ellipsis: false,
                                               padding: EdgeInsets.zero,
                                               style: _titleStyle,
-                                              strutStyle: _lineStrut,
                                             )
                                           : Text(
                                               label,
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
-                                              strutStyle: _lineStrut,
                                               style: _titleStyle.copyWith(
                                                 color: celebrating != null
                                                     ? AppColors.text
@@ -559,7 +586,7 @@ class _Elapsed extends StatelessWidget {
         format(elapsed),
         style: TextStyle(
           color: AppColors.textFaint,
-          fontSize: 11.5,
+          fontSize: DockBar.fontSize,
           fontFeatures: const [FontFeature.tabularFigures()],
         ),
       ),

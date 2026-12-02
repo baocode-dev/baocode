@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import '../ide/ide_button.dart';
 import '../ide/ide_input.dart';
 import '../kernel/kernel_types.dart';
+import '../chat/panels/panel_card.dart' show DockRadius;
 import '../l10n/l10n.dart';
 import '../models/model_provider.dart';
 import '../models/model_providers.dart';
@@ -219,10 +220,10 @@ class _RemoteAgySetupCardState extends State<RemoteAgySetupCard> {
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
       decoration: BoxDecoration(
         color: AppColors.bubbleFill,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(DockRadius.interactive),
         border: Border.all(color: AppColors.borderStrong),
       ),
       child: Column(
