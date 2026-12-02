@@ -62,6 +62,7 @@ class IdeDocument {
        openError = null,
        label = null,
        readRevision = null,
+       _canTailRevision = false,
        diff = null,
        isMedia = false,
        view = null,
@@ -78,6 +79,7 @@ class IdeDocument {
       openError = null,
       label = null,
       readRevision = null,
+      _canTailRevision = false,
       diff = null,
       isMedia = false,
       view = null,
@@ -95,6 +97,7 @@ class IdeDocument {
       openError = null,
       label = null,
       readRevision = null,
+      _canTailRevision = false,
       diff = null,
       isMedia = true,
       isUntitled = false,
@@ -111,6 +114,7 @@ class IdeDocument {
        encodingGuessed = false,
        label = null,
        readRevision = null,
+       _canTailRevision = false,
        diff = null,
        isMedia = false,
        view = null,
@@ -119,15 +123,19 @@ class IdeDocument {
 
   /// [path]'s text at a revision (Git's), read-only, titled with [label]
   /// (`Deleted`, `Index`): VS Code's editor of a `git:` document.
+  /// Set [canTail] for live read-only sources (such as LSP logs or read-only
+  /// local files) that can be monitored with `tail -f`.
   IdeDocument.revision(
     this.path,
     String text, {
     required String this.label,
     required Future<String> Function() this.readRevision,
     this.encoding = TextEncodings.utf8Id,
+    bool canTail = false,
   }) : model = EditorDocumentModel(text),
        encodingGuessed = false,
        openError = null,
+       _canTailRevision = canTail,
        diff = null,
        isMedia = false,
        view = null,
@@ -148,6 +156,7 @@ class IdeDocument {
     this.encodingGuessed = false,
   }) : encoding = TextEncodings.normalizeId(encoding),
        openError = null,
+       _canTailRevision = false,
        isMedia = false,
        view = null,
        isUntitled = false,
@@ -162,6 +171,7 @@ class IdeDocument {
       openError = null,
       label = null,
       readRevision = null,
+      _canTailRevision = false,
       diff = null,
       isMedia = false,
       view = null,
@@ -177,6 +187,7 @@ class IdeDocument {
       openError = null,
       label = null,
       readRevision = null,
+      _canTailRevision = false,
       diff = null,
       isMedia = false,
       view = null,
@@ -193,6 +204,7 @@ class IdeDocument {
       openError = document.openError,
       label = document.label,
       readRevision = document.readRevision,
+      _canTailRevision = document._canTailRevision,
       diff = document.diff,
       isMedia = document.isMedia,
       view = document.view,
@@ -222,6 +234,9 @@ class IdeDocument {
   /// Reads the text again, where it is at a revision, not the file's: the
   /// document is then read-only.
   final Future<String> Function()? readRevision;
+
+  /// Whether a [readRevision] tab supports live tail (`tail -f`) polling.
+  final bool _canTailRevision;
 
   /// The original side, for a diff tab.
   final IdeDiffOriginal? diff;
@@ -261,9 +276,10 @@ class IdeDocument {
   bool get isFile =>
       readRevision == null && openError == null && !isMedia && !isUntitled;
 
-  /// Whether this document can be tailed (a real text file tab, not a diff
-  /// or revision).
-  bool get canTail => isFile && diff == null;
+  /// Whether this document can be tailed (a real text file tab, or a
+  /// read-only revision backed by a live source such as a log).
+  bool get canTail =>
+      diff == null && (isFile || (readRevision != null && _canTailRevision));
   bool get readOnly => readRevision != null || tailing;
 
   String get text => model.text;
@@ -1012,12 +1028,15 @@ class IdeWorkspace extends ChangeNotifier
 
   /// Opens [path]'s text at a revision, which [read] reads, read-only and
   /// titled with [label], or selects it. When [refresh] is true and the tab
-  /// is already open, [read] is called again to update its content.
+  /// is already open, [read] is called again to update its content. When
+  /// [canTail] is true, the tab supports live tail (`tail -f`) polling via
+  /// [read].
   Future<void> openRevision(
     String path, {
     required String label,
     required Future<String> Function() read,
     bool refresh = false,
+    bool canTail = false,
   }) async {
     if (_disposed) return;
     path = paths.normalize(paths.absolute(path));
@@ -1047,7 +1066,13 @@ class IdeWorkspace extends ChangeNotifier
       text = '';
     }
     _add(
-      IdeDocument.revision(path, text, label: label, readRevision: read),
+      IdeDocument.revision(
+        path,
+        text,
+        label: label,
+        readRevision: read,
+        canTail: canTail,
+      ),
       select: request == _selection,
     );
   }
@@ -1224,7 +1249,13 @@ class IdeWorkspace extends ChangeNotifier
     if (doc.tailing == tailing) return;
     doc.tailing = tailing;
     _syncTailPolling();
-    if (tailing) unawaited(reload([doc.path], local: doc.isLocal));
+    if (tailing) {
+      if (doc.readRevision != null) {
+        unawaited(_reloadRevisionDocs([doc]));
+      } else {
+        unawaited(reload([doc.path], local: doc.isLocal));
+      }
+    }
     notifyListeners();
   }
 
@@ -1300,6 +1331,28 @@ class IdeWorkspace extends ChangeNotifier
     }
   }
 
+  /// Re-reads the given revision documents (such as tailed LSP logs or
+  /// read-only local log files) and notifies listeners if any changed.
+  Future<void> _reloadRevisionDocs(Iterable<IdeDocument> docs) async {
+    var changed = false;
+    for (final doc in docs.toList()) {
+      final read = doc.readRevision;
+      if (read == null || _disposed || !_documents.contains(doc)) continue;
+      final String text;
+      try {
+        text = await read();
+      } catch (_) {
+        continue;
+      }
+      if (_disposed || !_documents.contains(doc)) continue;
+      if (text == doc.text) continue;
+      doc.text = text;
+      doc.savedText = text;
+      changed = true;
+    }
+    if (changed && !_disposed) notifyListeners();
+  }
+
   void _pollTailed() {
     if (_disposed || _tailReloading) return;
     final workspacePaths = [
@@ -1310,7 +1363,11 @@ class IdeWorkspace extends ChangeNotifier
       for (final doc in _documents)
         if (doc.tailing && doc.isFile && doc.isLocal) doc.path,
     ];
-    if (workspacePaths.isEmpty && localPaths.isEmpty) {
+    final revisionDocs = [
+      for (final doc in _documents)
+        if (doc.tailing && doc.readRevision != null) doc,
+    ];
+    if (workspacePaths.isEmpty && localPaths.isEmpty && revisionDocs.isEmpty) {
       _syncTailPolling();
       return;
     }
@@ -1319,6 +1376,7 @@ class IdeWorkspace extends ChangeNotifier
       Future.wait([
         if (workspacePaths.isNotEmpty) reload(workspacePaths),
         if (localPaths.isNotEmpty) reload(localPaths, local: true),
+        if (revisionDocs.isNotEmpty) _reloadRevisionDocs(revisionDocs),
       ]).whenComplete(() {
         _tailReloading = false;
       }),

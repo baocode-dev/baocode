@@ -120,6 +120,67 @@ void main() {
       expect(untitled.canTail, isFalse);
       workspace.setTailing(untitled, true);
       expect(untitled.tailing, isFalse);
+
+      // Static revisions (e.g. Git HEAD) cannot be tailed by default.
+      await workspace.openRevision(
+        _logPath,
+        label: 'HEAD',
+        read: () async => 'head snapshot',
+      );
+      final headDoc = workspace.active!;
+      expect(headDoc.canTail, isFalse);
+      expect(headDoc.readOnly, isTrue);
+      workspace.setTailing(headDoc, true);
+      expect(headDoc.tailing, isFalse);
+    });
+
+    test('tails read-only revisions opened with canTail: true via read()', () async {
+      var logText = '[status] Starting: Init...';
+      var reads = 0;
+      final workspace = IdeWorkspace(
+        _root,
+        files: _LogFiles({}),
+        watch: (_) => const Stream.empty(),
+        tailPollInterval: const Duration(milliseconds: 40),
+      );
+      addTearDown(workspace.dispose);
+
+      await workspace.openRevision(
+        inRoot('jdtls.log'),
+        label: 'LSP Log',
+        read: () async {
+          reads++;
+          return logText;
+        },
+        refresh: true,
+        canTail: true,
+      );
+      final doc = workspace.active!;
+      expect(doc.isFile, isFalse);
+      expect(doc.readOnly, isTrue);
+      expect(doc.canTail, isTrue);
+      expect(doc.tailing, isFalse);
+
+      // Enabling tail triggers immediate read and periodic polling via read().
+      logText = '$logText\n[status] Started: Ready';
+      workspace.setTailing(doc, true);
+      expect(doc.tailing, isTrue);
+      expect(doc.readOnly, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(doc.text, logText);
+
+      // Subsequent updates arrive via polling.
+      logText = '$logText\n[status] ServiceReady';
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(doc.text, logText);
+
+      // Stopping tail stops polling while keeping the revision read-only.
+      workspace.setTailing(doc, false);
+      expect(doc.tailing, isFalse);
+      expect(doc.readOnly, isTrue);
+      final readsAfterStop = reads;
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(reads, readsAfterStop);
     });
 
     test('polls tailed files even without directory watch events', () async {
@@ -324,6 +385,101 @@ void main() {
       expect(find.byType(IdeTailActionButton), findsNothing);
       expect(find.byIcon(Codicons.eye), findsNothing);
     });
+
+    testWidgets('read-only log revision shows tail menu, polls, and stays read-only', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(700, 360);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      var logText = _logLines(100);
+      final workspace = IdeWorkspace(
+        _root,
+        files: _LogFiles({}),
+        watch: (_) => const Stream.empty(),
+        tailPollInterval: const Duration(milliseconds: 50),
+      );
+      addTearDown(workspace.dispose);
+
+      await workspace.openRevision(
+        inRoot('jdtls.log'),
+        label: 'LSP Log',
+        read: () async => logText,
+        refresh: true,
+        canTail: true,
+      );
+
+      await tester.pumpWidget(
+        _localizedApp(
+          ListenableBuilder(
+            listenable: workspace,
+            builder: (context, _) {
+              final active = workspace.active!;
+              return Column(
+                children: [
+                  IdeTabBar(
+                    documents: workspace.documents,
+                    active: active,
+                    root: _root,
+                    onSelect: (doc) => workspace.select(doc.key),
+                    onClose: workspace.close,
+                    onAction: (_, _) {},
+                    onToggleTail: workspace.toggleTailing,
+                  ),
+                  Expanded(
+                    child: IdeEditor(
+                      workspace: workspace,
+                      active: active,
+                      nativeEditorEnabled: true,
+                      onError: (e) => fail('Unexpected error: $e'),
+                      onLspStatus: (_) {},
+                      onPositionChanged: (_) {},
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      // Open the `...` More Actions menu -> Tail item is present for read-only log revision.
+      await tester.tap(find.byIcon(Codicons.ellipsis));
+      await tester.pumpAndSettle();
+      expect(find.text('Tail File (Follow Changes)'), findsOneWidget);
+
+      await tester.tap(find.text('Tail File (Follow Changes)'));
+      await tester.pumpAndSettle();
+      expect(workspace.active!.tailing, isTrue);
+      expect(workspace.active!.readOnly, isTrue);
+      expect(_view(tester).isAtBottom(), isTrue);
+      expect(_view(tester).visibleLineRange!.last, 100);
+
+      // New lines appended to the revision source are polled and auto-scrolled.
+      logText = _logLines(130);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump();
+      await tester.pump();
+      expect(_view(tester).isAtBottom(), isTrue);
+      expect(_view(tester).visibleLineRange!.last, 130);
+
+      // Trying to edit does not show the "Stop tailing to edit" tooltip on a
+      // permanently read-only revision.
+      await tester.tap(find.byType(EditorSurface));
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+      await tester.pump();
+      expect(find.byType(IdeEditorCaretTooltip), findsNothing);
+
+      // Stopping tail keeps the revision read-only.
+      await tester.tap(find.byType(IdeTailActionButton));
+      await tester.pump();
+      expect(workspace.active!.tailing, isFalse);
+      expect(workspace.active!.readOnly, isTrue);
+    });
   });
 
   group('Side panel FilePreview tail mode', () {
@@ -405,6 +561,69 @@ void main() {
       expect(
         tester.widget<IdeCodeEditor>(find.byType(IdeCodeEditor)).readOnly,
         isFalse,
+      );
+    });
+
+    testWidgets('read-only .log file supports tailing and stays read-only', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(600, 360);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final files = _LogFiles({_logPath: _logLines(100)});
+      final watch = StreamController<void>.broadcast();
+      addTearDown(watch.close);
+
+      await tester.pumpWidget(
+        _localizedApp(
+          FilePreview(
+            request: FileOpenRequest(_logPath, readOnly: true),
+            files: files,
+            root: _root,
+            watchDirectory: (_) => watch.stream,
+            tailPollInterval: const Duration(hours: 1),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.byType(IdeCodeEditor), findsOneWidget);
+      expect(
+        tester.widget<IdeCodeEditor>(find.byType(IdeCodeEditor)).readOnly,
+        isTrue,
+      );
+      expect(find.byType(IdeTailActionButton), findsOneWidget);
+
+      // Start tailing and verify updates auto-scroll.
+      await tester.tap(find.byType(IdeTailActionButton));
+      await tester.pump();
+      await tester.pump();
+      expect(_view(tester).isAtBottom(), isTrue);
+      expect(_view(tester).visibleLineRange!.last, 100);
+
+      files.contents[_logPath] = _logLines(125);
+      watch.add(null);
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pump();
+      await tester.pump();
+      expect(_view(tester).isAtBottom(), isTrue);
+      expect(_view(tester).visibleLineRange!.last, 125);
+
+      // Permanently read-only preview does not show "Stop tailing to edit".
+      await tester.tap(find.byType(EditorSurface));
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+      await tester.pump();
+      expect(find.byType(IdeEditorCaretTooltip), findsNothing);
+
+      // Stopping tail keeps the editor read-only.
+      await tester.tap(find.byType(IdeTailActionButton));
+      await tester.pump();
+      expect(
+        tester.widget<IdeCodeEditor>(find.byType(IdeCodeEditor)).readOnly,
+        isTrue,
       );
     });
   });
