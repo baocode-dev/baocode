@@ -182,9 +182,12 @@ class StepFolds {
       // Stopped with none, all of it folds but what was said of why (an
       // error); ended so on its own, it shows as it is.
       var answer = last + 1;
-      if (items[last] is AssistantTextItem) {
+      if (items[last] case final AssistantTextItem tail) {
         for (var i = last; i > prompt; i--) {
-          if (items[i] is AssistantTextItem) {
+          if (items[i] case final AssistantTextItem text) {
+            // An earlier intermediate message whose finalReply was cleared
+            // (e.g. before a background task_notification) stays folded.
+            if (tail.finalReply && !text.finalReply) break;
             answer = i;
           } else if (items[i] is! ThinkingItem) {
             break;

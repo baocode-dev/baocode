@@ -370,6 +370,11 @@ class ClaudeCodeKernel
 
   String? _turn;
   bool _turnUnprompted = false;
+  String? _turnContinuesId;
+  String? _lastPromptTurnId;
+  Duration? _lastPromptWorked;
+  TurnUsage? _lastPromptUsage;
+  bool _pendingTaskNotification = false;
 
   /// When [_turn] began, to time it if the CLI does not.
   DateTime? _turnStarted;
@@ -1303,14 +1308,32 @@ class ClaudeCodeKernel
     );
   }
 
-  void _beginTurn(String id, {bool unprompted = false}) {
+  void _beginTurn(
+    String id, {
+    bool unprompted = false,
+    String? continuesTurnId,
+  }) {
     _turn = id;
     _turnUnprompted = unprompted;
+    _turnContinuesId = continuesTurnId;
+    _pendingTaskNotification = false;
+    if (!unprompted) {
+      _lastPromptTurnId = id;
+      _lastPromptWorked = null;
+      _lastPromptUsage = null;
+    }
     _limitHit(null);
     _turnStarted = DateTime.now();
     _usage?.requested();
     _translator.turnId = id;
-    emit(TurnStarted(nextSeq, id, unprompted: unprompted));
+    emit(
+      TurnStarted(
+        nextSeq,
+        id,
+        unprompted: unprompted,
+        continuesTurnId: continuesTurnId,
+      ),
+    );
     _translator.begin();
   }
 
@@ -1322,9 +1345,18 @@ class ClaudeCodeKernel
     final turn = _turn;
     if (turn == null) return;
     final unprompted = _turnUnprompted;
+    final continuesTurnId = _turnContinuesId;
     _turn = null;
     _turnUnprompted = false;
-    if (interrupted) _cancelSdkCalls();
+    _turnContinuesId = null;
+    if (interrupted) {
+      if (!unprompted || continuesTurnId != null) {
+        _lastPromptTurnId = null;
+        _lastPromptWorked = null;
+        _lastPromptUsage = null;
+      }
+      _cancelSdkCalls();
+    }
     worked ??= switch (_turnStarted) {
       final started? => DateTime.now().difference(started),
       null => null,
@@ -1356,13 +1388,29 @@ class ClaudeCodeKernel
     _permissions.clear();
     // Stopped too: its work folds all the same (the session file tells it
     // was stopped). Unprompted turns have no prompt uuid in the session file,
-    // so key them by the final assistant message's uuid instead.
+    // so key them by the final assistant message's uuid instead — unless they
+    // continue an earlier user prompt after a background task_notification.
     if (worked != null) {
-      final statsKey = unprompted
-          ? (_translator.lastReplyEventId ?? turn)
-          : turn;
-      if ((_turnStats, _sessionId) case (final stats?, final session?)) {
-        stats.write(session, statsKey, (worked: worked, usage: usage));
+      if (continuesTurnId != null) {
+        _lastPromptWorked = (_lastPromptWorked ?? Duration.zero) + worked;
+        _lastPromptUsage = TurnUsage.merge(_lastPromptUsage, usage);
+        if ((_turnStats, _sessionId) case (final stats?, final session?)) {
+          stats.write(session, continuesTurnId, (
+            worked: _lastPromptWorked!,
+            usage: _lastPromptUsage,
+          ));
+        }
+      } else {
+        if (!unprompted) {
+          _lastPromptWorked = worked;
+          _lastPromptUsage = usage;
+        }
+        final statsKey = unprompted
+            ? (_translator.lastReplyEventId ?? turn)
+            : turn;
+        if ((_turnStats, _sessionId) case (final stats?, final session?)) {
+          stats.write(session, statsKey, (worked: worked, usage: usage));
+        }
       }
     }
     emit(
@@ -2197,7 +2245,12 @@ class ClaudeCodeKernel
         // It is at work all the same: shown, and stopped, as any turn.
         if (message['status'] == 'requesting' && _turn == null) {
           _scheduled.woke();
-          _beginTurn('${message['uuid'] ?? 'own:$nextSeq'}', unprompted: true);
+          final continues = _pendingTaskNotification ? _lastPromptTurnId : null;
+          _beginTurn(
+            '${message['uuid'] ?? 'own:$nextSeq'}',
+            unprompted: true,
+            continuesTurnId: continues,
+          );
         }
         _translator.translate(message);
       case 'system' when message['subtype'] == 'compact_boundary':
@@ -2285,11 +2338,42 @@ class ClaudeCodeKernel
         _result(message);
       case 'rate_limit_event':
         _rateLimits(message['rate_limit_info']);
+      case 'system' when message['subtype'] == 'task_notification':
+        _pendingTaskNotification = true;
+        _translator.translate(message);
       case 'command_lifecycle':
         _lifecycle(message);
       default:
+        if (message['type'] == 'user') {
+          if (_isUserTrigger(
+            message,
+            'task-notification',
+            '<task-notification>',
+          )) {
+            _pendingTaskNotification = true;
+          } else if (_isUserTrigger(
+            message,
+            'teammate-message',
+            '<teammate-message',
+          )) {
+            _pendingTaskNotification = false;
+          }
+        }
         _translator.translate(message);
     }
+  }
+
+  static bool _isUserTrigger(
+    Map<String, Object?> message,
+    String originKind,
+    String prefix,
+  ) {
+    final origin = message['origin'];
+    if (origin is Map && origin['kind'] == originKind) return true;
+    final body = message['message'];
+    return body is Map &&
+        body['content'] is String &&
+        (body['content'] as String).trimLeft().startsWith(prefix);
   }
 
   void _controlRequest(Map<String, Object?> message) {

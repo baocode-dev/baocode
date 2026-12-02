@@ -467,9 +467,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (message is! UserMessageItem) return null;
     // The answer: the words after the turn's last step.
     final words = <String>[];
+    final tail = _feed.itemAt(index);
+    final tailFinal = tail is AssistantTextItem && tail.finalReply;
     for (var i = index; i > prompt; i--) {
       final item = _feed.itemAt(i);
       if (item is AssistantTextItem) {
+        if (tailFinal && !item.finalReply) break;
         words.insert(0, item.text);
       } else if (item is! ThinkingItem) {
         break;

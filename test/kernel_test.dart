@@ -1834,8 +1834,8 @@ void main() {
       expect(teamSummary.text, 'Initial summary.');
       expect(teamSummary.finalReply, isTrue);
 
-      // 3. Replayed <task-notification> (no UserMessageItem emitted) also
-      // preserves the earlier summary from being folded into turn work.
+      // 3. Replayed hidden <teammate-message> (no UserMessageItem emitted)
+      // also preserves the earlier summary from being folded into turn work.
       final replay = Transcript();
       var replaySeq = 0;
       final replayTx = ClaudeTranslator(
@@ -1889,14 +1889,15 @@ void main() {
         })
         ..translate({
           'type': 'user',
-          'uuid': 'tn1',
+          'uuid': 'tm-idle-replay',
           'timestamp': '2026-11-29T10:00:12Z',
           'parent_tool_use_id': null,
           'message': {
             'role': 'user',
             'content':
-                '<task-notification>\n<task-id>a1</task-id>\n'
-                '<status>completed</status>\n</task-notification>',
+                '<teammate-message teammate_id="researcher" color="blue">\n'
+                '{"type":"idle_notification","from":"researcher"}\n'
+                '</teammate-message>',
           },
         })
         ..translate({
