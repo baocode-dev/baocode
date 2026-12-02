@@ -486,6 +486,7 @@ Future<void> main(List<String> arguments) async {
   if (themeExtensions != null) {
     unawaited(themeExtensions.apply());
     themeExtensions.followIconThemeSetting(files!.settings);
+    themeExtensions.followThemeSettings(files.settings, themes);
   }
   final app = BaoCodeApp(
     windows: windows,

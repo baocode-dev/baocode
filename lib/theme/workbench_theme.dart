@@ -43,6 +43,8 @@ import 'package:bao_editor/textmate/textmate_syntax.dart'
 import 'package:bao_editor/textmate/textmate_worker.dart'
     show decodeTextMateResource;
 
+import '../extensions/adapters/theme_extension_adapter.dart'
+    show ThemeCustomizations;
 import '../ide/ide_color_theme_picker.dart';
 import '../platform/event_log.dart';
 import 'workbench_theme_initial_colors.dart';
@@ -610,6 +612,31 @@ class WorkbenchThemeService extends ChangeNotifier
     }
   }
 
+  /// Resolves active color/token overrides (from extension adapters and
+  /// `workbench.colorCustomizations` / `editor.tokenColorCustomizations`) for a
+  /// theme before it is applied.
+  ThemeCustomizations Function(ColorThemeData theme)? customizationsResolver;
+
+  /// Re-evaluates [customizationsResolver] for the current theme and repaints.
+  void refreshCustomizations() {
+    _applyCustomizations(_current);
+    _colors = null;
+    notifyListeners();
+  }
+
+  void _applyCustomizations(ColorThemeData theme) {
+    final overrides = customizationsResolver?.call(theme);
+    if (overrides == null || overrides.isEmpty) {
+      theme.clearCustomizations();
+    } else {
+      theme.setCustomizations(
+        colors: overrides.colors,
+        tokenColors: overrides.tokenColors,
+        semanticTokenColors: overrides.semanticTokenColors,
+      );
+    }
+  }
+
   void _apply(
     ColorThemeData theme, {
     bool silent = false,
@@ -624,6 +651,7 @@ class WorkbenchThemeService extends ChangeNotifier
       }
       _current.clearCaches();
       _current = theme;
+      _applyCustomizations(theme);
       if (silent || !preview) _committedType = theme.type;
       _colors = null;
       appEvent(

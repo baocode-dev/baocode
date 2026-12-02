@@ -89,23 +89,36 @@ class ColorThemeData implements IColorTheme {
   Map<String, String> _colorMap = {};
   List<SemanticTokenColor> _semanticTokenRules = [];
 
+  Map<String, String> _customColorMap = {};
+  List<Object?> _customTokenColors = [];
+  List<SemanticTokenColor> _customSemanticTokenRules = [];
+
   List<ITextMateThemingRule>? _textMateThemingRules; // created on demand
   _TokenColorIndex? _tokenColorIndex; // created on demand
 
   bool get semanticHighlighting => _themeSemanticHighlighting;
 
   /// The colors the theme defines (its `colors`, or a TextMate theme's global
-  /// settings), as written.
-  Map<String, String> get colors => Map.unmodifiable(_colorMap);
+  /// settings), plus any active customizations, as written.
+  Map<String, String> get colors => _customColorMap.isEmpty
+      ? Map.unmodifiable(_colorMap)
+      : Map.unmodifiable({..._colorMap, ..._customColorMap});
 
-  /// The theme's `semanticTokenColors` that upstream turns into rules, in
-  /// load order (included files first).
+  /// The theme's `semanticTokenColors` plus any custom rules, in load order.
   List<SemanticTokenColor> get semanticTokenColors =>
-      List.unmodifiable(_semanticTokenRules);
+      _customSemanticTokenRules.isEmpty
+      ? List.unmodifiable(_semanticTokenRules)
+      : List.unmodifiable([
+          ..._semanticTokenRules,
+          ..._customSemanticTokenRules,
+        ]);
 
   /// The theme's TextMate rules as loaded (`tokenColors` entries or a
-  /// TextMate theme's `settings`), before [tokenColors] normalizes them.
-  List<Object?> get themeTokenColors => List.unmodifiable(_themeTokenColors);
+  /// TextMate theme's `settings`) plus custom rules, before [tokenColors]
+  /// normalizes them.
+  List<Object?> get themeTokenColors => _customTokenColors.isEmpty
+      ? List.unmodifiable(_themeTokenColors)
+      : List.unmodifiable([..._themeTokenColors, ..._customTokenColors]);
 
   List<ITextMateThemingRule> get tokenColors {
     final cached = _textMateThemingRules;
@@ -160,6 +173,7 @@ class ColorThemeData implements IColorTheme {
     }
 
     _themeTokenColors.forEach(addRule);
+    _customTokenColors.forEach(addRule);
 
     if (!hasDefaultTokens) {
       defaultThemeColors[type]!.forEach(addRule);
@@ -169,7 +183,7 @@ class ColorThemeData implements IColorTheme {
 
   @override
   Color? getColor(String colorId, {bool useDefault = true}) {
-    final color = _colorMap[colorId];
+    final color = _customColorMap[colorId] ?? _colorMap[colorId];
     if (color != null) {
       return Color.fromHex(color);
     }
@@ -180,7 +194,8 @@ class ColorThemeData implements IColorTheme {
   }
 
   @override
-  bool defines(String colorId) => _colorMap.containsKey(colorId);
+  bool defines(String colorId) =>
+      _customColorMap.containsKey(colorId) || _colorMap.containsKey(colorId);
 
   Color? getDefault(String colorId) =>
       getColorRegistry().resolveDefaultColor(colorId, this);
@@ -195,7 +210,7 @@ class ColorThemeData implements IColorTheme {
         index.add(rule.settings.background);
       }
 
-      for (final rule in _semanticTokenRules) {
+      for (final rule in semanticTokenColors) {
         index.add(rule.foreground);
       }
       // The registry's default semantic rules (tokenClassificationRegistry.ts)
@@ -233,6 +248,46 @@ class ColorThemeData implements IColorTheme {
     _colorMap = result.colors;
     _themeTokenColors = result.textMateRules;
     _themeSemanticHighlighting = result.semanticHighlighting;
+  }
+
+  /// Applies color, TextMate token, and semantic token overrides on top of
+  /// the loaded theme without mutating its base definitions.
+  void setCustomizations({
+    Map<String, String> colors = const {},
+    List<Object?> tokenColors = const [],
+    Map<String, Object?> semanticTokenColors = const {},
+  }) {
+    _customColorMap = Map<String, String>.from(colors);
+    _customTokenColors = List<Object?>.from(tokenColors);
+    _customSemanticTokenRules = [
+      for (final MapEntry(:key, :value) in semanticTokenColors.entries)
+        ?_tryReadSemanticTokenRule(key, value),
+    ];
+    clearCaches();
+  }
+
+  /// Removes any active [setCustomizations] overrides.
+  void clearCustomizations() {
+    if (_customColorMap.isEmpty &&
+        _customTokenColors.isEmpty &&
+        _customSemanticTokenRules.isEmpty) {
+      return;
+    }
+    _customColorMap = {};
+    _customTokenColors = [];
+    _customSemanticTokenRules = [];
+    clearCaches();
+  }
+
+  static SemanticTokenColor? _tryReadSemanticTokenRule(
+    String key,
+    Object? value,
+  ) {
+    try {
+      return _readSemanticTokenRule(key, value);
+    } on FormatException {
+      return null;
+    }
   }
 
   void clearCaches() {
