@@ -394,15 +394,7 @@ class Transcript {
   };
 
   void _clearFinalReplies(String continuesTurnId) {
-    var start = _indexOf[continuesTurnId];
-    if (start == null) {
-      for (var i = _items.length - 1; i >= 0; i--) {
-        if (_items[i] case UserMessageItem(queued: false)) {
-          start = i;
-          break;
-        }
-      }
-    }
+    final start = _indexOf[continuesTurnId];
     if (start == null) return;
     for (var i = start + 1; i < _items.length; i++) {
       if (_items[i] case final AssistantTextItem text when text.finalReply) {

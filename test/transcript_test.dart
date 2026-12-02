@@ -473,4 +473,24 @@ void main() {
     expect(prompt.usage?.outputTokens, 30);
     expect(prompt.usage?.costUsd, closeTo(0.015, 1e-9));
   });
+
+  test('a continuation turn with an unknown prompt id leaves prior prompt '
+      'finalReply intact', () {
+    final transcript = Transcript()
+      ..apply(const TurnStarted(1, 'u1'))
+      ..apply(const ItemUpserted(2, 'u1', UserMessageItem(text: 'Earlier')))
+      ..apply(const ItemUpserted(3, 'a1', AssistantTextItem('Earlier answer.')))
+      ..apply(const TurnEnded(4, 'u1', worked: Duration(seconds: 3)));
+    expect((transcript.itemAt(1) as AssistantTextItem).finalReply, isTrue);
+
+    transcript.apply(
+      const TurnStarted(
+        5,
+        'own:5',
+        unprompted: true,
+        continuesTurnId: 'rewound-u2',
+      ),
+    );
+    expect((transcript.itemAt(1) as AssistantTextItem).finalReply, isTrue);
+  });
 }

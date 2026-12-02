@@ -4704,6 +4704,125 @@ void main() {
       kernel.dispose();
     });
 
+    test('in-turn task_notification does not leak onto later unprompted turns '
+        'and interrupted continuations preserve combined TurnStats', () async {
+      final kept = _KeptTurns();
+      ClaudeCodeKernel.turnStats = kept;
+      addTearDown(() => ClaudeCodeKernel.turnStats = null);
+
+      final cli = FakeCli();
+      final (:kernel, transcript: _, :events) = claude(cli);
+      Future<void> push(Map<String, Object?> message) async {
+        cli.push(message);
+        await pumpEventQueue();
+      }
+
+      // 1. A task_notification consumed inside an active turn must not cause a
+      // later unrelated unprompted wake-up (e.g. a scheduled job) to continue
+      // the finished prompt.
+      kernel.send(const KernelTurn(id: 'u1', text: 'first'));
+      await pumpEventQueue();
+      await push({
+        'type': 'system',
+        'subtype': 'init',
+        'session_id': 'sess-cont-edge',
+      });
+      await push({
+        'type': 'system',
+        'subtype': 'task_notification',
+        'task_id': 'in-turn',
+        'status': 'completed',
+      });
+      await push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'duration_ms': 3000,
+        'usage': {'input_tokens': 1000, 'output_tokens': 50},
+      });
+
+      // Subagent-scoped <task-notification> while idle must also be ignored.
+      await push({
+        'type': 'user',
+        'parent_tool_use_id': 'sub-1',
+        'origin': {'kind': 'task-notification'},
+        'message': {
+          'role': 'user',
+          'content': '<task-notification><status>completed</status></task-notification>',
+        },
+      });
+      await push({
+        'type': 'system',
+        'subtype': 'status',
+        'status': 'requesting',
+        'uuid': 'sched-1',
+      });
+      final schedTurn = events.whereType<TurnStarted>().last;
+      expect(schedTurn.turnId, 'sched-1');
+      expect(schedTurn.continuesTurnId, isNull);
+      await push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'duration_ms': 1000,
+      });
+
+      // 2. An idle task_notification continues u1, and if that continuation is
+      // interrupted, TurnStats still persists the combined duration & usage
+      // rather than wiping u1's first segment.
+      await push({
+        'type': 'system',
+        'subtype': 'task_notification',
+        'task_id': 'bg-2',
+        'status': 'completed',
+      });
+      await push({
+        'type': 'system',
+        'subtype': 'status',
+        'status': 'requesting',
+        'uuid': 'cont-1',
+      });
+      final contTurn = events.whereType<TurnStarted>().last;
+      expect(contTurn.turnId, 'cont-1');
+      expect(contTurn.continuesTurnId, 'u1');
+      await push({
+        'type': 'result',
+        'subtype': 'error_during_execution',
+        'is_error': false,
+        'duration_ms': 2000,
+        'usage': {'input_tokens': 500, 'output_tokens': 25},
+      });
+
+      final persisted = kept.sessions['sess-cont-edge']?['u1'];
+      expect(persisted?.worked, const Duration(seconds: 5));
+      expect(persisted?.usage?.inputTokens, 1500);
+      expect(persisted?.usage?.outputTokens, 75);
+
+      // After interruption, _lastPromptTurnId is cleared so another idle
+      // task_notification does not attach back to u1.
+      await push({
+        'type': 'system',
+        'subtype': 'task_notification',
+        'task_id': 'bg-3',
+        'status': 'completed',
+      });
+      await push({
+        'type': 'system',
+        'subtype': 'status',
+        'status': 'requesting',
+        'uuid': 'after-interrupt',
+      });
+      expect(events.whereType<TurnStarted>().last.continuesTurnId, isNull);
+      await push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'duration_ms': 500,
+      });
+
+      kernel.dispose();
+    });
+
     test('out of view while it starts, the process is freed once started; '
         'a title waiting is taken first, a message sent meanwhile answered '
         'first', () async {
