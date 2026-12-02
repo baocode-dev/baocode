@@ -56,6 +56,27 @@ void main() {
     expect(find.text('Step 1'), findsNothing);
   });
 
+  testWidgets('the ring turns at work, and is still when the turn is over', (
+    tester,
+  ) async {
+    final turning = find.descendant(
+      of: find.byType(TodoDock),
+      matching: find.byType(Transform),
+    );
+    double angle() =>
+        tester.widget<Transform>(turning.first).transform.storage[1];
+
+    await tester.pumpWidget(_host(_board(TodoBoardPhase.working)));
+    await tester.pump(const Duration(milliseconds: 100));
+    final before = angle();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(angle(), isNot(before));
+
+    await tester.pumpWidget(_host(_board(TodoBoardPhase.unfinished)));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(turning, findsNothing);
+  });
+
   testWidgets('a turn that ended with items open shows unfinished, still, '
       'till dismissed', (tester) async {
     await tester.pumpWidget(_host(_board(TodoBoardPhase.working)));

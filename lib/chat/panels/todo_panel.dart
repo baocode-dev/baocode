@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../../base/step_clock.dart';
 import '../../ide/ide_hover.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
@@ -241,11 +243,16 @@ class _TodoBoardCard extends StatelessWidget {
                   ),
                   child: Row(
                     children: [
-                      TodoProgressRing(
-                        done: board.done,
-                        total: board.total,
-                        hasInProgress: working && board.current != null,
-                        size: 17,
+                      // At work the ring turns, as a loader does: how far it
+                      // is is read from its arcs, whatever way they point.
+                      _Spin(
+                        spinning: working,
+                        child: TodoProgressRing(
+                          done: board.done,
+                          total: board.total,
+                          hasInProgress: working && board.current != null,
+                          size: 17,
+                        ),
                       ),
                       const SizedBox(width: 10),
                       Expanded(
@@ -444,6 +451,55 @@ class _TodoList extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// [child] turning while [spinning], a turn each [_period], on the shared
+/// clock of the app's loaders (see [StepClock]); still where motion is turned
+/// down, and when not spinning.
+class _Spin extends StatefulWidget {
+  const _Spin({required this.spinning, required this.child});
+
+  final bool spinning;
+  final Widget child;
+
+  @override
+  State<_Spin> createState() => _SpinState();
+}
+
+class _SpinState extends State<_Spin> {
+  static const _period = Duration(milliseconds: 1200);
+
+  final StepClock _clock = StepClock(StepClock.frame);
+  bool _still = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _still = _clock.keepTo(context);
+  }
+
+  @override
+  void dispose() {
+    _clock.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.spinning || _still) return widget.child;
+    return AnimatedBuilder(
+      animation: _clock,
+      child: widget.child,
+      builder: (context, child) => Transform.rotate(
+        angle:
+            2 *
+            math.pi *
+            (_clock.time.inMicroseconds % _period.inMicroseconds) /
+            _period.inMicroseconds,
+        child: child,
+      ),
     );
   }
 }
