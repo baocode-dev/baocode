@@ -122,6 +122,13 @@ h2 { margin: 64px 0 16px; font: 650 24px/1.3 var(--sans); letter-spacing: -.02em
 h2::before { content: counter(h2); display: inline-block; min-width: 1.5em; color: var(--faint); font-weight: 500; }
 h2.plain { counter-increment: none; }
 h2.plain::before { content: none; }
+h2:has(> a.anchor) { position: relative; }
+h2 a.anchor { color: inherit; text-decoration: none; }
+h2 a.anchor::before { content: "#"; position: absolute; right: 100%; top: 0; padding-right: 8px; font-weight: 400; color: var(--faint);
+  opacity: .45; transition: opacity .14s ease, color .14s ease; }
+h2 a.anchor:hover, h2:target a.anchor { color: var(--gold-ink); }
+h2 a.anchor:hover::before, h2 a.anchor:focus-visible::before, h2:target a.anchor::before { opacity: 1; color: var(--gold-ink); }
+@media (max-width: 800px) { h2 a.anchor::before { position: static; padding-right: 0; margin-right: 6px; } }
 h2 svg.ic { margin-right: .4em; color: var(--muted); vertical-align: -.12em; }
 h3 { margin: 32px 0 10px; font: 620 17px/1.4 var(--sans); color: var(--head); }
 p { margin: 0 0 1.1em; }
