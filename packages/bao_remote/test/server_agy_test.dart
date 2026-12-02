@@ -1156,38 +1156,33 @@ exit 1
           isFalse,
         );
         expect(
-          ServerAgyRuntime.usesFileTokenStorage(
-            const {'SSH_CONNECTION': '10.0.0.1 12345 10.0.0.2 22'},
-            isWindows: false,
-          ),
+          ServerAgyRuntime.usesFileTokenStorage(const {
+            'SSH_CONNECTION': '10.0.0.1 12345 10.0.0.2 22',
+          }, isWindows: false),
           isTrue,
         );
         expect(
-          ServerAgyRuntime.usesFileTokenStorage(
-            const {'SSH_CLIENT': '10.0.0.1 12345 22'},
-            isWindows: false,
-          ),
+          ServerAgyRuntime.usesFileTokenStorage(const {
+            'SSH_CLIENT': '10.0.0.1 12345 22',
+          }, isWindows: false),
           isTrue,
         );
         expect(
-          ServerAgyRuntime.usesFileTokenStorage(
-            const {'SSH_TTY': '/dev/ttys001'},
-            isWindows: false,
-          ),
+          ServerAgyRuntime.usesFileTokenStorage(const {
+            'SSH_TTY': '/dev/ttys001',
+          }, isWindows: false),
           isTrue,
         );
         expect(
-          ServerAgyRuntime.usesFileTokenStorage(
-            const {'AGY_CLI_FORCE_FILE_TOKEN_STORAGE': '1'},
-            isWindows: false,
-          ),
+          ServerAgyRuntime.usesFileTokenStorage(const {
+            'AGY_CLI_FORCE_FILE_TOKEN_STORAGE': '1',
+          }, isWindows: false),
           isTrue,
         );
         expect(
-          ServerAgyRuntime.usesFileTokenStorage(
-            const {'SSH_CONNECTION': '10.0.0.1 12345 10.0.0.2 22'},
-            isWindows: true,
-          ),
+          ServerAgyRuntime.usesFileTokenStorage(const {
+            'SSH_CONNECTION': '10.0.0.1 12345 10.0.0.2 22',
+          }, isWindows: true),
           isFalse,
         );
       });
@@ -1218,10 +1213,11 @@ exit 1
                 tokenJson(email: 'alice@example.com', refresh: 'ref-alice'),
               );
         final srcCompanion =
-            File(p.join(userHome.path, '.gemini', 'jetski-standalone-oauth-token'))
-              ..writeAsStringSync(
-                tokenJson(email: 'alice@example.com', refresh: 'ref-alice'),
-              );
+            File(
+              p.join(userHome.path, '.gemini', 'jetski-standalone-oauth-token'),
+            )..writeAsStringSync(
+              tokenJson(email: 'alice@example.com', refresh: 'ref-alice'),
+            );
         final now = DateTime.now().toUtc();
         final t1 = now.subtract(const Duration(minutes: 10));
         srcToken.setLastModifiedSync(t1);
@@ -1411,9 +1407,8 @@ exit 1
         expect(resynced.account, 'dave@example.com');
         expect(dstToken.readAsStringSync(), contains('dave@example.com'));
         expect(
-          File(
-            p.join(root.path, ServerAgyRuntime.signedOutMarkerName),
-          ).existsSync(),
+          File(p.join(root.path, ServerAgyRuntime.signedOutMarkerName))
+              .existsSync(),
           isFalse,
         );
       });

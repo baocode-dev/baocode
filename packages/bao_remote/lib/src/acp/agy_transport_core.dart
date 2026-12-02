@@ -605,6 +605,9 @@ class AgyTransportCore {
       for (final entry in _store.chain)
         if (entry['agyLocalOnly'] != true) entry,
     ];
+    if (!isBarePlan) {
+      await _syncCredentials(hasHistory: before.isNotEmpty);
+    }
     _takeUp(uuid, content, localOnly: isBarePlan);
     if (enteredPlanBySlash || isBarePlan) {
       _emit({'type': 'system', 'subtype': 'status', 'permissionMode': 'plan'});
@@ -2080,35 +2083,49 @@ class AgyTransportCore {
 
   final List<McpEndpoint> _endpoints = [];
 
-  /// agy's session, on an agy started (or resumed) for it.
-  Future<String> _session() async {
+  /// Syncs external file-based credentials before a turn starts. When the
+  /// active account switches mid-conversation, drops the live ACP connection,
+  /// clears the previous account's session state so the next turn hands off
+  /// cleanly via `session/new`, and records a masked `account_switch` divider
+  /// before the new prompt.
+  Future<void> _syncCredentials({required bool hasHistory}) async {
     if (_runtime case final AgyCredentialSync sync) {
-      final result = await sync.syncCredentials();
-      if (result.changed) {
-        if (_hasActiveConnection) _dropConnection();
-        if (result.switched) {
-          final account = result.account?.trim();
-          final masked = (account == null || account.isEmpty)
-              ? null
-              : maskAgyAccount(account);
-          final entry = _store.append({
-            'type': 'system',
-            'subtype': 'account_switch',
-            'kernel': 'antigravity-acp',
-            'account': ?masked,
-          });
-          _emit({
-            'type': 'system',
-            'subtype': 'account_switch',
-            'kernel': 'antigravity-acp',
-            'account': ?masked,
-            'uuid': entry['uuid'] as String? ?? newUuid(),
-          });
-        }
+      final AgyCredentialSyncResult result;
+      try {
+        result = await sync.syncCredentials();
+      } on Object {
+        return;
       }
+      if (!result.changed) return;
+      if (_hasActiveConnection) _dropConnection();
+      if (!result.switched) return;
+      _agySession = null;
+      _synced = null;
+      if (!hasHistory) return;
+      final account = result.account?.trim();
+      final masked = (account == null || account.isEmpty)
+          ? null
+          : maskAgyAccount(account);
+      final entry = _store.append({
+        'type': 'system',
+        'subtype': 'account_switch',
+        'kernel': 'antigravity-acp',
+        'account': ?masked,
+      });
+      _emit({
+        'type': 'system',
+        'subtype': 'account_switch',
+        'kernel': 'antigravity-acp',
+        'account': ?masked,
+        'uuid': entry['uuid'] as String? ?? newUuid(),
+      });
     }
+  }
+
+  /// agy's session, on an agy started (or resumed) for it.
+  Future<String> _session() {
     if (_open && _connection?.done == false && _agySession != null) {
-      return _agySession!;
+      return Future.value(_agySession);
     }
     return _starting ??= _startSession().whenComplete(() => _starting = null);
   }

@@ -100,11 +100,8 @@ class KernelSwitchEndpoint {
         id: id,
         name: name ?? id,
         color: AppColors.accent,
-        iconBuilder: (_, size) => Icon(
-          Icons.hub_outlined,
-          size: size,
-          color: AppColors.textMuted,
-        ),
+        iconBuilder: (_, size) =>
+            Icon(Icons.hub_outlined, size: size, color: AppColors.textMuted),
       );
 }
 
@@ -243,9 +240,7 @@ class KernelSwitchBlock extends StatelessWidget {
               child: CustomPaint(
                 painter: _BridgePainter(
                   startColor: neutral,
-                  endColor: to.color.withValues(
-                    alpha: isDark ? 0.68 : 0.72,
-                  ),
+                  endColor: to.color.withValues(alpha: isDark ? 0.68 : 0.72),
                   arrow: true,
                 ),
               ),
@@ -279,9 +274,8 @@ class _BridgePainter extends CustomPainter {
     final lineEndX = arrow ? endX - 1.5 : endX;
 
     final rect = Rect.fromLTRB(startX, y - 1, endX, y + 1);
-    final shader = LinearGradient(
-      colors: [startColor, endColor],
-    ).createShader(rect);
+    final shader = LinearGradient(colors: [startColor, endColor])
+        .createShader(rect);
 
     final paint = Paint()
       ..style = PaintingStyle.stroke

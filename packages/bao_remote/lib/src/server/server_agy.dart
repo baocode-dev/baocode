@@ -120,7 +120,8 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
   /// `~/.gemini` credential on the next probe or turn.
   static const signedOutMarkerName = '.signed-out';
 
-  static const _primaryTokenRelative = 'antigravity-cli/antigravity-oauth-token';
+  static const _primaryTokenRelative =
+      'antigravity-cli/antigravity-oauth-token';
   static const _companionTokenRelative = 'jetski-standalone-oauth-token';
 
   /// Whether `antigravity` uses file-based OAuth token storage under
@@ -354,10 +355,11 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
       '${target.path}.tmp.$pid.${DateTime.now().microsecondsSinceEpoch}',
     );
     try {
-      temp.writeAsBytesSync(bytes, flush: true);
       if (!Platform.isWindows) {
+        temp.createSync(exclusive: true);
         Process.runSync('chmod', ['600', temp.path]);
       }
+      temp.writeAsBytesSync(bytes, flush: true);
       temp.renameSync(target.path);
       if (minModified != null &&
           minModified.isAfter(target.lastModifiedSync())) {
@@ -559,27 +561,32 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
     if (!Directory(cwd).existsSync()) {
       throw AgyUnavailable('The folder $cwd is gone');
     }
-    await syncCredentials();
+    final env = await runEnvironment();
+    await syncCredentials(env);
     if (_takeSpare() case final spare?) {
       warm();
       return spare;
     }
-    final transport = await _launch(cwd);
+    final transport = await _launch(cwd, env: env, sync: false);
     warm();
     return transport;
   }
 
-  Future<AcpProcessTransport> _launch(String cwd) async {
-    final env = await runEnvironment();
-    await syncCredentials(env);
-    final executable = await resolveExecutable(env);
+  Future<AcpProcessTransport> _launch(
+    String cwd, {
+    Map<String, String>? env,
+    bool sync = true,
+  }) async {
+    final resolvedEnv = env ?? await runEnvironment();
+    if (sync) await syncCredentials(resolvedEnv);
+    final executable = await resolveExecutable(resolvedEnv);
     await Directory(home).create(recursive: true);
     try {
       final process = await Process.start(
         executable,
         _acpArguments,
         workingDirectory: cwd,
-        environment: env,
+        environment: resolvedEnv,
         includeParentEnvironment: Platform.isWindows,
       );
       _live.add(process);
@@ -685,7 +692,8 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
   @override
   Future<AgyQuota> quota({bool refresh = false}) async {
     _ensureCacheLoaded();
-    final synced = (await syncCredentials()).changed;
+    final env = await runEnvironment();
+    final synced = (await syncCredentials(env)).changed;
     if (!refresh && !synced) {
       final cached = _quotaCache;
       if (cached != null &&
@@ -694,14 +702,11 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
         return cached;
       }
     }
-    return _quotaInFlight ??= _fetchQuota().whenComplete(
-      () => _quotaInFlight = null,
-    );
+    return _quotaInFlight ??= _fetchQuota(env)
+        .whenComplete(() => _quotaInFlight = null);
   }
 
-  Future<AgyQuota> _fetchQuota() async {
-    final env = await runEnvironment();
-    await syncCredentials(env);
+  Future<AgyQuota> _fetchQuota(Map<String, String> env) async {
     final executable = await resolveExecutable(env);
     try {
       final fetched = await runAgyQuota(
@@ -760,11 +765,12 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
   }
 
   Future<T> _session<T>(
-    Future<T> Function(AcpConnection connection) use,
-  ) async {
+    Future<T> Function(AcpConnection connection) use, {
+    bool sync = true,
+  }) async {
     dropSpare();
     await Directory(home).create(recursive: true);
-    final transport = await _launch(home);
+    final transport = await _launch(home, sync: sync);
     final connection = _query(transport);
     try {
       await connection.request('initialize', agyHello).timeout(_wait);
@@ -782,6 +788,7 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
           .request('authenticate', {'methodId': 'oauth-personal'})
           .timeout(const Duration(minutes: 10));
       clearSignedOut(managed.root);
+      _lastTokenHash = _readTargetTokenMeta(home)?.hash;
     } on TimeoutException {
       throw const AgyUnavailable('Signing in to Antigravity timed out');
     } on AcpError catch (error) {
@@ -790,16 +797,14 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
         detail: error.message,
       );
     }
-  });
+  }, sync: false);
 
   @override
   Future<void> signOut() => _session((connection) async {
     try {
       await connection.request('logout', {}).timeout(_wait);
-      markSignedOut(
-        environment: await runEnvironment(),
-        root: managed.root,
-      );
+      markSignedOut(environment: await runEnvironment(), root: managed.root);
+      _lastTokenHash = null;
       _cacheLoaded = true;
       _cache = null;
       _quotaCache = null;
@@ -811,7 +816,7 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
         detail: error.message,
       );
     }
-  });
+  }, sync: false);
 
   @override
   Future<void> deleteSession(String sessionId) =>
