@@ -219,6 +219,11 @@ class ClaudeCodeKernel
     if (_model case final model? when !_pickedFast.containsKey(model)) {
       _pickedFast[model] = settings[KernelChoiceKind.fast.name] == 'fast';
     }
+    if ((_context.resume, _model) case (null, final model?)) {
+      if (_pickedWindows[_baseOf(model)] case final window?) {
+        _window = window;
+      }
+    }
     // A provider's model goes by what was picked for it, else its own
     // (#914): a session resumed on one, on the context it had; a new one
     // not on the context another model was last on. Antigravity ACP manages
@@ -455,12 +460,43 @@ class ClaudeCodeKernel
   }
 
   /// The models [modelCache] kept, as the CLI listed them.
-  static List<_ModelInfo> _keptModels() => [
-    for (final raw
-        in _modelCache?.get<List<Object?>>(modelCacheKey) ?? const [])
-      if (raw is Map && raw['value'] is String)
-        _ModelInfo.from(raw.cast<String, Object?>()),
-  ];
+  static List<_ModelInfo> _keptModels() {
+    final raw = [
+      for (final entry
+          in _modelCache?.get<List<Object?>>(modelCacheKey) ?? const [])
+        if (entry is Map && entry['value'] is String)
+          entry.cast<Object?, Object?>(),
+    ];
+    return [
+      for (final entry in _withoutDuplicateCustomModels(raw))
+        _ModelInfo.from(entry.cast<String, Object?>()),
+    ];
+  }
+
+  static bool _isSyntheticCustom(Map<Object?, Object?> raw) =>
+      raw['description'] == 'Custom model' &&
+      raw['value'] is String &&
+      !_isLong(raw['value'] as String);
+
+  /// Drops synthetic `Custom model` fallback entries appended by the CLI for an
+  /// unrecognized bare `--model` flag when a real entry (e.g. `[1m]`) with the
+  /// same base ID is already present.
+  static List<Map<Object?, Object?>> _withoutDuplicateCustomModels(
+    List<Map<Object?, Object?>> models,
+  ) {
+    final realBases = {
+      for (final raw in models)
+        if (!_isSyntheticCustom(raw) && raw['value'] is String)
+          _baseOf(raw['value'] as String),
+    };
+    return [
+      for (final raw in models)
+        if (!(_isSyntheticCustom(raw) &&
+            raw['value'] is String &&
+            realBases.contains(_baseOf(raw['value'] as String))))
+          raw,
+    ];
+  }
 
   /// Keeps [models] (the CLI's own, as listed) in [modelCache], when they
   /// changed.
@@ -690,7 +726,7 @@ class ClaudeCodeKernel
           fast: _pickedFast[_model] ?? false,
         ),
         null when parseModelRef(_model) != null => null,
-        null => _model,
+        null => _launchModel,
       },
       effort: effort,
       window: _autocompact,
@@ -878,7 +914,6 @@ class ClaudeCodeKernel
             .catchError((_) => const <String, Object?>{});
       }
       _syncContextWindow();
-      unawaited(_refreshContext(completed: _onAgy));
     } on ClaudeUnavailable catch (error) {
       _fail(
         error.message,
@@ -3750,10 +3785,10 @@ class ClaudeCodeKernel
     if (_planName(response['account']) case final plan?) {
       _usage?.providerName = plan;
     }
-    final listed = [
+    final listed = _withoutDuplicateCustomModels([
       for (final raw in response['models'] as List? ?? const [])
         if (raw is Map) raw.cast<Object?, Object?>(),
-    ];
+    ]);
     if (own) _keepModels(listed);
     _catalog = _lastCatalog = _catalog.copyWith(
       commands: _commandsFrom(response['commands']),
@@ -3798,9 +3833,25 @@ class ClaudeCodeKernel
       ? _contextWindow
       : _autocompact ?? (_onAgy ? 0 : 200000);
 
+  /// Resolves `_model` to its `[1m]` CLI value when only long-context variants
+  /// exist in the catalog, avoiding a bare-ID launch that causes the CLI to
+  /// append a duplicate `Custom model` entry.
+  String? get _launchModel {
+    final model = _model;
+    if (model == null) return null;
+    final variants = _models[_baseOf(model)];
+    if (variants == null || variants.any((v) => !v.long)) return model;
+    return variants.first.value;
+  }
+
   _ModelInfo? get _currentModel {
     final models = _catalog.models;
-    return models.where((m) => m.value == (_model ?? 'default')).firstOrNull ??
+    final target = _model ?? 'default';
+    return models.where((m) => m.value == target).firstOrNull ??
+        _variantFor(
+          _baseOf(target),
+          long: (_window ?? 0) > _windows['200k']!,
+        ) ??
         models.where((m) => m.resolved == _reportedModel).firstOrNull ??
         models.firstOrNull;
   }
@@ -4340,13 +4391,10 @@ class ClaudeCodeKernel
         if (provider.protocolOf(info) == ProviderProtocol.agy) return null;
         return '${_windowFor(info)}';
       }
-      // Shown as picked until the process restarts with it, as the next
-      // message is sent.
-      final window = _window != _launchedWindow
-          ? _window
-          : _contextReported
-          ? _contextWindow
-          : _launchedWindow;
+      // Keeps the user's pick instead of letting a transient CLI report
+      // overwrite it; falls back to what the CLI reports when none was picked.
+      final window =
+          _window ?? (_contextReported ? _contextWindow : _launchedWindow);
       return _windows.entries
           .where((entry) => entry.value == window)
           .firstOrNull
