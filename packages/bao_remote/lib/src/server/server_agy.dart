@@ -542,6 +542,14 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
         changed: true,
         switched: true,
         account: current.email,
+        fingerprint: current.hash,
+      );
+    } else if (current != null && result.fingerprint == null) {
+      result = AgyCredentialSyncResult(
+        changed: result.changed,
+        switched: result.switched,
+        account: result.account ?? current.email,
+        fingerprint: current.hash,
       );
     }
     if (current != null) _lastTokenHash = current.hash;

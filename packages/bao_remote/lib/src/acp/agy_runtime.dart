@@ -73,6 +73,7 @@ class AgyCredentialSyncResult {
     required this.changed,
     this.switched = false,
     this.account,
+    this.fingerprint,
   });
 
   static const unchanged = AgyCredentialSyncResult(changed: false);
@@ -88,6 +89,13 @@ class AgyCredentialSyncResult {
 
   /// The active account's email (`id_token_email`), if available in the token.
   final String? account;
+
+  /// Stable opaque fingerprint of the current credential (e.g. SHA-256 of
+  /// account + refresh token, or keychain modification stamp). When non-null,
+  /// [AgyTransportCore] compares it against the last fingerprint observed by
+  /// that conversation so every open conversation notices a switch even when
+  /// sharing a singleton [AgyRuntime].
+  final String? fingerprint;
 }
 
 /// Masks an email address for UI notices (e.g. `alice.smith@gmail.com` ->
