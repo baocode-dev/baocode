@@ -64,7 +64,7 @@ Future<void> _shoot(
   }
   await _fonts(tester);
   CodeFont.families.value = ['Menlo', 'Roboto'];
-  tester.view.physicalSize = const Size(820, 560);
+  tester.view.physicalSize = const Size(820, 620);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
 
@@ -72,7 +72,6 @@ Future<void> _shoot(
     id: 'codex',
     name: 'Codex',
     brand: 'openai',
-    color: const Color(0xFF10A37F),
   );
 
   final key = GlobalKey();
@@ -123,6 +122,13 @@ Future<void> _shoot(
                   KernelSwitchBlock(
                     from: KernelSwitchEndpoint.antigravity,
                     to: codex,
+                  ),
+                  const SizedBox(height: 12),
+                  KernelSwitchBlock(
+                    from: KernelSwitchEndpoint.antigravity,
+                    to: KernelSwitchEndpoint.antigravity,
+                    account: 'al***th@gmail.com',
+                    isAccountSwitch: true,
                   ),
                 ],
               ),
@@ -186,14 +192,32 @@ void main() {
         ),
       ),
     );
-    expect(find.text('已无缝传递上下文到 Antigravity ACP'), findsOneWidget);
-    expect(find.text('已无缝传递上下文到 Claude Code'), findsOneWidget);
+    expect(
+      KernelSwitchBlock.plainText(
+        const KernelSwitchItem(
+          fromKernel: 'claude-code',
+          toKernel: 'antigravity-acp',
+        ),
+        l10n: lookupAppLocalizations(const Locale('zh')),
+      ),
+      '上下文已从 Claude Code 无损转到 Antigravity ACP',
+    );
+    expect(find.text('Claude Code'), findsNWidgets(2));
+    expect(find.text('Antigravity ACP'), findsNWidgets(2));
+    expect(find.textContaining('上下文已从', findRichText: true), findsNWidgets(2));
+    expect(find.textContaining('无损转到', findRichText: true), findsNWidgets(2));
     final logos = tester.widgetList<BrandLogo>(find.byType(BrandLogo)).toList();
     expect(logos, hasLength(2));
     expect(logos.every((l) => l.name == 'claude'), isTrue);
+    final antigravityImages = tester
+        .widgetList<Image>(
+          find.image(const AssetImage('assets/provider_logos/antigravity.png')),
+        )
+        .toList();
+    expect(antigravityImages, hasLength(2));
     expect(
-      find.image(const AssetImage('assets/provider_logos/antigravity.png')),
-      findsNWidgets(2),
+      antigravityImages.every((img) => img.colorBlendMode == BlendMode.srcIn),
+      isTrue,
     );
 
     await tester.pumpWidget(
@@ -213,8 +237,17 @@ void main() {
       ),
     );
     expect(
-      find.text('Context seamlessly handed off to Antigravity ACP'),
+      find.textContaining('Context moved losslessly from', findRichText: true),
       findsOneWidget,
+    );
+    expect(
+      KernelSwitchBlock.plainText(
+        const KernelSwitchItem(
+          fromKernel: 'claude-code',
+          toKernel: 'antigravity-acp',
+        ),
+      ),
+      'Context moved losslessly from Claude Code to Antigravity ACP',
     );
 
     const accountSwitch = KernelSwitchItem(
@@ -231,10 +264,14 @@ void main() {
         home: Scaffold(body: KernelSwitchBlock.fromItem(accountSwitch)),
       ),
     );
-    expect(find.text('Antigravity 账号已切换为 al***th@gmail.com'), findsOneWidget);
+    expect(find.text('Antigravity'), findsOneWidget);
+    expect(
+      find.textContaining('账号已切换为 al***th@gmail.com', findRichText: true),
+      findsOneWidget,
+    );
     expect(
       find.image(const AssetImage('assets/provider_logos/antigravity.png')),
-      findsNWidgets(2),
+      findsOneWidget,
     );
     expect(
       KernelSwitchBlock.plainText(accountSwitch),

@@ -859,7 +859,7 @@
   "noticeCompactedTooLongWindow": "对话已提前压缩：服务商以超出模型上下文为由拒绝了请求，模型实际能用的比设定的 {window} 小",
   "noticeCompactedTokens": "{tokens} token",
   "noticeCompactedFromTo": "{before} → {after} token",
-  "noticeKernelSwitch": "已无缝传递上下文到 {target}",
+  "noticeKernelSwitch": "上下文已从 {from} 无损转到 {to}",
   "noticeAccountSwitch": "{target} 账号已切换为 {account}",
   "noticeAccountSwitchUnknown": "{target} 账号已切换",
   "activityPlanning": "正在规划下一步",

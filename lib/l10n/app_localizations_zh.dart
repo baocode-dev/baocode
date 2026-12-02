@@ -2929,8 +2929,8 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String noticeKernelSwitch(String target) {
-    return '已无缝传递上下文到 $target';
+  String noticeKernelSwitch(String from, String to) {
+    return '上下文已从 $from 无损转到 $to';
   }
 
   @override

@@ -3015,8 +3015,8 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String noticeKernelSwitch(String target) {
-    return 'Context seamlessly handed off to $target';
+  String noticeKernelSwitch(String from, String to) {
+    return 'Context moved losslessly from $from to $to';
   }
 
   @override

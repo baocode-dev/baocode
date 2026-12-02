@@ -14,40 +14,37 @@ class KernelSwitchEndpoint {
   const KernelSwitchEndpoint.custom({
     required this.id,
     required this.name,
-    required this.color,
     required this.iconBuilder,
   });
 
-  /// Creates an endpoint using a bundled monochrome [BrandLogo] tinted in
-  /// [color] (e.g. `'claude'`, `'openai'`, `'gemini'`).
+  /// Creates an endpoint using a bundled monochrome [BrandLogo]
+  /// (e.g. `'claude'`, `'openai'`, `'gemini'`).
   factory KernelSwitchEndpoint.brand({
     required String id,
     required String name,
     required String brand,
-    required Color color,
   }) => KernelSwitchEndpoint.custom(
     id: id,
     name: name,
-    color: color,
-    iconBuilder: (_, size) => BrandLogo(brand, size: size, color: color),
+    iconBuilder: (_, size, color) => BrandLogo(brand, size: size, color: color),
   );
 
-  /// Creates an endpoint using a full-color raster image asset (e.g.
-  /// `'assets/provider_logos/antigravity.png'`).
+  /// Creates an endpoint using an image asset tinted as a monochrome silhouette
+  /// (e.g. `'assets/provider_logos/antigravity.png'`).
   factory KernelSwitchEndpoint.asset({
     required String id,
     required String name,
     required String assetPath,
-    required Color color,
     double sizeOffset = 1,
   }) => KernelSwitchEndpoint.custom(
     id: id,
     name: name,
-    color: color,
-    iconBuilder: (_, size) => Image(
+    iconBuilder: (_, size, color) => Image(
       image: AssetImage(assetPath),
       width: size + sizeOffset,
       height: size + sizeOffset,
+      color: color,
+      colorBlendMode: BlendMode.srcIn,
       filterQuality: FilterQuality.medium,
     ),
   );
@@ -58,32 +55,25 @@ class KernelSwitchEndpoint {
   /// Human-readable display name.
   final String name;
 
-  /// Brand accent color used on this side of the bridge (and arrowhead when on
-  /// the destination side).
-  final Color color;
+  /// Builds the monochrome icon for this endpoint at [size] in [color].
+  final Widget Function(BuildContext context, double size, Color color)
+  iconBuilder;
 
-  /// Builds the bare icon for this endpoint at the given logical [size].
-  final Widget Function(BuildContext context, double size) iconBuilder;
-
-  Widget buildIcon(BuildContext context, {double size = 15}) =>
-      iconBuilder(context, size);
-
-  static const _antigravityBlue = Color(0xFF4285F4);
+  Widget buildIcon(BuildContext context, {double size = 13, Color? color}) =>
+      iconBuilder(context, size, color ?? AppColors.text);
 
   /// Claude Code (Anthropic Claude starburst mark).
   static final KernelSwitchEndpoint claudeCode = KernelSwitchEndpoint.brand(
     id: 'claude-code',
     name: 'Claude Code',
     brand: 'claude',
-    color: AppColors.claude,
   );
 
-  /// Antigravity ACP (`agy` multicolor mark).
+  /// Antigravity ACP mark.
   static final KernelSwitchEndpoint antigravity = KernelSwitchEndpoint.asset(
     id: 'antigravity-acp',
     name: 'Antigravity ACP',
     assetPath: 'assets/provider_logos/antigravity.png',
-    color: _antigravityBlue,
   );
 
   /// Built-in endpoints indexed by [id].
@@ -99,15 +89,15 @@ class KernelSwitchEndpoint {
       KernelSwitchEndpoint.custom(
         id: id,
         name: name ?? id,
-        color: AppColors.accent,
-        iconBuilder: (_, size) =>
-            Icon(Icons.hub_outlined, size: size, color: AppColors.textMuted),
+        iconBuilder: (_, size, color) =>
+            Icon(Icons.hub_outlined, size: size, color: color),
       );
 }
 
-/// A restrained inline handoff line shown when a conversation switches
-/// between two kernels:
-/// `[from icon] --- label ---> [to icon]`, with no card or badge.
+/// A compact pill shown when a conversation switches between two kernels
+/// (e.g. `上下文已从 [icon] Claude Code 无损转到 [icon] Antigravity ACP`)
+/// or between accounts on the same kernel. All icons are rendered monochrome
+/// to sit quietly inside the text stream.
 class KernelSwitchBlock extends StatelessWidget {
   const KernelSwitchBlock({
     super.key,
@@ -134,6 +124,10 @@ class KernelSwitchBlock extends StatelessWidget {
         accountTargetName: item.toName,
       );
 
+  static const _fromToken = '\uE000';
+  static const _toToken = '\uE001';
+  static final _tokenPattern = RegExp('[$_fromToken$_toToken]');
+
   static String _accountTargetLabel(
     KernelSwitchEndpoint endpoint, {
     String? override,
@@ -147,6 +141,10 @@ class KernelSwitchBlock extends StatelessWidget {
   /// Plain text rendered for [item], matching what copying the widget yields.
   static String plainText(KernelSwitchItem item, {AppLocalizations? l10n}) {
     final strings = l10n ?? englishLocalizations;
+    final origin = KernelSwitchEndpoint.resolve(
+      item.fromKernel,
+      name: item.fromName,
+    );
     final target = KernelSwitchEndpoint.resolve(
       item.toKernel,
       name: item.toName,
@@ -158,7 +156,7 @@ class KernelSwitchBlock extends StatelessWidget {
           ? strings.noticeAccountSwitch(name, account)
           : strings.noticeAccountSwitchUnknown(name);
     }
-    return strings.noticeKernelSwitch(target.name);
+    return strings.noticeKernelSwitch(origin.name, target.name);
   }
 
   /// Kernel handing off the conversation.
@@ -167,7 +165,7 @@ class KernelSwitchBlock extends StatelessWidget {
   /// Kernel taking over the conversation.
   final KernelSwitchEndpoint to;
 
-  /// Optional custom message centered on the bridge.
+  /// Optional custom message rendered inside the pill.
   /// Defaults to the localized `noticeKernelSwitch` or `noticeAccountSwitch`
   /// string.
   final String? label;
@@ -183,135 +181,150 @@ class KernelSwitchBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final neutral = AppColors.textFaint.withValues(alpha: isDark ? 0.45 : 0.50);
     final l10n = context.l10n;
-    final String text;
+    final mutedStyle = TextStyle(
+      fontSize: 12,
+      height: 1.35,
+      color: AppColors.textMuted,
+    );
+    final emphasisColor = AppColors.text.withValues(alpha: 0.88);
+    final emphasisStyle = mutedStyle.copyWith(
+      color: emphasisColor,
+      fontWeight: FontWeight.w500,
+    );
+
+    final Widget content;
     if (label case final custom?) {
-      text = custom;
+      content = Text.rich(
+        TextSpan(
+          style: mutedStyle,
+          children: [
+            WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: Padding(
+                padding: const EdgeInsets.only(right: 5),
+                child: to.buildIcon(context, size: 13, color: emphasisColor),
+              ),
+            ),
+            TextSpan(text: custom),
+          ],
+        ),
+        textAlign: TextAlign.center,
+      );
     } else if (isAccountSwitch) {
       final name = _accountTargetLabel(to, override: accountTargetName);
       final acct = account?.trim();
-      text = acct != null && acct.isNotEmpty
-          ? l10n.noticeAccountSwitch(name, acct)
-          : l10n.noticeAccountSwitchUnknown(name);
+      final template = acct != null && acct.isNotEmpty
+          ? l10n.noticeAccountSwitch(_toToken, acct)
+          : l10n.noticeAccountSwitchUnknown(_toToken);
+      content = Text.rich(
+        TextSpan(
+          style: mutedStyle,
+          children: _interpolate(
+            template,
+            onTo: () => _EndpointSpan(
+              endpoint: to,
+              displayName: name,
+              iconColor: emphasisColor,
+              textStyle: emphasisStyle,
+            ),
+          ),
+        ),
+        textAlign: TextAlign.center,
+      );
     } else {
-      text = l10n.noticeKernelSwitch(to.name);
+      final template = l10n.noticeKernelSwitch(_fromToken, _toToken);
+      content = Text.rich(
+        TextSpan(
+          style: mutedStyle,
+          children: _interpolate(
+            template,
+            onFrom: () => _EndpointSpan(
+              endpoint: from,
+              displayName: from.name,
+              iconColor: emphasisColor,
+              textStyle: emphasisStyle,
+            ),
+            onTo: () => _EndpointSpan(
+              endpoint: to,
+              displayName: to.name,
+              iconColor: emphasisColor,
+              textStyle: emphasisStyle,
+            ),
+          ),
+        ),
+        textAlign: TextAlign.center,
+      );
     }
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Center(
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            from.buildIcon(context, size: 15),
-            const SizedBox(width: 8),
-            SizedBox(
-              width: 36,
-              height: 12,
-              child: CustomPaint(
-                painter: _BridgePainter(
-                  startColor: from.color.withValues(
-                    alpha: isDark ? 0.58 : 0.62,
-                  ),
-                  endColor: neutral,
-                  arrow: false,
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Flexible(
-              child: Text(
-                text,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  height: 1.3,
-                  color: AppColors.textMuted,
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            SizedBox(
-              width: 40,
-              height: 12,
-              child: CustomPaint(
-                painter: _BridgePainter(
-                  startColor: neutral,
-                  endColor: to.color.withValues(alpha: isDark ? 0.68 : 0.72),
-                  arrow: true,
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            to.buildIcon(context, size: 15),
-          ],
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: AppColors.bubbleFill,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: AppColors.partBorder),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+            child: content,
+          ),
         ),
       ),
     );
   }
+
+  List<InlineSpan> _interpolate(
+    String template, {
+    Widget Function()? onFrom,
+    Widget Function()? onTo,
+  }) {
+    final spans = <InlineSpan>[];
+    var cursor = 0;
+    for (final match in _tokenPattern.allMatches(template)) {
+      if (match.start > cursor) {
+        spans.add(TextSpan(text: template.substring(cursor, match.start)));
+      }
+      final token = match.group(0);
+      final builder = token == _fromToken ? onFrom : onTo;
+      if (builder != null) {
+        spans.add(
+          WidgetSpan(alignment: PlaceholderAlignment.middle, child: builder()),
+        );
+      }
+      cursor = match.end;
+    }
+    if (cursor < template.length) {
+      spans.add(TextSpan(text: template.substring(cursor)));
+    }
+    return spans;
+  }
 }
 
-/// Thin dashed gradient bridge segment, with an optional arrowhead at its end.
-class _BridgePainter extends CustomPainter {
-  const _BridgePainter({
-    required this.startColor,
-    required this.endColor,
-    required this.arrow,
+/// Inline `[monochrome icon] name` group kept together inside a sentence.
+class _EndpointSpan extends StatelessWidget {
+  const _EndpointSpan({
+    required this.endpoint,
+    required this.displayName,
+    required this.iconColor,
+    required this.textStyle,
   });
 
-  final Color startColor;
-  final Color endColor;
-  final bool arrow;
+  final KernelSwitchEndpoint endpoint;
+  final String displayName;
+  final Color iconColor;
+  final TextStyle textStyle;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final y = size.height / 2;
-    const startX = 0.0;
-    final endX = arrow ? size.width - 1.5 : size.width;
-    final lineEndX = arrow ? endX - 1.5 : endX;
-
-    final rect = Rect.fromLTRB(startX, y - 1, endX, y + 1);
-    final shader = LinearGradient(colors: [startColor, endColor])
-        .createShader(rect);
-
-    final paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.15
-      ..strokeCap = StrokeCap.round
-      ..shader = shader;
-
-    const dash = 3.0;
-    const gap = 3.0;
-    var x = startX;
-    while (x < lineEndX) {
-      final next = (x + dash).clamp(startX, lineEndX);
-      canvas.drawLine(Offset(x, y), Offset(next, y), paint);
-      x += dash + gap;
-    }
-
-    if (arrow) {
-      final chevron = Path()
-        ..moveTo(endX - 4.0, y - 3.2)
-        ..lineTo(endX, y)
-        ..lineTo(endX - 4.0, y + 3.2);
-      canvas.drawPath(
-        chevron,
-        Paint()
-          ..color = endColor
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.2
-          ..strokeCap = StrokeCap.round
-          ..strokeJoin = StrokeJoin.round,
-      );
-    }
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        endpoint.buildIcon(context, size: 13, color: iconColor),
+        const SizedBox(width: 4),
+        Text(displayName, style: textStyle),
+      ],
+    );
   }
-
-  @override
-  bool shouldRepaint(_BridgePainter old) =>
-      old.startColor != startColor ||
-      old.endColor != endColor ||
-      old.arrow != arrow;
 }

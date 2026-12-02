@@ -1809,11 +1809,14 @@
   "@noticeCompactedTokens": {"placeholders": {"tokens": {"type": "String"}}},
   "noticeCompactedFromTo": "{before} → {after} tokens",
   "@noticeCompactedFromTo": {"placeholders": {"before": {"type": "String"}, "after": {"type": "String"}}},
-  "noticeKernelSwitch": "Context seamlessly handed off to {target}",
+  "noticeKernelSwitch": "Context moved losslessly from {from} to {to}",
   "@noticeKernelSwitch": {
-    "description": "Shown on the inline divider when a conversation switches between kernels (e.g. Claude Code to Antigravity ACP or back).",
+    "description": "Shown on the inline pill when a conversation switches between kernels (e.g. Claude Code to Antigravity ACP or back).",
     "placeholders": {
-      "target": {
+      "from": {
+        "type": "String"
+      },
+      "to": {
         "type": "String"
       }
     }
