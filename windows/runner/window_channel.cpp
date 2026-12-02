@@ -865,6 +865,8 @@ void WindowChannel::HandleMethodCall(
          flutter::EncodableValue(
              ((::GetAsyncKeyState(VK_LWIN) | ::GetAsyncKeyState(VK_RWIN)) &
               0x8000) != 0)},
+        {flutter::EncodableValue("diag"),
+         flutter::EncodableValue(ModifierKeyDiagnostics())},
     }));
     return;
   }
