@@ -8,12 +8,8 @@ enum TodoBoardPhase {
   /// The turn runs, with items left.
   working,
 
-  /// Every item is completed.
+  /// Every item is resolved while the turn is still running.
   done,
-
-  /// The turn ended with items left: the agent stopped, was stopped, or
-  /// forgot to say it was done. Shown as it is: its word is the only fact.
-  unfinished,
 }
 
 /// The agent's plan as the conversation leaves it: its items and how far the
@@ -27,11 +23,29 @@ class TodoBoard {
 
   int get total => items.length;
 
-  int get done => items.where((todo) => todo.status == 'completed').length;
+  /// Items resolved: completed or intentionally skipped.
+  int get done => items.where((todo) => isTodoResolved(todo.status)).length;
 
   /// The item in progress, the first of them.
   TodoItem? get current =>
       items.where((todo) => todo.status == 'in_progress').firstOrNull;
+
+  /// What the collapsed header names when the plan is not done: the item in
+  /// progress, else the first failed or pending item, so the bar is never
+  /// left blank between steps.
+  TodoItem? get headline =>
+      current ??
+      items.where((todo) => todo.status == _failed).firstOrNull ??
+      items.where((todo) => todo.status == 'pending').firstOrNull ??
+      items.lastOrNull;
+
+  /// 1-based position of [headline] in [items], for the running ring badge.
+  int? get headlineIndex {
+    final target = headline;
+    if (target == null) return null;
+    final index = items.indexOf(target);
+    return index < 0 ? null : index + 1;
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -46,7 +60,8 @@ class TodoBoard {
 /// The plan the conversation of [count] items ([itemAt]) holds, worked out
 /// from them alone (nothing is kept, so a conversation read again, resumed or
 /// sent to the phone shows the same), or null where there is none to show.
-/// [running] says the agent's turn is under way.
+/// [running] says the agent's turn is under way; once the turn ends the board
+/// disappears so a plan never lingers over the conversation.
 ///
 /// Every source of a plan is read the same way, as what it does to the list:
 /// TodoWrite and an ACP agent's plan (written as TodoWrite, see
@@ -63,6 +78,7 @@ TodoBoard? todoBoardOf(
   ChatItem Function(int index) itemAt, {
   required bool running,
 }) {
+  if (!running) return null;
   final tasks = <_Task>[];
   var stale = false;
   for (var i = 0; i < count; i++) {
@@ -70,7 +86,7 @@ TodoBoard? todoBoardOf(
       // What the user sent, not what a subagent or another conversation did.
       case UserMessageItem(queued: false, fromAgent: null, fromSession: null):
         if (tasks.isNotEmpty) {
-          if (tasks.every((task) => task.status == _completed)) {
+          if (tasks.every((task) => isTodoResolved(task.status))) {
             tasks.clear();
           } else {
             stale = true;
@@ -89,15 +105,19 @@ TodoBoard? todoBoardOf(
   ];
   return TodoBoard(
     items,
-    tasks.every((task) => task.status == _completed)
+    tasks.every((task) => isTodoResolved(task.status))
         ? TodoBoardPhase.done
-        : running
-        ? TodoBoardPhase.working
-        : TodoBoardPhase.unfinished,
+        : TodoBoardPhase.working,
   );
 }
 
 const _completed = 'completed';
+const _skipped = 'skipped';
+const _failed = 'failed';
+
+/// Whether a todo [status] needs no further work (`completed` or `skipped`).
+bool isTodoResolved(String status) =>
+    status == _completed || status == _skipped;
 
 class _Task {
   _Task(this.id, this.content, this.status);
@@ -109,8 +129,10 @@ class _Task {
 
 /// [status] as one of a todo's, else pending.
 String _status(Object? status) => switch (status) {
-  'completed' => _completed,
+  'completed' || 'done' => _completed,
   'in_progress' => 'in_progress',
+  'skipped' || 'cancelled' || 'canceled' => _skipped,
+  'failed' => _failed,
   _ => 'pending',
 };
 

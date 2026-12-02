@@ -1,37 +1,33 @@
 import 'dart:async';
-import 'dart:math' as math;
+import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
-import '../../base/step_clock.dart';
-import '../../ide/ide_hover.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
-import '../../theme/workbench_theme.dart' show themeColors;
 import '../todo_board.dart';
 import '../widgets/hover_builder.dart';
 import '../widgets/shimmer_text.dart';
+import '../widgets/todo_step_icons.dart'
+    show AnimatedTodoDoneMark, todoDoneGreen;
 import '../widgets/tool_call_row.dart'
-    show TodoItem, TodoProgressRing, todoDoingIcon, todoDoneIcon, todoOpenIcon;
+    show TodoItem, TodoProgressRing, todoOpenIcon;
 
-/// The agent's plan, docked over the composer for as long as it matters: one
+/// The agent's plan, docked over the composer only while the turn runs: one
 /// line of progress (a ring filling as items are done, the one in progress
 /// named, how long it has been at it), opening upward to the list.
 ///
-/// It comes and goes with what [board] says, and tells the truth about a plan
-/// the agent left: a turn ended with items open shows as unfinished, still and
-/// grey, till the user dismisses it or sends the next message (see
-/// [todoBoardOf]). One that finished fades after a moment; one that was
-/// already finished when the conversation was opened does not show at all.
+/// Once the turn ends [board] is null and the dock clears immediately. One
+/// that finishes mid-turn stays a moment, then fades out.
 class TodoDock extends StatefulWidget {
   const TodoDock({super.key, required this.board});
 
-  /// What the conversation holds; null for none.
+  /// What the live turn holds; null when idle or no plan exists.
   final TodoBoard? board;
 
-  /// How long a finished plan stays.
+  /// How long a finished plan stays while the turn wraps up.
   static const doneFor = Duration(seconds: 2);
 
   @override
@@ -39,8 +35,7 @@ class TodoDock extends StatefulWidget {
 }
 
 class _TodoDockState extends State<TodoDock> {
-  bool _open = false;
-  bool _dismissed = false;
+  bool _open = true;
 
   /// Whether the plan was seen at work since it last was not shown: a
   /// finished one seen only so is not worth the room.
@@ -74,7 +69,6 @@ class _TodoDockState extends State<TodoDock> {
     switch (board.phase) {
       case TodoBoardPhase.working:
         _sawWorking = true;
-        _dismissed = false;
         _stopDone();
         final current = board.current?.content;
         if (current != _current) {
@@ -92,9 +86,6 @@ class _TodoDockState extends State<TodoDock> {
             setState(() => _doneGone = true);
           });
         }
-      case TodoBoardPhase.unfinished:
-        _stopMotion();
-        _stopDone();
     }
   }
 
@@ -114,9 +105,8 @@ class _TodoDockState extends State<TodoDock> {
   void _reset() {
     _stopMotion();
     _stopDone();
-    _dismissed = false;
     _sawWorking = false;
-    _open = false;
+    _open = true;
   }
 
   @override
@@ -128,7 +118,7 @@ class _TodoDockState extends State<TodoDock> {
 
   bool get _shown {
     final board = widget.board;
-    if (board == null || _dismissed) return false;
+    if (board == null) return false;
     return board.phase != TodoBoardPhase.done || (_sawWorking && !_doneGone);
   }
 
@@ -168,9 +158,6 @@ class _TodoDockState extends State<TodoDock> {
                   open: _open,
                   since: _since,
                   onToggle: () => setState(() => _open = !_open),
-                  onDismiss: board.phase == TodoBoardPhase.working
-                      ? null
-                      : () => setState(() => _dismissed = true),
                 ),
               ),
       ),
@@ -178,50 +165,170 @@ class _TodoDockState extends State<TodoDock> {
   }
 }
 
-class _TodoBoardCard extends StatelessWidget {
+class _TodoBoardCard extends StatefulWidget {
   const _TodoBoardCard({
     required this.board,
     required this.open,
     required this.since,
     required this.onToggle,
-    required this.onDismiss,
   });
 
   final TodoBoard board;
   final bool open;
-
   final DateTime? since;
   final VoidCallback onToggle;
-  final VoidCallback? onDismiss;
 
   /// The list's room: more scrolls.
   static const maxListHeight = 220.0;
 
+  @override
+  State<_TodoBoardCard> createState() => _TodoBoardCardState();
+}
+
+class _TodoBoardCardState extends State<_TodoBoardCard>
+    with SingleTickerProviderStateMixin {
+  static const _headerHeight = 36.0;
+  static const _collapsedRadius = 18.0;
+  static const _expandedRadius = 12.0;
+  static const _iconLeft = 10.0;
+  static const _iconSize = 20.0;
+  static const _iconGap = 10.0;
+  static const _textIndent = _iconLeft + _iconSize + _iconGap;
+  static const _celebrateFor = Duration(milliseconds: 800);
   static const _titleStyle = TextStyle(
-    fontSize: 13.5,
-    fontWeight: FontWeight.w600,
+    fontSize: 13,
+    fontFeatures: [FontFeature.tabularFigures()],
   );
+  static const _lineStrut = StrutStyle(
+    fontSize: 13,
+    height: 1.4,
+    forceStrutHeight: true,
+  );
+
+  late final AnimationController _expand = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 240),
+    reverseDuration: const Duration(milliseconds: 200),
+    value: widget.open ? 1.0 : 0.0,
+  );
+  late final Animation<double> _sizeCurve = CurvedAnimation(
+    parent: _expand,
+    curve: Curves.easeOutCubic,
+    reverseCurve: Curves.easeInCubic,
+  );
+  late final Animation<double> _fadeCurve = CurvedAnimation(
+    parent: _expand,
+    curve: const Interval(0.15, 1.0, curve: Curves.easeOut),
+    reverseCurve: const Interval(0.0, 0.7, curve: Curves.easeIn),
+  );
+  late final Animation<double> _chevronTurns = Tween<double>(
+    begin: 0.0,
+    end: 0.5,
+  ).animate(_sizeCurve);
+
+  /// Briefly holds a just-completed step so its green checkmark celebration
+  /// plays in place before [FlipSwitcher] rolls up to the next step.
+  ({int? index, String title, int done, int total})? _celebrating;
+  Timer? _celebrateTimer;
+
+  @override
+  void didUpdateWidget(_TodoBoardCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.open != oldWidget.open) {
+      if (widget.open) {
+        _expand.forward();
+      } else {
+        _expand.reverse();
+      }
+    }
+    final prev = oldWidget.board;
+    final next = widget.board;
+    if (next.phase == TodoBoardPhase.done) {
+      _clearCelebration();
+      return;
+    }
+    final prevTitle = prev.headline?.content;
+    final nextTitle = next.headline?.content;
+    if (_celebrating == null &&
+        prev.phase == TodoBoardPhase.working &&
+        prevTitle != null &&
+        prevTitle.isNotEmpty &&
+        prevTitle != nextTitle &&
+        !MediaQuery.disableAnimationsOf(context)) {
+      final completed = next.items.any(
+        (item) => item.content == prevTitle && item.status == 'completed',
+      );
+      if (completed) {
+        _celebrateTimer?.cancel();
+        _celebrating = (
+          index: prev.headlineIndex,
+          title: prevTitle,
+          done: next.done,
+          total: next.total,
+        );
+        _celebrateTimer = Timer(_celebrateFor, () {
+          if (!mounted) return;
+          setState(() {
+            _celebrating = null;
+            _celebrateTimer = null;
+          });
+        });
+      }
+    }
+  }
+
+  void _clearCelebration() {
+    _celebrateTimer?.cancel();
+    _celebrateTimer = null;
+    _celebrating = null;
+  }
+
+  @override
+  void dispose() {
+    _celebrateTimer?.cancel();
+    _expand.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final board = widget.board;
     final phase = board.phase;
     final working = phase == TodoBoardPhase.working;
-    final count = phase == TodoBoardPhase.done
-        ? '${board.total}/${board.total}'
-        : '${board.done}/${board.total}';
-    final title = switch (phase) {
-      TodoBoardPhase.done => l10n.todoAllDone,
-      _ => board.current?.content ?? '',
-    };
-    final toggle = open ? l10n.todoBoardCollapse : l10n.todoBoardExpand;
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 10),
-      decoration: BoxDecoration(
-        color: AppColors.bubbleFill,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: AppColors.bubbleBorder()),
-      ),
+    final done = phase == TodoBoardPhase.done;
+    final celebrating = _celebrating;
+    final shownDone = celebrating?.done ?? (done ? board.total : board.done);
+    final shownTotal = celebrating?.total ?? board.total;
+    final shownTitle = celebrating?.title ?? (board.headline?.content ?? '');
+    final shownIndex = celebrating?.index ?? board.headlineIndex;
+    final count = l10n.todoCount(shownDone, shownTotal);
+    final label = shownTitle.isEmpty ? count : '$count  $shownTitle';
+    final toggle = widget.open ? l10n.todoBoardCollapse : l10n.todoBoardExpand;
+
+    // Keep the same key during an in-place completion beat (or when the final
+    // step finishes in place) so the ring pops into a checkmark before
+    // FlipSwitcher rolls up to the next step.
+    final flipKey = ValueKey((shownIndex, shownTitle));
+    final showDoneMark = done || celebrating != null;
+    final shimmers = working && celebrating == null;
+
+    return AnimatedBuilder(
+      animation: _sizeCurve,
+      builder: (context, child) {
+        final radius = BorderRadius.circular(
+          lerpDouble(_collapsedRadius, _expandedRadius, _sizeCurve.value)!,
+        );
+        return Container(
+          margin: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: AppColors.bubbleFill,
+            borderRadius: radius,
+            border: Border.all(color: AppColors.bubbleBorder()),
+          ),
+          child: ClipRRect(borderRadius: radius, child: child),
+        );
+      },
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -233,83 +340,193 @@ class _TodoBoardCard extends StatelessWidget {
               label: toggle,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: onToggle,
+                onTap: widget.onToggle,
                 child: Container(
-                  height: 34,
-                  padding: const EdgeInsets.only(left: 11.5, right: 6),
-                  decoration: BoxDecoration(
-                    color: hovered ? AppColors.bubbleHover : null,
-                    borderRadius: BorderRadius.circular(8),
+                  height: _headerHeight,
+                  padding: const EdgeInsets.only(
+                    left: _iconLeft - 4,
+                    right: 12,
                   ),
+                  color: hovered ? AppColors.bubbleHover : null,
                   child: Row(
                     children: [
-                      // At work the ring turns, as a loader does: how far it
-                      // is is read from its arcs, whatever way they point.
-                      _Spin(
-                        spinning: working,
-                        child: TodoProgressRing(
-                          done: board.done,
-                          total: board.total,
-                          hasInProgress: working && board.current != null,
-                          size: 17,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
                       Expanded(
-                        // At work, the item glints as the chat's other
-                        // labels of work do; else it is just said.
-                        child: working && title.isNotEmpty
-                            ? ShimmerText(
-                                title,
-                                ellipsis: false,
-                                padding: EdgeInsets.zero,
-                                style: _titleStyle,
-                              )
-                            : Text(
-                                title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: _titleStyle.copyWith(
-                                  color: AppColors.textMuted,
+                        child: ClipRect(
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 220),
+                            switchInCurve: Curves.easeOutCubic,
+                            switchOutCurve: Curves.easeInCubic,
+                            layoutBuilder: (current, previous) => Stack(
+                              alignment: Alignment.centerLeft,
+                              children: [...previous, ?current],
+                            ),
+                            transitionBuilder: (child, animation) {
+                              final incoming = child.key == flipKey;
+                              final offset = Tween<Offset>(
+                                begin: Offset(0, incoming ? 0.35 : -0.35),
+                                end: Offset.zero,
+                              ).animate(animation);
+                              return SlideTransition(
+                                position: offset,
+                                child: FadeTransition(
+                                  opacity: animation,
+                                  child: child,
+                                ),
+                              );
+                            },
+                            child: Padding(
+                              key: flipKey,
+                              // 4px inner inset gives the emerald halo room
+                              // inside the clip without shifting the icon's
+                              // visual x = _iconLeft.
+                              padding: const EdgeInsets.only(left: 4),
+                              child: SizedBox(
+                                height: _headerHeight,
+                                child: Row(
+                                  children: [
+                                    if (showDoneMark)
+                                      AnimatedTodoDoneMark(
+                                        key: ValueKey((
+                                          'done-mark',
+                                          shownIndex,
+                                          shownTitle,
+                                        )),
+                                        size: _iconSize,
+                                      )
+                                    else
+                                      TodoProgressRing(
+                                        done: board.done,
+                                        total: board.total,
+                                        hasInProgress: working,
+                                        spinning: working,
+                                        centerLabel: shownIndex?.toString(),
+                                        size: _iconSize,
+                                      ),
+                                    const SizedBox(width: _iconGap),
+                                    Expanded(
+                                      // Unified shimmer across count + title
+                                      // while working; settles cleanly on
+                                      // completion.
+                                      child: shimmers
+                                          ? ShimmerText(
+                                              label,
+                                              ellipsis: false,
+                                              padding: EdgeInsets.zero,
+                                              style: _titleStyle,
+                                              strutStyle: _lineStrut,
+                                            )
+                                          : Text(
+                                              label,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              strutStyle: _lineStrut,
+                                              style: _titleStyle.copyWith(
+                                                color: celebrating != null
+                                                    ? AppColors.text
+                                                    : AppColors.textMuted,
+                                              ),
+                                            ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                      ),
-                      if (working && since != null) _Elapsed(since: since!),
-                      const SizedBox(width: 8),
-                      Text(
-                        count,
-                        style: TextStyle(
-                          color: AppColors.textMuted,
-                          fontSize: 13,
-                          fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
                         ),
                       ),
+                      if (working &&
+                          celebrating == null &&
+                          widget.since != null)
+                        _Elapsed(since: widget.since!),
+                      if (done) ...[
+                        const SizedBox(width: 8),
+                        _DonePill(label: l10n.todoAllDone),
+                      ],
                       const SizedBox(width: 6),
-                      Icon(
-                        open ? Codicons.chevronDown : Codicons.chevronUp,
-                        size: 14,
-                        color: AppColors.textMuted,
-                      ),
-                      if (onDismiss != null)
-                        _Dismiss(
-                          tooltip: l10n.todoBoardDismiss,
-                          onTap: onDismiss!,
+                      RotationTransition(
+                        turns: _chevronTurns,
+                        child: Icon(
+                          Codicons.chevronUp,
+                          size: 14,
+                          color: AppColors.textMuted,
                         ),
+                      ),
                     ],
                   ),
                 ),
               ),
             ),
           ),
-          if (open)
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: maxListHeight),
+          AnimatedBuilder(
+            animation: _expand,
+            builder: (context, child) {
+              if (_expand.isDismissed) return const SizedBox.shrink();
+              return SizeTransition(
+                sizeFactor: _sizeCurve,
+                alignment: Alignment.topCenter,
+                child: FadeTransition(opacity: _fadeCurve, child: child),
+              );
+            },
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(
+                maxHeight: _TodoBoardCard.maxListHeight,
+              ),
               child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(10, 2, 10, 8),
-                child: _TodoList(todos: board.items, phase: phase),
+                child: Stack(
+                  children: [
+                    // Subtle vertical guide centered beneath the leading ring.
+                    Positioned(
+                      left: _iconLeft + _iconSize / 2 - 0.5,
+                      top: 2,
+                      bottom: 12,
+                      width: 1,
+                      child: ColoredBox(
+                        color: AppColors.text.withValues(alpha: 0.12),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        _textIndent,
+                        2,
+                        12,
+                        10,
+                      ),
+                      child: _TodoList(todos: board.items, working: working),
+                    ),
+                  ],
+                ),
               ),
             ),
+          ),
         ],
+      ),
+    );
+  }
+}
+
+class _DonePill extends StatelessWidget {
+  const _DonePill({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final fg = dark ? const Color(0xFF34C76E) : todoDoneGreen;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: todoDoneGreen.withValues(alpha: dark ? 0.18 : 0.12),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: fg,
+          fontSize: 11.5,
+          fontWeight: FontWeight.w500,
+          height: 1.2,
+        ),
       ),
     );
   }
@@ -350,50 +567,14 @@ class _Elapsed extends StatelessWidget {
   }
 }
 
-class _Dismiss extends StatelessWidget {
-  const _Dismiss({required this.tooltip, required this.onTap});
-
-  final String tooltip;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return IdeHover(
-      message: tooltip,
-      child: HoverBuilder(
-        cursor: SystemMouseCursors.click,
-        builder: (context, hovered) => Semantics(
-          button: true,
-          label: tooltip,
-          child: GestureDetector(
-            onTap: onTap,
-            child: Container(
-              padding: const EdgeInsets.all(3),
-              margin: const EdgeInsets.only(left: 4),
-              decoration: BoxDecoration(
-                color: hovered ? AppColors.bubbleHover : null,
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Icon(
-                Codicons.close,
-                size: 14,
-                color: hovered ? AppColors.text : AppColors.textMuted,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// The plan's items, a mark and a line each: no numbers, nothing struck
-/// through, what is done quiet and what is at work plain.
+/// The plan's items, indented to the header text's edge: green filled check
+/// for completed, neutral spinning ring for in-progress, quiet icons for the
+/// rest.
 class _TodoList extends StatelessWidget {
-  const _TodoList({required this.todos, required this.phase});
+  const _TodoList({required this.todos, required this.working});
 
   final List<TodoItem> todos;
-  final TodoBoardPhase phase;
+  final bool working;
 
   @override
   Widget build(BuildContext context) {
@@ -402,7 +583,7 @@ class _TodoList extends StatelessWidget {
       children: [
         for (final todo in todos)
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 2.5),
+            padding: const EdgeInsets.symmetric(vertical: 4),
             child: _row(todo),
           ),
       ],
@@ -410,39 +591,43 @@ class _TodoList extends StatelessWidget {
   }
 
   Widget _row(TodoItem todo) {
-    final done = todo.status == 'completed';
     final active = todo.status == 'in_progress';
-    final (icon, color) = switch (todo.status) {
-      'completed' => (todoDoneIcon, themeColors['charts.green']),
-      'in_progress' => (
-        todoDoingIcon,
-        phase == TodoBoardPhase.working
-            ? themeColors['charts.blue']
-            : AppColors.textMuted,
+    final skipped = todo.status == 'skipped';
+    final Widget mark = switch (todo.status) {
+      'completed' => const TodoProgressRing(done: 1, total: 1, size: 14),
+      'in_progress' => TodoProgressRing(
+        done: 0,
+        total: 1,
+        hasInProgress: true,
+        spinning: working,
+        size: 14,
       ),
-      _ => (todoOpenIcon, AppColors.textFaint),
+      'skipped' => Icon(
+        Codicons.circleSlash,
+        size: 14,
+        color: AppColors.textFaint,
+      ),
+      'failed' => Icon(Codicons.error, size: 14, color: AppColors.textMuted),
+      _ => SvgPicture.asset(
+        todoOpenIcon,
+        width: 14,
+        height: 14,
+        colorFilter: ColorFilter.mode(AppColors.textFaint, BlendMode.srcIn),
+      ),
     };
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 2),
-          child: SvgPicture.asset(
-            icon,
-            width: 14,
-            height: 14,
-            colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
-          ),
-        ),
+        Padding(padding: const EdgeInsets.only(top: 2), child: mark),
         const SizedBox(width: 8),
         Expanded(
           child: Text(
             todo.content,
             style: TextStyle(
-              color: done
-                  ? AppColors.textMuted
-                  : active
+              color: active
                   ? AppColors.textPrimary
+                  : skipped
+                  ? AppColors.textFaint
                   : AppColors.textMuted,
               fontSize: 12.5,
               height: 1.45,
@@ -451,55 +636,6 @@ class _TodoList extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-/// [child] turning while [spinning], a turn each [_period], on the shared
-/// clock of the app's loaders (see [StepClock]); still where motion is turned
-/// down, and when not spinning.
-class _Spin extends StatefulWidget {
-  const _Spin({required this.spinning, required this.child});
-
-  final bool spinning;
-  final Widget child;
-
-  @override
-  State<_Spin> createState() => _SpinState();
-}
-
-class _SpinState extends State<_Spin> {
-  static const _period = Duration(milliseconds: 1200);
-
-  final StepClock _clock = StepClock(StepClock.frame);
-  bool _still = false;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _still = _clock.keepTo(context);
-  }
-
-  @override
-  void dispose() {
-    _clock.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (!widget.spinning || _still) return widget.child;
-    return AnimatedBuilder(
-      animation: _clock,
-      child: widget.child,
-      builder: (context, child) => Transform.rotate(
-        angle:
-            2 *
-            math.pi *
-            (_clock.time.inMicroseconds % _period.inMicroseconds) /
-            _period.inMicroseconds,
-        child: child,
-      ),
     );
   }
 }

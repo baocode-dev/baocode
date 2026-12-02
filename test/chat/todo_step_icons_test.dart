@@ -183,6 +183,13 @@ void main() {
     expect(folds.isSupersededTodo(4), isFalse);
     expect(folds.isSupersededTodo(6), isTrue);
     expect(folds.isSupersededTodo(9), isFalse);
+    expect(folds.isLiveTodo(4), isFalse);
+    expect(folds.isLiveTodo(6), isFalse);
+    expect(folds.isLiveTodo(9), isTrue);
+    expect(
+      StepFolds.of(items.length, (i) => items[i], live: false).isLiveTodo(9),
+      isFalse,
+    );
     expect(folds.rowAt(2, items[2], (_) => false).item, isTrue);
     expect(folds.rowAt(4, items[4], (_) => false).item, isTrue);
     expect(folds.rowAt(6, items[6], (_) => false).item, isTrue);
@@ -204,14 +211,107 @@ void main() {
       input: {
         'todos': [
           {'content': 'Fix bug', 'status': 'completed'},
+          {'content': 'Skip bench', 'status': 'skipped'},
           {'content': 'Run tests', 'status': 'in_progress'},
+          {'content': 'Lint', 'status': 'failed'},
         ],
       },
     );
     final decoded = ChatCodec.decode(ChatCodec.encode(item)) as ToolCallItem;
     expect(todoItems(decoded.tool, decoded.input, decoded.output), const [
       (content: 'Fix bug', status: 'completed'),
+      (content: 'Skip bench', status: 'skipped'),
       (content: 'Run tests', status: 'in_progress'),
+      (content: 'Lint', status: 'failed'),
     ]);
+  });
+
+  test('todoStep counts skipped as resolved and names failed when target is '
+      'empty', () {
+    final allSettled = todoStep('TodoWrite', const {
+      'todos': [
+        {'content': 'A', 'status': 'completed'},
+        {'content': 'B', 'status': 'skipped'},
+      ],
+    }, '')!;
+    expect(allSettled.verb, 'Todos 2/2');
+    expect(allSettled.object, 'All done');
+
+    final failedStep = todoStep('TodoWrite', const {
+      'todos': [
+        {'content': 'A', 'status': 'completed'},
+        {'content': 'B', 'status': 'failed'},
+      ],
+    }, '')!;
+    expect(failedStep.verb, 'Todos 1/2');
+    expect(failedStep.object, 'B');
+  });
+
+  testWidgets('in-stream todo ring spins while live and unfinished, and stops '
+      'when done or no longer live', (tester) async {
+    Widget row({
+      required bool live,
+      required List<Map<String, String>> todos,
+    }) => MaterialApp(
+      theme: buildAppTheme(),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Scaffold(
+        body: ToolCallRow(
+          kind: ToolKind.todo,
+          tool: 'TodoWrite',
+          target: 'Run tests',
+          input: {'todos': todos},
+          liveTodo: live,
+        ),
+      ),
+    );
+
+    final turning = find.descendant(
+      of: find.byType(TodoProgressRing),
+      matching: find.byType(Transform),
+    );
+    double angle() =>
+        tester.widget<Transform>(turning.first).transform.storage[1];
+
+    await tester.pumpWidget(
+      row(
+        live: true,
+        todos: const [
+          {'content': 'Fix bug', 'status': 'completed'},
+          {'content': 'Run tests', 'status': 'in_progress'},
+        ],
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    final before = angle();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(angle(), isNot(before));
+
+    // Turn ends: stops spinning.
+    await tester.pumpWidget(
+      row(
+        live: false,
+        todos: const [
+          {'content': 'Fix bug', 'status': 'completed'},
+          {'content': 'Run tests', 'status': 'in_progress'},
+        ],
+      ),
+    );
+    await tester.pump();
+    expect(turning, findsNothing);
+
+    // Still live, but all resolved: stops spinning.
+    await tester.pumpWidget(
+      row(
+        live: true,
+        todos: const [
+          {'content': 'Fix bug', 'status': 'completed'},
+          {'content': 'Run tests', 'status': 'skipped'},
+        ],
+      ),
+    );
+    await tester.pump();
+    expect(turning, findsNothing);
   });
 }

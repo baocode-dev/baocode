@@ -3929,6 +3929,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         item: item,
         expanded: _isExpanded(index),
         historicalTodo: _folds.isSupersededTodo(index),
+        liveTodo: _folds.isLiveTodo(index),
         onToggle: () => _toggle(index),
         onEdit: item is UserMessageItem && item.fromAgent == null
             ? () => _startEditing(index)

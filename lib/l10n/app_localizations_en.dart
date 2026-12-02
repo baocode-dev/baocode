@@ -2488,9 +2488,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get todoAllDone => 'All done';
 
   @override
-  String get todoBoardDismiss => 'Dismiss';
-
-  @override
   String get todoBoardExpand => 'Show the plan';
 
   @override

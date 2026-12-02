@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:baocode/chat/widgets/tool_call_row.dart'
-    show todoDoingIcon, todoDoneIcon, todoOpenIcon;
+    show TodoNumberedList, TodoProgressRing, todoOpenIcon;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/edit_detail.dart';
@@ -589,6 +589,20 @@ void main() {
       expect(find.text('Read it'), findsOneWidget);
       expect(find.text('Test it'), findsOneWidget);
       expect(find.textContaining('☒'), findsNothing);
+      final rings = tester
+          .widgetList<TodoProgressRing>(
+            find.descendant(
+              of: find.byType(TodoNumberedList),
+              matching: find.byType(TodoProgressRing),
+            ),
+          )
+          .toList();
+      expect(rings, hasLength(2));
+      expect((rings[0].done, rings[0].total), (1, 1));
+      expect(
+        (rings[1].done, rings[1].total, rings[1].hasInProgress),
+        (0, 1, true),
+      );
       expect(
         [
           for (final svg in tester.widgetList<SvgPicture>(
@@ -596,7 +610,7 @@ void main() {
           ))
             (svg.bytesLoader as SvgAssetLoader).assetName,
         ],
-        [todoDoneIcon, todoDoingIcon, todoOpenIcon],
+        [todoOpenIcon],
       );
     });
 

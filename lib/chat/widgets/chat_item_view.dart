@@ -30,6 +30,7 @@ class ChatItemView extends StatelessWidget {
     required this.item,
     this.expanded = false,
     this.historicalTodo = false,
+    this.liveTodo = false,
     this.onToggle,
     this.onEdit,
     this.onMoveToBackground,
@@ -45,6 +46,9 @@ class ChatItemView extends StatelessWidget {
   /// one in the same turn (rendered as an ultra-light milestone row without
   /// the `Todos x/y` prefix).
   final bool historicalTodo;
+
+  /// Whether this item is the active todo-list call of a live turn.
+  final bool liveTodo;
   final VoidCallback? onToggle;
 
   /// Starts editing a user message.
@@ -141,6 +145,7 @@ class ChatItemView extends StatelessWidget {
           imageFiles: imageFiles,
           expanded: expanded,
           historicalTodo: historicalTodo,
+          liveTodo: liveTodo,
           onToggle: onToggle,
           onSetGoal: onSetGoal,
         ),

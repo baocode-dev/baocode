@@ -57,6 +57,7 @@ class StepFolds {
     this._thoughtRuns,
     this._thoughtOf,
     this._supersededTodos,
+    this._liveTodo,
   );
 
   /// Nothing folded.
@@ -69,6 +70,7 @@ class StepFolds {
     const {},
     const [],
     const {},
+    null,
   );
 
   /// Folds the [count] items given by [itemAt]. While [live], the last turn
@@ -95,23 +97,27 @@ class StepFolds {
     // calls but the latest are superseded: shown as a light milestone, so
     // repeated TodoWrite calls never clutter the conversation. The plan itself
     // is docked over the composer (see `TodoDock`).
-    void partitionTodos(int start, int end) {
+    int? liveTodo;
+    int? partitionTodos(int start, int end) {
       int? latest;
       for (var i = start; i < end; i++) {
         if (!hasTodoList(items[i])) continue;
         if (latest != null) supersededTodos.add(latest);
         latest = i;
       }
+      return latest;
     }
 
     if (prompts.isEmpty) {
-      partitionTodos(0, count);
+      final latest = partitionTodos(0, count);
+      if (live) liveTodo = latest;
     } else {
       if (prompts.first > 0) partitionTodos(0, prompts.first);
       for (var t = 0; t < prompts.length; t++) {
         final start = prompts[t] + 1;
         final end = t + 1 < prompts.length ? prompts[t + 1] : count;
-        partitionTodos(start, end);
+        final latest = partitionTodos(start, end);
+        if (live && t == prompts.length - 1) liveTodo = latest;
       }
     }
 
@@ -232,6 +238,7 @@ class StepFolds {
       thoughtRuns,
       thoughtOf,
       supersededTodos,
+      liveTodo,
     );
   }
 
@@ -249,9 +256,15 @@ class StepFolds {
   /// turn: hidden from the chat stream so repeated TodoWrite calls do not stack.
   final Set<int> _supersededTodos;
 
+  /// Index of the latest todo-list call of the live turn, if any.
+  final int? _liveTodo;
+
   /// Whether row [index] is an earlier todo-list call superseded by a newer one
   /// in the same turn.
   bool isSupersededTodo(int index) => _supersededTodos.contains(index);
+
+  /// Whether row [index] is the active todo-list call of a live turn.
+  bool isLiveTodo(int index) => _liveTodo == index;
 
   /// The runs of thoughts as one, as asked for.
   final Map<int, ThinkingItem> _merged = {};

@@ -47,31 +47,76 @@ List<String> _contents(TodoBoard? board) => [
 
 void main() {
   group('TodoWrite', () {
-    test('the latest list is the board, its phase the turn\'s', () {
-      final items = <ChatItem>[
-        _prompt,
-        _write([('A', 'in_progress'), ('B', 'pending')]),
-        _write([('A', 'completed'), ('B', 'in_progress')]),
-      ];
-      final working = _board(items)!;
-      expect(_contents(working), ['completed:A', 'in_progress:B']);
-      expect(working.phase, TodoBoardPhase.working);
-      expect((working.done, working.total), (1, 2));
-      expect(working.current?.content, 'B');
+    test(
+      'the latest list is the board while running, gone once the turn ends',
+      () {
+        final items = <ChatItem>[
+          _prompt,
+          _write([('A', 'in_progress'), ('B', 'pending')]),
+          _write([('A', 'completed'), ('B', 'in_progress')]),
+        ];
+        final working = _board(items)!;
+        expect(_contents(working), ['completed:A', 'in_progress:B']);
+        expect(working.phase, TodoBoardPhase.working);
+        expect((working.done, working.total), (1, 2));
+        expect(working.current?.content, 'B');
 
-      // Ended with B left: not finished, whatever its state said.
-      final stopped = _board(items, running: false)!;
-      expect(stopped.phase, TodoBoardPhase.unfinished);
-      expect(stopped.current?.content, 'B');
-    });
+        // Once the turn ends, the dock disappears instead of lingering.
+        expect(_board(items, running: false), isNull);
+      },
+    );
 
-    test('every item completed is done, running or not', () {
-      final items = <ChatItem>[
+    test(
+      'every item completed is done while running, gone once the turn ends',
+      () {
+        final items = <ChatItem>[
+          _prompt,
+          _write([('A', 'completed'), ('B', 'completed')]),
+        ];
+        expect(_board(items)!.phase, TodoBoardPhase.done);
+        expect(_board(items, running: false), isNull);
+      },
+    );
+
+    test('skipped counts as resolved; failed stays working and leads the '
+        'headline when nothing is in progress', () {
+      final skippedDone = _board([
         _prompt,
-        _write([('A', 'completed'), ('B', 'completed')]),
-      ];
-      expect(_board(items)!.phase, TodoBoardPhase.done);
-      expect(_board(items, running: false)!.phase, TodoBoardPhase.done);
+        _write([('A', 'completed'), ('B', 'skipped'), ('C', 'completed')]),
+      ])!;
+      expect(skippedDone.phase, TodoBoardPhase.done);
+      expect((skippedDone.done, skippedDone.total), (3, 3));
+      expect(_contents(skippedDone), [
+        'completed:A',
+        'skipped:B',
+        'completed:C',
+      ]);
+
+      final withFailed = _board([
+        _prompt,
+        _write([('A', 'completed'), ('B', 'failed'), ('C', 'pending')]),
+      ])!;
+      expect(withFailed.phase, TodoBoardPhase.working);
+      expect((withFailed.done, withFailed.total), (1, 3));
+      expect(withFailed.current, isNull);
+      expect(withFailed.headline?.content, 'B');
+
+      final onlyPending = _board([
+        _prompt,
+        _write([('A', 'completed'), ('B', 'pending')]),
+      ])!;
+      expect(onlyPending.phase, TodoBoardPhase.working);
+      expect(onlyPending.current, isNull);
+      expect(onlyPending.headline?.content, 'B');
+
+      // Turn ended with failed/pending items: gone.
+      expect(
+        _board([
+          _prompt,
+          _write([('A', 'completed'), ('B', 'failed')]),
+        ], running: false),
+        isNull,
+      );
     });
 
     test('an empty list clears it; a failed call changes nothing', () {

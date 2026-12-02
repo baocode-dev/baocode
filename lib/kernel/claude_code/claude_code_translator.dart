@@ -3967,6 +3967,8 @@ class ClaudeTranslator {
       '${switch (_map(raw)['status']) {
         'completed' => '☒',
         'in_progress' => '◐',
+        'skipped' => '⊘',
+        'failed' => '✕',
         _ => '☐',
       }} ${_string(_map(raw)['content']) ?? ''}',
   ].join('\n');

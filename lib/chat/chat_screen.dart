@@ -1794,6 +1794,15 @@ class _ChatScreenState extends State<ChatScreen>
           listenable: _session.draft,
           builder: (context, _) => _SoftSlot(child: _buildReplySuggestions()),
         ),
+        // Right beneath suggestions and above all cards: the agent's live plan.
+        TodoDock(
+          key: ObjectKey(_session),
+          board: todoBoardOf(
+            _session.itemCount,
+            _session.itemAt,
+            running: _session.isStreaming,
+          ),
+        ),
         // Then: the agent stopped, till the usage limit resets.
         ListenableBuilder(
           listenable: ResumeAfterReset.current,
@@ -1840,14 +1849,6 @@ class _ChatScreenState extends State<ChatScreen>
             ),
             _ => null,
           },
-        ),
-        // The agent's plan, where it stands: one line, opening to the list.
-        TodoDock(
-          board: todoBoardOf(
-            _session.itemCount,
-            _session.itemAt,
-            running: _session.isStreaming,
-          ),
         ),
         _activityStrip(),
         ChatComposer(
