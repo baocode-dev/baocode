@@ -1443,4 +1443,93 @@ void main() {
     );
     kernel.dispose();
   });
+
+  test('startup get_context_usage waits for startup set_model instead of '
+      'racing ahead', () async {
+    late FakeCli cli;
+    final kernel = ClaudeCodeKernel(
+      MockKernels.claudeCode,
+      const KernelContext(
+        cwd: '/p',
+        settings: {'model': 'opus', 'context': '1m'},
+      ),
+      start: (launch) async => cli = FakeCli(
+        answers: {
+          'initialize': {
+            'commands': const [],
+            'models': [
+              {'value': 'default', 'displayName': 'Default (recommended)'},
+              {'value': 'opus', 'displayName': 'Opus'},
+              {'value': 'opus[1m]', 'displayName': 'Opus (1M)'},
+            ],
+          },
+          'get_settings': {
+            'applied': {'model': 'opus[1m]'},
+          },
+          'get_context_usage': {
+            'categories': const [],
+            'totalTokens': 1000,
+            'maxTokens': 1000000,
+            'rawMaxTokens': 1000000,
+          },
+        },
+      ),
+      providers: providers,
+      providerEnvironment: (provider, model) async => const {},
+    );
+
+    kernel.prepare();
+    await pumpEventQueue();
+
+    final order = [
+      for (final message in cli.written)
+        if (message['type'] == 'control_request')
+          (message['request'] as Map)['subtype'],
+    ];
+    final setModelAt = order.indexOf('set_model');
+    final contextAt = order.indexOf('get_context_usage');
+    expect(setModelAt, isNonNegative);
+    expect(contextAt, greaterThan(setModelAt));
+    expect(cli.requests('get_context_usage'), hasLength(1));
+    expect(cli.requests('set_model').single['model'], 'opus[1m]');
+    kernel.dispose();
+  });
+
+  test('a 200k maxTokens report from the CLI does not overwrite a picked 1m '
+      'contextSize selection', () async {
+    final kernel = ClaudeCodeKernel(
+      MockKernels.claudeCode,
+      const KernelContext(
+        cwd: '/p',
+        settings: {'model': 'opus', 'context': '1m'},
+      ),
+      start: (launch) async => FakeCli(
+        answers: {
+          'initialize': {
+            'commands': const [],
+            'models': [
+              {'value': 'default', 'displayName': 'Default (recommended)'},
+              {'value': 'opus', 'displayName': 'Opus'},
+              {'value': 'opus[1m]', 'displayName': 'Opus (1M)'},
+            ],
+          },
+          'get_context_usage': {
+            'categories': const [],
+            'totalTokens': 1000,
+            'maxTokens': 200000,
+            'rawMaxTokens': 200000,
+          },
+        },
+      ),
+      providers: providers,
+      providerEnvironment: (provider, model) async => const {},
+    );
+
+    kernel.prepare();
+    await pumpEventQueue();
+
+    expect((kernel as SelectsContextSize).contextSize.selected, '1m');
+    expect(kernel.contextWindow, 200000);
+    kernel.dispose();
+  });
 }

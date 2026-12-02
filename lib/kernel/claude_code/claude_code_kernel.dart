@@ -474,7 +474,9 @@ class ClaudeCodeKernel
   }
 
   static bool _isSyntheticCustom(Map<Object?, Object?> raw) =>
-      raw['description'] == 'Custom model';
+      raw['description'] == 'Custom model' &&
+      raw['value'] is String &&
+      !_isLong(raw['value'] as String);
 
   /// Drops synthetic `Custom model` fallback entries appended by the CLI for an
   /// unrecognized bare `--model` flag when a real entry (e.g. `[1m]`) with the
@@ -912,7 +914,6 @@ class ClaudeCodeKernel
             .catchError((_) => const <String, Object?>{});
       }
       _syncContextWindow();
-      unawaited(_refreshContext(completed: _onAgy));
     } on ClaudeUnavailable catch (error) {
       _fail(
         error.message,
@@ -4390,13 +4391,10 @@ class ClaudeCodeKernel
         if (provider.protocolOf(info) == ProviderProtocol.agy) return null;
         return '${_windowFor(info)}';
       }
-      // Shown as picked until the process restarts with it, as the next
-      // message is sent.
-      final window = _window != _launchedWindow
-          ? _window
-          : _contextReported
-          ? _contextWindow
-          : _launchedWindow;
+      // Keeps the user's pick instead of letting a transient CLI report
+      // overwrite it; falls back to what the CLI reports when none was picked.
+      final window =
+          _window ?? (_contextReported ? _contextWindow : _launchedWindow);
       return _windows.entries
           .where((entry) => entry.value == window)
           .firstOrNull
