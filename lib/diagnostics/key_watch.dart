@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:bao_markdown/bao_markdown.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -16,6 +18,7 @@ import '../platform/event_log.dart';
 /// the app was started again; nothing was written.
 abstract final class KeyWatch {
   static bool _started = false;
+  static bool _handlerInstalled = false;
 
   /// What the keybindings made of this key message's key, if anything.
   static String? _resolved;
@@ -31,11 +34,44 @@ abstract final class KeyWatch {
     _written = 0;
   }
 
+  /// Resets start/handler state for tests that exercise deferred installation.
+  @visibleForTesting
+  static void debugResetInstallation() {
+    _started = false;
+    _handlerInstalled = false;
+  }
+
+  @visibleForTesting
+  static bool get debugHandlerInstalled => _handlerInstalled;
+
   /// Puts itself between the engine's key messages and the binding.
   static void start() {
     if (_started) return;
     _started = true;
     KeybindingService.onResolved = _noteResolved;
+    _installKeyEventHandler();
+  }
+
+  /// Waits until [ServicesBinding] has finished `syncKeyboardState()` and
+  /// installed `platformDispatcher.onKeyData` before wrapping
+  /// `SystemChannels.keyEvent` (#1444).
+  ///
+  /// Installing the `keyEvent` handler before `onKeyData` is ready lets any
+  /// startup key event hit `KeyEventManager.handleRawKeyMessage` first and
+  /// permanently lock `_transitMode` into legacy `rawKeyData` mode — bypassing
+  /// `onKeyData` and making `RawKeyboard` re-synthesize stale modifiers on
+  /// every subsequent keystroke. It also avoids being overwritten when
+  /// `syncKeyboardState().then(...)` completes.
+  static void _installKeyEventHandler({int remainingAttempts = 40}) {
+    if (_handlerInstalled) return;
+    if (ui.PlatformDispatcher.instance.onKeyData == null) {
+      if (remainingAttempts <= 0) return;
+      Future<void>.delayed(const Duration(milliseconds: 25), () {
+        _installKeyEventHandler(remainingAttempts: remainingAttempts - 1);
+      });
+      return;
+    }
+    _handlerInstalled = true;
     // The raw message is where the engine hears whether the key was taken
     // (the field then gets no text for it).
     // ignore: deprecated_member_use

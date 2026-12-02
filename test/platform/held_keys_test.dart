@@ -297,4 +297,40 @@ void main() {
     expect(mainCalls, 1);
     expect(HardwareKeyboard.instance.isMetaPressed, isFalse);
   });
+
+  testWidgets(
+    'letGo clears stale Windows-plane Meta Left from RawKeyboard too',
+    (tester) async {
+      // Reproduces #1444: VK_LWIN arriving without the extended bit produces
+      // physical key 0x160000005b in RawKeyboard, which RawKeyboard's own
+      // _synchronizeModifiers never clears.
+      // ignore: deprecated_member_use
+      final raw = RawKeyboard.instance;
+      // ignore: deprecated_member_use
+      addTearDown(raw.clearKeysPressed);
+      // ignore: deprecated_member_use
+      raw.handleRawKeyEvent(
+        // ignore: deprecated_member_use
+        const RawKeyDownEvent(
+          // ignore: deprecated_member_use
+          data: RawKeyEventDataWindows(keyCode: 0x5b, scanCode: 0x5b),
+        ),
+      );
+      // ignore: deprecated_member_use
+      expect(
+        raw.physicalKeysPressed,
+        contains(const PhysicalKeyboardKey(0x160000005b)),
+      );
+
+      HeldKeys.letGo(const {
+        'shift': false,
+        'control': false,
+        'alt': false,
+        'meta': false,
+      }, 'test raw stale');
+
+      // ignore: deprecated_member_use
+      expect(raw.physicalKeysPressed, isEmpty);
+    },
+  );
 }

@@ -264,7 +264,32 @@ abstract final class HeldKeys {
         }
       }
     }
-    if (stale.isEmpty) return;
+    // Check deprecated RawKeyboard too: if KeyEventManager ever entered legacy
+    // rawKeyData transit mode, _convertRawEventAndStore copies stale keys from
+    // RawKeyboard back into HardwareKeyboard on every subsequent keystroke
+    // (#1444).
+    // ignore: deprecated_member_use
+    final raw = RawKeyboard.instance;
+    final staleRaw = <PhysicalKeyboardKey, LogicalKeyboardKey>{};
+    // ignore: deprecated_member_use
+    for (final physical in raw.physicalKeysPressed) {
+      // ignore: deprecated_member_use
+      final logical = raw.lookUpLayout(physical);
+      if (logical == null) continue;
+      for (final MapEntry(key: name, value: keys) in _modifiers.entries) {
+        if (keys.contains(logical) && system[name] == false) {
+          staleRaw[physical] = logical;
+        }
+      }
+    }
+    if (stale.isEmpty && staleRaw.isEmpty) return;
+    if (staleRaw.isNotEmpty) {
+      // RawKeyboard has no per-key remove API; clearKeysPressed() wipes stale
+      // Windows-plane modifiers (like 0x160000005b) that _synchronizeModifiers
+      // ignores.
+      // ignore: deprecated_member_use, invalid_use_of_visible_for_testing_member
+      raw.clearKeysPressed();
+    }
     for (final MapEntry(key: physical, value: logical) in stale.entries) {
       keyboard.handleKeyEvent(
         KeyUpEvent(
@@ -275,17 +300,21 @@ abstract final class HeldKeys {
         ),
       );
     }
-    final names = stale.entries
+    final reported = stale.isNotEmpty ? stale : staleRaw;
+    final names = reported.entries
         .map(
           (entry) =>
               '${entry.value.keyLabel} '
               '(0x${entry.key.usbHidUsage.toRadixString(16)})',
         )
         .join(', ');
+    final rawNote = staleRaw.isNotEmpty
+        ? ' | raw=${staleRaw.keys.map((k) => '0x${k.usbHidUsage.toRadixString(16)}').join(',')}'
+        : '';
     final diagNote = diag != null && diag.isNotEmpty ? ' | $diag' : '';
     appEvent(
       'keys',
-      'held for the app, not the system ($why): $names; let go$diagNote',
+      'held for the app, not the system ($why): $names; let go$rawNote$diagNote',
     );
   }
 

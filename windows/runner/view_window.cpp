@@ -239,6 +239,13 @@ void ClearStaleWinKeyState(UINT message, WPARAM wparam) {
 // scancode (16-23) and whether it is an extended one (24).
 constexpr LPARAM kScancodeBits = 0x01FF0000;
 
+// Canonical extended scancode bits for the left and right Windows keys
+// (PS/2 Set 1: 0xE05B / 0xE05C). Hardcoded alongside MapVirtualKeyW so a
+// missing extended flag in injected messages (or in MapVirtualKeyW) never
+// produces Windows-plane physical keys 0x160000005b / 0x160000005c (#1444).
+constexpr LPARAM kLeftWinScancodeBits = (0x5Bu << 16) | (1u << 24);
+constexpr LPARAM kRightWinScancodeBits = (0x5Cu << 16) | (1u << 24);
+
 bool IsKeyMessage(UINT message) {
   return message == WM_KEYDOWN || message == WM_SYSKEYDOWN ||
          message == WM_KEYUP || message == WM_SYSKEYUP;
@@ -291,7 +298,9 @@ void ReleaseModifiersLetGoElsewhere(HWND view) {
     if ((scancode & 0xFF) == 0) {
       continue;
     }
-    const bool extended = (scancode & 0xFF00) == 0xE000;
+    const bool extended = (scancode & 0xFF00) == 0xE000 ||
+                          key == VK_RCONTROL || key == VK_RMENU ||
+                          key == VK_LWIN || key == VK_RWIN;
     const LPARAM lparam = static_cast<LPARAM>(
         1 /* repeat count */ | ((scancode & 0xFF) << 16) |
         (extended ? 1u << 24 : 0u) | (1u << 30) /* was down */ |
@@ -498,7 +507,17 @@ LRESULT CALLBACK ViewWindow::ViewProc(HWND hwnd, UINT const message,
     ClearStaleWinKeyState(message, wparam);
   }
   if (that != nullptr && IsKeyMessage(message) &&
-      (lparam & kScancodeBits) == 0 && wparam != VK_PACKET) {
+      (wparam == VK_LWIN || wparam == VK_RWIN)) {
+    // Normalize VK_LWIN/VK_RWIN to canonical extended scancodes (0xE05B /
+    // 0xE05C). Injected messages omitting the extended bit resolve to
+    // Windows-plane physical keys (0x160000005b / 0x160000005c) which neither
+    // the engine's SynchronizeCriticalPressedStates nor RawKeyboard's
+    // _synchronizeModifiers can release (#1444, cf. flutter/flutter#181907).
+    const LPARAM canonical =
+        wparam == VK_LWIN ? kLeftWinScancodeBits : kRightWinScancodeBits;
+    key_lparam = (lparam & ~kScancodeBits) | canonical;
+  } else if (that != nullptr && IsKeyMessage(message) &&
+             (lparam & kScancodeBits) == 0 && wparam != VK_PACKET) {
     key_lparam = lparam | ScancodeBitsOf(wparam);
   }
   if (that != nullptr &&
