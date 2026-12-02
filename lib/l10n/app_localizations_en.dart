@@ -3014,6 +3014,16 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String noticeAccountSwitch(String target, String account) {
+    return '$target account switched to $account';
+  }
+
+  @override
+  String noticeAccountSwitchUnknown(String target) {
+    return '$target account switched';
+  }
+
+  @override
   String get activityPlanning => 'Planning next move';
 
   @override

@@ -5246,6 +5246,18 @@ abstract class AppLocalizations {
   /// **'Context seamlessly handed off to {target}'**
   String noticeKernelSwitch(String target);
 
+  /// Shown on the inline divider when a runtime switches accounts mid-conversation (e.g. remote SSH Antigravity account switch), with a masked email.
+  ///
+  /// In en, this message translates to:
+  /// **'{target} account switched to {account}'**
+  String noticeAccountSwitch(String target, String account);
+
+  /// Shown on the inline divider when a runtime switches accounts mid-conversation without a known email.
+  ///
+  /// In en, this message translates to:
+  /// **'{target} account switched'**
+  String noticeAccountSwitchUnknown(String target);
+
   /// No description provided for @activityPlanning.
   ///
   /// In en, this message translates to:

@@ -8,7 +8,8 @@ import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/transcript.dart';
-import 'package:baocode/models/model_provider.dart' show ModelProvider, modelRef;
+import 'package:baocode/models/model_provider.dart'
+    show ModelProvider, modelRef;
 import 'package:baocode/models/model_providers.dart' show ModelProviders;
 import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
@@ -84,13 +85,16 @@ class _FakeTransport implements ClaudeCodeTransport {
   Future<void> get exited async {}
 }
 
-Map<String, Object?> _userEntry(String uuid, String text, {String? timestamp}) =>
-    {
-      'type': 'user',
-      'uuid': uuid,
-      'timestamp': timestamp ?? '2026-11-28T10:00:00Z',
-      'message': {'role': 'user', 'content': text},
-    };
+Map<String, Object?> _userEntry(
+  String uuid,
+  String text, {
+  String? timestamp,
+}) => {
+  'type': 'user',
+  'uuid': uuid,
+  'timestamp': timestamp ?? '2026-11-28T10:00:00Z',
+  'message': {'role': 'user', 'content': text},
+};
 
 Map<String, Object?> _assistantEntry(
   String uuid,
@@ -198,18 +202,12 @@ void main() {
     await settle();
     transports.last.finishTurn(messageId: 'msg_02', reply: 'still here');
     await settle();
-    expect(
-      _summary(transcript).where((s) => s.startsWith('switch:')),
-      isEmpty,
-    );
+    expect(_summary(transcript).where((s) => s.startsWith('switch:')), isEmpty);
 
     // Switch model to Antigravity ACP: no block until next message is sent.
     kernel.model.select(agyModel);
     await settle();
-    expect(
-      _summary(transcript).where((s) => s.startsWith('switch:')),
-      isEmpty,
-    );
+    expect(_summary(transcript).where((s) => s.startsWith('switch:')), isEmpty);
 
     // Send on Antigravity ACP: forward switch appears right before u3.
     kernel.send(const KernelTurn(id: 'u3', text: 'over to agy'));
@@ -251,25 +249,28 @@ void main() {
     ]);
   });
 
-  test('new conversation starting directly on Antigravity shows no switch', () async {
-    final providers = providersWithAgy();
-    final transcript = Transcript();
-    final kernel = ClaudeCodeKernel(
-      descriptor,
-      KernelContext(
-        cwd: '/tmp/project',
-        settings: {KernelChoiceKind.model.name: agyModel},
-      ),
-      providers: providers,
-      start: (_) async => _FakeTransport(),
-    );
-    addTearDown(kernel.dispose);
-    kernel.events.listen(transcript.apply);
+  test(
+    'new conversation starting directly on Antigravity shows no switch',
+    () async {
+      final providers = providersWithAgy();
+      final transcript = Transcript();
+      final kernel = ClaudeCodeKernel(
+        descriptor,
+        KernelContext(
+          cwd: '/tmp/project',
+          settings: {KernelChoiceKind.model.name: agyModel},
+        ),
+        providers: providers,
+        start: (_) async => _FakeTransport(),
+      );
+      addTearDown(kernel.dispose);
+      kernel.events.listen(transcript.apply);
 
-    kernel.send(const KernelTurn(id: 'u1', text: 'start on agy'));
-    await settle();
-    expect(_summary(transcript), ['user:start on agy']);
-  });
+      kernel.send(const KernelTurn(id: 'u1', text: 'start on agy'));
+      await settle();
+      expect(_summary(transcript), ['user:start on agy']);
+    },
+  );
 
   test('replays bidirectional switches from session history and continues '
       'accurately on live turns', () async {
@@ -397,64 +398,66 @@ void main() {
     ]);
   });
 
-  test('rewinding a switched turn removes its switch and restores prior kernel',
-      () async {
-    final providers = providersWithAgy();
-    final transcript = Transcript();
-    final transports = <_FakeTransport>[];
-    final kernel = ClaudeCodeKernel(
-      descriptor,
-      const KernelContext(cwd: '/tmp/project'),
-      providers: providers,
-      start: (_) async {
-        final t = _FakeTransport();
-        transports.add(t);
-        return t;
-      },
-    );
-    addTearDown(kernel.dispose);
-    kernel.events.listen(transcript.apply);
+  test(
+    'rewinding a switched turn removes its switch and restores prior kernel',
+    () async {
+      final providers = providersWithAgy();
+      final transcript = Transcript();
+      final transports = <_FakeTransport>[];
+      final kernel = ClaudeCodeKernel(
+        descriptor,
+        const KernelContext(cwd: '/tmp/project'),
+        providers: providers,
+        start: (_) async {
+          final t = _FakeTransport();
+          transports.add(t);
+          return t;
+        },
+      );
+      addTearDown(kernel.dispose);
+      kernel.events.listen(transcript.apply);
 
-    kernel.send(const KernelTurn(id: 'u1', text: 'first'));
-    await settle();
-    transports.last.finishTurn(messageId: 'msg_01', reply: 'reply 1');
-    await settle();
+      kernel.send(const KernelTurn(id: 'u1', text: 'first'));
+      await settle();
+      transports.last.finishTurn(messageId: 'msg_01', reply: 'reply 1');
+      await settle();
 
-    kernel.model.select(agyModel);
-    kernel.send(const KernelTurn(id: 'u2', text: 'second'));
-    await settle();
-    transports.last.finishTurn(
-      messageId: 'msg_agy_12345678_1_1',
-      reply: 'reply 2',
-    );
-    await settle();
+      kernel.model.select(agyModel);
+      kernel.send(const KernelTurn(id: 'u2', text: 'second'));
+      await settle();
+      transports.last.finishTurn(
+        messageId: 'msg_agy_12345678_1_1',
+        reply: 'reply 2',
+      );
+      await settle();
 
-    expect(_summary(transcript), [
-      'user:first',
-      'assistant:reply 1',
-      'switch:claude-code->antigravity-acp',
-      'user:second',
-      'assistant:reply 2',
-    ]);
+      expect(_summary(transcript), [
+        'user:first',
+        'assistant:reply 1',
+        'switch:claude-code->antigravity-acp',
+        'user:second',
+        'assistant:reply 2',
+      ]);
 
-    final ok = await kernel.rewind(itemId: 'u2', index: 3, turns: 1);
-    expect(ok, isTrue);
-    await settle();
-    expect(_summary(transcript), ['user:first', 'assistant:reply 1']);
+      final ok = await kernel.rewind(itemId: 'u2', index: 3, turns: 1);
+      expect(ok, isTrue);
+      await settle();
+      expect(_summary(transcript), ['user:first', 'assistant:reply 1']);
 
-    // Resending on Claude Code after rewind emits no redundant switch.
-    kernel.model.select('sonnet');
-    kernel.send(const KernelTurn(id: 'u2b', text: 'edited on claude'));
-    await settle();
-    transports.last.finishTurn(messageId: 'msg_02', reply: 'claude again');
-    await settle();
-    expect(_summary(transcript), [
-      'user:first',
-      'assistant:reply 1',
-      'user:edited on claude',
-      'assistant:claude again',
-    ]);
-  });
+      // Resending on Claude Code after rewind emits no redundant switch.
+      kernel.model.select('sonnet');
+      kernel.send(const KernelTurn(id: 'u2b', text: 'edited on claude'));
+      await settle();
+      transports.last.finishTurn(messageId: 'msg_02', reply: 'claude again');
+      await settle();
+      expect(_summary(transcript), [
+        'user:first',
+        'assistant:reply 1',
+        'user:edited on claude',
+        'assistant:claude again',
+      ]);
+    },
+  );
 
   test('supports explicit kernelId and system kernel_switch entries for future '
       'kernels', () {
@@ -505,5 +508,29 @@ void main() {
       'user:to future',
       'assistant:future answer',
     ]);
+  });
+
+  test('translates system account_switch entries into same-kernel KernelSwitchItem', () {
+    final transcript = Transcript();
+    var seq = 0;
+    final translator = ClaudeTranslator(
+      emit: transcript.apply,
+      nextSeq: () => ++seq,
+    );
+
+    translator.translate({
+      'type': 'system',
+      'subtype': 'account_switch',
+      'uuid': 'acct-sw-1',
+      'kernel': 'antigravity-acp',
+      'account': 'al***th@gmail.com',
+    });
+
+    expect(transcript.length, 1);
+    final item = transcript.itemAt(0) as KernelSwitchItem;
+    expect(item.fromKernel, 'antigravity-acp');
+    expect(item.toKernel, 'antigravity-acp');
+    expect(item.isAccountSwitch, isTrue);
+    expect(item.account, 'al***th@gmail.com');
   });
 }

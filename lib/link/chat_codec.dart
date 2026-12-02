@@ -382,6 +382,7 @@ abstract final class ChatCodec {
       'to': item.toKernel,
       'fromName': ?item.fromName,
       'toName': ?item.toName,
+      'account': ?item.account,
     },
     PlanItem() => {
       't': 'plan',
@@ -553,6 +554,7 @@ abstract final class ChatCodec {
         toKernel: text('to'),
         fromName: optional('fromName'),
         toName: optional('toName'),
+        account: optional('account'),
       ),
       'plan' => PlanItem(
         path: text('path'),

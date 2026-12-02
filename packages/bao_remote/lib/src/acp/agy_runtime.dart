@@ -67,6 +67,52 @@ abstract interface class AgyRuntime {
   Future<void> stopAll();
 }
 
+/// Outcome of [AgyCredentialSync.syncCredentials].
+class AgyCredentialSyncResult {
+  const AgyCredentialSyncResult({
+    required this.changed,
+    this.switched = false,
+    this.account,
+  });
+
+  static const unchanged = AgyCredentialSyncResult(changed: false);
+
+  /// Whether the isolated `--gemini-dir` credentials were newly seeded or
+  /// changed relative to the running process (so any live `agy acp` process
+  /// should be restarted).
+  final bool changed;
+
+  /// Whether this represents an account switch from a previously synced/active
+  /// account (rather than seeding an empty `--gemini-dir` for the first time).
+  final bool switched;
+
+  /// The active account's email (`id_token_email`), if available in the token.
+  final String? account;
+}
+
+/// Masks an email address for UI notices (e.g. `alice.smith@gmail.com` ->
+/// `al***th@gmail.com`, `bob@gmail.com` -> `b***@gmail.com`).
+String maskAgyAccount(String account) {
+  final trimmed = account.trim();
+  final at = trimmed.indexOf('@');
+  if (at <= 0 || at >= trimmed.length - 1) return trimmed;
+  final local = trimmed.substring(0, at);
+  final domain = trimmed.substring(at);
+  final masked = switch (local.length) {
+    <= 3 => '${local[0]}***',
+    4 => '${local[0]}***${local[3]}',
+    _ => '${local.substring(0, 2)}***${local.substring(local.length - 2)}',
+  };
+  return '$masked$domain';
+}
+
+/// Optional capability on an [AgyRuntime] to synchronize external file-based
+/// OAuth credentials (e.g. `~/.gemini/antigravity-cli/antigravity-oauth-token`
+/// on SSH hosts) into BaoCode's isolated `--gemini-dir`.
+abstract interface class AgyCredentialSync {
+  Future<AgyCredentialSyncResult> syncCredentials();
+}
+
 /// A model of the account's, as the picker offers it: thinking levels
 /// listed apart (`gemini-3.8-flash` with low, medium and high), as ACP
 /// picks them (`thought_level`).
