@@ -23,6 +23,8 @@ import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/pixel_snapped_text_scaler.dart';
 import '../theme/svg_icons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../usage/usage_ledger.dart';
 import '../usage/usage_prices.dart';
@@ -4604,26 +4606,53 @@ class _JumpToBottomButton extends StatelessWidget {
             child: MouseRegion(
               cursor: SystemMouseCursors.click,
               child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
                 onTap: onTap,
-                child: Container(
-                  width: 28,
-                  height: 28,
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceRaised,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: AppColors.borderStrong),
-                    boxShadow: [
-                      BoxShadow(
-                        color: themeColors['widget.shadow'],
-                        blurRadius: 12,
+                child: Builder(
+                  builder: (context) {
+                    final style = ThemeSurfaceStyle.current;
+                    final icon = Icon(
+                      Icons.arrow_downward_rounded,
+                      size: 15,
+                      color: AppColors.text,
+                    );
+                    if (style != null) {
+                      final radius = BorderRadius.circular(14);
+                      return OpticalHoverRim(
+                        scale: SpecularScale.micro,
+                        borderRadius: radius,
+                        showStaticRim: true,
+                        showInnerTopHighlight: true,
+                        outsetShadows: style.elev2Shadows,
+                        child: OpticalFrostedSurface(
+                          borderRadius: radius,
+                          blurSigma: 14,
+                          topColor: style.composerFrostedTop,
+                          bottomColor: style.composerFrostedBottom,
+                          child: SizedBox.square(
+                            dimension: 28,
+                            child: Center(child: icon),
+                          ),
+                        ),
+                      );
+                    }
+                    return Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceRaised,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: AppColors.borderStrong),
+                        boxShadow: [
+                          BoxShadow(
+                            color: themeColors['widget.shadow'],
+                            blurRadius: 12,
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
-                  child: Icon(
-                    Icons.arrow_downward_rounded,
-                    size: 15,
-                    color: AppColors.text,
-                  ),
+                      child: icon,
+                    );
+                  },
                 ),
               ),
             ),

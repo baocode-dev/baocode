@@ -13,6 +13,8 @@ import '../../platform/app_platform.dart';
 import '../../stash/stash_controller.dart';
 import '../../stash/stash_settings.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../user_settings.dart';
 import 'settings_widgets.dart';
 
@@ -150,6 +152,22 @@ class _StashHotkeyFieldState extends State<StashHotkeyField> {
     } else {
       shown = IdeKeycap(label);
     }
+    final style = ThemeSurfaceStyle.current;
+    final box = Container(
+      width: 180,
+      height: 28,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      alignment: Alignment.centerLeft,
+      decoration: style != null
+          ? null
+          : BoxDecoration(
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(
+                color: _recording ? AppColors.accent : AppColors.borderStrong,
+              ),
+            ),
+      child: shown,
+    );
     return Semantics(
       button: true,
       label: widget.semanticLabel ?? l10n.stashSettingsHotkey,
@@ -162,19 +180,15 @@ class _StashHotkeyFieldState extends State<StashHotkeyField> {
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: _recording ? _stop : _start,
-            child: Container(
-              width: 180,
-              height: 28,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              alignment: Alignment.centerLeft,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(5),
-                border: Border.all(
-                  color: _recording ? AppColors.accent : AppColors.borderStrong,
-                ),
-              ),
-              child: shown,
-            ),
+            child: style != null
+                ? OpticalInputSurface(
+                    style: style,
+                    focused: _recording,
+                    hasError: _refused,
+                    borderRadius: BorderRadius.circular(6),
+                    child: box,
+                  )
+                : box,
           ),
         ),
       ),
@@ -200,10 +214,7 @@ class StashHotkeyCard extends StatelessWidget {
     if (settings == null) return;
     unawaited(
       settings
-          .update(
-            StashSettings.hotkeyKey,
-            spec.isEmpty ? null : spec,
-          )
+          .update(StashSettings.hotkeyKey, spec.isEmpty ? null : spec)
           .catchError((Object error) {
             debugPrint('${StashSettings.hotkeyKey} not kept: $error');
           }),

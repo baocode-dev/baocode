@@ -440,14 +440,15 @@ class AppearanceSettingsPage extends StatelessWidget {
             ? l10n.appearanceSettingsTerminalSizeFollow
             : l10n.appearanceSettingsTerminalSizeCustom;
         final groups = _groups();
+        final allThemes = [for (final group in groups) ...group];
+        String labelOf(String id) {
+          final entry = allThemes.where((theme) => theme.id == id).firstOrNull;
+          return entry == null ? id : localizedColorThemeLabel(entry, l10n);
+        }
+
         final currentId = themes.colorThemeId;
-        final current = groups
-            .expand((group) => group)
-            .where((theme) => theme.id == currentId)
-            .firstOrNull;
-        final shown = currentId == IdeColorThemeController.autoId
-            ? l10n.themeAuto
-            : current?.label ?? currentId;
+        final isAuto = currentId == IdeColorThemeController.autoId;
+        final shown = isAuto ? l10n.themeAuto : labelOf(currentId);
         final key = ChatKeys.keyLabel(ideSelectColorThemeCommandId);
         return SettingsPage(
           title: l10n.appearanceSettingsTitle,
@@ -472,7 +473,7 @@ class AppearanceSettingsPage extends StatelessWidget {
                         IdeMenuAction(
                           l10n.themeAuto,
                           keybinding: l10n.themeFollowSystem,
-                          checked: currentId == IdeColorThemeController.autoId,
+                          checked: isAuto,
                           onSelected: () =>
                               _select(IdeColorThemeController.autoId),
                         ),
@@ -481,7 +482,7 @@ class AppearanceSettingsPage extends StatelessWidget {
                         [
                           for (final theme in group)
                             IdeMenuAction(
-                              theme.label,
+                              localizedColorThemeLabel(theme, l10n),
                               checked: theme.id == currentId,
                               onSelected: () => _select(theme.id),
                             ),

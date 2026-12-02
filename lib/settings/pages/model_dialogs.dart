@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../chat/widgets/hover_builder.dart';
 import '../../ide/ide_button.dart';
 import '../../ide/ide_hover.dart';
 import '../../ide/ide_input.dart';
@@ -14,6 +15,8 @@ import '../../models/model_provider.dart';
 import '../../models/upstream.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'models_page.dart' show ModelsSettingsPage;
 import 'settings_dropdown.dart';
@@ -41,35 +44,60 @@ class ModelCheckbox extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = themeColors;
     final onChanged = this.onChanged;
+    final style = ThemeSurfaceStyle.current;
     return Semantics(
       checked: checked,
       enabled: onChanged != null,
       label: semanticLabel,
       excludeSemantics: true,
       onTap: onChanged == null ? null : () => onChanged(!checked),
-      child: MouseRegion(
+      child: HoverBuilder(
         cursor: onChanged == null
             ? MouseCursor.defer
             : SystemMouseCursors.click,
-        child: GestureDetector(
-          onTap: onChanged == null ? null : () => onChanged(!checked),
-          child: Container(
+        builder: (context, hovered) {
+          final activeHover = hovered && onChanged != null;
+          final radius = BorderRadius.circular(style != null ? 4 : 3);
+          final box = Container(
             width: 16,
             height: 16,
             decoration: BoxDecoration(
-              color: colors['checkbox.background'],
-              border: Border.all(color: colors['checkbox.border']),
-              borderRadius: BorderRadius.circular(3),
+              color: style != null && checked
+                  ? AppColors.accent
+                  : colors['checkbox.background'],
+              border: Border.all(
+                color: style != null && checked
+                    ? AppColors.accent
+                    : activeHover && style != null
+                    ? style.rimTopColor
+                    : colors['checkbox.border'],
+              ),
+              borderRadius: radius,
             ),
             child: checked
                 ? Icon(
                     Codicons.check,
-                    size: 14,
-                    color: colors['checkbox.foreground'],
+                    size: 13,
+                    color: style != null
+                        ? colors['button.foreground']
+                        : colors['checkbox.foreground'],
                   )
                 : null,
-          ),
-        ),
+          );
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onChanged == null ? null : () => onChanged(!checked),
+            child: style != null
+                ? OpticalHoverRim(
+                    scale: SpecularScale.micro,
+                    borderRadius: radius,
+                    enabled: onChanged != null && !colors.highContrast,
+                    semanticTint: checked ? AppColors.accent : null,
+                    child: box,
+                  )
+                : box,
+          );
+        },
       ),
     );
   }
@@ -104,6 +132,54 @@ class ModelDialogFrame extends StatelessWidget {
     final shadow = colors.get('widget.shadow');
     final size = MediaQuery.sizeOf(context);
     final width = math.max(440.0, math.min(maxWidth, size.width * .9));
+    final style = ThemeSurfaceStyle.current;
+    final boxConstraints = BoxConstraints(maxHeight: size.height * .85);
+    final body = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.only(left: 12, top: 4),
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: colors['editorWidget.foreground'],
+                  ),
+                ),
+              ),
+            ),
+            IdeActionButton(
+              icon: Codicons.close,
+              tooltip: context.l10n.dialogCloseDialog,
+              onPressed: () => Navigator.pop(context),
+            ),
+          ],
+        ),
+        Flexible(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+            child: child,
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 16, 8, 4),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              for (final (i, action) in actions.indexed) ...[
+                if (i > 0) const SizedBox(width: 8),
+                action,
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): () =>
@@ -116,66 +192,33 @@ class ModelDialogFrame extends StatelessWidget {
           alignment: const Alignment(0, -0.5),
           child: Material(
             type: MaterialType.transparency,
-            child: Container(
-              width: width,
-              constraints: BoxConstraints(maxHeight: size.height * .85),
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: colors['editorWidget.background'],
-                border: border == null ? null : Border.all(color: border),
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [
-                  const BoxShadow(color: Color(0x26000000), blurRadius: 20),
-                  if (shadow != null) BoxShadow(color: shadow, blurRadius: 8),
-                ],
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.only(left: 12, top: 4),
-                          child: Text(
-                            title,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              color: colors['editorWidget.foreground'],
-                            ),
-                          ),
+            child: style != null
+                ? OpticalDialogSurface(
+                    style: style,
+                    width: width,
+                    constraints: boxConstraints,
+                    padding: const EdgeInsets.all(8),
+                    child: body,
+                  )
+                : Container(
+                    width: width,
+                    constraints: boxConstraints,
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: colors['editorWidget.background'],
+                      border: border == null ? null : Border.all(color: border),
+                      borderRadius: BorderRadius.circular(12),
+                      boxShadow: [
+                        const BoxShadow(
+                          color: Color(0x26000000),
+                          blurRadius: 20,
                         ),
-                      ),
-                      IdeActionButton(
-                        icon: Codicons.close,
-                        tooltip: context.l10n.dialogCloseDialog,
-                        onPressed: () => Navigator.pop(context),
-                      ),
-                    ],
-                  ),
-                  Flexible(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-                      child: child,
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 16, 8, 4),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        for (final (i, action) in actions.indexed) ...[
-                          if (i > 0) const SizedBox(width: 8),
-                          action,
-                        ],
+                        if (shadow != null)
+                          BoxShadow(color: shadow, blurRadius: 8),
                       ],
                     ),
+                    child: body,
                   ),
-                ],
-              ),
-            ),
           ),
         ),
       ),
@@ -549,11 +592,15 @@ class ModelBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = this.color ?? AppColors.textMuted;
+    final style = ThemeSurfaceStyle.current;
     final badge = Container(
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
       decoration: BoxDecoration(
+        color: style != null ? color.withValues(alpha: 0.08) : null,
         borderRadius: BorderRadius.circular(4),
-        border: Border.all(color: color.withValues(alpha: 0.5)),
+        border: Border.all(
+          color: color.withValues(alpha: style != null ? 0.24 : 0.5),
+        ),
       ),
       child: Text(
         label,

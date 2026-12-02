@@ -8,6 +8,8 @@ import '../../ide/ide_hover.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../usage/usage_prices.dart';
 import '../chat_models.dart';
 import '../message_times.dart';
@@ -312,26 +314,40 @@ class _ForkButton extends StatelessWidget {
       message: context.l10n.turnFork,
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) => GestureDetector(
-          onTap: onTap,
-          behavior: HitTestBehavior.opaque,
-          child: Container(
-            padding: const EdgeInsets.all(3),
-            decoration: BoxDecoration(
-              color: hovered ? AppColors.hover : null,
-              borderRadius: BorderRadius.circular(4),
+        builder: (context, hovered) {
+          final style = ThemeSurfaceStyle.current;
+          final icon = SvgPicture.asset(
+            _forkIcon,
+            width: 13,
+            height: 13,
+            colorFilter: ColorFilter.mode(
+              hovered
+                  ? (style != null ? AppColors.textPrimary : AppColors.text)
+                  : AppColors.textFaint,
+              BlendMode.srcIn,
             ),
-            child: SvgPicture.asset(
-              _forkIcon,
-              width: 13,
-              height: 13,
-              colorFilter: ColorFilter.mode(
-                hovered ? AppColors.text : AppColors.textFaint,
-                BlendMode.srcIn,
-              ),
-            ),
-          ),
-        ),
+          );
+          return GestureDetector(
+            onTap: onTap,
+            behavior: HitTestBehavior.opaque,
+            child: style != null
+                ? OpticalControlSurface(
+                    tier: OpticalControlTier.ghost,
+                    hovered: hovered,
+                    padding: const EdgeInsets.all(3),
+                    borderRadius: BorderRadius.circular(5),
+                    child: icon,
+                  )
+                : Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: BoxDecoration(
+                      color: hovered ? AppColors.hover : null,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: icon,
+                  ),
+          );
+        },
       ),
     );
   }
@@ -349,22 +365,36 @@ class _RetryButton extends StatelessWidget {
       message: context.l10n.turnRetry,
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) => GestureDetector(
-          onTap: onTap,
-          behavior: HitTestBehavior.opaque,
-          child: Container(
-            padding: const EdgeInsets.all(3),
-            decoration: BoxDecoration(
-              color: hovered ? AppColors.hover : null,
-              borderRadius: BorderRadius.circular(4),
-            ),
-            child: Icon(
-              Codicons.refresh,
-              size: 13,
-              color: hovered ? AppColors.text : AppColors.textFaint,
-            ),
-          ),
-        ),
+        builder: (context, hovered) {
+          final style = ThemeSurfaceStyle.current;
+          final icon = Icon(
+            Codicons.refresh,
+            size: 13,
+            color: hovered
+                ? (style != null ? AppColors.textPrimary : AppColors.text)
+                : AppColors.textFaint,
+          );
+          return GestureDetector(
+            onTap: onTap,
+            behavior: HitTestBehavior.opaque,
+            child: style != null
+                ? OpticalControlSurface(
+                    tier: OpticalControlTier.ghost,
+                    hovered: hovered,
+                    padding: const EdgeInsets.all(3),
+                    borderRadius: BorderRadius.circular(5),
+                    child: icon,
+                  )
+                : Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: BoxDecoration(
+                      color: hovered ? AppColors.hover : null,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: icon,
+                  ),
+          );
+        },
       ),
     );
   }

@@ -7,6 +7,7 @@ import '../ide/ide_spinning.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
 
@@ -120,67 +121,82 @@ class WelcomeFrame extends StatelessWidget {
         child: Center(
           child: Material(
             type: MaterialType.transparency,
-            child: Container(
+            child: OpticalDialogSurface.wrap(
               width: wide
                   ? _pictureWidth + _textWidth
                   : stacked
                   ? _stackedWidth
                   : 480,
-              // Centered, so its top stays below the header Windows draws
-              // (see WindowControls.headerInset).
               constraints: BoxConstraints(
                 maxHeight: math.min(
                   size.height * .9,
                   size.height - 2 * (WindowControls.headerInset + 8),
                 ),
               ),
-              decoration: BoxDecoration(
-                color: themeColors['editorWidget.background'],
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: border),
-                boxShadow: const [
-                  BoxShadow(
-                    color: Color(0x33000000),
-                    blurRadius: 40,
-                    offset: Offset(0, 16),
+              borderRadius: BorderRadius.circular(16),
+              fallback: (child) => Container(
+                width: wide
+                    ? _pictureWidth + _textWidth
+                    : stacked
+                    ? _stackedWidth
+                    : 480,
+                // Centered, so its top stays below the header Windows draws
+                // (see WindowControls.headerInset).
+                constraints: BoxConstraints(
+                  maxHeight: math.min(
+                    size.height * .9,
+                    size.height - 2 * (WindowControls.headerInset + 8),
                   ),
-                ],
+                ),
+                decoration: BoxDecoration(
+                  color: themeColors['editorWidget.background'],
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: border),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x33000000),
+                      blurRadius: 40,
+                      offset: Offset(0, 16),
+                    ),
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(15),
+                  child: child,
+                ),
               ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(15),
-                child: wide
-                    // The picture as tall as the text beside it.
-                    ? Stack(
-                        children: [
-                          Positioned(
-                            left: 0,
-                            top: 0,
-                            bottom: 0,
-                            width: _pictureWidth,
-                            child: DecoratedBox(
-                              decoration: backdrop,
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [framed],
-                              ),
+              child: wide
+                  // The picture as tall as the text beside it.
+                  ? Stack(
+                      children: [
+                        Positioned(
+                          left: 0,
+                          top: 0,
+                          bottom: 0,
+                          width: _pictureWidth,
+                          child: DecoratedBox(
+                            decoration: backdrop,
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [framed],
                             ),
                           ),
-                          Padding(
-                            padding: const EdgeInsets.only(left: _pictureWidth),
-                            child: text,
-                          ),
-                        ],
-                      )
-                    : Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          DecoratedBox(decoration: backdrop, child: framed),
-                          Flexible(child: text),
-                        ],
-                      ),
-              ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.only(left: _pictureWidth),
+                          child: text,
+                        ),
+                      ],
+                    )
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        DecoratedBox(decoration: backdrop, child: framed),
+                        Flexible(child: text),
+                      ],
+                    ),
             ),
           ),
         ),

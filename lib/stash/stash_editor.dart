@@ -27,6 +27,8 @@ import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/material_file_icons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart' show openExternal;
 import '../workspace/window_controls.dart';
@@ -1983,93 +1985,97 @@ Future<String?> showStashTextDialog(
     pageBuilder: (context, _, _) {
       final l10n = context.l10n;
       return Center(
-        child: Container(
+        child: OpticalDialogSurface.wrap(
           width: 520,
           padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: themeColors['editorWidget.background'],
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: themeColors['editorWidget.border']),
-          ),
-          child: Material(
-            type: MaterialType.transparency,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    color: AppColors.textPrimary,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Shortcuts(
-                  shortcuts: const {
-                    SingleActivator(LogicalKeyboardKey.enter, meta: true):
-                        _SubmitIntent(),
-                    SingleActivator(LogicalKeyboardKey.enter, control: true):
-                        _SubmitIntent(),
-                  },
-                  child: Actions(
-                    actions: {
-                      _SubmitIntent: CallbackAction<_SubmitIntent>(
-                        onInvoke: (_) {
-                          Navigator.of(context).pop(controller.text);
-                          return null;
-                        },
-                      ),
-                    },
-                    child: TextField(
-                      controller: controller,
-                      autofocus: true,
-                      minLines: lines,
-                      maxLines: lines + 8,
-                      cursorColor: AppColors.text,
-                      style:
-                          (monospace
-                                  ? AppFonts.uiCodeStyle(12.5)
-                                  : const TextStyle(fontSize: 13))
-                              .copyWith(color: themeColors['input.foreground']),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        filled: true,
-                        fillColor: themeColors['input.background'],
-                        contentPadding: const EdgeInsets.all(10),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(6),
-                          borderSide: BorderSide(color: AppColors.borderStrong),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(6),
-                          borderSide: BorderSide(
-                            color: themeColors['focusBorder'],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    _DialogButton(
-                      label: l10n.commonCancel,
-                      onTap: () => Navigator.of(context).pop(),
-                    ),
-                    const SizedBox(width: 8),
-                    _DialogButton(
-                      label: l10n.commonOk,
-                      primary: true,
-                      onTap: () => Navigator.of(context).pop(controller.text),
-                    ),
-                  ],
-                ),
-              ],
+          borderRadius: BorderRadius.circular(12),
+          withMaterial: true,
+          fallback: (child) => Container(
+            width: 520,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: themeColors['editorWidget.background'],
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: themeColors['editorWidget.border']),
             ),
+            child: Material(type: MaterialType.transparency, child: child),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Shortcuts(
+                shortcuts: const {
+                  SingleActivator(LogicalKeyboardKey.enter, meta: true):
+                      _SubmitIntent(),
+                  SingleActivator(LogicalKeyboardKey.enter, control: true):
+                      _SubmitIntent(),
+                },
+                child: Actions(
+                  actions: {
+                    _SubmitIntent: CallbackAction<_SubmitIntent>(
+                      onInvoke: (_) {
+                        Navigator.of(context).pop(controller.text);
+                        return null;
+                      },
+                    ),
+                  },
+                  child: TextField(
+                    controller: controller,
+                    autofocus: true,
+                    minLines: lines,
+                    maxLines: lines + 8,
+                    cursorColor: AppColors.text,
+                    style:
+                        (monospace
+                                ? AppFonts.uiCodeStyle(12.5)
+                                : const TextStyle(fontSize: 13))
+                            .copyWith(color: themeColors['input.foreground']),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      filled: true,
+                      fillColor: themeColors['input.background'],
+                      contentPadding: const EdgeInsets.all(10),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(6),
+                        borderSide: BorderSide(color: AppColors.borderStrong),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(6),
+                        borderSide: BorderSide(
+                          color: themeColors['focusBorder'],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  _DialogButton(
+                    label: l10n.commonCancel,
+                    onTap: () => Navigator.of(context).pop(),
+                  ),
+                  const SizedBox(width: 8),
+                  _DialogButton(
+                    label: l10n.commonOk,
+                    primary: true,
+                    onTap: () => Navigator.of(context).pop(controller.text),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       );
@@ -2095,30 +2101,88 @@ class _DialogButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) => HoverBuilder(
     cursor: SystemMouseCursors.click,
-    builder: (context, hovered) => GestureDetector(
-      onTap: onTap,
-      child: Container(
+    builder: (context, hovered) {
+      final style = ThemeSurfaceStyle.current;
+      final radius = BorderRadius.circular(style != null ? 6 : 5);
+      final box = AnimatedContainer(
+        duration: const Duration(milliseconds: 130),
+        curve: Curves.easeOutCubic,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
         decoration: BoxDecoration(
-          color: primary
+          color: style != null
+              ? null
+              : primary
               ? (hovered
                     ? themeColors['button.hoverBackground']
                     : themeColors['button.background'])
               : (hovered ? AppColors.hover : Colors.transparent),
-          borderRadius: BorderRadius.circular(5),
-          border: Border.all(
-            color: primary ? Colors.transparent : AppColors.borderStrong,
-          ),
+          gradient: style != null
+              ? primary
+                    ? LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: hovered
+                            ? [
+                                Color.lerp(
+                                  style.sendButtonTop,
+                                  Colors.white,
+                                  0.08,
+                                )!,
+                                style.sendButtonTop,
+                              ]
+                            : [style.sendButtonTop, style.sendButtonBottom],
+                      )
+                    : LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: hovered
+                            ? [
+                                style.glassButtonHoverTop,
+                                style.glassButtonHoverBottom,
+                              ]
+                            : [style.glassButtonTop, style.glassButtonBottom],
+                      )
+              : null,
+          borderRadius: radius,
+          border: style == null
+              ? Border.all(
+                  color: primary ? Colors.transparent : AppColors.borderStrong,
+                )
+              : null,
+          boxShadow: style != null && primary ? style.sendButtonShadows : null,
         ),
         child: Text(
           label,
           style: TextStyle(
-            color: primary ? themeColors['button.foreground'] : AppColors.text,
+            color: primary
+                ? themeColors['button.foreground']
+                : style != null && hovered
+                ? AppColors.textPrimary
+                : AppColors.text,
             fontSize: 12.5,
           ),
         ),
-      ),
-    ),
+      );
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: style != null
+            ? OpticalHoverRim(
+                scale: SpecularScale.compact,
+                borderRadius: radius,
+                showStaticRim: !primary,
+                showInnerTopHighlight: true,
+                innerTopHighlightColor: primary
+                    ? style.sendButtonInnerHighlight
+                    : style.innerTopHighlightColor,
+                semanticTint: primary ? style.sendButtonTop : null,
+                outsetShadows: primary ? null : style.elev1Shadows,
+                enabled: !themeColors.highContrast,
+                child: box,
+              )
+            : box,
+      );
+    },
   );
 }
 

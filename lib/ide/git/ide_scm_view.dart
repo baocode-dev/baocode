@@ -48,6 +48,8 @@ import '../../settings/user_settings.dart';
 import '../../theme/codicons.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/material_file_icons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
 import '../../workspace/islands.dart';
@@ -3676,6 +3678,52 @@ class _SplitButtonState extends State<_SplitButton> {
       ),
     );
     final onDropdown = widget.onDropdown;
+    final style = ThemeSurfaceStyle.current;
+    final row = Row(
+      children: [
+        Expanded(child: main),
+        if (onDropdown != null) ...[
+          Container(
+            width: 1,
+            height: 26,
+            color: style != null ? Colors.transparent : background,
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: ColoredBox(color: colors['button.separator']),
+          ),
+          IdeHover(
+            message: widget.dropdownTooltip ?? '',
+            child: part(
+              key: _dropdownKey,
+              hover: _hoverDropdown,
+              onHover: (value) => setState(() => _hoverDropdown = value),
+              onTap: enabled
+                  ? () {
+                      final box =
+                          _dropdownKey.currentContext!.findRenderObject()!
+                              as RenderBox;
+                      onDropdown(box.localToGlobal(Offset.zero) & box.size);
+                    }
+                  : null,
+              radius: const BorderRadius.horizontal(right: Radius.circular(4)),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Icon(Codicons.chevronDown, size: 16, color: foreground),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+    if (style != null) {
+      return OpticalControlSurface(
+        tier: OpticalControlTier.primary,
+        scale: SpecularScale.compact,
+        hovered: _hoverMain || _hoverDropdown,
+        enabled: enabled,
+        borderRadius: BorderRadius.circular(6),
+        child: row,
+      );
+    }
     return Opacity(
       opacity: enabled ? 1 : .4,
       child: Container(
@@ -3683,47 +3731,7 @@ class _SplitButtonState extends State<_SplitButton> {
           border: Border.all(color: border),
           borderRadius: BorderRadius.circular(4),
         ),
-        child: Row(
-          children: [
-            Expanded(child: main),
-            if (onDropdown != null) ...[
-              Container(
-                width: 1,
-                height: 26,
-                color: background,
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: ColoredBox(color: colors['button.separator']),
-              ),
-              IdeHover(
-                message: widget.dropdownTooltip ?? '',
-                child: part(
-                  key: _dropdownKey,
-                  hover: _hoverDropdown,
-                  onHover: (value) => setState(() => _hoverDropdown = value),
-                  onTap: enabled
-                      ? () {
-                          final box =
-                              _dropdownKey.currentContext!.findRenderObject()!
-                                  as RenderBox;
-                          onDropdown(box.localToGlobal(Offset.zero) & box.size);
-                        }
-                      : null,
-                  radius: const BorderRadius.horizontal(
-                    right: Radius.circular(4),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: Icon(
-                      Codicons.chevronDown,
-                      size: 16,
-                      color: foreground,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
+        child: row,
       ),
     );
   }

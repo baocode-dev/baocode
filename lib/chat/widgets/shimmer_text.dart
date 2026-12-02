@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../base/step_clock.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 
 /// Muted label with a highlight sweeping across it, e.g. "Generating…".
@@ -60,25 +61,37 @@ class _ShimmerTextState extends State<ShimmerText> {
       child: AnimatedBuilder(
         animation: _clock,
         builder: (context, child) {
+          final style = ThemeSurfaceStyle.current;
+          final sweep = style != null
+              ? const Duration(milliseconds: 2400)
+              : _sweep;
           // Still, the highlight is off the text: where motion is turned
           // down, just the muted label.
           final t = _still
               ? -1.0
               : _clock.time.inMicroseconds %
-                        _sweep.inMicroseconds /
-                        _sweep.inMicroseconds *
+                        sweep.inMicroseconds /
+                        sweep.inMicroseconds *
                         3 -
                     1;
           // As upstream's: the description's color, `chat.thinkingShimmer`
-          // sweeping across.
+          // sweeping across; optical dark sweeps a wide indigo-to-white crest.
           final base = AppColors.textMuted;
           final shimmer = themeColors['chat.thinkingShimmer'];
           return ShaderMask(
             blendMode: BlendMode.srcIn,
-            shaderCallback: (bounds) => LinearGradient(
-              colors: [base, shimmer, base],
-              stops: [t - 0.3, t, t + 0.3],
-            ).createShader(bounds),
+            shaderCallback: (bounds) =>
+                (style != null
+                        ? style.shimmerGradient(
+                            _clock.time,
+                            base: base,
+                            still: _still,
+                          )
+                        : LinearGradient(
+                            colors: [base, shimmer, base],
+                            stops: [t - 0.3, t, t + 0.3],
+                          ))
+                    .createShader(bounds),
             child: child,
           );
         },

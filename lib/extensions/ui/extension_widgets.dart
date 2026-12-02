@@ -18,8 +18,12 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../../chat/widgets/hover_builder.dart';
 import '../../l10n/l10n.dart';
+import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../capabilities/capability_analysis.dart';
 import '../gallery/open_vsx_client.dart';
@@ -324,6 +328,17 @@ class _ExtensionActionButtonState extends State<ExtensionActionButton> {
         colors['button.secondaryBackground'];
     final foreground =
         colors.get(key('Foreground')) ?? colors['button.secondaryForeground'];
+    final style = ThemeSurfaceStyle.current;
+    final text = Text(
+      widget.label,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: widget.large ? 13 : 11,
+        height: widget.large ? 18 / 13 : 14 / 11,
+        color: foreground,
+      ),
+    );
     return Semantics(
       button: true,
       enabled: enabled,
@@ -336,35 +351,48 @@ class _ExtensionActionButtonState extends State<ExtensionActionButton> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onPressed,
-          child: Opacity(
-            opacity: enabled ? 1 : .6,
-            child: Container(
-              constraints: BoxConstraints(maxWidth: widget.large ? 260 : 150),
-              margin: const EdgeInsets.only(left: 4),
-              padding: widget.large
-                  ? const EdgeInsets.symmetric(horizontal: 8, vertical: 2)
-                  : const EdgeInsets.symmetric(horizontal: 5),
-              decoration: BoxDecoration(
-                color: background,
-                border: Border.all(
-                  color:
-                      colors.get('extensionButton.border') ??
-                      Colors.transparent,
+          child: style != null
+              ? OpticalControlSurface(
+                  tier: widget.prominent
+                      ? OpticalControlTier.primary
+                      : OpticalControlTier.glass,
+                  scale: widget.large
+                      ? SpecularScale.compact
+                      : SpecularScale.micro,
+                  hovered: _hover,
+                  enabled: enabled,
+                  constraints: BoxConstraints(
+                    maxWidth: widget.large ? 260 : 150,
+                  ),
+                  margin: const EdgeInsets.only(left: 4),
+                  padding: widget.large
+                      ? const EdgeInsets.symmetric(horizontal: 8, vertical: 2)
+                      : const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                  borderRadius: BorderRadius.circular(5),
+                  child: text,
+                )
+              : Opacity(
+                  opacity: enabled ? 1 : .6,
+                  child: Container(
+                    constraints: BoxConstraints(
+                      maxWidth: widget.large ? 260 : 150,
+                    ),
+                    margin: const EdgeInsets.only(left: 4),
+                    padding: widget.large
+                        ? const EdgeInsets.symmetric(horizontal: 8, vertical: 2)
+                        : const EdgeInsets.symmetric(horizontal: 5),
+                    decoration: BoxDecoration(
+                      color: background,
+                      border: Border.all(
+                        color:
+                            colors.get('extensionButton.border') ??
+                            Colors.transparent,
+                      ),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: text,
+                  ),
                 ),
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Text(
-                widget.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: widget.large ? 13 : 11,
-                  height: widget.large ? 18 / 13 : 14 / 11,
-                  color: foreground,
-                ),
-              ),
-            ),
-          ),
         ),
       ),
     );
@@ -394,55 +422,80 @@ class ExtensionCheckbox extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = themeColors;
     final enabled = onChanged != null;
+    final style = ThemeSurfaceStyle.current;
     return Semantics(
       checked: checked,
       enabled: enabled,
       label: label,
       onTap: enabled ? () => onChanged!(!checked) : null,
-      child: MouseRegion(
+      child: HoverBuilder(
         cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: enabled ? () => onChanged!(!checked) : null,
-          child: Opacity(
-            opacity: enabled ? 1 : .5,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  width: 18,
-                  height: 18,
-                  margin: const EdgeInsets.only(right: 8),
-                  decoration: BoxDecoration(
-                    color: colors['checkbox.background'],
-                    border: Border.all(color: colors['checkbox.border']),
-                    borderRadius: BorderRadius.circular(3),
+        builder: (context, hovered) {
+          final radius = BorderRadius.circular(style != null ? 4 : 3);
+          final box = Container(
+            width: 18,
+            height: 18,
+            decoration: BoxDecoration(
+              color: style != null && checked
+                  ? AppColors.accent
+                  : colors['checkbox.background'],
+              border: Border.all(
+                color: style != null && checked
+                    ? AppColors.accent
+                    : style != null && hovered && enabled
+                    ? style.rimTopColor
+                    : colors['checkbox.border'],
+              ),
+              borderRadius: radius,
+            ),
+            child: checked
+                ? Icon(
+                    Codicons.check,
+                    size: 15,
+                    color: style != null
+                        ? colors['button.foreground']
+                        : colors['checkbox.foreground'],
+                  )
+                : null,
+          );
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: enabled ? () => onChanged!(!checked) : null,
+            child: Opacity(
+              opacity: enabled ? 1 : .5,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: style != null
+                        ? OpticalHoverRim(
+                            scale: SpecularScale.micro,
+                            borderRadius: radius,
+                            enabled: enabled && !colors.highContrast,
+                            semanticTint: checked ? AppColors.accent : null,
+                            child: box,
+                          )
+                        : box,
                   ),
-                  child: checked
-                      ? Icon(
-                          Codicons.check,
-                          size: 16,
-                          color: colors['checkbox.foreground'],
-                        )
-                      : null,
-                ),
-                Expanded(
-                  child:
-                      child ??
-                      ExcludeSemantics(
-                        child: Text(
-                          label ?? '',
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: colors['editorWidget.foreground'],
+                  Expanded(
+                    child:
+                        child ??
+                        ExcludeSemantics(
+                          child: Text(
+                            label ?? '',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: colors['editorWidget.foreground'],
+                            ),
                           ),
                         ),
-                      ),
-                ),
-              ],
+                  ),
+                ],
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }

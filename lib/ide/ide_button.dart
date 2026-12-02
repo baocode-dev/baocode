@@ -13,6 +13,8 @@
 import 'package:flutter/material.dart';
 
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_hover.dart';
 import 'ide_spinning.dart';
@@ -97,6 +99,14 @@ class IdeButton extends StatefulWidget {
 
 class _IdeButtonState extends State<IdeButton> {
   bool _hover = false;
+  bool _pressed = false;
+
+  @override
+  void deactivate() {
+    _hover = false;
+    _pressed = false;
+    super.deactivate();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -147,23 +157,90 @@ class _IdeButtonState extends State<IdeButton> {
       );
     }
     final dropdown = widget.onDropdown;
+    final surfaceStyle = ThemeSurfaceStyle.current;
+    final lit = _hover && (enabled || dropdown != null);
+    final radius = BorderRadius.circular(widget.radius);
     final background = secondary
-        ? (_hover && (enabled || dropdown != null)
+        ? (lit
               ? IdeButtonColors.secondaryHoverBackground
               : IdeButtonColors.secondaryBackground)
-        : (_hover && (enabled || dropdown != null)
-              ? IdeButtonColors.hoverBackground
-              : IdeButtonColors.background);
-    final decoration = BoxDecoration(
-      color: background,
-      border: Border.all(
-        color: secondary
-            ? IdeButtonColors.secondaryBorder
-            : IdeButtonColors.border,
-      ),
-      borderRadius: BorderRadius.circular(widget.radius),
+        : (lit ? IdeButtonColors.hoverBackground : IdeButtonColors.background);
+    final decoration = surfaceStyle != null
+        ? BoxDecoration(
+            gradient: secondary
+                ? LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: lit
+                        ? [
+                            surfaceStyle.glassButtonHoverTop,
+                            surfaceStyle.glassButtonHoverBottom,
+                          ]
+                        : [
+                            surfaceStyle.glassButtonTop,
+                            surfaceStyle.glassButtonBottom,
+                          ],
+                  )
+                : LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: lit
+                        ? [
+                            Color.lerp(
+                              surfaceStyle.sendButtonTop,
+                              Colors.white,
+                              0.18,
+                            )!,
+                            Color.lerp(
+                              surfaceStyle.sendButtonBottom,
+                              Colors.white,
+                              0.12,
+                            )!,
+                          ]
+                        : [
+                            surfaceStyle.sendButtonTop,
+                            surfaceStyle.sendButtonBottom,
+                          ],
+                  ),
+            borderRadius: radius,
+            boxShadow: secondary
+                ? null
+                : lit
+                ? [
+                    const BoxShadow(
+                      color: Color(0x47000000),
+                      blurRadius: 3,
+                      offset: Offset(0, 1),
+                    ),
+                    BoxShadow(
+                      color: surfaceStyle.sendButtonTop.withValues(alpha: 0.54),
+                      blurRadius: 14,
+                      spreadRadius: -2,
+                      offset: const Offset(0, 3),
+                    ),
+                  ]
+                : surfaceStyle.sendButtonShadows,
+          )
+        : BoxDecoration(
+            color: background,
+            border: Border.all(
+              color: secondary
+                  ? IdeButtonColors.secondaryBorder
+                  : IdeButtonColors.border,
+            ),
+            borderRadius: radius,
+          );
+    if (dropdown != null) {
+      return _split(label, foreground, decoration, surfaceStyle, radius);
+    }
+    final box = AnimatedContainer(
+      duration: const Duration(milliseconds: 140),
+      curve: Curves.easeOutCubic,
+      padding: widget.padding,
+      alignment: widget.expand ? Alignment.center : null,
+      decoration: decoration,
+      child: label,
     );
-    if (dropdown != null) return _split(label, foreground, decoration);
     return Semantics(
       button: true,
       enabled: enabled,
@@ -176,14 +253,40 @@ class _IdeButtonState extends State<IdeButton> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onPressed,
+          onTapDown: enabled ? (_) => setState(() => _pressed = true) : null,
+          onTapUp: enabled ? (_) => setState(() => _pressed = false) : null,
+          onTapCancel: enabled ? () => setState(() => _pressed = false) : null,
           child: Opacity(
             opacity: enabled ? 1 : 0.4,
-            child: Container(
-              padding: widget.padding,
-              alignment: widget.expand ? Alignment.center : null,
-              decoration: decoration,
-              child: label,
-            ),
+            child: surfaceStyle != null
+                ? AnimatedScale(
+                    scale:
+                        _pressed &&
+                            enabled &&
+                            !MediaQuery.disableAnimationsOf(context)
+                        ? 0.97
+                        : 1.0,
+                    duration: const Duration(milliseconds: 90),
+                    curve: const Cubic(0.25, 0.46, 0.45, 0.94),
+                    child: OpticalHoverRim(
+                      scale: SpecularScale.compact,
+                      borderRadius: radius,
+                      showStaticRim: secondary,
+                      showInnerTopHighlight: true,
+                      innerTopHighlightColor: secondary
+                          ? surfaceStyle.innerTopHighlightColor
+                          : surfaceStyle.sendButtonInnerHighlight,
+                      semanticTint: secondary
+                          ? null
+                          : IdeButtonColors.background,
+                      outsetShadows: secondary
+                          ? surfaceStyle.elev1Shadows
+                          : null,
+                      enabled: enabled,
+                      child: box,
+                    ),
+                  )
+                : box,
           ),
         ),
       ),
@@ -191,7 +294,13 @@ class _IdeButtonState extends State<IdeButton> {
   }
 
   /// [label] and the arrow beside it, a line between.
-  Widget _split(Widget label, Color foreground, BoxDecoration decoration) {
+  Widget _split(
+    Widget label,
+    Color foreground,
+    BoxDecoration decoration,
+    ThemeSurfaceStyle? surfaceStyle,
+    BorderRadius radius,
+  ) {
     final enabled = widget.onPressed != null;
     final padding = widget.padding;
     final arrow = GestureDetector(
@@ -206,58 +315,76 @@ class _IdeButtonState extends State<IdeButton> {
         child: Icon(Codicons.chevronDown, size: 14, color: foreground),
       ),
     );
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: Container(
-        decoration: decoration,
-        child: Row(
-          mainAxisSize: widget.expand ? MainAxisSize.max : MainAxisSize.min,
-          children: [
-            Flexible(
-              fit: widget.expand ? FlexFit.tight : FlexFit.loose,
-              child: Semantics(
-                button: true,
-                enabled: enabled,
-                label: widget.label,
-                excludeSemantics: true,
-                child: MouseRegion(
-                  cursor: enabled
-                      ? SystemMouseCursors.click
-                      : MouseCursor.defer,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: widget.onPressed,
-                    child: Opacity(
-                      opacity: enabled ? 1 : 0.4,
-                      child: Container(
-                        padding: padding.copyWith(right: 6),
-                        alignment: widget.expand ? Alignment.center : null,
-                        child: label,
-                      ),
+    final body = AnimatedContainer(
+      duration: const Duration(milliseconds: 140),
+      curve: Curves.easeOutCubic,
+      decoration: decoration,
+      child: Row(
+        mainAxisSize: widget.expand ? MainAxisSize.max : MainAxisSize.min,
+        children: [
+          Flexible(
+            fit: widget.expand ? FlexFit.tight : FlexFit.loose,
+            child: Semantics(
+              button: true,
+              enabled: enabled,
+              label: widget.label,
+              excludeSemantics: true,
+              child: MouseRegion(
+                cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onPressed,
+                  child: Opacity(
+                    opacity: enabled ? 1 : 0.4,
+                    child: Container(
+                      padding: padding.copyWith(right: 6),
+                      alignment: widget.expand ? Alignment.center : null,
+                      child: label,
                     ),
                   ),
                 ),
               ),
             ),
-            Container(
-              width: 1,
-              height: 14,
-              color: foreground.withValues(alpha: 0.25),
+          ),
+          Container(
+            width: 1,
+            height: 14,
+            color: foreground.withValues(alpha: 0.25),
+          ),
+          Semantics(
+            button: true,
+            label: widget.dropdownTooltip,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: widget.dropdownTooltip == null
+                  ? arrow
+                  : IdeHover(message: widget.dropdownTooltip!, child: arrow),
             ),
-            Semantics(
-              button: true,
-              label: widget.dropdownTooltip,
-              child: MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: widget.dropdownTooltip == null
-                    ? arrow
-                    : IdeHover(message: widget.dropdownTooltip!, child: arrow),
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
+    );
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: surfaceStyle != null
+          ? OpticalHoverRim(
+              scale: SpecularScale.compact,
+              borderRadius: radius,
+              showStaticRim: widget.secondary,
+              showInnerTopHighlight: true,
+              innerTopHighlightColor: widget.secondary
+                  ? surfaceStyle.innerTopHighlightColor
+                  : surfaceStyle.sendButtonInnerHighlight,
+              semanticTint: widget.secondary
+                  ? null
+                  : IdeButtonColors.background,
+              outsetShadows: widget.secondary
+                  ? surfaceStyle.elev1Shadows
+                  : null,
+              child: body,
+            )
+          : body,
     );
   }
 }

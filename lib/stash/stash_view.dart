@@ -27,6 +27,8 @@ import '../platform/app_platform.dart';
 import '../sidebar/sidebar.dart' show SidebarIconButton;
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart' show openExternal;
 import '../workspace/islands.dart';
@@ -2386,25 +2388,44 @@ class _RowAction extends StatelessWidget {
     message: tooltip,
     child: HoverBuilder(
       cursor: SystemMouseCursors.click,
-      builder: (context, hovered) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          width: 24,
-          height: 24,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: hovered ? themeColors['toolbar.hoverBackground'] : null,
-            borderRadius: BorderRadius.circular(5),
+      builder: (context, hovered) {
+        final style = ThemeSurfaceStyle.current;
+        final icon = IconTheme.merge(
+          data: IconThemeData(
+            color: hovered
+                ? (style != null ? AppColors.textPrimary : AppColors.text)
+                : AppColors.textMuted,
           ),
-          child: IconTheme.merge(
-            data: IconThemeData(
-              color: hovered ? AppColors.text : AppColors.textMuted,
-            ),
-            child: child,
-          ),
-        ),
-      ),
+          child: child,
+        );
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: style != null
+              ? OpticalControlSurface(
+                  tier: OpticalControlTier.ghost,
+                  scale: SpecularScale.micro,
+                  hovered: hovered,
+                  width: 24,
+                  height: 24,
+                  alignment: Alignment.center,
+                  borderRadius: BorderRadius.circular(5),
+                  child: icon,
+                )
+              : Container(
+                  width: 24,
+                  height: 24,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: hovered
+                        ? themeColors['toolbar.hoverBackground']
+                        : null,
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: icon,
+                ),
+        );
+      },
     ),
   );
 }
@@ -2532,37 +2553,60 @@ class _NewsPill extends StatelessWidget {
       message: on ? l10n.stashNewsCountTooltipOn : l10n.stashNewsCountTooltip,
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) => GestureDetector(
-          onTap: onTap,
-          child: Container(
-            height: 20,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            decoration: BoxDecoration(
-              color: AppColors.accent.withValues(
-                alpha: on ? .3 : (hovered ? .22 : .14),
+        builder: (context, hovered) {
+          final style = ThemeSurfaceStyle.current;
+          final row = Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(
+                  color: AppColors.accent,
+                  shape: BoxShape.circle,
+                ),
               ),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 6,
-                  height: 6,
-                  decoration: BoxDecoration(
-                    color: AppColors.accent,
-                    shape: BoxShape.circle,
+              const SizedBox(width: 5),
+              Text(
+                l10n.stashNewsCount(count),
+                style: TextStyle(
+                  color: style != null && (on || hovered)
+                      ? AppColors.textPrimary
+                      : AppColors.text,
+                  fontSize: 11.5,
+                ),
+              ),
+            ],
+          );
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: style != null
+                ? OpticalControlSurface(
+                    tier: OpticalControlTier.chip,
+                    scale: SpecularScale.compact,
+                    hovered: hovered,
+                    selected: on,
+                    semanticTint: AppColors.accent,
+                    height: 20,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    alignment: Alignment.center,
+                    borderRadius: BorderRadius.circular(10),
+                    child: row,
+                  )
+                : Container(
+                    height: 20,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    decoration: BoxDecoration(
+                      color: AppColors.accent.withValues(
+                        alpha: on ? .3 : (hovered ? .22 : .14),
+                      ),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: row,
                   ),
-                ),
-                const SizedBox(width: 5),
-                Text(
-                  l10n.stashNewsCount(count),
-                  style: TextStyle(color: AppColors.text, fontSize: 11.5),
-                ),
-              ],
-            ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }

@@ -4,6 +4,7 @@ import '../ide/terminal/terminal_colors.dart';
 import '../platform/app_platform.dart';
 import 'code_font.dart';
 import 'linux_code_fonts.dart';
+import 'theme_surface_style.dart';
 import 'window_blur.dart';
 import 'workbench_theme.dart' hide ColorScheme;
 
@@ -333,6 +334,7 @@ abstract final class AppFonts {
 ThemeData buildAppTheme() {
   final colors = WorkbenchThemeService.instance.colors;
   final brightness = colors.dark ? Brightness.dark : Brightness.light;
+  final surfaceStyle = ThemeSurfaceStyle.current;
   return ThemeData(
     brightness: brightness,
     fontFamilyFallback: AppPlatform.isWindows
@@ -347,6 +349,34 @@ ThemeData buildAppTheme() {
     ),
     dividerColor: AppColors.partBorder,
     visualDensity: VisualDensity.compact,
+    tooltipTheme: surfaceStyle == null
+        ? null
+        : TooltipThemeData(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  surfaceStyle.popoverSurfaceTop.withValues(alpha: 0.94),
+                  surfaceStyle.popoverSurfaceBottom.withValues(alpha: 0.96),
+                ],
+              ),
+              borderRadius: const BorderRadius.all(Radius.circular(6)),
+              border: Border.all(
+                color: colors.highContrast
+                    ? colors['contrastBorder']
+                    : const Color(0x22FFFFFF),
+              ),
+              boxShadow: colors.highContrast ? null : surfaceStyle.elev2Shadows,
+            ),
+            textStyle: TextStyle(
+              color: colors['editorHoverWidget.foreground'],
+              fontSize: 12,
+              height: 16 / 12,
+              fontWeight: FontWeight.w400,
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+          ),
     textSelectionTheme: TextSelectionThemeData(
       selectionColor: AppColors.textSelection,
       cursorColor: colors['editorCursor.foreground'],

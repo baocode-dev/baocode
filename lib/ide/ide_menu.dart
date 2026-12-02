@@ -27,6 +27,8 @@ import 'package:flutter/services.dart';
 import '../chat/composer/composer_mock_data.dart' show fuzzyMatch;
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
 import 'ide_hover.dart';
@@ -758,63 +760,85 @@ class _MenuPanel extends StatelessWidget {
   final ValueChanged<int> onTap;
 
   @override
-  Widget build(BuildContext context) => Container(
-    constraints: const BoxConstraints(minWidth: 160),
-    decoration: BoxDecoration(
-      color: IdeMenuColors.background,
-      border: Border.all(color: IdeMenuColors.border),
-      borderRadius: BorderRadius.circular(8),
-      boxShadow: themeColors.highContrast ? null : IdeHoverColors.shadow,
-    ),
-    child: ClipRRect(
-      borderRadius: BorderRadius.circular(7),
-      child: DefaultTextStyle(
-        style: TextStyle(
-          fontSize: 13,
-          color: IdeMenuColors.foreground,
-          decoration: TextDecoration.none,
-          fontWeight: FontWeight.w400,
-        ),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: IntrinsicWidth(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (header case final header?)
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      4,
-                      0,
-                      4,
-                      menu.entries.isEmpty ? 0 : 4,
-                    ),
-                    child: header,
+  Widget build(BuildContext context) {
+    final style = ThemeSurfaceStyle.current;
+    final radius = BorderRadius.circular(8);
+    final body = DefaultTextStyle(
+      style: TextStyle(
+        fontSize: 13,
+        color: IdeMenuColors.foreground,
+        decoration: TextDecoration.none,
+        fontWeight: FontWeight.w400,
+      ),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: IntrinsicWidth(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (header case final header?)
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    4,
+                    0,
+                    4,
+                    menu.entries.isEmpty ? 0 : 4,
                   ),
-                for (final (index, entry) in menu.entries.indexed)
-                  switch (entry) {
-                    IdeMenuSeparator() => Container(
-                      height: 1,
-                      margin: const EdgeInsets.symmetric(vertical: 5),
-                      color: IdeMenuColors.separator,
-                    ),
-                    IdeMenuAction() => _MenuItem(
-                      key: menu.itemKeys.putIfAbsent(index, GlobalKey.new),
-                      action: entry,
-                      matched: matches[entry] ?? const [],
-                      focused: menu.focused == index,
-                      keyboard: menu.keyboard,
-                      onHover: () => onHover(index),
-                      onTap: () => onTap(index),
-                    ),
-                  },
-              ],
-            ),
+                  child: header,
+                ),
+              for (final (index, entry) in menu.entries.indexed)
+                switch (entry) {
+                  IdeMenuSeparator() => Container(
+                    height: 1,
+                    margin: const EdgeInsets.symmetric(vertical: 5),
+                    color: IdeMenuColors.separator,
+                  ),
+                  IdeMenuAction() => _MenuItem(
+                    key: menu.itemKeys.putIfAbsent(index, GlobalKey.new),
+                    action: entry,
+                    matched: matches[entry] ?? const [],
+                    focused: menu.focused == index,
+                    keyboard: menu.keyboard,
+                    onHover: () => onHover(index),
+                    onTap: () => onTap(index),
+                  ),
+                },
+            ],
           ),
         ),
       ),
-    ),
-  );
+    );
+    if (style != null) {
+      return ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 160),
+        child: OpticalHoverRim(
+          scale: SpecularScale.surface,
+          borderRadius: radius,
+          enabled: !themeColors.highContrast,
+          showStaticRim: true,
+          showInnerTopHighlight: true,
+          outsetShadows: themeColors.highContrast ? null : style.elev3Shadows,
+          child: OpticalFrostedSurface(
+            borderRadius: radius,
+            topColor: style.popoverSurfaceTop,
+            bottomColor: style.popoverSurfaceBottom,
+            blurSigma: 18,
+            child: body,
+          ),
+        ),
+      );
+    }
+    return Container(
+      constraints: const BoxConstraints(minWidth: 160),
+      decoration: BoxDecoration(
+        color: IdeMenuColors.background,
+        border: Border.all(color: IdeMenuColors.border),
+        borderRadius: radius,
+        boxShadow: themeColors.highContrast ? null : IdeHoverColors.shadow,
+      ),
+      child: ClipRRect(borderRadius: BorderRadius.circular(7), child: body),
+    );
+  }
 }
 
 /// `.action-menu-item`: 24px high, `margin: 0 4px`, 6px corners; the label
@@ -892,6 +916,124 @@ class _MenuItem extends StatelessWidget {
               ),
             ),
           );
+    final style = ThemeSurfaceStyle.current;
+    final checked = action.isChecked;
+    final itemRadius = BorderRadius.circular(6);
+    final checkColor = style != null && enabled && checked
+        ? style.selectedTimeColor
+        : color;
+    final rowContent = Row(
+      children: [
+        SizedBox(
+          width: _em2,
+          child: checked
+              ? Icon(Codicons.menuSelection, size: 14, color: checkColor)
+              : iconsFirst && action.icon != null
+              ? Center(
+                  child: IconTheme.merge(
+                    data: IconThemeData(size: 16, color: color),
+                    child: SizedBox.square(dimension: 16, child: action.icon),
+                  ),
+                )
+              : null,
+        ),
+        if (action.icon case final icon? when !iconsFirst) ...[
+          // An `Icon` given without a size or color is the label's,
+          // 16px.
+          SizedBox.square(
+            dimension: 16,
+            child: Center(
+              child: IconTheme.merge(
+                data: IconThemeData(size: 16, color: color),
+                child: icon,
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+        ],
+        Expanded(
+          child: Text.rich(
+            ideSpeedSpan(action.label, matched),
+            maxLines: 1,
+            softWrap: false,
+            style: TextStyle(
+              color: style != null && enabled && (selected || checked)
+                  ? const Color(0xFFF4F6FA)
+                  : color,
+              fontWeight: style != null && checked ? FontWeight.w500 : null,
+            ),
+          ),
+        ),
+        if (trailing != null) trailing else const SizedBox(width: _em2),
+      ],
+    );
+    final Widget itemBox;
+    if (style != null) {
+      final box = AnimatedContainer(
+        duration: const Duration(milliseconds: 110),
+        curve: Curves.easeOutCubic,
+        height: 24,
+        decoration: BoxDecoration(
+          gradient: selected
+              ? LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [style.rowHoverTop, style.rowHoverBottom],
+                )
+              : checked && enabled
+              ? LinearGradient(
+                  begin: Alignment.centerLeft,
+                  end: Alignment.centerRight,
+                  colors: [
+                    style.selectedFillStart.withValues(alpha: 0.08),
+                    style.selectedFillEnd.withValues(alpha: 0.015),
+                  ],
+                )
+              : null,
+          borderRadius: itemRadius,
+        ),
+        foregroundDecoration: outline == null
+            ? null
+            : BoxDecoration(
+                border: Border.all(color: outline),
+                borderRadius: itemRadius,
+              ),
+        child: rowContent,
+      );
+      itemBox = Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        child: OpticalHoverRim(
+          scale: SpecularScale.compact,
+          borderRadius: itemRadius,
+          selected: checked && enabled,
+          showStaticRim: checked && enabled && !selected,
+          staticRimTopColor: style.selectedOutlineTop.withValues(alpha: 0.14),
+          staticRimBottomColor: style.selectedOutlineBottom.withValues(
+            alpha: 0.05,
+          ),
+          showInnerTopHighlight: selected,
+          enabled: enabled && !themeColors.highContrast,
+          child: box,
+        ),
+      );
+    } else {
+      itemBox = Container(
+        height: 24,
+        margin: const EdgeInsets.symmetric(horizontal: 4),
+        decoration: BoxDecoration(
+          color: selected ? IdeMenuColors.selectionBackground : null,
+          borderRadius: itemRadius,
+        ),
+        // `outline-offset: -1px`: over the item.
+        foregroundDecoration: outline == null
+            ? null
+            : BoxDecoration(
+                border: Border.all(color: outline),
+                borderRadius: itemRadius,
+              ),
+        child: rowContent,
+      );
+    }
     return Semantics(
       button: true,
       enabled: enabled,
@@ -902,64 +1044,7 @@ class _MenuItem extends StatelessWidget {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: enabled ? onTap : null,
-          child: Container(
-            height: 24,
-            margin: const EdgeInsets.symmetric(horizontal: 4),
-            decoration: BoxDecoration(
-              color: selected ? IdeMenuColors.selectionBackground : null,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            // `outline-offset: -1px`: over the item.
-            foregroundDecoration: outline == null
-                ? null
-                : BoxDecoration(
-                    border: Border.all(color: outline),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-            child: Row(
-              children: [
-                SizedBox(
-                  width: _em2,
-                  child: action.isChecked
-                      ? Icon(Codicons.menuSelection, size: 14, color: color)
-                      : iconsFirst && action.icon != null
-                      ? Center(
-                          child: IconTheme.merge(
-                            data: IconThemeData(size: 16, color: color),
-                            child: SizedBox.square(
-                              dimension: 16,
-                              child: action.icon,
-                            ),
-                          ),
-                        )
-                      : null,
-                ),
-                if (action.icon case final icon? when !iconsFirst) ...[
-                  // An `Icon` given without a size or color is the label's,
-                  // 16px.
-                  SizedBox.square(
-                    dimension: 16,
-                    child: Center(
-                      child: IconTheme.merge(
-                        data: IconThemeData(size: 16, color: color),
-                        child: icon,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                ],
-                Expanded(
-                  child: Text.rich(
-                    ideSpeedSpan(action.label, matched),
-                    maxLines: 1,
-                    softWrap: false,
-                    style: TextStyle(color: color),
-                  ),
-                ),
-                if (trailing != null) trailing else const SizedBox(width: _em2),
-              ],
-            ),
-          ),
+          child: itemBox,
         ),
       ),
     );

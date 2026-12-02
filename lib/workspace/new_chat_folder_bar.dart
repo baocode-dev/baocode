@@ -17,6 +17,8 @@ import '../platform/desktop_dir.dart'
     if (dart.library.io) '../platform/desktop_dir_io.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'window_controls.dart';
 import 'workspace.dart';
@@ -335,31 +337,54 @@ class _Button extends StatelessWidget {
       button: true,
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) => GestureDetector(
-          onTap: onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
+        builder: (context, hovered) {
+          final style = ThemeSurfaceStyle.current;
+          const radius = BorderRadius.all(Radius.circular(11));
+          final fg = style != null && hovered
+              ? AppColors.textPrimary
+              : AppColors.textMuted;
+          final pill = AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            curve: Curves.easeOutCubic,
             height: 22,
             padding: const EdgeInsets.symmetric(horizontal: 6),
             decoration: BoxDecoration(
-              color: hovered
+              color: style != null
+                  ? null
+                  : hovered
                   ? themeColors['toolbar.hoverBackground']
                   : Colors.transparent,
-              borderRadius: BorderRadius.circular(11),
+              gradient: style != null && hovered
+                  ? LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [style.rowHoverTop, style.rowHoverBottom],
+                    )
+                  : null,
+              borderRadius: radius,
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon, size: 13, color: AppColors.textMuted),
+                Icon(icon, size: 13, color: fg),
                 const SizedBox(width: 4),
-                Text(
-                  label,
-                  style: TextStyle(color: AppColors.textMuted, fontSize: 12),
-                ),
+                Text(label, style: TextStyle(color: fg, fontSize: 12)),
               ],
             ),
-          ),
-        ),
+          );
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: style != null
+                ? OpticalHoverRim(
+                    scale: SpecularScale.compact,
+                    borderRadius: radius,
+                    showInnerTopHighlight: hovered,
+                    child: pill,
+                  )
+                : pill,
+          );
+        },
       ),
     );
   }

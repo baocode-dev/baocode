@@ -12,6 +12,7 @@ import 'package:path/path.dart' as p;
 
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../ide_button.dart';
 import '../ide_hover.dart';
@@ -155,16 +156,21 @@ class _IdeGitCloneDialogState extends State<IdeGitCloneDialog> {
         alignment: const Alignment(0, -0.4),
         child: Material(
           type: MaterialType.transparency,
-          child: Container(
+          child: OpticalDialogSurface.wrap(
             width: width,
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-            decoration: BoxDecoration(
-              color: colors['editorWidget.background'],
-              border: Border.all(color: border),
-              borderRadius: BorderRadius.circular(12),
-              boxShadow: const [
-                BoxShadow(color: Color(0x26000000), blurRadius: 20),
-              ],
+            fallback: (child) => Container(
+              width: width,
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+              decoration: BoxDecoration(
+                color: colors['editorWidget.background'],
+                border: Border.all(color: border),
+                borderRadius: BorderRadius.circular(12),
+                boxShadow: const [
+                  BoxShadow(color: Color(0x26000000), blurRadius: 20),
+                ],
+              ),
+              child: child,
             ),
             child: DefaultTextStyle(
               style: TextStyle(

@@ -3,6 +3,8 @@ import 'package:flutter/rendering.dart';
 
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../chat_models.dart';
 import '../side_panel/file_open.dart';
 import 'hover_builder.dart';
@@ -65,47 +67,59 @@ class PlanCard extends StatelessWidget {
     final faint = TextStyle(color: AppColors.textFaint, fontSize: 12.5);
     return HoverBuilder(
       cursor: open == null ? MouseCursor.defer : SystemMouseCursors.click,
-      builder: (context, hovered) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: open,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 3),
-          child: Row(
-            children: [
-              Icon(
-                Icons.checklist_rounded,
-                size: 15,
-                color: AppColors.textFaint,
-              ),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text.rich(
-                  TextSpan(
-                    children: [
-                      TextSpan(
-                        text:
-                            '${l10n.planCardLabel} '
-                            '${l10n.planCardRound(item.round)} · '
-                            '${l10n.planSentBack}',
-                        style: TextStyle(
-                          color: hovered
-                              ? AppColors.textPrimary
-                              : AppColors.textMuted,
-                        ),
+      builder: (context, hovered) {
+        final style = ThemeSurfaceStyle.current;
+        final row = Row(
+          children: [
+            Icon(Icons.checklist_rounded, size: 15, color: AppColors.textFaint),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text.rich(
+                TextSpan(
+                  children: [
+                    TextSpan(
+                      text:
+                          '${l10n.planCardLabel} '
+                          '${l10n.planCardRound(item.round)} · '
+                          '${l10n.planSentBack}',
+                      style: TextStyle(
+                        color: hovered
+                            ? AppColors.textPrimary
+                            : AppColors.textMuted,
                       ),
-                      if (item.feedback case final feedback?)
-                        TextSpan(text: '：$feedback'),
-                    ],
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: faint,
+                    ),
+                    if (item.feedback case final feedback?)
+                      TextSpan(text: '：$feedback'),
+                  ],
                 ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: faint,
               ),
-            ],
-          ),
-        ),
-      ),
+            ),
+          ],
+        );
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: open,
+          child: style != null && open != null
+              ? OpticalControlSurface(
+                  tier: OpticalControlTier.ghost,
+                  scale: SpecularScale.compact,
+                  hovered: hovered,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 3,
+                  ),
+                  borderRadius: BorderRadius.circular(6),
+                  child: row,
+                )
+              : Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 3),
+                  child: row,
+                ),
+        );
+      },
     );
   }
 
@@ -120,25 +134,12 @@ class PlanCard extends StatelessWidget {
     final session = item.status == PlanStatus.awaiting
         ? PlanStartScope.maybeOf(context)
         : null;
+    final style = ThemeSurfaceStyle.current;
+    final radius = BorderRadius.circular(10);
     return HoverBuilder(
       cursor: open == null ? MouseCursor.defer : SystemMouseCursors.click,
-      builder: (context, hovered) => AnimatedContainer(
-        duration: const Duration(milliseconds: 140),
-        margin: const EdgeInsets.symmetric(vertical: 4),
-        padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
-        decoration: BoxDecoration(
-          // Hovered, half a list row's hover over it: the whole of it is
-          // heavy on a card this big.
-          color: hovered
-              ? Color.alphaBlend(
-                  AppColors.hover.withValues(alpha: AppColors.hover.a * 0.5),
-                  AppColors.surface,
-                )
-              : AppColors.surface,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: AppColors.partBorder),
-        ),
-        child: Column(
+      builder: (context, hovered) {
+        final content = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             GestureDetector(
@@ -153,8 +154,67 @@ class PlanCard extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 10),
               ),
           ],
-        ),
-      ),
+        );
+        if (style != null) {
+          final surface = AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            curve: Curves.easeOutCubic,
+            padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: hovered && open != null
+                    ? [
+                        Color.alphaBlend(
+                          style.rowHoverTop,
+                          style.bubbleSurfaceTop,
+                        ),
+                        Color.alphaBlend(
+                          style.rowHoverBottom,
+                          style.bubbleSurfaceBottom,
+                        ),
+                      ]
+                    : [style.bubbleSurfaceTop, style.bubbleSurfaceBottom],
+              ),
+              borderRadius: radius,
+            ),
+            child: content,
+          );
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: OpticalHoverRim(
+              scale: SpecularScale.compact,
+              borderRadius: radius,
+              enabled: open != null,
+              showStaticRim: true,
+              staticRimTopColor: style.bubbleRimTop,
+              staticRimBottomColor: style.bubbleRimBottom,
+              showInnerTopHighlight: true,
+              outsetShadows: style.elev1Shadows,
+              child: surface,
+            ),
+          );
+        }
+        return AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          margin: const EdgeInsets.symmetric(vertical: 4),
+          padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
+          decoration: BoxDecoration(
+            // Hovered, half a list row's hover over it: the whole of it is
+            // heavy on a card this big.
+            color: hovered
+                ? Color.alphaBlend(
+                    AppColors.hover.withValues(alpha: AppColors.hover.a * 0.5),
+                    AppColors.surface,
+                  )
+                : AppColors.surface,
+            borderRadius: radius,
+            border: Border.all(color: AppColors.partBorder),
+          ),
+          child: content,
+        );
+      },
     );
   }
 

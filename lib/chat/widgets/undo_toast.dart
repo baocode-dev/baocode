@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'hover_builder.dart';
 
@@ -110,6 +112,78 @@ class _UndoToastState extends State<_UndoToast>
       fontSize: 12.5,
       decoration: TextDecoration.none,
     );
+    final surfaceStyle = ThemeSurfaceStyle.current;
+    const radius = BorderRadius.all(Radius.circular(8));
+    final body = Padding(
+      padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                widget.message,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: style,
+              ),
+            ),
+            const SizedBox(width: 10),
+            HoverBuilder(
+              cursor: SystemMouseCursors.click,
+              builder: (context, hovered) {
+                const btnRadius = BorderRadius.all(Radius.circular(5));
+                final undoBox = AnimatedContainer(
+                  duration: const Duration(milliseconds: 140),
+                  curve: Curves.easeOutCubic,
+                  height: 26,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: surfaceStyle != null
+                        ? null
+                        : hovered
+                        ? AppColors.hover
+                        : Colors.transparent,
+                    gradient: surfaceStyle != null && hovered
+                        ? LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              surfaceStyle.rowHoverTop,
+                              surfaceStyle.rowHoverBottom,
+                            ],
+                          )
+                        : null,
+                    borderRadius: btnRadius,
+                  ),
+                  child: Text(
+                    context.l10n.commonUndo,
+                    style: style.copyWith(
+                      color: AppColors.accent,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                );
+                return GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _undo,
+                  child: surfaceStyle != null
+                      ? OpticalHoverRim(
+                          scale: SpecularScale.compact,
+                          borderRadius: btnRadius,
+                          showInnerTopHighlight: hovered,
+                          child: undoBox,
+                        )
+                      : undoBox,
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
     // At the bottom left, over the sidebar it is deleted from (above its
     // settings): clear of the conversation's input.
     return Positioned(
@@ -124,62 +198,41 @@ class _UndoToastState extends State<_UndoToast>
               begin: const Offset(0, 0.3),
               end: Offset.zero,
             ).animate(curved),
-            child: Container(
+            child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 360),
-              padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
-              decoration: BoxDecoration(
-                color: colors['menu.background'],
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: colors['menu.border']),
-                boxShadow: [
-                  BoxShadow(
-                    color: colors['widget.shadow'],
-                    blurRadius: 24,
-                    offset: const Offset(0, 8),
-                  ),
-                ],
-              ),
-              child: Material(
-                type: MaterialType.transparency,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        widget.message,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: style,
+              child: surfaceStyle != null
+                  ? OpticalHoverRim(
+                      scale: SpecularScale.compact,
+                      borderRadius: radius,
+                      enabled: !themeColors.highContrast,
+                      showStaticRim: true,
+                      showInnerTopHighlight: true,
+                      outsetShadows: themeColors.highContrast
+                          ? null
+                          : surfaceStyle.elev3Shadows,
+                      child: OpticalFrostedSurface(
+                        borderRadius: radius,
+                        topColor: surfaceStyle.popoverSurfaceTop,
+                        bottomColor: surfaceStyle.popoverSurfaceBottom,
+                        blurSigma: 18,
+                        child: body,
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    HoverBuilder(
-                      cursor: SystemMouseCursors.click,
-                      builder: (context, hovered) => GestureDetector(
-                        onTap: _undo,
-                        child: Container(
-                          height: 26,
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: hovered
-                                ? AppColors.hover
-                                : Colors.transparent,
-                            borderRadius: BorderRadius.circular(5),
+                    )
+                  : DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: colors['menu.background'],
+                        borderRadius: radius,
+                        border: Border.all(color: colors['menu.border']),
+                        boxShadow: [
+                          BoxShadow(
+                            color: colors['widget.shadow'],
+                            blurRadius: 24,
+                            offset: const Offset(0, 8),
                           ),
-                          child: Text(
-                            context.l10n.commonUndo,
-                            style: style.copyWith(
-                              color: AppColors.accent,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
+                        ],
                       ),
+                      child: body,
                     ),
-                  ],
-                ),
-              ),
             ),
           ),
         ),

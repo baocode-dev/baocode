@@ -13,6 +13,8 @@ import '../../ide/ide_switch.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_session.dart';
 import '../widgets/hover_builder.dart';
@@ -813,19 +815,27 @@ class ComposerPickerState extends State<ComposerPicker> {
 
   Widget _buildPill(bool hovered, bool open) {
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
     final emphasized = widget.emphasized;
+    final lit = hovered || open;
     final color = widget.selected.caution
         ? AppColors.caution
+        : style != null && lit && widget.foreground == null
+        ? AppColors.textPrimary
         : widget.foreground ?? AppColors.textMuted;
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 120),
+    final radius = BorderRadius.circular(11);
+    final pill = AnimatedContainer(
+      duration: const Duration(milliseconds: 140),
+      curve: Curves.easeOutCubic,
       height: 22,
       padding: const EdgeInsets.only(left: 6, right: 3),
       // Emphasized, a secondary button, as the agents window's pickers in
       // its chat input; else a toolbar item.
       decoration: BoxDecoration(
-        color: emphasized
-            ? colors[hovered || open
+        color: style != null
+            ? null
+            : emphasized
+            ? colors[lit
                   ? 'button.secondaryHoverBackground'
                   : 'button.secondaryBackground']
             : open
@@ -833,13 +843,35 @@ class ComposerPickerState extends State<ComposerPicker> {
             : hovered
             ? colors['toolbar.hoverBackground']
             : Colors.transparent,
-        border: switch (emphasized
-            ? colors.get('button.secondaryBorder')
-            : null) {
-          final border? => Border.all(color: border),
-          null => null,
-        },
-        borderRadius: BorderRadius.circular(11),
+        gradient: style != null
+            ? (emphasized
+                  ? LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: lit
+                          ? [
+                              style.glassButtonHoverTop,
+                              style.glassButtonHoverBottom,
+                            ]
+                          : [style.glassButtonTop, style.glassButtonBottom],
+                    )
+                  : lit
+                  ? LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [style.rowHoverTop, style.rowHoverBottom],
+                    )
+                  : null)
+            : null,
+        border: style != null
+            ? null
+            : switch (emphasized
+                  ? colors.get('button.secondaryBorder')
+                  : null) {
+                final border? => Border.all(color: border),
+                null => null,
+              },
+        borderRadius: radius,
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -859,10 +891,21 @@ class ComposerPickerState extends State<ComposerPicker> {
           Icon(
             Icons.keyboard_arrow_down_rounded,
             size: 15,
-            color: AppColors.textFaint,
+            color: style != null && lit
+                ? AppColors.textMuted
+                : AppColors.textFaint,
           ),
         ],
       ),
+    );
+    if (style == null) return pill;
+    return OpticalHoverRim(
+      scale: SpecularScale.compact,
+      borderRadius: radius,
+      selected: open,
+      showStaticRim: emphasized,
+      showInnerTopHighlight: emphasized || lit,
+      child: pill,
     );
   }
 
@@ -879,12 +922,50 @@ class ComposerPickerState extends State<ComposerPicker> {
 
   /// As upstream's action widget, its pickers' menu: in a context menu's
   /// colors ([IdeMenuColors]), as the other dropdowns.
-  static BoxDecoration get _panel => BoxDecoration(
-    color: IdeMenuColors.background,
-    borderRadius: BorderRadius.circular(8),
-    border: Border.all(color: IdeMenuColors.border),
-    boxShadow: themeColors.highContrast ? null : IdeHoverColors.shadow,
-  );
+  static Widget _wrapPanel({
+    Key? key,
+    double? width,
+    EdgeInsetsGeometry? padding,
+    required Widget child,
+  }) {
+    final style = ThemeSurfaceStyle.current;
+    final radius = BorderRadius.circular(8);
+    if (style != null) {
+      return SizedBox(
+        key: key,
+        width: width,
+        child: OpticalHoverRim(
+          scale: SpecularScale.surface,
+          borderRadius: radius,
+          enabled: !themeColors.highContrast,
+          showStaticRim: true,
+          showInnerTopHighlight: true,
+          outsetShadows: themeColors.highContrast ? null : style.elev3Shadows,
+          child: OpticalFrostedSurface(
+            borderRadius: radius,
+            topColor: style.popoverSurfaceTop,
+            bottomColor: style.popoverSurfaceBottom,
+            blurSigma: 18,
+            child: padding != null
+                ? Padding(padding: padding, child: child)
+                : child,
+          ),
+        ),
+      );
+    }
+    return Container(
+      key: key,
+      width: width,
+      padding: padding,
+      decoration: BoxDecoration(
+        color: IdeMenuColors.background,
+        borderRadius: radius,
+        border: Border.all(color: IdeMenuColors.border),
+        boxShadow: themeColors.highContrast ? null : IdeHoverColors.shadow,
+      ),
+      child: child,
+    );
+  }
 
   Widget _buildMenu(BuildContext context) => _buildOptions();
 
@@ -973,9 +1054,8 @@ class ComposerPickerState extends State<ComposerPicker> {
         ],
       ],
     );
-    final panel = Container(
+    final panel = _wrapPanel(
       width: submenu ? widget.menuWidth : null,
-      decoration: _panel,
       child: Scrollbar(
         controller: _settingsScroll,
         child: ScrollConfiguration(
@@ -1128,13 +1208,12 @@ class ComposerPickerState extends State<ComposerPicker> {
       for (final i in matching)
         if (!_collapsedAt(i)) i,
     };
-    final menu = Container(
+    final menu = _wrapPanel(
       key: _menuKey,
       width: widget.menuWidth,
       // Above and below; the sides inside, so that the list's scrollbar
       // is at the menu's edge.
       padding: const EdgeInsets.symmetric(vertical: _menuPadding),
-      decoration: _panel,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1432,19 +1511,36 @@ class _FooterRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) => HoverBuilder(
     cursor: SystemMouseCursors.click,
-    builder: (context, hovered) => GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Container(
+    builder: (context, hovered) {
+      final style = ThemeSurfaceStyle.current;
+      final radius = BorderRadius.circular(style != null ? 6 : 5);
+      final row = AnimatedContainer(
+        duration: const Duration(milliseconds: 110),
+        curve: Curves.easeOutCubic,
         height: 28,
         padding: const EdgeInsets.symmetric(horizontal: 8),
         decoration: BoxDecoration(
-          color: hovered ? AppColors.hover : Colors.transparent,
-          borderRadius: BorderRadius.circular(5),
+          color: style != null
+              ? null
+              : (hovered ? AppColors.hover : Colors.transparent),
+          gradient: style != null && hovered
+              ? LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [style.rowHoverTop, style.rowHoverBottom],
+                )
+              : null,
+          borderRadius: radius,
         ),
         child: Row(
           children: [
-            Icon(footer.icon, size: 15, color: AppColors.textMuted),
+            Icon(
+              footer.icon,
+              size: 15,
+              color: style != null && hovered
+                  ? AppColors.textPrimary
+                  : AppColors.textMuted,
+            ),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
@@ -1452,15 +1548,30 @@ class _FooterRow extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: IdeMenuColors.foreground,
+                  color: style != null && hovered
+                      ? AppColors.textPrimary
+                      : IdeMenuColors.foreground,
                   fontSize: 12.5,
                 ),
               ),
             ),
           ],
         ),
-      ),
-    ),
+      );
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: style != null
+            ? OpticalHoverRim(
+                scale: SpecularScale.compact,
+                borderRadius: radius,
+                showInnerTopHighlight: hovered,
+                enabled: !themeColors.highContrast,
+                child: row,
+              )
+            : row,
+      );
+    },
   );
 }
 
@@ -1629,12 +1740,40 @@ class _Highlighted extends StatelessWidget {
     child: child,
     builder: (context, highlighted, child) {
       final on = highlighted == index;
+      final style = ThemeSurfaceStyle.current;
+      final radius = BorderRadius.circular(style != null ? 6 : 5);
+      if (style != null) {
+        return OpticalHoverRim(
+          scale: SpecularScale.compact,
+          borderRadius: radius,
+          showInnerTopHighlight: on,
+          enabled: !themeColors.highContrast,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 110),
+            curve: Curves.easeOutCubic,
+            height: height,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            decoration: BoxDecoration(
+              gradient: on
+                  ? LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [style.rowHoverTop, style.rowHoverBottom],
+                    )
+                  : null,
+              borderRadius: radius,
+            ),
+            foregroundDecoration: _highlightOutline(on),
+            child: child,
+          ),
+        );
+      }
       return Container(
         height: height,
         padding: const EdgeInsets.symmetric(horizontal: 8),
         decoration: BoxDecoration(
           color: on ? AppColors.hover : Colors.transparent,
-          borderRadius: BorderRadius.circular(5),
+          borderRadius: radius,
         ),
         foregroundDecoration: _highlightOutline(on),
         child: child,

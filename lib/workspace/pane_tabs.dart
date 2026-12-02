@@ -8,6 +8,8 @@ import '../ide/ide_hover.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'thread_status_mark.dart';
 import 'workspace.dart';
@@ -86,6 +88,81 @@ class _PaneTab extends StatelessWidget {
             ThreadStatus.unread => ThreadStatusMark(status),
             _ => null,
           };
+          final style = ThemeSurfaceStyle.current;
+          final radius = BorderRadius.circular(5);
+          final tabBox = AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            curve: Curves.easeOutCubic,
+            height: 22,
+            constraints: const BoxConstraints(maxWidth: 220),
+            padding: const EdgeInsets.only(left: 7, right: 3),
+            decoration: BoxDecoration(
+              gradient: style != null && active
+                  ? LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [style.activeTabTop, style.activeTabBottom],
+                    )
+                  : style != null && hovered
+                  ? LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [style.rowHoverTop, style.rowHoverBottom],
+                    )
+                  : null,
+              color: style != null
+                  ? null
+                  : active
+                  ? colors['list.inactiveSelectionBackground']
+                  : hovered
+                  ? colors['toolbar.hoverBackground']
+                  : null,
+              borderRadius: radius,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconTheme.merge(
+                  data: IconThemeData(size: 14, color: foreground),
+                  child: SizedBox.square(
+                    dimension: 16,
+                    child: Center(child: IdeThreadIcon(tab)),
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Flexible(
+                  // Too long for the tab: scrolled to the rest while
+                  // hovered, back to its start once left.
+                  child: HoverScrollText(
+                    tab.localizedTitle(l10n),
+                    style: TextStyle(
+                      color: foreground,
+                      fontSize: 12,
+                      fontWeight: active ? FontWeight.w500 : null,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 2),
+                SizedBox.square(
+                  dimension: 16,
+                  child: hovered || (active && mark == null)
+                      ? IdeHover(
+                          message: l10n.commonClose,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: onClose,
+                            child: Icon(
+                              Codicons.close,
+                              size: 12,
+                              color: foreground,
+                            ),
+                          ),
+                        )
+                      : Center(child: mark),
+                ),
+              ],
+            ),
+          );
           return Listener(
             onPointerDown: (event) {
               if (event.buttons & kMiddleMouseButton != 0) onClose();
@@ -94,62 +171,17 @@ class _PaneTab extends StatelessWidget {
               behavior: HitTestBehavior.opaque,
               onTap: onSelect,
               onSecondaryTapUp: (details) => onMenu(details.globalPosition),
-              child: Container(
-                height: 22,
-                constraints: const BoxConstraints(maxWidth: 220),
-                padding: const EdgeInsets.only(left: 7, right: 3),
-                decoration: BoxDecoration(
-                  color: active
-                      ? colors['list.inactiveSelectionBackground']
-                      : hovered
-                      ? colors['toolbar.hoverBackground']
-                      : null,
-                  borderRadius: BorderRadius.circular(5),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconTheme.merge(
-                      data: IconThemeData(size: 14, color: foreground),
-                      child: SizedBox.square(
-                        dimension: 16,
-                        child: Center(child: IdeThreadIcon(tab)),
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    Flexible(
-                      // Too long for the tab: scrolled to the rest while
-                      // hovered, back to its start once left.
-                      child: HoverScrollText(
-                        tab.localizedTitle(l10n),
-                        style: TextStyle(
-                          color: foreground,
-                          fontSize: 12,
-                          fontWeight: active ? FontWeight.w500 : null,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 2),
-                    SizedBox.square(
-                      dimension: 16,
-                      child: hovered || (active && mark == null)
-                          ? IdeHover(
-                              message: l10n.commonClose,
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: onClose,
-                                child: Icon(
-                                  Codicons.close,
-                                  size: 12,
-                                  color: foreground,
-                                ),
-                              ),
-                            )
-                          : Center(child: mark),
-                    ),
-                  ],
-                ),
-              ),
+              child: style != null
+                  ? OpticalHoverRim(
+                      scale: SpecularScale.compact,
+                      borderRadius: radius,
+                      selected: active,
+                      showStaticRim: active,
+                      showInnerTopHighlight: active || hovered,
+                      outsetShadows: active ? style.elev1Shadows : null,
+                      child: tabBox,
+                    )
+                  : tabBox,
             ),
           );
         },

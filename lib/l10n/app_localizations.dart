@@ -7076,6 +7076,12 @@ abstract class AppLocalizations {
   /// **'Select Color Theme'**
   String get themeSelectPlaceholder;
 
+  /// Display name of the built-in Obsidian Indigo dark theme.
+  ///
+  /// In en, this message translates to:
+  /// **'Obsidian Indigo (Alpha)'**
+  String get themeObsidianIndigo;
+
   /// A time within half a minute of now.
   ///
   /// In en, this message translates to:

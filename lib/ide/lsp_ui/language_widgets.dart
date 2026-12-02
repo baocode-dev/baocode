@@ -8,6 +8,8 @@ import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart';
 
 import 'package:bao_editor/monaco/flutter/editor_surface.dart';
@@ -421,45 +423,62 @@ class IdeHoverCard extends StatelessWidget {
   }
 
   Widget _card(WorkbenchColors colors, Color rowBorder, List<Widget> rows) {
+    final style = ThemeSurfaceStyle.current;
+    final content = IntrinsicWidth(
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final (index, row) in rows.indexed)
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  border: index == 0
+                      ? null
+                      : Border(top: BorderSide(color: rowBorder)),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: row,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
     return MouseRegion(
       onEnter: (_) => onPointer?.call(true),
       onExit: (_) => onPointer?.call(false),
-      child: Container(
-        // `--vscode-hover-maxWidth` of text, and the hover's padding.
-        constraints: const BoxConstraints(maxWidth: 500 + 16, maxHeight: 300),
-        decoration: BoxDecoration(
-          color: colors['editorHoverWidget.background'],
-          border: Border.all(color: colors['editorHoverWidget.border']),
-          borderRadius: BorderRadius.circular(8),
-          boxShadow: _shadowLarge,
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(7),
-          // As wide as its longest line, up to the maximum.
-          child: IntrinsicWidth(
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (final (index, row) in rows.indexed)
-                    DecoratedBox(
-                      decoration: BoxDecoration(
-                        border: index == 0
-                            ? null
-                            : Border(top: BorderSide(color: rowBorder)),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: row,
-                      ),
-                    ),
-                ],
+      child: style != null
+          ? ConstrainedBox(
+              constraints: const BoxConstraints(
+                maxWidth: 500 + 16,
+                maxHeight: 300,
+              ),
+              child: OpticalPopupSurface(
+                style: style,
+                borderRadius: BorderRadius.circular(10),
+                child: content,
+              ),
+            )
+          : Container(
+              // `--vscode-hover-maxWidth` of text, and the hover's padding.
+              constraints: const BoxConstraints(
+                maxWidth: 500 + 16,
+                maxHeight: 300,
+              ),
+              decoration: BoxDecoration(
+                color: colors['editorHoverWidget.background'],
+                border: Border.all(color: colors['editorHoverWidget.border']),
+                borderRadius: BorderRadius.circular(8),
+                boxShadow: _shadowLarge,
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(7),
+                // As wide as its longest line, up to the maximum.
+                child: content,
               ),
             ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -558,48 +577,73 @@ class _IdeSuggestWidgetState extends State<IdeSuggestWidget> {
   Widget build(BuildContext context) {
     final session = widget.session;
     final items = session.items;
+    final style = ThemeSurfaceStyle.current;
     final Widget list;
     if (items.isEmpty) {
-      list = Container(
-        width: IdeSuggestWidget.width,
-        height: IdeSuggestWidget.rowHeight + 4,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        alignment: Alignment.centerLeft,
-        decoration: _suggestBox(),
-        child: Text(
-          session.loading
-              ? context.l10n.langLoading
-              : context.l10n.langNoSuggestions,
-          style: TextStyle(
-            fontSize: 12.5,
-            color: themeColors['editorSuggestWidget.foreground'],
-          ),
+      final emptyText = Text(
+        session.loading
+            ? context.l10n.langLoading
+            : context.l10n.langNoSuggestions,
+        style: TextStyle(
+          fontSize: 12.5,
+          color: themeColors['editorSuggestWidget.foreground'],
         ),
       );
+      list = style != null
+          ? SizedBox(
+              width: IdeSuggestWidget.width,
+              height: IdeSuggestWidget.rowHeight + 6,
+              child: OpticalPopupSurface(
+                style: style,
+                borderRadius: BorderRadius.circular(8),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Align(alignment: Alignment.centerLeft, child: emptyText),
+              ),
+            )
+          : Container(
+              width: IdeSuggestWidget.width,
+              height: IdeSuggestWidget.rowHeight + 4,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              alignment: Alignment.centerLeft,
+              decoration: _suggestBox(),
+              child: emptyText,
+            );
     } else {
       final visible = math.min(items.length, IdeSuggestSession.pageSize);
-      list = Container(
-        width: IdeSuggestWidget.width,
-        height: visible * IdeSuggestWidget.rowHeight + 2,
-        decoration: _suggestBox(),
-        child: ListView.builder(
-          controller: _scroll,
-          itemExtent: IdeSuggestWidget.rowHeight,
-          itemCount: items.length,
-          itemBuilder: (context, index) => _SuggestRow(
-            item: items[index],
-            resolved: session.resolvedOf(items[index].completion),
-            selected: index == session.selectedIndex,
-            onTap: () {
-              if (index == session.selectedIndex) {
-                session.accept(items[index]);
-              } else {
-                session.select(index);
-              }
-            },
-          ),
+      final listView = ListView.builder(
+        controller: _scroll,
+        itemExtent: IdeSuggestWidget.rowHeight,
+        itemCount: items.length,
+        itemBuilder: (context, index) => _SuggestRow(
+          item: items[index],
+          resolved: session.resolvedOf(items[index].completion),
+          selected: index == session.selectedIndex,
+          onTap: () {
+            if (index == session.selectedIndex) {
+              session.accept(items[index]);
+            } else {
+              session.select(index);
+            }
+          },
         ),
       );
+      list = style != null
+          ? SizedBox(
+              width: IdeSuggestWidget.width,
+              height: visible * IdeSuggestWidget.rowHeight + 6,
+              child: OpticalPopupSurface(
+                style: style,
+                borderRadius: BorderRadius.circular(8),
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: listView,
+              ),
+            )
+          : Container(
+              width: IdeSuggestWidget.width,
+              height: visible * IdeSuggestWidget.rowHeight + 2,
+              decoration: _suggestBox(),
+              child: listView,
+            );
     }
     final selected = session.selected;
     final details = selected == null || !session.detailsExpanded
@@ -1083,6 +1127,25 @@ class IdeCodeActionMenuWidget extends StatelessWidget {
         rows.add(row);
       }
     }
+    final style = ThemeSurfaceStyle.current;
+    final list = IntrinsicWidth(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: rows,
+      ),
+    );
+    if (style != null) {
+      return ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 200, maxWidth: 440),
+        child: OpticalPopupSurface(
+          style: style,
+          borderRadius: BorderRadius.circular(10),
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: list,
+        ),
+      );
+    }
     return Container(
       constraints: const BoxConstraints(minWidth: 200, maxWidth: 440),
       padding: const EdgeInsets.symmetric(vertical: 3),
@@ -1091,13 +1154,7 @@ class IdeCodeActionMenuWidget extends StatelessWidget {
         border: 'editorHoverWidget.border',
         shadow: _shadowLarge,
       ),
-      child: IntrinsicWidth(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: rows,
-        ),
-      ),
+      child: list,
     );
   }
 }

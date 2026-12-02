@@ -3,6 +3,8 @@ import 'package:path/path.dart' as p;
 
 import '../theme/codicons.dart';
 import '../theme/material_file_icons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/islands.dart';
 import 'host_paths.dart';
@@ -104,6 +106,35 @@ class _CrumbState extends State<_Crumb> {
 
   @override
   Widget build(BuildContext context) {
+    final style = ThemeSurfaceStyle.current;
+    final row = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (widget.isFile) ...[
+          FileIcon(widget.name, size: 14),
+          const SizedBox(width: 4),
+        ],
+        if (widget.symbol case final kind?) ...[
+          Icon(
+            ideSymbolKindIcon(kind).icon,
+            size: 13,
+            color: ideSymbolKindIcon(kind).color,
+          ),
+          const SizedBox(width: 4),
+        ],
+        Text(
+          widget.name,
+          // Hovered, `breadcrumb.focusForeground`; the file stands out
+          // in it too.
+          style: TextStyle(
+            fontSize: 11.5,
+            color: _hover || widget.isFile
+                ? themeColors['breadcrumb.focusForeground']
+                : themeColors['breadcrumb.foreground'],
+          ),
+        ),
+      ],
+    );
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
@@ -111,37 +142,19 @@ class _CrumbState extends State<_Crumb> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 3),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (widget.isFile) ...[
-                FileIcon(widget.name, size: 14),
-                const SizedBox(width: 4),
-              ],
-              if (widget.symbol case final kind?) ...[
-                Icon(
-                  ideSymbolKindIcon(kind).icon,
-                  size: 13,
-                  color: ideSymbolKindIcon(kind).color,
-                ),
-                const SizedBox(width: 4),
-              ],
-              Text(
-                widget.name,
-                // Hovered, `breadcrumb.focusForeground`; the file stands out
-                // in it too.
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: _hover || widget.isFile
-                      ? themeColors['breadcrumb.focusForeground']
-                      : themeColors['breadcrumb.foreground'],
-                ),
+        child: style != null
+            ? OpticalControlSurface(
+                tier: OpticalControlTier.ghost,
+                scale: SpecularScale.micro,
+                hovered: _hover,
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                borderRadius: BorderRadius.circular(4),
+                child: row,
+              )
+            : Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 3),
+                child: row,
               ),
-            ],
-          ),
-        ),
       ),
     );
   }

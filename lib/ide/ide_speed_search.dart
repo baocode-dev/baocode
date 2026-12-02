@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_hover.dart';
 import 'ide_list.dart';
@@ -32,6 +34,88 @@ class IdeSpeedSearchField extends StatelessWidget {
   Widget build(BuildContext context) {
     final none = found == 0;
     final tint = none ? themeColors['errorForeground'] : AppColors.accent;
+    final style = ThemeSurfaceStyle.current;
+    final content = Row(
+      children: [
+        Icon(Codicons.filterFilled, size: 13, color: tint),
+        const SizedBox(width: 5),
+        Expanded(
+          child: Text(
+            query,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: none ? tint : AppColors.text,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              decoration: TextDecoration.none,
+            ),
+          ),
+        ),
+        Text(
+          '$found/$total',
+          style: TextStyle(
+            color: none ? tint : AppColors.textMuted,
+            fontSize: 11,
+            fontWeight: FontWeight.w400,
+            decoration: TextDecoration.none,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+        const SizedBox(width: 2),
+        IdeActionButton(
+          icon: Icons.close_rounded,
+          tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+          size: 18,
+          iconSize: 12,
+          onPressed: onClear,
+        ),
+      ],
+    );
+    if (style != null) {
+      final radius = BorderRadius.circular(6);
+      return OpticalHoverRim(
+        scale: SpecularScale.compact,
+        borderRadius: radius,
+        selected: true,
+        enabled: !themeColors.highContrast,
+        showStaticRim: true,
+        staticRimTopColor: none
+            ? tint.withValues(alpha: 0.56)
+            : style.focusedRingTopColor,
+        staticRimBottomColor: none
+            ? tint.withValues(alpha: 0.24)
+            : style.focusedRingBottomColor,
+        showInnerTopHighlight: true,
+        innerTopHighlightColor: none
+            ? tint.withValues(alpha: 0.18)
+            : style.composerFocusedInnerHighlight,
+        semanticTint: tint,
+        outsetShadows: [
+          ...style.elev1Shadows,
+          BoxShadow(
+            color: tint.withValues(alpha: none ? 0.22 : 0.20),
+            blurRadius: 10,
+            spreadRadius: -3,
+          ),
+        ],
+        child: Container(
+          height: 22,
+          padding: const EdgeInsets.only(left: 6, right: 2),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.centerLeft,
+              end: Alignment.centerRight,
+              colors: none
+                  ? [tint.withValues(alpha: 0.18), tint.withValues(alpha: 0.07)]
+                  : [style.selectedFillStart, style.selectedFillEnd],
+            ),
+            borderRadius: radius,
+          ),
+          child: content,
+        ),
+      );
+    }
     return Container(
       height: 22,
       padding: const EdgeInsets.only(left: 6, right: 2),
@@ -40,43 +124,7 @@ class IdeSpeedSearchField extends StatelessWidget {
         border: Border.all(color: tint.withValues(alpha: .7)),
         borderRadius: BorderRadius.circular(4),
       ),
-      child: Row(
-        children: [
-          Icon(Codicons.filterFilled, size: 13, color: tint),
-          const SizedBox(width: 5),
-          Expanded(
-            child: Text(
-              query,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: none ? tint : AppColors.text,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                decoration: TextDecoration.none,
-              ),
-            ),
-          ),
-          Text(
-            '$found/$total',
-            style: TextStyle(
-              color: none ? tint : AppColors.textMuted,
-              fontSize: 11,
-              fontWeight: FontWeight.w400,
-              decoration: TextDecoration.none,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-          const SizedBox(width: 2),
-          IdeActionButton(
-            icon: Icons.close_rounded,
-            tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
-            size: 18,
-            iconSize: 12,
-            onPressed: onClear,
-          ),
-        ],
-      ),
+      child: content,
     );
   }
 }

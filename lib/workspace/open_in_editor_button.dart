@@ -11,7 +11,10 @@ import '../ide/ide_hover.dart';
 import '../keybindings/chat_keybindings.dart';
 import '../l10n/l10n.dart';
 import '../sidebar/sidebar_menu.dart';
+import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import 'back_to_chat_button.dart';
 import 'editor_launcher.dart';
 import 'workspace.dart';
@@ -92,15 +95,29 @@ class OpenInEditorButton extends StatelessWidget {
         ),
       ],
       builder: (context, menu) {
-        final foreground = IdeButtonColors.foreground;
+        final style = ThemeSurfaceStyle.current;
+        final foreground = style != null
+            ? AppColors.textMuted
+            : IdeButtonColors.foreground;
         final width = titleBarSwitchWidth(context);
-        return Container(
+        final radius = BorderRadius.circular(style != null ? 6 : 4);
+        final innerRadius = style != null ? 5.0 : 3.0;
+        final button = Container(
           height: 22,
           constraints: BoxConstraints(minWidth: width),
           decoration: BoxDecoration(
-            color: IdeButtonColors.background,
-            borderRadius: BorderRadius.circular(4),
-            border: Border.all(color: IdeButtonColors.border),
+            color: style != null ? null : IdeButtonColors.background,
+            gradient: style != null
+                ? LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [style.glassButtonTop, style.glassButtonBottom],
+                  )
+                : null,
+            borderRadius: radius,
+            border: style == null
+                ? Border.all(color: IdeButtonColors.border)
+                : null,
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -123,18 +140,19 @@ class OpenInEditorButton extends StatelessWidget {
                       : open,
                   onTap: () => _open(editor),
                   padding: const EdgeInsets.only(left: 8, right: 6),
-                  borderRadius: const BorderRadius.horizontal(
-                    left: Radius.circular(3),
+                  borderRadius: BorderRadius.horizontal(
+                    left: Radius.circular(innerRadius),
                   ),
-                  child: Row(
+                  glassStyle: style,
+                  childBuilder: (fg) => Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(editor.icon, size: 16, color: foreground),
+                      Icon(editor.icon, size: 16, color: fg),
                       const SizedBox(width: 4),
                       Text(
                         editor.localizedPlatformLabel(context.l10n),
                         style: TextStyle(
-                          color: foreground,
+                          color: fg,
                           fontSize: 12,
                           height: 16 / 12,
                         ),
@@ -147,22 +165,38 @@ class OpenInEditorButton extends StatelessWidget {
               Container(
                 width: 1,
                 height: 14,
-                color: foreground.withValues(alpha: 0.25),
+                color: style != null
+                    ? const Color(0x18FFFFFF)
+                    : foreground.withValues(alpha: 0.25),
               ),
               _Segment(
                 semanticsLabel: context.l10n.workspaceChooseEditor,
                 active: menu.isOpen,
                 onTap: menu.open,
                 padding: const EdgeInsets.only(left: 3, right: 4),
-                borderRadius: const BorderRadius.horizontal(
-                  right: Radius.circular(3),
+                borderRadius: BorderRadius.horizontal(
+                  right: Radius.circular(innerRadius),
                 ),
+                glassStyle: style,
                 // As IdeButton's split button has it.
-                child: Icon(Codicons.chevronDown, size: 14, color: foreground),
+                childBuilder: (fg) =>
+                    Icon(Codicons.chevronDown, size: 14, color: fg),
               ),
             ],
           ),
         );
+        return style != null
+            ? OpticalHoverRim(
+                scale: SpecularScale.compact,
+                borderRadius: radius,
+                showStaticRim: true,
+                staticRimTopColor: const Color(0x1CFFFFFF),
+                staticRimBottomColor: const Color(0x0AFFFFFF),
+                showInnerTopHighlight: true,
+                outsetShadows: style.elev1Shadows,
+                child: button,
+              )
+            : button;
       },
     );
   }
@@ -174,7 +208,8 @@ class _Segment extends StatelessWidget {
     required this.onTap,
     required this.padding,
     required this.borderRadius,
-    required this.child,
+    required this.childBuilder,
+    this.glassStyle,
     this.tooltip,
     this.active = false,
   });
@@ -186,11 +221,13 @@ class _Segment extends StatelessWidget {
   final VoidCallback onTap;
   final EdgeInsets padding;
   final BorderRadius borderRadius;
-  final Widget child;
+  final Widget Function(Color foreground) childBuilder;
+  final ThemeSurfaceStyle? glassStyle;
   final bool active;
 
   @override
   Widget build(BuildContext context) {
+    final style = glassStyle;
     return IdeHover(
       message: tooltip ?? semanticsLabel,
       excludeFromSemantics: true,
@@ -200,20 +237,29 @@ class _Segment extends StatelessWidget {
         excludeSemantics: true,
         child: HoverBuilder(
           cursor: SystemMouseCursors.click,
-          builder: (context, hovered) => GestureDetector(
-            onTap: onTap,
-            child: Container(
-              padding: padding,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: active || hovered
-                    ? IdeButtonColors.hoverBackground
-                    : Colors.transparent,
-                borderRadius: borderRadius,
+          builder: (context, hovered) {
+            final lit = active || hovered;
+            final fg = style != null
+                ? (lit ? AppColors.textPrimary : AppColors.textMuted)
+                : IdeButtonColors.foreground;
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              child: Container(
+                padding: padding,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: !lit
+                      ? Colors.transparent
+                      : style != null
+                      ? const Color(0x11FFFFFF)
+                      : IdeButtonColors.hoverBackground,
+                  borderRadius: borderRadius,
+                ),
+                child: childBuilder(fg),
               ),
-              child: child,
-            ),
-          ),
+            );
+          },
         ),
       ),
     );

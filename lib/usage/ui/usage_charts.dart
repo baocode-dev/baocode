@@ -7,6 +7,8 @@ import '../../chat/widgets/hover_builder.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'usage_style.dart';
 import '../../theme/svg_icons.dart';
@@ -37,17 +39,9 @@ class UsageCard extends StatelessWidget {
       Color.alphaBlend(AppColors.text.withValues(alpha: 0.035), AppColors.code);
 
   @override
-  Widget build(BuildContext context) => Container(
-    decoration: BoxDecoration(
-      color: color ?? background,
-      borderRadius: BorderRadius.circular(12),
-      border: switch (themeColors.get('contrastBorder')) {
-        final border? => Border.all(color: border),
-        null => null,
-      },
-    ),
-    padding: padding,
-    child: Column(
+  Widget build(BuildContext context) {
+    final style = ThemeSurfaceStyle.current;
+    final body = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (title != null || trailing != null) ...[
@@ -77,8 +71,46 @@ class UsageCard extends StatelessWidget {
         ],
         child,
       ],
-    ),
-  );
+    );
+    if (style != null) {
+      const radius = BorderRadius.all(Radius.circular(12));
+      return OpticalHoverRim(
+        scale: SpecularScale.surface,
+        borderRadius: radius,
+        enabled: !themeColors.highContrast,
+        showStaticRim: true,
+        showInnerTopHighlight: true,
+        outsetShadows: themeColors.highContrast ? null : style.elev1Shadows,
+        child: Container(
+          decoration: BoxDecoration(
+            color: color,
+            gradient: color != null
+                ? null
+                : LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [style.cardFrostedTop, style.cardFrostedBottom],
+                  ),
+            borderRadius: radius,
+          ),
+          padding: padding,
+          child: body,
+        ),
+      );
+    }
+    return Container(
+      decoration: BoxDecoration(
+        color: color ?? background,
+        borderRadius: BorderRadius.circular(12),
+        border: switch (themeColors.get('contrastBorder')) {
+          final border? => Border.all(color: border),
+          null => null,
+        },
+      ),
+      padding: padding,
+      child: body,
+    );
+  }
 }
 
 /// A number a view leads with: what it is, the number, a line under it;
@@ -106,13 +138,9 @@ class UsageStatTile extends StatelessWidget {
   final IconData? icon;
 
   @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
-    decoration: BoxDecoration(
-      color: UsageCard.background,
-      borderRadius: BorderRadius.circular(12),
-    ),
-    child: Column(
+  Widget build(BuildContext context) {
+    final style = ThemeSurfaceStyle.current;
+    final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -191,8 +219,39 @@ class UsageStatTile extends StatelessWidget {
           style: UsageText.faint,
         ),
       ],
-    ),
-  );
+    );
+    if (style != null) {
+      const radius = BorderRadius.all(Radius.circular(12));
+      return OpticalHoverRim(
+        scale: SpecularScale.compact,
+        borderRadius: radius,
+        enabled: !themeColors.highContrast,
+        showStaticRim: true,
+        showInnerTopHighlight: true,
+        outsetShadows: themeColors.highContrast ? null : style.elev1Shadows,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [style.cardFrostedTop, style.cardFrostedBottom],
+            ),
+            borderRadius: radius,
+          ),
+          child: content,
+        ),
+      );
+    }
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+      decoration: BoxDecoration(
+        color: UsageCard.background,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: content,
+    );
+  }
 }
 
 /// A trend as a small area: its line, and under it the area fading to

@@ -18,6 +18,8 @@ import '../../stash/stash_ai.dart' show StashAiException;
 import '../../stash/stash_editor.dart' show StashColors;
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../ide_commands.dart' show IdeKeybinding;
 import '../ide_dialog.dart';
@@ -1241,42 +1243,69 @@ class _ColorButtonState extends State<_ColorButton> {
               child: PopIn(
                 alignment: Alignment.topLeft,
                 offset: const Offset(0, -4),
-                child: Container(
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(
-                    color: themeColors['editorWidget.background'],
+                child: switch (ThemeSurfaceStyle.current) {
+                  final style? => OpticalPopupSurface(
+                    style: style,
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: themeColors['editorWidget.border'],
+                    padding: const EdgeInsets.all(6),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            swatch('color', null, background: false),
+                            for (final name in StashColors.text)
+                              swatch('color', name, background: false),
+                          ],
+                        ),
+                        Row(
+                          children: [
+                            swatch('background', null, background: true),
+                            for (final name in StashColors.background)
+                              swatch('background', name, background: true),
+                          ],
+                        ),
+                      ],
                     ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: themeColors['widget.shadow'],
-                        blurRadius: 10,
-                      ),
-                    ],
                   ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          swatch('color', null, background: false),
-                          for (final name in StashColors.text)
-                            swatch('color', name, background: false),
-                        ],
+                  null => Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: themeColors['editorWidget.background'],
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: themeColors['editorWidget.border'],
                       ),
-                      Row(
-                        children: [
-                          swatch('background', null, background: true),
-                          for (final name in StashColors.background)
-                            swatch('background', name, background: true),
-                        ],
-                      ),
-                    ],
+                      boxShadow: [
+                        BoxShadow(
+                          color: themeColors['widget.shadow'],
+                          blurRadius: 10,
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            swatch('color', null, background: false),
+                            for (final name in StashColors.text)
+                              swatch('color', name, background: false),
+                          ],
+                        ),
+                        Row(
+                          children: [
+                            swatch('background', null, background: true),
+                            for (final name in StashColors.background)
+                              swatch('background', name, background: true),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
-                ),
+                },
               ),
             ),
           ),

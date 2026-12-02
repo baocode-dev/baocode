@@ -9,6 +9,8 @@ import '../l10n/l10n.dart';
 import '../sidebar/sidebar.dart' show SidebarIconButton;
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'feature_tip.dart';
 import 'feature_tips_controller.dart';
@@ -145,117 +147,131 @@ class _FeatureTipTileState extends State<_FeatureTipTile> {
       label: tip.title(l10n),
       child: HoverBuilder(
         cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
-        builder: (context, hovered) => GestureDetector(
-          onTap: enabled ? () => unawaited(_accept()) : null,
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
-            decoration: BoxDecoration(
-              color: hovered && enabled
-                  ? colors.get('welcomePage.tileHoverBackground') ??
-                        Color.alphaBlend(
-                          colors['foreground'].withValues(alpha: .05),
-                          background,
-                        )
-                  : background,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color:
-                    colors.get('welcomePage.tileBorder') ??
-                    colors['widget.border'],
-              ),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  width: 26,
-                  height: 26,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: colors['toolbar.hoverBackground'],
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: done
-                      ? Semantics(
-                          container: true,
-                          label: l10n.tipsDone,
-                          child: Icon(
-                            Codicons.check,
-                            size: 14,
-                            color: colors['welcomePage.progress.foreground'],
-                          ),
-                        )
-                      : Icon(
-                          tip.icon,
+        builder: (context, hovered) {
+          final style = ThemeSurfaceStyle.current;
+          final content = Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 26,
+                height: 26,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: colors['toolbar.hoverBackground'],
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: done
+                    ? Semantics(
+                        container: true,
+                        label: l10n.tipsDone,
+                        child: Icon(
+                          Codicons.check,
                           size: 14,
-                          color: colors['icon.foreground'],
+                          color: colors['welcomePage.progress.foreground'],
                         ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        tip.title(l10n),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: done
-                              ? AppColors.textMuted
-                              : colors['walkthrough.stepTitle.foreground'],
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w500,
-                        ),
+                      )
+                    : Icon(
+                        tip.icon,
+                        size: 14,
+                        color: colors['icon.foreground'],
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        tip.body(l10n),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: AppColors.textMuted,
-                          fontSize: 11.5,
-                          height: 1.35,
-                        ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      tip.title(l10n),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: done
+                            ? AppColors.textMuted
+                            : colors['walkthrough.stepTitle.foreground'],
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
                       ),
-                      if (error != null) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          l10n.tipsFailed(tip.title(l10n), error),
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: colors['errorForeground'],
-                            fontSize: 11.5,
-                          ),
-                        ),
-                      ],
-                      if (!done) ...[
-                        const Spacer(),
-                        const SizedBox(height: 6),
-                        _TurnOn(busy: _busy, hovered: hovered),
-                      ],
-                    ],
-                  ),
-                ),
-                if (!done)
-                  // Room kept for it, the words not moving as it shows.
-                  Visibility.maintain(
-                    visible: hovered,
-                    child: SidebarIconButton(
-                      icon: Codicons.close,
-                      tooltip: l10n.tipsDismiss,
-                      size: 20,
-                      onTap: () => unawaited(controller.dismiss(tip)),
                     ),
+                    const SizedBox(height: 2),
+                    Text(
+                      tip.body(l10n),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: AppColors.textMuted,
+                        fontSize: 11.5,
+                        height: 1.35,
+                      ),
+                    ),
+                    if (error != null) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        l10n.tipsFailed(tip.title(l10n), error),
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: colors['errorForeground'],
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                    if (!done) ...[
+                      const Spacer(),
+                      const SizedBox(height: 6),
+                      _TurnOn(busy: _busy, hovered: hovered),
+                    ],
+                  ],
+                ),
+              ),
+              if (!done)
+                // Room kept for it, the words not moving as it shows.
+                Visibility.maintain(
+                  visible: hovered,
+                  child: SidebarIconButton(
+                    icon: Codicons.close,
+                    tooltip: l10n.tipsDismiss,
+                    size: 20,
+                    onTap: () => unawaited(controller.dismiss(tip)),
+                  ),
+                )
+              else
+                const SizedBox(width: 20),
+            ],
+          );
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: enabled ? () => unawaited(_accept()) : null,
+            child: style != null
+                ? OpticalControlSurface(
+                    tier: OpticalControlTier.glass,
+                    hovered: hovered,
+                    enabled: enabled,
+                    padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+                    borderRadius: BorderRadius.circular(10),
+                    child: content,
                   )
-                else
-                  const SizedBox(width: 20),
-              ],
-            ),
-          ),
-        ),
+                : Container(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+                    decoration: BoxDecoration(
+                      color: hovered && enabled
+                          ? colors.get('welcomePage.tileHoverBackground') ??
+                                Color.alphaBlend(
+                                  colors['foreground'].withValues(alpha: .05),
+                                  background,
+                                )
+                          : background,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color:
+                            colors.get('welcomePage.tileBorder') ??
+                            colors['widget.border'],
+                      ),
+                    ),
+                    child: content,
+                  ),
+          );
+        },
       ),
     );
   }
@@ -307,19 +323,41 @@ class _TextAction extends StatelessWidget {
     button: true,
     child: HoverBuilder(
       cursor: SystemMouseCursors.click,
-      builder: (context, hovered) => GestureDetector(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-          child: Text(
-            label,
-            style: TextStyle(
-              color: hovered ? AppColors.text : AppColors.textMuted,
-              fontSize: 12,
-            ),
+      builder: (context, hovered) {
+        final style = ThemeSurfaceStyle.current;
+        final text = Text(
+          label,
+          style: TextStyle(
+            color: hovered
+                ? (style != null ? AppColors.textPrimary : AppColors.text)
+                : AppColors.textMuted,
+            fontSize: 12,
           ),
-        ),
-      ),
+        );
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: style != null
+              ? OpticalControlSurface(
+                  tier: OpticalControlTier.ghost,
+                  scale: SpecularScale.compact,
+                  hovered: hovered,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  borderRadius: BorderRadius.circular(5),
+                  child: text,
+                )
+              : Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  child: text,
+                ),
+        );
+      },
     ),
   );
 }

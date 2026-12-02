@@ -6,6 +6,8 @@ import 'package:flutter_svg/flutter_svg.dart';
 import '../../icons/site_icons.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_models.dart';
 import '../floating/hover_tooltip.dart';
@@ -746,24 +748,48 @@ class _SetGoalButtonState extends State<_SetGoalButton> {
       button: true,
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) => GestureDetector(
-          onTap: () {
-            setState(() => _set = true);
-            widget.onTap();
-          },
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-            decoration: BoxDecoration(
-              color: hovered ? AppColors.hover : null,
-              borderRadius: BorderRadius.circular(5),
-              border: Border.all(color: AppColors.borderStrong),
+        builder: (context, hovered) {
+          final style = ThemeSurfaceStyle.current;
+          final label = Text(
+            l10n.goalAdopt,
+            style: TextStyle(
+              color: style != null && hovered
+                  ? AppColors.textPrimary
+                  : AppColors.text,
+              fontSize: 12,
             ),
-            child: Text(
-              l10n.goalAdopt,
-              style: TextStyle(color: AppColors.text, fontSize: 12),
-            ),
-          ),
-        ),
+          );
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              setState(() => _set = true);
+              widget.onTap();
+            },
+            child: style != null
+                ? OpticalControlSurface(
+                    tier: OpticalControlTier.glass,
+                    hovered: hovered,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    borderRadius: BorderRadius.circular(5),
+                    child: label,
+                  )
+                : Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: hovered ? AppColors.hover : null,
+                      borderRadius: BorderRadius.circular(5),
+                      border: Border.all(color: AppColors.borderStrong),
+                    ),
+                    child: label,
+                  ),
+          );
+        },
       ),
     );
   }

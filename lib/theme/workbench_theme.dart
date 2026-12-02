@@ -60,6 +60,7 @@ export 'package:bao_editor/monaco/vs/platform/theme/common/theme.dart'
 abstract final class ThemeSettingDefaults {
   static const colorThemeDark = 'Bao Dark';
   static const colorThemeLight = 'Bao Light';
+  static const colorThemeObsidianIndigo = 'Obsidian Indigo';
   static const colorThemeHcDark = 'Default High Contrast';
   static const colorThemeHcLight = 'Default High Contrast Light';
 }

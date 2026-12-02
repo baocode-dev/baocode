@@ -9,6 +9,8 @@ import '../../l10n/l10n.dart';
 import '../../sidebar/sidebar.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'header_menu.dart';
 
@@ -156,39 +158,79 @@ class _HeaderMenuBarState extends State<HeaderMenuBar> {
             // As upstream's menubar in the title bar.
             builder: (context, hovered) {
               final selected = hovered || open;
+              final style = ThemeSurfaceStyle.current;
               final outline = selected
                   ? colors.get('menubar.selectionBorder')
                   : null;
+              final radius = BorderRadius.circular(style != null ? 6 : 5);
+              final trigger = AnimatedContainer(
+                duration: const Duration(milliseconds: 120),
+                curve: Curves.easeOutCubic,
+                height: 22,
+                padding: const EdgeInsets.symmetric(horizontal: 9),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: style != null
+                      ? null
+                      : selected
+                      ? colors['menubar.selectionBackground']
+                      : Colors.transparent,
+                  gradient: style != null
+                      ? open
+                            ? LinearGradient(
+                                begin: Alignment.centerLeft,
+                                end: Alignment.centerRight,
+                                colors: [
+                                  style.selectedFillStart,
+                                  style.selectedFillEnd,
+                                ],
+                              )
+                            : hovered
+                            ? LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  style.rowHoverTop,
+                                  style.rowHoverBottom,
+                                ],
+                              )
+                            : null
+                      : null,
+                  borderRadius: radius,
+                ),
+                foregroundDecoration: style == null && outline != null
+                    ? BoxDecoration(
+                        border: Border.all(color: outline),
+                        borderRadius: radius,
+                      )
+                    : null,
+                child: Text(
+                  menu.localizedLabel(context.l10n),
+                  style: TextStyle(
+                    color: style != null && selected
+                        ? AppColors.textPrimary
+                        : colors[selected
+                              ? 'menubar.selectionForeground'
+                              : 'titleBar.activeForeground'],
+                    fontSize: 12.5,
+                  ),
+                ),
+              );
               return GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: () => open ? _close() : _openMenu(menu),
-                child: Container(
-                  height: 22,
-                  padding: const EdgeInsets.symmetric(horizontal: 9),
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: selected
-                        ? colors['menubar.selectionBackground']
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(5),
-                  ),
-                  foregroundDecoration: outline == null
-                      ? null
-                      : BoxDecoration(
-                          border: Border.all(color: outline),
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                  child: Text(
-                    menu.localizedLabel(context.l10n),
-                    style: TextStyle(
-                      color:
-                          colors[selected
-                              ? 'menubar.selectionForeground'
-                              : 'titleBar.activeForeground'],
-                      fontSize: 12.5,
-                    ),
-                  ),
-                ),
+                child: style != null
+                    ? OpticalHoverRim(
+                        scale: SpecularScale.compact,
+                        borderRadius: radius,
+                        selected: open,
+                        showStaticRim: open,
+                        staticRimTopColor: style.selectedOutlineTop,
+                        staticRimBottomColor: style.selectedOutlineBottom,
+                        enabled: !colors.highContrast,
+                        child: trigger,
+                      )
+                    : trigger,
               );
             },
           ),
@@ -218,12 +260,39 @@ class _HeaderMenuBarState extends State<HeaderMenuBar> {
   /// A panel of the same make as the app's other menus (see SidebarMenu).
   Widget _panel({required double width, required List<Widget> children}) {
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
+    final radius = BorderRadius.circular(8);
+    final list = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
+    );
+    if (style != null) {
+      return SizedBox(
+        width: width,
+        child: OpticalHoverRim(
+          scale: SpecularScale.surface,
+          borderRadius: radius,
+          enabled: !colors.highContrast,
+          showStaticRim: true,
+          showInnerTopHighlight: true,
+          outsetShadows: colors.highContrast ? null : style.elev3Shadows,
+          child: OpticalFrostedSurface(
+            borderRadius: radius,
+            topColor: style.popoverSurfaceTop,
+            bottomColor: style.popoverSurfaceBottom,
+            blurSigma: 18,
+            child: Padding(padding: const EdgeInsets.all(4), child: list),
+          ),
+        ),
+      );
+    }
     return Container(
       width: width,
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
         color: colors['menu.background'],
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: radius,
         border: Border.all(color: colors['menu.border']),
         boxShadow: [
           BoxShadow(
@@ -233,11 +302,7 @@ class _HeaderMenuBarState extends State<HeaderMenuBar> {
           ),
         ],
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: children,
-      ),
+      child: list,
     );
   }
 
@@ -271,59 +336,110 @@ class _MenuRow extends StatelessWidget {
       cursor: SystemMouseCursors.basic,
       builder: (context, hovered) {
         hovered = hovered || selected;
+        final style = ThemeSurfaceStyle.current;
         // As upstream's menus: the hovered item selected.
-        final foreground =
-            colors[hovered ? 'menu.selectionForeground' : 'menu.foreground'];
+        final foreground = style != null && (hovered || item.checked)
+            ? AppColors.textPrimary
+            : colors[hovered ? 'menu.selectionForeground' : 'menu.foreground'];
         final outline = hovered ? colors.get('menu.selectionBorder') : null;
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () => onSelected(item),
-          child: Container(
+        final rowRadius = BorderRadius.circular(style != null ? 6 : 5);
+        final rowBody = Row(
+          children: [
+            SizedBox(
+              width: 16,
+              child: item.checked
+                  ? Icon(
+                      Icons.check_rounded,
+                      size: 14,
+                      color: style != null
+                          ? style.selectedTimeColor
+                          : foreground,
+                    )
+                  : item.leading?.call(foreground),
+            ),
+            Expanded(
+              child: Text(
+                item.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: foreground,
+                  fontSize: 12.5,
+                  fontWeight: style != null && item.checked
+                      ? FontWeight.w500
+                      : null,
+                ),
+              ),
+            ),
+            if (submenu)
+              Icon(Codicons.chevronRight, size: 14, color: foreground)
+            else if (item.shortcut case final shortcut?) ...[
+              const SizedBox(width: 16),
+              Text(
+                shortcut,
+                style: TextStyle(color: AppColors.textFaint, fontSize: 11.5),
+              ),
+            ],
+          ],
+        );
+        final Widget row;
+        if (style != null) {
+          row = OpticalHoverRim(
+            scale: SpecularScale.compact,
+            borderRadius: rowRadius,
+            selected: item.checked,
+            showInnerTopHighlight: hovered,
+            enabled: !colors.highContrast,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 110),
+              curve: Curves.easeOutCubic,
+              height: 28,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              decoration: BoxDecoration(
+                gradient: hovered
+                    ? LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [style.rowHoverTop, style.rowHoverBottom],
+                      )
+                    : item.checked
+                    ? LinearGradient(
+                        begin: Alignment.centerLeft,
+                        end: Alignment.centerRight,
+                        colors: [
+                          style.selectedFillStart.withValues(alpha: 0.08),
+                          style.selectedFillEnd.withValues(alpha: 0.015),
+                        ],
+                      )
+                    : null,
+                borderRadius: rowRadius,
+              ),
+              child: rowBody,
+            ),
+          );
+        } else {
+          row = Container(
             height: 28,
             padding: const EdgeInsets.symmetric(horizontal: 8),
             decoration: BoxDecoration(
               color: hovered
                   ? colors['menu.selectionBackground']
                   : Colors.transparent,
-              borderRadius: BorderRadius.circular(5),
+              borderRadius: rowRadius,
             ),
             foregroundDecoration: outline == null
                 ? null
                 : BoxDecoration(
                     border: Border.all(color: outline),
-                    borderRadius: BorderRadius.circular(5),
+                    borderRadius: rowRadius,
                   ),
-            child: Row(
-              children: [
-                SizedBox(
-                  width: 16,
-                  child: item.checked
-                      ? Icon(Icons.check_rounded, size: 14, color: foreground)
-                      : item.leading?.call(foreground),
-                ),
-                Expanded(
-                  child: Text(
-                    item.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: foreground, fontSize: 12.5),
-                  ),
-                ),
-                if (submenu)
-                  Icon(Codicons.chevronRight, size: 14, color: foreground)
-                else if (item.shortcut case final shortcut?) ...[
-                  const SizedBox(width: 16),
-                  Text(
-                    shortcut,
-                    style: TextStyle(
-                      color: AppColors.textFaint,
-                      fontSize: 11.5,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
+            child: rowBody,
+          );
+        }
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => onSelected(item),
+          child: row,
         );
       },
     );

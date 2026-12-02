@@ -6,6 +6,8 @@ import '../../kernel/kernel_types.dart';
 import '../../keybindings/chat_keybindings.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_keys.dart';
 import '../chat_models.dart';
@@ -743,6 +745,112 @@ class _OptionRow extends StatelessWidget {
   Widget _buildOption(BuildContext context) {
     final hint = row.textHint;
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
+    final textField = CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): onTextEscape,
+      },
+      child: TextField(
+        controller: text,
+        focusNode: textFocus,
+        autofocus: true,
+        minLines: 1,
+        maxLines: 4,
+        onSubmitted: (_) => onTextSubmitted(),
+        style: TextStyle(color: colors['input.foreground'], fontSize: 13),
+        decoration: InputDecoration(
+          isDense: true,
+          hintText: hint,
+          hintStyle: TextStyle(
+            color: colors['input.placeholderForeground'],
+            fontSize: 13,
+          ),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 8,
+            vertical: 7,
+          ),
+          filled: style == null,
+          fillColor: style == null ? colors['input.background'] : null,
+          border: style != null
+              ? InputBorder.none
+              : OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(6),
+                  borderSide: BorderSide(color: AppColors.borderStrong),
+                ),
+          enabledBorder: style != null
+              ? InputBorder.none
+              : OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(6),
+                  borderSide: BorderSide(color: AppColors.borderStrong),
+                ),
+          focusedBorder: style != null
+              ? InputBorder.none
+              : OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(6),
+                  borderSide: BorderSide(color: colors['focusBorder']),
+                ),
+        ),
+      ),
+    );
+    final inner = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _Marker(index: index, multiple: multiple, selected: selected),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    row.label,
+                    style: TextStyle(
+                      color: selected
+                          ? (style != null
+                                ? AppColors.textPrimary
+                                : colors['list.activeSelectionForeground'])
+                          : highlighted
+                          ? AppColors.textPrimary
+                          : AppColors.text,
+                      fontSize: 13,
+                    ),
+                  ),
+                  if (row.description.isNotEmpty &&
+                      row.description != row.label)
+                    Text(
+                      row.description,
+                      style: TextStyle(
+                        color: AppColors.textMuted,
+                        fontSize: 12,
+                        height: 1.4,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        if (hint != null && selected)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(28, 6, 0, 0),
+            child: style != null
+                ? OpticalInputSurface(
+                    style: style,
+                    focused: textFocus.hasFocus,
+                    borderRadius: BorderRadius.circular(6),
+                    child: textField,
+                  )
+                : textField,
+          ),
+        if (row.preview case final preview? when highlighted || selected)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(28, 6, 0, 0),
+            child: MarkdownCodeBlock(code: preview),
+          ),
+      ],
+    );
     // As upstream's question list: hover, then the selection; high contrast
     // themes outline the selection. At once, as the other panels' rows: the
     // frames between the faint hover and none flashed both rows dark grey
@@ -751,117 +859,37 @@ class _OptionRow extends StatelessWidget {
       cursor: SystemMouseCursors.click,
       onEnter: (_) => onHover(),
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: Container(
-          margin: const EdgeInsets.only(bottom: 2),
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-          decoration: BoxDecoration(
-            color: selected
-                ? colors['list.activeSelectionBackground']
-                : highlighted
-                ? AppColors.bubbleHover
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(
-              color: selected
-                  ? colors['contrastActiveBorder']
-                  : Colors.transparent,
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _Marker(index: index, multiple: multiple, selected: selected),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          row.label,
-                          style: TextStyle(
-                            color: selected
-                                ? colors['list.activeSelectionForeground']
-                                : highlighted
-                                ? AppColors.textPrimary
-                                : AppColors.text,
-                            fontSize: 13,
-                          ),
-                        ),
-                        if (row.description.isNotEmpty &&
-                            row.description != row.label)
-                          Text(
-                            row.description,
-                            style: TextStyle(
-                              color: AppColors.textMuted,
-                              fontSize: 12,
-                              height: 1.4,
-                            ),
-                          ),
-                      ],
-                    ),
+        child: style != null
+            ? OpticalControlSurface(
+                tier: OpticalControlTier.row,
+                hovered: highlighted,
+                selected: selected,
+                showLeftSelectionArc: selected,
+                margin: const EdgeInsets.only(bottom: 2),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                borderRadius: BorderRadius.circular(6),
+                child: inner,
+              )
+            : Container(
+                margin: const EdgeInsets.only(bottom: 2),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                decoration: BoxDecoration(
+                  color: selected
+                      ? colors['list.activeSelectionBackground']
+                      : highlighted
+                      ? AppColors.bubbleHover
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: selected
+                        ? colors['contrastActiveBorder']
+                        : Colors.transparent,
                   ),
-                ],
+                ),
+                child: inner,
               ),
-              if (hint != null && selected)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(28, 6, 0, 0),
-                  child: CallbackShortcuts(
-                    bindings: {
-                      const SingleActivator(LogicalKeyboardKey.escape):
-                          onTextEscape,
-                    },
-                    child: TextField(
-                      controller: text,
-                      focusNode: textFocus,
-                      autofocus: true,
-                      minLines: 1,
-                      maxLines: 4,
-                      onSubmitted: (_) => onTextSubmitted(),
-                      style: TextStyle(
-                        color: colors['input.foreground'],
-                        fontSize: 13,
-                      ),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        hintText: hint,
-                        hintStyle: TextStyle(
-                          color: colors['input.placeholderForeground'],
-                          fontSize: 13,
-                        ),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 7,
-                        ),
-                        filled: true,
-                        fillColor: colors['input.background'],
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(6),
-                          borderSide: BorderSide(color: AppColors.borderStrong),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(6),
-                          borderSide: BorderSide(color: AppColors.borderStrong),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(6),
-                          borderSide: BorderSide(color: colors['focusBorder']),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              if (row.preview case final preview? when highlighted || selected)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(28, 6, 0, 0),
-                  child: MarkdownCodeBlock(code: preview),
-                ),
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -1067,46 +1095,102 @@ class PanelButton extends StatelessWidget {
   Widget _buildButton() {
     final enabled = onTap != null;
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
     // A button as upstream's: primary or secondary; dimmed when disabled.
     final border = primary
         ? colors.get('button.border')
         : colors.get('button.secondaryBorder');
+    final radius = BorderRadius.circular(pill ? 12 : 6);
     return HoverBuilder(
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
-      builder: (context, hovered) => Opacity(
-        opacity: enabled ? 1 : 0.4,
-        child: GestureDetector(
-          onTap: onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            height: 24,
-            padding: EdgeInsets.symmetric(horizontal: pill ? 11 : 10),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color:
-                  colors[switch ((primary, hovered && enabled)) {
+      builder: (context, hovered) {
+        final lit = hovered && enabled;
+        final box = AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOutCubic,
+          height: 24,
+          padding: EdgeInsets.symmetric(horizontal: pill ? 11 : 10),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: style != null
+                ? null
+                : colors[switch ((primary, lit)) {
                     (true, true) => 'button.hoverBackground',
                     (true, false) => 'button.background',
                     (false, true) => 'button.secondaryHoverBackground',
                     (false, false) => 'button.secondaryBackground',
                   }],
-              borderRadius: BorderRadius.circular(pill ? 12 : 6),
-              border: border == null ? null : Border.all(color: border),
-            ),
-            child: Text(
-              label,
-              style: TextStyle(
-                color:
-                    colors[primary
+            gradient: style != null
+                ? primary
+                      ? LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: lit
+                              ? [
+                                  Color.lerp(
+                                    style.sendButtonTop,
+                                    Colors.white,
+                                    0.08,
+                                  )!,
+                                  style.sendButtonTop,
+                                ]
+                              : [style.sendButtonTop, style.sendButtonBottom],
+                        )
+                      : LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: lit
+                              ? [
+                                  style.glassButtonHoverTop,
+                                  style.glassButtonHoverBottom,
+                                ]
+                              : [style.glassButtonTop, style.glassButtonBottom],
+                        )
+                : null,
+            borderRadius: radius,
+            border: style == null && border != null
+                ? Border.all(color: border)
+                : null,
+            boxShadow: style != null && primary
+                ? style.sendButtonShadows
+                : null,
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: style != null && !primary && lit
+                  ? AppColors.textPrimary
+                  : colors[primary
                         ? 'button.foreground'
                         : 'button.secondaryForeground'],
-                fontSize: 12,
-                fontWeight: primary ? FontWeight.w600 : FontWeight.w400,
-              ),
+              fontSize: 12,
+              fontWeight: primary ? FontWeight.w600 : FontWeight.w400,
             ),
           ),
-        ),
-      ),
+        );
+        return Opacity(
+          opacity: enabled ? 1 : 0.4,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: style != null
+                ? OpticalHoverRim(
+                    scale: SpecularScale.compact,
+                    borderRadius: radius,
+                    showStaticRim: !primary,
+                    showInnerTopHighlight: true,
+                    innerTopHighlightColor: primary
+                        ? style.sendButtonInnerHighlight
+                        : style.innerTopHighlightColor,
+                    semanticTint: primary ? style.sendButtonTop : null,
+                    outsetShadows: primary ? null : style.elev1Shadows,
+                    enabled: enabled && !colors.highContrast,
+                    child: box,
+                  )
+                : box,
+          ),
+        );
+      },
     );
   }
 }

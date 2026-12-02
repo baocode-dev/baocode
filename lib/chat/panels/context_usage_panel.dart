@@ -11,6 +11,8 @@ import '../../keybindings/chat_keybindings.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../usage/ui/usage_breakdown.dart';
 import '../../usage/ui/usage_style.dart';
@@ -316,16 +318,31 @@ class _ContextUsagePanelState extends State<ContextUsagePanel>
               ChatCommandIds.toggleContextPanel,
               const {ChatContextKeys.inChat: true},
             ),
-            child: GestureDetector(
-              onTap: widget.onClose,
-              child: MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: Icon(
+            child: HoverBuilder(
+              cursor: SystemMouseCursors.click,
+              builder: (context, hovered) {
+                final style = ThemeSurfaceStyle.current;
+                final glyph = Icon(
                   Icons.close_rounded,
                   size: 15,
-                  color: AppColors.textMuted,
-                ),
-              ),
+                  color: style != null && hovered
+                      ? AppColors.textPrimary
+                      : AppColors.textMuted,
+                );
+                return GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onClose,
+                  child: style != null
+                      ? OpticalControlSurface(
+                          tier: OpticalControlTier.ghost,
+                          hovered: hovered,
+                          padding: const EdgeInsets.all(2),
+                          borderRadius: BorderRadius.circular(4),
+                          child: glyph,
+                        )
+                      : glyph,
+                );
+              },
             ),
           ),
         ],
@@ -484,65 +501,81 @@ class _PartCell extends StatelessWidget {
     );
     return HoverBuilder(
       cursor: onTap == null ? MouseCursor.defer : SystemMouseCursors.click,
-      builder: (context, hovered) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          height: 24,
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          decoration: BoxDecoration(
-            color: picked
-                ? AppColors.accent.withValues(alpha: 0.14)
-                : hovered && onTap != null
-                ? AppColors.bubbleHover
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(5),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  color: color,
-                  borderRadius: BorderRadius.circular(2),
-                  border: color == null
-                      ? Border.all(color: AppColors.textFaint)
-                      : null,
+      builder: (context, hovered) {
+        final style = ThemeSurfaceStyle.current;
+        final row = Row(
+          children: [
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                color: color,
+                borderRadius: BorderRadius.circular(2),
+                border: color == null
+                    ? Border.all(color: AppColors.textFaint)
+                    : null,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: AppColors.textMuted, fontSize: 11.5),
+              ),
+            ),
+            Text(value, style: mono),
+            SizedBox(
+              width: 38,
+              child: Text(
+                share == null ? '' : '${(share! * 100).toStringAsFixed(0)}%',
+                textAlign: TextAlign.right,
+                style: mono.copyWith(color: AppColors.textFaint),
+              ),
+            ),
+            SizedBox(
+              width: 14,
+              child: onTap == null
+                  ? null
+                  : Icon(
+                      picked ? Codicons.chevronUp : Codicons.chevronDown,
+                      size: 11,
+                      color: style != null && picked
+                          ? AppColors.accent
+                          : AppColors.textFaint,
+                    ),
+            ),
+          ],
+        );
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: style != null && onTap != null
+              ? OpticalControlSurface(
+                  tier: OpticalControlTier.row,
+                  hovered: hovered,
+                  selected: picked,
+                  height: 24,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  borderRadius: BorderRadius.circular(5),
+                  child: row,
+                )
+              : Container(
+                  height: 24,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  decoration: BoxDecoration(
+                    color: picked
+                        ? AppColors.accent.withValues(alpha: 0.14)
+                        : hovered && onTap != null
+                        ? AppColors.bubbleHover
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: row,
                 ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: AppColors.textMuted, fontSize: 11.5),
-                ),
-              ),
-              Text(value, style: mono),
-              SizedBox(
-                width: 38,
-                child: Text(
-                  share == null ? '' : '${(share! * 100).toStringAsFixed(0)}%',
-                  textAlign: TextAlign.right,
-                  style: mono.copyWith(color: AppColors.textFaint),
-                ),
-              ),
-              SizedBox(
-                width: 14,
-                child: onTap == null
-                    ? null
-                    : Icon(
-                        picked ? Codicons.chevronUp : Codicons.chevronDown,
-                        size: 11,
-                        color: AppColors.textFaint,
-                      ),
-              ),
-            ],
-          ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

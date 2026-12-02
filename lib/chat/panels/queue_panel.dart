@@ -5,7 +5,10 @@ import '../../ide/ide_hover.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/ui_zoom.dart';
+import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_models.dart';
 import '../widgets/hover_builder.dart';
 import 'panel_card.dart' show DockRadius;
@@ -104,12 +107,22 @@ class _QueuePanelState extends State<QueuePanel> {
     final viewRatio = View.of(context).devicePixelRatio;
     final zoom = MediaQuery.devicePixelRatioOf(context) / viewRatio;
     final borderRadius = BorderRadius.circular(DockRadius.card);
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 10),
+    final style = ThemeSurfaceStyle.current;
+    final panel = Container(
+      margin: style != null ? null : const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
-        color: AppColors.bubbleFill,
+        color: style != null ? null : AppColors.bubbleFill,
+        gradient: style != null
+            ? LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [style.bubbleSurfaceTop, style.bubbleSurfaceBottom],
+              )
+            : null,
         borderRadius: borderRadius,
-        border: Border.all(color: AppColors.bubbleBorder()),
+        border: style != null
+            ? null
+            : Border.all(color: AppColors.bubbleBorder()),
       ),
       child: ClipRRect(
         borderRadius: borderRadius,
@@ -180,6 +193,21 @@ class _QueuePanelState extends State<QueuePanel> {
             ),
           ],
         ),
+      ),
+    );
+    if (style == null) return panel;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: OpticalHoverRim(
+        scale: SpecularScale.surface,
+        borderRadius: borderRadius,
+        enabled: !themeColors.highContrast,
+        showStaticRim: true,
+        staticRimTopColor: style.bubbleRimTop,
+        staticRimBottomColor: style.bubbleRimBottom,
+        showInnerTopHighlight: true,
+        outsetShadows: style.elev1Shadows,
+        child: panel,
       ),
     );
   }
@@ -287,108 +315,121 @@ class _QueuedRow extends StatelessWidget {
       ?imagesLabel,
     ].join(' · ');
     final row = HoverBuilder(
-      builder: (context, hovered) => _draggable(
-        context,
-        Container(
-          padding: const EdgeInsets.fromLTRB(4, 3, 4, 3),
-          decoration: BoxDecoration(
-            color: hovered || expanded ? AppColors.bubbleHover : null,
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Row(
-            crossAxisAlignment: expanded
-                ? CrossAxisAlignment.start
-                : CrossAxisAlignment.center,
-            children: [
-              // The handle says the row drags; the whole row does.
-              Padding(
-                padding: EdgeInsets.only(top: expanded ? 3 : 0),
-                child: MouseRegion(
-                  cursor: SystemMouseCursors.grab,
-                  child: Opacity(
-                    opacity: hovered ? 0.9 : 0.45,
-                    child: Icon(
-                      Codicons.gripper,
-                      size: 13,
-                      color: AppColors.textMuted,
-                    ),
+      builder: (context, hovered) {
+        final style = ThemeSurfaceStyle.current;
+        final rowContent = Row(
+          crossAxisAlignment: expanded
+              ? CrossAxisAlignment.start
+              : CrossAxisAlignment.center,
+          children: [
+            // The handle says the row drags; the whole row does.
+            Padding(
+              padding: EdgeInsets.only(top: expanded ? 3 : 0),
+              child: MouseRegion(
+                cursor: SystemMouseCursors.grab,
+                child: Opacity(
+                  opacity: hovered ? 0.9 : 0.45,
+                  child: Icon(
+                    Codicons.gripper,
+                    size: 13,
+                    color: AppColors.textMuted,
                   ),
                 ),
               ),
-              const SizedBox(width: 4),
-              Expanded(
-                // A click previews the full message in place; editing is via
-                // the pencil button so tapping never pulls it out of order.
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: onToggle,
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: expanded
-                        ? ConstrainedBox(
-                            constraints: const BoxConstraints(maxHeight: 160),
-                            child: SingleChildScrollView(
-                              padding: const EdgeInsets.symmetric(vertical: 2),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              // A click previews the full message in place; editing is via
+              // the pencil button so tapping never pulls it out of order.
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onToggle,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: expanded
+                      ? ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 160),
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (fullText.isNotEmpty)
+                                  Text(
+                                    fullText,
+                                    style: TextStyle(
+                                      color: AppColors.text,
+                                      fontSize: 12.5,
+                                      height: 1.4,
+                                    ),
+                                  ),
+                                if (imagesLabel != null) ...[
                                   if (fullText.isNotEmpty)
-                                    Text(
-                                      fullText,
-                                      style: TextStyle(
-                                        color: AppColors.text,
-                                        fontSize: 12.5,
-                                        height: 1.4,
-                                      ),
+                                    const SizedBox(height: 4),
+                                  Text(
+                                    imagesLabel,
+                                    style: TextStyle(
+                                      color: AppColors.textMuted,
+                                      fontSize: 11.5,
                                     ),
-                                  if (imagesLabel != null) ...[
-                                    if (fullText.isNotEmpty)
-                                      const SizedBox(height: 4),
-                                    Text(
-                                      imagesLabel,
-                                      style: TextStyle(
-                                        color: AppColors.textMuted,
-                                        fontSize: 11.5,
-                                      ),
-                                    ),
-                                  ],
+                                  ),
                                 ],
-                              ),
-                            ),
-                          )
-                        : Text(
-                            collapsedLabel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: AppColors.text,
-                              fontSize: 12.5,
+                              ],
                             ),
                           ),
-                  ),
+                        )
+                      : Text(
+                          collapsedLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: AppColors.text,
+                            fontSize: 12.5,
+                          ),
+                        ),
                 ),
               ),
-              const SizedBox(width: 6),
-              _Action(
-                icon: Codicons.edit,
-                tooltip: l10n.queuedEdit,
-                onTap: onEdit,
-              ),
-              _Action(
-                icon: Codicons.arrowUp,
-                tooltip: l10n.queuedSendNow,
-                onTap: onSendNow,
-              ),
-              _Action(
-                icon: Codicons.trash,
-                tooltip: l10n.queuedRemove,
-                onTap: onRemove,
-              ),
-            ],
-          ),
-        ),
-      ),
+            ),
+            const SizedBox(width: 6),
+            _Action(
+              icon: Codicons.edit,
+              tooltip: l10n.queuedEdit,
+              onTap: onEdit,
+            ),
+            _Action(
+              icon: Codicons.arrowUp,
+              tooltip: l10n.queuedSendNow,
+              onTap: onSendNow,
+            ),
+            _Action(
+              icon: Codicons.trash,
+              tooltip: l10n.queuedRemove,
+              onTap: onRemove,
+            ),
+          ],
+        );
+        return _draggable(
+          context,
+          style != null
+              ? OpticalControlSurface(
+                  tier: OpticalControlTier.row,
+                  hovered: hovered,
+                  selected: expanded,
+                  padding: const EdgeInsets.fromLTRB(4, 3, 4, 3),
+                  borderRadius: BorderRadius.circular(8),
+                  child: rowContent,
+                )
+              : Container(
+                  padding: const EdgeInsets.fromLTRB(4, 3, 4, 3),
+                  decoration: BoxDecoration(
+                    color: hovered || expanded ? AppColors.bubbleHover : null,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: rowContent,
+                ),
+        );
+      },
     );
     return UiZoom(scale: zoom, child: row);
   }
@@ -417,22 +458,42 @@ class _Action extends StatelessWidget {
       message: tooltip,
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) => Semantics(
-          button: true,
-          label: tooltip,
-          child: GestureDetector(
-            onTap: onTap,
-            child: Container(
-              padding: const EdgeInsets.all(3),
-              margin: const EdgeInsets.only(left: 2),
-              decoration: BoxDecoration(
-                color: hovered ? AppColors.bubbleHover : null,
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Icon(icon, size: 14, color: AppColors.textMuted),
+        builder: (context, hovered) {
+          final style = ThemeSurfaceStyle.current;
+          final glyph = Icon(
+            icon,
+            size: 14,
+            color: style != null && hovered
+                ? AppColors.textPrimary
+                : AppColors.textMuted,
+          );
+          return Semantics(
+            button: true,
+            label: tooltip,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              child: style != null
+                  ? OpticalControlSurface(
+                      tier: OpticalControlTier.ghost,
+                      hovered: hovered,
+                      margin: const EdgeInsets.only(left: 2),
+                      padding: const EdgeInsets.all(3),
+                      borderRadius: BorderRadius.circular(5),
+                      child: glyph,
+                    )
+                  : Container(
+                      padding: const EdgeInsets.all(3),
+                      margin: const EdgeInsets.only(left: 2),
+                      decoration: BoxDecoration(
+                        color: hovered ? AppColors.bubbleHover : null,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: glyph,
+                    ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }

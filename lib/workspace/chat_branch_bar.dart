@@ -27,6 +27,8 @@ import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 
 class ChatBranchBar extends StatefulWidget {
@@ -598,14 +600,26 @@ class _FolderLabelState extends State<_FolderLabel> {
       message: _copied ? l10n.branchBarPathCopied : l10n.branchBarFolder(where),
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) => GestureDetector(
-          onTap: _copy,
-          child: DecoratedBox(
+        builder: (context, hovered) {
+          final style = ThemeSurfaceStyle.current;
+          const radius = BorderRadius.all(Radius.circular(5));
+          final pill = AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            curve: Curves.easeOutCubic,
             decoration: BoxDecoration(
-              color: hovered
+              color: style != null
+                  ? null
+                  : hovered
                   ? themeColors['toolbar.hoverBackground']
                   : Colors.transparent,
-              borderRadius: BorderRadius.circular(5),
+              gradient: style != null && hovered
+                  ? LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [style.rowHoverTop, style.rowHoverBottom],
+                    )
+                  : null,
+              borderRadius: radius,
             ),
             child: _Label(
               icon: _copied
@@ -614,9 +628,22 @@ class _FolderLabelState extends State<_FolderLabel> {
                   ? Codicons.folder
                   : Codicons.remote,
               label: host == null ? widget.name : '${widget.name} · $host',
+              lit: style != null && hovered,
             ),
-          ),
-        ),
+          );
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _copy,
+            child: style != null
+                ? OpticalHoverRim(
+                    scale: SpecularScale.compact,
+                    borderRadius: radius,
+                    showInnerTopHighlight: hovered,
+                    child: pill,
+                  )
+                : pill,
+          );
+        },
       ),
     );
   }
@@ -625,14 +652,15 @@ class _FolderLabelState extends State<_FolderLabel> {
 /// The pill's look with nothing to open: the name of a workspace without a
 /// repository.
 class _Label extends StatelessWidget {
-  const _Label({required this.icon, required this.label});
+  const _Label({required this.icon, required this.label, this.lit = false});
 
   final IconData icon;
   final String label;
+  final bool lit;
 
   @override
   Widget build(BuildContext context) {
-    final color = AppColors.textFaint;
+    final color = lit ? AppColors.textPrimary : AppColors.textFaint;
     return Container(
       height: 22,
       padding: const EdgeInsets.symmetric(horizontal: 6),

@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_hover.dart';
 
@@ -58,11 +60,13 @@ class _IdeTailJumpButtonState extends State<IdeTailJumpButton> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final style = ThemeSurfaceStyle.current;
     final background = _hover
         ? themeColors['toolbar.hoverBackground']
         : themeColors['editorWidget.background'];
     final border = themeColors['editorWidget.border'];
     final foreground = themeColors['textLink.foreground'];
+    final glyph = Icon(Codicons.arrowDown, size: 15, color: foreground);
     return IdeHover(
       message: l10n.tailResume,
       position: IdeHoverPosition.above,
@@ -76,18 +80,29 @@ class _IdeTailJumpButtonState extends State<IdeTailJumpButton> {
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: widget.onPressed,
-            child: Container(
-              width: 28,
-              height: 28,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: background,
-                border: Border.all(color: border),
-                borderRadius: BorderRadius.circular(14),
-                boxShadow: IdeHoverColors.shadow,
-              ),
-              child: Icon(Codicons.arrowDown, size: 15, color: foreground),
-            ),
+            child: style != null
+                ? OpticalControlSurface(
+                    tier: OpticalControlTier.glass,
+                    scale: SpecularScale.micro,
+                    hovered: _hover,
+                    width: 28,
+                    height: 28,
+                    alignment: Alignment.center,
+                    borderRadius: BorderRadius.circular(14),
+                    child: glyph,
+                  )
+                : Container(
+                    width: 28,
+                    height: 28,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: background,
+                      border: Border.all(color: border),
+                      borderRadius: BorderRadius.circular(14),
+                      boxShadow: IdeHoverColors.shadow,
+                    ),
+                    child: glyph,
+                  ),
           ),
         ),
       ),
@@ -170,8 +185,7 @@ class _CaretTooltipLayout extends SingleChildLayoutDelegate {
     const gap = 4.0;
     final roomAbove = anchor.top - bounds.top;
     final roomBelow = bounds.bottom - anchor.bottom;
-    final above =
-        roomAbove >= childSize.height + gap || roomAbove >= roomBelow;
+    final above = roomAbove >= childSize.height + gap || roomAbove >= roomBelow;
     final rawTop = above
         ? anchor.top - childSize.height - gap
         : anchor.bottom + gap;

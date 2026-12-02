@@ -25,6 +25,8 @@ import '../sidebar/sidebar.dart' show SidebarIconButton;
 import '../sidebar/sidebar_menu.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart';
 import '../workspace/islands.dart';
@@ -751,21 +753,56 @@ class CustomizeViewState extends State<CustomizeView> {
           ),
         )
       else
-        Container(
-          decoration: BoxDecoration(
-            color: themeColors['editorWidget.background'],
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: AppColors.partBorder),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            children: [
-              for (final (i, row) in _rows(items).indexed) ...[
-                if (i > 0) Divider(height: 1, color: AppColors.partBorder),
-                row,
+        Builder(
+          builder: (context) {
+            final style = ThemeSurfaceStyle.current;
+            final dividerColor =
+                style?.cardHeaderDividerColor ?? AppColors.partBorder;
+            final radius = BorderRadius.circular(8);
+            final list = Column(
+              children: [
+                for (final (i, row) in _rows(items).indexed) ...[
+                  if (i > 0) Divider(height: 1, color: dividerColor),
+                  row,
+                ],
               ],
-            ],
-          ),
+            );
+            if (style != null) {
+              return OpticalHoverRim(
+                scale: SpecularScale.surface,
+                borderRadius: radius,
+                enabled: !themeColors.highContrast,
+                showStaticRim: true,
+                staticRimTopColor: style.bubbleRimTop,
+                staticRimBottomColor: style.bubbleRimBottom,
+                outsetShadows: style.elev1Shadows,
+                child: Container(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        style.bubbleSurfaceTop,
+                        style.bubbleSurfaceBottom,
+                      ],
+                    ),
+                    borderRadius: radius,
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: list,
+                ),
+              );
+            }
+            return Container(
+              decoration: BoxDecoration(
+                color: themeColors['editorWidget.background'],
+                borderRadius: radius,
+                border: Border.all(color: AppColors.partBorder),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: list,
+            );
+          },
         ),
     ];
   }
@@ -933,47 +970,89 @@ class CustomizeViewState extends State<CustomizeView> {
   }
 }
 
-class _SearchBox extends StatelessWidget {
+class _SearchBox extends StatefulWidget {
   const _SearchBox({required this.controller});
 
   final TextEditingController controller;
 
   @override
+  State<_SearchBox> createState() => _SearchBoxState();
+}
+
+class _SearchBoxState extends State<_SearchBox> {
+  final FocusNode _focus = FocusNode(debugLabel: 'customize search');
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(_focusChanged);
+  }
+
+  @override
+  void dispose() {
+    _focus.removeListener(_focusChanged);
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void _focusChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
   Widget build(BuildContext context) {
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
+    final focused = _focus.hasFocus;
+    final field = TextField(
+      controller: widget.controller,
+      focusNode: _focus,
+      style: TextStyle(color: colors['input.foreground'], fontSize: 13),
+      cursorColor: AppColors.text,
+      cursorHeight: 15,
+      decoration: InputDecoration(
+        isDense: true,
+        hintText: context.l10n.customizeSearchPlaceholder,
+        hintStyle: TextStyle(
+          color: colors['input.placeholderForeground'],
+          fontSize: 13,
+        ),
+        prefixIcon: Icon(
+          Icons.search_rounded,
+          size: 16,
+          color: style != null && focused
+              ? AppColors.accent
+              : AppColors.textFaint,
+        ),
+        prefixIconConstraints: const BoxConstraints(minWidth: 34),
+        contentPadding: const EdgeInsets.symmetric(vertical: 9),
+        filled: style == null,
+        fillColor: style == null ? colors['input.background'] : null,
+        border: style != null ? InputBorder.none : null,
+        enabledBorder: style != null
+            ? InputBorder.none
+            : OutlineInputBorder(
+                borderRadius: BorderRadius.circular(17),
+                borderSide: BorderSide(color: AppColors.borderStrong),
+              ),
+        focusedBorder: style != null
+            ? InputBorder.none
+            : OutlineInputBorder(
+                borderRadius: BorderRadius.circular(17),
+                borderSide: BorderSide(color: colors['focusBorder']),
+              ),
+      ),
+    );
     return SizedBox(
       height: 34,
-      child: TextField(
-        controller: controller,
-        style: TextStyle(color: colors['input.foreground'], fontSize: 13),
-        cursorColor: AppColors.text,
-        cursorHeight: 15,
-        decoration: InputDecoration(
-          isDense: true,
-          hintText: context.l10n.customizeSearchPlaceholder,
-          hintStyle: TextStyle(
-            color: colors['input.placeholderForeground'],
-            fontSize: 13,
-          ),
-          prefixIcon: Icon(
-            Icons.search_rounded,
-            size: 16,
-            color: AppColors.textFaint,
-          ),
-          prefixIconConstraints: const BoxConstraints(minWidth: 34),
-          contentPadding: const EdgeInsets.symmetric(vertical: 9),
-          filled: true,
-          fillColor: colors['input.background'],
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(17),
-            borderSide: BorderSide(color: AppColors.borderStrong),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(17),
-            borderSide: BorderSide(color: colors['focusBorder']),
-          ),
-        ),
-      ),
+      child: style != null
+          ? OpticalInputSurface(
+              style: style,
+              focused: focused,
+              borderRadius: BorderRadius.circular(17),
+              child: field,
+            )
+          : field,
     );
   }
 }
@@ -996,34 +1075,110 @@ class _Chip extends StatelessWidget {
   @override
   Widget build(BuildContext context) => HoverBuilder(
     cursor: SystemMouseCursors.click,
-    builder: (context, hovered) => GestureDetector(
-      onTap: onTap,
-      child: Container(
+    builder: (context, hovered) {
+      final style = ThemeSurfaceStyle.current;
+      const radius = BorderRadius.all(Radius.circular(13));
+      final pill = AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        curve: Curves.easeOutCubic,
         height: height,
         padding: const EdgeInsets.symmetric(horizontal: 11),
         decoration: BoxDecoration(
-          color: selected
+          color: style != null
+              ? null
+              : selected
               ? themeColors['toolbar.activeBackground']
               : hovered
               ? AppColors.hover
               : Colors.transparent,
-          borderRadius: BorderRadius.circular(13),
-          border: Border.all(
-            color: selected && !outlined
-                ? Colors.transparent
-                : AppColors.borderStrong,
-          ),
+          gradient: style != null
+              ? selected
+                    ? LinearGradient(
+                        begin: Alignment.centerLeft,
+                        end: Alignment.centerRight,
+                        colors: [
+                          style.selectedFillStart,
+                          style.selectedFillEnd,
+                        ],
+                      )
+                    : outlined
+                    ? LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: hovered
+                            ? [
+                                style.glassButtonHoverTop,
+                                style.glassButtonHoverBottom,
+                              ]
+                            : [style.glassButtonTop, style.glassButtonBottom],
+                      )
+                    : hovered
+                    ? LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [style.rowHoverTop, style.rowHoverBottom],
+                      )
+                    : null
+              : null,
+          borderRadius: radius,
+          border: style == null
+              ? Border.all(
+                  color: selected && !outlined
+                      ? Colors.transparent
+                      : AppColors.borderStrong,
+                )
+              : null,
         ),
         child: DefaultTextStyle.merge(
           style: TextStyle(
-            color: selected ? AppColors.textPrimary : AppColors.text,
+            color: selected || (style != null && hovered)
+                ? AppColors.textPrimary
+                : AppColors.text,
             fontSize: 12.5,
+            fontWeight: style != null && selected ? FontWeight.w500 : null,
           ),
           // As wide as what it says, in a Wrap or a ListView alike.
           child: Row(mainAxisSize: MainAxisSize.min, children: [child]),
         ),
-      ),
-    ),
+      );
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: style != null
+            ? OpticalHoverRim(
+                scale: SpecularScale.compact,
+                borderRadius: radius,
+                selected: selected,
+                enabled: !themeColors.highContrast,
+                showStaticRim: true,
+                staticRimTopColor: selected
+                    ? style.selectedOutlineTop
+                    : outlined
+                    ? const Color(0x1CFFFFFF)
+                    : const Color(0x14FFFFFF),
+                staticRimBottomColor: selected
+                    ? style.selectedOutlineBottom
+                    : const Color(0x08FFFFFF),
+                showInnerTopHighlight: selected || outlined || hovered,
+                innerTopHighlightColor: selected
+                    ? style.composerFocusedInnerHighlight
+                    : style.innerTopHighlightColor,
+                outsetShadows: selected
+                    ? const [
+                        BoxShadow(
+                          color: Color(0x2E808FFF),
+                          blurRadius: 10,
+                          spreadRadius: -3,
+                        ),
+                      ]
+                    : outlined
+                    ? style.elev1Shadows
+                    : null,
+                child: pill,
+              )
+            : pill,
+      );
+    },
   );
 }
 
@@ -1072,14 +1227,24 @@ class _ItemRow extends StatelessWidget {
       placement: (side: FloatingSide.bottom, align: FloatingAlign.end),
       builder: (context, menuState) => HoverBuilder(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onOpen,
-          onSecondaryTapUp: (details) => menuState.open(details.globalPosition),
-          child: Container(
-            color: hovered || menuState.isOpen
-                ? AppColors.hover
-                : Colors.transparent,
+        builder: (context, hovered) {
+          final style = ThemeSurfaceStyle.current;
+          final lit = hovered || menuState.isOpen;
+          final row = AnimatedContainer(
+            duration: const Duration(milliseconds: 130),
+            curve: Curves.easeOutCubic,
+            decoration: BoxDecoration(
+              color: style != null
+                  ? null
+                  : (lit ? AppColors.hover : Colors.transparent),
+              gradient: style != null && lit
+                  ? LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [style.rowHoverTop, style.rowHoverBottom],
+                    )
+                  : null,
+            ),
             padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
             child: Row(
               children: [
@@ -1087,13 +1252,38 @@ class _ItemRow extends StatelessWidget {
                   width: 28,
                   height: 28,
                   decoration: BoxDecoration(
-                    color: AppColors.hover,
+                    color: style != null ? null : AppColors.hover,
+                    gradient: style != null
+                        ? LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: lit
+                                ? [
+                                    style.glassButtonHoverTop,
+                                    style.glassButtonHoverBottom,
+                                  ]
+                                : [
+                                    style.glassButtonTop,
+                                    style.glassButtonBottom,
+                                  ],
+                          )
+                        : null,
+                    border: style != null
+                        ? Border.all(
+                            color: lit
+                                ? const Color(0x1EFFFFFF)
+                                : const Color(0x10FFFFFF),
+                            width: 0.75,
+                          )
+                        : null,
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Icon(
                     item.kind.icon,
                     size: 14,
-                    color: AppColors.textMuted,
+                    color: style != null && lit
+                        ? AppColors.textPrimary
+                        : AppColors.textMuted,
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -1189,8 +1379,23 @@ class _ItemRow extends StatelessWidget {
                 ),
               ],
             ),
-          ),
-        ),
+          );
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onOpen,
+            onSecondaryTapUp: (details) =>
+                menuState.open(details.globalPosition),
+            child: style != null
+                ? OpticalHoverRim(
+                    scale: SpecularScale.compact,
+                    selected: menuState.isOpen,
+                    enabled: !themeColors.highContrast,
+                    showInnerTopHighlight: lit,
+                    child: row,
+                  )
+                : row,
+          );
+        },
       ),
     );
   }
@@ -1235,14 +1440,28 @@ class _Disclosure extends StatelessWidget {
   @override
   Widget build(BuildContext context) => HoverBuilder(
     cursor: SystemMouseCursors.click,
-    builder: (context, hovered) => GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Container(
+    builder: (context, hovered) {
+      final style = ThemeSurfaceStyle.current;
+      const radius = BorderRadius.all(Radius.circular(4));
+      final chip = AnimatedContainer(
+        duration: const Duration(milliseconds: 120),
+        curve: Curves.easeOutCubic,
         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
         decoration: BoxDecoration(
-          color: hovered ? AppColors.hover : Colors.transparent,
-          borderRadius: BorderRadius.circular(4),
+          color: style != null
+              ? null
+              : (hovered ? AppColors.hover : Colors.transparent),
+          gradient: style != null && hovered
+              ? LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    style.iconButtonHoverTop,
+                    style.iconButtonHoverBottom,
+                  ],
+                )
+              : null,
+          borderRadius: radius,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -1261,8 +1480,19 @@ class _Disclosure extends StatelessWidget {
             ),
           ],
         ),
-      ),
-    ),
+      );
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: style != null
+            ? OpticalHoverRim(
+                scale: SpecularScale.micro,
+                borderRadius: radius,
+                child: chip,
+              )
+            : chip,
+      );
+    },
   );
 }
 
@@ -1742,95 +1972,116 @@ class _McpStatusPanel extends StatelessWidget {
     final l10n = context.l10n;
     final failed = status.status == McpProbeStatus.failed;
     final reason = status.reason(l10n);
+    final style = ThemeSurfaceStyle.current;
+    final radius = BorderRadius.circular(8);
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            _McpStatusBadge(status),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                status.server ?? '',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+              ),
+            ),
+            if (onTest case final onTest?)
+              _Button(
+                label: l10n.mcpTest,
+                onTap: status.status == McpProbeStatus.checking ? null : onTest,
+              ),
+          ],
+        ),
+        if (reason != null) ...[
+          const SizedBox(height: 6),
+          SelectableText(
+            reason,
+            style: TextStyle(
+              color: themeColors['errorForeground'],
+              fontSize: 12,
+            ),
+          ),
+        ],
+        if (status.status == McpProbeStatus.needsAuth) ...[
+          const SizedBox(height: 6),
+          Text(
+            l10n.mcpSignInHint,
+            style: TextStyle(color: AppColors.textMuted, fontSize: 12),
+          ),
+        ],
+        if (failed || status.log.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Text(
+            l10n.mcpLog,
+            style: TextStyle(color: AppColors.textFaint, fontSize: 11.5),
+          ),
+          const SizedBox(height: 4),
+          Container(
+            constraints: const BoxConstraints(maxHeight: 160),
+            decoration: BoxDecoration(
+              color: AppColors.code,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: AppColors.partBorder),
+            ),
+            child: SingleChildScrollView(
+              reverse: true,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: SelectableText(
+                status.log.isEmpty ? l10n.mcpNoLog : status.log,
+                style: AppFonts.uiCodeStyle(11.5).copyWith(
+                  color: status.log.isEmpty
+                      ? AppColors.textFaint
+                      : AppColors.text,
+                  height: 1.45,
+                ),
+              ),
+            ),
+          ),
+        ],
+        if (status.status != McpProbeStatus.disabled) ...[
+          const SizedBox(height: 6),
+          Text(
+            l10n.mcpProbeNote,
+            style: TextStyle(color: AppColors.textFaint, fontSize: 11),
+          ),
+        ],
+      ],
+    );
+    if (style != null) {
+      return OpticalHoverRim(
+        scale: SpecularScale.surface,
+        borderRadius: radius,
+        enabled: !themeColors.highContrast,
+        showStaticRim: true,
+        staticRimTopColor: style.bubbleRimTop,
+        staticRimBottomColor: style.bubbleRimBottom,
+        outsetShadows: style.elev1Shadows,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [style.bubbleSurfaceTop, style.bubbleSurfaceBottom],
+            ),
+            borderRadius: radius,
+          ),
+          child: body,
+        ),
+      );
+    }
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
       decoration: BoxDecoration(
         color: themeColors['editorWidget.background'],
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: radius,
         border: Border.all(color: AppColors.partBorder),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              _McpStatusBadge(status),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  status.server ?? '',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: AppColors.textFaint, fontSize: 12),
-                ),
-              ),
-              if (onTest case final onTest?)
-                _Button(
-                  label: l10n.mcpTest,
-                  onTap: status.status == McpProbeStatus.checking
-                      ? null
-                      : onTest,
-                ),
-            ],
-          ),
-          if (reason != null) ...[
-            const SizedBox(height: 6),
-            SelectableText(
-              reason,
-              style: TextStyle(
-                color: themeColors['errorForeground'],
-                fontSize: 12,
-              ),
-            ),
-          ],
-          if (status.status == McpProbeStatus.needsAuth) ...[
-            const SizedBox(height: 6),
-            Text(
-              l10n.mcpSignInHint,
-              style: TextStyle(color: AppColors.textMuted, fontSize: 12),
-            ),
-          ],
-          if (failed || status.log.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Text(
-              l10n.mcpLog,
-              style: TextStyle(color: AppColors.textFaint, fontSize: 11.5),
-            ),
-            const SizedBox(height: 4),
-            Container(
-              constraints: const BoxConstraints(maxHeight: 160),
-              decoration: BoxDecoration(
-                color: AppColors.code,
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: AppColors.partBorder),
-              ),
-              child: SingleChildScrollView(
-                reverse: true,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 8,
-                ),
-                child: SelectableText(
-                  status.log.isEmpty ? l10n.mcpNoLog : status.log,
-                  style: AppFonts.uiCodeStyle(11.5).copyWith(
-                    color: status.log.isEmpty
-                        ? AppColors.textFaint
-                        : AppColors.text,
-                    height: 1.45,
-                  ),
-                ),
-              ),
-            ),
-          ],
-          if (status.status != McpProbeStatus.disabled) ...[
-            const SizedBox(height: 6),
-            Text(
-              l10n.mcpProbeNote,
-              style: TextStyle(color: AppColors.textFaint, fontSize: 11),
-            ),
-          ],
-        ],
-      ),
+      child: body,
     );
   }
 }
@@ -1849,40 +2100,94 @@ class _Button extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
     final enabled = onTap != null;
+    final radius = BorderRadius.circular(6);
     return HoverBuilder(
       cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
-      builder: (context, hovered) => GestureDetector(
-        onTap: onTap,
-        child: Opacity(
-          opacity: enabled ? 1 : 0.5,
-          child: Container(
-            height: 26,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color:
-                  colors[switch ((primary, hovered && enabled)) {
+      builder: (context, hovered) {
+        final lit = hovered && enabled;
+        final box = AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          curve: Curves.easeOutCubic,
+          height: 26,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: style != null
+                ? null
+                : colors[switch ((primary, lit)) {
                     (true, true) => 'button.hoverBackground',
                     (true, false) => 'button.background',
                     (false, true) => 'button.secondaryHoverBackground',
                     (false, false) => 'button.secondaryBackground',
                   }],
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Text(
-              label,
-              style: TextStyle(
-                color:
-                    colors[primary
+            gradient: style != null
+                ? primary
+                      ? LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: lit
+                              ? [
+                                  Color.lerp(
+                                    style.sendButtonTop,
+                                    Colors.white,
+                                    0.08,
+                                  )!,
+                                  style.sendButtonTop,
+                                ]
+                              : [style.sendButtonTop, style.sendButtonBottom],
+                        )
+                      : LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: lit
+                              ? [
+                                  style.glassButtonHoverTop,
+                                  style.glassButtonHoverBottom,
+                                ]
+                              : [style.glassButtonTop, style.glassButtonBottom],
+                        )
+                : null,
+            borderRadius: radius,
+            boxShadow: style != null && primary
+                ? style.sendButtonShadows
+                : null,
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: style != null && !primary && lit
+                  ? AppColors.textPrimary
+                  : colors[primary
                         ? 'button.foreground'
                         : 'button.secondaryForeground'],
-                fontSize: 12.5,
-              ),
+              fontSize: 12.5,
             ),
           ),
-        ),
-      ),
+        );
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: Opacity(
+            opacity: enabled ? 1 : 0.5,
+            child: style != null
+                ? OpticalHoverRim(
+                    scale: SpecularScale.compact,
+                    borderRadius: radius,
+                    showStaticRim: !primary,
+                    showInnerTopHighlight: true,
+                    innerTopHighlightColor: primary
+                        ? style.sendButtonInnerHighlight
+                        : style.innerTopHighlightColor,
+                    outsetShadows: primary ? null : style.elev1Shadows,
+                    enabled: enabled,
+                    child: box,
+                  )
+                : box,
+          ),
+        );
+      },
     );
   }
 }
@@ -1907,15 +2212,18 @@ class _NameDialog extends StatefulWidget {
 
 class _NameDialogState extends State<_NameDialog> {
   final TextEditingController _name = TextEditingController();
+  final FocusNode _nameFocus = FocusNode(debugLabel: 'customize name');
 
   @override
   void initState() {
     super.initState();
     _name.addListener(() => setState(() {}));
+    _nameFocus.addListener(() => setState(() {}));
   }
 
   @override
   void dispose() {
+    _nameFocus.dispose();
     _name.dispose();
     super.dispose();
   }
@@ -1947,104 +2255,136 @@ class _NameDialogState extends State<_NameDialog> {
     final colors = themeColors;
     final problem = _problem(l10n);
     final note = problem == null ? _note(l10n) : null;
-    return Dialog(
-      backgroundColor: AppColors.surface,
-      shadowColor: colors['widget.shadow'],
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-      child: ConstrainedBox(
+    return Center(
+      child: OpticalDialogSurface.wrap(
         constraints: const BoxConstraints(maxWidth: 380),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 16, 14, 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                widget.title,
-                style: TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
+        padding: const EdgeInsets.fromLTRB(18, 16, 14, 12),
+        borderRadius: BorderRadius.circular(12),
+        withMaterial: true,
+        fallback: (child) => Dialog(
+          backgroundColor: AppColors.surface,
+          shadowColor: colors['widget.shadow'],
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 380),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 16, 14, 12),
+              child: child,
+            ),
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              widget.title,
+              style: TextStyle(
+                color: AppColors.textPrimary,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
               ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _name,
-                autofocus: true,
-                autocorrect: false,
-                onSubmitted: (_) => _submit(),
-                style: TextStyle(
-                  color: colors['input.foreground'],
-                  fontSize: 13,
-                ),
-                cursorColor: AppColors.text,
-                decoration: InputDecoration(
-                  isDense: true,
-                  hintText: l10n.customizeNameHint,
-                  hintStyle: TextStyle(
-                    color: colors['input.placeholderForeground'],
+            ),
+            const SizedBox(height: 12),
+            Builder(
+              builder: (context) {
+                final style = ThemeSurfaceStyle.current;
+                final field = TextField(
+                  controller: _name,
+                  focusNode: _nameFocus,
+                  autofocus: true,
+                  autocorrect: false,
+                  onSubmitted: (_) => _submit(),
+                  style: TextStyle(
+                    color: colors['input.foreground'],
                     fontSize: 13,
                   ),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 9,
-                  ),
-                  filled: true,
-                  fillColor: colors['input.background'],
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(6),
-                    borderSide: BorderSide(
-                      color: problem == null
-                          ? AppColors.borderStrong
-                          : colors['inputValidation.errorBorder'],
+                  cursorColor: AppColors.text,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: l10n.customizeNameHint,
+                    hintStyle: TextStyle(
+                      color: colors['input.placeholderForeground'],
+                      fontSize: 13,
                     ),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(6),
-                    borderSide: BorderSide(
-                      color: problem == null
-                          ? colors['focusBorder']
-                          : colors['inputValidation.errorBorder'],
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 9,
                     ),
-                  ),
-                ),
-              ),
-              ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 22),
-                child: problem == null && note == null
-                    ? null
-                    : Padding(
-                        padding: const EdgeInsets.only(top: 5),
-                        child: Text(
-                          problem ?? note!,
-                          style: TextStyle(
-                            color: problem != null
-                                ? colors['errorForeground']
-                                : AppColors.textMuted,
-                            fontSize: 11.5,
+                    filled: style == null,
+                    fillColor: style == null
+                        ? colors['input.background']
+                        : null,
+                    border: style != null ? InputBorder.none : null,
+                    enabledBorder: style != null
+                        ? InputBorder.none
+                        : OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(6),
+                            borderSide: BorderSide(
+                              color: problem == null
+                                  ? AppColors.borderStrong
+                                  : colors['inputValidation.errorBorder'],
+                            ),
                           ),
+                    focusedBorder: style != null
+                        ? InputBorder.none
+                        : OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(6),
+                            borderSide: BorderSide(
+                              color: problem == null
+                                  ? colors['focusBorder']
+                                  : colors['inputValidation.errorBorder'],
+                            ),
+                          ),
+                  ),
+                );
+                if (style == null) return field;
+                return OpticalInputSurface(
+                  style: style,
+                  focused: _nameFocus.hasFocus,
+                  hasError: problem != null,
+                  borderRadius: BorderRadius.circular(6),
+                  child: field,
+                );
+              },
+            ),
+            ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 22),
+              child: problem == null && note == null
+                  ? null
+                  : Padding(
+                      padding: const EdgeInsets.only(top: 5),
+                      child: Text(
+                        problem ?? note!,
+                        style: TextStyle(
+                          color: problem != null
+                              ? colors['errorForeground']
+                              : AppColors.textMuted,
+                          fontSize: 11.5,
                         ),
                       ),
-              ),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  _Button(
-                    label: l10n.commonCancel,
-                    onTap: () => Navigator.pop(context),
-                  ),
-                  const SizedBox(width: 8),
-                  _Button(
-                    label: l10n.customizeCreate,
-                    primary: true,
-                    onTap: _name.text.trim().isEmpty || problem != null
-                        ? null
-                        : _submit,
-                  ),
-                ],
-              ),
-            ],
-          ),
+                    ),
+            ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                _Button(
+                  label: l10n.commonCancel,
+                  onTap: () => Navigator.pop(context),
+                ),
+                const SizedBox(width: 8),
+                _Button(
+                  label: l10n.customizeCreate,
+                  primary: true,
+                  onTap: _name.text.trim().isEmpty || problem != null
+                      ? null
+                      : _submit,
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );

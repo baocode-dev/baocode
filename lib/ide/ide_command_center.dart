@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import '../keybindings/keybinding_service.dart';
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_hover.dart';
 
@@ -97,10 +99,26 @@ class _SearchBoxState extends State<_SearchBox> {
   @override
   Widget build(BuildContext context) {
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
     final foreground =
         colors[_hover
             ? 'commandCenter.activeForeground'
             : 'commandCenter.foreground'];
+    final content = Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Icon(Codicons.search, size: 14, color: foreground),
+        const SizedBox(width: 6),
+        Flexible(
+          child: Text(
+            widget.label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, color: foreground),
+          ),
+        ),
+      ],
+    );
     return IdeHover(
       message: widget.tooltip,
       child: MouseRegion(
@@ -110,40 +128,43 @@ class _SearchBoxState extends State<_SearchBox> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 380, minWidth: 160),
-            height: 22,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            // `.command-center-center` (titlebarpart.css).
-            decoration: BoxDecoration(
-              color:
-                  colors[_hover
-                      ? 'commandCenter.activeBackground'
-                      : 'commandCenter.background'],
-              borderRadius: BorderRadius.circular(5),
-              border: Border.all(
-                color:
-                    colors[_hover
-                        ? 'commandCenter.activeBorder'
-                        : 'commandCenter.border'],
-              ),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Codicons.search, size: 14, color: foreground),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    widget.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: foreground),
+          child: style != null
+              ? OpticalControlSurface(
+                  tier: OpticalControlTier.glass,
+                  scale: SpecularScale.compact,
+                  hovered: _hover,
+                  constraints: const BoxConstraints(
+                    maxWidth: 380,
+                    minWidth: 160,
                   ),
+                  height: 22,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  borderRadius: BorderRadius.circular(5),
+                  child: content,
+                )
+              : Container(
+                  constraints: const BoxConstraints(
+                    maxWidth: 380,
+                    minWidth: 160,
+                  ),
+                  height: 22,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  // `.command-center-center` (titlebarpart.css).
+                  decoration: BoxDecoration(
+                    color:
+                        colors[_hover
+                            ? 'commandCenter.activeBackground'
+                            : 'commandCenter.background'],
+                    borderRadius: BorderRadius.circular(5),
+                    border: Border.all(
+                      color:
+                          colors[_hover
+                              ? 'commandCenter.activeBorder'
+                              : 'commandCenter.border'],
+                    ),
+                  ),
+                  child: content,
                 ),
-              ],
-            ),
-          ),
         ),
       ),
     );

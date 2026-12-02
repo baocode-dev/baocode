@@ -39,6 +39,8 @@ import '../keybindings/key_chord.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart' show AppColors;
 import '../theme/icon_registry.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart'
     show ThemeTypeSelector, getThemeTypeSelector, themeColors;
 import '../workspace/islands.dart' show Islands;
@@ -811,6 +813,45 @@ class IdeQuickInputState extends State<IdeQuickInput> {
   /// box's border taking its validation's color (`showDecoration`).
   Widget _inputField(String? placeholder) {
     final validationBorder = _validation?.colors.$2;
+    final style = ThemeSurfaceStyle.current;
+    if (style != null) {
+      final hasError = _validation != null;
+      return ListenableBuilder(
+        listenable: _focusNode,
+        builder: (context, child) => OpticalInputSurface(
+          style: style,
+          focused: _focusNode.hasFocus,
+          hasError: hasError,
+          borderRadius: BorderRadius.circular(IdeQuickInput.innerRadius),
+          child: child!,
+        ),
+        child: TextField(
+          controller: _controller,
+          focusNode: _focusNode,
+          autocorrect: false,
+          enableSuggestions: false,
+          cursorColor: IdeInputColors.foreground,
+          cursorWidth: 1.5,
+          cursorHeight: ideCaretHeight(13),
+          style: TextStyle(color: IdeInputColors.foreground, fontSize: 13),
+          decoration: InputDecoration(
+            isDense: true,
+            hintText: placeholder,
+            hintStyle: TextStyle(
+              color: IdeInputColors.placeholder,
+              fontSize: 13,
+            ),
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 8,
+              vertical: 7,
+            ),
+          ),
+        ),
+      );
+    }
     return TextField(
       controller: _controller,
       focusNode: _focusNode,
@@ -875,23 +916,10 @@ class IdeQuickInputState extends State<IdeQuickInput> {
                 // `.quick-input-widget`: `quickInput.*`, `widget.border`
                 // (quickInputController.ts), `cornerRadius.xLarge` and
                 // `--vscode-shadow-xl` (quickInput.css, style.css).
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(
-                      IdeQuickInput.cornerRadius,
-                    ),
-                    boxShadow: IdeQuickInput.shadows,
-                  ),
-                  child: Material(
-                    color: IdeQuickInput.backgroundOf(context),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(
-                        IdeQuickInput.cornerRadius,
-                      ),
-                      side: BorderSide(color: IdeQuickInput.border),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: Column(
+                child: Builder(
+                  builder: (context) {
+                    final style = ThemeSurfaceStyle.current;
+                    final body = Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -958,8 +986,39 @@ class IdeQuickInputState extends State<IdeQuickInput> {
                           ),
                         const SizedBox(height: 4),
                       ],
-                    ),
-                  ),
+                    );
+                    if (style != null) {
+                      return OpticalDialogSurface(
+                        style: style,
+                        borderRadius: BorderRadius.circular(
+                          IdeQuickInput.cornerRadius,
+                        ),
+                        child: Material(
+                          type: MaterialType.transparency,
+                          child: body,
+                        ),
+                      );
+                    }
+                    return DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(
+                          IdeQuickInput.cornerRadius,
+                        ),
+                        boxShadow: IdeQuickInput.shadows,
+                      ),
+                      child: Material(
+                        color: IdeQuickInput.backgroundOf(context),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(
+                            IdeQuickInput.cornerRadius,
+                          ),
+                          side: BorderSide(color: IdeQuickInput.border),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: body,
+                      ),
+                    );
+                  },
                 ),
               ),
             ],
@@ -1003,6 +1062,12 @@ class _QuickPickRow extends StatefulWidget {
 
 class _QuickPickRowState extends State<_QuickPickRow> {
   bool _hover = false;
+
+  @override
+  void deactivate() {
+    _hover = false;
+    super.deactivate();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1147,19 +1212,65 @@ class _QuickPickRowState extends State<_QuickPickRow> {
         ],
       );
     }
-    Widget row = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(IdeQuickInput.innerRadius),
-        border: outline == null ? null : Border.all(color: outline),
-      ),
-      child: line,
-    );
+    final style = ThemeSurfaceStyle.current;
+    final rowRadius = BorderRadius.circular(IdeQuickInput.innerRadius);
+    Widget row;
+    if (style != null) {
+      final hovered = _hover && !message;
+      row = AnimatedContainer(
+        duration: const Duration(milliseconds: 130),
+        curve: Curves.easeOutCubic,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: BoxDecoration(
+          gradient: focused
+              ? LinearGradient(
+                  begin: Alignment.centerLeft,
+                  end: Alignment.centerRight,
+                  colors: [style.selectedFillStart, style.selectedFillEnd],
+                )
+              : hovered
+              ? LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [style.rowHoverTop, style.rowHoverBottom],
+                )
+              : null,
+          borderRadius: rowRadius,
+          border: outline == null ? null : Border.all(color: outline),
+        ),
+        child: line,
+      );
+      if (!message) {
+        row = OpticalHoverRim(
+          scale: SpecularScale.compact,
+          borderRadius: rowRadius,
+          selected: focused,
+          showLeftSelectionArc: focused,
+          showLeftSelectionGlow: focused,
+          showInnerTopHighlight: !focused && hovered,
+          child: row,
+        );
+      }
+    } else {
+      row = Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: BoxDecoration(
+          color: background,
+          borderRadius: rowRadius,
+          border: outline == null ? null : Border.all(color: outline),
+        ),
+        child: line,
+      );
+    }
     if (widget.separatorLine) {
       row = DecoratedBox(
         decoration: BoxDecoration(
-          border: Border(top: BorderSide(color: colors['pickerGroup.border'])),
+          border: Border(
+            top: BorderSide(
+              color:
+                  style?.cardHeaderDividerColor ?? colors['pickerGroup.border'],
+            ),
+          ),
         ),
         child: row,
       );
@@ -1271,6 +1382,36 @@ class IdeKeycap extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
+    if (style != null) {
+      const radius = BorderRadius.all(Radius.circular(4));
+      return OpticalOutsetShadow(
+        borderRadius: radius,
+        shadows: const [
+          BoxShadow(color: Color(0x66000000), offset: Offset(0, 1)),
+        ],
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [style.glassButtonTop, style.glassButtonBottom],
+            ),
+            borderRadius: radius,
+            border: Border.all(color: const Color(0x1CFFFFFF)),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: colors['keybindingLabel.foreground'],
+              fontSize: 11,
+              height: 1.3,
+            ),
+          ),
+        ),
+      );
+    }
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
       decoration: BoxDecoration(

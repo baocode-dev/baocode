@@ -55,6 +55,8 @@ import '../../sidebar/sidebar.dart' show SidebarIconButton;
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../usage/ui/conversation_usage_view.dart';
 import '../../usage/usage_ledger.dart';
@@ -760,7 +762,9 @@ class AgentSidePanelView extends StatelessWidget {
               root: explorer.root,
               roots: roots,
               titleBorder: _titleBorder,
-              background: AppColors.code,
+              background: ThemeSurfaceStyle.current != null
+                  ? Colors.transparent
+                  : AppColors.code,
               titleActions: [
                 IdePaneAction(
                   icon: Codicons.close,
@@ -823,7 +827,9 @@ class AgentSidePanelView extends StatelessWidget {
                       ? _EmptyWorkspace(onAddFolder: onAddFolder)
                       : IdeExplorer(
                           key: ObjectKey(explorer),
-                          background: AppColors.code,
+                          background: ThemeSurfaceStyle.current != null
+                              ? Colors.transparent
+                              : AppColors.code,
                           controller: explorer,
                           local: local,
                           // The rows' colors and letters, as the IDE's.
@@ -1572,16 +1578,10 @@ class SidePanelRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([?session, ...gits, UsageLedger.current]),
-    builder: (context, _) => Container(
-      key: const ValueKey('side-panel-rail'),
-      width: width,
-      padding: const EdgeInsets.all(_padding),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        border: Border.all(color: AppColors.partBorder),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Column(
+    builder: (context, _) {
+      final style = ThemeSurfaceStyle.current;
+      final radius = BorderRadius.circular(10);
+      final items = Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           for (final (i, section) in [
@@ -1618,8 +1618,45 @@ class SidePanelRail extends StatelessWidget {
             ),
           ],
         ],
-      ),
-    ),
+      );
+      if (style != null) {
+        return OpticalHoverRim(
+          key: const ValueKey('side-panel-rail'),
+          scale: SpecularScale.compact,
+          borderRadius: radius,
+          enabled: !themeColors.highContrast,
+          showStaticRim: true,
+          staticRimTopColor: style.bubbleRimTop,
+          staticRimBottomColor: style.bubbleRimBottom,
+          showInnerTopHighlight: true,
+          outsetShadows: style.elev1Shadows,
+          child: Container(
+            width: width,
+            padding: const EdgeInsets.all(_padding),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [style.bubbleSurfaceTop, style.bubbleSurfaceBottom],
+              ),
+              borderRadius: radius,
+            ),
+            child: items,
+          ),
+        );
+      }
+      return Container(
+        key: const ValueKey('side-panel-rail'),
+        width: width,
+        padding: const EdgeInsets.all(_padding),
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          border: Border.all(color: AppColors.partBorder),
+          borderRadius: radius,
+        ),
+        child: items,
+      );
+    },
   );
 }
 
@@ -1952,7 +1989,13 @@ class _PageState extends State<_Page> {
                       position: DecorationPosition.foreground,
                       decoration: BoxDecoration(
                         border: Border(
-                          right: BorderSide(color: AppColors.partBorder),
+                          right: BorderSide(
+                            color:
+                                ThemeSurfaceStyle
+                                    .current
+                                    ?.cardHeaderDividerColor ??
+                                AppColors.partBorder,
+                          ),
                         ),
                       ),
                       child: widget.list,

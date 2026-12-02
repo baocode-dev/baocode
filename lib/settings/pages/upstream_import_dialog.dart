@@ -16,6 +16,7 @@ import '../../models/model_runtime.dart';
 import '../../models/upstream.dart';
 import '../../models/upstream_import.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'model_dialogs.dart';
 import 'models_page.dart';
@@ -224,17 +225,22 @@ class _ImportDialogState extends State<_ImportDialog> {
           alignment: const Alignment(0, -0.6),
           child: Material(
             type: MaterialType.transparency,
-            child: Container(
+            child: OpticalDialogSurface.wrap(
               width: width,
               padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: colors['editorWidget.background'],
-                border: border == null ? null : Border.all(color: border),
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [
-                  const BoxShadow(color: Color(0x26000000), blurRadius: 20),
-                  if (shadow != null) BoxShadow(color: shadow, blurRadius: 8),
-                ],
+              fallback: (child) => Container(
+                width: width,
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: colors['editorWidget.background'],
+                  border: border == null ? null : Border.all(color: border),
+                  borderRadius: BorderRadius.circular(12),
+                  boxShadow: [
+                    const BoxShadow(color: Color(0x26000000), blurRadius: 20),
+                    if (shadow != null) BoxShadow(color: shadow, blurRadius: 8),
+                  ],
+                ),
+                child: child,
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,

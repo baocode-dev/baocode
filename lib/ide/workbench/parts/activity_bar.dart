@@ -9,6 +9,8 @@ import '../../../keybindings/default_keybindings.dart';
 import '../../../keybindings/keybinding_service.dart';
 import '../../../l10n/l10n.dart';
 import '../../../theme/codicons.dart';
+import '../../../theme/theme_optical_widgets.dart';
+import '../../../theme/theme_surface_style.dart';
 import '../../ide_hover.dart';
 import '../../ide_modern_ui.dart';
 import '../../services/debug_view.dart';
@@ -233,23 +235,14 @@ class _ActivityItemState extends State<_ActivityItem> {
     ),
   );
 
-  Widget _icon() => Container(
-    width: IdeModernUI.activityItemSize - 4,
-    height: IdeModernUI.activityItemSize - 4,
-    alignment: Alignment.center,
-    decoration: BoxDecoration(
-      color: widget.selected
-          ? IdeModernUI.activityActiveBackground
-          : _hover
-          ? IdeModernUI.activityHoverBackground
-          : null,
-      borderRadius: BorderRadius.circular(
-        WorkbenchStyle.islands
-            ? IdeModernUI.activityItemRadius
-            : IdeModernUI.flatActivityItemRadius,
-      ),
-    ),
-    child: Icon(
+  Widget _icon() {
+    final style = ThemeSurfaceStyle.current;
+    final radius = BorderRadius.circular(
+      WorkbenchStyle.islands
+          ? IdeModernUI.activityItemRadius
+          : IdeModernUI.flatActivityItemRadius,
+    );
+    final glyph = Icon(
       widget.icon,
       size: WorkbenchStyle.islands
           ? IdeModernUI.activityIconSize
@@ -261,6 +254,34 @@ class _ActivityItemState extends State<_ActivityItem> {
           : WorkbenchStyle.islands
           ? IdeModernUI.activityForeground
           : IdeModernUI.flatActivityForeground,
-    ),
-  );
+    );
+    if (style != null) {
+      return OpticalControlSurface(
+        tier: OpticalControlTier.ghost,
+        scale: SpecularScale.micro,
+        hovered: _hover,
+        selected: widget.selected,
+        showLeftSelectionArc: widget.selected,
+        width: IdeModernUI.activityItemSize - 4,
+        height: IdeModernUI.activityItemSize - 4,
+        alignment: Alignment.center,
+        borderRadius: radius,
+        child: glyph,
+      );
+    }
+    return Container(
+      width: IdeModernUI.activityItemSize - 4,
+      height: IdeModernUI.activityItemSize - 4,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: widget.selected
+            ? IdeModernUI.activityActiveBackground
+            : _hover
+            ? IdeModernUI.activityHoverBackground
+            : null,
+        borderRadius: radius,
+      ),
+      child: glyph,
+    );
+  }
 }

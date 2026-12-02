@@ -4044,6 +4044,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get themeSelectPlaceholder => '选择颜色主题';
 
   @override
+  String get themeObsidianIndigo => '曜石靛光 (Alpha)';
+
+  @override
   String get dateNow => '现在';
 
   @override
