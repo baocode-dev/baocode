@@ -78,6 +78,19 @@
       "hosts": [
         "novapi.xyz"
       ]
+    },
+    {
+      "id": "subapis",
+      "name": "SubAPIs",
+      "url": "https://subapis.com",
+      "logo": "subapis.png",
+      "description": {
+        "en": "One key for AI coding models",
+        "zh": "一个密钥接入多个 AI 编程模型"
+      },
+      "hosts": [
+        "api.subapis.com"
+      ]
     }
   ]
 }
