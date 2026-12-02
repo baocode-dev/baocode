@@ -102,6 +102,24 @@ class TurnUsage {
   int? get totalTokens => inputTokens == null && outputTokens == null
       ? null
       : (inputTokens ?? 0) + (outputTokens ?? 0);
+
+  /// Combines two usage summaries from sequential sub-turns of the same prompt.
+  static TurnUsage? merge(TurnUsage? first, TurnUsage? second) {
+    if (first == null) return second;
+    if (second == null) return first;
+    return TurnUsage(
+      inputTokens: first.inputTokens == null && second.inputTokens == null
+          ? null
+          : (first.inputTokens ?? 0) + (second.inputTokens ?? 0),
+      outputTokens: first.outputTokens == null && second.outputTokens == null
+          ? null
+          : (first.outputTokens ?? 0) + (second.outputTokens ?? 0),
+      tokensPerSecond: second.tokensPerSecond ?? first.tokensPerSecond,
+      costUsd: first.costUsd == null && second.costUsd == null
+          ? null
+          : (first.costUsd ?? 0) + (second.costUsd ?? 0),
+    );
+  }
 }
 
 /// What the model has written so far in the turn under way, and how fast it

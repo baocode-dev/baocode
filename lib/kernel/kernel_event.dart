@@ -15,13 +15,22 @@ sealed class KernelEvent {
 }
 
 final class TurnStarted extends KernelEvent {
-  const TurnStarted(super.seq, this.turnId, {this.unprompted = false});
+  const TurnStarted(
+    super.seq,
+    this.turnId, {
+    this.unprompted = false,
+    this.continuesTurnId,
+  });
 
   final String turnId;
 
   /// Taken up by the agent on its own, not sent by the user: e.g. what it
-  /// does about a background subagent's report.
+  /// does about a teammate's message or a scheduled wake-up.
   final bool unprompted;
+
+  /// When this turn continues an earlier user prompt turn (e.g. woken up by
+  /// a background `task_notification`), that prompt's turn id.
+  final String? continuesTurnId;
 }
 
 /// What the agent is busy with out of sight (null: nothing, or what it

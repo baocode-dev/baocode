@@ -246,6 +246,29 @@ void main() {
       expect(multiFolds.rowAt(5, followUp, (_) => false).item, isTrue);
       expect(multiFolds.rowAt(7, followUp2, (_) => false).item, isTrue);
     });
+
+    test('intermediate waiting text before finalReply folds into work even '
+        'with only thinking between them', () {
+      const waiting = AssistantTextItem('Waiting for frontend build...');
+      const finalAnswer = AssistantTextItem(
+        'All edits and builds passed.',
+        finalReply: true,
+      );
+      final items = <ChatItem>[
+        _prompt(),
+        _edit,
+        _read,
+        waiting,
+        _thought,
+        finalAnswer,
+      ];
+      final folds = _fold(items);
+      expect(_folds(items), ['work 1-5']);
+      expect(folds.workAt(1)?.end, 5);
+      expect(folds.rowAt(3, waiting, (_) => false).item, isFalse);
+      expect(folds.rowAt(5, finalAnswer, (_) => false).item, isTrue);
+      expect(folds.turnEndingAt(5), 0);
+    });
   });
 
   group('rows', () {

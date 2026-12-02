@@ -76,6 +76,7 @@ class Transcript {
   /// (see [TurnStarted.unprompted]).
   bool lastTurnUnprompted = false;
   bool _activeUnprompted = false;
+  String? _activeContinuesTurnId;
   int? _activeTurnStart;
 
   /// Whether the turn under way is one the agent took up on its own.
@@ -166,13 +167,21 @@ class Transcript {
     if (event.seq <= lastSeq) return false;
     lastSeq = event.seq;
     switch (event) {
-      case TurnStarted(:final turnId, :final unprompted):
+      case TurnStarted(
+        :final turnId,
+        :final unprompted,
+        :final continuesTurnId,
+      ):
         if (_endedTurns.contains(turnId)) return false;
         activeTurn = turnId;
         turnStartedAt = DateTime.now();
         _activeUnprompted = unprompted;
+        _activeContinuesTurnId = continuesTurnId;
         _activeTurnStart = _items.length;
         output = null;
+        if (continuesTurnId != null) {
+          _clearFinalReplies(continuesTurnId);
+        }
       case TurnEnded(
         :final turnId,
         :final interrupted,
@@ -182,11 +191,15 @@ class Transcript {
       ):
         if (!_endedTurns.add(turnId)) return false;
         final unprompted = activeTurn == turnId && _activeUnprompted;
+        final continuesTurnId = activeTurn == turnId
+            ? _activeContinuesTurnId
+            : null;
         final turnStart = activeTurn == turnId ? _activeTurnStart : null;
         lastTurnUnprompted = unprompted;
         if (activeTurn == turnId) {
           activeTurn = null;
           turnStartedAt = null;
+          _activeContinuesTurnId = null;
           _activeTurnStart = null;
         }
         activity = null;
@@ -195,16 +208,17 @@ class Transcript {
         lastTurnInterrupted = interrupted;
         _pending.clear();
         _settleStreaming();
-        if (!interrupted) _markFinalReply();
+        if (!interrupted) _markFinalReply(floor: turnStart ?? 0);
         if (worked != null || finishedAt != null || usage != null) {
           _timeTurn(
-            turnId,
+            continuesTurnId ?? turnId,
             worked,
             usage,
             stopped: interrupted,
             finishedAt: finishedAt,
             unprompted: unprompted,
             turnStart: turnStart,
+            accumulate: continuesTurnId != null,
           );
         }
       case ItemUpserted(:final id, :final item, :final streaming):
@@ -379,6 +393,16 @@ class Transcript {
     null => null,
   };
 
+  void _clearFinalReplies(String continuesTurnId) {
+    final start = _indexOf[continuesTurnId];
+    if (start == null) return;
+    for (var i = start + 1; i < _items.length; i++) {
+      if (_items[i] case final AssistantTextItem text when text.finalReply) {
+        _items[i] = text.copyWith(finalReply: false);
+      }
+    }
+  }
+
   void _timeTurn(
     String id,
     Duration? worked,
@@ -387,15 +411,21 @@ class Transcript {
     DateTime? finishedAt,
     bool unprompted = false,
     int? turnStart,
+    bool accumulate = false,
   }) {
     final index = _indexOf[id];
     if (index != null) {
       if (_items[index] case final UserMessageItem message) {
         _items[index] = message.copyWith(
-          worked: worked,
-          usage: usage,
+          worked: accumulate
+              ? (message.worked == null && worked == null
+                    ? null
+                    : (message.worked ?? Duration.zero) +
+                          (worked ?? Duration.zero))
+              : worked,
+          usage: accumulate ? TurnUsage.merge(message.usage, usage) : usage,
           stopped: stopped,
-          finishedAt: finishedAt,
+          finishedAt: finishedAt ?? (accumulate ? message.finishedAt : null),
         );
       }
       return;
@@ -424,11 +454,10 @@ class Transcript {
 
   /// Marks the trailing assistant prose of a turn that finished normally as a
   /// completed reply, so later unprompted work (such as a queued teammate
-  /// message or background task notification) does not fold it back into the
-  /// turn's work.
-  void _markFinalReply() {
+  /// message) does not fold it back into the turn's work.
+  void _markFinalReply({int floor = 0}) {
     var i = _items.length - 1;
-    while (i >= 0 &&
+    while (i >= floor &&
         (_items[i] is UserMessageItem &&
                 (_items[i] as UserMessageItem).queued ||
             _items[i] is KernelSwitchItem ||
@@ -436,7 +465,7 @@ class Transcript {
                 (_items[i] as NoticeItem).kind == NoticeKind.compaction)) {
       i--;
     }
-    for (; i >= 0; i--) {
+    for (; i >= floor; i--) {
       switch (_items[i]) {
         case final AssistantTextItem text when !text.finalReply:
           _items[i] = text.copyWith(finalReply: true);
