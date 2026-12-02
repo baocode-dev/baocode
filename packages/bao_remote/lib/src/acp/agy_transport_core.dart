@@ -2081,9 +2081,14 @@ class AgyTransportCore {
   final List<McpEndpoint> _endpoints = [];
 
   /// agy's session, on an agy started (or resumed) for it.
-  Future<String> _session() {
+  Future<String> _session() async {
+    if (_runtime case final AgyCredentialSync sync) {
+      if (await sync.syncCredentials() && _hasActiveConnection) {
+        _dropConnection();
+      }
+    }
     if (_open && _connection?.done == false && _agySession != null) {
-      return Future.value(_agySession);
+      return _agySession!;
     }
     return _starting ??= _startSession().whenComplete(() => _starting = null);
   }

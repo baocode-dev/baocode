@@ -1132,5 +1132,283 @@ exit 1
         ),
       );
     }, skip: Platform.isWindows ? 'POSIX shell test' : false);
+
+    group('SSH file OAuth token sync', () {
+      String tokenJson({
+        required String email,
+        required String refresh,
+        String access = 'access-1',
+      }) => jsonEncode({
+        'token': {
+          'access_token': access,
+          'token_type': 'Bearer',
+          'refresh_token': refresh,
+          'expiry': '2026-12-02T10:00:00Z',
+          'expires_in': 3600,
+        },
+        'auth_method': 'oauth',
+        'id_token_email': email,
+      });
+
+      test('usesFileTokenStorage detects SSH sessions and forced file storage on POSIX only', () {
+        expect(
+          ServerAgyRuntime.usesFileTokenStorage(const {}, isWindows: false),
+          isFalse,
+        );
+        expect(
+          ServerAgyRuntime.usesFileTokenStorage(
+            const {'SSH_CONNECTION': '10.0.0.1 12345 10.0.0.2 22'},
+            isWindows: false,
+          ),
+          isTrue,
+        );
+        expect(
+          ServerAgyRuntime.usesFileTokenStorage(
+            const {'SSH_CLIENT': '10.0.0.1 12345 22'},
+            isWindows: false,
+          ),
+          isTrue,
+        );
+        expect(
+          ServerAgyRuntime.usesFileTokenStorage(
+            const {'SSH_TTY': '/dev/ttys001'},
+            isWindows: false,
+          ),
+          isTrue,
+        );
+        expect(
+          ServerAgyRuntime.usesFileTokenStorage(
+            const {'AGY_CLI_FORCE_FILE_TOKEN_STORAGE': '1'},
+            isWindows: false,
+          ),
+          isTrue,
+        );
+        expect(
+          ServerAgyRuntime.usesFileTokenStorage(
+            const {'SSH_CONNECTION': '10.0.0.1 12345 10.0.0.2 22'},
+            isWindows: true,
+          ),
+          isFalse,
+        );
+      });
+
+      test('seeds missing token, ignores same-account refreshes, and propagates newer account switches', () {
+        final tmp = Directory.systemTemp.createTempSync('agy-token-sync-');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+
+        final userHome = Directory(p.join(tmp.path, 'user-home'))..createSync();
+        final root = Directory(p.join(tmp.path, 'baocode-agy'))..createSync();
+        final geminiDir = p.join(root.path, 'home');
+        final env = {
+          'HOME': userHome.path,
+          'SSH_CONNECTION': '10.0.0.1 55555 10.0.0.2 22',
+        };
+
+        final srcToken =
+            File(
+                p.join(
+                  userHome.path,
+                  '.gemini',
+                  'antigravity-cli',
+                  'antigravity-oauth-token',
+                ),
+              )
+              ..parent.createSync(recursive: true)
+              ..writeAsStringSync(
+                tokenJson(email: 'alice@example.com', refresh: 'ref-alice'),
+              );
+        final srcCompanion =
+            File(p.join(userHome.path, '.gemini', 'jetski-standalone-oauth-token'))
+              ..writeAsStringSync(
+                tokenJson(email: 'alice@example.com', refresh: 'ref-alice'),
+              );
+        final now = DateTime.now().toUtc();
+        final t1 = now.subtract(const Duration(minutes: 10));
+        srcToken.setLastModifiedSync(t1);
+        srcCompanion.setLastModifiedSync(t1);
+
+        final dstToken = File(
+          p.join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token'),
+        );
+        final dstCompanion = File(
+          p.join(geminiDir, 'jetski-standalone-oauth-token'),
+        );
+
+        // 1. Non-SSH desktop session does not touch isolated geminiDir.
+        expect(
+          ServerAgyRuntime.syncUserFileTokens(
+            environment: {'HOME': userHome.path},
+            geminiDir: geminiDir,
+            root: root.path,
+            isWindows: false,
+          ),
+          isFalse,
+        );
+        expect(dstToken.existsSync(), isFalse);
+
+        // 2. First SSH sync seeds both primary and companion tokens.
+        expect(
+          ServerAgyRuntime.syncUserFileTokens(
+            environment: env,
+            geminiDir: geminiDir,
+            root: root.path,
+            isWindows: false,
+          ),
+          isTrue,
+        );
+        expect(dstToken.existsSync(), isTrue);
+        expect(dstCompanion.existsSync(), isTrue);
+        expect(dstToken.readAsStringSync(), contains('alice@example.com'));
+
+        // 3. Access-token refresh / periodic touch for the SAME account is a no-op.
+        final t2 = t1.add(const Duration(minutes: 5));
+        srcToken
+          ..writeAsStringSync(
+            tokenJson(
+              email: 'alice@example.com',
+              refresh: 'ref-alice',
+              access: 'access-2',
+            ),
+          )
+          ..setLastModifiedSync(t2);
+        expect(
+          ServerAgyRuntime.syncUserFileTokens(
+            environment: env,
+            geminiDir: geminiDir,
+            root: root.path,
+            isWindows: false,
+          ),
+          isFalse,
+        );
+
+        // 4. Remote account switch (new email/refresh_token + newer mtime) propagates.
+        final t3 = DateTime.now().toUtc().add(const Duration(seconds: 10));
+        srcToken
+          ..writeAsStringSync(
+            tokenJson(email: 'bob@example.com', refresh: 'ref-bob'),
+          )
+          ..setLastModifiedSync(t3);
+        srcCompanion
+          ..writeAsStringSync(
+            tokenJson(email: 'bob@example.com', refresh: 'ref-bob'),
+          )
+          ..setLastModifiedSync(t3);
+        expect(
+          ServerAgyRuntime.syncUserFileTokens(
+            environment: env,
+            geminiDir: geminiDir,
+            root: root.path,
+            isWindows: false,
+          ),
+          isTrue,
+        );
+        expect(dstToken.readAsStringSync(), contains('bob@example.com'));
+        expect(dstCompanion.readAsStringSync(), contains('bob@example.com'));
+
+        // 5. Newer BaoCode sign-in is never clobbered by an older ~/.gemini file.
+        final t4 = t3.add(const Duration(minutes: 5));
+        dstToken
+          ..writeAsStringSync(
+            tokenJson(email: 'carol@example.com', refresh: 'ref-carol'),
+          )
+          ..setLastModifiedSync(t4);
+        expect(
+          ServerAgyRuntime.syncUserFileTokens(
+            environment: env,
+            geminiDir: geminiDir,
+            root: root.path,
+            isWindows: false,
+          ),
+          isFalse,
+        );
+        expect(dstToken.readAsStringSync(), contains('carol@example.com'));
+      });
+
+      test('respects explicit sign-out until a newer different account appears or sign-in clears it', () {
+        final tmp = Directory.systemTemp.createTempSync('agy-token-signout-');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+
+        final userHome = Directory(p.join(tmp.path, 'user-home'))..createSync();
+        final root = Directory(p.join(tmp.path, 'baocode-agy'))..createSync();
+        final geminiDir = p.join(root.path, 'home');
+        final env = {
+          'HOME': userHome.path,
+          'SSH_CONNECTION': '10.0.0.1 55555 10.0.0.2 22',
+        };
+
+        final srcToken =
+            File(
+                p.join(
+                  userHome.path,
+                  '.gemini',
+                  'antigravity-cli',
+                  'antigravity-oauth-token',
+                ),
+              )
+              ..parent.createSync(recursive: true)
+              ..writeAsStringSync(
+                tokenJson(email: 'alice@example.com', refresh: 'ref-alice'),
+              );
+        final dstToken = File(
+          p.join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token'),
+        );
+
+        // Explicit sign-out writes marker and blocks re-importing alice.
+        ServerAgyRuntime.markSignedOut(
+          environment: env,
+          root: root.path,
+          isWindows: false,
+        );
+        expect(
+          ServerAgyRuntime.syncUserFileTokens(
+            environment: env,
+            geminiDir: geminiDir,
+            root: root.path,
+            isWindows: false,
+          ),
+          isFalse,
+        );
+        expect(dstToken.existsSync(), isFalse);
+
+        // Even if alice's file is touched again, same identity stays blocked.
+        srcToken.setLastModifiedSync(
+          DateTime.now().toUtc().add(const Duration(seconds: 10)),
+        );
+        expect(
+          ServerAgyRuntime.syncUserFileTokens(
+            environment: env,
+            geminiDir: geminiDir,
+            root: root.path,
+            isWindows: false,
+          ),
+          isFalse,
+        );
+
+        // Switching to a newer, different account clears the marker and syncs.
+        srcToken
+          ..writeAsStringSync(
+            tokenJson(email: 'dave@example.com', refresh: 'ref-dave'),
+          )
+          ..setLastModifiedSync(
+            DateTime.now().toUtc().add(const Duration(seconds: 20)),
+          );
+        expect(
+          ServerAgyRuntime.syncUserFileTokens(
+            environment: env,
+            geminiDir: geminiDir,
+            root: root.path,
+            isWindows: false,
+          ),
+          isTrue,
+        );
+        expect(dstToken.readAsStringSync(), contains('dave@example.com'));
+        expect(
+          File(
+            p.join(root.path, ServerAgyRuntime.signedOutMarkerName),
+          ).existsSync(),
+          isFalse,
+        );
+      });
+    });
   });
 }

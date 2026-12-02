@@ -7,6 +7,7 @@ import 'agy_runtime_stub.dart'
 export 'package:bao_remote/acp.dart'
     show
         AgyAccountCache,
+        AgyCredentialSync,
         AgyModel,
         AgyModelsCache,
         AgyQuota,

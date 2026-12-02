@@ -3930,5 +3930,69 @@ void main() {
       expect(kernel.results.last['is_error'], isFalse);
       expect(starts, 2);
     });
+
+    test('restarts ACP process before next turn when synced credentials change', () async {
+      var starts = 0;
+      var syncResult = false;
+      final runtime = _SyncingFakeRuntime(
+        () {
+          final attempt = ++starts;
+          return FakeAgent((agent, method, params) async {
+            switch (method) {
+              case 'initialize':
+                return {'protocolVersion': 1};
+              case 'session/new':
+                return {'sessionId': 'agy-sync-$attempt'};
+              case 'session/set_config_option':
+              case 'session/set_mode':
+                return {};
+              case 'session/prompt':
+                agent.say('agy-sync-$attempt', {
+                  'sessionUpdate': 'agent_message_chunk',
+                  'content': {'type': 'text', 'text': 'turn-$attempt'},
+                });
+                return {'stopReason': 'end_turn'};
+              default:
+                return {};
+            }
+          });
+        },
+        onSync: () {
+          final changed = syncResult;
+          syncResult = false;
+          return changed;
+        },
+      );
+
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, agy: true),
+        runtime: runtime,
+      );
+      addTearDown(transport.close);
+      final kernel = Kernel(transport);
+
+      await kernel.send('first', uuid: 'u-sync-1');
+      expect(starts, 1);
+
+      // Same credentials: existing ACP process is reused.
+      await kernel.send('second', uuid: 'u-sync-2');
+      expect(starts, 1);
+
+      // Remote account switch: syncCredentials() returns true -> drops old
+      // connection and starts a fresh ACP process for the new account.
+      syncResult = true;
+      await kernel.send('third', uuid: 'u-sync-3');
+      expect(starts, 2);
+      expect(kernel.results.last['is_error'], isFalse);
+    });
   });
+}
+
+class _SyncingFakeRuntime extends FakeRuntime implements AgyCredentialSync {
+  _SyncingFakeRuntime(super.agent, {required this.onSync});
+
+  final bool Function() onSync;
+
+  @override
+  Future<bool> syncCredentials() async => onSync();
 }

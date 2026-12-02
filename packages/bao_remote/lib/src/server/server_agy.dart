@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:meta/meta.dart';
+import 'package:path/path.dart' as p;
 
 import '../acp/acp_connection.dart';
 import '../acp/acp_process_transport.dart';
@@ -14,6 +16,7 @@ import '../acp/swarm_watcher.dart';
 import '../claude/claude_environment.dart';
 import '../claude/claude_settings_file.dart';
 import '../files/ide_file.dart';
+import '../platform/app_paths.dart';
 import '../platform/process_tree.dart';
 import '../protocol.dart';
 import '../rpc/rpc_peer.dart';
@@ -76,7 +79,7 @@ int? _extractCallbackPort(Uri oauthUri) {
 /// Pure-Dart [AgyRuntime] for `baocode-server`: runs `antigravity` from
 /// [managed] on the remote host with headless-safe environment settings and
 /// optional proxy forwarding from [extraEnvironment].
-class ServerAgyRuntime implements AgyRuntime {
+class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
   ServerAgyRuntime({
     required this.managed,
     required this.platform,
@@ -110,6 +113,234 @@ class ServerAgyRuntime implements AgyRuntime {
     '--gemini-dir',
     home,
   ];
+
+  /// Marker file written in [ManagedAgy.root] on explicit sign-out so
+  /// [syncUserFileTokens] does not immediately re-import the signed-out
+  /// `~/.gemini` credential on the next probe or turn.
+  static const signedOutMarkerName = '.signed-out';
+
+  static const _primaryTokenRelative = 'antigravity-cli/antigravity-oauth-token';
+  static const _companionTokenRelative = 'jetski-standalone-oauth-token';
+
+  /// Whether `antigravity` uses file-based OAuth token storage under
+  /// [environment] rather than the OS keyring: explicitly forced via
+  /// `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, or an SSH session on POSIX
+  /// (`SSH_CONNECTION`, `SSH_CLIENT`, or `SSH_TTY`).
+  @visibleForTesting
+  static bool usesFileTokenStorage(
+    Map<String, String> environment, {
+    bool? isWindows,
+  }) {
+    if (isWindows ?? Platform.isWindows) return false;
+    for (final key in const [
+      'AGY_CLI_FORCE_FILE_TOKEN_STORAGE',
+      'SSH_CONNECTION',
+      'SSH_CLIENT',
+      'SSH_TTY',
+    ]) {
+      if ((environment[key] ?? '').trim().isNotEmpty) return true;
+    }
+    return false;
+  }
+
+  /// Syncs the user's official `~/.gemini` file-based OAuth token into
+  /// BaoCode's isolated [geminiDir] when file token storage is active (SSH
+  /// sessions or `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`).
+  ///
+  /// - Seeds [geminiDir] when it has no token yet.
+  /// - Propagates remote account switches when `~/.gemini`'s account or
+  ///   `refresh_token` changed and is newer than [geminiDir]'s token.
+  /// - Avoids churn when the same account's file is merely touched/refreshed,
+  ///   never clobbers a newer BaoCode sign-in, and respects explicit sign-out
+  ///   via [signedOutMarkerName] until a newer, different credential appears or
+  ///   the user signs in again.
+  ///
+  /// Returns `true` when [geminiDir]'s token was newly seeded or updated.
+  @visibleForTesting
+  static bool syncUserFileTokens({
+    required Map<String, String> environment,
+    required String geminiDir,
+    required String root,
+    bool? isWindows,
+  }) {
+    if (!usesFileTokenStorage(environment, isWindows: isWindows)) return false;
+    final userHome = AppPaths.home(environment).trim();
+    if (userHome.isEmpty) return false;
+    final sourceDir = p.join(userHome, '.gemini');
+    if (p.equals(p.normalize(sourceDir), p.normalize(geminiDir))) return false;
+
+    try {
+      final sourceToken = File(
+        p.joinAll([sourceDir, ..._primaryTokenRelative.split('/')]),
+      );
+      if (!sourceToken.existsSync()) return false;
+      final sourceBytes = sourceToken.readAsBytesSync();
+      if (sourceBytes.isEmpty) return false;
+
+      final sourceHash = _tokenIdentityHash(sourceBytes);
+      final sourceModified = sourceToken.lastModifiedSync();
+
+      final marker = File(p.join(root, signedOutMarkerName));
+      if (marker.existsSync()) {
+        final markerIdentity = _readSignedOutIdentity(marker);
+        final markerModified = marker.lastModifiedSync();
+        if (markerIdentity == sourceHash ||
+            !sourceModified.isAfter(markerModified)) {
+          return false;
+        }
+        try {
+          marker.deleteSync();
+        } on FileSystemException {
+          // Best-effort cleanup.
+        }
+      }
+
+      final targetToken = File(
+        p.joinAll([geminiDir, ..._primaryTokenRelative.split('/')]),
+      );
+      if (targetToken.existsSync()) {
+        final targetBytes = targetToken.readAsBytesSync();
+        if (targetBytes.isNotEmpty) {
+          final targetHash = _tokenIdentityHash(targetBytes);
+          if (targetHash == sourceHash) return false;
+          if (!sourceModified.isAfter(targetToken.lastModifiedSync())) {
+            return false;
+          }
+        }
+      }
+
+      _writePrivateFile(targetToken, sourceBytes, minModified: sourceModified);
+
+      final sourceCompanion = File(p.join(sourceDir, _companionTokenRelative));
+      if (sourceCompanion.existsSync()) {
+        final companionBytes = sourceCompanion.readAsBytesSync();
+        if (companionBytes.isNotEmpty) {
+          _writePrivateFile(
+            File(p.join(geminiDir, _companionTokenRelative)),
+            companionBytes,
+            minModified: sourceCompanion.lastModifiedSync(),
+          );
+        }
+      }
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// Records an explicit sign-out in [root] so [syncUserFileTokens] does not
+  /// immediately re-import the same `~/.gemini` credential.
+  @visibleForTesting
+  static void markSignedOut({
+    required Map<String, String> environment,
+    required String root,
+    bool? isWindows,
+  }) {
+    try {
+      String? identity;
+      if (usesFileTokenStorage(environment, isWindows: isWindows)) {
+        final userHome = AppPaths.home(environment).trim();
+        if (userHome.isNotEmpty) {
+          final sourceToken = File(
+            p.joinAll([
+              userHome,
+              '.gemini',
+              ..._primaryTokenRelative.split('/'),
+            ]),
+          );
+          if (sourceToken.existsSync()) {
+            final bytes = sourceToken.readAsBytesSync();
+            if (bytes.isNotEmpty) identity = _tokenIdentityHash(bytes);
+          }
+        }
+      }
+      final marker = File(p.join(root, signedOutMarkerName));
+      _writePrivateFile(
+        marker,
+        utf8.encode(jsonEncode({'identity': identity})),
+      );
+    } on Object {
+      // Best-effort marker.
+    }
+  }
+
+  /// Clears any [signedOutMarkerName] marker in [root] after a successful
+  /// sign-in.
+  @visibleForTesting
+  static void clearSignedOut(String root) {
+    try {
+      final marker = File(p.join(root, signedOutMarkerName));
+      if (marker.existsSync()) marker.deleteSync();
+    } on Object {
+      // Best-effort cleanup.
+    }
+  }
+
+  /// Stable SHA-256 fingerprint of the credential's account and refresh token
+  /// (so mere access-token refreshes or file touches for the same account keep
+  /// the same fingerprint, while account switches produce a new one).
+  static String _tokenIdentityHash(List<int> bytes) {
+    try {
+      final decoded = jsonDecode(utf8.decode(bytes));
+      if (decoded is Map) {
+        final email = (decoded['id_token_email'] as String? ?? '').trim();
+        final token = decoded['token'];
+        final refresh = token is Map
+            ? (token['refresh_token'] as String? ?? '').trim()
+            : '';
+        if (email.isNotEmpty || refresh.isNotEmpty) {
+          return sha256.convert(utf8.encode('$email\n$refresh')).toString();
+        }
+      }
+    } on Object {
+      // Fall back to hashing raw bytes for non-JSON token formats.
+    }
+    return sha256.convert(bytes).toString();
+  }
+
+  static String? _readSignedOutIdentity(File marker) {
+    try {
+      final decoded = jsonDecode(marker.readAsStringSync());
+      if (decoded is Map && decoded['identity'] is String) {
+        final id = (decoded['identity'] as String).trim();
+        return id.isEmpty ? null : id;
+      }
+    } on Object {
+      // Ignore malformed marker payload; timestamp check still applies.
+    }
+    return null;
+  }
+
+  static void _writePrivateFile(
+    File target,
+    List<int> bytes, {
+    DateTime? minModified,
+  }) {
+    target.parent.createSync(recursive: true);
+    final temp = File(
+      '${target.path}.tmp.$pid.${DateTime.now().microsecondsSinceEpoch}',
+    );
+    try {
+      temp.writeAsBytesSync(bytes, flush: true);
+      if (!Platform.isWindows) {
+        Process.runSync('chmod', ['600', temp.path]);
+      }
+      temp.renameSync(target.path);
+      if (minModified != null &&
+          minModified.isAfter(target.lastModifiedSync())) {
+        target.setLastModifiedSync(minModified);
+      }
+    } on Object {
+      if (temp.existsSync()) {
+        try {
+          temp.deleteSync();
+        } on Object {
+          // Best-effort cleanup.
+        }
+      }
+      rethrow;
+    }
+  }
 
   /// Merges the host's login environment [base] with [extra], disables agy's
   /// self-updater, and forces file token storage on headless Linux so D-Bus
@@ -255,10 +486,30 @@ class ServerAgyRuntime implements AgyRuntime {
   }
 
   @override
+  Future<bool> syncCredentials([Map<String, String>? resolvedEnv]) async {
+    final env = resolvedEnv ?? await runEnvironment();
+    final changed = syncUserFileTokens(
+      environment: env,
+      geminiDir: home,
+      root: managed.root,
+    );
+    if (changed) {
+      dropSpare();
+      _cacheLoaded = true;
+      _cache = null;
+      _quotaCache = null;
+      await AgyAccountCache(managed.root).clear();
+      await AgyQuotaCache(managed.root).clear();
+    }
+    return changed;
+  }
+
+  @override
   Future<AcpTransport> start(String cwd) async {
     if (!Directory(cwd).existsSync()) {
       throw AgyUnavailable('The folder $cwd is gone');
     }
+    await syncCredentials();
     if (_takeSpare() case final spare?) {
       warm();
       return spare;
@@ -270,6 +521,7 @@ class ServerAgyRuntime implements AgyRuntime {
 
   Future<AcpProcessTransport> _launch(String cwd) async {
     final env = await runEnvironment();
+    await syncCredentials(env);
     final executable = await resolveExecutable(env);
     await Directory(home).create(recursive: true);
     try {
@@ -383,7 +635,8 @@ class ServerAgyRuntime implements AgyRuntime {
   @override
   Future<AgyQuota> quota({bool refresh = false}) async {
     _ensureCacheLoaded();
-    if (!refresh) {
+    final synced = await syncCredentials();
+    if (!refresh && !synced) {
       final cached = _quotaCache;
       if (cached != null &&
           cached.isNotEmpty &&
@@ -398,6 +651,7 @@ class ServerAgyRuntime implements AgyRuntime {
 
   Future<AgyQuota> _fetchQuota() async {
     final env = await runEnvironment();
+    await syncCredentials(env);
     final executable = await resolveExecutable(env);
     try {
       final fetched = await runAgyQuota(
@@ -423,11 +677,12 @@ class ServerAgyRuntime implements AgyRuntime {
   @override
   Future<List<AgyModel>> models({bool refresh = false}) async {
     _ensureCacheLoaded();
-    if (!refresh) {
+    final env = await runEnvironment();
+    final synced = await syncCredentials(env);
+    if (!refresh && !synced) {
       final cached = _cache?.models;
       if (cached != null && cached.isNotEmpty) return cached;
     }
-    final env = await runEnvironment();
     final executable = await resolveExecutable(env);
     try {
       final result = await runAgyModels(
@@ -476,6 +731,7 @@ class ServerAgyRuntime implements AgyRuntime {
       await connection
           .request('authenticate', {'methodId': 'oauth-personal'})
           .timeout(const Duration(minutes: 10));
+      clearSignedOut(managed.root);
     } on TimeoutException {
       throw const AgyUnavailable('Signing in to Antigravity timed out');
     } on AcpError catch (error) {
@@ -490,6 +746,10 @@ class ServerAgyRuntime implements AgyRuntime {
   Future<void> signOut() => _session((connection) async {
     try {
       await connection.request('logout', {}).timeout(_wait);
+      markSignedOut(
+        environment: await runEnvironment(),
+        root: managed.root,
+      );
       _cacheLoaded = true;
       _cache = null;
       _quotaCache = null;
@@ -857,6 +1117,7 @@ class ServerAgy {
         process = null;
         if (cancelled || controller.isClosed) return;
         if (code == 0) {
+          ServerAgyRuntime.clearSignedOut(managed.root);
           defaultRuntime.dropSpare();
           controller.add({'type': 'done'});
         } else {

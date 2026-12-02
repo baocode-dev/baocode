@@ -67,6 +67,17 @@ abstract interface class AgyRuntime {
   Future<void> stopAll();
 }
 
+/// Optional capability on an [AgyRuntime] to synchronize external file-based
+/// OAuth credentials (e.g. `~/.gemini/antigravity-cli/antigravity-oauth-token`
+/// on SSH hosts) into BaoCode's isolated `--gemini-dir`.
+///
+/// Returns `true` when credentials were newly seeded or switched to a newer
+/// account/refresh token, signaling that any live `agy acp` process should be
+/// restarted so the next turn picks up the new account.
+abstract interface class AgyCredentialSync {
+  Future<bool> syncCredentials();
+}
+
 /// A model of the account's, as the picker offers it: thinking levels
 /// listed apart (`gemini-3.8-flash` with low, medium and high), as ACP
 /// picks them (`thought_level`).
