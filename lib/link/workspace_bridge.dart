@@ -1869,8 +1869,7 @@ class _Follow {
       _lastSent = DateTime.now();
       return wire;
     } finally {
-      if (!preparing.isCompleted) preparing.complete();
-      if (identical(_preparing, preparing.future)) _preparing = null;
+      _finishPreparing(preparing);
       _sending = false;
       if (_dirty && !_disposed && !_paused) {
         // Defer to the next event-loop turn so `startAsync()`'s return
@@ -2093,6 +2092,15 @@ class _Follow {
     unawaited(_flushAsync());
   }
 
+  void _finishPreparing(Completer<void> preparing) {
+    // Clear `_preparing` before completing the future: `earlier()` loops on
+    // `while (_preparing != null) { await _preparing; }`, so leaving a
+    // completed future in `_preparing` while `await emitFuture` is pending
+    // spins forever in the microtask loop and starves the event loop.
+    if (identical(_preparing, preparing.future)) _preparing = null;
+    if (!preparing.isCompleted) preparing.complete();
+  }
+
   Future<void> _flushAsync() async {
     if (_disposed || _paused) return;
     _sending = true;
@@ -2117,11 +2125,10 @@ class _Follow {
       if (acks) wire['seq'] = ++_seq;
       _lastSent = DateTime.now();
       final emitFuture = peer.emit(LinkEvents.session, wire);
-      preparing.complete();
+      _finishPreparing(preparing);
       await emitFuture;
     } finally {
-      if (!preparing.isCompleted) preparing.complete();
-      if (identical(_preparing, preparing.future)) _preparing = null;
+      _finishPreparing(preparing);
       _sending = false;
       if (_dirty && !_disposed && !_paused) {
         _dirty = false;
