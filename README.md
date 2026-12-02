@@ -34,7 +34,7 @@ No Electron, no DOM reflow. BaoCode is a native app that draws its interface str
 | Launch | ≈ 0.18 s | ≈ 2–3 s | ≈ 2–3 s |
 | Memory, one window idle | ≈ 120 MB | ≈ 970 MB | ≈ 1.9 GB |
 | Processes, one window | 2 | 8 | 13 |
-| Download size, Windows | ≈ 16 MB | ≈ 244 MB | ≈ 214 MB |
+| Download size, Windows | ≈ 26 MB | ≈ 244 MB | ≈ 214 MB |
 
 ### Universal remote & SSH control
 
@@ -144,5 +144,3 @@ own licenses, found next to them in the source tree.
 
 BaoCode is an independent project, not affiliated with or endorsed by
 Anthropic or Google.
-
-<img width="480" alt="Scan to join the BaoCode WeChat group" src="site/readme/wechat-group.jpg" />
