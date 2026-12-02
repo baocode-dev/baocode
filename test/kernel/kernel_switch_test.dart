@@ -506,4 +506,28 @@ void main() {
       'assistant:future answer',
     ]);
   });
+
+  test('translates system account_switch entries into same-kernel KernelSwitchItem', () {
+    final transcript = Transcript();
+    var seq = 0;
+    final translator = ClaudeTranslator(
+      emit: transcript.apply,
+      nextSeq: () => ++seq,
+    );
+
+    translator.translate({
+      'type': 'system',
+      'subtype': 'account_switch',
+      'uuid': 'acct-sw-1',
+      'kernel': 'antigravity-acp',
+      'account': 'al***th@gmail.com',
+    });
+
+    expect(transcript.length, 1);
+    final item = transcript.itemAt(0) as KernelSwitchItem;
+    expect(item.fromKernel, 'antigravity-acp');
+    expect(item.toKernel, 'antigravity-acp');
+    expect(item.isAccountSwitch, isTrue);
+    expect(item.account, 'al***th@gmail.com');
+  });
 }

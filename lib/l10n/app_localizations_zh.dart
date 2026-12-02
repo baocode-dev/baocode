@@ -2928,6 +2928,16 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String noticeAccountSwitch(String target, String account) {
+    return '$target 账号已切换为 $account';
+  }
+
+  @override
+  String noticeAccountSwitchUnknown(String target) {
+    return '$target 账号已切换';
+  }
+
+  @override
   String get activityPlanning => '正在规划下一步';
 
   @override

@@ -216,6 +216,30 @@ void main() {
       find.text('Context seamlessly handed off to Antigravity ACP'),
       findsOneWidget,
     );
+
+    const accountSwitch = KernelSwitchItem(
+      fromKernel: 'antigravity-acp',
+      toKernel: 'antigravity-acp',
+      account: 'al***th@gmail.com',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(body: KernelSwitchBlock.fromItem(accountSwitch)),
+      ),
+    );
+    expect(find.text('Antigravity 账号已切换为 al***th@gmail.com'), findsOneWidget);
+    expect(
+      find.image(const AssetImage('assets/provider_logos/antigravity.png')),
+      findsNWidgets(2),
+    );
+    expect(
+      KernelSwitchBlock.plainText(accountSwitch),
+      'Antigravity account switched to al***th@gmail.com',
+    );
   });
 
   testWidgets('resolves known and fallback endpoints', (tester) async {

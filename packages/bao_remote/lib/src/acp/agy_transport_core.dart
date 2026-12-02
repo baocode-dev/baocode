@@ -2083,8 +2083,28 @@ class AgyTransportCore {
   /// agy's session, on an agy started (or resumed) for it.
   Future<String> _session() async {
     if (_runtime case final AgyCredentialSync sync) {
-      if (await sync.syncCredentials() && _hasActiveConnection) {
-        _dropConnection();
+      final result = await sync.syncCredentials();
+      if (result.changed) {
+        if (_hasActiveConnection) _dropConnection();
+        if (result.switched) {
+          final account = result.account?.trim();
+          final masked = (account == null || account.isEmpty)
+              ? null
+              : maskAgyAccount(account);
+          final entry = _store.append({
+            'type': 'system',
+            'subtype': 'account_switch',
+            'kernel': 'antigravity-acp',
+            'account': ?masked,
+          });
+          _emit({
+            'type': 'system',
+            'subtype': 'account_switch',
+            'kernel': 'antigravity-acp',
+            'account': ?masked,
+            'uuid': entry['uuid'] as String? ?? newUuid(),
+          });
+        }
       }
     }
     if (_open && _connection?.done == false && _agySession != null) {

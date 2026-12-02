@@ -99,6 +99,7 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
   AcpProcessTransport? _spare;
   Timer? _spareEnds;
   bool _warming = false;
+  String? _lastTokenHash;
 
   static const _spareFor = Duration(minutes: 10);
   static const _wait = Duration(seconds: 60);
@@ -147,37 +148,41 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
   /// BaoCode's isolated [geminiDir] when file token storage is active (SSH
   /// sessions or `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`).
   ///
-  /// - Seeds [geminiDir] when it has no token yet.
+  /// - Seeds [geminiDir] when it has no token yet (`changed: true, switched: false`).
   /// - Propagates remote account switches when `~/.gemini`'s account or
-  ///   `refresh_token` changed and is newer than [geminiDir]'s token.
+  ///   `refresh_token` changed and is newer than [geminiDir]'s token
+  ///   (`changed: true, switched: true, account: ...`).
   /// - Avoids churn when the same account's file is merely touched/refreshed,
   ///   never clobbers a newer BaoCode sign-in, and respects explicit sign-out
   ///   via [signedOutMarkerName] until a newer, different credential appears or
   ///   the user signs in again.
-  ///
-  /// Returns `true` when [geminiDir]'s token was newly seeded or updated.
   @visibleForTesting
-  static bool syncUserFileTokens({
+  static AgyCredentialSyncResult syncUserFileTokens({
     required Map<String, String> environment,
     required String geminiDir,
     required String root,
     bool? isWindows,
   }) {
-    if (!usesFileTokenStorage(environment, isWindows: isWindows)) return false;
+    if (!usesFileTokenStorage(environment, isWindows: isWindows)) {
+      return AgyCredentialSyncResult.unchanged;
+    }
     final userHome = AppPaths.home(environment).trim();
-    if (userHome.isEmpty) return false;
+    if (userHome.isEmpty) return AgyCredentialSyncResult.unchanged;
     final sourceDir = p.join(userHome, '.gemini');
-    if (p.equals(p.normalize(sourceDir), p.normalize(geminiDir))) return false;
+    if (p.equals(p.normalize(sourceDir), p.normalize(geminiDir))) {
+      return AgyCredentialSyncResult.unchanged;
+    }
 
     try {
       final sourceToken = File(
         p.joinAll([sourceDir, ..._primaryTokenRelative.split('/')]),
       );
-      if (!sourceToken.existsSync()) return false;
+      if (!sourceToken.existsSync()) return AgyCredentialSyncResult.unchanged;
       final sourceBytes = sourceToken.readAsBytesSync();
-      if (sourceBytes.isEmpty) return false;
+      if (sourceBytes.isEmpty) return AgyCredentialSyncResult.unchanged;
 
-      final sourceHash = _tokenIdentityHash(sourceBytes);
+      final sourceMeta = _parseTokenMeta(sourceBytes);
+      final sourceHash = sourceMeta.hash;
       final sourceModified = sourceToken.lastModifiedSync();
 
       final marker = File(p.join(root, signedOutMarkerName));
@@ -186,7 +191,7 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
         final markerModified = marker.lastModifiedSync();
         if (markerIdentity == sourceHash ||
             !sourceModified.isAfter(markerModified)) {
-          return false;
+          return AgyCredentialSyncResult.unchanged;
         }
         try {
           marker.deleteSync();
@@ -198,13 +203,17 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
       final targetToken = File(
         p.joinAll([geminiDir, ..._primaryTokenRelative.split('/')]),
       );
+      var hadExisting = false;
       if (targetToken.existsSync()) {
         final targetBytes = targetToken.readAsBytesSync();
         if (targetBytes.isNotEmpty) {
-          final targetHash = _tokenIdentityHash(targetBytes);
-          if (targetHash == sourceHash) return false;
+          hadExisting = true;
+          final targetHash = _parseTokenMeta(targetBytes).hash;
+          if (targetHash == sourceHash) {
+            return AgyCredentialSyncResult.unchanged;
+          }
           if (!sourceModified.isAfter(targetToken.lastModifiedSync())) {
-            return false;
+            return AgyCredentialSyncResult.unchanged;
           }
         }
       }
@@ -222,9 +231,13 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
           );
         }
       }
-      return true;
+      return AgyCredentialSyncResult(
+        changed: true,
+        switched: hadExisting,
+        account: sourceMeta.email,
+      );
     } on Object {
-      return false;
+      return AgyCredentialSyncResult.unchanged;
     }
   }
 
@@ -250,7 +263,7 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
           );
           if (sourceToken.existsSync()) {
             final bytes = sourceToken.readAsBytesSync();
-            if (bytes.isNotEmpty) identity = _tokenIdentityHash(bytes);
+            if (bytes.isNotEmpty) identity = _parseTokenMeta(bytes).hash;
           }
         }
       }
@@ -278,8 +291,9 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
 
   /// Stable SHA-256 fingerprint of the credential's account and refresh token
   /// (so mere access-token refreshes or file touches for the same account keep
-  /// the same fingerprint, while account switches produce a new one).
-  static String _tokenIdentityHash(List<int> bytes) {
+  /// the same fingerprint, while account switches produce a new one), together
+  /// with `id_token_email` when present.
+  static ({String hash, String? email}) _parseTokenMeta(List<int> bytes) {
     try {
       final decoded = jsonDecode(utf8.decode(bytes));
       if (decoded is Map) {
@@ -289,13 +303,32 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
             ? (token['refresh_token'] as String? ?? '').trim()
             : '';
         if (email.isNotEmpty || refresh.isNotEmpty) {
-          return sha256.convert(utf8.encode('$email\n$refresh')).toString();
+          return (
+            hash: sha256.convert(utf8.encode('$email\n$refresh')).toString(),
+            email: email.isEmpty ? null : email,
+          );
         }
       }
     } on Object {
       // Fall back to hashing raw bytes for non-JSON token formats.
     }
-    return sha256.convert(bytes).toString();
+    return (hash: sha256.convert(bytes).toString(), email: null);
+  }
+
+  static ({String hash, String? email})? _readTargetTokenMeta(
+    String geminiDir,
+  ) {
+    try {
+      final file = File(
+        p.joinAll([geminiDir, ..._primaryTokenRelative.split('/')]),
+      );
+      if (!file.existsSync()) return null;
+      final bytes = file.readAsBytesSync();
+      if (bytes.isEmpty) return null;
+      return _parseTokenMeta(bytes);
+    } on Object {
+      return null;
+    }
   }
 
   static String? _readSignedOutIdentity(File marker) {
@@ -486,14 +519,31 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
   }
 
   @override
-  Future<bool> syncCredentials([Map<String, String>? resolvedEnv]) async {
+  Future<AgyCredentialSyncResult> syncCredentials([
+    Map<String, String>? resolvedEnv,
+  ]) async {
     final env = resolvedEnv ?? await runEnvironment();
-    final changed = syncUserFileTokens(
+    var result = syncUserFileTokens(
       environment: env,
       geminiDir: home,
       root: managed.root,
     );
-    if (changed) {
+    final current = _readTargetTokenMeta(home);
+    if (!result.changed &&
+        _lastTokenHash != null &&
+        current != null &&
+        current.hash != _lastTokenHash) {
+      // Another process (e.g. parent baocode-server models/quota poll or
+      // another conversation) already synced a switched account into `home`:
+      // still report a switch so this runtime restarts its live ACP process.
+      result = AgyCredentialSyncResult(
+        changed: true,
+        switched: true,
+        account: current.email,
+      );
+    }
+    if (current != null) _lastTokenHash = current.hash;
+    if (result.changed) {
       dropSpare();
       _cacheLoaded = true;
       _cache = null;
@@ -501,7 +551,7 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
       await AgyAccountCache(managed.root).clear();
       await AgyQuotaCache(managed.root).clear();
     }
-    return changed;
+    return result;
   }
 
   @override
@@ -635,7 +685,7 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
   @override
   Future<AgyQuota> quota({bool refresh = false}) async {
     _ensureCacheLoaded();
-    final synced = await syncCredentials();
+    final synced = (await syncCredentials()).changed;
     if (!refresh && !synced) {
       final cached = _quotaCache;
       if (cached != null &&
@@ -678,7 +728,7 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
   Future<List<AgyModel>> models({bool refresh = false}) async {
     _ensureCacheLoaded();
     final env = await runEnvironment();
-    final synced = await syncCredentials(env);
+    final synced = (await syncCredentials(env)).changed;
     if (!refresh && !synced) {
       final cached = _cache?.models;
       if (cached != null && cached.isNotEmpty) return cached;

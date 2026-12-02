@@ -2721,6 +2721,19 @@ class ClaudeTranslator {
             ),
           );
         }
+      case 'account_switch':
+        final kernel = _string(message['kernel']) ?? 'antigravity-acp';
+        if (kernel.isNotEmpty) {
+          _put(
+            uuid,
+            KernelSwitchItem(
+              fromKernel: kernel,
+              toKernel: kernel,
+              toName: _string(message['kernel_name']),
+              account: _string(message['account']),
+            ),
+          );
+        }
       case 'permission_denied':
         final id = message['tool_use_id'] as String?;
         final tool = id == null ? null : _tools[id];

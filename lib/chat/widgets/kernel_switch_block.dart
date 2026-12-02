@@ -117,6 +117,9 @@ class KernelSwitchBlock extends StatelessWidget {
     required this.from,
     required this.to,
     this.label,
+    this.account,
+    this.isAccountSwitch = false,
+    this.accountTargetName,
   });
 
   /// Builds a [KernelSwitchBlock] from a [KernelSwitchItem] by resolving its
@@ -129,15 +132,36 @@ class KernelSwitchBlock extends StatelessWidget {
           name: item.fromName,
         ),
         to: KernelSwitchEndpoint.resolve(item.toKernel, name: item.toName),
+        account: item.account,
+        isAccountSwitch: item.isAccountSwitch,
+        accountTargetName: item.toName,
       );
+
+  static String _accountTargetLabel(
+    KernelSwitchEndpoint endpoint, {
+    String? override,
+  }) {
+    if (override != null && override.trim().isNotEmpty) return override.trim();
+    return endpoint.id == KernelSwitchEndpoint.antigravity.id
+        ? 'Antigravity'
+        : endpoint.name;
+  }
 
   /// Plain text rendered for [item], matching what copying the widget yields.
   static String plainText(KernelSwitchItem item, {AppLocalizations? l10n}) {
+    final strings = l10n ?? englishLocalizations;
     final target = KernelSwitchEndpoint.resolve(
       item.toKernel,
       name: item.toName,
     );
-    return (l10n ?? englishLocalizations).noticeKernelSwitch(target.name);
+    if (item.isAccountSwitch) {
+      final name = _accountTargetLabel(target, override: item.toName);
+      final account = item.account?.trim();
+      return account != null && account.isNotEmpty
+          ? strings.noticeAccountSwitch(name, account)
+          : strings.noticeAccountSwitchUnknown(name);
+    }
+    return strings.noticeKernelSwitch(target.name);
   }
 
   /// Kernel handing off the conversation.
@@ -147,14 +171,36 @@ class KernelSwitchBlock extends StatelessWidget {
   final KernelSwitchEndpoint to;
 
   /// Optional custom message centered on the bridge.
-  /// Defaults to the localized `noticeKernelSwitch` string for [to.name].
+  /// Defaults to the localized `noticeKernelSwitch` or `noticeAccountSwitch`
+  /// string.
   final String? label;
+
+  /// Masked account identifier when [isAccountSwitch] is true.
+  final String? account;
+
+  /// Whether this divider represents an account switch within the same kernel.
+  final bool isAccountSwitch;
+
+  /// Optional display name override for [to] in account-switch labels.
+  final String? accountTargetName;
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final neutral = AppColors.textFaint.withValues(alpha: isDark ? 0.45 : 0.50);
-    final text = label ?? context.l10n.noticeKernelSwitch(to.name);
+    final l10n = context.l10n;
+    final String text;
+    if (label case final custom?) {
+      text = custom;
+    } else if (isAccountSwitch) {
+      final name = _accountTargetLabel(to, override: accountTargetName);
+      final acct = account?.trim();
+      text = acct != null && acct.isNotEmpty
+          ? l10n.noticeAccountSwitch(name, acct)
+          : l10n.noticeAccountSwitchUnknown(name);
+    } else {
+      text = l10n.noticeKernelSwitch(to.name);
+    }
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),

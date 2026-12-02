@@ -1241,21 +1241,21 @@ exit 1
             geminiDir: geminiDir,
             root: root.path,
             isWindows: false,
-          ),
+          ).changed,
           isFalse,
         );
         expect(dstToken.existsSync(), isFalse);
 
-        // 2. First SSH sync seeds both primary and companion tokens.
-        expect(
-          ServerAgyRuntime.syncUserFileTokens(
-            environment: env,
-            geminiDir: geminiDir,
-            root: root.path,
-            isWindows: false,
-          ),
-          isTrue,
+        // 2. First SSH sync seeds both primary and companion tokens (not a switch).
+        final seeded = ServerAgyRuntime.syncUserFileTokens(
+          environment: env,
+          geminiDir: geminiDir,
+          root: root.path,
+          isWindows: false,
         );
+        expect(seeded.changed, isTrue);
+        expect(seeded.switched, isFalse);
+        expect(seeded.account, 'alice@example.com');
         expect(dstToken.existsSync(), isTrue);
         expect(dstCompanion.existsSync(), isTrue);
         expect(dstToken.readAsStringSync(), contains('alice@example.com'));
@@ -1277,7 +1277,7 @@ exit 1
             geminiDir: geminiDir,
             root: root.path,
             isWindows: false,
-          ),
+          ).changed,
           isFalse,
         );
 
@@ -1293,15 +1293,15 @@ exit 1
             tokenJson(email: 'bob@example.com', refresh: 'ref-bob'),
           )
           ..setLastModifiedSync(t3);
-        expect(
-          ServerAgyRuntime.syncUserFileTokens(
-            environment: env,
-            geminiDir: geminiDir,
-            root: root.path,
-            isWindows: false,
-          ),
-          isTrue,
+        final switched = ServerAgyRuntime.syncUserFileTokens(
+          environment: env,
+          geminiDir: geminiDir,
+          root: root.path,
+          isWindows: false,
         );
+        expect(switched.changed, isTrue);
+        expect(switched.switched, isTrue);
+        expect(switched.account, 'bob@example.com');
         expect(dstToken.readAsStringSync(), contains('bob@example.com'));
         expect(dstCompanion.readAsStringSync(), contains('bob@example.com'));
 
@@ -1318,10 +1318,19 @@ exit 1
             geminiDir: geminiDir,
             root: root.path,
             isWindows: false,
-          ),
+          ).changed,
           isFalse,
         );
         expect(dstToken.readAsStringSync(), contains('carol@example.com'));
+      });
+
+      test('maskAgyAccount masks email local parts cleanly', () {
+        expect(maskAgyAccount('alice.smith@gmail.com'), 'al***th@gmail.com');
+        expect(maskAgyAccount('k96986555@gmail.com'), 'k9***55@gmail.com');
+        expect(maskAgyAccount('abcd@gmail.com'), 'a***d@gmail.com');
+        expect(maskAgyAccount('bob@gmail.com'), 'b***@gmail.com');
+        expect(maskAgyAccount('a@gmail.com'), 'a***@gmail.com');
+        expect(maskAgyAccount('plain-user'), 'plain-user');
       });
 
       test('respects explicit sign-out until a newer different account appears or sign-in clears it', () {
@@ -1365,7 +1374,7 @@ exit 1
             geminiDir: geminiDir,
             root: root.path,
             isWindows: false,
-          ),
+          ).changed,
           isFalse,
         );
         expect(dstToken.existsSync(), isFalse);
@@ -1380,7 +1389,7 @@ exit 1
             geminiDir: geminiDir,
             root: root.path,
             isWindows: false,
-          ),
+          ).changed,
           isFalse,
         );
 
@@ -1392,15 +1401,14 @@ exit 1
           ..setLastModifiedSync(
             DateTime.now().toUtc().add(const Duration(seconds: 20)),
           );
-        expect(
-          ServerAgyRuntime.syncUserFileTokens(
-            environment: env,
-            geminiDir: geminiDir,
-            root: root.path,
-            isWindows: false,
-          ),
-          isTrue,
+        final resynced = ServerAgyRuntime.syncUserFileTokens(
+          environment: env,
+          geminiDir: geminiDir,
+          root: root.path,
+          isWindows: false,
         );
+        expect(resynced.changed, isTrue);
+        expect(resynced.account, 'dave@example.com');
         expect(dstToken.readAsStringSync(), contains('dave@example.com'));
         expect(
           File(

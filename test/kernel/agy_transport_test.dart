@@ -3931,9 +3931,9 @@ void main() {
       expect(starts, 2);
     });
 
-    test('restarts ACP process before next turn when synced credentials change', () async {
+    test('restarts ACP process and emits masked account_switch when synced credentials switch', () async {
       var starts = 0;
-      var syncResult = false;
+      var syncResult = AgyCredentialSyncResult.unchanged;
       final runtime = _SyncingFakeRuntime(
         () {
           final attempt = ++starts;
@@ -3958,9 +3958,9 @@ void main() {
           });
         },
         onSync: () {
-          final changed = syncResult;
-          syncResult = false;
-          return changed;
+          final result = syncResult;
+          syncResult = AgyCredentialSyncResult.unchanged;
+          return result;
         },
       );
 
@@ -3974,16 +3974,30 @@ void main() {
       await kernel.send('first', uuid: 'u-sync-1');
       expect(starts, 1);
 
-      // Same credentials: existing ACP process is reused.
+      // Same credentials: existing ACP process is reused and no notice emitted.
       await kernel.send('second', uuid: 'u-sync-2');
       expect(starts, 1);
+      expect(
+        kernel.seen.where((m) => m['subtype'] == 'account_switch'),
+        isEmpty,
+      );
 
-      // Remote account switch: syncCredentials() returns true -> drops old
-      // connection and starts a fresh ACP process for the new account.
-      syncResult = true;
+      // Remote account switch: drops old connection, starts fresh ACP process,
+      // and emits a masked account_switch system event.
+      syncResult = const AgyCredentialSyncResult(
+        changed: true,
+        switched: true,
+        account: 'alice.smith@gmail.com',
+      );
       await kernel.send('third', uuid: 'u-sync-3');
       expect(starts, 2);
       expect(kernel.results.last['is_error'], isFalse);
+      final switchEvents = kernel.seen
+          .where((m) => m['type'] == 'system' && m['subtype'] == 'account_switch')
+          .toList();
+      expect(switchEvents, hasLength(1));
+      expect(switchEvents.single['kernel'], 'antigravity-acp');
+      expect(switchEvents.single['account'], 'al***th@gmail.com');
     });
   });
 }
@@ -3991,8 +4005,8 @@ void main() {
 class _SyncingFakeRuntime extends FakeRuntime implements AgyCredentialSync {
   _SyncingFakeRuntime(super.agent, {required this.onSync});
 
-  final bool Function() onSync;
+  final AgyCredentialSyncResult Function() onSync;
 
   @override
-  Future<bool> syncCredentials() async => onSync();
+  Future<AgyCredentialSyncResult> syncCredentials() async => onSync();
 }
