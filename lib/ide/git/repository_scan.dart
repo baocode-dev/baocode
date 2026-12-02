@@ -199,6 +199,19 @@ List<(String root, IdeGitRepository git)> ideFolderRepositories(
   ...found,
 ];
 
+/// [repositories] as Source Control lists them: folders known not to be
+/// repositories are left out once any other is (or is still loading); when
+/// none are, all stay so Source Control can offer to initialize one.
+List<(String root, IdeGitRepository git)> ideActiveRepositories(
+  List<(String root, IdeGitRepository git)> repositories,
+) {
+  final active = [
+    for (final entry in repositories)
+      if (!entry.$2.loaded || entry.$2.isRepository) entry,
+  ];
+  return active.isEmpty ? repositories : active;
+}
+
 /// Finds the repositories of a workspace folder's subfolders, and makes
 /// the repository of one found.
 class IdeRepositoryDetection {

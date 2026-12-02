@@ -7,6 +7,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
@@ -112,6 +113,7 @@ class ScmService extends ChangeNotifier implements WorkbenchStorageParticipant {
   IdeGitState? _gitState;
 
   final Set<IdeGitRepository> _watched = {};
+  List<IdeGitRepository> _repositories = const [];
 
   /// The diffs of the local changes, written back into the open files.
   GitChangesService get changes => _changes!;
@@ -128,6 +130,7 @@ class ScmService extends ChangeNotifier implements WorkbenchStorageParticipant {
       agentEdits: _agentEdits,
       hunks: hunks,
     );
+    _repositories = [for (final (_, repo) in workspace.repositories) repo];
     _git = workspace.git?..addListener(_gitChanged);
     _gitChanged();
   }
@@ -138,6 +141,7 @@ class ScmService extends ChangeNotifier implements WorkbenchStorageParticipant {
       git.removeListener(_repositoryChanged);
     }
     _watched.clear();
+    _repositories = const [];
     _git = null;
     _gitState = null;
     for (final session in _sessions.values) {
@@ -150,16 +154,22 @@ class ScmService extends ChangeNotifier implements WorkbenchStorageParticipant {
     _changes = null;
   }
 
-  /// The repository shown changed (another picked, a workspace's folders
-  /// changed): whether Source Control follows another.
+  /// The repository shown or the workspace's active repository list changed
+  /// (another picked, a workspace's folders changed, or a folder finished
+  /// loading as a non-repository): whether Source Control follows another.
   bool rootsChanged() {
     if (_workspace == null) return false;
     final git = workspace.git;
-    if (identical(git, _git)) return false;
-    _git?.removeListener(_gitChanged);
-    _sessions[_git] = _session;
-    _session = _sessions.remove(git) ?? _newSession();
-    _git = git?..addListener(_gitChanged);
+    final repositories = [for (final (_, repo) in workspace.repositories) repo];
+    final sameGit = identical(git, _git);
+    if (sameGit && listEquals(repositories, _repositories)) return false;
+    _repositories = repositories;
+    if (!sameGit) {
+      _git?.removeListener(_gitChanged);
+      _sessions[_git] = _session;
+      _session = _sessions.remove(git) ?? _newSession();
+      _git = git?..addListener(_gitChanged);
+    }
     _gitChanged();
     notifyListeners();
     return true;

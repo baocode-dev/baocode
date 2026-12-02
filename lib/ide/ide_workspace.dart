@@ -366,9 +366,13 @@ class IdeWorkspace extends ChangeNotifier
       if (roots.contains(root)) continue;
       // The project's own repository stays its own.
       final gone = _repositories.remove(root);
-      if (!identical(gone, _git)) gone?.dispose();
+      if (!identical(gone, _git)) {
+        _unwatchRepository(gone);
+        gone?.dispose();
+      }
       for (final (_, git)
           in _found.remove(root) ?? const <(String, IdeGitRepository)>[]) {
+        _unwatchRepository(git);
         git.dispose();
       }
     }
@@ -377,7 +381,10 @@ class IdeWorkspace extends ChangeNotifier
       ..addAll(roots);
     if (!isMultiRoot) {
       // A folder's project: its repository, and those in its subfolders.
-      if (_git != null && hasFolder) _detectIn(root);
+      if (_git != null && hasFolder) {
+        _watchRepository(_git);
+        _detectIn(root);
+      }
     } else if (gitOf != null) {
       for (final root in roots) {
         if (!_repositories.containsKey(root)) {
@@ -385,6 +392,7 @@ class IdeWorkspace extends ChangeNotifier
               ? _git
               : gitOf(root);
         }
+        _watchRepository(_repositories[root]);
         _detectIn(root);
       }
     }
@@ -396,6 +404,37 @@ class IdeWorkspace extends ChangeNotifier
     if (!_ownRepositories.any((r) => identical(r.$2, _activeRepository))) {
       _activeRepository = null;
     }
+  }
+
+  /// Watches each folder's repository for changes in whether it is a Git
+  /// repository (its first load, `git init`, `.git` removed): when active
+  /// repositories change, listeners (Source Control, Explorer, status bar)
+  /// follow.
+  final Map<IdeGitRepository, VoidCallback> _repositoryWatches = Map.identity();
+
+  void _watchRepository(IdeGitRepository? git) {
+    if (git == null || _repositoryWatches.containsKey(git)) return;
+    var loaded = git.loaded;
+    var isRepository = git.isRepository;
+    void onChanged() {
+      if (_disposed) return;
+      if (git.loaded == loaded && git.isRepository == isRepository) return;
+      loaded = git.loaded;
+      isRepository = git.isRepository;
+      if (!_ownRepositories.any((r) => identical(r.$2, _activeRepository))) {
+        _activeRepository = null;
+      }
+      notifyListeners();
+    }
+
+    _repositoryWatches[git] = onChanged;
+    git.addListener(onChanged);
+  }
+
+  void _unwatchRepository(IdeGitRepository? git) {
+    if (git == null) return;
+    final listener = _repositoryWatches.remove(git);
+    if (listener != null) git.removeListener(listener);
   }
 
   /// The workspace folders' repositories, by folder: null for one that is
@@ -430,16 +469,10 @@ class IdeWorkspace extends ChangeNotifier
       ];
       if (found.isEmpty) return;
       _found[folder] = found;
-      // The folder's own shows until known not to be a repository.
-      if (_folderGit(folder) case final git? when !git.loaded) {
-        void loaded() {
-          if (!git.loaded) return;
-          git.removeListener(loaded);
-          if (!_disposed) notifyListeners();
-        }
-
-        git.addListener(loaded);
+      for (final (_, git) in found) {
+        _watchRepository(git);
       }
+      _watchRepository(_folderGit(folder));
       notifyListeners();
     }());
   }
@@ -452,8 +485,8 @@ class IdeWorkspace extends ChangeNotifier
   /// The repositories of [roots], in their order, each followed by those
   /// found in its subfolders (`git.autoRepositoryDetection`); a project of
   /// one folder's, its own and those found in its subfolders, when there
-  /// are any (none otherwise: [git] is its one). A folder that is not a
-  /// repository is left out when ones were found in it. Each the worktree
+  /// are any (none otherwise: [git] is its one). Folders known not to be
+  /// repositories are left out when any other is. Each the worktree
   /// picked in its place, where one is ([showWorktree]).
   @override
   List<(String root, IdeGitRepository git)> get repositories => [
@@ -461,15 +494,16 @@ class IdeWorkspace extends ChangeNotifier
       (folder, _worktrees[git] ?? git),
   ];
 
-  List<(String root, IdeGitRepository git)> get _ownRepositories => [
-    for (final folder in isMultiRoot ? _roots : [root])
-      if (isMultiRoot || (_found[folder]?.isNotEmpty ?? false))
-        ...ideFolderRepositories(
-          folder,
-          _folderGit(folder),
-          _found[folder] ?? const [],
-        ),
-  ];
+  List<(String root, IdeGitRepository git)> get _ownRepositories =>
+      ideActiveRepositories([
+        for (final folder in isMultiRoot ? _roots : [root])
+          if (isMultiRoot || (_found[folder]?.isNotEmpty ?? false))
+            ...ideFolderRepositories(
+              folder,
+              _folderGit(folder),
+              _found[folder] ?? const [],
+            ),
+      ]);
 
   IdeGitRepository? _activeRepository;
 
@@ -609,10 +643,15 @@ class IdeWorkspace extends ChangeNotifier
   };
   final IdeGitRepository? _git;
 
-  IdeGitRepository? get _pickedGit =>
-      isMultiRoot || (_found[root]?.isNotEmpty ?? false)
-      ? _activeRepository ?? _ownRepositories.firstOrNull?.$2
-      : _git;
+  IdeGitRepository? get _pickedGit {
+    if (!isMultiRoot && (_found[root]?.isEmpty ?? true)) return _git;
+    final own = _ownRepositories;
+    if (_activeRepository case final active?
+        when own.any((r) => identical(r.$2, active))) {
+      return active;
+    }
+    return own.firstOrNull?.$2;
+  }
 
   /// Makes the repository of a worktree's folder; worktrees are only
   /// listed when null.
@@ -1753,6 +1792,11 @@ class IdeWorkspace extends ChangeNotifier
       if (models.add(doc.model)) doc.model.dispose();
     }
     if (_sync case final sync?) unawaited(sync.shutdown());
+    for (final MapEntry(key: git, value: listener)
+        in _repositoryWatches.entries) {
+      git.removeListener(listener);
+    }
+    _repositoryWatches.clear();
     _git?.dispose();
     for (final worktree in _worktrees.values) {
       worktree.dispose();

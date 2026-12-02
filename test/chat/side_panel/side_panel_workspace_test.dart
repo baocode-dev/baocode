@@ -395,6 +395,29 @@ void main() {
     expect(find.textContaining('doesn\'t have a Git repository'), findsNothing);
   });
 
+  testWidgets('the changes page skips non-repository workspace folders and '
+      'shows the last folder when only it is a Git repository', (tester) async {
+    const docs = '/code/docs';
+    const notes = '/code/notes';
+    final docsGit = (FakeGit(docs)..isRepository = false).repository();
+    final notesGit = (FakeGit(notes)..isRepository = false).repository();
+    final apiGit = (FakeGit(
+      _api,
+    )..status = '## dev\x00 M main.go\x00?? new.go\x00').repository();
+    for (final git in [docsGit, notesGit, apiGit]) {
+      addTearDown(git.dispose);
+    }
+    await _pump(
+      tester,
+      section: SidePanelSection.changes,
+      roots: const [docs, notes, _api],
+      repositories: [(docs, docsGit), (notes, notesGit), (_api, apiGit)],
+    );
+    expect(find.textContaining('doesn\'t have a Git repository'), findsNothing);
+    expect(_inChanges('main.go'), findsOneWidget);
+    expect(_inChanges('new.go'), findsOneWidget);
+  });
+
   group('the files the chat names', () {
     /// The scope of a conversation in the workspace, the files there as
     /// [_files] has them.
