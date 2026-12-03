@@ -17,6 +17,14 @@ abstract final class AppPaths {
     return '';
   }
 
+  /// Magpie's installed configuration directory, including on Windows.
+  static String? magpieDirectory(Map<String, String> environment) {
+    final config = environment['XDG_CONFIG_HOME'];
+    if (config != null && p.isAbsolute(config)) return p.join(config, 'magpie');
+    final dir = home(environment);
+    return dir.isEmpty ? null : p.join(dir, '.config', 'magpie');
+  }
+
   /// The platform's place for the app's data: `%APPDATA%\baocode` on
   /// Windows, `~/Library/Application Support/baocode` on macOS,
   /// `~/.config/baocode` elsewhere. The user may move it: the folder in use is
