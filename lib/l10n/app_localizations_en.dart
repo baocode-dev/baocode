@@ -4189,6 +4189,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get themeSelectPlaceholder => 'Select Color Theme';
 
   @override
+  String get themeObsidianIndigo => 'Obsidian Indigo (Alpha)';
+
+  @override
   String get dateNow => 'now';
 
   @override

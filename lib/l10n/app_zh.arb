@@ -1163,6 +1163,7 @@
   "themeAuto": "自动",
   "themeFollowSystem": "跟随系统",
   "themeSelectPlaceholder": "选择颜色主题",
+  "themeObsidianIndigo": "曜石靛光 (Alpha)",
   "dateNow": "现在",
   "dateAgo": "{time}前",
   "dateIn": "{time}后",

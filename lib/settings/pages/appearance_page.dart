@@ -455,8 +455,10 @@ class AppearanceSettingsPage extends StatelessWidget {
             : l10n.appearanceSettingsTerminalSizeCustom;
         final groups = _groups();
         final allThemes = [for (final group in groups) ...group];
-        String labelOf(String id) =>
-            allThemes.where((t) => t.id == id).firstOrNull?.label ?? id;
+        String labelOf(String id) {
+          final entry = allThemes.where((theme) => theme.id == id).firstOrNull;
+          return entry == null ? id : localizedColorThemeLabel(entry, l10n);
+        }
 
         final currentId = themes.colorThemeId;
         final isAuto = currentId == IdeColorThemeController.autoId;
@@ -500,7 +502,7 @@ class AppearanceSettingsPage extends StatelessWidget {
                   [
                     for (final theme in group)
                       IdeMenuAction(
-                        theme.label,
+                        localizedColorThemeLabel(theme, l10n),
                         checked: theme.id == selected,
                         onSelected: () =>
                             _selectPreferred(prefs, theme.id, dark: dark),
@@ -544,7 +546,7 @@ class AppearanceSettingsPage extends StatelessWidget {
                         [
                           for (final theme in group)
                             IdeMenuAction(
-                              theme.label,
+                              localizedColorThemeLabel(theme, l10n),
                               checked: theme.id == currentId,
                               onSelected: () => _select(theme.id),
                             ),
