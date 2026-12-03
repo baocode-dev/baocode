@@ -285,5 +285,72 @@ attributes:
       expect(switched.account, 'bob@gmail.com');
       expect(runtime.signedInAccount, 'bob@gmail.com');
     });
+
+    test(
+      'coalesces concurrent syncCredentials calls and reuses refreshed models',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('agy-local-coalesce-');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+
+        File(
+            p.join(
+              tmp.path,
+              'bin',
+              '1.5.20',
+              Platform.isWindows ? 'antigravity.exe' : 'antigravity',
+            ),
+          )
+          ..parent.createSync(recursive: true)
+          ..writeAsStringSync('stub');
+        File(p.join(tmp.path, 'bin', 'current')).writeAsStringSync('1.5.20');
+
+        var mdat = 'keychain-mdat:20261202010000Z';
+        var activeEmail = 'alice@gmail.com';
+        var fetchCalls = 0;
+        final runtime = LocalAgyRuntime(
+          root: tmp.path,
+          environment: () async => const {},
+          runModels:
+              ({
+                required executable,
+                required environment,
+                timeout = const Duration(seconds: 60),
+              }) async {
+                fetchCalls++;
+                await Future<void>.delayed(const Duration(milliseconds: 20));
+                return (
+                  models: [AgyModel('m-$activeEmail', activeEmail)],
+                  account: activeEmail,
+                );
+              },
+          probeCredential: ({required environment, required geminiDir}) async =>
+              (fingerprint: mdat, email: null),
+        );
+
+        await runtime.models(refresh: true);
+        expect(fetchCalls, 1);
+
+        // Concurrent syncCredentials calls on switch coalesce to one fetch
+        // and both callers receive the updated fingerprint.
+        mdat = 'keychain-mdat:20261202020000Z';
+        activeEmail = 'bob@gmail.com';
+        final results = await Future.wait([
+          runtime.syncCredentials(),
+          runtime.syncCredentials(),
+        ]);
+        expect(fetchCalls, 2);
+        expect(results[0].switched, isTrue);
+        expect(results[1].switched, isTrue);
+        expect(results[0].fingerprint, 'account:bob@gmail.com');
+        expect(results[1].fingerprint, 'account:bob@gmail.com');
+
+        // Calling models() on a metadata-only switch fetches only once.
+        mdat = 'keychain-mdat:20261202030000Z';
+        activeEmail = 'carol@gmail.com';
+        final models = await runtime.models();
+        expect(fetchCalls, 3);
+        expect(models.single.id, 'm-carol@gmail.com');
+      },
+    );
   });
 }

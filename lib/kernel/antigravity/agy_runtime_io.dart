@@ -75,6 +75,7 @@ class LocalAgyRuntime implements AgyRuntime, AgyCredentialSync {
   String? _lastCredentialFingerprint;
   String? _lastCredentialAccount;
   String? _effectiveFingerprint;
+  Future<AgyCredentialSyncResult>? _syncInFlight;
 
   static String? _adoptedForTarget;
 
@@ -135,7 +136,10 @@ class LocalAgyRuntime implements AgyRuntime, AgyCredentialSync {
   ];
 
   @override
-  Future<AgyCredentialSyncResult> syncCredentials() async {
+  Future<AgyCredentialSyncResult> syncCredentials() => _syncInFlight ??=
+      _syncCredentials().whenComplete(() => _syncInFlight = null);
+
+  Future<AgyCredentialSyncResult> _syncCredentials() async {
     final env = await _runEnvironment();
     final probed = await (probeCredential ?? probeLocalAgyCredential)(
       environment: env,
@@ -466,8 +470,8 @@ class LocalAgyRuntime implements AgyRuntime, AgyCredentialSync {
   @override
   Future<List<AgyModel>> models({bool refresh = false}) async {
     _ensureCacheLoaded();
-    final synced = (await syncCredentials()).changed;
-    if (!refresh && !synced) {
+    await syncCredentials();
+    if (!refresh) {
       final cached = _cache?.models;
       if (cached != null && cached.isNotEmpty) return cached;
     }
