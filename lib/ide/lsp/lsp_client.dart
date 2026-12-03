@@ -592,8 +592,11 @@ class LspClient {
 
   bool _selects(Object? selector, String path, String languageId, String? uri) {
     if (selector is! List) return true;
-    final documentUri = uri == null ? null : Uri.parse(uri);
-    final documentScheme = documentUri?.scheme ?? 'file';
+    final documentUri = uri == null ? null : Uri.tryParse(uri);
+    final documentScheme =
+        (documentUri != null && documentUri.scheme.isNotEmpty)
+        ? documentUri.scheme
+        : 'file';
     final documentPath = documentScheme == 'file' ? path : documentUri!.path;
     for (final filter in selector) {
       if (filter is String) {

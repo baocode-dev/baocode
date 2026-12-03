@@ -117,6 +117,35 @@ void main() {
     expect(find.text('Plan usage'), findsNothing);
   });
 
+  testWidgets('shows masked account beside Plan usage header when provided', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 360,
+            child: ContextUsagePanel(
+              usage: const ContextUsage(window: 1000000, used: 449500),
+              stats: const UsageStats(
+                account: 'k9***55@gmail.com',
+                limits: [RateLimitWindow('Gemini · 5-hour', 0.08)],
+              ),
+              onRefreshUsage: () {},
+              onClose: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Plan usage'), findsOneWidget);
+    expect(find.text('k9***55@gmail.com'), findsOneWidget);
+    final headerRect = tester.getRect(find.text('Plan usage'));
+    final accountRect = tester.getRect(find.text('k9***55@gmail.com'));
+    expect(accountRect.left, greaterThan(headerRect.right));
+    expect((accountRect.center.dy - headerRect.center.dy).abs(), lessThan(4));
+  });
+
   test('reset times read short', () {
     final now = DateTime(2026, 9, 28, 12);
     expect(resetsIn(now.add(const Duration(minutes: 46)), now: now), 'in 46m');

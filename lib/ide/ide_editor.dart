@@ -1096,7 +1096,11 @@ class IdeEditorState extends State<IdeEditor> {
   }
 
   void _showReadOnlyHint() {
-    if (!mounted || !widget.active.tailing) return;
+    if (!mounted ||
+        !widget.active.tailing ||
+        widget.active.readRevision != null) {
+      return;
+    }
     final selection = _nativeController?.value.selection;
     final offset = selection != null && selection.isValid
         ? selection.extentOffset

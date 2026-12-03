@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'acp_connection.dart';
 import 'agy_quota.dart';
 
@@ -73,6 +75,7 @@ class AgyCredentialSyncResult {
     required this.changed,
     this.switched = false,
     this.account,
+    this.fingerprint,
   });
 
   static const unchanged = AgyCredentialSyncResult(changed: false);
@@ -88,12 +91,19 @@ class AgyCredentialSyncResult {
 
   /// The active account's email (`id_token_email`), if available in the token.
   final String? account;
+
+  /// Stable opaque fingerprint of the current credential (e.g. SHA-256 of
+  /// account + refresh token, or keychain modification stamp). When non-null,
+  /// [AgyTransportCore] compares it against the last fingerprint observed by
+  /// that conversation so every open conversation notices a switch even when
+  /// sharing a singleton [AgyRuntime].
+  final String? fingerprint;
 }
 
 /// Masks an email address for UI notices (e.g. `alice.smith@gmail.com` ->
 /// `al***th@gmail.com`, `bob@gmail.com` -> `b***@gmail.com`).
-String maskAgyAccount(String account) {
-  final trimmed = account.trim();
+String maskEmail(String email) {
+  final trimmed = email.trim();
   final at = trimmed.indexOf('@');
   if (at <= 0 || at >= trimmed.length - 1) return trimmed;
   final local = trimmed.substring(0, at);
@@ -104,6 +114,26 @@ String maskAgyAccount(String account) {
     _ => '${local.substring(0, 2)}***${local.substring(local.length - 2)}',
   };
   return '$masked$domain';
+}
+
+/// Extracts the `email` claim from a JWT `id_token` payload (used by third-party
+/// account switchers such as Cockpit Tools that store `id_token` instead of
+/// `id_token_email`). Does not verify signatures or retain the token.
+String? extractJwtEmail(Object? token) {
+  if (token is! String) return null;
+  final parts = token.trim().split('.');
+  if (parts.length < 2 || parts[1].isEmpty) return null;
+  try {
+    final normalized = base64Url.normalize(parts[1]);
+    final decoded = jsonDecode(utf8.decode(base64Url.decode(normalized)));
+    if (decoded is Map && decoded['email'] is String) {
+      final email = (decoded['email'] as String).trim();
+      return email.isEmpty ? null : email;
+    }
+  } on Object {
+    // Ignore malformed JWT payloads.
+  }
+  return null;
 }
 
 /// Optional capability on an [AgyRuntime] to synchronize external file-based

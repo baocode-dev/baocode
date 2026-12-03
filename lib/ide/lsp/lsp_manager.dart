@@ -283,8 +283,16 @@ class LspManager extends ChangeNotifier
     );
   }
 
+  static const _maxSourceReadAttempts = 4;
+
   @override
-  Future<LspVirtualDocumentContent> readVirtualDocument(String path) {
+  Future<LspVirtualDocumentContent> readVirtualDocument(String path) =>
+      _readVirtualDocument(path, attempt: 0);
+
+  Future<LspVirtualDocumentContent> _readVirtualDocument(
+    String path, {
+    required int attempt,
+  }) {
     final source = _virtualSources[path];
     if (_shutDown || source == null) {
       return Future.error(StateError('Library source is no longer available'));
@@ -310,7 +318,10 @@ class LspManager extends ChangeNotifier
           // Source attachments can finish downloading during the first read.
           // Share the read for the new epoch rather than publish stale text.
           if (identical(source.reading, reading)) source.reading = null;
-          return await readVirtualDocument(path);
+          if (attempt + 1 >= _maxSourceReadAttempts) {
+            throw LspSourceException(source.document.name);
+          }
+          return await _readVirtualDocument(path, attempt: attempt + 1);
         }
         if (answer is! String || answer.isEmpty) {
           throw LspSourceException(source.document.name);

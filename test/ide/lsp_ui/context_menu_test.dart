@@ -81,6 +81,7 @@ void main() {
       'Refactor...',
       'Source Action...',
       'Compare With',
+      'Tail File (Follow Changes)',
     ]) {
       expect(find.text(label), findsNothing, reason: label);
     }
@@ -197,6 +198,7 @@ void main() {
       'Compare With',
       'Word Wrap',
       isNotEmpty,
+      'Tail File (Follow Changes)',
       'Command Palette...',
       isNotEmpty,
     ]);

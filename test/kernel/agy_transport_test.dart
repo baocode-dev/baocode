@@ -4069,6 +4069,94 @@ void main() {
         isEmpty,
       );
     });
+
+    test('each open conversation sharing a singleton runtime restarts and emits account_switch when fingerprint changes', () async {
+      var starts = 0;
+      var currentFp = 'fp-alice';
+      var currentAccount = 'alice.smith@gmail.com';
+      var runtimeSawFp = 'fp-alice';
+
+      final sharedRuntime = _SyncingFakeRuntime(
+        () {
+          final attempt = ++starts;
+          return FakeAgent((agent, method, params) async {
+            switch (method) {
+              case 'initialize':
+                return {'protocolVersion': 1};
+              case 'session/new':
+                return {'sessionId': 'agy-shared-$attempt'};
+              case 'session/set_config_option':
+              case 'session/set_mode':
+                return {};
+              case 'session/prompt':
+                agent.say('agy-shared-$attempt', {
+                  'sessionUpdate': 'agent_message_chunk',
+                  'content': {'type': 'text', 'text': 'turn-$attempt'},
+                });
+                return {'stopReason': 'end_turn'};
+              default:
+                return {};
+            }
+          });
+        },
+        onSync: () {
+          final changed = currentFp != runtimeSawFp;
+          runtimeSawFp = currentFp;
+          return AgyCredentialSyncResult(
+            changed: changed,
+            switched: changed,
+            account: currentAccount,
+            fingerprint: currentFp,
+          );
+        },
+      );
+
+      final t1 = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, agy: true),
+        runtime: sharedRuntime,
+      );
+      addTearDown(t1.close);
+      final k1 = Kernel(t1);
+
+      final t2 = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, agy: true),
+        runtime: sharedRuntime,
+      );
+      addTearDown(t2.close);
+      final k2 = Kernel(t2);
+
+      // Both conversations start on Alice.
+      await k1.send('chat1-turn1', uuid: 'c1-u1');
+      await k2.send('chat2-turn1', uuid: 'c2-u1');
+      expect(starts, 2);
+
+      // User switches local account to Bob.
+      currentFp = 'fp-bob';
+      currentAccount = 'bob.jones@gmail.com';
+
+      // Chat 1 notices first (runtime returns changed: true, switched: true).
+      await k1.send('chat1-turn2', uuid: 'c1-u2');
+      expect(starts, 3);
+      final sw1 = k1.seen
+          .where(
+            (m) => m['type'] == 'system' && m['subtype'] == 'account_switch',
+          )
+          .toList();
+      expect(sw1, hasLength(1));
+      expect(sw1.single['account'], 'bo***es@gmail.com');
+
+      // Chat 2 sends next: singleton runtime already observed fp-bob (returns
+      // changed: false), yet Chat 2 still detects fp-bob != fp-alice!
+      await k2.send('chat2-turn2', uuid: 'c2-u2');
+      expect(starts, 4);
+      final sw2 = k2.seen
+          .where(
+            (m) => m['type'] == 'system' && m['subtype'] == 'account_switch',
+          )
+          .toList();
+      expect(sw2, hasLength(1));
+      expect(sw2.single['account'], 'bo***es@gmail.com');
+    });
   });
 }
 
