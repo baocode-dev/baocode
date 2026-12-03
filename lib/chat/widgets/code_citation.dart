@@ -15,6 +15,7 @@ import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
+import '../../theme/pixel_snapped_text_scaler.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_find.dart' show ChatFindMarks;
 import '../side_panel/file_link.dart' show FileLineRange, FileLink;
@@ -765,8 +766,11 @@ class _CodeCardState extends State<_CodeCard> with SidewaysWrap {
   Widget _body() {
     final lines = widget.code.split('\n');
     final citation = widget.citation;
-    final style = AppFonts.uiCodeStyle(12)
-        .copyWith(color: themeColors['editor.foreground'], height: 1.5);
+    final style = PixelSnappedTextScaler.snapLineHeight(
+      AppFonts.uiCodeStyle(12)
+          .copyWith(color: themeColors['editor.foreground'], height: 1.5),
+      MediaQuery.textScalerOf(context),
+    );
     final count = (lines.length + _linesPerParagraph - 1) ~/ _linesPerParagraph;
     final wrap = wrapped;
     final numbers = switch (citation) {

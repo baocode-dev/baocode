@@ -35,7 +35,7 @@ Sin Electron, sin reflujo del DOM. BaoCode es una aplicación nativa que dibuja 
 | Arranque | ≈ 0,18 s | ≈ 2–3 s | ≈ 2–3 s |
 | Memoria, una ventana en reposo | ≈ 120 MB | ≈ 970 MB | ≈ 1,9 GB |
 | Procesos, una ventana | 2 | 8 | 13 |
-| Tamaño de descarga, Windows | ≈ 16 MB | ≈ 244 MB | ≈ 214 MB |
+| Tamaño de descarga, Windows | ≈ 26 MB | ≈ 244 MB | ≈ 214 MB |
 
 ### Claude Code por SSH, en cualquier máquina
 

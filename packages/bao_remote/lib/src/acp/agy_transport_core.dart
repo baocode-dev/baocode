@@ -2083,7 +2083,12 @@ class AgyTransportCore {
 
   final List<McpEndpoint> _endpoints = [];
 
-  /// Syncs external file-based credentials before a turn starts. When the
+  /// Last credential fingerprint observed by this conversation, so multiple
+  /// open conversations sharing a singleton [AgyRuntime] each detect account
+  /// switches independently.
+  String? _credentialFingerprint;
+
+  /// Syncs external or local credentials before a turn starts. When the
   /// active account switches mid-conversation, drops the live ACP connection,
   /// clears the previous account's session state so the next turn hands off
   /// cleanly via `session/new`, and records a masked `account_switch` divider
@@ -2096,16 +2101,25 @@ class AgyTransportCore {
       } on Object {
         return;
       }
-      if (!result.changed) return;
+      final prevFingerprint = _credentialFingerprint;
+      final nextFingerprint = result.fingerprint;
+      if (nextFingerprint != null) _credentialFingerprint = nextFingerprint;
+      final fingerprintSwitched =
+          prevFingerprint != null &&
+          nextFingerprint != null &&
+          nextFingerprint != prevFingerprint;
+      final changed = result.changed || fingerprintSwitched;
+      final switched = result.switched || fingerprintSwitched;
+      if (!changed) return;
       if (_hasActiveConnection) _dropConnection();
-      if (!result.switched) return;
+      if (!switched) return;
       _agySession = null;
       _synced = null;
       if (!hasHistory) return;
       final account = result.account?.trim();
       final masked = (account == null || account.isEmpty)
           ? null
-          : maskAgyAccount(account);
+          : maskEmail(account);
       final entry = _store.append({
         'type': 'system',
         'subtype': 'account_switch',

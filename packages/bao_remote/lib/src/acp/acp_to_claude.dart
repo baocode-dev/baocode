@@ -133,21 +133,19 @@ String claudeToolId(String acpId) =>
 Map<String, Object?> _steps(Map<String, Object?> input) => {
   'todos': [
     for (final step in input['steps'] as List? ?? const [])
-      if (step case {'title': final String title})
-        _todo(title, switch (step['status']) {
-          'done' || 'completed' => 'completed',
-          final String status => status,
-          _ => null,
-        }),
+      if (step case {'title': final String title}) _todo(title, step['status']),
   ],
 };
 
-/// A todo of TodoWrite's: [status] one of its own, else pending.
+/// A todo of TodoWrite's: [status] normalized (`completed`, `in_progress`,
+/// `skipped`, `failed`, else `pending`).
 Map<String, Object?> _todo(String content, Object? status) => {
   'content': content,
   'status': switch (status) {
     'in_progress' => 'in_progress',
-    'completed' => 'completed',
+    'done' || 'completed' => 'completed',
+    'skipped' || 'cancelled' || 'canceled' => 'skipped',
+    'failed' => 'failed',
     _ => 'pending',
   },
   'activeForm': content,

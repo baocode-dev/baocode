@@ -83,6 +83,16 @@ const ideSelectColorThemeKeybinding = IdeKeybinding(
 /// workbench_theme.dart).
 const _defaultDark = 'Bao Dark';
 const _defaultLight = 'Bao Light';
+const _obsidianIndigo = 'Obsidian Indigo';
+
+/// Localized display name for a bundled theme when one exists.
+String localizedColorThemeLabel(
+  IdeColorThemeEntry theme,
+  AppLocalizations l10n,
+) => switch (theme.id) {
+  _obsidianIndigo => l10n.themeObsidianIndigo,
+  _ => theme.label,
+};
 
 /// `defaultThemeDescriptions`.
 Map<String, String> _defaultThemeDescriptions(AppLocalizations l10n) => {
@@ -114,12 +124,13 @@ IdeQuickPick ideColorThemePick(
   // `toEntry`.
   IdeQuickPickItem toEntry(IdeColorThemeEntry theme) {
     final settingId = theme.id;
+    final label = localizedColorThemeLabel(theme, strings);
     final item = IdeQuickPickItem(
-      label: theme.label,
+      label: label,
       description:
           descriptions[settingId] ??
           theme.description ??
-          (theme.label == settingId ? null : settingId),
+          (label == settingId ? null : settingId),
     );
     entries[item] = settingId;
     return item;

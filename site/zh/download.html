@@ -41,7 +41,7 @@
 
 <main class="page">
   <h1>下载 BaoCode</h1>
-  <p class="meta"><span data-version>版本 2.0.12</span><span>免费开源</span></p>
+  <p class="meta"><span data-version>版本 2.0.13</span><span>免费开源</span></p>
 
   <div class="platforms" data-platforms>
     <section class="platform" data-os="macos">
@@ -70,7 +70,7 @@
     </section>
   </div>
 
-  <h2 class="plain" id="phone">手机版 <span class="beta">Beta</span></h2>
+  <h2 class="plain" id="phone"><a class="anchor" href="#phone">手机版</a> <span class="beta">Beta</span></h2>
   <p class="meta"><span data-mobile-version>版本 0.1.8</span><span>Android、iPhone 和 iPad</span></p>
   <div class="platforms" data-phones>
     <section class="platform" data-os="android">
@@ -98,7 +98,7 @@
   <p>在手机上查看并操作电脑上的智能体，经由局域网或公网直连，端到端加密。配对方法：在电脑上的 BaoCode 里打开 设置 → 手机，打开「允许手机连接」，点「显示二维码」，再用手机 App 扫码。目前是测试版，可能还有不完善的地方。<a href="/zh/mobile-privacy">隐私说明</a>。</p>
   <p>在电脑上看这一页？鼠标移到卡片上就会显示二维码，用手机扫一扫即可下载，不用数据线，也不用传文件（在手机或平板上点一下卡片同样可以）。</p>
 
-  <h2 class="plain" id="browser">浏览器扩展 <span class="beta">Beta</span></h2>
+  <h2 class="plain" id="browser"><a class="anchor" href="#browser">浏览器扩展</a> <span class="beta">Beta</span></h2>
   <p class="meta"><span data-extension-version>版本 0.1.0</span><span>Chrome、Edge、Brave、Arc</span></p>
   <div class="platforms">
     <section class="platform">
@@ -120,7 +120,7 @@
   <p>用开发者模式加载 zip：解压到一个会一直保留的文件夹（浏览器每次都从这里加载），打开 <code>chrome://extensions</code>，打开右上角的「开发者模式」，点「加载已解压的扩展程序」，选中这个文件夹。更新时把新版解压覆盖旧文件夹，再点扩展卡片上的刷新按钮。</p>
   <p>装好后，在 BaoCode 里打开 设置 → 浏览器，确认已经连上。</p>
 
-  <h2 class="plain">开始之前</h2>
+  <h2 class="plain" id="before-you-start"><a class="anchor" href="#before-you-start">开始之前</a></h2>
   <p>装了 Claude Code 的话，BaoCode 会直接运行它，沿用你的设置和登录。没装的话，BaoCode 用你添加的模型服务商运行，第一次打开时会一步步带你设置。然后打开一个文件夹，开始对话。</p>
   <p>不确定你的 Mac 是哪种？在苹果菜单里选择“关于本机”：显示“芯片”的是 Apple 芯片，显示“处理器”的是 Intel。</p>
   <p>在 Mac 上，把 BaoCode 拖进“应用程序”文件夹。它还没有经过 Apple 公证，所以第一次打开时会被 macOS 拦下：打开“系统设置”→“隐私与安全性”，点 BaoCode 旁边的“仍要打开”。只有第一次需要这样做。</p>
@@ -129,11 +129,11 @@
   <p class="hashes" data-hashes hidden>本版 SHA-256<br>x64：<code data-sha256="windows"></code><br>Arm64：<code data-sha256="windows-arm64"></code></p>
   <p>在 Linux 上，用系统的软件安装器打开 .deb，或者在下载目录里运行 <code>sudo apt install ./BaoCode-*.deb</code>。装好后应用列表里就有 BaoCode，终端里输入 <code>baocode</code> 也能打开。不确定是哪种处理器？运行 <code>uname -m</code>：<code>x86_64</code> 是 x64，<code>aarch64</code> 是 arm64。</p>
 
-  <h2 class="plain">更新</h2>
+  <h2 class="plain" id="updating"><a class="anchor" href="#updating">更新</a></h2>
   <p>BaoCode 会在后台自动更新，重启前会先询问；在 Linux 上安装时会要你输入密码。如果是它把你带到这里，说明它没法自己更新：从上面下载新版本，直接覆盖安装旧版本即可。你的设置和对话都会保留。</p>
   <p>每个版本的变化，见<a href="/zh/changelog">更新日志</a>。</p>
 
-  <h2 class="plain" id="code-signing">代码签名政策（Code signing policy）</h2>
+  <h2 class="plain" id="code-signing"><a class="anchor" href="#code-signing">代码签名政策（Code signing policy）</a></h2>
   <p>Free code signing provided by <a href="https://signpath.io/" target="_blank" rel="noopener">SignPath.io</a>, certificate by <a href="https://signpath.org/" target="_blank" rel="noopener">SignPath Foundation</a>. 团队角色与隐私声明详见<a href="/zh/code-signing">代码签名政策</a>。</p>
 
 </main>

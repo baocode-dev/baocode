@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/todo_board.dart';
 import 'package:baocode/link/chat_codec.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -15,6 +16,41 @@ void main() {
     mediaType: 'image/png',
     name: 'cat.png',
   );
+
+  test('a plan reaches the phone as the desktop reads it', () {
+    final sent = <ToolCallItem>[
+      const ToolCallItem(
+        kind: ToolKind.todo,
+        tool: 'TaskCreate',
+        target: 'Ship it',
+        input: {'subject': 'Ship it', 'description': 'not sent'},
+        output: 'Task #1 created successfully: Ship it',
+      ),
+      const ToolCallItem(
+        kind: ToolKind.todo,
+        tool: 'TaskCreate',
+        target: 'Tag it',
+        input: {'subject': 'Tag it'},
+        output: 'Task #2 created successfully: Tag it',
+      ),
+      const ToolCallItem(
+        kind: ToolKind.todo,
+        tool: 'TaskUpdate',
+        target: 'Ship it',
+        input: {'taskId': '1', 'status': 'completed'},
+        output: 'Updated task #1 status',
+      ),
+    ];
+    final received = [for (final item in sent) roundTrip(item)];
+    expect(received.last.input, {'taskId': '1', 'status': 'completed'});
+    for (final items in [sent, received]) {
+      final board = todoBoardOf(items.length, (i) => items[i], running: true)!;
+      expect(board.items, [
+        (content: 'Ship it', status: 'completed'),
+        (content: 'Tag it', status: 'pending'),
+      ]);
+    }
+  });
 
   test('a tool\'s pictures go to the phone', () {
     final made = roundTrip(

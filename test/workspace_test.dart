@@ -936,6 +936,40 @@ void main() {
     );
   });
 
+  testWidgets('opening an older 200k session does not overwrite global '
+      'context@<model> when context did not change', (tester) async {
+    final store = MemoryPreferenceStore({
+      'settings': {
+        KernelChoiceKind.model.name: 'opus',
+        KernelChoiceKind.context.name: '1m',
+        modelSettingKey(KernelChoiceKind.context, 'opus'): '1m',
+      },
+      'agents': {
+        FakeCatalog.kept.id: {
+          KernelChoiceKind.model.name: 'opus',
+          KernelChoiceKind.context.name: '200k',
+        },
+      },
+    });
+    final workspace = await pumpLoaded(tester, preferences: store);
+    final kept = workspace.threads.firstWhere(
+      (thread) => thread.record?.id == FakeCatalog.kept.id,
+    );
+    workspace.select(kept);
+    await tester.pump();
+    // Trigger an unrelated choice change on the opened 200k session.
+    kept.session.modes!.onSelected(
+      kept.session.modes!.options.firstWhere((m) => m.id == 'ask'),
+    );
+    await tester.pump();
+
+    final saved = store.preferences['settings'] as Map;
+    expect(saved[KernelChoiceKind.context.name], '1m');
+    expect(saved[modelSettingKey(KernelChoiceKind.context, 'opus')], '1m');
+    kept.session.stop();
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   testWidgets('Fast stays with its conversation, not the next agent', (
     tester,
   ) async {

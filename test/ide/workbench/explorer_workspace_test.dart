@@ -226,6 +226,85 @@ void main() {
     expect(_statusBar('main'), findsNothing);
   });
 
+  testWidgets('Source Control picks the Git repository when earlier workspace '
+      'folders are not repositories', (tester) async {
+    final docs = FakeGit(inRoot('docs'))..isRepository = false;
+    final notes = FakeGit(inRoot('notes'))..isRepository = false;
+    final api = FakeGit(inRoot('api'))
+      ..status = '## dev\x00 M main.go\x00?? new.go\x00';
+    final workspace = await pumpWorkbench(
+      tester,
+      const {
+        'docs/guide.md': '',
+        'notes/todo.txt': '',
+        'api/main.go': 'package main',
+      },
+      roots: ['docs', 'notes', 'api'],
+      project: _web,
+      gitOf: (root) {
+        if (root == inRoot('docs')) return docs.repository();
+        if (root == inRoot('notes')) return notes.repository();
+        return api.repository();
+      },
+    );
+    await tester.pumpAndSettle();
+    expect(
+      [for (final (root, _) in workspace.repositories) root],
+      [inRoot('api')],
+    );
+    expect(workspace.git?.service.root, inRoot('api'));
+    expect(_statusBar('dev'), findsOneWidget);
+
+    await chord(tester, LogicalKeyboardKey.keyG, control: true, shift: true);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('doesn\'t have a Git repository'), findsNothing);
+    expect(find.text('main.go'), findsOneWidget);
+    expect(find.text('new.go'), findsOneWidget);
+  });
+
+  testWidgets('Source Control skips non-repository folders between Git '
+      'repositories and falls back when none is a repository', (tester) async {
+    final site = FakeGit(inRoot('site'))
+      ..status = '## main\x00 M index.html\x00';
+    final notes = FakeGit(inRoot('notes'))..isRepository = false;
+    final api = FakeGit(inRoot('api'))..status = '## dev\x00 M main.go\x00';
+    final workspace = await pumpWorkbench(
+      tester,
+      const {'site/index.html': '', 'notes/todo.txt': '', 'api/main.go': ''},
+      roots: ['site', 'notes', 'api'],
+      project: _web,
+      gitOf: (root) {
+        if (root == inRoot('site')) return site.repository();
+        if (root == inRoot('notes')) return notes.repository();
+        return api.repository();
+      },
+    );
+    await tester.pumpAndSettle();
+    expect(
+      [for (final (root, _) in workspace.repositories) root],
+      [inRoot('site'), inRoot('api')],
+    );
+
+    // None of the folders is a repository: falls back to the welcome screen.
+    final noneA = FakeGit(inRoot('a'))..isRepository = false;
+    final noneB = FakeGit(inRoot('b'))..isRepository = false;
+    await pumpWorkbench(
+      tester,
+      const {'a/one.txt': '', 'b/two.txt': ''},
+      roots: ['a', 'b'],
+      project: _web,
+      gitOf: (root) =>
+          root == inRoot('a') ? noneA.repository() : noneB.repository(),
+    );
+    await tester.pumpAndSettle();
+    await chord(tester, LogicalKeyboardKey.keyG, control: true, shift: true);
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('doesn\'t have a Git repository'),
+      findsOneWidget,
+    );
+  });
+
   test('Search runs in each folder, as one search', () async {
     final searched = <String>[];
     final events = await IdeWorkbench.searchRoots(

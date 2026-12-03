@@ -164,11 +164,17 @@ class EditorGutterGlyphs {
   EditorGutterGlyphs({
     required this.style,
     required this.textScaler,
+    this.devicePixelRatio,
     required Color foreground,
     required Color activeForeground,
     required Color placeholderForeground,
   }) {
-    final strut = StrutStyle.fromTextStyle(style, forceStrutHeight: true);
+    final resolved = snappedEditorStrut(
+      style,
+      textScaler,
+      devicePixelRatio: devicePixelRatio,
+    );
+    final strut = resolved.strut;
     TextPainter shape(String text, Color color) => TextPainter(
       text: TextSpan(
         text: text,
@@ -187,10 +193,13 @@ class EditorGutterGlyphs {
       0,
       (width, painter) => math.max(width, painter.width),
     );
-    lineHeight = _digits.first.height;
+    lineHeight = devicePixelRatio != null
+        ? resolved.lineHeight
+        : _digits.first.height;
     key = (
       style,
       textScaler,
+      devicePixelRatio,
       foreground,
       activeForeground,
       placeholderForeground,
@@ -199,6 +208,7 @@ class EditorGutterGlyphs {
 
   final TextStyle style;
   final TextScaler textScaler;
+  final double? devicePixelRatio;
   late final List<TextPainter> _digits;
   late final List<TextPainter> _activeDigits;
   late final TextPainter ellipsis;
@@ -216,10 +226,14 @@ class EditorGutterGlyphs {
   }) {
     final digits = active ? _activeDigits : _digits;
     final text = '$number';
+    final snappedTop = snapToDevicePixel(top, devicePixelRatio);
     var x = right - text.length * digitWidth;
     for (var i = 0; i < text.length; i++) {
       final painter = digits[text.codeUnitAt(i) - 0x30];
-      painter.paint(canvas, Offset(x + (digitWidth - painter.width) / 2, top));
+      painter.paint(
+        canvas,
+        Offset(x + (digitWidth - painter.width) / 2, snappedTop),
+      );
       x += digitWidth;
     }
   }
@@ -793,7 +807,13 @@ class EditorTextPainter extends CustomPainter {
         );
         glyphs.ellipsis.paint(
           canvas,
-          Offset(rect.left + 4, layout.lineTop(line) - scrollTop),
+          Offset(
+            rect.left + 4,
+            snapToDevicePixel(
+              layout.lineTop(line) - scrollTop,
+              layout.devicePixelRatio,
+            ),
+          ),
         );
       }
     }
@@ -888,7 +908,10 @@ class EditorTextPainter extends CustomPainter {
       canvas,
       Offset(
         left + decoration.afterMargin,
-        row.top + (layout.lineHeight - painter.height) / 2,
+        snapToDevicePixel(
+          row.top + (layout.lineHeight - painter.height) / 2,
+          layout.devicePixelRatio,
+        ),
       ),
     );
     painter.dispose();
@@ -1195,8 +1218,12 @@ class EditorGutterPainter extends CustomPainter {
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
     final lineHeight = layout.lineHeight;
+    final pixelRatio = layout.devicePixelRatio;
     for (final line in layout.visibleLineNumbers) {
-      final top = layout.lineTop(line) - scrollTop;
+      final top = snapToDevicePixel(
+        layout.lineTop(line) - scrollTop,
+        pixelRatio,
+      );
       if (numberOf(line) case final number?) {
         // Upstream's relative current line number is left aligned.
         final relativeCurrent =
@@ -1208,7 +1235,10 @@ class EditorGutterPainter extends CustomPainter {
           relativeCurrent
               ? geometry.lineNumbersLeft + '$number'.length * glyphs.digitWidth
               : geometry.annotationsLeft,
-          top + (lineHeight - glyphs.lineHeight) / 2,
+          snapToDevicePixel(
+            top + (lineHeight - glyphs.lineHeight) / 2,
+            pixelRatio,
+          ),
           active: activeLines.contains(line),
         );
       }

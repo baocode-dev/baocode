@@ -451,6 +451,7 @@ class UsageStats {
     this.limitsState = LimitsState.idle,
     this.limitsOffBy,
     this.cache,
+    this.account,
   });
 
   final double? costUsd;
@@ -462,6 +463,10 @@ class UsageStats {
 
   /// Null until a request to the model is known.
   final PromptCache? cache;
+
+  /// Masked account identifier (e.g. `al***th@gmail.com`) whose plan usage
+  /// is shown, when known.
+  final String? account;
 }
 
 /// What the agent is busy with while nothing of it shows: waiting on its

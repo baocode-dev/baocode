@@ -451,6 +451,90 @@ void main() {
     expect(themes.colorThemeId, 'Bao Dark');
     expect(shown, isNot(contains('Bao Light')));
   });
+
+  test('Auto uses custom preferred light and dark themes while keeping fixed '
+      'theme and comments, and rolls back on broken settings.json', () async {
+    final directory = await Directory.systemTemp.createTemp('pref_themes_');
+    addTearDown(() => directory.delete(recursive: true));
+    final files = SettingsFiles(DataDirectory(directory.path));
+    addTearDown(files.dispose);
+    final workspace = Workspace(preferences: MemoryPreferenceStore());
+    addTearDown(workspace.dispose);
+    await workspace.load();
+    await files.settings.writeText(
+      '// keep comment\n{\n  "workbench.colorTheme": "Kimbie Dark",\n}\n',
+    );
+    final storage = ColorThemeSettings(
+      settings: files.settings,
+      state: workspace,
+    );
+    addTearDown(storage.dispose);
+    final themes = WorkbenchThemeService()
+      ..restore(
+        setting: storage.colorThemeSetting,
+        autoDetectColorScheme: storage.autoDetectColorScheme,
+        preferredLightColorTheme: storage.preferredLightColorTheme,
+        preferredDarkColorTheme: storage.preferredDarkColorTheme,
+        brightness: Brightness.dark,
+      )
+      ..storage = storage;
+    storage.follow(themes);
+    addTearDown(themes.dispose);
+    await themes.initialize();
+
+    await themes.setColorTheme(IdeColorThemeController.autoId);
+    expect(themes.colorTheme.settingsId, 'Bao Dark');
+
+    // Night uses Dark Modern; day stays Bao Light.
+    await themes.setPreferredDarkColorTheme('Dark Modern');
+    expect(themes.preferredDarkColorTheme, 'Dark Modern');
+    expect(themes.preferredLightColorTheme, 'Bao Light');
+    expect(themes.colorTheme.settingsId, 'Dark Modern');
+    expect(files.settings['workbench.colorTheme'], 'Kimbie Dark');
+    expect(files.settings['workbench.preferredDarkColorTheme'], 'Dark Modern');
+    expect(await files.settings.readText(), contains('// keep comment'));
+
+    await themes.setPlatformBrightness(Brightness.light);
+    expect(themes.colorTheme.settingsId, 'Bao Light');
+    await themes.setPlatformBrightness(Brightness.dark);
+    expect(themes.colorTheme.settingsId, 'Dark Modern');
+
+    // Manual edit to settings.json updates preferred light theme live.
+    await files.settings.update(
+      ColorThemeSettings.preferredLightKey,
+      'Solarized Light',
+    );
+    await themes.setPlatformBrightness(Brightness.light);
+    expect(themes.preferredLightColorTheme, 'Solarized Light');
+    expect(themes.colorTheme.settingsId, 'Solarized Light');
+
+    // Broken settings.json rejects writes without corrupting in-memory pref.
+    await files.settings.writeText('{');
+    await expectLater(
+      themes.setPreferredDarkColorTheme('Bao Dark'),
+      throwsA(isA<JsoncFileException>()),
+    );
+    expect(themes.preferredDarkColorTheme, 'Dark Modern');
+  });
+
+  test(
+    'Auto falls back safely when a saved preferred theme is missing',
+    () async {
+      final themes = WorkbenchThemeService()
+        ..restore(
+          setting: 'Bao Dark',
+          autoDetectColorScheme: true,
+          preferredLightColorTheme: 'Missing Light Theme',
+          preferredDarkColorTheme: 'Missing Dark Theme',
+          brightness: Brightness.dark,
+        );
+      addTearDown(themes.dispose);
+      await themes.initialize();
+      expect(themes.colorTheme.settingsId, 'Bao Dark');
+      await themes.setPlatformBrightness(Brightness.light);
+      expect(themes.colorTheme.settingsId, 'Bao Light');
+    },
+  );
 }
 
 class _DelayedStore extends MemoryPreferenceStore {

@@ -10,6 +10,7 @@ import '../../ide/ide_quick_input.dart' show IdeKeycap;
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
+import '../../theme/pixel_snapped_text_scaler.dart';
 import '../../theme/workbench_theme.dart' show WorkbenchThemeScope, themeColors;
 import '../../workspace/editor_launcher.dart';
 import '../selection/chat_selection.dart' show ChatUnselectable;
@@ -215,19 +216,28 @@ class _MarkdownViewState extends State<MarkdownView> {
 
   @override
   Widget build(BuildContext context) {
+    final snapRatio = PixelSnappedTextScaler.ratioFrom(
+      MediaQuery.textScalerOf(context),
+    );
     final from = (
       widget.data,
       widget.style,
       themeColors,
       WorkbenchThemeScope.restyles,
+      snapRatio,
     );
     if (_built case final built? when from == _builtFrom) return built;
     _builtFrom = from;
-    return _built = _build(context);
+    return _built = _build(context, snapRatio);
   }
 
-  Widget _build(BuildContext context) {
-    final from = (widget.style, themeColors, WorkbenchThemeScope.restyles);
+  Widget _build(BuildContext context, double? snapRatio) {
+    final from = (
+      widget.style,
+      themeColors,
+      WorkbenchThemeScope.restyles,
+      snapRatio,
+    );
     if (from != _segmentsFrom) _segments = const [];
     _segmentsFrom = from;
     final old = _segments;
@@ -701,9 +711,11 @@ class MarkdownBlocks extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scaler = MediaQuery.textScalerOf(context);
+    final snappedStyle = PixelSnappedTextScaler.snapLineHeight(style, scaler);
     final children = <Widget>[];
     for (final node in nodes) {
-      final block = _block(node, style, options);
+      final block = _block(node, snappedStyle, options, scaler);
       if (block == null) continue;
       if (children.isNotEmpty) children.add(SizedBox(height: _gap(node)));
       children.add(block);
@@ -718,7 +730,12 @@ class MarkdownBlocks extends StatelessWidget {
   double _gap(md.Node node) => _gapBefore(node, options);
 }
 
-Widget? _block(md.Node node, TextStyle style, MarkdownOptions options) {
+Widget? _block(
+  md.Node node,
+  TextStyle style,
+  MarkdownOptions options,
+  TextScaler scaler,
+) {
   if (node is md.Text) {
     if (node.text.trim().isEmpty || isHtmlComment(node.text)) return null;
     return Text.rich(TextSpan(style: style, text: node.text));
@@ -733,19 +750,19 @@ Widget? _block(md.Node node, TextStyle style, MarkdownOptions options) {
       );
     case 'h1' || 'h2' || 'h3' || 'h4' || 'h5' || 'h6':
       final level = int.parse(node.tag.substring(1));
+      final headingStyle = PixelSnappedTextScaler.snapLineHeight(
+        style.copyWith(
+          color: AppColors.textPrimary,
+          fontSize: options.headingSizes[level - 1],
+          fontWeight: FontWeight.w600,
+          height: 1.4,
+        ),
+        scaler,
+      );
       final heading = Padding(
         padding: const EdgeInsets.only(top: 2),
         child: InlineCodeText(
-          _inlines(
-            node.children ?? const [],
-            style.copyWith(
-              color: AppColors.textPrimary,
-              fontSize: options.headingSizes[level - 1],
-              fontWeight: FontWeight.w600,
-              height: 1.4,
-            ),
-            options,
-          ),
+          _inlines(node.children ?? const [], headingStyle, options),
         ),
       );
       if (!options.headingRules || level > 2) return heading;
@@ -831,6 +848,7 @@ class _List extends StatelessWidget {
       for (final child in node.children ?? const <md.Node>[])
         if (child is md.Element && child.tag == 'li') child,
     ];
+    final scaler = MediaQuery.textScalerOf(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -845,7 +863,7 @@ class _List extends StatelessWidget {
                   width: _isTask(item) ? 22 : (ordered ? 24 : 18),
                   child: _marker(item, ordered ? '${start + i}.' : '•'),
                 ),
-                Expanded(child: _itemBody(item)),
+                Expanded(child: _itemBody(item, scaler)),
               ],
             ),
           ),
@@ -908,7 +926,7 @@ class _List extends StatelessWidget {
 
   /// An item's text and blocks: a tight item's text is inline children, a
   /// loose one's is paragraphs.
-  Widget _itemBody(md.Element item) {
+  Widget _itemBody(md.Element item, TextScaler scaler) {
     final children = [
       for (final child in item.children ?? const <md.Node>[])
         if (!(child is md.Element && child.tag == 'input')) child,
@@ -942,7 +960,7 @@ class _List extends StatelessWidget {
         continue;
       }
       flush();
-      final block = _block(child, style, options);
+      final block = _block(child, style, options, scaler);
       if (block != null) blocks.add(block);
     }
     flush();

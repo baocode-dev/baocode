@@ -36,7 +36,8 @@ import '../antigravity/agy_runtime.dart'
         AgyRuntime,
         agyLocalBrainDir,
         agyLocalQuotaUpdates,
-        isAgySignInRequired;
+        isAgySignInRequired,
+        maskEmail;
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
 import '../kernel_event.dart';
@@ -219,6 +220,11 @@ class ClaudeCodeKernel
     if (_model case final model? when !_pickedFast.containsKey(model)) {
       _pickedFast[model] = settings[KernelChoiceKind.fast.name] == 'fast';
     }
+    if ((_context.resume, _model) case (null, final model?)) {
+      if (_pickedWindows[_baseOf(model)] case final window?) {
+        _window = window;
+      }
+    }
     // A provider's model goes by what was picked for it, else its own
     // (#914): a session resumed on one, on the context it had; a new one
     // not on the context another model was last on. Antigravity ACP manages
@@ -365,6 +371,11 @@ class ClaudeCodeKernel
 
   String? _turn;
   bool _turnUnprompted = false;
+  String? _turnContinuesId;
+  String? _lastPromptTurnId;
+  Duration? _lastPromptWorked;
+  TurnUsage? _lastPromptUsage;
+  bool _pendingTaskNotification = false;
 
   /// When [_turn] began, to time it if the CLI does not.
   DateTime? _turnStarted;
@@ -455,12 +466,43 @@ class ClaudeCodeKernel
   }
 
   /// The models [modelCache] kept, as the CLI listed them.
-  static List<_ModelInfo> _keptModels() => [
-    for (final raw
-        in _modelCache?.get<List<Object?>>(modelCacheKey) ?? const [])
-      if (raw is Map && raw['value'] is String)
-        _ModelInfo.from(raw.cast<String, Object?>()),
-  ];
+  static List<_ModelInfo> _keptModels() {
+    final raw = [
+      for (final entry
+          in _modelCache?.get<List<Object?>>(modelCacheKey) ?? const [])
+        if (entry is Map && entry['value'] is String)
+          entry.cast<Object?, Object?>(),
+    ];
+    return [
+      for (final entry in _withoutDuplicateCustomModels(raw))
+        _ModelInfo.from(entry.cast<String, Object?>()),
+    ];
+  }
+
+  static bool _isSyntheticCustom(Map<Object?, Object?> raw) =>
+      raw['description'] == 'Custom model' &&
+      raw['value'] is String &&
+      !_isLong(raw['value'] as String);
+
+  /// Drops synthetic `Custom model` fallback entries appended by the CLI for an
+  /// unrecognized bare `--model` flag when a real entry (e.g. `[1m]`) with the
+  /// same base ID is already present.
+  static List<Map<Object?, Object?>> _withoutDuplicateCustomModels(
+    List<Map<Object?, Object?>> models,
+  ) {
+    final realBases = {
+      for (final raw in models)
+        if (!_isSyntheticCustom(raw) && raw['value'] is String)
+          _baseOf(raw['value'] as String),
+    };
+    return [
+      for (final raw in models)
+        if (!(_isSyntheticCustom(raw) &&
+            raw['value'] is String &&
+            realBases.contains(_baseOf(raw['value'] as String))))
+          raw,
+    ];
+  }
 
   /// Keeps [models] (the CLI's own, as listed) in [modelCache], when they
   /// changed.
@@ -690,7 +732,7 @@ class ClaudeCodeKernel
           fast: _pickedFast[_model] ?? false,
         ),
         null when parseModelRef(_model) != null => null,
-        null => _model,
+        null => _launchModel,
       },
       effort: effort,
       window: _autocompact,
@@ -878,7 +920,6 @@ class ClaudeCodeKernel
             .catchError((_) => const <String, Object?>{});
       }
       _syncContextWindow();
-      unawaited(_refreshContext(completed: _onAgy));
     } on ClaudeUnavailable catch (error) {
       _fail(
         error.message,
@@ -1268,15 +1309,40 @@ class ClaudeCodeKernel
     );
   }
 
-  void _beginTurn(String id, {bool unprompted = false}) {
+  void _beginTurn(
+    String id, {
+    bool unprompted = false,
+    String? continuesTurnId,
+  }) {
     _turn = id;
     _turnUnprompted = unprompted;
+    _turnContinuesId = continuesTurnId;
+    _pendingTaskNotification = false;
+    if (!unprompted) {
+      _lastPromptTurnId = id;
+      _lastPromptWorked = null;
+      _lastPromptUsage = null;
+    }
     _limitHit(null);
     _turnStarted = DateTime.now();
     _usage?.requested();
     _translator.turnId = id;
-    emit(TurnStarted(nextSeq, id, unprompted: unprompted));
+    emit(
+      TurnStarted(
+        nextSeq,
+        id,
+        unprompted: unprompted,
+        continuesTurnId: continuesTurnId,
+      ),
+    );
     _translator.begin();
+  }
+
+  void _clearLastPrompt() {
+    _lastPromptTurnId = null;
+    _lastPromptWorked = null;
+    _lastPromptUsage = null;
+    _pendingTaskNotification = false;
   }
 
   void _endTurn({
@@ -1287,8 +1353,11 @@ class ClaudeCodeKernel
     final turn = _turn;
     if (turn == null) return;
     final unprompted = _turnUnprompted;
+    final continuesTurnId = _turnContinuesId;
     _turn = null;
     _turnUnprompted = false;
+    _turnContinuesId = null;
+    _pendingTaskNotification = false;
     if (interrupted) _cancelSdkCalls();
     worked ??= switch (_turnStarted) {
       final started? => DateTime.now().difference(started),
@@ -1321,14 +1390,35 @@ class ClaudeCodeKernel
     _permissions.clear();
     // Stopped too: its work folds all the same (the session file tells it
     // was stopped). Unprompted turns have no prompt uuid in the session file,
-    // so key them by the final assistant message's uuid instead.
+    // so key them by the final assistant message's uuid instead — unless they
+    // continue an earlier user prompt after a background task_notification.
     if (worked != null) {
-      final statsKey = unprompted
-          ? (_translator.lastReplyEventId ?? turn)
-          : turn;
-      if ((_turnStats, _sessionId) case (final stats?, final session?)) {
-        stats.write(session, statsKey, (worked: worked, usage: usage));
+      if (continuesTurnId != null) {
+        final combinedWorked = (_lastPromptWorked ?? Duration.zero) + worked;
+        final combinedUsage = TurnUsage.merge(_lastPromptUsage, usage);
+        _lastPromptWorked = combinedWorked;
+        _lastPromptUsage = combinedUsage;
+        if ((_turnStats, _sessionId) case (final stats?, final session?)) {
+          stats.write(session, continuesTurnId, (
+            worked: combinedWorked,
+            usage: combinedUsage,
+          ));
+        }
+      } else {
+        if (!unprompted) {
+          _lastPromptWorked = worked;
+          _lastPromptUsage = usage;
+        }
+        final statsKey = unprompted
+            ? (_translator.lastReplyEventId ?? turn)
+            : turn;
+        if ((_turnStats, _sessionId) case (final stats?, final session?)) {
+          stats.write(session, statsKey, (worked: worked, usage: usage));
+        }
       }
+    }
+    if (interrupted && (!unprompted || continuesTurnId != null)) {
+      _clearLastPrompt();
     }
     emit(
       TurnEnded(
@@ -1544,6 +1634,7 @@ class ClaudeCodeKernel
           }
           final at = _turnKernels.indexWhere((t) => t.promptId == itemId);
           if (at >= 0) _turnKernels.removeRange(at, _turnKernels.length);
+          _clearLastPrompt();
           emit(Rewound(nextSeq, itemId: itemId, index: index));
           emit(
             ItemRemoved(nextSeq, ClaudeTranslator.kernelSwitchItemId(itemId)),
@@ -2162,7 +2253,12 @@ class ClaudeCodeKernel
         // It is at work all the same: shown, and stopped, as any turn.
         if (message['status'] == 'requesting' && _turn == null) {
           _scheduled.woke();
-          _beginTurn('${message['uuid'] ?? 'own:$nextSeq'}', unprompted: true);
+          final continues = _pendingTaskNotification ? _lastPromptTurnId : null;
+          _beginTurn(
+            '${message['uuid'] ?? 'own:$nextSeq'}',
+            unprompted: true,
+            continuesTurnId: continues,
+          );
         }
         _translator.translate(message);
       case 'system' when message['subtype'] == 'compact_boundary':
@@ -2250,11 +2346,54 @@ class ClaudeCodeKernel
         _result(message);
       case 'rate_limit_event':
         _rateLimits(message['rate_limit_info']);
+      case 'system' when message['subtype'] == 'task_notification':
+        if (_turn == null) _pendingTaskNotification = true;
+        _translator.translate(message);
       case 'command_lifecycle':
         _lifecycle(message);
       default:
+        if (message['type'] == 'user' &&
+            message['parent_tool_use_id'] == null) {
+          if (_isUserTrigger(
+            message,
+            'task-notification',
+            '<task-notification>',
+          )) {
+            if (_turn == null) _pendingTaskNotification = true;
+          } else if (_isUserTrigger(
+            message,
+            'teammate-message',
+            '<teammate-message',
+          )) {
+            _pendingTaskNotification = false;
+          }
+        }
         _translator.translate(message);
     }
+  }
+
+  static bool _isUserTrigger(
+    Map<String, Object?> message,
+    String originKind,
+    String prefix,
+  ) {
+    final origin = message['origin'];
+    if (origin is Map && origin['kind'] == originKind) return true;
+    final body = message['message'];
+    if (body is! Map) return false;
+    final content = body['content'];
+    if (content is String) return content.trimLeft().startsWith(prefix);
+    if (content is List) {
+      for (final block in content) {
+        if (block is Map &&
+            block['type'] == 'text' &&
+            block['text'] is String &&
+            (block['text'] as String).trimLeft().startsWith(prefix)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   void _controlRequest(Map<String, Object?> message) {
@@ -2491,10 +2630,14 @@ class ClaudeCodeKernel
                 ? error
                 : '$error\n\n$hint';
           }
-        } else if (builtinLogin && host != null && _notLoggedIn(error)) {
+        } else if (builtinLogin &&
+            host != null &&
+            !_isPermissionError(message) &&
+            _notLoggedIn(error)) {
           // On a host over SSH running Claude Code's built-in login: explain
           // why it may appear logged out (e.g. locked macOS keychain) and how
-          // to fix it. Never attach this to Antigravity or custom upstreams.
+          // to fix it. Never attach this to Antigravity, custom upstreams, or
+          // authenticated 403 permission denials (e.g. org-disabled OAuth).
           noticeText = '$error\n\n${remoteLoginHint(host)}';
         } else {
           noticeText = error;
@@ -2843,6 +2986,14 @@ class ClaudeCodeKernel
   List<RateLimitWindow> get accountLimits =>
       _onAgy ? _currentAgyLimits : _limits;
 
+  @override
+  String? get usageAccount {
+    if (!_onAgy) return null;
+    final raw = AgyRuntime.local.signedInAccount?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    return maskEmail(raw);
+  }
+
   // The account's usage, asked for (as `/usage` does): no more than once in
   // [_usageFresh], and one request at a time for all sessions.
   static Future<void>? _fetchingUsage;
@@ -3032,6 +3183,7 @@ class ClaudeCodeKernel
         limits: _onAgy ? _currentAgyLimits : _limits,
         limitsState: _onAgy ? _agyLimitsState : _limitsState,
         limitsOffBy: _onAgy ? null : _limitsOffBy,
+        account: usageAccount,
         cache: switch (_requests[_lastRequest]) {
           final last? when _cachingModels.contains(_lastModel) => PromptCache(
             last: last,
@@ -3333,9 +3485,20 @@ class ClaudeCodeKernel
     }
   }
 
-  /// Whether [text] says Claude Code is not logged in.
+  /// Whether a `result` error message is an authenticated permission denial
+  /// (e.g. HTTP 403 `oauth_not_allowed_for_organization`), not a missing login.
+  static bool _isPermissionError(Map<String, Object?> message) =>
+      message['api_error_type'] == 'permission_error' ||
+      message['api_error_code'] == 'oauth_not_allowed_for_organization';
+
+  /// Whether [text] says Claude Code is not logged in (excluding authenticated
+  /// organization-policy denials that mention "API key" as an alternative).
   static bool _notLoggedIn(String text) {
     final lower = text.toLowerCase();
+    if (lower.contains('disabled claude subscription access') ||
+        lower.contains('oauth_not_allowed_for_organization')) {
+      return false;
+    }
     return lower.contains('login') ||
         lower.contains('api key') ||
         lower.contains('authenticat');
@@ -3750,10 +3913,10 @@ class ClaudeCodeKernel
     if (_planName(response['account']) case final plan?) {
       _usage?.providerName = plan;
     }
-    final listed = [
+    final listed = _withoutDuplicateCustomModels([
       for (final raw in response['models'] as List? ?? const [])
         if (raw is Map) raw.cast<Object?, Object?>(),
-    ];
+    ]);
     if (own) _keepModels(listed);
     _catalog = _lastCatalog = _catalog.copyWith(
       commands: _commandsFrom(response['commands']),
@@ -3798,9 +3961,25 @@ class ClaudeCodeKernel
       ? _contextWindow
       : _autocompact ?? (_onAgy ? 0 : 200000);
 
+  /// Resolves `_model` to its `[1m]` CLI value when only long-context variants
+  /// exist in the catalog, avoiding a bare-ID launch that causes the CLI to
+  /// append a duplicate `Custom model` entry.
+  String? get _launchModel {
+    final model = _model;
+    if (model == null) return null;
+    final variants = _models[_baseOf(model)];
+    if (variants == null || variants.any((v) => !v.long)) return model;
+    return variants.first.value;
+  }
+
   _ModelInfo? get _currentModel {
     final models = _catalog.models;
-    return models.where((m) => m.value == (_model ?? 'default')).firstOrNull ??
+    final target = _model ?? 'default';
+    return models.where((m) => m.value == target).firstOrNull ??
+        _variantFor(
+          _baseOf(target),
+          long: (_window ?? 0) > _windows['200k']!,
+        ) ??
         models.where((m) => m.resolved == _reportedModel).firstOrNull ??
         models.firstOrNull;
   }
@@ -4340,13 +4519,10 @@ class ClaudeCodeKernel
         if (provider.protocolOf(info) == ProviderProtocol.agy) return null;
         return '${_windowFor(info)}';
       }
-      // Shown as picked until the process restarts with it, as the next
-      // message is sent.
-      final window = _window != _launchedWindow
-          ? _window
-          : _contextReported
-          ? _contextWindow
-          : _launchedWindow;
+      // Keeps the user's pick instead of letting a transient CLI report
+      // overwrite it; falls back to what the CLI reports when none was picked.
+      final window =
+          _window ?? (_contextReported ? _contextWindow : _launchedWindow);
       return _windows.entries
           .where((entry) => entry.value == window)
           .firstOrNull

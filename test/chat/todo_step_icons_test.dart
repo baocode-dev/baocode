@@ -19,71 +19,6 @@ void main() {
   });
 
   testWidgets(
-    'latest todo renders as unified numbered TodoStepCard and toggles cleanly',
-    (tester) async {
-      final todos = [
-        {
-          'content': 'Inspect PR 1440 and translator code',
-          'status': 'completed',
-        },
-        {
-          'content': 'Implement fix in translator and proxy',
-          'status': 'completed',
-        },
-        {'content': 'Run related tests and format', 'status': 'in_progress'},
-        {'content': 'Push PR and explain rationale', 'status': 'pending'},
-      ];
-
-      var expanded = true;
-      await tester.pumpWidget(
-        StatefulBuilder(
-          builder: (context, setState) => MaterialApp(
-            theme: buildAppTheme(),
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            locale: const Locale('zh'),
-            home: Scaffold(
-              body: ToolCallRow(
-                kind: ToolKind.todo,
-                tool: 'TodoWrite',
-                target: 'Run related tests and format',
-                input: {'todos': todos},
-                output: 'Todos updated',
-                expanded: expanded,
-                latestTodo: true,
-                onToggle: () => setState(() => expanded = !expanded),
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.byType(TodoStepCard), findsOneWidget);
-      expect(find.byType(TodoProgressRing), findsOneWidget);
-      expect(find.text('2/4'), findsOneWidget);
-      expect(find.text('01'), findsOneWidget);
-      expect(find.text('02'), findsOneWidget);
-      expect(find.text('03'), findsOneWidget);
-      expect(find.text('04'), findsOneWidget);
-      expect(find.text('Inspect PR 1440 and translator code'), findsOneWidget);
-      expect(find.text('Push PR and explain rationale'), findsOneWidget);
-
-      // Tap card header to collapse.
-      await tester.tap(find.text('2/4'));
-      await tester.pumpAndSettle();
-      expect(find.text('01'), findsNothing);
-      expect(find.text('Push PR and explain rationale'), findsNothing);
-      expect(find.text('Run related tests and format'), findsOneWidget);
-
-      // Tap again to expand back.
-      await tester.tap(find.text('2/4'));
-      await tester.pumpAndSettle();
-      expect(find.text('04'), findsOneWidget);
-    },
-  );
-
-  testWidgets(
     'historical todo renders as ultra-light TodoMilestoneRow without prefix '
     'and expands to numbered snapshot on tap',
     (tester) async {
@@ -109,7 +44,6 @@ void main() {
                 input: {'todos': todos},
                 output: 'Todos updated',
                 expanded: expanded,
-                latestTodo: false,
                 historicalTodo: true,
                 onToggle: () => setState(() => expanded = !expanded),
               ),
@@ -119,7 +53,6 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byType(TodoStepCard), findsNothing);
       expect(find.byType(TodoMilestoneRow), findsOneWidget);
       expect(find.textContaining('待办', findRichText: true), findsNothing);
       expect(find.text('run related tests'), findsOneWidget);
@@ -134,17 +67,14 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(TodoNumberedList), findsOneWidget);
-      expect(find.text('01'), findsOneWidget);
-      expect(find.text('02'), findsOneWidget);
-      expect(find.text('03'), findsOneWidget);
+      // A mark and a line each: no numbers.
+      expect(find.text('01'), findsNothing);
       expect(find.text('修复行内代码'), findsOneWidget);
     },
   );
 
-  testWidgets('standalone non-latest todo keeps StepHeader with progress ring '
-      'and expands to numbered list without header height shift', (
-    tester,
-  ) async {
+  testWidgets('a todo step keeps StepHeader with progress ring '
+      'and expands to its list without header height shift', (tester) async {
     final todos = [
       {'content': '修复行内代码', 'status': 'completed'},
       {'content': 'run related tests', 'status': 'in_progress'},
@@ -164,7 +94,6 @@ void main() {
           input: {'todos': todos},
           output: 'Todos updated',
           expanded: expanded,
-          latestTodo: false,
           onToggle: () {},
         ),
       ),
@@ -173,7 +102,6 @@ void main() {
     await tester.pumpWidget(buildRow(expanded: false));
     await tester.pumpAndSettle();
 
-    expect(find.byType(TodoStepCard), findsNothing);
     expect(find.byType(StepHeader), findsOneWidget);
     expect(find.byType(TodoProgressRing), findsOneWidget);
     expect(find.textContaining('待办 1/3', findRichText: true), findsOneWidget);
@@ -187,9 +115,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(TodoNumberedList), findsOneWidget);
-    expect(find.text('01'), findsOneWidget);
-    expect(find.text('02'), findsOneWidget);
-    expect(find.text('03'), findsOneWidget);
+    expect(find.text('01'), findsNothing);
     expect(find.text('修复行内代码'), findsOneWidget);
     expect(
       tester.getSize(find.byType(StepHeader)).height,
@@ -210,19 +136,17 @@ void main() {
             kind: ToolKind.todo,
             tool: 'TaskCreate',
             target: 'Ship release',
-            latestTodo: true,
           ),
         ),
       ),
     );
 
-    expect(find.byType(TodoStepCard), findsNothing);
     expect(find.byType(TodoProgressRing), findsNothing);
     expect(find.byIcon(Icons.checklist_rounded), findsOneWidget);
   });
 
-  test('StepFolds keeps only the latest todo per turn visible and hides '
-      'earlier snapshots in the same turn', () {
+  test('StepFolds shows the latest todo per turn as a step and the '
+      'earlier snapshots in the same turn as light milestones', () {
     ToolCallItem makeTodo(int done) => ToolCallItem(
       kind: ToolKind.todo,
       tool: 'TodoWrite',
@@ -255,15 +179,17 @@ void main() {
     ];
 
     final folds = StepFolds.of(items.length, (i) => items[i], live: true);
-    expect(folds.isLatestTodo(2), isFalse);
-    expect(folds.isLatestTodo(4), isTrue);
-    expect(folds.isLatestTodo(6), isFalse);
-    expect(folds.isLatestTodo(9), isTrue);
-
     expect(folds.isSupersededTodo(2), isTrue);
     expect(folds.isSupersededTodo(4), isFalse);
     expect(folds.isSupersededTodo(6), isTrue);
     expect(folds.isSupersededTodo(9), isFalse);
+    expect(folds.isLiveTodo(4), isFalse);
+    expect(folds.isLiveTodo(6), isFalse);
+    expect(folds.isLiveTodo(9), isTrue);
+    expect(
+      StepFolds.of(items.length, (i) => items[i], live: false).isLiveTodo(9),
+      isFalse,
+    );
     expect(folds.rowAt(2, items[2], (_) => false).item, isTrue);
     expect(folds.rowAt(4, items[4], (_) => false).item, isTrue);
     expect(folds.rowAt(6, items[6], (_) => false).item, isTrue);
@@ -285,14 +211,107 @@ void main() {
       input: {
         'todos': [
           {'content': 'Fix bug', 'status': 'completed'},
+          {'content': 'Skip bench', 'status': 'skipped'},
           {'content': 'Run tests', 'status': 'in_progress'},
+          {'content': 'Lint', 'status': 'failed'},
         ],
       },
     );
     final decoded = ChatCodec.decode(ChatCodec.encode(item)) as ToolCallItem;
     expect(todoItems(decoded.tool, decoded.input, decoded.output), const [
       (content: 'Fix bug', status: 'completed'),
+      (content: 'Skip bench', status: 'skipped'),
       (content: 'Run tests', status: 'in_progress'),
+      (content: 'Lint', status: 'failed'),
     ]);
+  });
+
+  test('todoStep counts skipped as resolved and names failed when target is '
+      'empty', () {
+    final allSettled = todoStep('TodoWrite', const {
+      'todos': [
+        {'content': 'A', 'status': 'completed'},
+        {'content': 'B', 'status': 'skipped'},
+      ],
+    }, '')!;
+    expect(allSettled.verb, 'Todos 2/2');
+    expect(allSettled.object, 'All done');
+
+    final failedStep = todoStep('TodoWrite', const {
+      'todos': [
+        {'content': 'A', 'status': 'completed'},
+        {'content': 'B', 'status': 'failed'},
+      ],
+    }, '')!;
+    expect(failedStep.verb, 'Todos 1/2');
+    expect(failedStep.object, 'B');
+  });
+
+  testWidgets('in-stream todo ring spins while live and unfinished, and stops '
+      'when done or no longer live', (tester) async {
+    Widget row({
+      required bool live,
+      required List<Map<String, String>> todos,
+    }) => MaterialApp(
+      theme: buildAppTheme(),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Scaffold(
+        body: ToolCallRow(
+          kind: ToolKind.todo,
+          tool: 'TodoWrite',
+          target: 'Run tests',
+          input: {'todos': todos},
+          liveTodo: live,
+        ),
+      ),
+    );
+
+    final turning = find.descendant(
+      of: find.byType(TodoProgressRing),
+      matching: find.byType(Transform),
+    );
+    double angle() =>
+        tester.widget<Transform>(turning.first).transform.storage[1];
+
+    await tester.pumpWidget(
+      row(
+        live: true,
+        todos: const [
+          {'content': 'Fix bug', 'status': 'completed'},
+          {'content': 'Run tests', 'status': 'in_progress'},
+        ],
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    final before = angle();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(angle(), isNot(before));
+
+    // Turn ends: stops spinning.
+    await tester.pumpWidget(
+      row(
+        live: false,
+        todos: const [
+          {'content': 'Fix bug', 'status': 'completed'},
+          {'content': 'Run tests', 'status': 'in_progress'},
+        ],
+      ),
+    );
+    await tester.pump();
+    expect(turning, findsNothing);
+
+    // Still live, but all resolved: stops spinning.
+    await tester.pumpWidget(
+      row(
+        live: true,
+        todos: const [
+          {'content': 'Fix bug', 'status': 'completed'},
+          {'content': 'Run tests', 'status': 'skipped'},
+        ],
+      ),
+    );
+    await tester.pump();
+    expect(turning, findsNothing);
   });
 }

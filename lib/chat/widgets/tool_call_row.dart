@@ -12,6 +12,7 @@ import '../floating/hover_tooltip.dart';
 import '../side_panel/file_link.dart';
 import '../side_panel/file_link_menu.dart';
 import '../side_panel/file_open.dart';
+import '../todo_board.dart' show isTodoResolved;
 import 'content_image.dart';
 import 'hover_builder.dart';
 import 'step_header.dart';
@@ -23,7 +24,6 @@ export 'todo_step_icons.dart'
         TodoMilestoneRow,
         TodoNumberedList,
         TodoProgressRing,
-        TodoStepCard,
         TodoStepLeading,
         todoInitial;
 
@@ -65,8 +65,8 @@ class ToolCallRow extends StatelessWidget {
     this.images = const [],
     this.imageFiles = const [],
     this.expanded = false,
-    this.latestTodo = false,
     this.historicalTodo = false,
+    this.liveTodo = false,
     this.onToggle,
     this.onSetGoal,
   });
@@ -97,14 +97,15 @@ class ToolCallRow extends StatelessWidget {
       : chatImagesOf(images, imageFilesOf(kind, path, imageFiles));
   final bool expanded;
 
-  /// Whether this is the latest todo-list call of its turn: renders as the
-  /// unified numbered task card ([TodoStepCard]).
-  final bool latestTodo;
-
   /// Whether this is an earlier todo-list snapshot superseded by a newer one
   /// in the same turn: renders as an ultra-light [TodoMilestoneRow] without
-  /// the `Todos x/y` prefix.
+  /// the `Todos x/y` prefix. The latest is a step like any other: the plan
+  /// itself is docked over the composer (see `TodoDock`).
   final bool historicalTodo;
+
+  /// Whether this is the latest todo-list call of a live turn (spins its ring
+  /// while items remain).
+  final bool liveTodo;
   final VoidCallback? onToggle;
 
   /// Sets a proposed goal ([ToolKind.goal]; its condition the output).
@@ -178,14 +179,6 @@ class ToolCallRow extends StatelessWidget {
   Widget build(BuildContext context) {
     if (kind == ToolKind.todo) {
       if (_todos case final todos?) {
-        if (latestTodo) {
-          return TodoStepCard(
-            todos: todos,
-            expanded: expanded,
-            target: target,
-            onToggle: onToggle,
-          );
-        }
         if (historicalTodo) {
           return TodoMilestoneRow(
             todos: todos,
@@ -284,7 +277,11 @@ class ToolCallRow extends StatelessWidget {
               colorFilter: ColorFilter.mode(_amber, BlendMode.srcIn),
             ),
             ToolKind.goal => Icon(Icons.flag_outlined, size: 15, color: _amber),
-            ToolKind.todo => TodoStepLeading(todos: _todos, expanded: expanded),
+            ToolKind.todo => TodoStepLeading(
+              todos: _todos,
+              expanded: expanded,
+              live: liveTodo || _running,
+            ),
             ToolKind.web => webSearchGlobe(),
             // Claude Code's ToolSearch loads tools' definitions, MCP tools'
             // mostly: it wears their mark too.
@@ -535,13 +532,22 @@ final _taskLine = RegExp(r'^#\S+ \[(\w+)\] (.+)$');
 }) {
   final s = l10n ?? englishLocalizations;
   final todos = todoItems(tool, input, output);
-  final done = todos?.where((todo) => todo.status == 'completed').length;
+  final done = todos?.where((todo) => isTodoResolved(todo.status)).length;
   switch (tool) {
     case 'TodoWrite':
       if (todos == null || todos.isEmpty) return null;
+      final object = target.isNotEmpty
+          ? target
+          : done == todos.length
+          ? s.todoAllDone
+          : todos
+                    .where((todo) => todo.status == 'failed')
+                    .firstOrNull
+                    ?.content ??
+                '';
       return (
         verb: s.todoCount(done!, todos.length),
-        object: target.isEmpty && done == todos.length ? s.todoAllDone : target,
+        object: object,
         detail: null,
       );
     // Read: what is in progress, and how far the list is.

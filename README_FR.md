@@ -35,7 +35,7 @@ Pas d'Electron, pas de reflow du DOM. BaoCode est une application native qui des
 | Lancement | ≈ 0,18 s | ≈ 2–3 s | ≈ 2–3 s |
 | Mémoire, une fenêtre au repos | ≈ 120 Mo | ≈ 970 Mo | ≈ 1,9 Go |
 | Processus, une fenêtre | 2 | 8 | 13 |
-| Taille du téléchargement, Windows | ≈ 16 Mo | ≈ 244 Mo | ≈ 214 Mo |
+| Taille du téléchargement, Windows | ≈ 26 Mo | ≈ 244 Mo | ≈ 214 Mo |
 
 ### Claude Code via SSH, sur n'importe quelle machine
 

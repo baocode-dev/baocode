@@ -78,6 +78,19 @@
       "hosts": [
         "novapi.xyz"
       ]
+    },
+    {
+      "id": "subapis",
+      "name": "SubAPIs",
+      "url": "https://subapis.com",
+      "logo": "subapis.png",
+      "description": {
+        "en": "Claude, GPT & DeepSeek verification · Independently managed account pool · Enterprise-grade security · Limited-time free Claude access for paying customers on the 1st of every month.",
+        "zh": "支持模型验证(Claude、Gpt、DeepSeek) ，独立运营号池，企业级数据安全，每月1号限时开放claude模型免费活动回馈消费用户"
+      },
+      "hosts": [
+        "api.subapis.com"
+      ]
     }
   ]
 }

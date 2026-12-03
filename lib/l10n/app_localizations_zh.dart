@@ -2414,6 +2414,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get todoAllDone => '全部完成';
 
   @override
+  String get todoBoardExpand => '展开计划';
+
+  @override
+  String get todoBoardCollapse => '收起计划';
+
+  @override
   String get todoNone => '列表为空';
 
   @override
@@ -2923,8 +2929,8 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String noticeKernelSwitch(String target) {
-    return '已无缝传递上下文到 $target';
+  String noticeKernelSwitch(String from, String to) {
+    return '上下文已从 $from 无损转到 $to';
   }
 
   @override
@@ -4038,6 +4044,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get themeSelectPlaceholder => '选择颜色主题';
 
   @override
+  String get themeObsidianIndigo => '曜石靛光 (Alpha)';
+
+  @override
   String get dateNow => '现在';
 
   @override
@@ -4913,6 +4922,14 @@ class AppLocalizationsZh extends AppLocalizations {
     });
     return '$_temp0';
   }
+
+  @override
+  String langSourceReadFailed(String name) {
+    return '无法获取“$name”的库源码。';
+  }
+
+  @override
+  String get langSourceUnavailable => '语言服务器未提供源码或反编译内容。';
 
   @override
   String get langNavigationUnavailable => '此文件没有可用于代码跳转的语言服务器。';
@@ -7734,6 +7751,30 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String appearanceSettingsColorThemeLabel(String theme) {
     return '颜色主题：$theme';
+  }
+
+  @override
+  String get appearanceSettingsPreferredLightTheme => '日间首选主题';
+
+  @override
+  String get appearanceSettingsPreferredLightThemeDescription =>
+      '处于自动模式且系统为浅色外观时使用的主题。';
+
+  @override
+  String appearanceSettingsPreferredLightThemeLabel(String theme) {
+    return '日间首选主题：$theme';
+  }
+
+  @override
+  String get appearanceSettingsPreferredDarkTheme => '夜间首选主题';
+
+  @override
+  String get appearanceSettingsPreferredDarkThemeDescription =>
+      '处于自动模式且系统为深色外观时使用的主题。';
+
+  @override
+  String appearanceSettingsPreferredDarkThemeLabel(String theme) {
+    return '夜间首选主题：$theme';
   }
 
   @override

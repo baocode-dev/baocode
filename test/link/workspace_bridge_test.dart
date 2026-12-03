@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -1481,6 +1482,163 @@ void main() {
       contains('during-open-1 during-open-2 after-open'),
     );
   });
+
+  test(
+    'earlier does not spin in a microtask loop while a session emit is pending',
+    () async {
+      // Regression for R3QVH36T: `_flushAsync` used to call
+      // `preparing.complete()` before `await emitFuture` while leaving
+      // `_preparing` non-null until `finally`. An `earlier()` call arriving
+      // during `await emitFuture` then spun forever in
+      // `while (_preparing != null) { await _preparing; }`, starving the event
+      // loop so `emitFuture` could never finish.
+      final (a, b) = MemoryLinkConnection.pair(
+        a: LinkIdentity.generate().id,
+        b: LinkIdentity.generate().id,
+      );
+      Completer<void>? emitStarted;
+      Completer<void>? releaseEmit;
+      final gatedDesktopConn = _GateLinkConnection(
+        b,
+        onSend: (bytes) async {
+          final decoded = jsonDecode(utf8.decode(bytes));
+          if (decoded is Map &&
+              decoded['ev'] == LinkEvents.session &&
+              emitStarted != null &&
+              !emitStarted.isCompleted) {
+            emitStarted.complete();
+            await releaseEmit!.future;
+          }
+        },
+      );
+      final accepted = LinkPeer.accept(gatedDesktopConn);
+      final gatedPhone = await LinkPeer.connect(a);
+      final gatedDesktop = await accepted;
+      addTearDown(gatedPhone.close);
+      addTearDown(gatedDesktop.close);
+
+      final gatedBridge = WorkspaceBridge(
+        workspace: workspace,
+        peer: gatedDesktop,
+        device: () =>
+            const DeviceInfo(name: 'Mac', kind: 'mac', system: 'macOS'),
+        throttle: Duration.zero,
+      )..start();
+      addTearDown(gatedBridge.dispose);
+
+      // Seed enough turns so `window: 2` leaves earlier items available.
+      final session = workspace.threads.first.session;
+      for (var i = 0; i < 3; i++) {
+        session.send(ComposerMessage(text: 'turn-$i'));
+        cli.push({'type': 'result', 'is_error': false});
+        await settle();
+      }
+
+      final opened = LinkSessionUpdate.fromJson(
+        (await gatedBridge.handle(LinkMethods.open, {
+              'session': id,
+              'window': 2,
+            }))!
+            as Map<String, Object?>,
+      );
+      expect(opened.earlier, isTrue);
+
+      final emitted = <Map<String, Object?>>[];
+      final sub = gatedPhone.events
+          .where((e) => e.name == LinkEvents.session)
+          .listen((e) => emitted.add(e.data! as Map<String, Object?>));
+      addTearDown(sub.cancel);
+
+      // Hold the next session emit in flight inside `_flushAsync`.
+      emitStarted = Completer<void>();
+      releaseEmit = Completer<void>();
+      session.send(const ComposerMessage(text: 'live-turn'));
+      await emitStarted.future;
+
+      // Call `earlier` while `emitFuture` is still blocked. Must complete
+      // without waiting for `releaseEmit` or spinning the microtask queue.
+      final reply =
+          (await gatedBridge.handle(LinkMethods.earlier, {
+                'session': id,
+                'count': 2,
+              }))!
+              as Map<String, Object?>;
+      expect(reply['items'] as List, hasLength(2));
+
+      // Release the held emit and confirm subsequent deltas keep flowing.
+      releaseEmit.complete();
+      await settle();
+      expect(emitted, isNotEmpty);
+
+      cli.push({'type': 'result', 'is_error': false});
+      await settle();
+      expect(emitted.last['live'], isFalse);
+    },
+  );
+}
+
+class _GateLinkConnection implements LinkConnection {
+  _GateLinkConnection(this._inner, {required this.onSend})
+    : _incoming = _inner.incoming
+          .map((stream) => _GateLinkStream(stream, onSend: onSend))
+          .asBroadcastStream();
+
+  final LinkConnection _inner;
+  final Future<void> Function(Uint8List bytes) onSend;
+  final Stream<LinkStream> _incoming;
+
+  @override
+  String get remote => _inner.remote;
+
+  @override
+  Future<LinkStream> open() async =>
+      _GateLinkStream(await _inner.open(), onSend: onSend);
+
+  @override
+  Stream<LinkStream> get incoming => _incoming;
+
+  @override
+  Future<String> get closed => _inner.closed;
+
+  @override
+  bool get isClosed => _inner.isClosed;
+
+  @override
+  Future<LinkPath> path() => _inner.path();
+
+  @override
+  Stream<LinkPath> get paths => _inner.paths;
+
+  @override
+  void close([int code = 0]) => _inner.close(code);
+}
+
+class _GateLinkStream implements LinkStream {
+  _GateLinkStream(this._inner, {required this.onSend});
+
+  final LinkStream _inner;
+  final Future<void> Function(Uint8List bytes) onSend;
+
+  @override
+  Stream<Uint8List> get messages => _inner.messages;
+
+  @override
+  Future<void> send(Uint8List message) async {
+    await onSend(message);
+    await _inner.send(message);
+  }
+
+  @override
+  Future<void> sendRaw(Uint8List message) async {
+    await onSend(message);
+    await _inner.sendRaw(message);
+  }
+
+  @override
+  Future<void> finish() => _inner.finish();
+
+  @override
+  void reset() => _inner.reset();
 }
 
 /// A phone's end and a desktop's, connected.

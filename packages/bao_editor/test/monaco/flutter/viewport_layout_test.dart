@@ -874,4 +874,32 @@ void main() {
       expect(zoned.lineTop(4), 2 * h);
     });
   });
+
+  group('device pixel snapping', () {
+    test('snaps line height and every line top onto whole device pixels', () {
+      for (final dpr in [0.9, 1.125, 1.25, 1.5]) {
+        final snapped = ViewportLayout(
+          snapshot: DocumentSnapshot(
+            List.generate(40, (i) => 'line $i').join('\n'),
+          ),
+          style: const TextStyle(fontSize: 12, height: 1.4),
+          viewportSize: const Size(300, 400),
+          devicePixelRatio: dpr,
+        );
+        addTearDown(snapped.dispose);
+        final physicalLine = snapped.lineHeight * dpr;
+        expect(physicalLine, closeTo(physicalLine.roundToDouble(), 1e-6));
+        for (var line = 1; line <= 40; line++) {
+          final physicalTop = snapped.lineTop(line) * dpr;
+          expect(physicalTop, closeTo(physicalTop.roundToDouble(), 1e-5));
+        }
+      }
+    });
+
+    test('snapToDevicePixel rounds to nearest physical pixel when active', () {
+      expect(snapToDevicePixel(10.4, 0.9) * 0.9, closeTo(9, 1e-9));
+      expect(snapToDevicePixel(10.4, null), 10.4);
+      expect(snapToDevicePixel(10.4, 0), 10.4);
+    });
+  });
 }

@@ -507,6 +507,223 @@ void main() {
   );
 
   testWidgets(
+    'live task_notification continuation folds intermediate work and renders '
+    'a single TurnFooter with combined stats',
+    (tester) async {
+      final ledger = UsageLedger(MemoryUsageStorage());
+      final prices = UsagePrices();
+      final stats = _MemoryTurnStats();
+      final previousLedger = UsageLedger.current;
+      final previousPrices = UsagePrices.current;
+      final previousStats = ClaudeCodeKernel.turnStats;
+      UsageLedger.current = ledger;
+      UsagePrices.current = prices;
+      ClaudeCodeKernel.turnStats = stats;
+      addTearDown(() {
+        UsageLedger.current = previousLedger;
+        UsagePrices.current = previousPrices;
+        ClaudeCodeKernel.turnStats = previousStats;
+        ledger.dispose();
+        prices.dispose();
+      });
+
+      await prices.update({
+        'provider-3/gemini-4-neon': const ModelPrice(input: 10, output: 50),
+      });
+
+      final cli = _TestCli();
+      final descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (context) => ClaudeCodeKernel(
+          MockKernels.claudeCode,
+          context,
+          start: (_) async => cli,
+        ),
+      );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+
+      await _pump(
+        tester,
+        ChatHistoryView(feed: session, forkAfter: (index) => () {}),
+      );
+      await tester.pump();
+
+      session.send(const ComposerMessage(text: 'fix and verify'));
+      await tester.pump();
+      cli.push({
+        'type': 'system',
+        'subtype': 'init',
+        'session_id': 'sess-task-cont',
+      });
+      final turn1CallAt = DateTime.now();
+      cli.push({
+        'type': 'assistant',
+        'uuid': 'a-tool-1',
+        'parent_tool_use_id': null,
+        'message': {
+          'id': 'm0',
+          'role': 'assistant',
+          'content': [
+            {
+              'type': 'tool_use',
+              'id': 'tu-bg',
+              'name': 'Bash',
+              'input': {'command': 'npm test', 'description': 'Run tests'},
+            },
+          ],
+        },
+      });
+      cli.push({
+        'type': 'user',
+        'parent_tool_use_id': null,
+        'message': {
+          'role': 'user',
+          'content': [
+            {
+              'type': 'tool_result',
+              'tool_use_id': 'tu-bg',
+              'content': 'running in background',
+            },
+          ],
+        },
+      });
+      cli.push({
+        'type': 'assistant',
+        'uuid': 'a-wait-1',
+        'parent_tool_use_id': null,
+        'message': {
+          'id': 'm1',
+          'role': 'assistant',
+          'stop_reason': 'end_turn',
+          'content': [
+            {'type': 'text', 'text': 'Waiting for background tests.'},
+          ],
+        },
+      });
+      ledger.record(
+        UsageCall(
+          at: turn1CallAt,
+          duration: const Duration(seconds: 1),
+          status: 200,
+          provider: 'provider-3',
+          model: 'gemini-4-neon',
+          session: 'sess-task-cont',
+          input: 100000, // $1.00
+          output: 0,
+        ),
+      );
+      cli.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'duration_ms': 2000,
+        'total_cost_usd': 0,
+        'usage': {'input_tokens': 100000, 'output_tokens': 100},
+      });
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // Background task finishes via task_notification and wakes the model.
+      cli.push({
+        'type': 'system',
+        'subtype': 'task_notification',
+        'task_id': 'bg1',
+        'status': 'completed',
+      });
+      cli.push({
+        'type': 'system',
+        'subtype': 'status',
+        'status': 'requesting',
+        'uuid': 'status-task-cont',
+      });
+      cli.push({
+        'type': 'assistant',
+        'uuid': 'a-tool-2',
+        'parent_tool_use_id': null,
+        'message': {
+          'id': 'm2',
+          'role': 'assistant',
+          'content': [
+            {
+              'type': 'tool_use',
+              'id': 'tu-check',
+              'name': 'Bash',
+              'input': {'command': 'echo ok', 'description': 'Final check'},
+            },
+          ],
+        },
+      });
+      cli.push({
+        'type': 'user',
+        'parent_tool_use_id': null,
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'tool_result', 'tool_use_id': 'tu-check', 'content': 'ok'},
+          ],
+        },
+      });
+      final followUpAt = turn1CallAt.add(const Duration(seconds: 10));
+      ledger.record(
+        UsageCall(
+          at: followUpAt.subtract(const Duration(seconds: 2)),
+          duration: const Duration(seconds: 2),
+          status: 200,
+          provider: 'provider-3',
+          model: 'gemini-4-neon',
+          session: 'sess-task-cont',
+          input: 20000, // $0.20
+          output: 0,
+        ),
+      );
+      cli.push({
+        'type': 'assistant',
+        'uuid': 'a-final',
+        'timestamp': followUpAt.toUtc().toIso8601String(),
+        'parent_tool_use_id': null,
+        'message': {
+          'id': 'm3',
+          'role': 'assistant',
+          'stop_reason': 'end_turn',
+          'content': [
+            {'type': 'text', 'text': 'All checks passed.'},
+          ],
+        },
+      });
+      cli.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'duration_ms': 4000,
+        'total_cost_usd': 0,
+        'usage': {'input_tokens': 20000, 'output_tokens': 300},
+      });
+      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pump();
+
+      // Combined duration and usage persisted under the prompt's turn id.
+      final prompt = session.itemAt(0) as UserMessageItem;
+      expect(prompt.worked, const Duration(seconds: 6));
+      expect(prompt.usage?.totalTokens, 120400);
+
+      // Intermediate waiting text is folded; only the final reply and one
+      // TurnFooter remain visible.
+      expect(find.text('Waiting for background tests.'), findsNothing);
+      expect(find.text('All checks passed.'), findsOneWidget);
+      expect(find.byType(TurnFooter), findsOneWidget);
+      expect(find.byType(CopyButton), findsOneWidget);
+      expect(find.text(r'$1.20'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'live TurnFooter shows ~estimated tok/s when exact speed is not sampled yet',
     (tester) async {
       await _pump(

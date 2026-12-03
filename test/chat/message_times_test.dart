@@ -660,9 +660,10 @@ void main() {
       expect(assistant.usage?.costUsd, 0.031);
     });
 
-    test('ClaudeTranslator replays unprompted task-notification follow-up '
-        'duration and keptTurns stats', () {
-      // 1. Without keptTurns: duration is derived from notification -> reply.
+    test('ClaudeTranslator continues prompt turn on task-notification and '
+        'keeps unprompted stats when no prompt precedes it', () {
+      // 1. Under a user prompt: <task-notification> continues the same turn,
+      // demoting intermediate finalReply and rolling duration onto the prompt.
       var seq = 0;
       final transcript = Transcript();
       final translator = ClaudeTranslator(
@@ -684,6 +685,7 @@ void main() {
           'message': {
             'id': 'm1',
             'role': 'assistant',
+            'stop_reason': 'end_turn',
             'content': [
               {'type': 'text', 'text': 'Build started.'},
             ],
@@ -717,22 +719,21 @@ void main() {
       final user = transcript.itemAt(0) as UserMessageItem;
       final first = transcript.itemAt(1) as AssistantTextItem;
       final followUp = transcript.itemAt(2) as AssistantTextItem;
-      expect(user.worked, const Duration(minutes: 1));
-      expect(first.finalReply, isTrue);
+      expect(user.worked, const Duration(minutes: 14, seconds: 55));
+      expect(first.finalReply, isFalse);
       expect(first.worked, isNull);
       expect(followUp.finalReply, isTrue);
-      expect(followUp.worked, const Duration(seconds: 25));
+      expect(followUp.worked, isNull);
 
-      // 2. With keptTurns keyed by the follow-up assistant uuid: restores
-      // exact duration and usage.
+      // 2. With keptTurns keyed by the prompt uuid: restores exact total stats.
       var seq2 = 0;
       final transcript2 = Transcript();
       final translator2 =
           ClaudeTranslator(nextSeq: () => ++seq2, emit: transcript2.apply)
             ..replaying = true
             ..keptTurns = {
-              'a2': (
-                worked: const Duration(seconds: 17),
+              'u1': (
+                worked: const Duration(seconds: 77),
                 usage: const TurnUsage(
                   inputTokens: 9000,
                   outputTokens: 500,
@@ -785,7 +786,57 @@ void main() {
         })
         ..endReplay();
 
-      final restored = transcript2.itemAt(2) as AssistantTextItem;
+      final restoredUser = transcript2.itemAt(0) as UserMessageItem;
+      expect(restoredUser.worked, const Duration(seconds: 77));
+      expect(restoredUser.usage?.tokensPerSecond, 77.2);
+      expect(restoredUser.usage?.costUsd, 0.055);
+      expect(restoredUser.usage?.totalTokens, 9500);
+
+      // 3. Without a preceding prompt (e.g. paginated head): unprompted
+      // task-notification restores keptTurns on the follow-up reply itself.
+      var seq3 = 0;
+      final transcript3 = Transcript();
+      final translator3 =
+          ClaudeTranslator(nextSeq: () => ++seq3, emit: transcript3.apply)
+            ..replaying = true
+            ..keptTurns = {
+              'a2': (
+                worked: const Duration(seconds: 17),
+                usage: const TurnUsage(
+                  inputTokens: 9000,
+                  outputTokens: 500,
+                  tokensPerSecond: 77.2,
+                  costUsd: 0.055,
+                ),
+              ),
+            };
+      translator3
+        ..translate({
+          'type': 'user',
+          'uuid': 'tn1',
+          'timestamp': '2026-11-30T02:14:30.000Z',
+          'message': {
+            'role': 'user',
+            'content':
+                '<task-notification>\n<task-id>b1</task-id>\n'
+                '<status>completed</status>\n</task-notification>',
+          },
+        })
+        ..translate({
+          'type': 'assistant',
+          'uuid': 'a2',
+          'timestamp': '2026-11-30T02:14:55.000Z',
+          'message': {
+            'id': 'm2',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': 'Download links ready.'},
+            ],
+          },
+        })
+        ..endReplay();
+
+      final restored = transcript3.itemAt(0) as AssistantTextItem;
       expect(restored.worked, const Duration(seconds: 17));
       expect(restored.usage?.tokensPerSecond, 77.2);
       expect(restored.usage?.costUsd, 0.055);

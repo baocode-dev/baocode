@@ -21,6 +21,7 @@ import '../ide/ide_motion.dart';
 import '../ide/selection_bubble.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
+import '../theme/pixel_snapped_text_scaler.dart';
 import '../theme/svg_icons.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../usage/usage_ledger.dart';
@@ -467,9 +468,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (message is! UserMessageItem) return null;
     // The answer: the words after the turn's last step.
     final words = <String>[];
+    final tail = _feed.itemAt(index);
+    final tailFinal = tail is AssistantTextItem && tail.finalReply;
     for (var i = index; i > prompt; i--) {
       final item = _feed.itemAt(i);
       if (item is AssistantTextItem) {
+        if (tailFinal && !item.finalReply) break;
         words.insert(0, item.text);
       } else if (item is! ThinkingItem) {
         break;
@@ -1309,12 +1313,13 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   void _scrollBy(double delta) {
     if (!_scrollController.hasClients) return;
     _clearEditorScrollTracking();
-    final position = _scrollController.position;
+    final position =
+        _scrollController.position as _BottomAnchoredScrollPosition;
     final target = (position.pixels + delta).clamp(
       position.minScrollExtent,
       position.maxScrollExtent,
     );
-    if (target >= position.maxScrollExtent - 1) {
+    if (target >= position.bottomPixels - 1) {
       _jumpToBottom();
       return;
     }
@@ -1369,12 +1374,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     super.dispose();
   }
 
-  /// Open as the user left it; else the latest todo card of each turn opens by
-  /// default while earlier todo calls collapse back to milestones, and other
-  /// items follow [defaultExpanded] (steadied for streaming thoughts).
+  /// Open as the user left it; else items follow [defaultExpanded] (steadied
+  /// for streaming thoughts).
   bool _isExpanded(int index) {
     if (_expanded[index] case final open?) return open;
-    if (_folds.isLatestTodo(index)) return true;
     final item = _shownAt(index);
     final open = defaultExpanded(item);
     if (!_isLive(index) || item is! ThinkingItem) return open;
@@ -1967,7 +1970,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _clearEditorScrollTracking();
       final position =
           _scrollController.position as _BottomAnchoredScrollPosition;
-      final end = position.maxScrollExtent - 1;
+      final end = position.bottomPixels - 1;
       // Re-anchor only at the very end: any tolerance would snap a small
       // scroll up straight back to the bottom on the next layout. Nor while
       // a wheel's notch takes the list up from there: its first frame may
@@ -2191,8 +2194,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     } else if (selecting && _dragAt != null && _scrollController.hasClients) {
       // A drag let go at the end: what is written is followed again (not
       // while held, see [_autoScrollTick]).
-      final position = _scrollController.position;
-      if (position.pixels >= position.maxScrollExtent - 1) {
+      final position =
+          _scrollController.position as _BottomAnchoredScrollPosition;
+      if (position.pixels >= position.bottomPixels - 1) {
         _setAnchored(true);
       }
     }
@@ -2749,9 +2753,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   void _syncEdgeFades() {
     if (!_scrollController.hasClients) return;
-    final position = _scrollController.position;
+    final position =
+        _scrollController.position as _BottomAnchoredScrollPosition;
     if (!position.hasContentDimensions) return;
-    final below = position.pixels < position.maxScrollExtent - 0.5;
+    final below = position.pixels < position.bottomPixels - 0.5;
     final above = position.pixels > position.minScrollExtent + 0.5;
     final long =
         _long ||
@@ -3923,8 +3928,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         key: item is LiveStatusItem ? _statusKey : ValueKey(index),
         item: item,
         expanded: _isExpanded(index),
-        latestTodo: _folds.isLatestTodo(index),
         historicalTodo: _folds.isSupersededTodo(index),
+        liveTodo: _folds.isLiveTodo(index),
         onToggle: () => _toggle(index),
         onEdit: item is UserMessageItem && item.fromAgent == null
             ? () => _startEditing(index)
@@ -4683,10 +4688,38 @@ class _BottomAnchoredScrollPosition extends ScrollPositionWithSingleContext
     return overscroll;
   }
 
+  double? get _pixelRatio {
+    final notificationContext = context.notificationContext;
+    if (notificationContext == null) return null;
+    final scaler = MediaQuery.maybeTextScalerOf(notificationContext);
+    return scaler == null ? null : PixelSnappedTextScaler.ratioFrom(scaler);
+  }
+
+  /// The bottom scroll offset snapped onto a whole device pixel on Windows so
+  /// streaming growth never shifts earlier rows across sub-pixel boundaries.
+  double _snapBottom(double min, double max) {
+    final dpr = _pixelRatio;
+    if (dpr == null) return max;
+    return PixelSnappedTextScaler.floorPixel(max, dpr).clamp(min, max);
+  }
+
+  double _snapOffset(double value, double min, double max) {
+    final dpr = _pixelRatio;
+    if (dpr == null) return value;
+    final bottom = _snapBottom(min, max);
+    if (value >= bottom) return bottom;
+    return PixelSnappedTextScaler.snapPixel(value, dpr).clamp(min, bottom);
+  }
+
+  double get bottomPixels => _snapBottom(minScrollExtent, maxScrollExtent);
+
   @override
   void jumpTo(double value) {
     if (hasContentDimensions) {
-      controller.anchored = value >= maxScrollExtent - 1;
+      final bottom = _snapBottom(minScrollExtent, maxScrollExtent);
+      controller.anchored = value >= bottom - 1;
+      super.jumpTo(_snapOffset(value, minScrollExtent, maxScrollExtent));
+      return;
     }
     super.jumpTo(value);
   }
@@ -4697,14 +4730,16 @@ class _BottomAnchoredScrollPosition extends ScrollPositionWithSingleContext
       minScrollExtent,
       maxScrollExtent,
     );
+    final bottom = _snapBottom(minScrollExtent, maxScrollExtent);
     if (controller.anchored && hasPixels && activity is! DragScrollActivity) {
-      if (controller.stopAt?.call() case final stop?
-          when stop < maxScrollExtent) {
+      if (controller.stopAt?.call() case final stop? when stop < bottom) {
         // As far as it follows: let go there (or here, past it already).
         controller.anchored = false;
-        final target = math
-            .max(stop, pixels)
-            .clamp(minScrollExtent, maxScrollExtent);
+        final target = _snapOffset(
+          math.max(stop, pixels).clamp(minScrollExtent, maxScrollExtent),
+          minScrollExtent,
+          maxScrollExtent,
+        );
         if (target != pixels) {
           correctPixels(target);
           return false;
@@ -4713,17 +4748,24 @@ class _BottomAnchoredScrollPosition extends ScrollPositionWithSingleContext
     }
     if (controller.anchored &&
         hasPixels &&
-        pixels != maxScrollExtent &&
+        pixels != bottom &&
         activity is! DragScrollActivity) {
       // Re-run layout at the new offset; the virtual list may refine its
       // extent estimate for the tail, which converges in a pass or two.
-      correctPixels(maxScrollExtent);
+      correctPixels(bottom);
       return false;
     }
     final move = hasPixels ? controller.laidOut?.call() ?? 0.0 : 0.0;
     if (move.abs() >= 0.5) {
-      correctPixels(pixels + move);
-      return false;
+      final target = _snapOffset(
+        (pixels + move).clamp(minScrollExtent, maxScrollExtent),
+        minScrollExtent,
+        maxScrollExtent,
+      );
+      if (target != pixels) {
+        correctPixels(target);
+        return false;
+      }
     }
     return accepted;
   }

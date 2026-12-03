@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:baocode/chat/widgets/tool_call_row.dart'
-    show todoDoingIcon, todoDoneIcon, todoOpenIcon;
+    show TodoNumberedList, TodoProgressRing, todoOpenIcon;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/edit_detail.dart';
@@ -589,6 +589,20 @@ void main() {
       expect(find.text('Read it'), findsOneWidget);
       expect(find.text('Test it'), findsOneWidget);
       expect(find.textContaining('☒'), findsNothing);
+      final rings = tester
+          .widgetList<TodoProgressRing>(
+            find.descendant(
+              of: find.byType(TodoNumberedList),
+              matching: find.byType(TodoProgressRing),
+            ),
+          )
+          .toList();
+      expect(rings, hasLength(2));
+      expect((rings[0].done, rings[0].total), (1, 1));
+      expect(
+        (rings[1].done, rings[1].total, rings[1].hasInProgress),
+        (0, 1, true),
+      );
       expect(
         [
           for (final svg in tester.widgetList<SvgPicture>(
@@ -596,7 +610,7 @@ void main() {
           ))
             (svg.bytesLoader as SvgAssetLoader).assetName,
         ],
-        [todoDoneIcon, todoDoingIcon, todoOpenIcon],
+        [todoOpenIcon],
       );
     });
 
@@ -677,7 +691,7 @@ void main() {
     final stop = tester.getRect(find.byIcon(Icons.stop_rounded));
     final strip = tester.getRect(find.byType(ActivityStrip));
     // The strip's margin and border, the row's margin and padding.
-    expect(stop.right, strip.right - (10 + 1 + 3 + 7));
+    expect(stop.right, strip.right - (10 + 1 + 3 + 10));
     final description = tester.getRect(find.text('比较三份飞机大战代码'));
     final detail = tester.getRect(find.text('· Read game.js'));
     expect(detail.left, greaterThan(description.right));
@@ -718,7 +732,7 @@ void main() {
       ),
     );
     final strip = tester.getRect(find.byType(ActivityStrip));
-    expect(keep.right, strip.right - (10 + 1 + 3 + 7));
+    expect(keep.right, strip.right - (10 + 1 + 3 + 10));
     expect(
       tester.getRect(find.text('-0')).right,
       lessThan(tester.getRect(find.text('Undo all')).left),
@@ -792,7 +806,7 @@ void main() {
     // Under a line counting them, shown.
     expect(find.text('10 background tasks running'), findsOneWidget);
     // That line and four rows, the strip's padding and its border.
-    expect(tester.getSize(find.byType(ActivityStrip)).height, 28 * 5 + 6 + 2);
+    expect(tester.getSize(find.byType(ActivityStrip)).height, 26 * 5 + 4 + 2);
     expect(find.text('task 0').hitTestable(), findsOneWidget);
     expect(find.text('task 9').hitTestable(), findsNothing);
 

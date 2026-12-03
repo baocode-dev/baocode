@@ -436,6 +436,8 @@ Future<void> main(List<String> arguments) async {
       setting: colorTheme.colorThemeSetting,
       data: colorTheme.colorThemeData,
       autoDetectColorScheme: colorTheme.autoDetectColorScheme,
+      preferredLightColorTheme: colorTheme.preferredLightColorTheme,
+      preferredDarkColorTheme: colorTheme.preferredDarkColorTheme,
     )
     ..storage = colorTheme
     // A theme of an extension applies once they are read.

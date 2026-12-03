@@ -334,6 +334,8 @@ void main() {
             'steps': [
               {'status': 'done', 'title': 'Read'},
               {'status': 'in_progress', 'title': 'Run'},
+              {'status': 'skipped', 'title': 'Bench'},
+              {'status': 'failed', 'title': 'Lint'},
               {'status': 'pending', 'title': 'Report'},
             ],
           },
@@ -343,6 +345,8 @@ void main() {
       expect(use.input['todos'], [
         {'content': 'Read', 'status': 'completed', 'activeForm': 'Read'},
         {'content': 'Run', 'status': 'in_progress', 'activeForm': 'Run'},
+        {'content': 'Bench', 'status': 'skipped', 'activeForm': 'Bench'},
+        {'content': 'Lint', 'status': 'failed', 'activeForm': 'Lint'},
         {'content': 'Report', 'status': 'pending', 'activeForm': 'Report'},
       ]);
       final result = claudeToolResult(call, 'TodoWrite');

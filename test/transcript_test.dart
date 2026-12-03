@@ -429,4 +429,68 @@ void main() {
       ..apply(const TasksReported(2, []));
     expect(transcript.tasks, isEmpty);
   });
+
+  test('a continuation turn clears prior finalReply and accumulates worked '
+      'and usage onto its prompt', () {
+    final transcript = Transcript()
+      ..apply(const TurnStarted(1, 'u1'))
+      ..apply(const ItemUpserted(2, 'u1', UserMessageItem(text: 'Fix it')))
+      ..apply(
+        const ItemUpserted(3, 'a1', AssistantTextItem('Waiting for build...')),
+      )
+      ..apply(
+        const TurnEnded(
+          4,
+          'u1',
+          worked: Duration(seconds: 10),
+          usage: TurnUsage(inputTokens: 100, outputTokens: 20, costUsd: 0.01),
+        ),
+      );
+    expect((transcript.itemAt(1) as AssistantTextItem).finalReply, isTrue);
+
+    transcript
+      ..apply(
+        const TurnStarted(5, 'own:5', unprompted: true, continuesTurnId: 'u1'),
+      )
+      ..apply(const ItemUpserted(6, 'a2', AssistantTextItem('All done.')))
+      ..apply(
+        const TurnEnded(
+          7,
+          'own:5',
+          worked: Duration(seconds: 5),
+          usage: TurnUsage(inputTokens: 50, outputTokens: 10, costUsd: 0.005),
+        ),
+      );
+
+    final prompt = transcript.itemAt(0) as UserMessageItem;
+    final waiting = transcript.itemAt(1) as AssistantTextItem;
+    final done = transcript.itemAt(2) as AssistantTextItem;
+    expect(waiting.finalReply, isFalse);
+    expect(done.finalReply, isTrue);
+    expect(done.worked, isNull);
+    expect(prompt.worked, const Duration(seconds: 15));
+    expect(prompt.usage?.inputTokens, 150);
+    expect(prompt.usage?.outputTokens, 30);
+    expect(prompt.usage?.costUsd, closeTo(0.015, 1e-9));
+  });
+
+  test('a continuation turn with an unknown prompt id leaves prior prompt '
+      'finalReply intact', () {
+    final transcript = Transcript()
+      ..apply(const TurnStarted(1, 'u1'))
+      ..apply(const ItemUpserted(2, 'u1', UserMessageItem(text: 'Earlier')))
+      ..apply(const ItemUpserted(3, 'a1', AssistantTextItem('Earlier answer.')))
+      ..apply(const TurnEnded(4, 'u1', worked: Duration(seconds: 3)));
+    expect((transcript.itemAt(1) as AssistantTextItem).finalReply, isTrue);
+
+    transcript.apply(
+      const TurnStarted(
+        5,
+        'own:5',
+        unprompted: true,
+        continuesTurnId: 'rewound-u2',
+      ),
+    );
+    expect((transcript.itemAt(1) as AssistantTextItem).finalReply, isTrue);
+  });
 }

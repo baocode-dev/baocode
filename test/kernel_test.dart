@@ -1834,8 +1834,8 @@ void main() {
       expect(teamSummary.text, 'Initial summary.');
       expect(teamSummary.finalReply, isTrue);
 
-      // 3. Replayed <task-notification> (no UserMessageItem emitted) also
-      // preserves the earlier summary from being folded into turn work.
+      // 3. Replayed hidden <teammate-message> (no UserMessageItem emitted)
+      // also preserves the earlier summary from being folded into turn work.
       final replay = Transcript();
       var replaySeq = 0;
       final replayTx = ClaudeTranslator(
@@ -1889,14 +1889,15 @@ void main() {
         })
         ..translate({
           'type': 'user',
-          'uuid': 'tn1',
+          'uuid': 'tm-idle-replay',
           'timestamp': '2026-11-29T10:00:12Z',
           'parent_tool_use_id': null,
           'message': {
             'role': 'user',
             'content':
-                '<task-notification>\n<task-id>a1</task-id>\n'
-                '<status>completed</status>\n</task-notification>',
+                '<teammate-message teammate_id="researcher" color="blue">\n'
+                '{"type":"idle_notification","from":"researcher"}\n'
+                '</teammate-message>',
           },
         })
         ..translate({
@@ -4703,6 +4704,125 @@ void main() {
       kernel.dispose();
     });
 
+    test('in-turn task_notification does not leak onto later unprompted turns '
+        'and interrupted continuations preserve combined TurnStats', () async {
+      final kept = _KeptTurns();
+      ClaudeCodeKernel.turnStats = kept;
+      addTearDown(() => ClaudeCodeKernel.turnStats = null);
+
+      final cli = FakeCli();
+      final (:kernel, transcript: _, :events) = claude(cli);
+      Future<void> push(Map<String, Object?> message) async {
+        cli.push(message);
+        await pumpEventQueue();
+      }
+
+      // 1. A task_notification consumed inside an active turn must not cause a
+      // later unrelated unprompted wake-up (e.g. a scheduled job) to continue
+      // the finished prompt.
+      kernel.send(const KernelTurn(id: 'u1', text: 'first'));
+      await pumpEventQueue();
+      await push({
+        'type': 'system',
+        'subtype': 'init',
+        'session_id': 'sess-cont-edge',
+      });
+      await push({
+        'type': 'system',
+        'subtype': 'task_notification',
+        'task_id': 'in-turn',
+        'status': 'completed',
+      });
+      await push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'duration_ms': 3000,
+        'usage': {'input_tokens': 1000, 'output_tokens': 50},
+      });
+
+      // Subagent-scoped <task-notification> while idle must also be ignored.
+      await push({
+        'type': 'user',
+        'parent_tool_use_id': 'sub-1',
+        'origin': {'kind': 'task-notification'},
+        'message': {
+          'role': 'user',
+          'content': '<task-notification><status>completed</status></task-notification>',
+        },
+      });
+      await push({
+        'type': 'system',
+        'subtype': 'status',
+        'status': 'requesting',
+        'uuid': 'sched-1',
+      });
+      final schedTurn = events.whereType<TurnStarted>().last;
+      expect(schedTurn.turnId, 'sched-1');
+      expect(schedTurn.continuesTurnId, isNull);
+      await push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'duration_ms': 1000,
+      });
+
+      // 2. An idle task_notification continues u1, and if that continuation is
+      // interrupted, TurnStats still persists the combined duration & usage
+      // rather than wiping u1's first segment.
+      await push({
+        'type': 'system',
+        'subtype': 'task_notification',
+        'task_id': 'bg-2',
+        'status': 'completed',
+      });
+      await push({
+        'type': 'system',
+        'subtype': 'status',
+        'status': 'requesting',
+        'uuid': 'cont-1',
+      });
+      final contTurn = events.whereType<TurnStarted>().last;
+      expect(contTurn.turnId, 'cont-1');
+      expect(contTurn.continuesTurnId, 'u1');
+      await push({
+        'type': 'result',
+        'subtype': 'error_during_execution',
+        'is_error': false,
+        'duration_ms': 2000,
+        'usage': {'input_tokens': 500, 'output_tokens': 25},
+      });
+
+      final persisted = kept.sessions['sess-cont-edge']?['u1'];
+      expect(persisted?.worked, const Duration(seconds: 5));
+      expect(persisted?.usage?.inputTokens, 1500);
+      expect(persisted?.usage?.outputTokens, 75);
+
+      // After interruption, _lastPromptTurnId is cleared so another idle
+      // task_notification does not attach back to u1.
+      await push({
+        'type': 'system',
+        'subtype': 'task_notification',
+        'task_id': 'bg-3',
+        'status': 'completed',
+      });
+      await push({
+        'type': 'system',
+        'subtype': 'status',
+        'status': 'requesting',
+        'uuid': 'after-interrupt',
+      });
+      expect(events.whereType<TurnStarted>().last.continuesTurnId, isNull);
+      await push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'duration_ms': 500,
+      });
+
+      kernel.dispose();
+    });
+
     test('out of view while it starts, the process is freed once started; '
         'a title waiting is taken first, a message sent meanwhile answered '
         'first', () async {
@@ -6479,6 +6599,50 @@ void main() {
       expect(kernel.health.message, contains('home-imac'));
       expect(kernel.health.message, contains('security unlock-keychain'));
       expect(kernel.health.message, contains('CLAUDE_CODE_OAUTH_TOKEN'));
+      kernel.dispose();
+    });
+
+    test('org-disabled Claude subscription 403 on SSH does not append '
+        'keychain/not-logged-in hint', () async {
+      late FakeCli cli;
+      final transcript = Transcript();
+      final kernel = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        const KernelContext(cwd: 'ssh://home-imac/Users/me/p'),
+        start: (_) async => cli = FakeCli(),
+      );
+      final sub = kernel.events.listen(transcript.apply);
+      addTearDown(sub.cancel);
+      kernel.send(const KernelTurn(id: 'u1', text: 'hi'));
+      await pumpEventQueue();
+      const orgError =
+          'Your organization has disabled Claude subscription access for '
+          'Claude Code · Use an Anthropic API key instead, or ask your admin '
+          'to enable access';
+      cli.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': true,
+        'api_error_status': 403,
+        'api_error_code': 'oauth_not_allowed_for_organization',
+        'api_error_type': 'permission_error',
+        'result': orgError,
+      });
+      await pumpEventQueue();
+      final notice = shown(transcript).last;
+      expect(notice, 'notice error: $orgError');
+      expect(notice, isNot(contains('security unlock-keychain')));
+      expect(notice, isNot(contains('not logged in')));
+
+      // Even on stderr exit without structured fields, the org-disabled phrase
+      // must not be rewritten to the not-logged-in hint.
+      cli.push(ClaudeExit.message(1, orgError));
+      await pumpEventQueue();
+      expect(
+        kernel.health.message,
+        isNot(contains('security unlock-keychain')),
+      );
+      expect(kernel.health.message, isNot(contains('not logged in')));
       kernel.dispose();
     });
 
