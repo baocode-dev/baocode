@@ -1709,6 +1709,10 @@ class ClaudeTranslator {
       :final files,
     )) {
       final said = _string(input['description'])?.trim() ?? '';
+      final savedFiles = switch ((files, output)) {
+        (final files?, final output?) => files(output),
+        _ => const <String>[],
+      };
       return ToolCallItem(
         kind: kind,
         tool: name,
@@ -1720,10 +1724,7 @@ class ClaudeTranslator {
         status: status,
         output: output,
         images: images,
-        imageFiles: switch ((files, output)) {
-          (final files?, final output?) => files(output),
-          _ => imageFiles,
-        },
+        imageFiles: savedFiles.isNotEmpty ? savedFiles : imageFiles,
       );
     }
     if (name.startsWith('mcp__')) {
