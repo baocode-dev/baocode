@@ -71,7 +71,9 @@ class ExplorerViewPart extends StatelessWidget {
     final terminalView = services.get<TerminalViewService>();
     final caret = services.get<EditorService>().caret;
     final local = workspace.files is! IdeHostFiles;
-    final activePath = workspace.active?.isLocal == true
+    final activePath =
+        workspace.active?.isLocal == true ||
+            workspace.active?.virtualDocument != null
         ? null
         : workspace.active?.path;
     final timelinePath = IdeTimelineView.pathOf(explorer.timeline, activePath);
