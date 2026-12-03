@@ -4784,6 +4784,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           request.path,
           label: label,
           read: () => _localFiles.read(request.path),
+          canTail: true,
         ),
       );
     }
