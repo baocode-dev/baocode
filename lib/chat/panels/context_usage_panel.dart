@@ -676,12 +676,26 @@ class _PlanUsage extends StatelessWidget {
                 onPressed: checking ? null : refresh,
               ),
             ],
-            const Spacer(),
-            if (stats.costUsd case final cost?)
+            if (stats.account case final account? when account.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  account,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: AppColors.textMuted, fontSize: 11.5),
+                ),
+              ),
+            ] else
+              const Spacer(),
+            if (stats.costUsd case final cost?) ...[
+              if (stats.account != null && stats.account!.isNotEmpty)
+                const SizedBox(width: 8),
               _Stat(
                 label: context.l10n.usageThisSession,
                 value: '\$${cost.toStringAsFixed(2)}',
               ),
+            ],
           ],
         ),
         for (final limit in stats.limits) ...[
