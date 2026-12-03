@@ -20,7 +20,7 @@ export 'package:bao_remote/acp.dart'
         agyHello,
         agySignInHintPattern,
         isAgySignInRequired,
-        maskAgyAccount,
+        maskEmail,
         parseAgyAccountFromLog,
         parseAgyModels,
         parseAgyUsageOutput;
