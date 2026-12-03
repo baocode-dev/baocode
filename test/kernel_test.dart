@@ -6638,7 +6638,10 @@ void main() {
       // must not be rewritten to the not-logged-in hint.
       cli.push(ClaudeExit.message(1, orgError));
       await pumpEventQueue();
-      expect(kernel.health.message, isNot(contains('security unlock-keychain')));
+      expect(
+        kernel.health.message,
+        isNot(contains('security unlock-keychain')),
+      );
       expect(kernel.health.message, isNot(contains('not logged in')));
       kernel.dispose();
     });
