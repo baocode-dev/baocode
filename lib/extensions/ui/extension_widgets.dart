@@ -18,8 +18,12 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../../chat/widgets/hover_builder.dart';
 import '../../l10n/l10n.dart';
+import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../capabilities/capability_analysis.dart';
 import '../gallery/open_vsx_client.dart';
@@ -324,6 +328,7 @@ class _ExtensionActionButtonState extends State<ExtensionActionButton> {
         colors['button.secondaryBackground'];
     final foreground =
         colors.get(key('Foreground')) ?? colors['button.secondaryForeground'];
+    final optical = ThemeSurfaceStyle.current != null;
     return Semantics(
       button: true,
       enabled: enabled,
@@ -337,14 +342,24 @@ class _ExtensionActionButtonState extends State<ExtensionActionButton> {
           behavior: HitTestBehavior.opaque,
           onTap: widget.onPressed,
           child: Opacity(
-            opacity: enabled ? 1 : .6,
-            child: Container(
+            opacity: enabled || optical ? 1 : .6,
+            child: OpticalControlSurface(
+              tier: widget.prominent
+                  ? OpticalControlTier.primary
+                  : OpticalControlTier.glass,
+              scale: widget.large ? SpecularScale.compact : SpecularScale.micro,
+              hovered: _hover,
+              enabled: enabled,
               constraints: BoxConstraints(maxWidth: widget.large ? 260 : 150),
               margin: const EdgeInsets.only(left: 4),
               padding: widget.large
                   ? const EdgeInsets.symmetric(horizontal: 8, vertical: 2)
-                  : const EdgeInsets.symmetric(horizontal: 5),
-              decoration: BoxDecoration(
+                  : EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: optical ? 1 : 0,
+                    ),
+              borderRadius: BorderRadius.circular(5),
+              fallbackDecoration: BoxDecoration(
                 color: background,
                 border: Border.all(
                   color:
@@ -394,14 +409,57 @@ class ExtensionCheckbox extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = themeColors;
     final enabled = onChanged != null;
+    final style = ThemeSurfaceStyle.current;
+    final radius = BorderRadius.circular(style != null ? 4 : 3);
+    Widget checkbox(bool hovered) {
+      final box = Container(
+        width: 18,
+        height: 18,
+        decoration: BoxDecoration(
+          color: style != null && checked
+              ? AppColors.accent
+              : colors['checkbox.background'],
+          border: Border.all(
+            color: style != null && checked
+                ? AppColors.accent
+                : style != null && hovered && enabled
+                ? style.rimTopColor
+                : colors['checkbox.border'],
+          ),
+          borderRadius: radius,
+        ),
+        child: checked
+            ? Icon(
+                Codicons.check,
+                size: style != null ? 15 : 16,
+                color: style != null
+                    ? colors['button.foreground']
+                    : colors['checkbox.foreground'],
+              )
+            : null,
+      );
+      return Padding(
+        padding: const EdgeInsets.only(right: 8),
+        child: style != null
+            ? OpticalHoverRim(
+                scale: SpecularScale.micro,
+                borderRadius: radius,
+                enabled: enabled && !colors.highContrast,
+                semanticTint: checked ? AppColors.accent : null,
+                child: box,
+              )
+            : box,
+      );
+    }
+
     return Semantics(
       checked: checked,
       enabled: enabled,
       label: label,
       onTap: enabled ? () => onChanged!(!checked) : null,
-      child: MouseRegion(
+      child: HoverBuilder(
         cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
-        child: GestureDetector(
+        builder: (context, hovered) => GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: enabled ? () => onChanged!(!checked) : null,
           child: Opacity(
@@ -409,23 +467,7 @@ class ExtensionCheckbox extends StatelessWidget {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  width: 18,
-                  height: 18,
-                  margin: const EdgeInsets.only(right: 8),
-                  decoration: BoxDecoration(
-                    color: colors['checkbox.background'],
-                    border: Border.all(color: colors['checkbox.border']),
-                    borderRadius: BorderRadius.circular(3),
-                  ),
-                  child: checked
-                      ? Icon(
-                          Codicons.check,
-                          size: 16,
-                          color: colors['checkbox.foreground'],
-                        )
-                      : null,
-                ),
+                checkbox(hovered),
                 Expanded(
                   child:
                       child ??

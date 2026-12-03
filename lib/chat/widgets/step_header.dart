@@ -3,6 +3,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import 'hover_builder.dart';
 import 'hover_scrollbar.dart';
 import 'image_thumbnails.dart' show PreviewClick, PreviewPressScope;
@@ -335,8 +337,9 @@ class _StepBodyState extends State<StepBody> {
   @override
   Widget build(BuildContext context) {
     final StepBody(:child, :maxHeight, :padding, :overlay, :header) = widget;
+    final style = ThemeSurfaceStyle.current;
     // The line between the sidebar and the conversation.
-    final line = AppColors.partBorder;
+    final line = style?.cardHeaderDividerColor ?? AppColors.partBorder;
     Widget scroll = SingleChildScrollView(
       controller: _controller,
       reverse: widget.followEnd,
@@ -387,13 +390,36 @@ class _StepBodyState extends State<StepBody> {
         ],
       );
     }
+    final radius = BorderRadius.circular(8);
+    if (style != null) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 2, bottom: 6),
+        child: OpticalHoverRim(
+          borderRadius: radius,
+          enabled: false,
+          showStaticRim: true,
+          staticRimTopColor: style.bubbleRimTop,
+          staticRimBottomColor: style.bubbleRimBottom,
+          outsetShadows: style.elev1Shadows,
+          child: Container(
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: widget.codeBlock ? null : AppColors.code,
+              borderRadius: radius,
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: body,
+          ),
+        ),
+      );
+    }
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.only(top: 2, bottom: 6),
       decoration: BoxDecoration(
         // A code block's lies on the conversation itself.
         color: widget.codeBlock ? null : AppColors.code,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: radius,
         border: Border.all(color: line),
       ),
       clipBehavior: Clip.antiAlias,

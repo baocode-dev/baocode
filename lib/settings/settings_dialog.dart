@@ -20,6 +20,8 @@ import '../theme/app_theme.dart';
 import '../ide/ide_back_button.dart';
 import '../ide/ide_modern_ui.dart' show IdeModernUI;
 import '../sidebar/sidebar.dart' show SidebarIconButton;
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'pages/settings_widgets.dart' show SettingsColors;
 import '../theme/svg_icons.dart';
@@ -361,15 +363,18 @@ class SettingsDialogState extends State<SettingsDialog> {
   }
 
   final TextEditingController _search = TextEditingController();
+  final FocusNode _searchFocus = FocusNode(debugLabel: 'settings search');
 
   @override
   void initState() {
     super.initState();
     _search.addListener(() => setState(() {}));
+    _searchFocus.addListener(() => setState(() {}));
   }
 
   @override
   void dispose() {
+    _searchFocus.dispose();
     _search.dispose();
     _width.dispose();
     super.dispose();
@@ -409,8 +414,12 @@ class SettingsDialogState extends State<SettingsDialog> {
                   return true;
                 },
                 child: Material(
-                  color: AppColors.code,
-                  child: narrow ? _buildNarrow() : _buildWide(),
+                  color: ThemeSurfaceStyle.current != null
+                      ? AppColors.background
+                      : AppColors.code,
+                  child: OpticalAmbientBackdrop(
+                    child: narrow ? _buildNarrow() : _buildWide(),
+                  ),
                 ),
               ),
             );
@@ -493,8 +502,12 @@ class SettingsDialogState extends State<SettingsDialog> {
 
   /// The list on the side bar's color, the page on the editor's, as the
   /// IDE's side bar beside its editor.
-  Widget _buildList() =>
-      ColoredBox(color: AppColors.background, child: _nav(context));
+  Widget _buildList({bool opaque = false}) => ColoredBox(
+    color: !opaque && ThemeSurfaceStyle.current != null
+        ? Colors.transparent
+        : AppColors.background,
+    child: _nav(context),
+  );
 
   /// The list docked beside the page.
   Widget _buildWide() {
@@ -603,7 +616,7 @@ class SettingsDialogState extends State<SettingsDialog> {
                       ),
                     ],
                   ),
-                  child: _buildList(),
+                  child: _buildList(opaque: true),
                 )
               : null,
         ),
@@ -687,6 +700,7 @@ class SettingsDialogState extends State<SettingsDialog> {
       command: _toggleCommand,
       onTap: _toggle,
     );
+    final optical = ThemeSurfaceStyle.current != null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -721,10 +735,12 @@ class SettingsDialogState extends State<SettingsDialog> {
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(8, 6, 8, 10),
-          child: SizedBox(
+          child: OpticalInputSurface.wrap(
             height: 28,
+            focused: _searchFocus.hasFocus,
             child: TextField(
               controller: _search,
+              focusNode: _searchFocus,
               style: TextStyle(
                 color: SettingsColors.textPrimary,
                 fontSize: 12.5,
@@ -741,20 +757,27 @@ class SettingsDialogState extends State<SettingsDialog> {
                 prefixIcon: Icon(
                   Icons.search_rounded,
                   size: 15,
-                  color: SettingsColors.iconTertiary,
+                  color: optical && _searchFocus.hasFocus
+                      ? AppColors.accent
+                      : SettingsColors.iconTertiary,
                 ),
                 prefixIconConstraints: const BoxConstraints(minWidth: 30),
                 contentPadding: const EdgeInsets.symmetric(vertical: 7),
-                filled: true,
-                fillColor: SettingsColors.hover,
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(6),
-                  borderSide: BorderSide(color: SettingsColors.stroke),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(6),
-                  borderSide: BorderSide(color: colors['focusBorder']),
-                ),
+                filled: !optical,
+                fillColor: optical ? null : SettingsColors.hover,
+                border: optical ? InputBorder.none : null,
+                enabledBorder: optical
+                    ? InputBorder.none
+                    : OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(6),
+                        borderSide: BorderSide(color: SettingsColors.stroke),
+                      ),
+                focusedBorder: optical
+                    ? InputBorder.none
+                    : OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(6),
+                        borderSide: BorderSide(color: colors['focusBorder']),
+                      ),
               ),
             ),
           ),
@@ -809,6 +832,12 @@ class _NavItemState extends State<_NavItem> {
   bool _hover = false;
 
   @override
+  void deactivate() {
+    _hover = false;
+    super.deactivate();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final selected = widget.selected;
     return Semantics(
@@ -821,11 +850,15 @@ class _NavItemState extends State<_NavItem> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: _hover,
+            selected: selected,
+            showLeftSelectionArc: true,
             height: 30,
             margin: const EdgeInsets.only(bottom: 1),
             padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: BoxDecoration(
+            fallbackDecoration: BoxDecoration(
               color: selected || _hover ? SettingsColors.hover : null,
               borderRadius: BorderRadius.circular(6),
             ),
@@ -849,6 +882,9 @@ class _NavItemState extends State<_NavItem> {
                           ? SettingsColors.textPrimary
                           : SettingsColors.textSecondary,
                       fontSize: 13,
+                      fontWeight: selected && ThemeSurfaceStyle.current != null
+                          ? FontWeight.w500
+                          : null,
                     ),
                   ),
                 ),

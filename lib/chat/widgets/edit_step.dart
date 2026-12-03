@@ -6,6 +6,8 @@ import '../../ide/ide_code_diff.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/material_file_icons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_models.dart';
 import '../edit_detail.dart';
@@ -353,11 +355,23 @@ class _FileHeader extends StatelessWidget {
         label: context.l10n.sidePanelOpenDiff,
         child: HoverBuilder(
           cursor: SystemMouseCursors.click,
-          builder: (context, hovered) => GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onOpen,
-            child: row(hovered),
-          ),
+          builder: (context, hovered) {
+            final style = ThemeSurfaceStyle.current;
+            final child = GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onOpen,
+              child: row(hovered),
+            );
+            if (style == null) return child;
+            return OpticalHoverRim(
+              scale: SpecularScale.compact,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(8),
+              ),
+              enabled: !themeColors.highContrast,
+              child: child,
+            );
+          },
         ),
       ),
     );

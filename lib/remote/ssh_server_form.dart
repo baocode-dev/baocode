@@ -19,6 +19,7 @@ import '../ide/ide_menu.dart';
 import '../ide/ide_motion.dart';
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
 
@@ -356,18 +357,15 @@ class _SshServerFormState extends State<SshServerForm> {
           alignment: const Alignment(0, -0.4),
           child: Material(
             type: MaterialType.transparency,
-            child: Container(
+            child: OpticalDialogSurface.wrap(
               width: width,
-              // A third of the room it leaves is above it: enough for its
-              // top to stay below the header Windows draws (see
-              // WindowControls.headerInset).
               constraints: BoxConstraints(
                 maxHeight:
                     size.height -
                     math.max(48, (WindowControls.headerInset + 8) / .3),
               ),
-              clipBehavior: Clip.antiAlias,
-              decoration: BoxDecoration(
+              fallbackClipBehavior: Clip.antiAlias,
+              fallbackDecoration: BoxDecoration(
                 color: colors['editorWidget.background'],
                 border: border == null ? null : Border.all(color: border),
                 borderRadius: BorderRadius.circular(12),

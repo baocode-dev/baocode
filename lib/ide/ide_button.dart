@@ -13,6 +13,8 @@
 import 'package:flutter/material.dart';
 
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_hover.dart';
 import 'ide_spinning.dart';
@@ -99,6 +101,12 @@ class _IdeButtonState extends State<IdeButton> {
   bool _hover = false;
 
   @override
+  void deactivate() {
+    _hover = false;
+    super.deactivate();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final enabled = widget.onPressed != null;
     final secondary = widget.secondary;
@@ -177,11 +185,19 @@ class _IdeButtonState extends State<IdeButton> {
           behavior: HitTestBehavior.opaque,
           onTap: widget.onPressed,
           child: Opacity(
-            opacity: enabled ? 1 : 0.4,
-            child: Container(
+            opacity: enabled
+                ? 1
+                : (!secondary && ThemeSurfaceStyle.current != null ? 0.8 : 0.4),
+            child: OpticalControlSurface(
+              tier: secondary
+                  ? OpticalControlTier.glass
+                  : OpticalControlTier.primary,
+              hovered: _hover,
+              enabled: enabled,
+              borderRadius: BorderRadius.circular(widget.radius),
               padding: widget.padding,
               alignment: widget.expand ? Alignment.center : null,
-              decoration: decoration,
+              fallbackDecoration: decoration,
               child: label,
             ),
           ),
@@ -209,8 +225,13 @@ class _IdeButtonState extends State<IdeButton> {
     return MouseRegion(
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
-      child: Container(
-        decoration: decoration,
+      child: OpticalControlSurface(
+        tier: widget.secondary
+            ? OpticalControlTier.glass
+            : OpticalControlTier.primary,
+        hovered: _hover,
+        borderRadius: BorderRadius.circular(widget.radius),
+        fallbackDecoration: decoration,
         child: Row(
           mainAxisSize: widget.expand ? MainAxisSize.max : MainAxisSize.min,
           children: [

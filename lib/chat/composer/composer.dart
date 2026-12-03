@@ -17,6 +17,8 @@ import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
 import '../../remote/remote_location.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show WorkbenchColors, themeColors;
 import '../chat_keys.dart';
 import '../chat_models.dart';
@@ -1858,7 +1860,8 @@ class ChatComposerState extends State<ChatComposer>
   }
 
   Widget _buildBox({required bool focused}) {
-    return GestureDetector(
+    final style = ThemeSurfaceStyle.current;
+    final box = GestureDetector(
       behavior: HitTestBehavior.translucent,
       onTap: _focusNode.requestFocus,
       child: AnimatedContainer(
@@ -1868,9 +1871,11 @@ class ChatComposerState extends State<ChatComposer>
           // The agents window's chat input, editing a sent message too:
           // the color of every bubble, and their line; typed into, the line
           // turns a little towards the accent.
-          color: AppColors.bubbleFill,
+          color: style != null ? null : AppColors.bubbleFill,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppColors.bubbleBorder(focused: focused)),
+          border: style != null
+              ? null
+              : Border.all(color: AppColors.bubbleBorder(focused: focused)),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1879,6 +1884,37 @@ class ChatComposerState extends State<ChatComposer>
             ComposerImages(images: _pool, child: _editor!),
             _buildToolbar(),
           ],
+        ),
+      ),
+    );
+    if (style == null) return box;
+    const radius = BorderRadius.all(Radius.circular(12));
+    final running = widget.onSubmit == null && widget.session.isStreaming;
+    return OpticalRunningBorder(
+      running: running,
+      focused: focused,
+      borderRadius: radius,
+      child: OpticalHoverRim(
+        scale: SpecularScale.surface,
+        borderRadius: radius,
+        showStaticRim: !running && !focused,
+        staticRimTopColor: style.composerRimTop,
+        staticRimBottomColor: style.composerRimBottom,
+        showInnerTopHighlight: !running,
+        innerTopHighlightColor: focused
+            ? style.composerFocusedInnerHighlight
+            : style.innerTopHighlightColor,
+        outsetShadows: focused && !running
+            ? [style.focusedGlowShadow, ...style.elev3Shadows]
+            : running
+            ? [style.runningBeamHaloShadow, ...style.elev2Shadows]
+            : style.elev2Shadows,
+        child: OpticalFrostedSurface(
+          borderRadius: radius,
+          topColor: style.composerFrostedTop,
+          bottomColor: style.composerFrostedBottom,
+          blurSigma: 18,
+          child: box,
         ),
       ),
     );
@@ -2313,14 +2349,18 @@ class _PolishButton extends StatelessWidget {
         cursor: active ? SystemMouseCursors.click : SystemMouseCursors.basic,
         builder: (context, hovered) => GestureDetector(
           // Keeps the editor's focus.
+          behavior: HitTestBehavior.opaque,
           onTapDown: (_) {},
           onTap: active ? onTap : null,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.ghost,
+            hovered: hovered,
+            enabled: active,
             width: 23,
             height: 22,
             alignment: Alignment.center,
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(5),
+            fallbackDecoration: BoxDecoration(
               color: active && hovered
                   ? colors['toolbar.hoverBackground']
                   : Colors.transparent,
@@ -2336,9 +2376,11 @@ class _PolishButton extends StatelessWidget {
                 : Icon(
                     Codicons.sparkle,
                     size: 14,
-                    color: enabled
-                        ? colors['icon.foreground']
-                        : AppColors.textFaint,
+                    color: !enabled
+                        ? AppColors.textFaint
+                        : ThemeSurfaceStyle.current != null && active && hovered
+                        ? AppColors.textPrimary
+                        : colors['icon.foreground'],
                   ),
           ),
         ),
@@ -2387,18 +2429,49 @@ class _SendButton extends StatelessWidget {
       ),
       child: HoverBuilder(
         cursor: active ? SystemMouseCursors.click : SystemMouseCursors.basic,
-        builder: (context, hovered) => GestureDetector(
-          onTap: streaming ? onStop : (enabled ? onSend : null),
-          child: AnimatedContainer(
+        builder: (context, hovered) {
+          final style = ThemeSurfaceStyle.current;
+          final stopOptical = style != null && streaming;
+          final sendOptical = style != null && !streaming && enabled;
+          final iconColor = stopOptical
+              ? style.stopButtonForeground
+              : active
+              ? foreground
+              : AppColors.textFaint;
+          Widget button = AnimatedContainer(
             duration: const Duration(milliseconds: 150),
             width: 24,
             height: 24,
             decoration: BoxDecoration(
-              color: !active
+              color: stopOptical
+                  ? style.stopButtonFill
+                  : sendOptical
+                  ? null
+                  : !active
                   ? Colors.transparent
                   : hovered
                   ? colors['button.hoverBackground']
                   : colors['button.background'],
+              gradient: sendOptical
+                  ? LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: hovered
+                          ? [
+                              Color.lerp(
+                                style.sendButtonTop,
+                                Colors.white,
+                                0.08,
+                              )!,
+                              style.sendButtonTop,
+                            ]
+                          : [style.sendButtonTop, style.sendButtonBottom],
+                    )
+                  : null,
+              border: stopOptical
+                  ? Border.all(color: style.stopButtonBorder)
+                  : null,
+              boxShadow: sendOptical ? style.sendButtonShadows : null,
               shape: BoxShape.circle,
             ),
             child: AnimatedSwitcher(
@@ -2411,7 +2484,7 @@ class _SendButton extends StatelessWidget {
                       width: 8,
                       height: 8,
                       decoration: BoxDecoration(
-                        color: foreground,
+                        color: iconColor,
                         borderRadius: BorderRadius.circular(1.5),
                       ),
                     )
@@ -2419,14 +2492,68 @@ class _SendButton extends StatelessWidget {
                       key: const ValueKey('send'),
                       Icons.arrow_upward_rounded,
                       size: 15,
-                      color: active ? foreground : AppColors.textFaint,
+                      color: iconColor,
                     ),
             ),
-          ),
-        ),
+          );
+          if (sendOptical) {
+            button = CustomPaint(
+              foregroundPainter: _CircularTopHighlightPainter(
+                style.sendButtonInnerHighlight,
+              ),
+              child: button,
+            );
+          }
+          if (style != null) {
+            button = OpticalHoverRim(
+              scale: SpecularScale.micro,
+              shape: BoxShape.circle,
+              enabled: active,
+              semanticTint: stopOptical
+                  ? style.stopButtonForeground
+                  : colors['button.background'],
+              child: button,
+            );
+          }
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: streaming ? onStop : (enabled ? onSend : null),
+            child: button,
+          );
+        },
       ),
     );
   }
+}
+
+/// Draws a crisp top-arc inner specular highlight (`inset 0 1px 0`) on the
+/// circular primary send button without boxing its full perimeter.
+class _CircularTopHighlightPainter extends CustomPainter {
+  const _CircularTopHighlightPainter(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Rect.fromLTWH(0.75, 0.75, size.width - 1.5, size.height - 1.5);
+    canvas.drawArc(
+      rect,
+      -math.pi * 0.82,
+      math.pi * 0.64,
+      false,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.9
+        ..strokeCap = StrokeCap.round
+        ..shader = LinearGradient(
+          stops: const [0.0, 0.5, 1.0],
+          colors: [const Color(0x00FFFFFF), color, const Color(0x00FFFFFF)],
+        ).createShader(rect),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_CircularTopHighlightPainter old) => old.color != color;
 }
 
 typedef _ShownOfText = ({

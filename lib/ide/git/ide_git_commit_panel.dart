@@ -26,6 +26,8 @@ import '../../chat/composer/file_drag.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart';
 import '../ide_button.dart';
 import '../ide_dialog.dart';
@@ -2640,10 +2642,14 @@ class _Check extends StatelessWidget {
           width: 18,
           height: 18,
           child: Center(
-            child: Container(
+            child: OpticalControlSurface(
+              tier: on ? OpticalControlTier.primary : OpticalControlTier.glass,
+              scale: SpecularScale.micro,
+              selected: on,
               width: 14,
               height: 14,
-              decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(4),
+              fallbackDecoration: BoxDecoration(
                 color: on ? accent : colors.get('checkbox.background'),
                 border: Border.all(
                   color: on
@@ -2665,7 +2671,7 @@ class _Check extends StatelessWidget {
                   height: 2,
                   color: colors['button.foreground'],
                 ),
-                false => null,
+                false => const SizedBox.shrink(),
               },
             ),
           ),
@@ -2830,11 +2836,17 @@ class _FoldButtonState extends State<_FoldButton> {
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: Container(
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.ghost,
+          scale: SpecularScale.compact,
+          hovered: _hover,
           height: IslandSegment.height,
           padding: const EdgeInsets.symmetric(horizontal: 8),
-          decoration: BoxDecoration(
+          alignment: Alignment.center,
+          borderRadius: BorderRadius.circular(Islands.controlRadius),
+          fallbackDecoration: BoxDecoration(
             color: Islands.segmentFill(selected: false, hovered: _hover),
             borderRadius: BorderRadius.circular(Islands.controlRadius),
           ),

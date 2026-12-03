@@ -28,6 +28,8 @@ import '../stash/stash_store.dart';
 import '../swarm/swarm_model.dart' show SwarmMemberRole;
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../workspace/editor_launcher.dart';
 import '../workspace/agent_title.dart' show askedTitles;
 import '../workspace/islands.dart';
@@ -776,7 +778,7 @@ class _ChatScreenState extends State<ChatScreen>
     ];
     // The title bar's ways all the same: a press drags the window (a
     // pane's, the pane), a double click does what the system's does.
-    return TitleBarDoubleClick(
+    final header = TitleBarDoubleClick(
       windowTitleBar: widget.windowTitleBar,
       onDragStart: _renaming ? null : widget.onTitleDragStart,
       child: SizedBox(
@@ -809,6 +811,18 @@ class _ChatScreenState extends State<ChatScreen>
           ),
         ),
       ),
+    );
+    if (ThemeSurfaceStyle.current == null) return header;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        header,
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 10),
+          child: OpticalFadeDivider(),
+        ),
+      ],
     );
   }
 

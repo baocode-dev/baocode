@@ -27,6 +27,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../base/tooltip_scroll.dart';
+import '../theme/app_theme.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 
 /// The workbench hover's colors, in the color theme.
@@ -107,8 +110,14 @@ class IdeHoverBox extends StatelessWidget {
         null => maxWidth,
       },
     ),
-    child: DecoratedBox(
-      decoration: BoxDecoration(
+    child: OpticalDialogSurface.wrap(
+      borderRadius: BorderRadius.circular(radius),
+      blurSigma: 14,
+      showTopHighlight: false,
+      showTopAura: false,
+      enableHoverRim: false,
+      shadows: ThemeSurfaceStyle.current?.elev2Shadows,
+      fallbackDecoration: BoxDecoration(
         color: IdeHoverColors.background,
         border: Border.all(color: IdeHoverColors.border),
         borderRadius: BorderRadius.circular(radius),
@@ -424,11 +433,16 @@ class _IdeActionButtonState extends State<IdeActionButton> {
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: widget.onPressed,
-            child: Container(
+            child: OpticalControlSurface(
+              tier: OpticalControlTier.ghost,
+              hovered: _hover,
+              selected: widget.checked,
+              enabled: enabled,
               width: widget.width ?? widget.size,
               height: widget.size,
               alignment: Alignment.center,
-              decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(5),
+              fallbackDecoration: BoxDecoration(
                 color: !enabled
                     ? null
                     : widget.checked
@@ -436,14 +450,9 @@ class _IdeActionButtonState extends State<IdeActionButton> {
                     : _hover
                     ? IdeActionButton.hoverBackground
                     : null,
+                border: outline == null ? null : Border.all(color: outline),
                 borderRadius: BorderRadius.circular(5),
               ),
-              foregroundDecoration: outline == null
-                  ? null
-                  : BoxDecoration(
-                      border: Border.all(color: outline),
-                      borderRadius: BorderRadius.circular(5),
-                    ),
               child: Opacity(
                 opacity: enabled ? 1 : 0.4,
                 child:
@@ -451,7 +460,13 @@ class _IdeActionButtonState extends State<IdeActionButton> {
                     Icon(
                       widget.icon,
                       size: widget.iconSize,
-                      color: widget.color ?? IdeActionButton.foreground,
+                      color:
+                          widget.color ??
+                          (ThemeSurfaceStyle.current != null &&
+                                  enabled &&
+                                  (widget.checked || _hover)
+                              ? AppColors.textPrimary
+                              : IdeActionButton.foreground),
                     ),
               ),
             ),

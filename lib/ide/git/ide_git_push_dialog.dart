@@ -14,6 +14,7 @@ import 'package:path/path.dart' as p;
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
+import '../../theme/theme_optical_widgets.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../ide_button.dart';
 import '../ide_dialog.dart';
@@ -209,10 +210,10 @@ class _IdeGitPushDialogState extends State<IdeGitPushDialog> {
           alignment: const Alignment(0, -0.4),
           child: Material(
             type: MaterialType.transparency,
-            child: Container(
+            child: OpticalDialogSurface.wrap(
               width: width,
               height: height,
-              decoration: BoxDecoration(
+              fallbackDecoration: BoxDecoration(
                 color: colors['editorWidget.background'],
                 border: border == null ? null : Border.all(color: border),
                 borderRadius: BorderRadius.circular(12),

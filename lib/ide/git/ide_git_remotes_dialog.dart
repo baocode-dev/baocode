@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../ide_button.dart';
 import '../ide_dialog.dart';
@@ -148,10 +149,10 @@ class _IdeGitRemotesDialogState extends State<IdeGitRemotesDialog> {
           alignment: const Alignment(0, -0.4),
           child: Material(
             type: MaterialType.transparency,
-            child: Container(
+            child: OpticalDialogSurface.wrap(
               width: math.min(620.0, size.width * .9),
               height: math.min(360.0, size.height * .8),
-              decoration: BoxDecoration(
+              fallbackDecoration: BoxDecoration(
                 color: colors['editorWidget.background'],
                 border: Border.all(color: border),
                 borderRadius: BorderRadius.circular(12),

@@ -18,6 +18,7 @@ import '../ide/ide_spinning.dart';
 import '../l10n/l10n.dart';
 import '../settings/pages/settings_widgets.dart' show SettingsColors;
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
 import 'remote_files.dart';
@@ -282,11 +283,12 @@ class _RemoteHostDialogState extends State<RemoteHostDialog> {
           alignment: const Alignment(0, -0.35),
           child: Material(
             type: MaterialType.transparency,
-            child: Container(
+            child: OpticalDialogSurface.wrap(
               width: width,
               constraints: BoxConstraints(maxHeight: maxHeight),
-              clipBehavior: Clip.antiAlias,
-              decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              fallbackClipBehavior: Clip.antiAlias,
+              fallbackDecoration: BoxDecoration(
                 color: colors['editorWidget.background'],
                 border: border == null ? null : Border.all(color: border),
                 borderRadius: BorderRadius.circular(12),

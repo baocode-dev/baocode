@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../base/step_clock.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_surface_style.dart';
 import '../chat_models.dart';
 import 'markdown_view.dart';
 import 'step_header.dart';
@@ -379,9 +380,12 @@ class _MusingState extends State<_Musing> {
       });
       return;
     }
-    final look = _lookAt(t);
-    if (listEquals(look, _look)) return;
-    _look = look;
+    final opticalShimmer = ThemeSurfaceStyle.current != null && !_still;
+    if (!opticalShimmer) {
+      final look = _lookAt(t);
+      if (listEquals(look, _look)) return;
+      _look = look;
+    }
     _drawnAt = t;
     _redraw.ping();
   }
@@ -496,7 +500,10 @@ class _MusingState extends State<_Musing> {
 
   @override
   Widget build(BuildContext context) {
-    final style = DefaultTextStyle.of(context).style.merge(_style);
+    final surfaceStyle = ThemeSurfaceStyle.current;
+    final style = DefaultTextStyle.of(context).style
+        .merge(_style)
+        .copyWith(color: surfaceStyle != null ? AppColors.textMuted : null);
     if (_still) {
       return Text(
         _phrase,
@@ -506,7 +513,8 @@ class _MusingState extends State<_Musing> {
       );
     }
     final scaler = MediaQuery.textScalerOf(context);
-    final color = style.color ?? AppColors.text;
+    final baseColor = style.color ?? AppColors.text;
+    final glyphColor = surfaceStyle != null ? Colors.white : baseColor;
     return LayoutBuilder(
       builder: (context, constraints) {
         final text = '$_phrase$_dots';
@@ -521,8 +529,8 @@ class _MusingState extends State<_Musing> {
                 TextSpan(
                   text: _phrase[i],
                   style: TextStyle(
-                    color: color.withValues(
-                      alpha: color.a * fade * _letterAt(i, t),
+                    color: glyphColor.withValues(
+                      alpha: glyphColor.a * fade * _letterAt(i, t),
                     ),
                   ),
                 ),
@@ -530,24 +538,33 @@ class _MusingState extends State<_Musing> {
                 TextSpan(
                   text: _dots[k],
                   style: TextStyle(
-                    color: color.withValues(
-                      alpha: color.a * fade * _dotAt(k, t),
+                    color: glyphColor.withValues(
+                      alpha: glyphColor.a * fade * _dotAt(k, t),
                     ),
                   ),
                 ),
             ];
+            Widget richText = Text.rich(
+              TextSpan(children: spans),
+              style: style,
+              textScaler: scaler,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            );
+            if (surfaceStyle != null) {
+              // srcATop preserves per-glyph typing/dot alpha while sweeping
+              // the indigo-to-white optical shimmer across the live label.
+              richText = ShaderMask(
+                blendMode: BlendMode.srcATop,
+                shaderCallback: (bounds) => surfaceStyle
+                    .shimmerGradient(_clock.time, base: baseColor, still: false)
+                    .createShader(bounds),
+                child: richText,
+              );
+            }
             return Stack(
               clipBehavior: Clip.none,
-              children: [
-                Text.rich(
-                  TextSpan(children: spans),
-                  style: style,
-                  textScaler: scaler,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                if (_caretShown(t)) _caret(t),
-              ],
+              children: [richText, if (_caretShown(t)) _caret(t, surfaceStyle)],
             );
           },
         );
@@ -558,7 +575,7 @@ class _MusingState extends State<_Musing> {
   /// The caret at [_caretX], as tall as the letters and centered on them,
   /// from the baseline: the line's box has room below them (and more,
   /// falling back on a font for Han).
-  Widget _caret(double t) {
+  Widget _caret(double t, ThemeSurfaceStyle? surfaceStyle) {
     final height = _fontSize;
     return Positioned(
       key: const ValueKey('cursor'),
@@ -570,7 +587,7 @@ class _MusingState extends State<_Musing> {
           width: 2,
           height: height,
           decoration: BoxDecoration(
-            color: _style.color,
+            color: surfaceStyle?.shimmerAccentColor ?? _style.color,
             borderRadius: BorderRadius.circular(1),
           ),
         ),

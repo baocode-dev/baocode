@@ -194,7 +194,26 @@ class WorkbenchThemeService extends ChangeNotifier
       _current = initial;
 
   /// The app's service; tests replace it.
-  static WorkbenchThemeService instance = WorkbenchThemeService();
+  static WorkbenchThemeService _instance = WorkbenchThemeService();
+  static WorkbenchThemeService get instance => _instance;
+  static set instance(WorkbenchThemeService value) {
+    _instance = value;
+    _notifyActiveThemeChanged();
+  }
+
+  /// Internal hooks invalidated when the active theme instance or color theme
+  /// changes, allowing [AppColors] and [ThemeSurfaceStyle] zero-check reads.
+  static final List<VoidCallback> _activeThemeHooks = [];
+
+  static void registerActiveThemeHook(VoidCallback hook) {
+    _activeThemeHooks.add(hook);
+  }
+
+  static void _notifyActiveThemeChanged() {
+    for (final hook in _activeThemeHooks) {
+      hook();
+    }
+  }
 
   /// Where the themes are read; [rootBundle] when null.
   final AssetBundle? bundle;
@@ -362,6 +381,7 @@ class WorkbenchThemeService extends ChangeNotifier
     _baseTheme.clearCaches();
     _current.clearCaches();
     _colors = null;
+    if (identical(this, _instance)) _notifyActiveThemeChanged();
     notifyListeners();
   }
 
@@ -775,6 +795,7 @@ class WorkbenchThemeService extends ChangeNotifier
     _appliedCustomizations = next;
     _current = _withCustomizations(_baseTheme, next);
     _colors = null;
+    if (identical(this, _instance)) _notifyActiveThemeChanged();
     notifyListeners();
   }
 
@@ -797,6 +818,7 @@ class WorkbenchThemeService extends ChangeNotifier
       _current = _withCustomizations(theme, overrides);
       if (silent || !preview) _committedType = theme.type;
       _colors = null;
+      if (identical(this, _instance)) _notifyActiveThemeChanged();
       appEvent(
         'theme',
         '${theme.settingsId} (${theme.type.name}'

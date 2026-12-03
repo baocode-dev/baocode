@@ -3,6 +3,8 @@ import 'package:flutter/rendering.dart';
 
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../chat_models.dart';
 import '../side_panel/file_open.dart';
 import 'hover_builder.dart';
@@ -68,8 +70,17 @@ class PlanCard extends StatelessWidget {
       builder: (context, hovered) => GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: open,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 3),
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.ghost,
+          scale: SpecularScale.compact,
+          hovered: hovered,
+          enabled: open != null,
+          padding: EdgeInsets.symmetric(
+            horizontal: ThemeSurfaceStyle.current != null && open != null
+                ? 6
+                : 0,
+            vertical: 3,
+          ),
           child: Row(
             children: [
               Icon(
@@ -122,23 +133,8 @@ class PlanCard extends StatelessWidget {
         : null;
     return HoverBuilder(
       cursor: open == null ? MouseCursor.defer : SystemMouseCursors.click,
-      builder: (context, hovered) => AnimatedContainer(
-        duration: const Duration(milliseconds: 140),
-        margin: const EdgeInsets.symmetric(vertical: 4),
-        padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
-        decoration: BoxDecoration(
-          // Hovered, half a list row's hover over it: the whole of it is
-          // heavy on a card this big.
-          color: hovered
-              ? Color.alphaBlend(
-                  AppColors.hover.withValues(alpha: AppColors.hover.a * 0.5),
-                  AppColors.surface,
-                )
-              : AppColors.surface,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: AppColors.partBorder),
-        ),
-        child: Column(
+      builder: (context, hovered) {
+        final content = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             GestureDetector(
@@ -153,8 +149,30 @@ class PlanCard extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 10),
               ),
           ],
-        ),
-      ),
+        );
+        return OpticalHoverRim.card(
+          scale: SpecularScale.compact,
+          borderRadius: BorderRadius.circular(10),
+          enabled: open != null,
+          hovered: hovered && open != null,
+          showInnerTopHighlight: true,
+          margin: const EdgeInsets.symmetric(vertical: 4),
+          padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
+          fallbackDecoration: BoxDecoration(
+            // Hovered, half a list row's hover over it: the whole of it is
+            // heavy on a card this big.
+            color: hovered
+                ? Color.alphaBlend(
+                    AppColors.hover.withValues(alpha: AppColors.hover.a * 0.5),
+                    AppColors.surface,
+                  )
+                : AppColors.surface,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AppColors.partBorder),
+          ),
+          child: content,
+        );
+      },
     );
   }
 
