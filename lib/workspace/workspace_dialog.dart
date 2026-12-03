@@ -16,8 +16,6 @@ import '../ide/ide_input.dart';
 import '../ide/ide_menu.dart';
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'project_workspace.dart';
 import 'project_workspace_dir_stub.dart'
@@ -634,62 +632,6 @@ class _DialogFrame extends StatelessWidget {
     final shadow = colors.get('widget.shadow');
     final size = MediaQuery.sizeOf(context);
     final width = math.max(420.0, math.min(520.0, size.width * .9));
-    final style = ThemeSurfaceStyle.current;
-    final boxConstraints = BoxConstraints(maxHeight: size.height * .85);
-    final body = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(left: 12, top: 4),
-              child: Icon(
-                icon,
-                size: 16,
-                color: colors['descriptionForeground'],
-              ),
-            ),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.only(left: 8, top: 4),
-                child: Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: colors['editorWidget.foreground'],
-                  ),
-                ),
-              ),
-            ),
-            IdeActionButton(
-              icon: Codicons.close,
-              tooltip: context.l10n.dialogCloseDialog,
-              onPressed: () => Navigator.pop(context),
-            ),
-          ],
-        ),
-        Flexible(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-            child: child,
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 16, 8, 4),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              for (final (i, action) in actions.indexed) ...[
-                if (i > 0) const SizedBox(width: 8),
-                action,
-              ],
-            ],
-          ),
-        ),
-      ],
-    );
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): () =>
@@ -702,33 +644,74 @@ class _DialogFrame extends StatelessWidget {
           alignment: const Alignment(0, -0.5),
           child: Material(
             type: MaterialType.transparency,
-            child: style != null
-                ? OpticalDialogSurface(
-                    style: style,
-                    width: width,
-                    constraints: boxConstraints,
-                    padding: const EdgeInsets.all(8),
-                    child: body,
-                  )
-                : Container(
-                    width: width,
-                    constraints: boxConstraints,
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: colors['editorWidget.background'],
-                      border: border == null ? null : Border.all(color: border),
-                      borderRadius: BorderRadius.circular(12),
-                      boxShadow: [
-                        const BoxShadow(
-                          color: Color(0x26000000),
-                          blurRadius: 20,
+            child: Container(
+              width: width,
+              constraints: BoxConstraints(maxHeight: size.height * .85),
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: colors['editorWidget.background'],
+                border: border == null ? null : Border.all(color: border),
+                borderRadius: BorderRadius.circular(12),
+                boxShadow: [
+                  const BoxShadow(color: Color(0x26000000), blurRadius: 20),
+                  if (shadow != null) BoxShadow(color: shadow, blurRadius: 8),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(left: 12, top: 4),
+                        child: Icon(
+                          icon,
+                          size: 16,
+                          color: colors['descriptionForeground'],
                         ),
-                        if (shadow != null)
-                          BoxShadow(color: shadow, blurRadius: 8),
+                      ),
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.only(left: 8, top: 4),
+                          child: Text(
+                            title,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: colors['editorWidget.foreground'],
+                            ),
+                          ),
+                        ),
+                      ),
+                      IdeActionButton(
+                        icon: Codicons.close,
+                        tooltip: context.l10n.dialogCloseDialog,
+                        onPressed: () => Navigator.pop(context),
+                      ),
+                    ],
+                  ),
+                  Flexible(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                      child: child,
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 16, 8, 4),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        for (final (i, action) in actions.indexed) ...[
+                          if (i > 0) const SizedBox(width: 8),
+                          action,
+                        ],
                       ],
                     ),
-                    child: body,
                   ),
+                ],
+              ),
+            ),
           ),
         ),
       ),

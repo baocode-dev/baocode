@@ -10,8 +10,6 @@ import 'package:flutter/rendering.dart';
 import '../chat/widgets/hover_builder.dart';
 import '../theme/app_theme.dart';
 import '../theme/svg_icons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_hover.dart';
 
@@ -58,53 +56,26 @@ class SelectionBubble extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final style = ThemeSurfaceStyle.current;
-    const radius = BorderRadius.all(Radius.circular(8));
-    final content = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(mainAxisSize: MainAxisSize.min, children: children),
-      ),
-    );
-    if (style != null) {
-      return SizedBox(
-        height: height,
-        child: OpticalHoverRim(
-          scale: SpecularScale.compact,
-          borderRadius: radius,
-          enabled: !themeColors.highContrast,
-          showStaticRim: true,
-          showInnerTopHighlight: true,
-          outsetShadows: themeColors.highContrast ? null : style.elev2Shadows,
-          child: OpticalFrostedSurface(
-            borderRadius: radius,
-            topColor: style.popoverSurfaceTop,
-            bottomColor: style.popoverSurfaceBottom,
-            blurSigma: 18,
-            child: content,
-          ),
+  Widget build(BuildContext context) => Container(
+    height: height,
+    padding: const EdgeInsets.symmetric(horizontal: 4),
+    decoration: BoxDecoration(
+      color: color ?? themeColors['editorWidget.background'],
+      borderRadius: BorderRadius.circular(8),
+      border: Border.all(color: border ?? themeColors['editorWidget.border']),
+      boxShadow: [
+        BoxShadow(
+          color: themeColors['widget.shadow'],
+          blurRadius: 10,
+          offset: const Offset(0, 2),
         ),
-      );
-    }
-    return Container(
-      height: height,
-      decoration: BoxDecoration(
-        color: color ?? themeColors['editorWidget.background'],
-        borderRadius: radius,
-        border: Border.all(color: border ?? themeColors['editorWidget.border']),
-        boxShadow: [
-          BoxShadow(
-            color: themeColors['widget.shadow'],
-            blurRadius: 10,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: content,
-    );
-  }
+      ],
+    ),
+    child: SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(mainAxisSize: MainAxisSize.min, children: children),
+    ),
+  );
 }
 
 /// Between groups of a [SelectionBubble]'s buttons.
@@ -157,46 +128,31 @@ class SelectionBubbleButton extends StatelessWidget {
     final interactive = onTap != null;
     final button = HoverBuilder(
       cursor: interactive ? SystemMouseCursors.click : SystemMouseCursors.basic,
-      builder: (context, hovered) {
-        final style = ThemeSurfaceStyle.current;
-        final lit = active || (interactive && hovered);
-        final fg = style != null && lit ? AppColors.textPrimary : color;
-        const radius = BorderRadius.all(Radius.circular(5));
-        final box = AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          curve: Curves.easeOutCubic,
+      builder: (context, hovered) => GestureDetector(
+        // Keeps the editor's focus (and selection).
+        onTapDown: (_) {},
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 90),
           height: 24,
           constraints: const BoxConstraints(minWidth: 24),
           padding: EdgeInsets.symmetric(horizontal: label == null ? 0 : 6),
           margin: const EdgeInsets.symmetric(horizontal: 1),
           decoration: BoxDecoration(
-            color: style != null
-                ? null
-                : active
+            color: active
                 ? themeColors['toolbar.activeBackground']
                 : interactive && hovered
                 ? hover
                 : hover.withValues(alpha: 0),
-            gradient: style != null && lit
-                ? LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: active
-                        ? [style.activeTabTop, style.activeTabBottom]
-                        : [
-                            style.iconButtonHoverTop,
-                            style.iconButtonHoverBottom,
-                          ],
-                  )
-                : null,
-            borderRadius: radius,
+            borderRadius: BorderRadius.circular(5),
           ),
           alignment: Alignment.center,
           child: leading == null && label != null && icon == Icons.title
               ? Text(
                   label!,
                   style: TextStyle(
-                    color: fg,
+                    color: color,
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
                   ),
@@ -208,35 +164,16 @@ class SelectionBubbleButton extends StatelessWidget {
                         AppIcon(
                           icon,
                           size: 15,
-                          color: busy ? AppColors.accent : fg,
+                          color: busy ? AppColors.accent : color,
                         ),
                     if (label case final label?) ...[
                       const SizedBox(width: 4),
-                      Text(label, style: TextStyle(color: fg, fontSize: 12)),
+                      Text(label, style: TextStyle(color: color, fontSize: 12)),
                     ],
                   ],
                 ),
-        );
-        return GestureDetector(
-          // Keeps the editor's focus (and selection).
-          onTapDown: (_) {},
-          onTap: onTap,
-          behavior: HitTestBehavior.opaque,
-          child: style != null
-              ? OpticalHoverRim(
-                  scale: label == null
-                      ? SpecularScale.micro
-                      : SpecularScale.compact,
-                  borderRadius: radius,
-                  selected: active,
-                  showInnerTopHighlight: lit,
-                  innerTopHighlightColor: style.iconButtonInnerHighlight,
-                  enabled: interactive,
-                  child: box,
-                )
-              : box,
-        );
-      },
+        ),
+      ),
     );
     return switch (tooltip) {
       final tooltip? => IdeHover(message: tooltip, child: button),

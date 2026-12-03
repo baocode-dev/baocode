@@ -10,8 +10,6 @@ import '../l10n/command_titles.dart';
 import '../l10n/l10n.dart';
 import '../platform/app_paths.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_commands.dart';
 import 'ide_quick_input.dart';
@@ -205,35 +203,6 @@ class _StartTileState extends State<_StartTile> {
     final background =
         colors.get('welcomePage.tileBackground') ??
         colors['editorWidget.background'];
-    final style = ThemeSurfaceStyle.current;
-    final body = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(_icon(command.id), size: 18, color: colors['foreground']),
-            const SizedBox(width: 8),
-            // At the tile's right edge.
-            if (shortcut != null)
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: IdeKeycap(shortcut),
-                ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 14),
-        Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(fontSize: 13, color: colors['foreground']),
-        ),
-      ],
-    );
     return Semantics(
       button: true,
       label: label,
@@ -244,36 +213,57 @@ class _StartTileState extends State<_StartTile> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: command.enabled ? command.run : null,
-          child: style != null
-              ? OpticalControlSurface(
-                  tier: OpticalControlTier.glass,
-                  hovered: _hover,
-                  enabled: command.enabled,
-                  constraints: const BoxConstraints(minHeight: 76),
-                  padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
-                  borderRadius: BorderRadius.circular(8),
-                  child: body,
-                )
-              : Container(
-                  constraints: const BoxConstraints(minHeight: 76),
-                  padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
-                  decoration: BoxDecoration(
-                    color: _hover
-                        ? colors.get('welcomePage.tileHoverBackground') ??
-                              Color.alphaBlend(
-                                colors['foreground'].withValues(alpha: .05),
-                                background,
-                              )
-                        : background,
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(
-                      color:
-                          colors.get('welcomePage.tileBorder') ??
-                          colors['widget.border'],
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 76),
+            padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+            decoration: BoxDecoration(
+              color: _hover
+                  ? colors.get('welcomePage.tileHoverBackground') ??
+                        Color.alphaBlend(
+                          colors['foreground'].withValues(alpha: .05),
+                          background,
+                        )
+                  : background,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(
+                color:
+                    colors.get('welcomePage.tileBorder') ??
+                    colors['widget.border'],
+              ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      _icon(command.id),
+                      size: 18,
+                      color: colors['foreground'],
                     ),
-                  ),
-                  child: body,
+                    const SizedBox(width: 8),
+                    // At the tile's right edge.
+                    if (shortcut != null)
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: IdeKeycap(shortcut),
+                        ),
+                      ),
+                  ],
                 ),
+                const SizedBox(height: 14),
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 13, color: colors['foreground']),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -359,47 +349,6 @@ class _RecentRowState extends State<_RecentRow> {
         : p.equals(parent, home)
         ? '~'
         : tildify(parent, home);
-    final style = ThemeSurfaceStyle.current;
-    final row = Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Flexible(
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                workspace == null ? Codicons.folder : Codicons.folderLibrary,
-                size: 14,
-                color: colors['icon.foreground'],
-              ),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  name.isEmpty ? widget.path : name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 13, color: colors['foreground']),
-                ),
-              ),
-            ],
-          ),
-        ),
-        Flexible(
-          child: Padding(
-            padding: const EdgeInsets.only(left: 16),
-            child: Text(
-              where,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 12.5,
-                color: colors['descriptionForeground'],
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
@@ -407,27 +356,62 @@ class _RecentRowState extends State<_RecentRow> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onOpen,
-        child: style != null
-            ? OpticalControlSurface(
-                tier: OpticalControlTier.row,
-                hovered: _hover,
-                height: 28,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                borderRadius: BorderRadius.circular(6),
-                child: row,
-              )
-            : Container(
-                height: 28,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                decoration: BoxDecoration(
-                  color: _hover
-                      ? colors['list.hoverBackground']
-                      : const Color(0x00000000),
-                  borderRadius: BorderRadius.circular(4),
+        child: Container(
+          height: 28,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: BoxDecoration(
+            color: _hover
+                ? colors['list.hoverBackground']
+                : const Color(0x00000000),
+            borderRadius: BorderRadius.circular(4),
+          ),
+          // The path at the row's right edge; either, if long, takes half.
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Flexible(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      workspace == null
+                          ? Codicons.folder
+                          : Codicons.folderLibrary,
+                      size: 14,
+                      color: colors['icon.foreground'],
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        name.isEmpty ? widget.path : name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: colors['foreground'],
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                // The path at the row's right edge; either, if long, takes half.
-                child: row,
               ),
+              Flexible(
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 16),
+                  child: Text(
+                    where,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: colors['descriptionForeground'],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

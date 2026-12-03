@@ -15,8 +15,6 @@ import '../../settings/settings_dialog.dart'
     show SettingsOpener, SettingsSection;
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../chat_session.dart';
 import '../resume_after_reset.dart';
 import '../widgets/hover_builder.dart';
@@ -208,45 +206,29 @@ class _SetUpPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final accent = AppColors.accent;
-    final style = ThemeSurfaceStyle.current;
     return HoverBuilder(
       cursor: SystemMouseCursors.click,
-      builder: (context, hovered) {
-        final content = Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Codicons.sparkle, size: 13, color: accent),
-            const SizedBox(width: 4),
-            Text(label, style: TextStyle(color: accent, fontSize: 12)),
-          ],
-        );
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: style != null
-              ? OpticalControlSurface(
-                  tier: OpticalControlTier.chip,
-                  hovered: hovered,
-                  selected: true,
-                  semanticTint: accent,
-                  height: 22,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  borderRadius: BorderRadius.circular(11),
-                  child: content,
-                )
-              : AnimatedContainer(
-                  duration: const Duration(milliseconds: 120),
-                  height: 22,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  decoration: BoxDecoration(
-                    color: accent.withValues(alpha: hovered ? .2 : .12),
-                    border: Border.all(color: accent.withValues(alpha: .4)),
-                    borderRadius: BorderRadius.circular(11),
-                  ),
-                  child: content,
-                ),
-        );
-      },
+      builder: (context, hovered) => GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          height: 22,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: BoxDecoration(
+            color: accent.withValues(alpha: hovered ? .2 : .12),
+            border: Border.all(color: accent.withValues(alpha: .4)),
+            borderRadius: BorderRadius.circular(11),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Codicons.sparkle, size: 13, color: accent),
+              const SizedBox(width: 4),
+              Text(label, style: TextStyle(color: accent, fontSize: 12)),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

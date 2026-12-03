@@ -16,8 +16,6 @@ import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
 import '../../theme/pixel_snapped_text_scaler.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_find.dart' show ChatFindMarks;
 import '../side_panel/file_link.dart' show FileLineRange, FileLink;
@@ -272,53 +270,40 @@ class _MarkdownQuoteBlockState extends State<MarkdownQuoteBlock> {
   @override
   Widget build(BuildContext context) {
     final colors = themeColors;
-    final style = ThemeSurfaceStyle.current;
-    final background = style != null
-        ? colors['textCodeBlock.background']
-        : null;
-    final radius = BorderRadius.circular(8);
-    final card = Container(
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: radius,
-        border: Border.all(color: colors['chat.requestBorder']),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Stack(
-        children: [
-          // Clear of the copy button on the right.
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 36, 8),
-            child: widget.child,
-          ),
-          Positioned(
-            top: 5,
-            right: 6,
-            child: ChatUnselectable(
-              child: Visibility.maintain(
-                visible: _hovered || _copied,
-                child: CodeBlockIconButton(
-                  icon: _copied ? Codicons.check : Codicons.copy,
-                  tooltip: context.l10n.commonCopy,
-                  onTap: _copy,
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
     return MouseRegion(
       hitTestBehavior: HitTestBehavior.translucent,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: style != null
-          ? OpticalOutsetShadow(
-              borderRadius: radius,
-              shadows: style.elev1Shadows,
-              child: card,
-            )
-          : card,
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: colors['chat.requestBorder']),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Stack(
+          children: [
+            // Clear of the copy button on the right.
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 36, 8),
+              child: widget.child,
+            ),
+            Positioned(
+              top: 5,
+              right: 6,
+              child: ChatUnselectable(
+                child: Visibility.maintain(
+                  visible: _hovered || _copied,
+                  child: CodeBlockIconButton(
+                    icon: _copied ? Codicons.check : Codicons.copy,
+                    tooltip: context.l10n.commonCopy,
+                    onTap: _copy,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -472,66 +457,57 @@ class _CodeCardState extends State<_CodeCard> with SidewaysWrap {
     // Built again for a new theme: its colors for the code.
     _colorSoon();
     final colors = themeColors;
-    final style = ThemeSurfaceStyle.current;
     final line = colors['chat.requestBorder'];
     final background = colors['textCodeBlock.background'];
-    final radius = BorderRadius.circular(8);
-    final card = Container(
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: radius,
-        border: Border.all(color: line),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: _plain
-          // No title to fold it by: the text, the copy button over its
-          // corner.
-          ? Stack(
-              children: [
-                _body(),
-                Positioned(
-                  top: 5,
-                  right: 6,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      // Opaque, to hide the text under it: the card's
-                      // color is often a see-through one.
-                      color: Color.alphaBlend(
-                        background,
-                        colors['editor.background'],
-                      ),
-                      borderRadius: BorderRadius.circular(5),
-                    ),
-                    child: _copyButton(context),
-                  ),
-                ),
-              ],
-            )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _title(context),
-                if (_expanded) ...[
-                  Divider(height: 1, thickness: 1, color: line),
-                  _body(),
-                ],
-              ],
-            ),
-    );
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: wrapContextMenu(
         context,
         enabled: _expanded,
-        child: style != null
-            ? OpticalOutsetShadow(
-                borderRadius: radius,
-                shadows: style.elev1Shadows,
-                child: card,
-              )
-            : card,
+        child: Container(
+          decoration: BoxDecoration(
+            color: background,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: line),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: _plain
+              // No title to fold it by: the text, the copy button over its
+              // corner.
+              ? Stack(
+                  children: [
+                    _body(),
+                    Positioned(
+                      top: 5,
+                      right: 6,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          // Opaque, to hide the text under it: the card's
+                          // color is often a see-through one.
+                          color: Color.alphaBlend(
+                            background,
+                            colors['editor.background'],
+                          ),
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: _copyButton(context),
+                      ),
+                    ),
+                  ],
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _title(context),
+                    if (_expanded) ...[
+                      Divider(height: 1, thickness: 1, color: line),
+                      _body(),
+                    ],
+                  ],
+                ),
+        ),
       ),
     );
   }
@@ -557,11 +533,9 @@ class _CodeCardState extends State<_CodeCard> with SidewaysWrap {
           behavior: HitTestBehavior.opaque,
           onTap: () => setState(() => _expanded = !_expanded),
           child: Container(
-            // Faintly lit while hovered; subtle glass header bar in optical mode.
+            // Faintly lit while hovered.
             color: hovered
                 ? hover.withValues(alpha: hover.a * 0.6)
-                : ThemeSurfaceStyle.current != null
-                ? const Color(0x06FFFFFF)
                 : Colors.transparent,
             padding: const EdgeInsets.fromLTRB(6, 2, 6, 2),
             child: Row(
@@ -1278,54 +1252,24 @@ class CodeBlockIconButton extends StatelessWidget {
       label: tooltip,
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) {
-          final style = ThemeSurfaceStyle.current;
-          const radius = BorderRadius.all(Radius.circular(5));
-          final box = AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
-            curve: Curves.easeOutCubic,
+        builder: (context, hovered) => GestureDetector(
+          onTap: onTap,
+          child: Container(
             width: 22,
             height: 22,
             decoration: BoxDecoration(
-              color: style != null
-                  ? null
-                  : hovered
+              color: hovered
                   ? themeColors['toolbar.hoverBackground']
                   : Colors.transparent,
-              gradient: style != null && hovered
-                  ? LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        style.iconButtonHoverTop,
-                        style.iconButtonHoverBottom,
-                      ],
-                    )
-                  : null,
-              borderRadius: radius,
+              borderRadius: BorderRadius.circular(5),
             ),
             child: Icon(
               icon,
               size: 14,
-              color: hovered
-                  ? (style != null ? AppColors.textPrimary : AppColors.text)
-                  : AppColors.textMuted,
+              color: hovered ? AppColors.text : AppColors.textMuted,
             ),
-          );
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onTap,
-            child: style != null
-                ? OpticalHoverRim(
-                    scale: SpecularScale.micro,
-                    borderRadius: radius,
-                    showInnerTopHighlight: hovered,
-                    innerTopHighlightColor: style.iconButtonInnerHighlight,
-                    child: box,
-                  )
-                : box,
-          );
-        },
+          ),
+        ),
       ),
     ),
   );

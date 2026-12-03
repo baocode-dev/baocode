@@ -5,8 +5,6 @@ import '../chat/floating/hover_tooltip.dart';
 import '../chat/widgets/hover_builder.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'window_controls.dart';
 
@@ -44,37 +42,21 @@ class PinWindowButton extends StatelessWidget {
         excludeSemantics: true,
         child: HoverBuilder(
           cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
-          builder: (context, hovered) {
-            final style = ThemeSurfaceStyle.current;
-            final lit = enabled && (pinned || hovered);
-            final radius = BorderRadius.circular(5);
-            final box = AnimatedContainer(
-              duration: const Duration(milliseconds: 140),
-              curve: Curves.easeOutCubic,
+          builder: (context, hovered) => GestureDetector(
+            onTap: enabled ? () => onChanged(!pinned) : null,
+            child: Container(
               width: 22,
               height: 22,
               decoration: BoxDecoration(
-                color: style != null
-                    ? (pinned ? colors['inputOption.activeBackground'] : null)
-                    : pinned
+                color: pinned
                     ? colors['inputOption.activeBackground']
                     : hovered && enabled
                     ? colors['toolbar.hoverBackground']
                     : Colors.transparent,
-                gradient: style != null && !pinned && hovered && enabled
-                    ? LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          style.iconButtonHoverTop,
-                          style.iconButtonHoverBottom,
-                        ],
-                      )
-                    : null,
                 border: activeBorder == null
                     ? null
                     : Border.all(color: activeBorder),
-                borderRadius: radius,
+                borderRadius: BorderRadius.circular(5),
               ),
               child: Icon(
                 pinned ? Icons.push_pin : Icons.push_pin_outlined,
@@ -84,26 +66,11 @@ class PinWindowButton extends StatelessWidget {
                     : !enabled
                     ? AppColors.textFaint
                     : hovered
-                    ? (style != null ? AppColors.textPrimary : AppColors.text)
+                    ? AppColors.text
                     : AppColors.textMuted,
               ),
-            );
-            return GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: enabled ? () => onChanged(!pinned) : null,
-              child: style != null
-                  ? OpticalHoverRim(
-                      scale: SpecularScale.micro,
-                      borderRadius: radius,
-                      selected: pinned,
-                      showInnerTopHighlight: lit,
-                      innerTopHighlightColor: style.iconButtonInnerHighlight,
-                      enabled: enabled,
-                      child: box,
-                    )
-                  : box,
-            );
-          },
+            ),
+          ),
         ),
       ),
     );

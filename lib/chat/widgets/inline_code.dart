@@ -2,7 +2,6 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../theme/app_theme.dart';
-import '../../theme/theme_surface_style.dart';
 import '../chat_find.dart' show ChatFindMarks;
 
 /// Inline code (or another inline highlight such as `<mark>`): its text, on
@@ -43,65 +42,38 @@ class InlineCodeText extends StatelessWidget {
   final int? maxLines;
 
   @override
-  Widget build(BuildContext context) {
-    final style = ThemeSurfaceStyle.current;
-    return _InlineCodeBackdrop(
-      color: style?.inlineCodeFillColor ?? AppColors.inlineCodeBackground,
-      borderColor: style?.inlineCodeBorderColor,
-      radius: style != null
-          ? const Radius.circular(4.5)
-          : RenderInlineCodeBackdrop.radius,
-      child: ChatFindMarks(
-        child: Text.rich(
-          span,
-          maxLines: maxLines,
-          overflow: maxLines == null ? null : TextOverflow.ellipsis,
-        ),
+  Widget build(BuildContext context) => _InlineCodeBackdrop(
+    color: AppColors.inlineCodeBackground,
+    child: ChatFindMarks(
+      child: Text.rich(
+        span,
+        maxLines: maxLines,
+        overflow: maxLines == null ? null : TextOverflow.ellipsis,
       ),
-    );
-  }
+    ),
+  );
 }
 
 class _InlineCodeBackdrop extends SingleChildRenderObjectWidget {
-  const _InlineCodeBackdrop({
-    required this.color,
-    this.borderColor,
-    required this.radius,
-    required super.child,
-  });
+  const _InlineCodeBackdrop({required this.color, required super.child});
 
   final Color color;
-  final Color? borderColor;
-  final Radius radius;
 
   @override
   RenderInlineCodeBackdrop createRenderObject(BuildContext context) =>
-      RenderInlineCodeBackdrop(
-        color,
-        borderColor: borderColor,
-        cornerRadius: radius,
-      );
+      RenderInlineCodeBackdrop(color);
 
   @override
   void updateRenderObject(
     BuildContext context,
     RenderInlineCodeBackdrop renderObject,
-  ) {
-    renderObject
-      ..color = color
-      ..borderColor = borderColor
-      ..cornerRadius = radius;
-  }
+  ) => renderObject.color = color;
 }
 
 /// Paints, under its child, the background of each [InlineCodeSpan] of
 /// the paragraph in it.
 class RenderInlineCodeBackdrop extends RenderProxyBox {
-  RenderInlineCodeBackdrop(
-    this._color, {
-    this._borderColor,
-    this._cornerRadius = radius,
-  });
+  RenderInlineCodeBackdrop(this._color);
 
   static const radius = Radius.circular(3);
 
@@ -110,22 +82,6 @@ class RenderInlineCodeBackdrop extends RenderProxyBox {
   set color(Color value) {
     if (value == _color) return;
     _color = value;
-    markNeedsPaint();
-  }
-
-  Color? get borderColor => _borderColor;
-  Color? _borderColor;
-  set borderColor(Color? value) {
-    if (value == _borderColor) return;
-    _borderColor = value;
-    markNeedsPaint();
-  }
-
-  Radius get cornerRadius => _cornerRadius;
-  Radius _cornerRadius;
-  set cornerRadius(Radius value) {
-    if (value == _cornerRadius) return;
-    _cornerRadius = value;
     markNeedsPaint();
   }
 
@@ -145,7 +101,9 @@ class RenderInlineCodeBackdrop extends RenderProxyBox {
     for (final entry in _backdropRanges(span)) entry.range,
   ];
 
-  static List<({TextSelection range, Color? color, double horizontalPadding})>
+  static List<
+    ({TextSelection range, Color? color, double horizontalPadding})
+  >
   _backdropRanges(InlineSpan span) {
     final ranges =
         <({TextSelection range, Color? color, double horizontalPadding})>[];
@@ -233,12 +191,6 @@ class RenderInlineCodeBackdrop extends RenderProxyBox {
       final ranges = _backdropRanges(paragraph.text);
       if (ranges.isNotEmpty) {
         final transform = paragraph.getTransformTo(this);
-        final borderPaint = _borderColor == null
-            ? null
-            : (Paint()
-                ..color = _borderColor!
-                ..style = PaintingStyle.stroke
-                ..strokeWidth = 0.85);
         final text = paragraph.text.toPlainText(includeSemanticsLabels: false);
         for (final entry in ranges) {
           final color = entry.color ?? _color;
@@ -260,7 +212,6 @@ class RenderInlineCodeBackdrop extends RenderProxyBox {
               if (onCodeLine(box.toRect())) box.toRect(),
           ];
           final pad = entry.horizontalPadding;
-          final r = entry.color == null ? _cornerRadius : radius;
           for (final box in mergeLineRects(boxes)) {
             var rect = MatrixUtils.transformRect(transform, box);
             if (pad > 0) {
@@ -271,11 +222,10 @@ class RenderInlineCodeBackdrop extends RenderProxyBox {
                 rect.bottom,
               );
             }
-            final rrect = RRect.fromRectAndRadius(rect.shift(offset), r);
-            context.canvas.drawRRect(rrect, paint);
-            if (borderPaint != null && entry.color == null) {
-              context.canvas.drawRRect(rrect.deflate(0.4), borderPaint);
-            }
+            context.canvas.drawRRect(
+              RRect.fromRectAndRadius(rect.shift(offset), radius),
+              paint,
+            );
           }
         }
       }

@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 
 import '../../theme/app_theme.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 
 /// Shared corner radii for panels docked above the composer: status bars morph
@@ -76,52 +74,6 @@ class PanelCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final borderRadius = BorderRadius.circular(DockRadius.interactive);
-    final style = ThemeSurfaceStyle.current;
-    final content = ClipRRect(
-      borderRadius: borderRadius,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: EdgeInsets.fromLTRB(14, 9, 12, collapsed ? 9 : 6),
-            child: collapsed
-                ? ConstrainedBox(
-                    constraints: const BoxConstraints(
-                      minHeight: DockAction.headerRowMinHeight,
-                    ),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: header,
-                    ),
-                  )
-                : header,
-          ),
-          if (!collapsed)
-            ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: maxBodyHeight),
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(10, 0, 12, 10),
-                child: child,
-              ),
-            ),
-        ],
-      ),
-    );
-    if (style != null) {
-      return OpticalDialogSurface(
-        style: style,
-        borderRadius: borderRadius,
-        topColor: style.composerFrostedTop,
-        bottomColor: style.composerFrostedBottom,
-        blurSigma: 18,
-        showTopHighlight: false,
-        showTopAura: false,
-        highlighted: highlighted,
-        shadows: style.elev2Shadows,
-        child: content,
-      );
-    }
     return AnimatedContainer(
       duration: const Duration(milliseconds: 150),
       decoration: BoxDecoration(
@@ -133,7 +85,37 @@ class PanelCard extends StatelessWidget {
               : AppColors.bubbleBorder(),
         ),
       ),
-      child: content,
+      child: ClipRRect(
+        borderRadius: borderRadius,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(14, 9, 12, collapsed ? 9 : 6),
+              child: collapsed
+                  ? ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        minHeight: DockAction.headerRowMinHeight,
+                      ),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: header,
+                      ),
+                    )
+                  : header,
+            ),
+            if (!collapsed)
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxBodyHeight),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(10, 0, 12, 10),
+                  child: child,
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

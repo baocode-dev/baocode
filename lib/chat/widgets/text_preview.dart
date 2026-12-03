@@ -8,7 +8,6 @@ import '../../base/smooth_scroll.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../side_panel/file_open.dart';
 import 'code_citation.dart' show CodeBlockIconButton;
@@ -96,17 +95,13 @@ class _TextPreviewState extends State<TextPreview> {
           maxWidth: math.min(880, size.width - 80),
           maxHeight: math.max(160, size.height * 0.8),
         ),
-        child: OpticalDialogSurface.wrap(
-          borderRadius: BorderRadius.circular(10),
-          fallback: (child) => Container(
-            decoration: BoxDecoration(
-              color: themeColors['editorWidget.background'],
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: themeColors['editorWidget.border']),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: child,
+        child: Container(
+          decoration: BoxDecoration(
+            color: themeColors['editorWidget.background'],
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: themeColors['editorWidget.border']),
           ),
+          clipBehavior: Clip.antiAlias,
           child: Material(
             type: MaterialType.transparency,
             child: Focus(

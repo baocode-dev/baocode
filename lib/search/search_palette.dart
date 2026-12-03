@@ -14,8 +14,6 @@ import '../platform/app_platform.dart';
 import '../sidebar/sidebar.dart' show StatusIndicator, relativeTime;
 import '../theme/app_theme.dart';
 import '../theme/material_file_icons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
 import '../workspace/workspace.dart';
@@ -634,48 +632,32 @@ class _SearchPaletteState extends State<SearchPalette> {
             ),
             child: Focus(
               onKeyEvent: _onKey,
-              child: Builder(
-                builder: (context) {
-                  final style = ThemeSurfaceStyle.current;
-                  final body = SizedBox(
-                    width: width,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _buildInput(l10n),
-                        _buildFilters(l10n),
-                        ConstrainedBox(
-                          constraints: BoxConstraints(maxHeight: maxListHeight),
-                          child: _buildList(l10n),
-                        ),
-                        _buildFooter(l10n),
-                      ],
-                    ),
-                  );
-                  if (style != null) {
-                    return OpticalDialogSurface(
-                      style: style,
-                      borderRadius: BorderRadius.circular(12),
-                      child: Material(
-                        type: MaterialType.transparency,
-                        child: body,
+              child: Material(
+                color: IdeQuickInput.backgroundOf(context),
+                elevation: 6,
+                shadowColor: colors['widget.shadow'],
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  // The command palette's: seen on every theme's editor.
+                  side: BorderSide(color: IdeQuickInput.border),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: SizedBox(
+                  width: width,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _buildInput(l10n),
+                      _buildFilters(l10n),
+                      ConstrainedBox(
+                        constraints: BoxConstraints(maxHeight: maxListHeight),
+                        child: _buildList(l10n),
                       ),
-                    );
-                  }
-                  return Material(
-                    color: IdeQuickInput.backgroundOf(context),
-                    elevation: 6,
-                    shadowColor: colors['widget.shadow'],
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      // The command palette's: seen on every theme's editor.
-                      side: BorderSide(color: IdeQuickInput.border),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: body,
-                  );
-                },
+                      _buildFooter(l10n),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
@@ -819,13 +801,7 @@ class _SearchPaletteState extends State<SearchPalette> {
       height: 30,
       padding: const EdgeInsets.symmetric(horizontal: 14),
       decoration: BoxDecoration(
-        border: Border(
-          top: BorderSide(
-            color:
-                ThemeSurfaceStyle.current?.cardHeaderDividerColor ??
-                AppColors.partBorder,
-          ),
-        ),
+        border: Border(top: BorderSide(color: AppColors.partBorder)),
       ),
       child: Row(
         children: [
@@ -852,69 +828,29 @@ class _FilterChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) => HoverBuilder(
     cursor: SystemMouseCursors.click,
-    builder: (context, hovered) {
-      final style = ThemeSurfaceStyle.current;
-      final radius = BorderRadius.circular(6);
-      final chip = AnimatedContainer(
-        duration: const Duration(milliseconds: 130),
-        curve: Curves.easeOutCubic,
+    builder: (context, hovered) => GestureDetector(
+      onTap: onTap,
+      child: Container(
         height: 24,
         padding: const EdgeInsets.symmetric(horizontal: 9),
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: style != null
-              ? null
-              : selected
+          color: selected
               ? themeColors['toolbar.activeBackground']
               : hovered
               ? AppColors.hover
               : Colors.transparent,
-          gradient: style != null
-              ? selected
-                    ? LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [style.activeTabTop, style.activeTabBottom],
-                      )
-                    : hovered
-                    ? LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          style.iconButtonHoverTop,
-                          style.iconButtonHoverBottom,
-                        ],
-                      )
-                    : null
-              : null,
-          borderRadius: radius,
+          borderRadius: BorderRadius.circular(6),
         ),
         child: Text(
           label,
           style: TextStyle(
-            color: selected || (style != null && hovered)
-                ? AppColors.textPrimary
-                : AppColors.textMuted,
+            color: selected ? AppColors.textPrimary : AppColors.textMuted,
             fontSize: 12.5,
           ),
         ),
-      );
-      return GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: style != null
-            ? OpticalHoverRim(
-                scale: SpecularScale.compact,
-                borderRadius: radius,
-                selected: selected,
-                showStaticRim: selected,
-                showInnerTopHighlight: selected || hovered,
-                outsetShadows: selected ? style.elev1Shadows : null,
-                child: chip,
-              )
-            : chip,
-      );
-    },
+      ),
+    ),
   );
 }
 
@@ -952,140 +888,94 @@ class _PaletteRow extends StatelessWidget {
             ? 'quickInputList.focusHighlightForeground'
             : 'list.highlightForeground'];
     final snippet = entry.snippet;
-    final style = ThemeSurfaceStyle.current;
-    final rowRadius = BorderRadius.circular(6);
-    final rowInner = IconTheme.merge(
-      data: IconThemeData(
-        color: selected
-            ? colors.get('quickInputList.focusIconForeground') ?? muted
-            : AppColors.textMuted,
-      ),
-      child: Row(
-        children: [
-          if (entry.leading case final leading?) ...[
-            SizedBox(width: 16, child: Center(child: leading)),
-            const SizedBox(width: 10),
-          ],
-          Expanded(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _highlighted(
-                  entry.title,
-                  entry.titleMatches,
-                  TextStyle(color: foreground, fontSize: 13),
-                  highlight,
-                ),
-                if (snippet != null) ...[
-                  const SizedBox(height: 2),
-                  _highlighted(
-                    snippet.snippet,
-                    [
-                      for (
-                        var i = snippet.matchStart;
-                        i < snippet.matchStart + snippet.matchLength;
-                        i++
-                      )
-                        i,
-                    ],
-                    TextStyle(color: muted, fontSize: 12),
-                    highlight,
-                  ),
-                ],
-              ],
-            ),
-          ),
-          if (entry.trailing case final trailing?) ...[
-            const SizedBox(width: 12),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 220),
-              child: Text(
-                trailing,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: faint,
-              ),
-            ),
-          ],
-          if (entry.keybinding case final keys?) ...[
-            const SizedBox(width: 12),
-            IdeKeycap(keys),
-          ],
-        ],
-      ),
-    );
-    final Widget row;
-    if (style != null) {
-      final box = AnimatedContainer(
-        duration: const Duration(milliseconds: 120),
-        curve: Curves.easeOutCubic,
-        height: entry.height,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        decoration: BoxDecoration(
-          gradient: selected
-              ? LinearGradient(
-                  begin: Alignment.centerLeft,
-                  end: Alignment.centerRight,
-                  colors: [style.selectedFillStart, style.selectedFillEnd],
-                )
-              : null,
-          borderRadius: rowRadius,
-        ),
-        foregroundDecoration: selected
-            ? switch (colors.get('contrastActiveBorder')) {
-                final outline? => BoxDecoration(
-                  border: Border.all(color: outline),
-                  borderRadius: rowRadius,
-                ),
-                null => null,
-              }
-            : null,
-        child: rowInner,
-      );
-      row = Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6),
-        child: OpticalHoverRim(
-          scale: SpecularScale.compact,
-          borderRadius: rowRadius,
-          selected: selected,
-          showLeftSelectionArc: selected,
-          showLeftSelectionGlow: selected,
-          enabled: !colors.highContrast,
-          child: box,
-        ),
-      );
-    } else {
-      row = Container(
-        height: entry.height,
-        margin: const EdgeInsets.symmetric(horizontal: 6),
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        decoration: BoxDecoration(
-          color: selected
-              ? colors['quickInputList.focusBackground']
-              : Colors.transparent,
-          borderRadius: rowRadius,
-        ),
-        // High contrast themes outline it, as the IDE's lists do.
-        foregroundDecoration: selected
-            ? switch (colors.get('contrastActiveBorder')) {
-                final outline? => BoxDecoration(
-                  border: Border.all(color: outline),
-                  borderRadius: rowRadius,
-                ),
-                null => null,
-              }
-            : null,
-        child: rowInner,
-      );
-    }
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onHover: (_) => onHover(),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: row,
+        child: Container(
+          height: entry.height,
+          margin: const EdgeInsets.symmetric(horizontal: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: selected
+                ? colors['quickInputList.focusBackground']
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          // High contrast themes outline it, as the IDE's lists do.
+          foregroundDecoration: selected
+              ? switch (colors.get('contrastActiveBorder')) {
+                  final outline? => BoxDecoration(
+                    border: Border.all(color: outline),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  null => null,
+                }
+              : null,
+          child: IconTheme.merge(
+            data: IconThemeData(
+              color: selected
+                  ? colors.get('quickInputList.focusIconForeground') ?? muted
+                  : AppColors.textMuted,
+            ),
+            child: Row(
+              children: [
+                if (entry.leading case final leading?) ...[
+                  SizedBox(width: 16, child: Center(child: leading)),
+                  const SizedBox(width: 10),
+                ],
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _highlighted(
+                        entry.title,
+                        entry.titleMatches,
+                        TextStyle(color: foreground, fontSize: 13),
+                        highlight,
+                      ),
+                      if (snippet != null) ...[
+                        const SizedBox(height: 2),
+                        _highlighted(
+                          snippet.snippet,
+                          [
+                            for (
+                              var i = snippet.matchStart;
+                              i < snippet.matchStart + snippet.matchLength;
+                              i++
+                            )
+                              i,
+                          ],
+                          TextStyle(color: muted, fontSize: 12),
+                          highlight,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (entry.trailing case final trailing?) ...[
+                  const SizedBox(width: 12),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 220),
+                    child: Text(
+                      trailing,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: faint,
+                    ),
+                  ),
+                ],
+                if (entry.keybinding case final keys?) ...[
+                  const SizedBox(width: 12),
+                  IdeKeycap(keys),
+                ],
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

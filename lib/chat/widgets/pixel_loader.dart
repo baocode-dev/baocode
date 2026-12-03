@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 
 import '../../base/step_clock.dart';
 import '../../theme/app_theme.dart';
-import '../../theme/theme_surface_style.dart';
 
 /// Something running, as a 3×3 grid of square pixels played frame by
 /// frame, in the style Settings → Appearance sets for its [role]: an agent
@@ -46,7 +45,6 @@ class PixelLoader extends StatelessWidget {
   /// [AppColors.textMuted] with a touch of the theme's accent: a gray that
   /// leans, barely, to the app's own color.
   static Color get defaultColor =>
-      ThemeSurfaceStyle.current?.pixelLoaderColor ??
       Color.lerp(AppColors.textMuted, AppColors.accent, 0.2)!;
 
   @override

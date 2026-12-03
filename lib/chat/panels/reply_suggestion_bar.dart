@@ -6,8 +6,6 @@ import '../../ide/ide_hover.dart';
 import '../../l10n/l10n.dart';
 import '../../platform/held_keys.dart';
 import '../../theme/app_theme.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../widgets/hover_builder.dart';
 
@@ -225,7 +223,6 @@ class _PillState extends State<_Pill> {
     // selection in it, the focus border around it. Hovered, its selection
     // deeper, not greyed by the hover's tint.
     final colors = themeColors;
-    final style = ThemeSurfaceStyle.current;
     final selection = colors['list.activeSelectionBackground'];
     final fill = widget.picked
         ? Color.alphaBlend(selection, AppColors.bubbleFill)
@@ -233,96 +230,44 @@ class _PillState extends State<_Pill> {
     final hoveredFill = widget.picked
         ? Color.alphaBlend(selection, fill)
         : Color.alphaBlend(AppColors.bubbleHover, fill);
-    const radius = BorderRadius.all(Radius.circular(13));
     return IdeHover(
       message: context.l10n.replySuggestionHint(ideUsesMacKeys ? '⌘' : 'Ctrl'),
       position: IdeHoverPosition.above,
       child: HoverBuilder(
-        builder: (context, hovered) {
-          final pill = AnimatedContainer(
-            duration: const Duration(milliseconds: 150),
-            curve: Curves.easeOutCubic,
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            decoration: BoxDecoration(
-              // Hovered, the hover's tint over the fill, not in its
-              // place: the tint is faint, and on its way to it the
-              // fill would turn see-through, the page dark through it.
-              color: style != null ? null : (hovered ? hoveredFill : fill),
-              gradient: style != null
-                  ? (widget.picked
-                        ? LinearGradient(
-                            begin: Alignment.centerLeft,
-                            end: Alignment.centerRight,
-                            colors: [
-                              style.selectedFillStart,
-                              style.selectedFillEnd,
-                            ],
-                          )
-                        : hovered
-                        ? LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              style.glassButtonHoverTop,
-                              style.glassButtonHoverBottom,
-                            ],
-                          )
-                        : LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [
-                              style.glassButtonTop,
-                              style.glassButtonBottom,
-                            ],
-                          ))
-                  : null,
-              // A pill on one line; on more, its corners as round.
-              borderRadius: radius,
-              border: style != null
-                  ? null
-                  : Border.all(
-                      color: widget.picked
-                          ? colors['focusBorder']
-                          : AppColors.bubbleBorder(),
-                    ),
-            ),
-            child: Text(
-              line,
-              style: TextStyle(
-                color: widget.picked
-                    ? colors['list.activeSelectionForeground']
-                    : style != null && hovered
-                    ? AppColors.textPrimary
-                    : AppColors.text,
-                fontSize: 12.5,
+        builder: (context, hovered) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _click,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              curve: Curves.easeOut,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                // Hovered, the hover's tint over the fill, not in its
+                // place: the tint is faint, and on its way to it the
+                // fill would turn see-through, the page dark through it.
+                color: hovered ? hoveredFill : fill,
+                // A pill on one line; on more, its corners as round.
+                borderRadius: BorderRadius.circular(13),
+                border: Border.all(
+                  color: widget.picked
+                      ? colors['focusBorder']
+                      : AppColors.bubbleBorder(),
+                ),
+              ),
+              child: Text(
+                line,
+                style: TextStyle(
+                  color: widget.picked
+                      ? colors['list.activeSelectionForeground']
+                      : AppColors.text,
+                  fontSize: 12.5,
+                ),
               ),
             ),
-          );
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: _click,
-            child: MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: style != null
-                  ? OpticalHoverRim(
-                      scale: SpecularScale.compact,
-                      borderRadius: radius,
-                      selected: widget.picked,
-                      showStaticRim: true,
-                      staticRimTopColor: widget.picked
-                          ? style.selectedOutlineTop
-                          : style.bubbleRimTop,
-                      staticRimBottomColor: widget.picked
-                          ? style.selectedOutlineBottom
-                          : style.bubbleRimBottom,
-                      showInnerTopHighlight: true,
-                      outsetShadows: style.elev1Shadows,
-                      child: pill,
-                    )
-                  : pill,
-            ),
-          );
-        },
+          ),
+        ),
       ),
     );
   }

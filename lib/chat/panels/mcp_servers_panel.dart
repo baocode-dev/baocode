@@ -3,8 +3,6 @@ import 'package:flutter/material.dart';
 import '../../kernel/kernel_types.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../widgets/hover_builder.dart';
 import 'interaction_panel.dart';
@@ -235,29 +233,14 @@ class _HeaderIcon extends StatelessWidget {
       message: tooltip,
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) {
-          final style = ThemeSurfaceStyle.current;
-          final glyph = Icon(
+        builder: (context, hovered) => GestureDetector(
+          onTap: onTap,
+          child: Icon(
             icon,
             size: 15,
-            color: hovered
-                ? (style != null ? AppColors.textPrimary : AppColors.text)
-                : AppColors.textMuted,
-          );
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onTap,
-            child: style != null
-                ? OpticalControlSurface(
-                    tier: OpticalControlTier.ghost,
-                    hovered: hovered,
-                    padding: const EdgeInsets.all(2),
-                    borderRadius: BorderRadius.circular(4),
-                    child: glyph,
-                  )
-                : glyph,
-          );
-        },
+            color: hovered ? AppColors.text : AppColors.textMuted,
+          ),
+        ),
       ),
     );
   }

@@ -12,7 +12,6 @@ import 'package:flutter/services.dart';
 
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../ide_hover.dart';
 import '../ide_input.dart';
@@ -398,78 +397,76 @@ class _IdeGitBranchPopupState extends State<IdeGitBranchPopup> {
     final l10n = context.l10n;
     final items = _items();
     if (_active >= items.length) _active = _firstSelectable(items);
-    return OpticalDialogSurface.wrap(
-      borderRadius: BorderRadius.circular(8),
-      blurSigma: 18,
-      showTopAura: false,
-      withMaterial: true,
-      fallback: (child) => Container(
-        decoration: BoxDecoration(
-          color: IdeMenuColors.background,
-          border: Border.all(color: IdeMenuColors.border),
-          borderRadius: BorderRadius.circular(8),
-          boxShadow: themeColors.highContrast ? null : IdeHoverColors.shadow,
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(7),
-          child: Material(type: MaterialType.transparency, child: child),
-        ),
+    return Container(
+      decoration: BoxDecoration(
+        color: IdeMenuColors.background,
+        border: Border.all(color: IdeMenuColors.border),
+        borderRadius: BorderRadius.circular(8),
+        boxShadow: themeColors.highContrast ? null : IdeHoverColors.shadow,
       ),
-      child: DefaultTextStyle(
-        style: TextStyle(
-          fontSize: 13,
-          color: IdeMenuColors.foreground,
-          decoration: TextDecoration.none,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(6),
-              child: IdeInputBox(
-                controller: _search,
-                focusNode: _focus,
-                autofocus: true,
-                placeholder: l10n.gitBranchesSearch,
-                onChanged: (_) => setState(() {
-                  _active = _firstSelectable(_items());
-                  if (_scroll.hasClients) _scroll.jumpTo(0);
-                }),
-                shortcuts: {
-                  const SingleActivator(LogicalKeyboardKey.enter): () =>
-                      _choose(items, _active),
-                  const SingleActivator(LogicalKeyboardKey.numpadEnter): () =>
-                      _choose(items, _active),
-                  const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
-                      _move(items, 1),
-                  const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
-                      _move(items, -1),
-                  const SingleActivator(LogicalKeyboardKey.arrowRight): () {
-                    if (items.elementAtOrNull(_active) is _Ref) {
-                      _choose(items, _active);
-                    }
-                  },
-                  const SingleActivator(LogicalKeyboardKey.escape):
-                      widget.onClose,
-                },
-              ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(7),
+        child: Material(
+          type: MaterialType.transparency,
+          child: DefaultTextStyle(
+            style: TextStyle(
+              fontSize: 13,
+              color: IdeMenuColors.foreground,
+              decoration: TextDecoration.none,
             ),
-            if (_refs == null)
-              const SizedBox(height: 8)
-            else
-              Flexible(
-                child: ListView.builder(
-                  controller: _scroll,
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.only(bottom: 4),
-                  itemExtent: IdeGitBranchPopup.rowHeight,
-                  itemCount: items.length,
-                  itemBuilder: (context, index) =>
-                      _row(items, index, items[index]),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.all(6),
+                  child: IdeInputBox(
+                    controller: _search,
+                    focusNode: _focus,
+                    autofocus: true,
+                    placeholder: l10n.gitBranchesSearch,
+                    onChanged: (_) => setState(() {
+                      _active = _firstSelectable(_items());
+                      if (_scroll.hasClients) _scroll.jumpTo(0);
+                    }),
+                    shortcuts: {
+                      const SingleActivator(LogicalKeyboardKey.enter): () =>
+                          _choose(items, _active),
+                      const SingleActivator(
+                        LogicalKeyboardKey.numpadEnter,
+                      ): () =>
+                          _choose(items, _active),
+                      const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
+                          _move(items, 1),
+                      const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
+                          _move(items, -1),
+                      const SingleActivator(LogicalKeyboardKey.arrowRight): () {
+                        if (items.elementAtOrNull(_active) is _Ref) {
+                          _choose(items, _active);
+                        }
+                      },
+                      const SingleActivator(LogicalKeyboardKey.escape):
+                          widget.onClose,
+                    },
+                  ),
                 ),
-              ),
-          ],
+                if (_refs == null)
+                  const SizedBox(height: 8)
+                else
+                  Flexible(
+                    child: ListView.builder(
+                      controller: _scroll,
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.only(bottom: 4),
+                      itemExtent: IdeGitBranchPopup.rowHeight,
+                      itemCount: items.length,
+                      itemBuilder: (context, index) =>
+                          _row(items, index, items[index]),
+                    ),
+                  ),
+              ],
+            ),
+          ),
         ),
       ),
     );

@@ -31,8 +31,6 @@ import 'package:flutter/services.dart';
 
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_button.dart';
 import 'ide_hover.dart';
@@ -462,31 +460,15 @@ class _Toast extends StatelessWidget {
         translation: Offset(0, 1 - t),
         child: Opacity(opacity: t, child: child),
       ),
-      child: Builder(
-        builder: (context) {
-          final style = ThemeSurfaceStyle.current;
-          if (style != null) {
-            return OpticalDialogSurface(
-              style: style,
-              width: width,
-              borderRadius: BorderRadius.circular(10),
-              blurSigma: 18,
-              showTopHighlight: false,
-              showTopAura: false,
-              child: child,
-            );
-          }
-          return Container(
-            width: width,
-            decoration: BoxDecoration(
-              color: IdeNotificationColors.background,
-              border: border == null ? null : Border.all(color: border),
-              borderRadius: BorderRadius.circular(4),
-              boxShadow: IdeHoverColors.shadow,
-            ),
-            child: child,
-          );
-        },
+      child: Container(
+        width: width,
+        decoration: BoxDecoration(
+          color: IdeNotificationColors.background,
+          border: border == null ? null : Border.all(color: border),
+          borderRadius: BorderRadius.circular(4),
+          boxShadow: IdeHoverColors.shadow,
+        ),
+        child: child,
       ),
     );
   }
@@ -566,34 +548,29 @@ class _IdeNotificationsCenterState extends State<IdeNotificationsCenter> {
           },
           child: Focus(
             focusNode: _focus,
-            child: Builder(
-              builder: (context) {
-                final style = ThemeSurfaceStyle.current;
-                final maxWidth = math.min(
-                  IdeNotificationToasts.maxWidth,
-                  constraints.maxWidth,
-                );
-                final boxConstraints = BoxConstraints(
-                  maxHeight: math.max(120, constraints.maxHeight),
-                );
-                final content = Column(
+            child: Container(
+              width: math.min(
+                IdeNotificationToasts.maxWidth,
+                constraints.maxWidth,
+              ),
+              constraints: BoxConstraints(
+                maxHeight: math.max(120, constraints.maxHeight),
+              ),
+              decoration: BoxDecoration(
+                color: IdeNotificationColors.background,
+                border: Border.all(color: IdeNotificationColors.centerBorder),
+                borderRadius: BorderRadius.circular(4),
+                boxShadow: IdeHoverColors.shadow,
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(3),
+                child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Container(
                       height: 35,
-                      decoration: BoxDecoration(
-                        color: style != null
-                            ? null
-                            : IdeNotificationColors.centerHeaderBackground,
-                        border: style != null
-                            ? Border(
-                                bottom: BorderSide(
-                                  color: style.cardHeaderDividerColor,
-                                ),
-                              )
-                            : null,
-                      ),
+                      color: IdeNotificationColors.centerHeaderBackground,
                       padding: const EdgeInsets.only(left: 8, right: 5),
                       child: Row(
                         children: [
@@ -637,9 +614,7 @@ class _IdeNotificationsCenterState extends State<IdeNotificationsCenter> {
                                     ? null
                                     : Border(
                                         bottom: BorderSide(
-                                          color:
-                                              style?.cardHeaderDividerColor ??
-                                              IdeNotificationColors.border,
+                                          color: IdeNotificationColors.border,
                                         ),
                                       ),
                               ),
@@ -652,35 +627,8 @@ class _IdeNotificationsCenterState extends State<IdeNotificationsCenter> {
                       ),
                     ),
                   ],
-                );
-                if (style != null) {
-                  return OpticalDialogSurface(
-                    style: style,
-                    width: maxWidth,
-                    constraints: boxConstraints,
-                    borderRadius: BorderRadius.circular(10),
-                    blurSigma: 18,
-                    showTopAura: false,
-                    child: content,
-                  );
-                }
-                return Container(
-                  width: maxWidth,
-                  constraints: boxConstraints,
-                  decoration: BoxDecoration(
-                    color: IdeNotificationColors.background,
-                    border: Border.all(
-                      color: IdeNotificationColors.centerBorder,
-                    ),
-                    borderRadius: BorderRadius.circular(4),
-                    boxShadow: IdeHoverColors.shadow,
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(3),
-                    child: content,
-                  ),
-                );
-              },
+                ),
+              ),
             ),
           ),
         ),

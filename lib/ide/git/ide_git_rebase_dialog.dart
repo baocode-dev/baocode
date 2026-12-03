@@ -15,7 +15,6 @@ import 'package:flutter/services.dart';
 
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../ide_button.dart';
 import '../ide_dates.dart';
@@ -384,21 +383,16 @@ class _IdeGitRebaseDialogState extends State<IdeGitRebaseDialog> {
         alignment: const Alignment(0, -0.4),
         child: Material(
           type: MaterialType.transparency,
-          child: OpticalDialogSurface.wrap(
+          child: Container(
             width: math.min(900.0, size.width * .9),
             height: math.min(620.0, size.height * .85),
-            fallback: (child) => Container(
-              width: math.min(900.0, size.width * .9),
-              height: math.min(620.0, size.height * .85),
-              decoration: BoxDecoration(
-                color: colors['editorWidget.background'],
-                border: Border.all(color: border),
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x26000000), blurRadius: 20),
-                ],
-              ),
-              child: child,
+            decoration: BoxDecoration(
+              color: colors['editorWidget.background'],
+              border: Border.all(color: border),
+              borderRadius: BorderRadius.circular(12),
+              boxShadow: const [
+                BoxShadow(color: Color(0x26000000), blurRadius: 20),
+              ],
             ),
             child: DefaultTextStyle(
               style: TextStyle(fontSize: 13, color: foreground),

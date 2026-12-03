@@ -20,8 +20,6 @@ import '../models/model_providers.dart';
 import '../models/model_runtime.dart' show codexService;
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 
 /// Under the composer: its branch and, on a model of ChatGPT accounts,
@@ -364,68 +362,37 @@ class _QuotaPillState extends State<_QuotaPill> {
     final colors = themeColors;
     Widget pill = HoverBuilder(
       cursor: SystemMouseCursors.click,
-      builder: (context, hovered) {
-        final style = ThemeSurfaceStyle.current;
-        final lit = _open || hovered;
-        final fg = warn
-            ? AppColors.caution
-            : style != null && lit
-            ? AppColors.textPrimary
-            : color;
-        const radius = BorderRadius.all(Radius.circular(11));
-        final box = AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          curve: Curves.easeOutCubic,
-          height: 22,
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          decoration: BoxDecoration(
-            color: style != null
-                ? null
-                : _open
-                ? colors['toolbar.activeBackground']
-                : hovered
-                ? colors['toolbar.hoverBackground']
-                : Colors.transparent,
-            gradient: style != null && lit
-                ? LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: _open
-                        ? [style.activeTabTop, style.activeTabBottom]
-                        : [style.rowHoverTop, style.rowHoverBottom],
-                  )
-                : null,
-            borderRadius: radius,
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                warn ? Codicons.warning : Codicons.dashboard,
-                size: 13,
-                color: fg,
+      builder: (context, hovered) => Container(
+        height: 22,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        decoration: BoxDecoration(
+          color: _open
+              ? colors['toolbar.activeBackground']
+              : hovered
+              ? colors['toolbar.hoverBackground']
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(11),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              warn ? Codicons.warning : Codicons.dashboard,
+              size: 13,
+              color: color,
+            ),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: color, fontSize: 12),
               ),
-              const SizedBox(width: 4),
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: fg, fontSize: 12),
-                ),
-              ),
-            ],
-          ),
-        );
-        if (style == null) return box;
-        return OpticalHoverRim(
-          scale: SpecularScale.compact,
-          borderRadius: radius,
-          selected: _open,
-          showInnerTopHighlight: lit,
-          child: box,
-        );
-      },
+            ),
+          ],
+        ),
+      ),
     );
     pill = FocusableActionDetector(
       focusNode: _focus,
@@ -513,98 +480,70 @@ class _QuotaPanel extends StatelessWidget {
         final current = codex
             .accountForModel(provider, session: session, model: model)
             ?.id;
-        final style = ThemeSurfaceStyle.current;
-        final radius = BorderRadius.circular(8);
-        final content = Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 6, 6, 0),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      provider.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: AppColors.text,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  IdeActionButton(
-                    icon: Codicons.refresh,
-                    tooltip: l10n.quotaBarRefresh,
-                    iconSize: 14,
-                    onPressed: onRefresh,
-                  ),
-                ],
-              ),
-            ),
-            Flexible(
-              child: SingleChildScrollView(
-                primary: false,
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (final account in provider.accounts)
-                      _AccountQuota(
-                        key: ValueKey(account.id),
-                        account: account,
-                        current: account.id == current,
-                        usage: codex.usage(provider.id, account.id),
-                        error: codex.error(provider.id, account.id),
-                        limitedUntil: codex.limitedUntilFor(
-                          provider.id,
-                          account.id,
-                          model: model,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        );
-        if (style != null) {
-          return SizedBox(
-            width: 320,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 420),
-              child: OpticalHoverRim(
-                scale: SpecularScale.surface,
-                borderRadius: radius,
-                enabled: !themeColors.highContrast,
-                showStaticRim: true,
-                showInnerTopHighlight: true,
-                outsetShadows: themeColors.highContrast
-                    ? null
-                    : style.elev3Shadows,
-                child: OpticalFrostedSurface(
-                  borderRadius: radius,
-                  topColor: style.popoverSurfaceTop,
-                  bottomColor: style.popoverSurfaceBottom,
-                  blurSigma: 18,
-                  child: content,
-                ),
-              ),
-            ),
-          );
-        }
         return Container(
           width: 320,
           constraints: const BoxConstraints(maxHeight: 420),
           decoration: BoxDecoration(
             color: IdeMenuColors.background,
-            borderRadius: radius,
+            borderRadius: BorderRadius.circular(8),
             border: Border.all(color: IdeMenuColors.border),
             boxShadow: themeColors.highContrast ? null : IdeHoverColors.shadow,
           ),
-          child: content,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 6, 6, 0),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        provider.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: AppColors.text,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    IdeActionButton(
+                      icon: Codicons.refresh,
+                      tooltip: l10n.quotaBarRefresh,
+                      iconSize: 14,
+                      onPressed: onRefresh,
+                    ),
+                  ],
+                ),
+              ),
+              Flexible(
+                child: SingleChildScrollView(
+                  primary: false,
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final account in provider.accounts)
+                        _AccountQuota(
+                          key: ValueKey(account.id),
+                          account: account,
+                          current: account.id == current,
+                          usage: codex.usage(provider.id, account.id),
+                          error: codex.error(provider.id, account.id),
+                          limitedUntil: codex.limitedUntilFor(
+                            provider.id,
+                            account.id,
+                            model: model,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
         );
       },
     );

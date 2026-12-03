@@ -28,7 +28,6 @@ import '../ide/ide_hover.dart';
 import '../ide/ide_quick_input.dart' show IdeKeycap;
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 
 import 'package:bao_editor/monaco/flutter/keybinding_entry.dart';
@@ -170,24 +169,18 @@ class _KeybindingsImportDialogState extends State<KeybindingsImportDialog> {
           alignment: const Alignment(0, -0.6),
           child: Material(
             type: MaterialType.transparency,
-            child: OpticalDialogSurface.wrap(
+            child: Container(
               width: width,
               constraints: BoxConstraints(maxHeight: size.height * .85),
               padding: const EdgeInsets.all(8),
-              fallback: (child) => Container(
-                width: width,
-                constraints: BoxConstraints(maxHeight: size.height * .85),
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: colors['editorWidget.background'],
-                  border: border == null ? null : Border.all(color: border),
-                  borderRadius: BorderRadius.circular(12),
-                  boxShadow: [
-                    const BoxShadow(color: Color(0x26000000), blurRadius: 20),
-                    if (shadow != null) BoxShadow(color: shadow, blurRadius: 8),
-                  ],
-                ),
-                child: child,
+              decoration: BoxDecoration(
+                color: colors['editorWidget.background'],
+                border: border == null ? null : Border.all(color: border),
+                borderRadius: BorderRadius.circular(12),
+                boxShadow: [
+                  const BoxShadow(color: Color(0x26000000), blurRadius: 20),
+                  if (shadow != null) BoxShadow(color: shadow, blurRadius: 8),
+                ],
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,

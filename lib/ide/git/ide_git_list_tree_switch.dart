@@ -5,8 +5,6 @@ import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../ide_hover.dart';
 import '../../workspace/islands.dart';
 import '../ide_list.dart';
@@ -76,55 +74,38 @@ class _SegmentState extends State<_Segment> {
   @override
   Widget build(BuildContext context) {
     final foreground = IdeListColors.foreground;
-    final style = ThemeSurfaceStyle.current;
-    final radius = BorderRadius.circular(
-      Islands.on(context) ? Islands.controlRadius : 4,
-    );
-    final row = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(widget.icon, size: 14, color: foreground),
-        if (widget.showLabel) ...[
-          const SizedBox(width: 4),
-          Text(widget.label, style: TextStyle(fontSize: 12, color: foreground)),
-        ],
-      ],
-    );
     final segment = MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: style != null
-            ? OpticalControlSurface(
-                tier: OpticalControlTier.chip,
-                scale: SpecularScale.micro,
-                hovered: _hover,
-                selected: widget.selected,
-                height: 24,
-                padding: EdgeInsets.symmetric(
-                  horizontal: widget.showLabel ? 8 : 5,
+        child: Container(
+          height: 24,
+          padding: EdgeInsets.symmetric(horizontal: widget.showLabel ? 8 : 5),
+          decoration: BoxDecoration(
+            color: Islands.segmentFill(
+              selected: widget.selected,
+              hovered: _hover,
+            ),
+            borderRadius: BorderRadius.circular(
+              Islands.on(context) ? Islands.controlRadius : 4,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(widget.icon, size: 14, color: foreground),
+              if (widget.showLabel) ...[
+                const SizedBox(width: 4),
+                Text(
+                  widget.label,
+                  style: TextStyle(fontSize: 12, color: foreground),
                 ),
-                alignment: Alignment.center,
-                borderRadius: radius,
-                child: row,
-              )
-            : Container(
-                height: 24,
-                padding: EdgeInsets.symmetric(
-                  horizontal: widget.showLabel ? 8 : 5,
-                ),
-                decoration: BoxDecoration(
-                  color: Islands.segmentFill(
-                    selected: widget.selected,
-                    hovered: _hover,
-                  ),
-                  borderRadius: radius,
-                ),
-                child: row,
-              ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
     if (widget.showLabel) return segment;

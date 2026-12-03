@@ -22,8 +22,6 @@ import 'package:flutter/services.dart';
 
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_button.dart';
 import 'ide_hover.dart';
@@ -240,103 +238,6 @@ class _IdeDialogState extends State<_IdeDialog> {
       480.0,
       math.min(560.0, MediaQuery.sizeOf(context).width * .9),
     );
-    final style = ThemeSurfaceStyle.current;
-    final body = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SizedBox(
-          height: 24,
-          child: Align(
-            alignment: Alignment.topRight,
-            child: IdeActionButton(
-              icon: Codicons.close,
-              tooltip: context.l10n.dialogCloseDialog,
-              onPressed: () => _close(null),
-            ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 0, 8, 0),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(icon, size: 24, color: color),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: 22),
-                      child: SelectableText(
-                        message,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: foreground,
-                        ),
-                      ),
-                    ),
-                    if (detail case final detail?) ...[
-                      const SizedBox(height: 4),
-                      SelectableText(
-                        detail,
-                        style: TextStyle(
-                          fontSize: 13,
-                          height: 20 / 13,
-                          color: foreground,
-                        ),
-                      ),
-                    ],
-                    // `.dialog-message-input`
-                    for (final (i, input) in widget.inputs.indexed)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 10),
-                        child: IdeInputBox(
-                          controller: _inputs[i],
-                          placeholder: input.placeholder,
-                          obscureText: input.obscure,
-                          autofocus: i == 0,
-                          semanticsLabel: input.placeholder,
-                          onSubmitted: (_) => _close(0),
-                        ),
-                      ),
-                    // `.dialog-checkbox-row`
-                    if (widget.checkbox case final label?)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 10),
-                        child: IdeCheckbox(
-                          label: label,
-                          checked: _checked,
-                          onChanged: () => setState(() => _checked = !_checked),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.only(top: 20, left: 67),
-          child: Wrap(
-            alignment: WrapAlignment.end,
-            children: [
-              for (final (index, label) in buttons.indexed)
-                Padding(
-                  padding: const EdgeInsets.all(4),
-                  child: IdeButton(
-                    label: label,
-                    secondary: index > 0,
-                    onPressed: () => _close(index),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ],
-    );
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): () => _close(null),
@@ -348,32 +249,119 @@ class _IdeDialogState extends State<_IdeDialog> {
           alignment: const Alignment(0, -0.6),
           child: Material(
             type: MaterialType.transparency,
-            child: style != null
-                ? OpticalDialogSurface(
-                    style: style,
-                    width: width,
-                    padding: const EdgeInsets.all(8),
-                    child: body,
-                  )
-                : Container(
-                    width: width,
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: colors['editorWidget.background'],
-                      border: border == null ? null : Border.all(color: border),
-                      borderRadius: BorderRadius.circular(12),
-                      boxShadow: [
-                        // `--vscode-shadow-xl`, and the theme's around it.
-                        const BoxShadow(
-                          color: Color(0x26000000),
-                          blurRadius: 20,
+            child: Container(
+              width: width,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: colors['editorWidget.background'],
+                border: border == null ? null : Border.all(color: border),
+                borderRadius: BorderRadius.circular(12),
+                boxShadow: [
+                  // `--vscode-shadow-xl`, and the theme's around it.
+                  const BoxShadow(color: Color(0x26000000), blurRadius: 20),
+                  if (shadow != null) BoxShadow(color: shadow, blurRadius: 8),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(
+                    height: 24,
+                    child: Align(
+                      alignment: Alignment.topRight,
+                      child: IdeActionButton(
+                        icon: Codicons.close,
+                        tooltip: context.l10n.dialogCloseDialog,
+                        onPressed: () => _close(null),
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 8, 0),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(icon, size: 24, color: color),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  minHeight: 22,
+                                ),
+                                child: SelectableText(
+                                  message,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    color: foreground,
+                                  ),
+                                ),
+                              ),
+                              if (detail case final detail?) ...[
+                                const SizedBox(height: 4),
+                                SelectableText(
+                                  detail,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    height: 20 / 13,
+                                    color: foreground,
+                                  ),
+                                ),
+                              ],
+                              // `.dialog-message-input`
+                              for (final (i, input) in widget.inputs.indexed)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 10),
+                                  child: IdeInputBox(
+                                    controller: _inputs[i],
+                                    placeholder: input.placeholder,
+                                    obscureText: input.obscure,
+                                    autofocus: i == 0,
+                                    semanticsLabel: input.placeholder,
+                                    onSubmitted: (_) => _close(0),
+                                  ),
+                                ),
+                              // `.dialog-checkbox-row`
+                              if (widget.checkbox case final label?)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 10),
+                                  child: IdeCheckbox(
+                                    label: label,
+                                    checked: _checked,
+                                    onChanged: () =>
+                                        setState(() => _checked = !_checked),
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
-                        if (shadow != null)
-                          BoxShadow(color: shadow, blurRadius: 8),
                       ],
                     ),
-                    child: body,
                   ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 20, left: 67),
+                    child: Wrap(
+                      alignment: WrapAlignment.end,
+                      children: [
+                        for (final (index, label) in buttons.indexed)
+                          Padding(
+                            padding: const EdgeInsets.all(4),
+                            child: IdeButton(
+                              label: label,
+                              secondary: index > 0,
+                              onPressed: () => _close(index),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -401,104 +389,10 @@ class IdeCheckbox extends StatefulWidget {
 
 class IdeCheckboxState extends State<IdeCheckbox> {
   var _focused = false;
-  var _hovered = false;
-
-  @override
-  void deactivate() {
-    _hovered = false;
-    super.deactivate();
-  }
 
   @override
   Widget build(BuildContext context) {
     final colors = themeColors;
-    final style = ThemeSurfaceStyle.current;
-    final boxRadius = BorderRadius.circular(style != null ? 5 : 3);
-    Widget checkBox = AnimatedContainer(
-      duration: const Duration(milliseconds: 130),
-      curve: Curves.easeOutCubic,
-      width: 18,
-      height: 18,
-      decoration: BoxDecoration(
-        color: style != null ? null : colors['checkbox.background'],
-        gradient: style != null
-            ? widget.checked
-                  ? LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: _hovered
-                          ? [
-                              Color.lerp(
-                                style.sendButtonTop,
-                                Colors.white,
-                                0.10,
-                              )!,
-                              style.sendButtonTop,
-                            ]
-                          : [style.sendButtonTop, style.sendButtonBottom],
-                    )
-                  : LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: _hovered
-                          ? [
-                              style.glassButtonHoverBottom,
-                              style.glassButtonHoverTop,
-                            ]
-                          : [style.glassButtonBottom, style.glassButtonTop],
-                    )
-            : null,
-        border: style != null
-            ? null
-            : Border.all(
-                color: _focused
-                    ? colors['focusBorder']
-                    : colors['checkbox.border'],
-              ),
-        borderRadius: boxRadius,
-      ),
-      child: widget.checked
-          ? Icon(
-              Codicons.check,
-              size: 16,
-              color: style != null
-                  ? const Color(0xFFF4F6FA)
-                  : colors['checkbox.foreground'],
-            )
-          : null,
-    );
-    if (style != null) {
-      checkBox = OpticalHoverRim(
-        scale: SpecularScale.micro,
-        borderRadius: boxRadius,
-        selected: widget.checked,
-        enabled: !colors.highContrast,
-        showStaticRim: true,
-        staticRimTopColor: _focused
-            ? style.focusedRingTopColor
-            : widget.checked
-            ? style.sendButtonInnerHighlight
-            : _hovered
-            ? const Color(0x36FFFFFF)
-            : const Color(0x24FFFFFF),
-        staticRimBottomColor: _focused
-            ? style.focusedRingBottomColor
-            : widget.checked
-            ? const Color(0x1E808FFF)
-            : const Color(0x0DFFFFFF),
-        semanticTint: widget.checked ? style.sendButtonTop : null,
-        outsetShadows: widget.checked && !colors.highContrast
-            ? [
-                BoxShadow(
-                  color: Color(_hovered ? 0x6E808FFF : 0x52808FFF),
-                  blurRadius: _hovered ? 10 : 8,
-                  spreadRadius: -2,
-                ),
-              ]
-            : null,
-        child: checkBox,
-      );
-    }
     return Semantics(
       checked: widget.checked,
       label: widget.label,
@@ -506,7 +400,6 @@ class IdeCheckboxState extends State<IdeCheckbox> {
       child: FocusableActionDetector(
         mouseCursor: SystemMouseCursors.click,
         onShowFocusHighlight: (focused) => setState(() => _focused = focused),
-        onShowHoverHighlight: (hovered) => setState(() => _hovered = hovered),
         actions: {
           ActivateIntent: CallbackAction<ActivateIntent>(
             onInvoke: (_) => widget.onChanged(),
@@ -518,9 +411,26 @@ class IdeCheckboxState extends State<IdeCheckbox> {
           child: ExcludeSemantics(
             child: Row(
               children: [
-                Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: checkBox,
+                Container(
+                  width: 18,
+                  height: 18,
+                  margin: const EdgeInsets.only(right: 6),
+                  decoration: BoxDecoration(
+                    color: colors['checkbox.background'],
+                    border: Border.all(
+                      color: _focused
+                          ? colors['focusBorder']
+                          : colors['checkbox.border'],
+                    ),
+                    borderRadius: BorderRadius.circular(3),
+                  ),
+                  child: widget.checked
+                      ? Icon(
+                          Codicons.check,
+                          size: 16,
+                          color: colors['checkbox.foreground'],
+                        )
+                      : null,
                 ),
                 Flexible(
                   child: Text(

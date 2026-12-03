@@ -26,8 +26,6 @@ import '../../chat/composer/file_drag.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart';
 import '../ide_button.dart';
 import '../ide_dialog.dart';
@@ -2619,95 +2617,59 @@ Future<void> ideGitPushOrPublish(IdeGitRepository git) async {
 }
 
 /// A check box: checked, unchecked, or some of what it stands for (null).
-class _Check extends StatefulWidget {
+class _Check extends StatelessWidget {
   const _Check({required this.value, required this.onTap});
 
   final bool? value;
   final VoidCallback onTap;
 
   @override
-  State<_Check> createState() => _CheckState();
-}
-
-class _CheckState extends State<_Check> {
-  bool _hover = false;
-
-  @override
-  void deactivate() {
-    _hover = false;
-    super.deactivate();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final colors = themeColors;
-    final style = ThemeSurfaceStyle.current;
-    final on = widget.value != false;
+    final on = value != false;
     // The button's color, not checkbox.selectBackground: that is for a
     // box on a selected row, and defaults to the widgets' gray, which the
     // check is all but lost on.
     final accent = colors['button.background'];
-    final radius = BorderRadius.circular(style != null ? 4 : 3);
-    Widget box = Container(
-      width: 14,
-      height: 14,
-      decoration: BoxDecoration(
-        color: on
-            ? (style != null
-                  ? (_hover
-                        ? Color.lerp(style.sendButtonTop, Colors.white, 0.14)
-                        : style.sendButtonTop)
-                  : accent)
-            : (style != null
-                  ? (_hover
-                        ? const Color(0x16FFFFFF)
-                        : style.composerSurfaceBottom)
-                  : colors.get('checkbox.background')),
-        border: Border.all(
-          color: on
-              ? (style != null ? style.sendButtonTop : accent)
-              : (style != null
-                    ? (_hover
-                          ? const Color(0x40FFFFFF)
-                          : const Color(0x24FFFFFF))
-                    : colors.get('checkbox.border') ??
-                          IdeListColors.description),
-        ),
-        borderRadius: radius,
-      ),
-      alignment: Alignment.center,
-      child: switch (widget.value) {
-        true => Icon(
-          Codicons.check,
-          size: 12,
-          color: colors['button.foreground'],
-        ),
-        null => Container(
-          width: 8,
-          height: 2,
-          color: colors['button.foreground'],
-        ),
-        false => null,
-      },
-    );
-    if (style != null) {
-      box = OpticalHoverRim(
-        scale: SpecularScale.micro,
-        borderRadius: radius,
-        selected: on,
-        enabled: !colors.highContrast,
-        semanticTint: on ? style.sendButtonTop : null,
-        child: box,
-      );
-    }
     return MouseRegion(
       cursor: SystemMouseCursors.click,
-      onEnter: style != null ? (_) => setState(() => _hover = true) : null,
-      onExit: style != null ? (_) => setState(() => _hover = false) : null,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: widget.onTap,
-        child: SizedBox(width: 18, height: 18, child: Center(child: box)),
+        onTap: onTap,
+        child: SizedBox(
+          width: 18,
+          height: 18,
+          child: Center(
+            child: Container(
+              width: 14,
+              height: 14,
+              decoration: BoxDecoration(
+                color: on ? accent : colors.get('checkbox.background'),
+                border: Border.all(
+                  color: on
+                      ? accent
+                      : colors.get('checkbox.border') ??
+                            IdeListColors.description,
+                ),
+                borderRadius: BorderRadius.circular(3),
+              ),
+              alignment: Alignment.center,
+              child: switch (value) {
+                true => Icon(
+                  Codicons.check,
+                  size: 12,
+                  color: colors['button.foreground'],
+                ),
+                null => Container(
+                  width: 8,
+                  height: 2,
+                  color: colors['button.foreground'],
+                ),
+                false => null,
+              },
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -2863,49 +2825,37 @@ class _FoldButtonState extends State<_FoldButton> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final foreground = IdeListColors.foreground;
-    final style = ThemeSurfaceStyle.current;
-    final row = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          widget.folded ? l10n.gitCommitPanelUnfold : l10n.gitCommitPanelFold,
-          style: TextStyle(fontSize: 12, color: foreground),
-        ),
-        const SizedBox(width: 2),
-        Icon(
-          widget.folded ? Codicons.chevronUp : Codicons.chevronDown,
-          size: 14,
-          color: foreground,
-        ),
-      ],
-    );
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: style != null
-            ? OpticalControlSurface(
-                tier: OpticalControlTier.ghost,
-                scale: SpecularScale.compact,
-                hovered: _hover,
-                height: IslandSegment.height,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                alignment: Alignment.center,
-                borderRadius: BorderRadius.circular(Islands.controlRadius),
-                child: row,
-              )
-            : Container(
-                height: IslandSegment.height,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                decoration: BoxDecoration(
-                  color: Islands.segmentFill(selected: false, hovered: _hover),
-                  borderRadius: BorderRadius.circular(Islands.controlRadius),
-                ),
-                child: row,
+        child: Container(
+          height: IslandSegment.height,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: BoxDecoration(
+            color: Islands.segmentFill(selected: false, hovered: _hover),
+            borderRadius: BorderRadius.circular(Islands.controlRadius),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                widget.folded
+                    ? l10n.gitCommitPanelUnfold
+                    : l10n.gitCommitPanelFold,
+                style: TextStyle(fontSize: 12, color: foreground),
               ),
+              const SizedBox(width: 2),
+              Icon(
+                widget.folded ? Codicons.chevronUp : Codicons.chevronDown,
+                size: 14,
+                color: foreground,
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -9,8 +9,6 @@ import '../../l10n/l10n.dart';
 import '../../models/model_provider.dart' show parseModelRef;
 import '../../models/model_providers.dart';
 import '../../theme/app_theme.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_models.dart';
 import 'chat_item_view.dart' show chatItemPlainText;
@@ -352,71 +350,23 @@ class _AgentStepState extends State<AgentStep> {
                   : SystemMouseCursors.click,
               // The content is built once: hovering must not rebuild its
               // text, or a selection in it would be lost.
-              builder: (context, hovered) {
-                final style = ThemeSurfaceStyle.current;
-                final radius = BorderRadius.circular(8);
-                if (style != null) {
-                  final active = hovered && open != null;
-                  final surface = AnimatedContainer(
-                    duration: const Duration(milliseconds: 140),
-                    curve: const Cubic(0.25, 0.46, 0.45, 0.94),
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: active
-                            ? [
-                                Color.alphaBlend(
-                                  style.rowHoverTop,
-                                  style.bubbleSurfaceTop,
-                                ),
-                                Color.alphaBlend(
-                                  style.rowHoverBottom,
-                                  style.bubbleSurfaceBottom,
-                                ),
-                              ]
-                            : [
-                                style.bubbleSurfaceTop,
-                                style.bubbleSurfaceBottom,
-                              ],
-                      ),
-                      borderRadius: radius,
-                      border: _focused
-                          ? Border.all(color: themeColors['focusBorder'])
-                          : null,
-                    ),
-                    child: content,
-                  );
-                  return OpticalHoverRim(
-                    scale: SpecularScale.compact,
-                    borderRadius: radius,
-                    enabled: open != null && !themeColors.highContrast,
-                    showStaticRim: !_focused,
-                    staticRimTopColor: style.bubbleRimTop,
-                    staticRimBottomColor: style.bubbleRimBottom,
-                    showInnerTopHighlight: true,
-                    outsetShadows: style.elev1Shadows,
-                    child: surface,
-                  );
-                }
-                return AnimatedContainer(
-                  duration: const Duration(milliseconds: 120),
-                  decoration: BoxDecoration(
-                    color: hovered && open != null
-                        ? AppColors.surfaceRaised
-                        : AppColors.surface,
-                    borderRadius: radius,
-                    border: Border.all(
-                      color: _focused
-                          ? themeColors['focusBorder']
-                          : hovered && open != null
-                          ? AppColors.borderStrong
-                          : AppColors.partBorder,
-                    ),
+              builder: (context, hovered) => AnimatedContainer(
+                duration: const Duration(milliseconds: 120),
+                decoration: BoxDecoration(
+                  color: hovered && open != null
+                      ? AppColors.surfaceRaised
+                      : AppColors.surface,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: _focused
+                        ? themeColors['focusBorder']
+                        : hovered && open != null
+                        ? AppColors.borderStrong
+                        : AppColors.partBorder,
                   ),
-                  child: content,
-                );
-              },
+                ),
+                child: content,
+              ),
             ),
           ),
         ),
@@ -579,33 +529,14 @@ class StopButton extends StatelessWidget {
         label: context.l10n.chatStop,
         child: HoverBuilder(
           cursor: SystemMouseCursors.click,
-          builder: (context, hovered) {
-            final style = ThemeSurfaceStyle.current;
-            final glyph = Icon(
+          builder: (context, hovered) => GestureDetector(
+            onTap: onTap,
+            child: Icon(
               Icons.stop_rounded,
               size: 15,
-              color: hovered
-                  ? (style != null
-                        ? themeColors['errorForeground']
-                        : AppColors.text)
-                  : AppColors.textMuted,
-            );
-            return GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: onTap,
-              child: style != null
-                  ? OpticalControlSurface(
-                      tier: OpticalControlTier.ghost,
-                      scale: SpecularScale.micro,
-                      hovered: hovered,
-                      semanticTint: themeColors['errorForeground'],
-                      padding: const EdgeInsets.all(2),
-                      borderRadius: BorderRadius.circular(5),
-                      child: glyph,
-                    )
-                  : glyph,
-            );
-          },
+              color: hovered ? AppColors.text : AppColors.textMuted,
+            ),
+          ),
         ),
       ),
     );
@@ -628,45 +559,31 @@ class BackgroundButton extends StatelessWidget {
       message: context.l10n.chatKeepRunningHint,
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) {
-          final style = ThemeSurfaceStyle.current;
-          final fg = hovered
-              ? (style != null ? AppColors.textPrimary : AppColors.text)
-              : AppColors.textMuted;
-          final row = Row(
+        builder: (context, hovered) => GestureDetector(
+          onTap: onTap,
+          child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               SvgPicture.asset(
                 turnDownIcon,
                 width: 14,
                 height: 14,
-                colorFilter: ColorFilter.mode(fg, BlendMode.srcIn),
+                colorFilter: ColorFilter.mode(
+                  hovered ? AppColors.text : AppColors.textMuted,
+                  BlendMode.srcIn,
+                ),
               ),
               const SizedBox(width: 4),
               Text(
                 context.l10n.chatBackground,
-                style: TextStyle(color: fg, fontSize: 11.5),
+                style: TextStyle(
+                  color: hovered ? AppColors.text : AppColors.textMuted,
+                  fontSize: 11.5,
+                ),
               ),
             ],
-          );
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onTap,
-            child: style != null
-                ? OpticalControlSurface(
-                    tier: OpticalControlTier.ghost,
-                    scale: SpecularScale.micro,
-                    hovered: hovered,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 5,
-                      vertical: 2,
-                    ),
-                    borderRadius: BorderRadius.circular(5),
-                    child: row,
-                  )
-                : row,
-          );
-        },
+          ),
+        ),
       ),
     );
   }

@@ -15,8 +15,6 @@ import '../l10n/l10n.dart';
 import '../platform/app_platform.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
 import '../workspace/workspace.dart';
@@ -811,29 +809,21 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
     final l10n = context.l10n;
     final colors = themeColors;
     final current = _target.icon();
-    final panel = OpticalDialogSurface.wrap(
+    final panel = Container(
       width: ProjectIconPicker.width,
-      borderRadius: BorderRadius.circular(10),
-      highlighted: _dropping,
-      showTopAura: false,
-      blurSigma: 18,
-      fallback: (child) => Container(
-        width: ProjectIconPicker.width,
-        decoration: BoxDecoration(
-          color: colors['menu.background'],
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: _dropping ? colors['focusBorder'] : colors['menu.border'],
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: colors['widget.shadow'],
-              blurRadius: 24,
-              offset: const Offset(0, 8),
-            ),
-          ],
+      decoration: BoxDecoration(
+        color: colors['menu.background'],
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: _dropping ? colors['focusBorder'] : colors['menu.border'],
         ),
-        child: child,
+        boxShadow: [
+          BoxShadow(
+            color: colors['widget.shadow'],
+            blurRadius: 24,
+            offset: const Offset(0, 8),
+          ),
+        ],
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -906,7 +896,6 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
 
   Widget _buildSearch(AppLocalizations l10n) {
     final colors = themeColors;
-    final style = ThemeSurfaceStyle.current;
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
       child: Row(
@@ -914,65 +903,40 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
           Expanded(
             child: SizedBox(
               height: 28,
-              child: ListenableBuilder(
-                listenable: _search,
-                builder: (context, _) {
-                  final field = TextField(
-                    controller: _query,
-                    focusNode: _search,
-                    style: TextStyle(
-                      color: colors['input.foreground'],
-                      fontSize: 12.5,
-                    ),
-                    cursorColor: AppColors.text,
-                    cursorHeight: 14,
-                    decoration: InputDecoration(
-                      isDense: true,
-                      hintText: l10n.iconPickerSearch,
-                      hintStyle: TextStyle(
-                        color: colors['input.placeholderForeground'],
-                        fontSize: 12.5,
-                      ),
-                      prefixIcon: Icon(
-                        Icons.search_rounded,
-                        size: 15,
-                        color: style != null && _search.hasFocus
-                            ? AppColors.accent
-                            : AppColors.textFaint,
-                      ),
-                      prefixIconConstraints: const BoxConstraints(minWidth: 28),
-                      contentPadding: const EdgeInsets.symmetric(vertical: 7),
-                      filled: style == null,
-                      fillColor: style == null
-                          ? colors['input.background']
-                          : null,
-                      border: style != null ? InputBorder.none : null,
-                      enabledBorder: style != null
-                          ? InputBorder.none
-                          : OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(6),
-                              borderSide: BorderSide(
-                                color: AppColors.borderStrong,
-                              ),
-                            ),
-                      focusedBorder: style != null
-                          ? InputBorder.none
-                          : OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(6),
-                              borderSide: BorderSide(
-                                color: colors['focusBorder'],
-                              ),
-                            ),
-                    ),
-                  );
-                  if (style == null) return field;
-                  return OpticalInputSurface(
-                    style: style,
-                    focused: _search.hasFocus,
+              child: TextField(
+                controller: _query,
+                focusNode: _search,
+                style: TextStyle(
+                  color: colors['input.foreground'],
+                  fontSize: 12.5,
+                ),
+                cursorColor: AppColors.text,
+                cursorHeight: 14,
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: l10n.iconPickerSearch,
+                  hintStyle: TextStyle(
+                    color: colors['input.placeholderForeground'],
+                    fontSize: 12.5,
+                  ),
+                  prefixIcon: Icon(
+                    Icons.search_rounded,
+                    size: 15,
+                    color: AppColors.textFaint,
+                  ),
+                  prefixIconConstraints: const BoxConstraints(minWidth: 28),
+                  contentPadding: const EdgeInsets.symmetric(vertical: 7),
+                  filled: true,
+                  fillColor: colors['input.background'],
+                  enabledBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(6),
-                    child: field,
-                  );
-                },
+                    borderSide: BorderSide(color: AppColors.borderStrong),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(6),
+                    borderSide: BorderSide(color: colors['focusBorder']),
+                  ),
+                ),
               ),
             ),
           ),

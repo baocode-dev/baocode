@@ -9,8 +9,6 @@ import 'package:flutter/material.dart';
 import '../../ide/ide_hover.dart';
 import '../../kernel/kernel_types.dart';
 import '../../theme/app_theme.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'hover_builder.dart';
 
@@ -79,13 +77,10 @@ class ContextMeter extends StatelessWidget {
       message: tooltip,
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) {
-          final style = ThemeSurfaceStyle.current;
-          final lit = active || hovered;
-          final radius = BorderRadius.circular(5);
-          final box = AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
-            curve: Curves.easeOutCubic,
+        builder: (context, hovered) => GestureDetector(
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
             width: labeled ? null : 23,
             height: 22,
             padding: labeled
@@ -94,28 +89,12 @@ class ContextMeter extends StatelessWidget {
             // The ring keeps its square: the box is taller than it.
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: style != null
-                  ? null
-                  : active
+              color: active
                   ? colors['toolbar.activeBackground']
                   : hovered
                   ? colors['toolbar.hoverBackground']
                   : Colors.transparent,
-              gradient: style != null && lit
-                  ? LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: active
-                          ? [style.activeTabTop, style.activeTabBottom]
-                          : labeled
-                          ? [style.rowHoverTop, style.rowHoverBottom]
-                          : [
-                              style.iconButtonHoverTop,
-                              style.iconButtonHoverBottom,
-                            ],
-                    )
-                  : null,
-              borderRadius: radius,
+              borderRadius: BorderRadius.circular(5),
             ),
             child: labeled
                 ? Row(
@@ -129,11 +108,7 @@ class ContextMeter extends StatelessWidget {
                             : '${format(usage.used)} / ${format(usage.window)}',
                         maxLines: 1,
                         style: TextStyle(
-                          color: warn
-                              ? AppColors.caution
-                              : style != null && lit
-                              ? AppColors.textPrimary
-                              : AppColors.textFaint,
+                          color: warn ? AppColors.caution : AppColors.textFaint,
                           fontSize: 12,
                           fontFeatures: const [FontFeature.tabularFigures()],
                         ),
@@ -141,26 +116,8 @@ class ContextMeter extends StatelessWidget {
                     ],
                   )
                 : ring,
-          );
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onTap,
-            child: style != null
-                ? OpticalHoverRim(
-                    scale: labeled
-                        ? SpecularScale.compact
-                        : SpecularScale.micro,
-                    borderRadius: radius,
-                    selected: active,
-                    showInnerTopHighlight: lit,
-                    innerTopHighlightColor: labeled
-                        ? style.innerTopHighlightColor
-                        : style.iconButtonInnerHighlight,
-                    child: box,
-                  )
-                : box,
-          );
-        },
+          ),
+        ),
       ),
     );
   }

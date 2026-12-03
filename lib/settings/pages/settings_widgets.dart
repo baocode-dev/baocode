@@ -8,8 +8,6 @@ import '../../ide/ide_step_slider.dart';
 import '../../ide/ide_switch.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 
 /// The settings pages' colors, as Cursor's settings have them: the editor's
@@ -296,79 +294,63 @@ class SettingsFolding extends StatelessWidget {
   final List<Widget> children;
 
   @override
-  Widget build(BuildContext context) {
-    final style = ThemeSurfaceStyle.current;
-    final headerContent = Padding(
-      padding: const EdgeInsets.only(left: 8, top: 8, bottom: 8, right: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                open ? Codicons.chevronDown : Codicons.chevronRight,
-                size: 13,
-                color: SettingsColors.textSecondary,
-              ),
-              const SizedBox(width: 4),
-              Text(title, style: SettingsText.heading),
-              if (summary case final summary? when !open) ...[
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    summary,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: SettingsText.headingDescription,
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Semantics(
+        button: true,
+        expanded: open,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onToggle,
+            child: Padding(
+              padding: const EdgeInsets.only(left: 8, top: 8, bottom: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        open ? Codicons.chevronDown : Codicons.chevronRight,
+                        size: 13,
+                        color: SettingsColors.textSecondary,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(title, style: SettingsText.heading),
+                      if (summary case final summary? when !open) ...[
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            summary,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: SettingsText.headingDescription,
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
-                ),
-              ],
-            ],
-          ),
-          if (description case final description? when open) ...[
-            const SizedBox(height: 2),
-            Padding(
-              padding: const EdgeInsets.only(left: 17),
-              child: Text(description, style: SettingsText.headingDescription),
-            ),
-          ],
-        ],
-      ),
-    );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Semantics(
-          button: true,
-          expanded: open,
-          child: style != null
-              ? HoverBuilder(
-                  cursor: SystemMouseCursors.click,
-                  builder: (context, hovered) => GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: onToggle,
-                    child: OpticalControlSurface(
-                      tier: OpticalControlTier.ghost,
-                      scale: SpecularScale.compact,
-                      hovered: hovered,
-                      borderRadius: BorderRadius.circular(8),
-                      child: headerContent,
+                  if (description case final description? when open) ...[
+                    const SizedBox(height: 2),
+                    Padding(
+                      padding: const EdgeInsets.only(left: 17),
+                      child: Text(
+                        description,
+                        style: SettingsText.headingDescription,
+                      ),
                     ),
-                  ),
-                )
-              : MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: onToggle,
-                    child: headerContent,
-                  ),
-                ),
+                  ],
+                ],
+              ),
+            ),
+          ),
         ),
-        if (open) SettingsCard(children: children),
-      ],
-    );
-  }
+      ),
+      if (open) SettingsCard(children: children),
+    ],
+  );
 }
 
 /// Settings that belong together: a card a shade off the page, a line
@@ -382,54 +364,30 @@ class SettingsCard extends StatelessWidget {
   static Color get background => SettingsColors.card;
 
   @override
-  Widget build(BuildContext context) {
-    final style = ThemeSurfaceStyle.current;
-    final radius = BorderRadius.circular(12);
-    final card = Container(
-      decoration: BoxDecoration(
-        color: style != null ? null : background,
-        gradient: style != null
-            ? LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [style.bubbleSurfaceTop, style.bubbleSurfaceBottom],
-              )
-            : null,
-        borderRadius: radius,
-        border: style != null
-            ? null
-            : switch (themeColors.get('contrastBorder')) {
-                final border? => Border.all(color: border),
-                null => null,
-              },
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (final (i, child) in children.indexed) ...[
-            if (i > 0)
-              Container(
-                height: 1,
-                margin: const EdgeInsets.symmetric(horizontal: 12),
-                color: SettingsColors.divider,
-              ),
-            child,
-          ],
+  Widget build(BuildContext context) => Container(
+    decoration: BoxDecoration(
+      color: background,
+      borderRadius: BorderRadius.circular(12),
+      border: switch (themeColors.get('contrastBorder')) {
+        final border? => Border.all(color: border),
+        null => null,
+      },
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final (i, child) in children.indexed) ...[
+          if (i > 0)
+            Container(
+              height: 1,
+              margin: const EdgeInsets.symmetric(horizontal: 12),
+              color: SettingsColors.divider,
+            ),
+          child,
         ],
-      ),
-    );
-    if (style == null) return card;
-    return OpticalHoverRim(
-      scale: SpecularScale.surface,
-      borderRadius: radius,
-      enabled: !themeColors.highContrast,
-      showStaticRim: true,
-      staticRimTopColor: style.bubbleRimTop,
-      staticRimBottomColor: style.bubbleRimBottom,
-      outsetShadows: style.elev1Shadows,
-      child: card,
-    );
-  }
+      ],
+    ),
+  );
 }
 
 /// One setting: its label and description at the left, its control at
@@ -498,21 +456,6 @@ class SettingsRow extends StatelessWidget {
     );
     final onTap = this.onTap;
     if (onTap == null) return row;
-    if (ThemeSurfaceStyle.current != null) {
-      return HoverBuilder(
-        cursor: SystemMouseCursors.click,
-        builder: (context, hovered) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.row,
-            hovered: hovered,
-            borderRadius: BorderRadius.circular(10),
-            child: row,
-          ),
-        ),
-      );
-    }
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -686,7 +629,6 @@ class _SettingsTextFieldState extends State<SettingsTextField> {
   }
 
   void _focusChanged() {
-    if (mounted) setState(() {});
     if (!_focus.hasFocus) _submit(_controller.text);
   }
 
@@ -698,7 +640,6 @@ class _SettingsTextFieldState extends State<SettingsTextField> {
 
   @override
   Widget build(BuildContext context) {
-    final style = ThemeSurfaceStyle.current;
     final border = OutlineInputBorder(
       borderRadius: BorderRadius.circular(5),
       borderSide: BorderSide(color: AppColors.borderStrong),
@@ -708,37 +649,32 @@ class _SettingsTextFieldState extends State<SettingsTextField> {
       fontFamilyFallback: AppFonts.monoFallbacks,
       fontSize: 12,
     );
-    final field = TextField(
-      controller: _controller,
-      focusNode: _focus,
-      autofocus: widget.autofocus,
-      onSubmitted: _submit,
-      style: mono.copyWith(color: AppColors.text),
-      decoration: InputDecoration(
-        isDense: true,
-        hintText: widget.hint,
-        hintStyle: mono.copyWith(color: AppColors.textFaint),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        border: style != null ? InputBorder.none : border,
-        enabledBorder: style != null ? InputBorder.none : border,
-        focusedBorder: style != null
-            ? InputBorder.none
-            : border.copyWith(borderSide: BorderSide(color: AppColors.accent)),
-      ),
-    );
     return Semantics(
       textField: true,
       label: widget.semanticLabel,
       child: SizedBox(
         width: widget.width,
-        child: style != null
-            ? OpticalInputSurface(
-                style: style,
-                focused: _focus.hasFocus,
-                borderRadius: BorderRadius.circular(6),
-                child: field,
-              )
-            : field,
+        child: TextField(
+          controller: _controller,
+          focusNode: _focus,
+          autofocus: widget.autofocus,
+          onSubmitted: _submit,
+          style: mono.copyWith(color: AppColors.text),
+          decoration: InputDecoration(
+            isDense: true,
+            hintText: widget.hint,
+            hintStyle: mono.copyWith(color: AppColors.textFaint),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 8,
+              vertical: 6,
+            ),
+            border: border,
+            enabledBorder: border,
+            focusedBorder: border.copyWith(
+              borderSide: BorderSide(color: AppColors.accent),
+            ),
+          ),
+        ),
       ),
     );
   }

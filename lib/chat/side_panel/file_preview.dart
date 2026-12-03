@@ -37,9 +37,7 @@ import '../../platform/app_platform.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
-import '../../workspace/islands.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
 import '../../workspace/window_controls.dart';
 import '../composer/composer_files.dart'
@@ -757,9 +755,7 @@ class _FilePreviewState extends State<FilePreview> {
   Widget build(BuildContext context) {
     _syncAgent();
     return ColoredBox(
-      color: ThemeSurfaceStyle.current != null && Islands.on(context)
-          ? Colors.transparent
-          : AppColors.code,
+      color: AppColors.code,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

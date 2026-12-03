@@ -4,8 +4,6 @@ import 'package:flutter/services.dart';
 import '../../l10n/l10n.dart';
 import '../../sidebar/sidebar_menu.dart';
 import '../../theme/app_theme.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../chat_models.dart';
 import '../floating/floating_placement.dart';
 import 'hover_builder.dart';
@@ -168,43 +166,26 @@ class _CommandMenu extends StatelessWidget {
         label: context.l10n.commandMore,
         child: HoverBuilder(
           cursor: SystemMouseCursors.click,
-          builder: (context, hovered) {
-            final style = ThemeSurfaceStyle.current;
-            final glyph = Icon(
-              Icons.more_horiz_rounded,
-              size: 16,
-              color: hovered || menu.isOpen
-                  ? (style != null ? AppColors.textPrimary : AppColors.text)
-                  : AppColors.textMuted,
-            );
-            return GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: menu.open,
-              child: style != null
-                  ? OpticalControlSurface(
-                      tier: OpticalControlTier.menuTrigger,
-                      scale: SpecularScale.micro,
-                      hovered: hovered,
-                      selected: menu.isOpen,
-                      width: 22,
-                      height: 22,
-                      alignment: Alignment.center,
-                      borderRadius: BorderRadius.circular(5),
-                      child: glyph,
-                    )
-                  : Container(
-                      width: 22,
-                      height: 22,
-                      decoration: BoxDecoration(
-                        color: hovered || menu.isOpen
-                            ? AppColors.hover
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(5),
-                      ),
-                      child: glyph,
-                    ),
-            );
-          },
+          builder: (context, hovered) => GestureDetector(
+            onTap: menu.open,
+            child: Container(
+              width: 22,
+              height: 22,
+              decoration: BoxDecoration(
+                color: hovered || menu.isOpen
+                    ? AppColors.hover
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(5),
+              ),
+              child: Icon(
+                Icons.more_horiz_rounded,
+                size: 16,
+                color: hovered || menu.isOpen
+                    ? AppColors.text
+                    : AppColors.textMuted,
+              ),
+            ),
+          ),
         ),
       ),
     );

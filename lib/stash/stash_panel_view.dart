@@ -24,10 +24,7 @@ import '../models/model_providers.dart';
 import '../platform/app_platform.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
-import '../workspace/islands.dart' show IslandSurface;
 import '../workspace/pin_window_button.dart';
 import '../workspace/window_controls.dart';
 import 'stash_actions.dart'
@@ -265,10 +262,7 @@ class _StashPanelViewState extends State<StashPanelView> {
               flush: _flush,
             );
             final main = ColoredBox(
-              color:
-                  ThemeSurfaceStyle.current != null && IslandSurface.on(context)
-                  ? Colors.transparent
-                  : AppColors.conversationSurface,
+              color: AppColors.conversationSurface,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -1290,17 +1284,11 @@ class _AllStashesState extends State<_AllStashes> {
         },
       ),
     );
-    final style = ThemeSurfaceStyle.current;
-    final inIsland = style != null && IslandSurface.on(context);
     return Container(
       decoration: BoxDecoration(
         // The chat's sidebar's.
-        color: inIsland ? const Color(0x1F000000) : AppColors.sidebarSurface,
-        border: Border(
-          right: BorderSide(
-            color: style?.cardHeaderDividerColor ?? AppColors.partBorder,
-          ),
-        ),
+        color: AppColors.sidebarSurface,
+        border: Border(right: BorderSide(color: AppColors.partBorder)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1662,82 +1650,56 @@ class _PillButton extends StatelessWidget {
       cursor: onTap == null ? MouseCursor.defer : SystemMouseCursors.click,
       builder: (context, hovered) {
         final label = this.label;
-        final style = ThemeSurfaceStyle.current;
         final lit = active || hovered && onTap != null;
         final color = faint && !lit
             ? AppColors.textFaint
             : lit
-            ? (style != null ? AppColors.textPrimary : AppColors.text)
+            ? AppColors.text
             : AppColors.textMuted;
-        final content = Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (leading case final leading?)
-              IconTheme.merge(
-                data: IconThemeData(color: color),
-                child: leading,
-              )
-            else if (icon case final icon?)
-              Icon(icon, size: 13, color: color),
-            if (label != null) ...[
-              if (icon != null || leading != null) const SizedBox(width: 5),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 160),
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: color, fontSize: 12),
-                ),
-              ),
-            ],
-          ],
-        );
         return GestureDetector(
-          behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: style != null
-              ? OpticalControlSurface(
-                  tier: label == null
-                      ? OpticalControlTier.ghost
-                      : OpticalControlTier.chip,
-                  scale: label == null
-                      ? SpecularScale.micro
-                      : SpecularScale.compact,
-                  hovered: hovered,
-                  selected: active,
-                  enabled: onTap != null,
-                  height: 24,
-                  constraints: const BoxConstraints(minWidth: 24),
-                  padding: EdgeInsets.fromLTRB(
-                    label == null ? 0 : 8,
-                    0,
-                    label == null ? 0 : 10,
-                    0,
+          child: Container(
+            height: 24,
+            constraints: const BoxConstraints(minWidth: 24),
+            padding: EdgeInsets.fromLTRB(
+              label == null ? 0 : 8,
+              0,
+              label == null ? 0 : 10,
+              0,
+            ),
+            decoration: BoxDecoration(
+              color: lit ? AppColors.hover : Colors.transparent,
+              borderRadius: BorderRadius.circular(12),
+              border: label == null
+                  ? null
+                  : Border.all(color: AppColors.partBorder),
+            ),
+            alignment: Alignment.center,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (leading case final leading?)
+                  IconTheme.merge(
+                    data: IconThemeData(color: color),
+                    child: leading,
+                  )
+                else if (icon case final icon?)
+                  Icon(icon, size: 13, color: color),
+                if (label != null) ...[
+                  if (icon != null || leading != null) const SizedBox(width: 5),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 160),
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: color, fontSize: 12),
+                    ),
                   ),
-                  alignment: Alignment.center,
-                  borderRadius: BorderRadius.circular(12),
-                  child: content,
-                )
-              : Container(
-                  height: 24,
-                  constraints: const BoxConstraints(minWidth: 24),
-                  padding: EdgeInsets.fromLTRB(
-                    label == null ? 0 : 8,
-                    0,
-                    label == null ? 0 : 10,
-                    0,
-                  ),
-                  decoration: BoxDecoration(
-                    color: lit ? AppColors.hover : Colors.transparent,
-                    borderRadius: BorderRadius.circular(12),
-                    border: label == null
-                        ? null
-                        : Border.all(color: AppColors.partBorder),
-                  ),
-                  alignment: Alignment.center,
-                  child: content,
-                ),
+                ],
+              ],
+            ),
+          ),
         );
       },
     ),
@@ -1773,11 +1735,10 @@ class _ClarifyPill extends StatelessWidget {
     return HoverBuilder(
       cursor: SystemMouseCursors.click,
       builder: (context, hovered) {
-        final style = ThemeSurfaceStyle.current;
         final color = failure != null
             ? error
             : hovered
-            ? (style != null ? AppColors.textPrimary : AppColors.text)
+            ? AppColors.text
             : AppColors.textMuted;
         final icon = Icon(
           clarifying
@@ -1788,96 +1749,6 @@ class _ClarifyPill extends StatelessWidget {
           size: 13,
           color: color,
         );
-        final row = Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Builder(
-              builder: (context) => IdeHover(
-                message: clarifying
-                    ? l10n.stashCancelClarify
-                    : switch (failure) {
-                        null => l10n.stashExpandHint,
-                        (changed: true, message: _) => l10n.stashClarifyChanged,
-                        (changed: false, :final message) =>
-                          l10n.stashExpandFailed(
-                            message ?? l10n.stashAiNoAnswer,
-                          ),
-                      },
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: clarifying
-                      ? onCancel
-                      : () {
-                          final anchor = anchorOf(context);
-                          if (anchor == null) return;
-                          unawaited(
-                            withActionsModel(context, anchor, onClarify),
-                          );
-                        },
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 0, 6, 0),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        icon,
-                        if (!compact) ...[
-                          const SizedBox(width: 5),
-                          Text(
-                            clarifying
-                                ? l10n.stashCancelClarify
-                                : failure != null
-                                ? l10n.stashClarifyFailedShort
-                                : l10n.stashExpand,
-                            maxLines: 1,
-                            style: TextStyle(color: color, fontSize: 12),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            Container(width: 1, height: 12, color: AppColors.partBorder),
-            Builder(
-              builder: (context) => IdeHover(
-                message: l10n.aiModelTooltip(
-                  actionsModelName(l10n, ModelProviders.current) ??
-                      l10n.aiModelNone,
-                ),
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {
-                    final anchor = anchorOf(context);
-                    if (anchor == null) return;
-                    unawaited(pickActionsModel(context, anchor));
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(3, 0, 6, 0),
-                    child: Icon(
-                      Codicons.chevronDown,
-                      size: 12,
-                      color: AppColors.textMuted,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        );
-        if (style != null) {
-          return OpticalControlSurface(
-            tier: OpticalControlTier.chip,
-            scale: SpecularScale.compact,
-            hovered: hovered,
-            selected: clarifying,
-            semanticTint: failure != null ? error : null,
-            height: 24,
-            alignment: Alignment.center,
-            borderRadius: BorderRadius.circular(12),
-            child: row,
-          );
-        }
         return Container(
           height: 24,
           decoration: BoxDecoration(
@@ -1885,7 +1756,84 @@ class _ClarifyPill extends StatelessWidget {
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: AppColors.partBorder),
           ),
-          child: row,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Builder(
+                builder: (context) => IdeHover(
+                  message: clarifying
+                      ? l10n.stashCancelClarify
+                      : switch (failure) {
+                          null => l10n.stashExpandHint,
+                          (changed: true, message: _) =>
+                            l10n.stashClarifyChanged,
+                          (changed: false, :final message) =>
+                            l10n.stashExpandFailed(
+                              message ?? l10n.stashAiNoAnswer,
+                            ),
+                        },
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: clarifying
+                        ? onCancel
+                        : () {
+                            final anchor = anchorOf(context);
+                            if (anchor == null) return;
+                            unawaited(
+                              withActionsModel(context, anchor, onClarify),
+                            );
+                          },
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 0, 6, 0),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          icon,
+                          if (!compact) ...[
+                            const SizedBox(width: 5),
+                            Text(
+                              clarifying
+                                  ? l10n.stashCancelClarify
+                                  : failure != null
+                                  ? l10n.stashClarifyFailedShort
+                                  : l10n.stashExpand,
+                              maxLines: 1,
+                              style: TextStyle(color: color, fontSize: 12),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Container(width: 1, height: 12, color: AppColors.partBorder),
+              Builder(
+                builder: (context) => IdeHover(
+                  message: l10n.aiModelTooltip(
+                    actionsModelName(l10n, ModelProviders.current) ??
+                        l10n.aiModelNone,
+                  ),
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      final anchor = anchorOf(context);
+                      if (anchor == null) return;
+                      unawaited(pickActionsModel(context, anchor));
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(3, 0, 6, 0),
+                      child: Icon(
+                        Codicons.chevronDown,
+                        size: 12,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
         );
       },
     );

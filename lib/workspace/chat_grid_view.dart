@@ -6,8 +6,6 @@ import 'package:flutter/material.dart';
 import '../l10n/l10n.dart';
 import '../sidebar/sidebar.dart' show StatusIndicator;
 import '../theme/app_theme.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'chat_drag.dart';
 import 'chat_grid.dart';
@@ -572,45 +570,6 @@ class _DragChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final style = ThemeSurfaceStyle.current;
-    final content = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        SizedBox(
-          width: 14,
-          child: Center(child: StatusIndicator(thread.shownStatus)),
-        ),
-        const SizedBox(width: 6),
-        Flexible(
-          child: Text(
-            thread.localizedTitle(context.l10n),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: AppColors.textPrimary, fontSize: 12.5),
-          ),
-        ),
-        if (count > 1) ...[
-          const SizedBox(width: 6),
-          Text(
-            '+${count - 1}',
-            style: TextStyle(color: AppColors.textMuted, fontSize: 12),
-          ),
-        ],
-      ],
-    );
-    if (style != null) {
-      return OpticalDialogSurface(
-        style: style,
-        constraints: const BoxConstraints(maxWidth: 260),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        borderRadius: BorderRadius.circular(8),
-        blurSigma: 16,
-        showTopHighlight: false,
-        showTopAura: false,
-        shadows: style.elev2Shadows,
-        child: content,
-      );
-    }
     return Container(
       constraints: const BoxConstraints(maxWidth: 260),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -622,7 +581,31 @@ class _DragChip extends StatelessWidget {
           BoxShadow(color: themeColors['widget.shadow'], blurRadius: 12),
         ],
       ),
-      child: content,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 14,
+            child: Center(child: StatusIndicator(thread.shownStatus)),
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              thread.localizedTitle(context.l10n),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: AppColors.textPrimary, fontSize: 12.5),
+            ),
+          ),
+          if (count > 1) ...[
+            const SizedBox(width: 6),
+            Text(
+              '+${count - 1}',
+              style: TextStyle(color: AppColors.textMuted, fontSize: 12),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

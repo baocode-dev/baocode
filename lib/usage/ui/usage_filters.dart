@@ -7,8 +7,6 @@ import '../../ide/ide_hover.dart';
 import '../../ide/ide_menu.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/codicons.dart';
 
 /// A time to look at: the last of it, up to now.
@@ -72,48 +70,28 @@ class UsageFilterChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final chip = HoverBuilder(
       cursor: SystemMouseCursors.click,
-      builder: (context, hovered) {
-        final style = ThemeSurfaceStyle.current;
-        const radius = BorderRadius.all(Radius.circular(13));
-        final pill = AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          curve: Curves.easeOutCubic,
+      builder: (context, hovered) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          final box = context.findRenderObject() as RenderBox?;
+          if (box == null) return;
+          onTap(box.localToGlobal(Offset.zero) & box.size);
+        },
+        child: Container(
           height: 26,
           padding: const EdgeInsets.symmetric(horizontal: 9),
           decoration: BoxDecoration(
-            color: style != null
-                ? null
-                : active
+            color: active
                 ? AppColors.accent.withValues(alpha: 0.10)
                 : hovered
                 ? AppColors.hover
                 : Colors.transparent,
-            gradient: style != null
-                ? active
-                      ? LinearGradient(
-                          begin: Alignment.centerLeft,
-                          end: Alignment.centerRight,
-                          colors: [
-                            style.selectedFillStart,
-                            style.selectedFillEnd,
-                          ],
-                        )
-                      : hovered
-                      ? LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [style.rowHoverTop, style.rowHoverBottom],
-                        )
-                      : null
-                : null,
-            borderRadius: radius,
-            border: style == null
-                ? Border.all(
-                    color: active
-                        ? AppColors.accent.withValues(alpha: 0.55)
-                        : AppColors.border,
-                  )
-                : null,
+            borderRadius: BorderRadius.circular(13),
+            border: Border.all(
+              color: active
+                  ? AppColors.accent.withValues(alpha: 0.55)
+                  : AppColors.border,
+            ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -121,11 +99,7 @@ class UsageFilterChip extends StatelessWidget {
               Icon(
                 icon,
                 size: 12,
-                color: active
-                    ? AppColors.accent
-                    : style != null && hovered
-                    ? AppColors.textPrimary
-                    : AppColors.textMuted,
+                color: active ? AppColors.accent : AppColors.textMuted,
               ),
               const SizedBox(width: 5),
               ConstrainedBox(
@@ -135,9 +109,7 @@ class UsageFilterChip extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: active || (style != null && hovered)
-                        ? AppColors.textPrimary
-                        : AppColors.textMuted,
+                    color: active ? AppColors.text : AppColors.textMuted,
                     fontSize: 12,
                   ),
                 ),
@@ -147,45 +119,13 @@ class UsageFilterChip extends StatelessWidget {
                 Icon(
                   Codicons.chevronDown,
                   size: 11,
-                  color: style != null && hovered
-                      ? AppColors.textMuted
-                      : AppColors.textFaint,
+                  color: AppColors.textFaint,
                 ),
               ],
             ],
           ),
-        );
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () {
-            final box = context.findRenderObject() as RenderBox?;
-            if (box == null) return;
-            onTap(box.localToGlobal(Offset.zero) & box.size);
-          },
-          child: style != null
-              ? OpticalHoverRim(
-                  scale: SpecularScale.compact,
-                  borderRadius: radius,
-                  selected: active,
-                  showStaticRim: active,
-                  staticRimTopColor: style.selectedOutlineTop,
-                  staticRimBottomColor: style.selectedOutlineBottom,
-                  showInnerTopHighlight: active,
-                  innerTopHighlightColor: style.composerFocusedInnerHighlight,
-                  outsetShadows: active
-                      ? const [
-                          BoxShadow(
-                            color: Color(0x2E808FFF),
-                            blurRadius: 10,
-                            spreadRadius: -3,
-                          ),
-                        ]
-                      : null,
-                  child: pill,
-                )
-              : pill,
-        );
-      },
+        ),
+      ),
     );
     return switch (tooltip) {
       final message? => IdeHover(message: message, child: chip),
@@ -539,55 +479,25 @@ class _Tab<T> extends StatelessWidget {
     selected: selected,
     child: HoverBuilder(
       cursor: SystemMouseCursors.click,
-      builder: (context, hovered) {
-        final style = ThemeSurfaceStyle.current;
-        const radius = BorderRadius.all(Radius.circular(6));
-        final pill = AnimatedContainer(
-          duration: const Duration(milliseconds: 130),
-          curve: Curves.easeOutCubic,
+      builder: (context, hovered) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
           height: 24,
           padding: const EdgeInsets.symmetric(horizontal: 9),
           decoration: BoxDecoration(
-            color: style != null
-                ? null
-                : selected
+            color: selected
                 ? AppColors.accent.withValues(alpha: 0.14)
                 : hovered
                 ? AppColors.hover
                 : Colors.transparent,
-            gradient: style != null
-                ? selected
-                      ? LinearGradient(
-                          begin: Alignment.centerLeft,
-                          end: Alignment.centerRight,
-                          colors: [
-                            style.selectedFillStart,
-                            style.selectedFillEnd,
-                          ],
-                        )
-                      : hovered
-                      ? LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [style.rowHoverTop, style.rowHoverBottom],
-                        )
-                      : LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            style.glassButtonTop,
-                            style.glassButtonBottom,
-                          ],
-                        )
-                : null,
-            borderRadius: radius,
-            border: style == null
-                ? Border.all(
-                    color: selected
-                        ? AppColors.accent.withValues(alpha: 0.5)
-                        : AppColors.border.withValues(alpha: 0.6),
-                  )
-                : null,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(
+              color: selected
+                  ? AppColors.accent.withValues(alpha: 0.5)
+                  : AppColors.border.withValues(alpha: 0.6),
+            ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -611,7 +521,7 @@ class _Tab<T> extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: selected || hovered
-                        ? AppColors.textPrimary
+                        ? AppColors.text
                         : AppColors.textMuted,
                     fontSize: 11.5,
                     fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
@@ -631,29 +541,8 @@ class _Tab<T> extends StatelessWidget {
               ],
             ],
           ),
-        );
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: style != null
-              ? OpticalHoverRim(
-                  scale: SpecularScale.compact,
-                  borderRadius: radius,
-                  selected: selected,
-                  showStaticRim: true,
-                  staticRimTopColor: selected
-                      ? style.selectedOutlineTop
-                      : const Color(0x18FFFFFF),
-                  staticRimBottomColor: selected
-                      ? style.selectedOutlineBottom
-                      : const Color(0x08FFFFFF),
-                  showInnerTopHighlight: selected || hovered,
-                  outsetShadows: selected ? style.elev1Shadows : null,
-                  child: pill,
-                )
-              : pill,
-        );
-      },
+        ),
+      ),
     ),
   );
 }

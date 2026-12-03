@@ -6,9 +6,6 @@ import 'package:flutter/material.dart';
 import '../../ide/ide_menu.dart' show IdeMenuColors;
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
-import '../../theme/workbench_theme.dart' show themeColors;
 import '../../workspace/islands.dart';
 import 'side_panel_controller.dart';
 
@@ -162,26 +159,19 @@ class ChatLayoutPicker extends StatelessWidget {
     );
     return Material(
       type: MaterialType.transparency,
-      child: OpticalDialogSurface.wrap(
+      child: Container(
         padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-        borderRadius: BorderRadius.circular(Islands.controlRadius + 2),
-        blurSigma: 18,
-        showTopAura: false,
-        fallback: (child) => Container(
-          padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-          decoration: BoxDecoration(
-            color: IdeMenuColors.background,
-            borderRadius: BorderRadius.circular(Islands.controlRadius + 2),
-            border: Border.all(color: IdeMenuColors.border),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.18),
-                blurRadius: 16,
-                offset: const Offset(0, 4),
-              ),
-            ],
-          ),
-          child: child,
+        decoration: BoxDecoration(
+          color: IdeMenuColors.background,
+          borderRadius: BorderRadius.circular(Islands.controlRadius + 2),
+          border: Border.all(color: IdeMenuColors.border),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.18),
+              blurRadius: 16,
+              offset: const Offset(0, 4),
+            ),
+          ],
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -230,66 +220,11 @@ class _LayoutTileState extends State<_LayoutTile> {
   bool _hover = false;
 
   @override
-  void deactivate() {
-    _hover = false;
-    super.deactivate();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final selected = widget.selected;
-    final style = ThemeSurfaceStyle.current;
-    final radius = BorderRadius.circular(Islands.controlRadius);
     final foreground = selected || _hover
-        ? (style != null ? AppColors.textPrimary : IdeMenuColors.foreground)
+        ? IdeMenuColors.foreground
         : AppColors.textMuted;
-    final body = AnimatedContainer(
-      duration: const Duration(milliseconds: 130),
-      curve: Curves.easeOutCubic,
-      padding: const EdgeInsets.fromLTRB(8, 10, 8, 8),
-      decoration: BoxDecoration(
-        color: style != null
-            ? null
-            : Islands.segmentFill(selected: selected, hovered: _hover),
-        gradient: style != null
-            ? selected
-                  ? LinearGradient(
-                      begin: Alignment.centerLeft,
-                      end: Alignment.centerRight,
-                      colors: [style.selectedFillStart, style.selectedFillEnd],
-                    )
-                  : _hover
-                  ? LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [style.rowHoverTop, style.rowHoverBottom],
-                    )
-                  : null
-            : null,
-        borderRadius: radius,
-        border: style == null
-            ? Border.all(
-                color: selected ? AppColors.accent : Colors.transparent,
-              )
-            : null,
-      ),
-      child: Column(
-        children: [
-          ChatLayoutIcon(
-            widget.layout,
-            size: const Size(56, 34),
-            color: foreground,
-          ),
-          const SizedBox(height: 6),
-          Text(
-            widget.layout.label(context),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 11.5, color: foreground),
-          ),
-        ],
-      ),
-    );
     return Semantics(
       button: true,
       selected: selected,
@@ -299,28 +234,33 @@ class _LayoutTileState extends State<_LayoutTile> {
         onEnter: (_) => setState(() => _hover = true),
         onExit: (_) => setState(() => _hover = false),
         child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: style != null
-              ? OpticalHoverRim(
-                  scale: SpecularScale.compact,
-                  borderRadius: radius,
-                  selected: selected,
-                  enabled: !themeColors.highContrast,
-                  showStaticRim: true,
-                  staticRimTopColor: selected
-                      ? style.selectedOutlineTop
-                      : const Color(0x14FFFFFF),
-                  staticRimBottomColor: selected
-                      ? style.selectedOutlineBottom
-                      : const Color(0x08FFFFFF),
-                  showInnerTopHighlight: selected || _hover,
-                  innerTopHighlightColor: selected
-                      ? style.composerFocusedInnerHighlight
-                      : style.innerTopHighlightColor,
-                  child: body,
-                )
-              : body,
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(8, 10, 8, 8),
+            decoration: BoxDecoration(
+              color: Islands.segmentFill(selected: selected, hovered: _hover),
+              borderRadius: BorderRadius.circular(Islands.controlRadius),
+              border: Border.all(
+                color: selected ? AppColors.accent : Colors.transparent,
+              ),
+            ),
+            child: Column(
+              children: [
+                ChatLayoutIcon(
+                  widget.layout,
+                  size: const Size(56, 34),
+                  color: foreground,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  widget.layout.label(context),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, color: foreground),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

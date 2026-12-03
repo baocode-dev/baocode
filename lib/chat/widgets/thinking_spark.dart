@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 
 import '../../base/step_clock.dart';
 import '../../theme/app_theme.dart';
-import '../../theme/theme_surface_style.dart';
 
 /// Claude's spark while it thinks, as Claude Code draws it: a star that
 /// blooms from a dot and folds back (· ✢ ✳ ✶ ✻ ✽ ✻ ✶ ✳ ✢), a shape every
@@ -60,95 +59,13 @@ class _ThinkingSparkState extends State<ThinkingSpark> {
 
   @override
   Widget build(BuildContext context) {
-    final style = ThemeSurfaceStyle.current;
-    return RepaintBoundary(
-      child: SizedBox.square(
-        dimension: widget.size,
-        child: CustomPaint(
-          painter: style != null
-              ? _DotMatrixSparkPainter(_clock, style, still: _still)
-              : _SparkPainter(_clock, widget.color, still: _still),
-        ),
+    return SizedBox.square(
+      dimension: widget.size,
+      child: CustomPaint(
+        painter: _SparkPainter(_clock, widget.color, still: _still),
       ),
     );
   }
-}
-
-/// 5x5 diamond micro dot-matrix pulse shown when [ThemeSurfaceStyle] is active.
-/// Shares the same [StepClock] and freezes cleanly when animations are disabled.
-class _DotMatrixSparkPainter extends CustomPainter {
-  _DotMatrixSparkPainter(this.clock, this.style, {required this.still})
-    : super(repaint: clock);
-
-  final StepClock clock;
-  final ThemeSurfaceStyle style;
-  final bool still;
-
-  static const _periodMicros = 1440000; // 1.44s smooth breathing cycle
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final side = size.shortestSide;
-    final cell = side / 5.0;
-    final dot = cell * 0.66;
-    final pad = (cell - dot) / 2.0;
-    final phase = still
-        ? 0.25
-        : (clock.time.inMicroseconds % _periodMicros) / _periodMicros;
-    final center = Offset(size.width / 2, size.height / 2);
-
-    // Subtle soft radial halo behind the center core (same-hue transparent stop).
-    canvas.drawCircle(
-      center,
-      side * 0.46,
-      Paint()
-        ..shader = RadialGradient(
-          colors: [
-            style.sparkOuterColor.withValues(alpha: still ? 0.28 : 0.34),
-            style.sparkOuterColor.withValues(alpha: 0.0),
-          ],
-        ).createShader(Rect.fromCircle(center: center, radius: side * 0.46)),
-    );
-
-    final wavePhase = still ? 0.55 : (math.sin(phase * 2 * math.pi) + 1) / 2;
-    final paint = Paint()..style = PaintingStyle.fill;
-    for (var r = 0; r < 5; r++) {
-      for (var c = 0; c < 5; c++) {
-        final dist = (r - 2).abs() + (c - 2).abs();
-        if (dist > 2) continue;
-
-        final double alpha;
-        final Color base;
-        if (dist == 0) {
-          base = style.sparkCoreColor;
-          alpha = still
-              ? 1.0
-              : (1.0 - (dist - wavePhase * 2.2).abs() * 0.46).clamp(0.92, 1.0);
-        } else if (dist == 1) {
-          base = style.sparkMidColor;
-          alpha = still
-              ? 0.78
-              : (1.0 - (dist - wavePhase * 2.2).abs() * 0.46).clamp(0.28, 1.0);
-        } else {
-          base = style.sparkOuterColor;
-          alpha = still
-              ? 0.45
-              : (1.0 - (dist - wavePhase * 2.2).abs() * 0.46).clamp(0.20, 0.92);
-        }
-
-        paint.color = base.withValues(alpha: alpha);
-        final rect = Rect.fromLTWH(c * cell + pad, r * cell + pad, dot, dot);
-        canvas.drawRRect(
-          RRect.fromRectAndRadius(rect, Radius.circular(dot * 0.28)),
-          paint,
-        );
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(_DotMatrixSparkPainter old) =>
-      old.style != style || old.still != still;
 }
 
 class _SparkPainter extends CustomPainter {

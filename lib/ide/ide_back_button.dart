@@ -3,8 +3,6 @@ import 'package:flutter/material.dart';
 import '../chat/widgets/hover_builder.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import 'ide_hover.dart';
 
 /// The way back out of a page: "← Back" atop the settings' sidebar,
@@ -55,38 +53,30 @@ class IdeBackButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (_compact) return _Compact(this);
-    final style = ThemeSurfaceStyle.current;
-    const radius = BorderRadius.all(Radius.circular(6));
     return Semantics(
       button: true,
       label: label,
       excludeSemantics: true,
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) {
-          final fg = style != null && hovered
-              ? AppColors.textPrimary
-              : AppColors.textMuted;
-          final row = AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
-            curve: Curves.easeOutCubic,
+        builder: (context, hovered) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: Container(
             height: 30,
             padding: const EdgeInsets.symmetric(horizontal: 10),
             decoration: BoxDecoration(
-              color: style != null ? null : (hovered ? AppColors.hover : null),
-              gradient: style != null && hovered
-                  ? LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [style.rowHoverTop, style.rowHoverBottom],
-                    )
-                  : null,
-              borderRadius: radius,
+              color: hovered ? AppColors.hover : null,
+              borderRadius: BorderRadius.circular(6),
             ),
             child: Row(
               mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
               children: [
-                Icon(Codicons.arrowLeft, size: _iconSize, color: fg),
+                Icon(
+                  Codicons.arrowLeft,
+                  size: _iconSize,
+                  color: AppColors.textMuted,
+                ),
                 const SizedBox(width: 8),
                 Flexible(
                   fit: expand ? FlexFit.tight : FlexFit.loose,
@@ -94,25 +84,13 @@ class IdeBackButton extends StatelessWidget {
                     label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: fg, fontSize: 13),
+                    style: TextStyle(color: AppColors.textMuted, fontSize: 13),
                   ),
                 ),
               ],
             ),
-          );
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onTap,
-            child: style != null
-                ? OpticalHoverRim(
-                    scale: SpecularScale.compact,
-                    borderRadius: radius,
-                    showInnerTopHighlight: hovered,
-                    child: row,
-                  )
-                : row,
-          );
-        },
+          ),
+        ),
       ),
     );
   }
@@ -132,62 +110,8 @@ class _CompactState extends State<_Compact> {
   bool _focused = false;
 
   @override
-  void deactivate() {
-    _hovered = false;
-    _focused = false;
-    super.deactivate();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final button = widget.button;
-    final style = ThemeSurfaceStyle.current;
-    final lit = _hovered || _focused;
-    const radius = BorderRadius.all(Radius.circular(6));
-    final pill = AnimatedContainer(
-      duration: const Duration(milliseconds: 140),
-      curve: Curves.easeOutCubic,
-      height: 26,
-      // The arrow where it sat alone in a 26 wide square.
-      padding: const EdgeInsets.only(left: 5.5, right: 8),
-      decoration: BoxDecoration(
-        color: style != null ? null : (lit ? AppColors.hover : null),
-        gradient: style != null && lit
-            ? LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [style.rowHoverTop, style.rowHoverBottom],
-              )
-            : null,
-        borderRadius: radius,
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            Codicons.arrowLeft,
-            size: IdeBackButton._iconSize,
-            color: style != null && lit
-                ? AppColors.textPrimary
-                : AppColors.textMuted,
-          ),
-          const SizedBox(width: 5),
-          Flexible(
-            child: Text(
-              button.text!,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: lit
-                    ? (style != null ? AppColors.textPrimary : AppColors.text)
-                    : AppColors.textMuted,
-                fontSize: 12.5,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
     return IdeHover(
       message: button.hover ?? button.label,
       child: Semantics(
@@ -207,18 +131,39 @@ class _CompactState extends State<_Compact> {
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: button.onTap,
-            child: style != null
-                ? OpticalHoverRim(
-                    scale: SpecularScale.compact,
-                    borderRadius: radius,
-                    selected: _focused,
-                    showStaticRim: _focused,
-                    staticRimTopColor: style.focusedRingTopColor,
-                    staticRimBottomColor: style.focusedRingBottomColor,
-                    showInnerTopHighlight: lit,
-                    child: pill,
-                  )
-                : pill,
+            child: Container(
+              height: 26,
+              // The arrow where it sat alone in a 26 wide square.
+              padding: const EdgeInsets.only(left: 5.5, right: 8),
+              decoration: BoxDecoration(
+                color: _hovered || _focused ? AppColors.hover : null,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Codicons.arrowLeft,
+                    size: IdeBackButton._iconSize,
+                    color: AppColors.textMuted,
+                  ),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      button.text!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: _hovered || _focused
+                            ? AppColors.text
+                            : AppColors.textMuted,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),

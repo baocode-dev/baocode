@@ -34,8 +34,6 @@ import '../../models/model_runtime.dart';
 import '../../models/upstream.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../chat/widgets/hover_builder.dart';
 import '../../chat/widgets/pixel_loader.dart';
@@ -888,23 +886,13 @@ class _ProviderRow extends StatelessWidget {
     return Semantics(
       button: true,
       label: name,
-      child: HoverBuilder(
+      child: MouseRegion(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) {
-          final style = ThemeSurfaceStyle.current;
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onOpen,
-            child: style != null
-                ? OpticalControlSurface(
-                    tier: OpticalControlTier.row,
-                    hovered: hovered,
-                    borderRadius: BorderRadius.circular(10),
-                    child: row,
-                  )
-                : row,
-          );
-        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onOpen,
+          child: row,
+        ),
       ),
     );
   }
@@ -3263,50 +3251,33 @@ class _IconButton extends StatelessWidget {
             cursor: onTap == null
                 ? MouseCursor.defer
                 : SystemMouseCursors.click,
-            builder: (context, hovered) {
-              final style = ThemeSurfaceStyle.current;
-              final glyph = ProviderIconView(
-                icon: icon,
-                site: site,
-                size: 16,
-                color: SettingsColors.textPrimary,
-              );
-              return GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: onTap == null
-                    ? null
-                    : () {
-                        final box = context.findRenderObject() as RenderBox?;
-                        if (box == null || !box.hasSize) return;
-                        onTap(box.localToGlobal(Offset.zero) & box.size);
-                      },
-                child: style != null
-                    ? OpticalControlSurface(
-                        tier: OpticalControlTier.glass,
-                        scale: SpecularScale.micro,
-                        hovered: hovered,
-                        enabled: onTap != null,
-                        width: 32,
-                        height: 28,
-                        alignment: Alignment.center,
-                        borderRadius: BorderRadius.circular(5),
-                        child: glyph,
-                      )
-                    : Container(
-                        width: 32,
-                        height: 28,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: hovered && onTap != null
-                              ? colors['toolbar.hoverBackground']
-                              : colors['input.background'],
-                          border: Border.all(color: colors['input.border']),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: glyph,
-                      ),
-              );
-            },
+            builder: (context, hovered) => GestureDetector(
+              onTap: onTap == null
+                  ? null
+                  : () {
+                      final box = context.findRenderObject() as RenderBox?;
+                      if (box == null || !box.hasSize) return;
+                      onTap(box.localToGlobal(Offset.zero) & box.size);
+                    },
+              child: Container(
+                width: 32,
+                height: 28,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: hovered && onTap != null
+                      ? colors['toolbar.hoverBackground']
+                      : colors['input.background'],
+                  border: Border.all(color: colors['input.border']),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: ProviderIconView(
+                  icon: icon,
+                  site: site,
+                  size: 16,
+                  color: SettingsColors.textPrimary,
+                ),
+              ),
+            ),
           ),
         ),
       ),

@@ -13,8 +13,6 @@ import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/svg_icons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/workspace.dart';
 import 'sidebar.dart' show StatusIndicator, relativeTime;
@@ -344,64 +342,50 @@ class _SidebarAttentionButtonState extends State<SidebarAttentionButton> {
               label: l10n.sidebarAttentionTitle,
               child: HoverBuilder(
                 cursor: SystemMouseCursors.click,
-                builder: (context, hovered) {
-                  final style = ThemeSurfaceStyle.current;
-                  final iconStack = Stack(
-                    clipBehavior: Clip.none,
-                    alignment: Alignment.center,
-                    children: [
-                      AppIcon(
-                        SvgIcons.bell,
-                        size: 13,
-                        color: hovered || _open
-                            ? AppColors.text
-                            : AppColors.textMuted,
-                      ),
-                      if (badge != null)
-                        Positioned(
-                          right: 1,
-                          top: 1,
-                          child: Container(
-                            width: 6,
-                            height: 6,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: badge == ThreadStatus.needsInput
-                                  ? StatusIndicator.needsInputColor
-                                  : AppColors.accent,
-                              border: Border.all(color: dotBorder, width: 1),
-                            ),
-                          ),
+                builder: (context, hovered) => GestureDetector(
+                  key: sidebarAttentionButtonKey,
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _toggle,
+                  child: Container(
+                    width: 20,
+                    height: 20,
+                    decoration: BoxDecoration(
+                      color: hovered || _open
+                          ? themeColors['toolbar.hoverBackground']
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      alignment: Alignment.center,
+                      children: [
+                        AppIcon(
+                          SvgIcons.bell,
+                          size: 13,
+                          color: hovered || _open
+                              ? AppColors.text
+                              : AppColors.textMuted,
                         ),
-                    ],
-                  );
-                  return GestureDetector(
-                    key: sidebarAttentionButtonKey,
-                    behavior: HitTestBehavior.opaque,
-                    onTap: _toggle,
-                    child: style != null
-                        ? OpticalControlSurface(
-                            tier: OpticalControlTier.ghost,
-                            hovered: hovered,
-                            selected: _open,
-                            width: 20,
-                            height: 20,
-                            borderRadius: BorderRadius.circular(5),
-                            child: iconStack,
-                          )
-                        : Container(
-                            width: 20,
-                            height: 20,
-                            decoration: BoxDecoration(
-                              color: hovered || _open
-                                  ? themeColors['toolbar.hoverBackground']
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(5),
+                        if (badge != null)
+                          Positioned(
+                            right: 1,
+                            top: 1,
+                            child: Container(
+                              width: 6,
+                              height: 6,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: badge == ThreadStatus.needsInput
+                                    ? StatusIndicator.needsInputColor
+                                    : AppColors.accent,
+                                border: Border.all(color: dotBorder, width: 1),
+                              ),
                             ),
-                            child: iconStack,
                           ),
-                  );
-                },
+                      ],
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
@@ -435,74 +419,63 @@ class _AttentionPopover extends StatelessWidget {
         final clock = now?.call() ?? DateTime.now();
         final snapshot = collectSidebarAttention(workspace, now: clock);
 
-        final body = snapshot.isEmpty
-            ? Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 20,
-                ),
-                child: Text(
-                  l10n.sidebarAttentionEmpty,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: AppColors.textFaint, fontSize: 12),
-                ),
-              )
-            : SingleChildScrollView(
-                padding: const EdgeInsets.all(4),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (snapshot.hasUnread)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(8, 2, 4, 2),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            _MarkAllReadButton(
-                              label: l10n.sidebarAttentionMarkAllRead,
-                              onTap: workspace.markAllUnreadSeen,
-                            ),
-                          ],
-                        ),
-                      ),
-                    for (final entry in snapshot.entries)
-                      _AttentionRow(
-                        workspace: workspace,
-                        entry: entry,
-                        now: clock,
-                        onTap: () => onSelect(entry.thread),
-                      ),
-                  ],
-                ),
-              );
-        return KeyedSubtree(
+        return Container(
           key: sidebarAttentionPopoverKey,
-          child: OpticalDialogSurface.wrap(
-            width: 312,
-            constraints: const BoxConstraints(maxHeight: 420),
-            borderRadius: BorderRadius.circular(10),
-            blurSigma: 18,
-            showTopAura: false,
-            fallback: (child) => Container(
-              width: 312,
-              constraints: const BoxConstraints(maxHeight: 420),
-              decoration: BoxDecoration(
-                color: colors['menu.background'],
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: colors['menu.border']),
-                boxShadow: [
-                  BoxShadow(
-                    color: colors['widget.shadow'],
-                    blurRadius: 24,
-                    offset: const Offset(0, 8),
-                  ),
-                ],
+          width: 312,
+          constraints: const BoxConstraints(maxHeight: 420),
+          decoration: BoxDecoration(
+            color: colors['menu.background'],
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: colors['menu.border']),
+            boxShadow: [
+              BoxShadow(
+                color: colors['widget.shadow'],
+                blurRadius: 24,
+                offset: const Offset(0, 8),
               ),
-              child: child,
-            ),
-            child: body,
+            ],
           ),
+          child: snapshot.isEmpty
+              ? Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 20,
+                  ),
+                  child: Text(
+                    l10n.sidebarAttentionEmpty,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+                  ),
+                )
+              : SingleChildScrollView(
+                  padding: const EdgeInsets.all(4),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (snapshot.hasUnread)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 2, 4, 2),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              _MarkAllReadButton(
+                                label: l10n.sidebarAttentionMarkAllRead,
+                                onTap: workspace.markAllUnreadSeen,
+                              ),
+                            ],
+                          ),
+                        ),
+                      for (final entry in snapshot.entries)
+                        _AttentionRow(
+                          workspace: workspace,
+                          entry: entry,
+                          now: clock,
+                          onTap: () => onSelect(entry.thread),
+                        ),
+                    ],
+                  ),
+                ),
         );
       },
     );
@@ -519,44 +492,26 @@ class _MarkAllReadButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return HoverBuilder(
       cursor: SystemMouseCursors.click,
-      builder: (context, hovered) {
-        final style = ThemeSurfaceStyle.current;
-        final text = Text(
-          label,
-          style: TextStyle(
-            color: hovered ? AppColors.text : AppColors.textMuted,
-            fontSize: 11,
+      builder: (context, hovered) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+          decoration: BoxDecoration(
+            color: hovered
+                ? themeColors['toolbar.hoverBackground']
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(4),
           ),
-        );
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: style != null
-              ? OpticalControlSurface(
-                  tier: OpticalControlTier.ghost,
-                  hovered: hovered,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 5,
-                    vertical: 1,
-                  ),
-                  borderRadius: BorderRadius.circular(4),
-                  child: text,
-                )
-              : Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 5,
-                    vertical: 1,
-                  ),
-                  decoration: BoxDecoration(
-                    color: hovered
-                        ? themeColors['toolbar.hoverBackground']
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: text,
-                ),
-        );
-      },
+          child: Text(
+            label,
+            style: TextStyle(
+              color: hovered ? AppColors.text : AppColors.textMuted,
+              fontSize: 11,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -632,144 +587,6 @@ class _AttentionRowState extends State<_AttentionRow> {
     final emphasized = entry.isActive || entry.pinned;
     final showInlinePin = entry.pinned && entry.isActive;
 
-    final style = ThemeSurfaceStyle.current;
-    final rowContent = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            if (leading != null) ...[leading, const SizedBox(width: 6)],
-            Expanded(
-              child: Text(
-                thread.localizedTitle(l10n),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: titleColor,
-                  fontSize: 12.5,
-                  fontWeight: emphasized ? FontWeight.w500 : FontWeight.w400,
-                ),
-              ),
-            ),
-            if (showInlinePin) ...[
-              const SizedBox(width: 4),
-              Icon(Icons.push_pin, size: 10.5, color: AppColors.textFaint),
-            ],
-            if (diff != null) ...[
-              const SizedBox(width: 6),
-              Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(
-                      text: '+${diff.added}',
-                      style: TextStyle(
-                        color: colors['chat.linesAddedForeground'],
-                      ),
-                    ),
-                    TextSpan(
-                      text: ' −${diff.removed}',
-                      style: TextStyle(
-                        color: colors['chat.linesRemovedForeground'],
-                      ),
-                    ),
-                  ],
-                ),
-                maxLines: 1,
-                style: const TextStyle(
-                  fontSize: 11,
-                  fontFeatures: [FontFeature.tabularFigures()],
-                ),
-              ),
-            ],
-            const SizedBox(width: 6),
-            Text(
-              relativeTime(entry.at, widget.now, l10n),
-              maxLines: 1,
-              style: TextStyle(
-                color: AppColors.textFaint,
-                fontSize: 11,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 3),
-        Row(
-          children: [
-            Expanded(
-              child: Row(
-                children: [
-                  ProjectIconView(
-                    icon: widget.workspace.iconOf(project),
-                    library: widget.workspace.icons,
-                    size: 13,
-                    color: AppColors.textFaint,
-                    fallback: widget.workspace.workspaceOf(project) != null
-                        ? Codicons.folderLibrary
-                        : Icons.folder_outlined,
-                  ),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      project.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: AppColors.textFaint,
-                        fontSize: 11,
-                      ),
-                    ),
-                  ),
-                  if (host != null && hostLabel != null) ...[
-                    const SizedBox(width: 8),
-                    ProjectIconView(
-                      icon: widget.workspace.iconOf(
-                        widget.workspace.hostIconProject(host),
-                      ),
-                      library: widget.workspace.icons,
-                      size: 12,
-                      color: AppColors.textFaint,
-                      fallback: Codicons.remote,
-                    ),
-                    const SizedBox(width: 3),
-                    Flexible(
-                      child: Text(
-                        hostLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: AppColors.textFaint,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            if (reason != null)
-              Container(
-                margin: const EdgeInsets.only(left: 6),
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                decoration: BoxDecoration(
-                  color: reasonColor.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(
-                  reason,
-                  maxLines: 1,
-                  style: TextStyle(
-                    color: reasonColor,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ],
-    );
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
@@ -777,30 +594,168 @@ class _AttentionRowState extends State<_AttentionRow> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: style != null
-            ? OpticalControlSurface(
-                tier: OpticalControlTier.row,
-                hovered: _hovered,
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                borderRadius: BorderRadius.circular(6),
-                child: rowContent,
-              )
-            : Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                decoration: BoxDecoration(
-                  color: _hovered
-                      ? colors['menu.selectionBackground']
-                      : Colors.transparent,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+          decoration: BoxDecoration(
+            color: _hovered
+                ? colors['menu.selectionBackground']
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(5),
+          ),
+          foregroundDecoration: outline == null
+              ? null
+              : BoxDecoration(
+                  border: Border.all(color: outline),
                   borderRadius: BorderRadius.circular(5),
                 ),
-                foregroundDecoration: outline == null
-                    ? null
-                    : BoxDecoration(
-                        border: Border.all(color: outline),
-                        borderRadius: BorderRadius.circular(5),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  if (leading != null) ...[leading, const SizedBox(width: 6)],
+                  Expanded(
+                    child: Text(
+                      thread.localizedTitle(l10n),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: titleColor,
+                        fontSize: 12.5,
+                        fontWeight: emphasized
+                            ? FontWeight.w500
+                            : FontWeight.w400,
                       ),
-                child: rowContent,
+                    ),
+                  ),
+                  if (showInlinePin) ...[
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.push_pin,
+                      size: 10.5,
+                      color: AppColors.textFaint,
+                    ),
+                  ],
+                  if (diff != null) ...[
+                    const SizedBox(width: 6),
+                    Text.rich(
+                      TextSpan(
+                        children: [
+                          TextSpan(
+                            text: '+${diff.added}',
+                            style: TextStyle(
+                              color: colors['chat.linesAddedForeground'],
+                            ),
+                          ),
+                          TextSpan(
+                            text: ' −${diff.removed}',
+                            style: TextStyle(
+                              color: colors['chat.linesRemovedForeground'],
+                            ),
+                          ),
+                        ],
+                      ),
+                      maxLines: 1,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(width: 6),
+                  Text(
+                    relativeTime(entry.at, widget.now, l10n),
+                    maxLines: 1,
+                    style: TextStyle(
+                      color: AppColors.textFaint,
+                      fontSize: 11,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
               ),
+              const SizedBox(height: 3),
+              Row(
+                children: [
+                  Expanded(
+                    child: Row(
+                      children: [
+                        ProjectIconView(
+                          icon: widget.workspace.iconOf(project),
+                          library: widget.workspace.icons,
+                          size: 13,
+                          color: AppColors.textFaint,
+                          fallback:
+                              widget.workspace.workspaceOf(project) != null
+                              ? Codicons.folderLibrary
+                              : Icons.folder_outlined,
+                        ),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            project.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: AppColors.textFaint,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ),
+                        if (host != null && hostLabel != null) ...[
+                          const SizedBox(width: 8),
+                          ProjectIconView(
+                            icon: widget.workspace.iconOf(
+                              widget.workspace.hostIconProject(host),
+                            ),
+                            library: widget.workspace.icons,
+                            size: 12,
+                            color: AppColors.textFaint,
+                            fallback: Codicons.remote,
+                          ),
+                          const SizedBox(width: 3),
+                          Flexible(
+                            child: Text(
+                              hostLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: AppColors.textFaint,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (reason != null)
+                    Container(
+                      margin: const EdgeInsets.only(left: 6),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: reasonColor.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        reason,
+                        maxLines: 1,
+                        style: TextStyle(
+                          color: reasonColor,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

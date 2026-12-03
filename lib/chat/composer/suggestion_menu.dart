@@ -6,8 +6,6 @@ import '../../ide/ide_hover.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/material_file_icons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'composer_mock_data.dart';
 
@@ -335,28 +333,21 @@ class _SuggestionMenuState extends State<SuggestionMenu> {
     // The editor's suggest widget, as the chat input's completions upstream.
     return Material(
       type: MaterialType.transparency,
-      child: OpticalDialogSurface.wrap(
+      child: Container(
         width: menuWidth,
-        borderRadius: BorderRadius.circular(10),
-        blurSigma: 18,
-        showTopAura: false,
-        fallback: (child) => Container(
-          width: menuWidth,
-          decoration: BoxDecoration(
-            color: colors['editorSuggestWidget.background'],
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: colors['editorSuggestWidget.border']),
-            boxShadow: [
-              BoxShadow(
-                color: colors['widget.shadow'],
-                blurRadius: 24,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: child,
+        decoration: BoxDecoration(
+          color: colors['editorSuggestWidget.background'],
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: colors['editorSuggestWidget.border']),
+          boxShadow: [
+            BoxShadow(
+              color: colors['widget.shadow'],
+              blurRadius: 24,
+              offset: const Offset(0, 8),
+            ),
+          ],
         ),
+        clipBehavior: Clip.antiAlias,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -548,26 +539,6 @@ class _SuggestionRow extends StatelessWidget {
           ];
         }
 
-        final style = ThemeSurfaceStyle.current;
-        final rowRadius = BorderRadius.circular(style != null ? 6 : 5);
-        final rowContent = Row(
-          children: [
-            icon,
-            const SizedBox(width: 6),
-            ...middle,
-            // An icon rather than '↵': no bundled font has that glyph,
-            // and on the web the fallback font is fetched on first use.
-            if (highlighted) ...[
-              const SizedBox(width: 6),
-              Icon(
-                Icons.keyboard_return_rounded,
-                size: 12,
-                color: AppColors.textFaint,
-              ),
-            ],
-          ],
-        );
-
         final row = Semantics(
           button: true,
           selected: highlighted,
@@ -586,50 +557,38 @@ class _SuggestionRow extends StatelessWidget {
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: onTap,
-              child: style != null
-                  ? OpticalHoverRim(
-                      scale: SpecularScale.compact,
-                      borderRadius: rowRadius,
-                      selected: highlighted,
-                      showLeftSelectionArc: highlighted,
-                      showLeftSelectionGlow: highlighted,
-                      enabled: !colors.highContrast,
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 110),
-                        curve: Curves.easeOutCubic,
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        decoration: BoxDecoration(
-                          gradient: highlighted
-                              ? LinearGradient(
-                                  begin: Alignment.centerLeft,
-                                  end: Alignment.centerRight,
-                                  colors: [
-                                    style.selectedFillStart,
-                                    style.selectedFillEnd,
-                                  ],
-                                )
-                              : null,
-                          borderRadius: rowRadius,
-                        ),
-                        child: rowContent,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                decoration: BoxDecoration(
+                  color: highlighted
+                      ? colors['editorSuggestWidget.selectedBackground']
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                foregroundDecoration: outline == null
+                    ? null
+                    : BoxDecoration(
+                        border: Border.all(color: outline),
+                        borderRadius: BorderRadius.circular(5),
                       ),
-                    )
-                  : Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      decoration: BoxDecoration(
-                        color: highlighted
-                            ? colors['editorSuggestWidget.selectedBackground']
-                            : Colors.transparent,
-                        borderRadius: rowRadius,
+                child: Row(
+                  children: [
+                    icon,
+                    const SizedBox(width: 6),
+                    ...middle,
+                    // An icon rather than '↵': no bundled font has that glyph,
+                    // and on the web the fallback font is fetched on first use.
+                    if (highlighted) ...[
+                      const SizedBox(width: 6),
+                      Icon(
+                        Icons.keyboard_return_rounded,
+                        size: 12,
+                        color: AppColors.textFaint,
                       ),
-                      foregroundDecoration: outline == null
-                          ? null
-                          : BoxDecoration(
-                              border: Border.all(color: outline),
-                              borderRadius: rowRadius,
-                            ),
-                      child: rowContent,
-                    ),
+                    ],
+                  ],
+                ),
+              ),
             ),
           ),
         );

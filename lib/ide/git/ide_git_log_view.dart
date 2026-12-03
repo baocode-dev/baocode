@@ -25,8 +25,6 @@ import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart';
 import '../../workspace/islands.dart';
 import '../host_paths.dart';
@@ -4662,40 +4660,9 @@ class _DropButtonState extends State<_DropButton> {
   Widget build(BuildContext context) {
     final enabled = widget.entries != null || widget.onPressed != null;
     final colors = themeColors;
-    final style = ThemeSurfaceStyle.current;
     final foreground = widget.active
         ? colors['textLink.foreground']
         : IdeListColors.foreground;
-    final row = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (widget.icon case final icon?) ...[
-          Icon(icon, size: 14, color: foreground),
-          const SizedBox(width: 4),
-        ],
-        ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: widget.maxWidth),
-          child: Text(
-            widget.label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12, color: foreground),
-          ),
-        ),
-        if (widget.trailing != null) ...[
-          const SizedBox(width: 3),
-          Icon(
-            Codicons.sparkle,
-            size: 12,
-            color: colors['textLink.foreground'],
-          ),
-        ],
-        if (widget.entries != null) ...[
-          const SizedBox(width: 2),
-          Icon(Codicons.chevronDown, size: 14, color: foreground),
-        ],
-      ],
-    );
     return IdeHover(
       message: widget.tooltip,
       child: MouseRegion(
@@ -4703,34 +4670,49 @@ class _DropButtonState extends State<_DropButton> {
         onEnter: (_) => setState(() => _hover = true),
         onExit: (_) => setState(() => _hover = false),
         child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
           onTap: enabled ? () => unawaited(_tap()) : null,
-          child: style != null
-              ? OpticalControlSurface(
-                  tier: OpticalControlTier.menuTrigger,
-                  scale: SpecularScale.compact,
-                  hovered: _hover,
-                  selected: _open || widget.active,
-                  enabled: enabled,
-                  height: 24,
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  alignment: Alignment.center,
-                  borderRadius: BorderRadius.circular(5),
-                  child: row,
-                )
-              : Container(
-                  height: 24,
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  decoration: BoxDecoration(
-                    color: _open
-                        ? IdeActionButton.activeBackground
-                        : _hover && enabled
-                        ? IdeActionButton.hoverBackground
-                        : null,
-                    borderRadius: BorderRadius.circular(4),
+          child: Container(
+            height: 24,
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            decoration: BoxDecoration(
+              color: _open
+                  ? IdeActionButton.activeBackground
+                  : _hover && enabled
+                  ? IdeActionButton.hoverBackground
+                  : null,
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.icon case final icon?) ...[
+                  Icon(icon, size: 14, color: foreground),
+                  const SizedBox(width: 4),
+                ],
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: widget.maxWidth),
+                  child: Text(
+                    widget.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: foreground),
                   ),
-                  child: row,
                 ),
+                if (widget.trailing != null) ...[
+                  const SizedBox(width: 3),
+                  Icon(
+                    Codicons.sparkle,
+                    size: 12,
+                    color: colors['textLink.foreground'],
+                  ),
+                ],
+                if (widget.entries != null) ...[
+                  const SizedBox(width: 2),
+                  Icon(Codicons.chevronDown, size: 14, color: foreground),
+                ],
+              ],
+            ),
+          ),
         ),
       ),
     );

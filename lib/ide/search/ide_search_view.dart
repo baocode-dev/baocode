@@ -26,14 +26,11 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../../base/smooth_scroll.dart';
-import '../../chat/widgets/hover_builder.dart';
 import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/material_file_icons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart';
 import '../file_service.dart'
     show IdeBinaryFileException, IdeFileNotFoundException, IdeFileService;
@@ -2106,33 +2103,18 @@ class _ToggleReplaceState extends State<_ToggleReplace> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onPressed,
-          child: switch (ThemeSurfaceStyle.current) {
-            _? => OpticalControlSurface(
-              tier: OpticalControlTier.ghost,
-              scale: SpecularScale.micro,
-              hovered: _hover,
-              width: _ToggleReplace.width,
-              alignment: Alignment.center,
+          child: Container(
+            width: _ToggleReplace.width,
+            decoration: BoxDecoration(
+              color: _hover ? themeColors['toolbar.hoverBackground'] : null,
               borderRadius: BorderRadius.circular(4),
-              child: Icon(
-                widget.expanded ? Codicons.chevronDown : Codicons.chevronRight,
-                size: 16,
-                color: themeColors['sideBar.foreground'],
-              ),
             ),
-            null => Container(
-              width: _ToggleReplace.width,
-              decoration: BoxDecoration(
-                color: _hover ? themeColors['toolbar.hoverBackground'] : null,
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Icon(
-                widget.expanded ? Codicons.chevronDown : Codicons.chevronRight,
-                size: 16,
-                color: themeColors['sideBar.foreground'],
-              ),
+            child: Icon(
+              widget.expanded ? Codicons.chevronDown : Codicons.chevronRight,
+              size: 16,
+              color: themeColors['sideBar.foreground'],
             ),
-          },
+          ),
         ),
       ),
     ),
@@ -2157,33 +2139,21 @@ class _ToggleDetails extends StatelessWidget {
       button: true,
       expanded: expanded,
       label: context.l10n.searchToggleDetails,
-      child: HoverBuilder(
+      child: MouseRegion(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) {
-          final style = ThemeSurfaceStyle.current;
-          final glyph = Icon(
-            Codicons.ellipsis,
-            size: 16,
-            color: themeColors['sideBar.foreground'],
-          );
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onPressed,
-            child: style != null
-                ? OpticalControlSurface(
-                    tier: OpticalControlTier.ghost,
-                    scale: SpecularScale.micro,
-                    hovered: hovered,
-                    selected: expanded,
-                    width: 25,
-                    height: 16,
-                    alignment: Alignment.center,
-                    borderRadius: BorderRadius.circular(4),
-                    child: glyph,
-                  )
-                : SizedBox(width: 25, height: 16, child: glyph),
-          );
-        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onPressed,
+          child: SizedBox(
+            width: 25,
+            height: 16,
+            child: Icon(
+              Codicons.ellipsis,
+              size: 16,
+              color: themeColors['sideBar.foreground'],
+            ),
+          ),
+        ),
       ),
     ),
   );

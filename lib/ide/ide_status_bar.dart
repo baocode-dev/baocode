@@ -5,8 +5,6 @@ import 'package:flutter/services.dart' show rootBundle;
 
 import '../theme/app_theme.dart';
 import '../theme/icon_registry.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/islands.dart';
 
@@ -244,71 +242,43 @@ class _StatusItemState extends State<_StatusItem> {
     final radius = islands
         ? const BorderRadius.all(Radius.circular(5))
         : BorderRadius.zero;
-    final style = ThemeSurfaceStyle.current;
-    final itemHeight = islands
-        ? IdeStatusBar.itemHeight
-        : IdeStatusBar.height - 1;
-    final rowContent = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (item.icon case final icon?) ...[
-          Icon(icon, size: 14, color: color),
-          if (item.text.isNotEmpty) const SizedBox(width: 4),
-        ],
-        if (item.text.isNotEmpty)
-          Flexible(
-            child: Text.rich(
-              _label(item.text, color),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: islands ? 12 : 11.5, color: color),
-            ),
-          ),
-      ],
-    );
-    Widget child;
-    if (style != null && tappable && item.background == null) {
-      child = OpticalControlSurface(
-        tier: OpticalControlTier.ghost,
-        scale: SpecularScale.micro,
-        hovered: hovered,
-        height: itemHeight,
-        padding: const EdgeInsets.symmetric(horizontal: 6),
-        alignment: Alignment.center,
+    Widget child = Container(
+      height: islands ? IdeStatusBar.itemHeight : IdeStatusBar.height - 1,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      decoration: BoxDecoration(
+        color: hovered
+            ? item.hoverBackground ??
+                  (islands
+                      ? AppColors.hover
+                      : colors['statusBarItem.hoverBackground'])
+            : item.background ?? Colors.transparent,
         borderRadius: radius,
-        child: rowContent,
-      );
-    } else {
-      child = Container(
-        height: itemHeight,
-        padding: const EdgeInsets.symmetric(horizontal: 6),
-        decoration: BoxDecoration(
-          color: hovered
-              ? item.hoverBackground ??
-                    (islands
-                        ? AppColors.hover
-                        : colors['statusBarItem.hoverBackground'])
-              : item.background ?? Colors.transparent,
-          borderRadius: radius,
-        ),
-        foregroundDecoration: outline == null
-            ? null
-            : BoxDecoration(
-                border: Border.all(color: outline),
-                borderRadius: radius,
+      ),
+      foregroundDecoration: outline == null
+          ? null
+          : BoxDecoration(
+              border: Border.all(color: outline),
+              borderRadius: radius,
+            ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (item.icon case final icon?) ...[
+            Icon(icon, size: 14, color: color),
+            if (item.text.isNotEmpty) const SizedBox(width: 4),
+          ],
+          if (item.text.isNotEmpty)
+            Flexible(
+              child: Text.rich(
+                _label(item.text, color),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: islands ? 12 : 11.5, color: color),
               ),
-        child: rowContent,
-      );
-      if (style != null && tappable) {
-        child = OpticalHoverRim(
-          scale: SpecularScale.micro,
-          borderRadius: radius,
-          enabled: !colors.highContrast,
-          semanticTint: item.background,
-          child: child,
-        );
-      }
-    }
+            ),
+        ],
+      ),
+    );
     if (tappable || item.onContextMenu != null) {
       final anchor = item.onTapRect;
       child = MouseRegion(

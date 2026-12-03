@@ -3,9 +3,6 @@ import 'package:flutter/material.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
-import '../../theme/workbench_theme.dart' show themeColors;
 import '../message_times.dart';
 import '../panels/interaction_panel.dart' show PanelButton;
 import '../session_links.dart';
@@ -129,114 +126,91 @@ class _AgentMessageCardState extends State<AgentMessageCard> {
         ),
       );
     }
-    final style = ThemeSurfaceStyle.current;
-    const radius = BorderRadius.all(Radius.circular(8));
-    final cardBody = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
+    return Semantics(
+      container: true,
+      label: l10n.chatAgentMessageSemantics(widget.agent),
+      child: Container(
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: AppColors.partBorder),
+        ),
+        padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(Codicons.reply, size: 14, color: AppColors.textMuted),
-            const SizedBox(width: 8),
-            // The name and what it did on the left, the button at the
-            // end.
-            Expanded(
-              child: Row(
-                children: [
-                  Flexible(child: name),
-                  if (switch (session) {
-                        final session? => links?.modelOf(session),
-                        null => null,
-                      }
-                      case final model?)
-                    Flexible(
-                      child: Padding(
+            Row(
+              children: [
+                Icon(Codicons.reply, size: 14, color: AppColors.textMuted),
+                const SizedBox(width: 8),
+                // The name and what it did on the left, the button at the
+                // end.
+                Expanded(
+                  child: Row(
+                    children: [
+                      Flexible(child: name),
+                      if (switch (session) {
+                            final session? => links?.modelOf(session),
+                            null => null,
+                          }
+                          case final model?)
+                        Flexible(
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 6),
+                            child: Text(
+                              model,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: AppColors.textFaint,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ),
+                      Padding(
                         padding: const EdgeInsets.only(left: 6),
                         child: Text(
-                          model,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                          '· ${l10n.chatAgentMessageSent}',
                           style: TextStyle(
                             color: AppColors.textFaint,
                             fontSize: 12,
                           ),
                         ),
                       ),
-                    ),
-                  Padding(
-                    padding: const EdgeInsets.only(left: 6),
-                    child: Text(
-                      '· ${l10n.chatAgentMessageSent}',
-                      style: TextStyle(
-                        color: AppColors.textFaint,
-                        fontSize: 12,
-                      ),
-                    ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+                if (widget.sentAt case final sentAt?)
+                  ListenableBuilder(
+                    listenable: MessageTimes.shown,
+                    builder: (context, _) => MessageTimes.shown.value
+                        ? Padding(
+                            padding: EdgeInsets.only(
+                              left: 8,
+                              right: opens ? 8 : 0,
+                            ),
+                            child: MessageTimeLabel(at: sentAt),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                if (opens) _AnswerButton(links: links, session: session),
+              ],
             ),
-            if (widget.sentAt case final sentAt?)
-              ListenableBuilder(
-                listenable: MessageTimes.shown,
-                builder: (context, _) => MessageTimes.shown.value
-                    ? Padding(
-                        padding: EdgeInsets.only(left: 8, right: opens ? 8 : 0),
-                        child: MessageTimeLabel(at: sentAt),
-                      )
-                    : const SizedBox.shrink(),
+            const SizedBox(height: 6),
+            body,
+            if (folds)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: _FoldToggle(
+                  unfolded: _unfolded,
+                  onTap: () => setState(() => _unfolded = !_unfolded),
+                ),
               ),
-            if (opens) _AnswerButton(links: links, session: session),
           ],
         ),
-        const SizedBox(height: 6),
-        body,
-        if (folds)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: _FoldToggle(
-              unfolded: _unfolded,
-              onTap: () => setState(() => _unfolded = !_unfolded),
-            ),
-          ),
-      ],
-    );
-    return Semantics(
-      container: true,
-      label: l10n.chatAgentMessageSemantics(widget.agent),
-      child: style != null
-          ? OpticalHoverRim(
-              scale: SpecularScale.surface,
-              borderRadius: radius,
-              enabled: !themeColors.highContrast,
-              showStaticRim: true,
-              staticRimTopColor: style.bubbleRimTop,
-              staticRimBottomColor: style.bubbleRimBottom,
-              outsetShadows: style.elev1Shadows,
-              child: Container(
-                width: double.infinity,
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [style.bubbleSurfaceTop, style.bubbleSurfaceBottom],
-                  ),
-                  borderRadius: radius,
-                ),
-                padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
-                child: cardBody,
-              ),
-            )
-          : Container(
-              width: double.infinity,
-              decoration: BoxDecoration(
-                color: AppColors.surface,
-                borderRadius: radius,
-                border: Border.all(color: AppColors.partBorder),
-              ),
-              padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
-              child: cardBody,
-            ),
+      ),
     );
   }
 }
@@ -283,17 +257,15 @@ class _FoldToggle extends StatelessWidget {
       button: true,
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) {
-          final style = ThemeSurfaceStyle.current;
-          final row = Row(
+        builder: (context, hovered) => GestureDetector(
+          onTap: onTap,
+          child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
                 unfolded ? l10n.sessionShowLess : l10n.sessionShowMore,
                 style: TextStyle(
-                  color: hovered
-                      ? (style != null ? AppColors.textPrimary : AppColors.text)
-                      : AppColors.textMuted,
+                  color: hovered ? AppColors.text : AppColors.textMuted,
                   fontSize: 12,
                 ),
               ),
@@ -302,30 +274,11 @@ class _FoldToggle extends StatelessWidget {
                     ? Icons.keyboard_arrow_up_rounded
                     : Icons.keyboard_arrow_down_rounded,
                 size: 16,
-                color: hovered
-                    ? (style != null ? AppColors.textPrimary : AppColors.text)
-                    : AppColors.textMuted,
+                color: hovered ? AppColors.text : AppColors.textMuted,
               ),
             ],
-          );
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onTap,
-            child: style != null
-                ? OpticalControlSurface(
-                    tier: OpticalControlTier.ghost,
-                    scale: SpecularScale.compact,
-                    hovered: hovered,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 5,
-                      vertical: 1,
-                    ),
-                    borderRadius: BorderRadius.circular(5),
-                    child: row,
-                  )
-                : row,
-          );
-        },
+          ),
+        ),
       ),
     );
   }

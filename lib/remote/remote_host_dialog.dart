@@ -18,7 +18,6 @@ import '../ide/ide_spinning.dart';
 import '../l10n/l10n.dart';
 import '../settings/pages/settings_widgets.dart' show SettingsColors;
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
 import 'remote_files.dart';
@@ -283,28 +282,22 @@ class _RemoteHostDialogState extends State<RemoteHostDialog> {
           alignment: const Alignment(0, -0.35),
           child: Material(
             type: MaterialType.transparency,
-            child: OpticalDialogSurface.wrap(
+            child: Container(
               width: width,
               constraints: BoxConstraints(maxHeight: maxHeight),
-              borderRadius: BorderRadius.circular(12),
-              fallback: (child) => Container(
-                width: width,
-                constraints: BoxConstraints(maxHeight: maxHeight),
-                clipBehavior: Clip.antiAlias,
-                decoration: BoxDecoration(
-                  color: colors['editorWidget.background'],
-                  border: border == null ? null : Border.all(color: border),
-                  borderRadius: BorderRadius.circular(12),
-                  boxShadow: [
-                    const BoxShadow(
-                      color: Color(0x40000000),
-                      blurRadius: 32,
-                      offset: Offset(0, 12),
-                    ),
-                    if (shadow != null) BoxShadow(color: shadow, blurRadius: 8),
-                  ],
-                ),
-                child: child,
+              clipBehavior: Clip.antiAlias,
+              decoration: BoxDecoration(
+                color: colors['editorWidget.background'],
+                border: border == null ? null : Border.all(color: border),
+                borderRadius: BorderRadius.circular(12),
+                boxShadow: [
+                  const BoxShadow(
+                    color: Color(0x40000000),
+                    blurRadius: 32,
+                    offset: Offset(0, 12),
+                  ),
+                  if (shadow != null) BoxShadow(color: shadow, blurRadius: 8),
+                ],
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,

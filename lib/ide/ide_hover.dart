@@ -27,9 +27,6 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../base/tooltip_scroll.dart';
-import '../theme/app_theme.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 
 /// The workbench hover's colors, in the color theme.
@@ -100,62 +97,40 @@ class IdeHoverBox extends StatelessWidget {
   final double radius;
 
   @override
-  Widget build(BuildContext context) {
-    final style = ThemeSurfaceStyle.current;
-    final borderRadius = BorderRadius.circular(radius);
-    final inner = Padding(
-      padding:
-          padding ??
-          EdgeInsets.symmetric(horizontal: 8, vertical: compact ? 2 : 4),
-      child: DefaultTextStyle.merge(
-        style: TextStyle(
-          color: IdeHoverColors.foreground,
-          fontSize: compact ? 12 : 13,
-          height: 19 / (compact ? 12 : 13),
-          decoration: TextDecoration.none,
-          fontWeight: FontWeight.w400,
+  Widget build(BuildContext context) => ConstrainedBox(
+    constraints: BoxConstraints(
+      maxWidth: switch (MediaQuery.maybeSizeOf(context)) {
+        final window? => math.min(
+          maxWidth,
+          window.width * ideHoverMaxWidthFactor,
         ),
-        child: child,
+        null => maxWidth,
+      },
+    ),
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        color: IdeHoverColors.background,
+        border: Border.all(color: IdeHoverColors.border),
+        borderRadius: BorderRadius.circular(radius),
+        boxShadow: IdeHoverColors.shadow,
       ),
-    );
-    return ConstrainedBox(
-      constraints: BoxConstraints(
-        maxWidth: switch (MediaQuery.maybeSizeOf(context)) {
-          final window? => math.min(
-            maxWidth,
-            window.width * ideHoverMaxWidthFactor,
+      child: Padding(
+        padding:
+            padding ??
+            EdgeInsets.symmetric(horizontal: 8, vertical: compact ? 2 : 4),
+        child: DefaultTextStyle.merge(
+          style: TextStyle(
+            color: IdeHoverColors.foreground,
+            fontSize: compact ? 12 : 13,
+            height: 19 / (compact ? 12 : 13),
+            decoration: TextDecoration.none,
+            fontWeight: FontWeight.w400,
           ),
-          null => maxWidth,
-        },
+          child: child,
+        ),
       ),
-      child: style != null
-          ? OpticalHoverRim(
-              borderRadius: borderRadius,
-              enabled: false,
-              showStaticRim: true,
-              showInnerTopHighlight: true,
-              outsetShadows: themeColors.highContrast
-                  ? null
-                  : style.elev2Shadows,
-              child: OpticalFrostedSurface(
-                borderRadius: borderRadius,
-                topColor: style.popoverSurfaceTop,
-                bottomColor: style.popoverSurfaceBottom,
-                blurSigma: 14,
-                child: inner,
-              ),
-            )
-          : DecoratedBox(
-              decoration: BoxDecoration(
-                color: IdeHoverColors.background,
-                border: Border.all(color: IdeHoverColors.border),
-                borderRadius: borderRadius,
-                boxShadow: IdeHoverColors.shadow,
-              ),
-              child: inner,
-            ),
-    );
-  }
+    ),
+  );
 }
 
 /// Shows [message] (or [content]) in a workbench hover while [child] is
@@ -431,61 +406,10 @@ class _IdeActionButtonState extends State<IdeActionButton> {
   @override
   Widget build(BuildContext context) {
     final enabled = widget.onPressed != null;
-    final style = ThemeSurfaceStyle.current;
-    final lit = enabled && (widget.checked || _hover);
     // High contrast themes outline it on hover (dashed upstream).
     final outline = enabled && _hover
         ? themeColors.get('toolbar.hoverOutline')
         : null;
-    const radius = BorderRadius.all(Radius.circular(5));
-    final button = AnimatedContainer(
-      duration: const Duration(milliseconds: 140),
-      curve: Curves.easeOutCubic,
-      width: widget.width ?? widget.size,
-      height: widget.size,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: style != null
-            ? null
-            : !enabled
-            ? null
-            : widget.checked
-            ? IdeActionButton.activeBackground
-            : _hover
-            ? IdeActionButton.hoverBackground
-            : null,
-        gradient: style != null && lit
-            ? LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: widget.checked
-                    ? [style.activeTabTop, style.activeTabBottom]
-                    : [style.iconButtonHoverTop, style.iconButtonHoverBottom],
-              )
-            : null,
-        borderRadius: radius,
-      ),
-      foregroundDecoration: outline == null
-          ? null
-          : BoxDecoration(
-              border: Border.all(color: outline),
-              borderRadius: radius,
-            ),
-      child: Opacity(
-        opacity: enabled ? 1 : 0.4,
-        child:
-            widget.iconWidget ??
-            Icon(
-              widget.icon,
-              size: widget.iconSize,
-              color:
-                  widget.color ??
-                  (style != null && lit
-                      ? AppColors.textPrimary
-                      : IdeActionButton.foreground),
-            ),
-      ),
-    );
     return IdeHover(
       message: widget.tooltip,
       position: widget.hoverPosition,
@@ -500,17 +424,37 @@ class _IdeActionButtonState extends State<IdeActionButton> {
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: widget.onPressed,
-            child: style != null
-                ? OpticalHoverRim(
-                    scale: SpecularScale.micro,
-                    borderRadius: radius,
-                    selected: widget.checked,
-                    showInnerTopHighlight: lit,
-                    innerTopHighlightColor: style.iconButtonInnerHighlight,
-                    enabled: enabled,
-                    child: button,
-                  )
-                : button,
+            child: Container(
+              width: widget.width ?? widget.size,
+              height: widget.size,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: !enabled
+                    ? null
+                    : widget.checked
+                    ? IdeActionButton.activeBackground
+                    : _hover
+                    ? IdeActionButton.hoverBackground
+                    : null,
+                borderRadius: BorderRadius.circular(5),
+              ),
+              foregroundDecoration: outline == null
+                  ? null
+                  : BoxDecoration(
+                      border: Border.all(color: outline),
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+              child: Opacity(
+                opacity: enabled ? 1 : 0.4,
+                child:
+                    widget.iconWidget ??
+                    Icon(
+                      widget.icon,
+                      size: widget.iconSize,
+                      color: widget.color ?? IdeActionButton.foreground,
+                    ),
+              ),
+            ),
           ),
         ),
       ),

@@ -5,8 +5,6 @@ import 'package:flutter/widgets.dart';
 import '../../customize/plugin_ui_slots.dart';
 import '../../ide/ide_hover.dart';
 import '../../theme/app_theme.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../widgets/hover_builder.dart';
 
 /// Declarative `abovePrompt` plugin controls in the composer toolbar.
@@ -183,52 +181,36 @@ class _PluginSlotBarState extends State<PluginSlotBar> {
         message: s.pluginName,
         child: HoverBuilder(
           cursor: busy ? SystemMouseCursors.basic : SystemMouseCursors.click,
-          builder: (_, h) {
-            final style = ThemeSurfaceStyle.current;
-            final label = Text.rich(
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              TextSpan(
-                style: TextStyle(color: fg, fontSize: 11.5),
-                children: [
-                  if (toggle) dot,
-                  TextSpan(text: s.labelFor(on: on)),
-                ],
+          builder: (_, h) => GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            // Keeps the editor's focus.
+            onTapDown: (_) {},
+            onTap: busy ? null : () => unawaited(_activate(i)),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: _maxPillWidth),
+              child: Container(
+                height: 22,
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(horizontal: 7),
+                decoration: BoxDecoration(
+                  color: h && !busy ? hover : fill,
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(color: border),
+                ),
+                child: Text.rich(
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  TextSpan(
+                    style: TextStyle(color: fg, fontSize: 11.5),
+                    children: [
+                      if (toggle) dot,
+                      TextSpan(text: s.labelFor(on: on)),
+                    ],
+                  ),
+                ),
               ),
-            );
-            return GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              // Keeps the editor's focus.
-              onTapDown: (_) {},
-              onTap: busy ? null : () => unawaited(_activate(i)),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: _maxPillWidth),
-                child: style != null
-                    ? OpticalControlSurface(
-                        tier: OpticalControlTier.chip,
-                        hovered: h && !busy,
-                        selected: active,
-                        enabled: !busy,
-                        height: 22,
-                        alignment: Alignment.center,
-                        padding: const EdgeInsets.symmetric(horizontal: 7),
-                        borderRadius: BorderRadius.circular(11),
-                        child: label,
-                      )
-                    : Container(
-                        height: 22,
-                        alignment: Alignment.center,
-                        padding: const EdgeInsets.symmetric(horizontal: 7),
-                        decoration: BoxDecoration(
-                          color: h && !busy ? hover : fill,
-                          borderRadius: BorderRadius.circular(11),
-                          border: Border.all(color: border),
-                        ),
-                        child: label,
-                      ),
-              ),
-            );
-          },
+            ),
+          ),
         ),
       ),
     );

@@ -25,7 +25,6 @@ import '../l10n/l10n.dart';
 import '../theme/app_theme.dart' show AppColors;
 import '../theme/codicons.dart';
 import '../theme/finder_icons.dart';
-import '../theme/theme_optical_widgets.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/islands.dart';
 import '../workspace/window_controls.dart';
@@ -508,36 +507,27 @@ class _RemoteBrowserDialogState extends State<RemoteBrowserDialog> {
                 : l10n.remoteBrowserFolderTitle(widget.hostLabel),
             child: Material(
               type: MaterialType.transparency,
-              child: OpticalDialogSurface.wrap(
+              child: Container(
                 width: width,
                 height: math.max(320, height),
-                borderRadius: BorderRadius.circular(
-                  Islands.radius + Islands.gap,
-                ),
-                fallback: (child) => Container(
-                  width: width,
-                  height: math.max(320, height),
-                  clipBehavior: Clip.antiAlias,
-                  // The window's color, the entries on a card of the editor's,
-                  // apart by a gap rather than a line: an island's, its
-                  // corners round the card's at the gap.
-                  decoration: BoxDecoration(
-                    color: AppColors.background,
-                    border: Border.all(color: Islands.border),
-                    borderRadius: BorderRadius.circular(
-                      Islands.radius + Islands.gap,
-                    ),
-                    boxShadow: [
-                      const BoxShadow(
-                        color: Color(0x40000000),
-                        blurRadius: 32,
-                        offset: Offset(0, 12),
-                      ),
-                      if (shadow != null)
-                        BoxShadow(color: shadow, blurRadius: 8),
-                    ],
+                clipBehavior: Clip.antiAlias,
+                // The window's color, the entries on a card of the editor's,
+                // apart by a gap rather than a line: an island's, its
+                // corners round the card's at the gap.
+                decoration: BoxDecoration(
+                  color: AppColors.background,
+                  border: Border.all(color: Islands.border),
+                  borderRadius: BorderRadius.circular(
+                    Islands.radius + Islands.gap,
                   ),
-                  child: child,
+                  boxShadow: [
+                    const BoxShadow(
+                      color: Color(0x40000000),
+                      blurRadius: 32,
+                      offset: Offset(0, 12),
+                    ),
+                    if (shadow != null) BoxShadow(color: shadow, blurRadius: 8),
+                  ],
                 ),
                 // The sidebar the window's height, as a Mac's open panel's;
                 // the toolbar, the card and the foot beside it, their edges

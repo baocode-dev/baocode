@@ -13,8 +13,6 @@ import '../../ide/ide_hover.dart';
 import '../../l10n/l10n.dart';
 import '../../models/featured_upstreams.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../workspace/editor_launcher.dart' show openExternal;
 import 'settings_widgets.dart';
@@ -320,52 +318,38 @@ class _WhyState extends State<_Why> {
           child: HoverBuilder(
             cursor: SystemMouseCursors.click,
             builder: (context, hovered) {
-              final style = ThemeSurfaceStyle.current;
               final color = hovered
                   ? SettingsColors.textTertiary
                   : SettingsColors.textQuaternary;
-              final row = Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Codicons.question, size: 11, color: color),
-                  const SizedBox(width: 3),
-                  Text(
-                    l10n.modelsFeaturedWhy,
-                    style: SettingsText.description.copyWith(
-                      fontSize: 11,
-                      color: color,
-                    ),
-                  ),
-                ],
-              );
               return GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: _popup.toggle,
                 child: Semantics(
                   button: true,
-                  child: style != null
-                      ? OpticalControlSurface(
-                          tier: OpticalControlTier.ghost,
-                          scale: SpecularScale.compact,
-                          hovered: hovered,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: hovered ? SettingsColors.hover : null,
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Codicons.question, size: 11, color: color),
+                        const SizedBox(width: 3),
+                        Text(
+                          l10n.modelsFeaturedWhy,
+                          style: SettingsText.description.copyWith(
+                            fontSize: 11,
+                            color: color,
                           ),
-                          borderRadius: BorderRadius.circular(5),
-                          child: row,
-                        )
-                      : Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: hovered ? SettingsColors.hover : null,
-                            borderRadius: BorderRadius.circular(5),
-                          ),
-                          child: row,
                         ),
+                      ],
+                    ),
+                  ),
                 ),
               );
             },
@@ -404,76 +388,60 @@ class _Card extends StatelessWidget {
   Widget build(BuildContext context) {
     final card = HoverBuilder(
       cursor: SystemMouseCursors.click,
-      builder: (context, hovered) {
-        final style = ThemeSurfaceStyle.current;
-        final row = Row(
-          children: [
-            SizedBox.square(dimension: 24, child: Center(child: logo)),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: SettingsText.label.copyWith(
-                      fontSize: 12.5,
-                      height: 1.3,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                  Text(
-                    subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: SettingsText.description.copyWith(
-                      fontSize: 11.5,
-                      height: 1.35,
-                      color: SettingsColors.textTertiary,
-                    ),
-                  ),
-                ],
-              ),
+      builder: (context, hovered) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Semantics(
+          button: true,
+          link: true,
+          label: '$title, $subtitle',
+          excludeSemantics: true,
+          child: Container(
+            width: FeaturedUpstreamsStrip.cardWidth,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              color: hovered
+                  ? Color.alphaBlend(SettingsColors.hover, SettingsColors.card)
+                  : SettingsColors.card,
+              borderRadius: BorderRadius.circular(10),
             ),
-          ],
-        );
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: Semantics(
-            button: true,
-            link: true,
-            label: '$title, $subtitle',
-            excludeSemantics: true,
-            child: style != null
-                ? OpticalControlSurface(
-                    tier: OpticalControlTier.glass,
-                    hovered: hovered,
-                    width: FeaturedUpstreamsStrip.cardWidth,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    borderRadius: BorderRadius.circular(10),
-                    child: row,
-                  )
-                : Container(
-                    width: FeaturedUpstreamsStrip.cardWidth,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    decoration: BoxDecoration(
-                      color: hovered
-                          ? Color.alphaBlend(
-                              SettingsColors.hover,
-                              SettingsColors.card,
-                            )
-                          : SettingsColors.card,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: row,
+            child: Row(
+              children: [
+                SizedBox.square(dimension: 24, child: Center(child: logo)),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: SettingsText.label.copyWith(
+                          fontSize: 12.5,
+                          height: 1.3,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: SettingsText.description.copyWith(
+                          fontSize: 11.5,
+                          height: 1.35,
+                          color: SettingsColors.textTertiary,
+                        ),
+                      ),
+                    ],
                   ),
+                ),
+              ],
+            ),
           ),
-        );
-      },
+        ),
+      ),
     );
     final hover = this.hover;
     return hover == null

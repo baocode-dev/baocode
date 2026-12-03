@@ -11,8 +11,6 @@ import '../../kernel/kernel_types.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../workspace/islands.dart';
 import '../chat_models.dart';
@@ -296,7 +294,6 @@ class _ActivityStripState extends State<ActivityStrip> {
     final filesExpanded = changes.isNotEmpty && _filesExpanded;
     final singleRow = !filesExpanded && visibleRows == 1;
     final targetRadius = singleRow ? DockRadius.pill : DockRadius.card;
-    final style = ThemeSurfaceStyle.current;
     return Stack(
       children: [
         TweenAnimationBuilder<double>(
@@ -305,38 +302,6 @@ class _ActivityStripState extends State<ActivityStrip> {
           curve: Curves.easeOutCubic,
           builder: (context, radius, content) {
             final borderRadius = BorderRadius.circular(radius);
-            if (style != null) {
-              return Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                child: OpticalHoverRim(
-                  scale: SpecularScale.surface,
-                  borderRadius: borderRadius,
-                  enabled: !themeColors.highContrast,
-                  showStaticRim: true,
-                  staticRimTopColor: style.bubbleRimTop,
-                  staticRimBottomColor: style.bubbleRimBottom,
-                  showInnerTopHighlight: true,
-                  outsetShadows: style.elev1Shadows,
-                  child: Container(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          style.bubbleSurfaceTop,
-                          style.bubbleSurfaceBottom,
-                        ],
-                      ),
-                      borderRadius: borderRadius,
-                    ),
-                    child: ClipRRect(
-                      borderRadius: borderRadius,
-                      child: content,
-                    ),
-                  ),
-                ),
-              );
-            }
             return Container(
               margin: const EdgeInsets.symmetric(horizontal: 10),
               decoration: BoxDecoration(
@@ -492,41 +457,25 @@ class _StripRow extends StatelessWidget {
     final pill = _StripShape.isPill(context);
     final row = HoverBuilder(
       cursor: onTap == null ? MouseCursor.defer : SystemMouseCursors.click,
-      builder: (context, hovered) {
-        final style = ThemeSurfaceStyle.current;
-        final rowRadius = BorderRadius.circular(pill ? DockRadius.pill - 3 : 9);
-        final inner = Row(children: children);
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          onSecondaryTapUp: onContextMenu == null
-              ? null
-              : (details) => onContextMenu!(details.globalPosition),
-          child: style != null
-              ? OpticalControlSurface(
-                  tier: OpticalControlTier.row,
-                  hovered: hovered && onTap != null,
-                  enabled: onTap != null,
-                  height: height,
-                  margin: const EdgeInsets.symmetric(horizontal: 3),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  borderRadius: rowRadius,
-                  child: inner,
-                )
-              : Container(
-                  height: height,
-                  margin: const EdgeInsets.symmetric(horizontal: 3),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  decoration: BoxDecoration(
-                    color: hovered && onTap != null
-                        ? AppColors.bubbleHover
-                        : Colors.transparent,
-                    borderRadius: rowRadius,
-                  ),
-                  child: inner,
-                ),
-        );
-      },
+      builder: (context, hovered) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        onSecondaryTapUp: onContextMenu == null
+            ? null
+            : (details) => onContextMenu!(details.globalPosition),
+        child: Container(
+          height: height,
+          margin: const EdgeInsets.symmetric(horizontal: 3),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: hovered && onTap != null
+                ? AppColors.bubbleHover
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(pill ? DockRadius.pill - 3 : 9),
+          ),
+          child: Row(children: children),
+        ),
+      ),
     );
     return semanticLabel == null
         ? row
@@ -757,31 +706,12 @@ class _IconAction extends StatelessWidget {
       child: Semantics(
         button: true,
         label: tooltip,
-        child: HoverBuilder(
-          cursor: SystemMouseCursors.click,
-          builder: (context, hovered) {
-            final style = ThemeSurfaceStyle.current;
-            final glyph = Icon(
-              icon,
-              size: 14,
-              color: style != null && hovered
-                  ? AppColors.textPrimary
-                  : AppColors.textFaint,
-            );
-            return GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: onTap,
-              child: style != null
-                  ? OpticalControlSurface(
-                      tier: OpticalControlTier.ghost,
-                      hovered: hovered,
-                      padding: const EdgeInsets.all(2),
-                      borderRadius: BorderRadius.circular(4),
-                      child: glyph,
-                    )
-                  : glyph,
-            );
-          },
+        child: GestureDetector(
+          onTap: onTap,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: Icon(icon, size: 14, color: AppColors.textFaint),
+          ),
         ),
       ),
     );
