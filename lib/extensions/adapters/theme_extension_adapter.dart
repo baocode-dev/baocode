@@ -108,6 +108,53 @@ class ThemeCustomizations {
       }
     }
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ThemeCustomizations &&
+          _deepEquals(colors, other.colors) &&
+          _deepEquals(tokenColors, other.tokenColors) &&
+          _deepEquals(semanticTokenColors, other.semanticTokenColors);
+
+  @override
+  int get hashCode => Object.hash(
+    _deepHash(colors),
+    _deepHash(tokenColors),
+    _deepHash(semanticTokenColors),
+  );
+
+  static bool _deepEquals(Object? a, Object? b) {
+    if (identical(a, b)) return true;
+    if (a is List && b is List) {
+      if (a.length != b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (!_deepEquals(a[i], b[i])) return false;
+      }
+      return true;
+    }
+    if (a is Map && b is Map) {
+      if (a.length != b.length) return false;
+      for (final MapEntry(:key, :value) in a.entries) {
+        if (!b.containsKey(key) || !_deepEquals(value, b[key])) return false;
+      }
+      return true;
+    }
+    return a == b;
+  }
+
+  static int _deepHash(Object? value) {
+    if (value is List) {
+      return Object.hashAll([for (final item in value) _deepHash(item)]);
+    }
+    if (value is Map) {
+      return Object.hashAllUnordered([
+        for (final MapEntry(:key, :value) in value.entries)
+          Object.hash(key, _deepHash(value)),
+      ]);
+    }
+    return value.hashCode;
+  }
 }
 
 /// Pluggable adapter translating an extension's settings into

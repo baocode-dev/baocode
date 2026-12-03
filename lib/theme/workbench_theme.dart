@@ -154,13 +154,20 @@ WorkbenchColors get themeColors => WorkbenchThemeService.instance.colors;
 /// picks from it ([IdeColorThemeController]).
 class WorkbenchThemeService extends ChangeNotifier
     implements IdeColorThemeController, TextMateThemeSource {
-  WorkbenchThemeService({this.bundle, ColorThemeData? initial})
-    : _current =
-          initial ??
-          ColorThemeData.createUnloadedThemeForThemeType(
-            ColorScheme.dark,
-            colorThemeDarkInitialColors,
-          );
+  WorkbenchThemeService({AssetBundle? bundle, ColorThemeData? initial})
+    : this._(
+        bundle: bundle,
+        initial:
+            initial ??
+            ColorThemeData.createUnloadedThemeForThemeType(
+              ColorScheme.dark,
+              colorThemeDarkInitialColors,
+            ),
+      );
+
+  WorkbenchThemeService._({this.bundle, required ColorThemeData initial})
+    : _baseTheme = initial,
+      _current = initial;
 
   /// The app's service; tests replace it.
   static WorkbenchThemeService instance = WorkbenchThemeService();
@@ -169,7 +176,9 @@ class WorkbenchThemeService extends ChangeNotifier
   final AssetBundle? bundle;
   AssetBundle get _assets => bundle ?? rootBundle;
 
+  ColorThemeData _baseTheme;
   ColorThemeData _current;
+  ThemeCustomizations _appliedCustomizations = ThemeCustomizations.empty;
   WorkbenchColors? _colors;
 
   /// Where the choice is kept; none under test.
@@ -320,6 +329,7 @@ class WorkbenchThemeService extends ChangeNotifier
       }
     }
     // Colors are read again, through the registry's new defaults.
+    _baseTheme.clearCaches();
     _current.clearCaches();
     _colors = null;
     notifyListeners();
@@ -465,7 +475,7 @@ class WorkbenchThemeService extends ChangeNotifier
         if (request != _request) return;
       }
     }
-    if (force || !identical(data, _current)) {
+    if (force || !identical(data, _baseTheme)) {
       _apply(data, preview: _preview != null, fallback: fallback);
     }
     if (_preview == null) await _remember(data);
@@ -617,24 +627,29 @@ class WorkbenchThemeService extends ChangeNotifier
   /// theme before it is applied.
   ThemeCustomizations Function(ColorThemeData theme)? customizationsResolver;
 
-  /// Re-evaluates [customizationsResolver] for the current theme and repaints.
+  ThemeCustomizations _resolveCustomizations(ColorThemeData theme) =>
+      customizationsResolver?.call(theme) ?? ThemeCustomizations.empty;
+
+  ColorThemeData _withCustomizations(
+    ColorThemeData base,
+    ThemeCustomizations overrides,
+  ) => overrides.isEmpty
+      ? base
+      : base.withCustomizations(
+          colors: overrides.colors,
+          tokenColors: overrides.tokenColors,
+          semanticTokenColors: overrides.semanticTokenColors,
+        );
+
+  /// Re-evaluates [customizationsResolver] for the current theme and repaints
+  /// only when the resolved overrides actually changed.
   void refreshCustomizations() {
-    _applyCustomizations(_current);
+    final next = _resolveCustomizations(_baseTheme);
+    if (next == _appliedCustomizations) return;
+    _appliedCustomizations = next;
+    _current = _withCustomizations(_baseTheme, next);
     _colors = null;
     notifyListeners();
-  }
-
-  void _applyCustomizations(ColorThemeData theme) {
-    final overrides = customizationsResolver?.call(theme);
-    if (overrides == null || overrides.isEmpty) {
-      theme.clearCustomizations();
-    } else {
-      theme.setCustomizations(
-        colors: overrides.colors,
-        tokenColors: overrides.tokenColors,
-        semanticTokenColors: overrides.semanticTokenColors,
-      );
-    }
   }
 
   void _apply(
@@ -650,8 +665,10 @@ class WorkbenchThemeService extends ChangeNotifier
         return;
       }
       _current.clearCaches();
-      _current = theme;
-      _applyCustomizations(theme);
+      _baseTheme = theme;
+      final overrides = _resolveCustomizations(theme);
+      _appliedCustomizations = overrides;
+      _current = _withCustomizations(theme, overrides);
       if (silent || !preview) _committedType = theme.type;
       _colors = null;
       appEvent(
@@ -673,7 +690,11 @@ class WorkbenchThemeService extends ChangeNotifier
         animate != null &&
         _current.isLoaded &&
         theme.isLoaded) {
-      animate(WorkbenchColors(theme), apply);
+      final previewTheme = _withCustomizations(
+        theme,
+        _resolveCustomizations(theme),
+      );
+      animate(WorkbenchColors(previewTheme), apply);
     } else {
       apply();
     }
@@ -708,6 +729,7 @@ class WorkbenchThemeService extends ChangeNotifier
   void dispose() {
     _request++;
     transition = null;
+    customizationsResolver = null;
     super.dispose();
   }
 }

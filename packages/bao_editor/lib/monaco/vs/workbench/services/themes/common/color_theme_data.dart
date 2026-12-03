@@ -250,14 +250,48 @@ class ColorThemeData implements IColorTheme {
     _themeSemanticHighlighting = result.semanticHighlighting;
   }
 
+  /// Returns a copy of this theme with [colors], [tokenColors], and
+  /// [semanticTokenColors] applied on top of its base definitions.
+  ///
+  /// Unlike [setCustomizations], this leaves the receiver untouched and returns
+  /// a distinct [ColorThemeData] instance so identity-based caches observe the
+  /// change.
+  ColorThemeData withCustomizations({
+    Map<String, String> colors = const {},
+    List<Object?> tokenColors = const [],
+    Map<String, Object?> semanticTokenColors = const {},
+  }) {
+    final copy = ColorThemeData._(id, label, settingsId)
+      ..description = description
+      ..isLoaded = isLoaded
+      ..location = location
+      ..extensionId = extensionId
+      .._themeSemanticHighlighting = _themeSemanticHighlighting
+      .._themeTokenColors = _themeTokenColors
+      .._colorMap = _colorMap
+      .._semanticTokenRules = _semanticTokenRules;
+    copy.setCustomizations(
+      colors: colors,
+      tokenColors: tokenColors,
+      semanticTokenColors: semanticTokenColors,
+    );
+    return copy;
+  }
+
   /// Applies color, TextMate token, and semantic token overrides on top of
   /// the loaded theme without mutating its base definitions.
+  ///
+  /// Invalid hex color strings in [colors] are ignored so callers fall back to
+  /// the base theme or color registry default instead of [Color.red].
   void setCustomizations({
     Map<String, String> colors = const {},
     List<Object?> tokenColors = const [],
     Map<String, Object?> semanticTokenColors = const {},
   }) {
-    _customColorMap = Map<String, String>.from(colors);
+    _customColorMap = {
+      for (final MapEntry(:key, :value) in colors.entries)
+        if (_isValidHexColor(value)) key: value,
+    };
     _customTokenColors = List<Object?>.from(tokenColors);
     _customSemanticTokenRules = [
       for (final MapEntry(:key, :value) in semanticTokenColors.entries)
@@ -279,15 +313,35 @@ class ColorThemeData implements IColorTheme {
     clearCaches();
   }
 
+  static bool _isValidHexColor(String value) =>
+      normalizeColor(value) != null && ColorFormatCSS.parseHex(value) != null;
+
   static SemanticTokenColor? _tryReadSemanticTokenRule(
     String key,
     Object? value,
   ) {
-    try {
-      return _readSemanticTokenRule(key, value);
-    } on FormatException {
-      return null;
+    if (value is String) {
+      if (!_isValidHexColor(value)) return null;
+      return SemanticTokenColor(key, value, Color.fromHex(value));
     }
+    if (value is Map<Object?, Object?>) {
+      final normalized = <String, Object?>{
+        for (final MapEntry(key: k, value: v) in value.entries)
+          if (k is String) k: v,
+      };
+      if (normalized.containsKey('foreground')) {
+        final fg = normalized['foreground'];
+        if (fg is! String || !_isValidHexColor(fg)) {
+          normalized.remove('foreground');
+        }
+      }
+      try {
+        return _readSemanticTokenRule(key, normalized);
+      } on FormatException {
+        return null;
+      }
+    }
+    return null;
   }
 
   void clearCaches() {

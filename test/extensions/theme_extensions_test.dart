@@ -9,6 +9,9 @@ import 'package:baocode/extensions/gallery/extension_management_backend.dart';
 import 'package:baocode/extensions/gallery/open_vsx_client.dart';
 import 'package:baocode/extensions/theme_extensions.dart';
 import 'package:baocode/extensions/window/json_state_store.dart';
+import 'package:baocode/settings/user_settings.dart';
+import 'package:baocode/theme/workbench_theme.dart';
+import 'package:flutter/material.dart' show Color;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -163,5 +166,61 @@ void main() {
     final installed = await extensions.install(vsix('night'));
     Directory(installed.location).deleteSync(recursive: true);
     expect(await extensions.getInstalled(), isEmpty);
+  });
+
+  test('followThemeSettings skips unrelated settings edits and cleans up on dispose', () async {
+    final localExtensions = ThemeExtensions(
+      directory: p.join(dir.path, 'local-extensions'),
+      gallery: OpenVsxClient(http: FixtureHttp(recorded: false)),
+      enablement: JsonStateStore(
+        p.join(dir.path, 'local-enablement.json'),
+        writeDelay: Duration.zero,
+      ),
+    );
+    final settings = UserSettings(p.join(dir.path, 'settings.json'));
+    await settings.load();
+    addTearDown(settings.dispose);
+
+    final themes = WorkbenchThemeService()..restore(setting: 'Bao Dark');
+    await themes.initialize();
+    addTearDown(themes.dispose);
+
+    final baseBg = themes.colors['editor.background'];
+    var notifications = 0;
+    themes.addListener(() => notifications++);
+
+    localExtensions.followThemeSettings(settings, themes);
+    expect(notifications, 0);
+
+    // Unrelated settings edits must not notify WorkbenchThemeService.
+    await settings.update('editor.fontSize', 16);
+    await settings.update('terminal.integrated.fontSize', 14);
+    expect(notifications, 0);
+
+    // Invalid hex color in workbench.colorCustomizations falls back to base.
+    await settings.update('workbench.colorCustomizations', {
+      'editor.background': 'not-a-color',
+    });
+    expect(themes.colors['editor.background'], baseBg);
+    expect(themes.colors['editor.background'], isNot(const Color(0xFFFF0000)));
+    final afterInvalid = notifications;
+
+    // Valid customization notifies once and applies the color.
+    await settings.update('workbench.colorCustomizations', {
+      'editor.background': '#112233',
+    });
+    expect(notifications, afterInvalid + 1);
+    expect(themes.colors['editor.background'], const Color(0xFF112233));
+
+    // Subsequent unrelated settings edits still do not notify.
+    await settings.update('editor.tabSize', 4);
+    expect(notifications, afterInvalid + 1);
+
+    // Dispose detaches and clears _themeSettings so future edits do not fire.
+    await localExtensions.dispose();
+    await settings.update('workbench.colorCustomizations', {
+      'editor.background': '#445566',
+    });
+    expect(notifications, afterInvalid + 1);
   });
 }

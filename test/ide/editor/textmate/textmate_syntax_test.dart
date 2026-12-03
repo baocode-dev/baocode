@@ -16,6 +16,7 @@ import 'package:bao_editor/monaco/vs/editor/common/tokens/contiguous_tokens_stor
 import 'package:bao_editor/monaco/vs/editor/common/tokens/line_tokens.dart';
 import 'package:bao_editor/textmate/textmate_syntax.dart';
 import 'package:bao_editor/textmate/textmate_worker.dart';
+import 'package:baocode/extensions/adapters/theme_extension_adapter.dart';
 import 'package:baocode/theme/workbench_theme.dart';
 
 import '../../../flutter_test_config.dart' show testColorTheme;
@@ -264,6 +265,55 @@ class A {
     expect(keyword.style!.color, isNot(light.foreground));
     expect(document.styledLines[2]!.first.style!.color, isNot(darkComment));
     expect(light.background, isNot(darkBackground));
+  });
+
+  test('live tokenColorCustomizations refresh updates open TextMate documents '
+      'without changing base theme id', () async {
+    final themes = WorkbenchThemeService.instance;
+    await themes.loadedColorTheme();
+    addTearDown(() {
+      themes.customizationsResolver = null;
+      themes.refreshCustomizations();
+    });
+
+    final document = syntax.open(
+      (await syntax.languageIdForPath('/w/a.ts'))!,
+      DocumentSnapshot('class A {}\n// note\n'),
+    )!;
+    addTearDown(document.dispose);
+    document.setViewport(1, 2);
+    await _settle(document);
+
+    final baseThemeId = themes.colorTheme.settingsId;
+    final originalTheme = syntax.editorTheme.value!;
+    final originalCommentColor = document.styledLines[2]!.first.style!.color;
+    const customCommentColor = Color(0xFFFF00FF);
+    expect(originalCommentColor, isNot(customCommentColor));
+
+    // Apply live editor.tokenColorCustomizations on the same base theme.
+    themes.customizationsResolver = (_) => const ThemeCustomizations(
+      tokenColors: [
+        {
+          'scope': ['comment', 'punctuation.definition.comment'],
+          'settings': {'foreground': '#ff00ff'},
+        },
+      ],
+    );
+    themes.refreshCustomizations();
+
+    expect(themes.colorTheme.settingsId, baseThemeId);
+    expect(syntax.editorTheme.value, isNot(same(originalTheme)));
+    expect(syntax.editorTheme.value!.data, same(themes.colorTheme));
+    await _settle(document);
+    await expectTokenizedFromStart(document);
+    expect(document.styledLines[2]!.first.style!.color, customCommentColor);
+
+    // Clearing customizations restores the base theme token color.
+    themes.customizationsResolver = null;
+    themes.refreshCustomizations();
+    await _settle(document);
+    await expectTokenizedFromStart(document);
+    expect(document.styledLines[2]!.first.style!.color, originalCommentColor);
   });
 
   test('random edits in quick succession converge', () async {

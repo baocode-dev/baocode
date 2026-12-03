@@ -412,7 +412,9 @@ class ThemeExtensions
 
   Future<void> dispose() async {
     _settings?.removeListener(_followIconTheme);
+    _settings = null;
     _themeSettings?.removeListener(_refreshThemeCustomizations);
+    _themeSettings = null;
     _themes?.customizationsResolver = null;
     _themes = null;
     model.dispose();
