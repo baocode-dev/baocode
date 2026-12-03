@@ -7751,6 +7751,30 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get appearanceSettingsPreferredLightTheme => '日间首选主题';
+
+  @override
+  String get appearanceSettingsPreferredLightThemeDescription =>
+      '处于自动模式且系统为浅色外观时使用的主题。';
+
+  @override
+  String appearanceSettingsPreferredLightThemeLabel(String theme) {
+    return '日间首选主题：$theme';
+  }
+
+  @override
+  String get appearanceSettingsPreferredDarkTheme => '夜间首选主题';
+
+  @override
+  String get appearanceSettingsPreferredDarkThemeDescription =>
+      '处于自动模式且系统为深色外观时使用的主题。';
+
+  @override
+  String appearanceSettingsPreferredDarkThemeLabel(String theme) {
+    return '夜间首选主题：$theme';
+  }
+
+  @override
   String get appearanceSettingsChatWidth => '对话宽度';
 
   @override

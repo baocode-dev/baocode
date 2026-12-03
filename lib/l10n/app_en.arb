@@ -5805,6 +5805,26 @@
       }
     }
   },
+  "appearanceSettingsPreferredLightTheme": "Preferred Light Theme",
+  "appearanceSettingsPreferredLightThemeDescription": "Used in Auto mode when your system is in light appearance.",
+  "appearanceSettingsPreferredLightThemeLabel": "Preferred light theme: {theme}",
+  "@appearanceSettingsPreferredLightThemeLabel": {
+    "placeholders": {
+      "theme": {
+        "type": "String"
+      }
+    }
+  },
+  "appearanceSettingsPreferredDarkTheme": "Preferred Dark Theme",
+  "appearanceSettingsPreferredDarkThemeDescription": "Used in Auto mode when your system is in dark appearance.",
+  "appearanceSettingsPreferredDarkThemeLabel": "Preferred dark theme: {theme}",
+  "@appearanceSettingsPreferredDarkThemeLabel": {
+    "placeholders": {
+      "theme": {
+        "type": "String"
+      }
+    }
+  },
   "appearanceSettingsChatWidth": "Conversation Width",
   "appearanceSettingsChatWidthDescription": "How wide the conversation, the message box and the settings grow in a wide window.",
   "appearanceSettingsChatWidthDefault": "Default",

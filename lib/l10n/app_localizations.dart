@@ -13275,6 +13275,42 @@ abstract class AppLocalizations {
   /// **'Color theme: {theme}'**
   String appearanceSettingsColorThemeLabel(String theme);
 
+  /// No description provided for @appearanceSettingsPreferredLightTheme.
+  ///
+  /// In en, this message translates to:
+  /// **'Preferred Light Theme'**
+  String get appearanceSettingsPreferredLightTheme;
+
+  /// No description provided for @appearanceSettingsPreferredLightThemeDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Used in Auto mode when your system is in light appearance.'**
+  String get appearanceSettingsPreferredLightThemeDescription;
+
+  /// No description provided for @appearanceSettingsPreferredLightThemeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Preferred light theme: {theme}'**
+  String appearanceSettingsPreferredLightThemeLabel(String theme);
+
+  /// No description provided for @appearanceSettingsPreferredDarkTheme.
+  ///
+  /// In en, this message translates to:
+  /// **'Preferred Dark Theme'**
+  String get appearanceSettingsPreferredDarkTheme;
+
+  /// No description provided for @appearanceSettingsPreferredDarkThemeDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Used in Auto mode when your system is in dark appearance.'**
+  String get appearanceSettingsPreferredDarkThemeDescription;
+
+  /// No description provided for @appearanceSettingsPreferredDarkThemeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Preferred dark theme: {theme}'**
+  String appearanceSettingsPreferredDarkThemeLabel(String theme);
+
   /// No description provided for @appearanceSettingsChatWidth.
   ///
   /// In en, this message translates to:
