@@ -1320,13 +1320,13 @@ exit 1
         expect(dstToken.readAsStringSync(), contains('carol@example.com'));
       });
 
-      test('maskAgyAccount masks email local parts cleanly', () {
-        expect(maskAgyAccount('alice.smith@gmail.com'), 'al***th@gmail.com');
-        expect(maskAgyAccount('k96986555@gmail.com'), 'k9***55@gmail.com');
-        expect(maskAgyAccount('abcd@gmail.com'), 'a***d@gmail.com');
-        expect(maskAgyAccount('bob@gmail.com'), 'b***@gmail.com');
-        expect(maskAgyAccount('a@gmail.com'), 'a***@gmail.com');
-        expect(maskAgyAccount('plain-user'), 'plain-user');
+      test('maskEmail masks email local parts cleanly', () {
+        expect(maskEmail('alice.smith@gmail.com'), 'al***th@gmail.com');
+        expect(maskEmail('k96986555@gmail.com'), 'k9***55@gmail.com');
+        expect(maskEmail('abcd@gmail.com'), 'a***d@gmail.com');
+        expect(maskEmail('bob@gmail.com'), 'b***@gmail.com');
+        expect(maskEmail('a@gmail.com'), 'a***@gmail.com');
+        expect(maskEmail('plain-user'), 'plain-user');
       });
 
       test('respects explicit sign-out until a newer different account appears or sign-in clears it', () {
