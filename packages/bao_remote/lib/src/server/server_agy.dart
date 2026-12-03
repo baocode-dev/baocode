@@ -298,7 +298,10 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
     try {
       final decoded = jsonDecode(utf8.decode(bytes));
       if (decoded is Map) {
-        final email = (decoded['id_token_email'] as String? ?? '').trim();
+        final rawEmail = (decoded['id_token_email'] as String? ?? '').trim();
+        final email = rawEmail.isNotEmpty
+            ? rawEmail
+            : (extractJwtEmail(decoded['id_token']) ?? '');
         final token = decoded['token'];
         final refresh = token is Map
             ? (token['refresh_token'] as String? ?? '').trim()

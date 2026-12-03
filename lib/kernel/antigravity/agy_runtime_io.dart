@@ -153,8 +153,25 @@ class LocalAgyRuntime implements AgyRuntime, AgyCredentialSync {
       _effectiveFingerprint ??= probed.email != null
           ? probed.fingerprint
           : (account != null ? 'account:$account' : probed.fingerprint);
+      // If disk caches were written for a different account before this app
+      // started (e.g. switched externally while BaoCode was closed), clear the
+      // stale caches so models/quota/settings reflect the current account.
+      final staleCache =
+          probed.email != null &&
+          prevAccount != null &&
+          probed.email != prevAccount;
+      if (staleCache) {
+        dropSpare();
+        _cacheRoot = root;
+        _cache = null;
+        _quotaCache = null;
+        await AgyAccountCache(root).clear();
+        await AgyQuotaCache(root).clear();
+        _quotaUpdates.add(null);
+      }
       return AgyCredentialSyncResult(
-        changed: false,
+        changed: staleCache,
+        switched: false,
         account: account,
         fingerprint: _effectiveFingerprint,
       );
@@ -175,8 +192,10 @@ class LocalAgyRuntime implements AgyRuntime, AgyCredentialSync {
       // once to distinguish a true account switch from a same-account access
       // token refresh.
       try {
-        await models(refresh: true);
-        account = signedInAccount;
+        await (_modelsInFlight ??= _fetchModels().whenComplete(
+          () => _modelsInFlight = null,
+        ));
+        account = _cache?.account;
         refreshedModels = true;
       } on Object {
         // Best-effort lookup; proceed with switch handling below.
@@ -377,7 +396,7 @@ class LocalAgyRuntime implements AgyRuntime, AgyCredentialSync {
   @override
   String? get signedInAccount {
     _ensureCacheLoaded();
-    return _cache?.account;
+    return _cache?.account ?? _lastCredentialAccount;
   }
 
   @override
@@ -397,7 +416,8 @@ class LocalAgyRuntime implements AgyRuntime, AgyCredentialSync {
   @override
   Future<AgyQuota> quota({bool refresh = false}) async {
     _ensureCacheLoaded();
-    if (!refresh) {
+    final synced = (await syncCredentials()).changed;
+    if (!refresh && !synced) {
       final cached = _quotaCache;
       if (cached != null &&
           cached.isNotEmpty &&
@@ -446,7 +466,8 @@ class LocalAgyRuntime implements AgyRuntime, AgyCredentialSync {
   @override
   Future<List<AgyModel>> models({bool refresh = false}) async {
     _ensureCacheLoaded();
-    if (!refresh) {
+    final synced = (await syncCredentials()).changed;
+    if (!refresh && !synced) {
       final cached = _cache?.models;
       if (cached != null && cached.isNotEmpty) return cached;
     }

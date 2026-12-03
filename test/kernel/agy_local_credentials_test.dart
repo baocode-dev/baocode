@@ -56,6 +56,25 @@ void main() {
       final raw = parseAgyCredentialJson(utf8.encode('opaque-token'));
       expect(raw.email, isNull);
       expect(raw.fingerprint, isNotEmpty);
+
+      // Cockpit Tools writes a JWT `id_token` without `id_token_email`.
+      final header = base64Url.encode(utf8.encode('{"alg":"RS256"}'));
+      final payload = base64Url.encode(
+        utf8.encode('{"sub":"123","email":"cockpit@gmail.com"}'),
+      );
+      final jwtBlob = jsonEncode({
+        'token': {
+          'access_token': 'acc-1',
+          'token_type': 'Bearer',
+          'refresh_token': 'ref-cockpit',
+          'expiry': '2026-12-03T11:00:00Z',
+        },
+        'auth_method': 'oauth',
+        'id_token': '$header.$payload.sig',
+      });
+      final cockpit = parseAgyCredentialJson(utf8.encode(jwtBlob));
+      expect(cockpit.email, 'cockpit@gmail.com');
+      expect(cockpit.fingerprint, isNotEmpty);
     });
 
     test('parseMacOsKeychainMdat extracts modification timestamp', () {
@@ -178,6 +197,34 @@ attributes:
       expect(fourth.changed, isFalse);
       expect(fourth.fingerprint, 'fp-bob');
     });
+
+    test(
+      'invalidates stale disk cache when account switched while app was closed',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('agy-local-stale-');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+
+        await AgyAccountCache(tmp.path).write(
+          const AgyModelsCache(
+            models: [AgyModel('gemini-4-neon', 'Gemini 4 Neon')],
+            account: 'old@gmail.com',
+          ),
+        );
+        final runtime = LocalAgyRuntime(
+          root: tmp.path,
+          environment: () async => const {},
+          probeCredential: ({required environment, required geminiDir}) async =>
+              (fingerprint: 'fp-new', email: 'new@gmail.com'),
+        );
+
+        final result = await runtime.syncCredentials();
+        expect(result.changed, isTrue);
+        expect(result.switched, isFalse);
+        expect(result.account, 'new@gmail.com');
+        expect(runtime.cachedModels, isNull);
+        expect(runtime.signedInAccount, 'new@gmail.com');
+      },
+    );
 
     test('metadata-only probe (macOS Keychain mdat) ignores same-account refresh and detects switch', () async {
       final tmp = Directory.systemTemp.createTempSync('agy-local-mdat-');

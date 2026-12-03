@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 
+import 'package:bao_remote/acp.dart' show extractJwtEmail;
 import 'package:bao_remote/local.dart' show AppPaths;
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -23,7 +24,10 @@ LocalAgyCredential parseAgyCredentialJson(List<int> bytes) {
   try {
     final decoded = jsonDecode(utf8.decode(bytes));
     if (decoded is Map) {
-      final email = (decoded['id_token_email'] as String? ?? '').trim();
+      final rawEmail = (decoded['id_token_email'] as String? ?? '').trim();
+      final email = rawEmail.isNotEmpty
+          ? rawEmail
+          : (extractJwtEmail(decoded['id_token']) ?? '');
       final token = decoded['token'];
       final refresh = token is Map
           ? (token['refresh_token'] as String? ?? '').trim()

@@ -93,6 +93,14 @@ class _AgySettingsGroupState extends State<AgySettingsGroup> {
     try {
       final version = await _runtime.version();
       if (!mounted) return;
+      if (version != null && _runtime is AgyCredentialSync) {
+        try {
+          await (_runtime as AgyCredentialSync).syncCredentials();
+        } on Object {
+          // Best-effort sync before reading cached account/models.
+        }
+        if (!mounted) return;
+      }
       final cached = _runtime.cachedModels;
       final hasCache = cached != null && cached.isNotEmpty;
       final cachedQuota = _runtime.cachedQuota;
@@ -103,9 +111,13 @@ class _AgySettingsGroupState extends State<AgySettingsGroup> {
           _signedIn = true;
           _account = _runtime.signedInAccount;
           _models = cached.length;
+        } else if (version != null) {
+          _account = _runtime.signedInAccount;
         }
         if (version != null && cachedQuota != null) {
           _quota = cachedQuota;
+        } else if (version != null) {
+          _quota = null;
         }
       });
       unawaited(_checkLatest());
@@ -181,6 +193,7 @@ class _AgySettingsGroupState extends State<AgySettingsGroup> {
       if (!mounted) return;
       setState(() {
         _quota = quota;
+        _account = _runtime.signedInAccount ?? _account;
         _quotaError = null;
       });
     } on AgyUnavailable catch (error) {

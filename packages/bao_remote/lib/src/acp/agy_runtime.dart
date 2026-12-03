@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'acp_connection.dart';
 import 'agy_quota.dart';
 
@@ -112,6 +114,26 @@ String maskEmail(String email) {
     _ => '${local.substring(0, 2)}***${local.substring(local.length - 2)}',
   };
   return '$masked$domain';
+}
+
+/// Extracts the `email` claim from a JWT `id_token` payload (used by third-party
+/// account switchers such as Cockpit Tools that store `id_token` instead of
+/// `id_token_email`). Does not verify signatures or retain the token.
+String? extractJwtEmail(Object? token) {
+  if (token is! String) return null;
+  final parts = token.trim().split('.');
+  if (parts.length < 2 || parts[1].isEmpty) return null;
+  try {
+    final normalized = base64Url.normalize(parts[1]);
+    final decoded = jsonDecode(utf8.decode(base64Url.decode(normalized)));
+    if (decoded is Map && decoded['email'] is String) {
+      final email = (decoded['email'] as String).trim();
+      return email.isEmpty ? null : email;
+    }
+  } on Object {
+    // Ignore malformed JWT payloads.
+  }
+  return null;
 }
 
 /// Optional capability on an [AgyRuntime] to synchronize external file-based
