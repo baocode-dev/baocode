@@ -298,7 +298,10 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
     try {
       final decoded = jsonDecode(utf8.decode(bytes));
       if (decoded is Map) {
-        final email = (decoded['id_token_email'] as String? ?? '').trim();
+        final rawEmail = (decoded['id_token_email'] as String? ?? '').trim();
+        final email = rawEmail.isNotEmpty
+            ? rawEmail
+            : (extractJwtEmail(decoded['id_token']) ?? '');
         final token = decoded['token'];
         final refresh = token is Map
             ? (token['refresh_token'] as String? ?? '').trim()
@@ -542,6 +545,14 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
         changed: true,
         switched: true,
         account: current.email,
+        fingerprint: current.hash,
+      );
+    } else if (current != null && result.fingerprint == null) {
+      result = AgyCredentialSyncResult(
+        changed: result.changed,
+        switched: result.switched,
+        account: result.account ?? current.email,
+        fingerprint: current.hash,
       );
     }
     if (current != null) _lastTokenHash = current.hash;

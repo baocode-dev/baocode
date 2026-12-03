@@ -3726,6 +3726,13 @@
       }
     }
   },
+  "langSourceReadFailed": "Cannot read library source '{name}'.",
+  "@langSourceReadFailed": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
+  "langSourceUnavailable": "No source or decompiled content is available.",
   "langNavigationUnavailable": "No language server is available for code navigation in this file.",
   "langNavigationInstall": "Install the '{id}' language server to enable code navigation in this file.",
   "@langNavigationInstall": {
@@ -5796,6 +5803,26 @@
   },
   "appearanceSettingsColorThemeLabel": "Color theme: {theme}",
   "@appearanceSettingsColorThemeLabel": {
+    "placeholders": {
+      "theme": {
+        "type": "String"
+      }
+    }
+  },
+  "appearanceSettingsPreferredLightTheme": "Preferred Light Theme",
+  "appearanceSettingsPreferredLightThemeDescription": "Used in Auto mode when your system is in light appearance.",
+  "appearanceSettingsPreferredLightThemeLabel": "Preferred light theme: {theme}",
+  "@appearanceSettingsPreferredLightThemeLabel": {
+    "placeholders": {
+      "theme": {
+        "type": "String"
+      }
+    }
+  },
+  "appearanceSettingsPreferredDarkTheme": "Preferred Dark Theme",
+  "appearanceSettingsPreferredDarkThemeDescription": "Used in Auto mode when your system is in dark appearance.",
+  "appearanceSettingsPreferredDarkThemeLabel": "Preferred dark theme: {theme}",
+  "@appearanceSettingsPreferredDarkThemeLabel": {
     "placeholders": {
       "theme": {
         "type": "String"

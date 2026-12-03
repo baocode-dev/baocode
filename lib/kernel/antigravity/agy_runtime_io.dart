@@ -10,12 +10,14 @@ import 'package:bao_remote/acp.dart'
         runAgyModels,
         runAgyQuota;
 import 'package:bao_remote/local.dart' show AppPaths, ClaudeEnvironment;
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../../network/network_proxy_io.dart';
 import '../../platform/child_process_registry.dart';
 import '../../platform/data_dir.dart';
 import '../acp/acp_connection.dart';
+import 'agy_local_credentials_io.dart';
 import 'agy_runtime.dart';
 
 AgyRuntime localAgyRuntime() => LocalAgyRuntime();
@@ -27,7 +29,7 @@ Stream<AgyQuota?> get localAgyQuotaUpdates => LocalAgyRuntime.quotaUpdates;
 /// agy on this machine, kept under `<data>/antigravity`: its builds in
 /// `bin/<version>`, its conversations and settings in `home` (agy's
 /// `--gemini-dir`).
-class LocalAgyRuntime implements AgyRuntime {
+class LocalAgyRuntime implements AgyRuntime, AgyCredentialSync {
   LocalAgyRuntime({
     String? root,
     Future<Map<String, String>> Function()? environment,
@@ -43,6 +45,7 @@ class LocalAgyRuntime implements AgyRuntime {
       Duration timeout,
     })?
     runQuota,
+    @visibleForTesting this.probeCredential,
   }) : _rootOverride = root,
        _environment = environment ?? ClaudeEnvironment.of,
        _runModelsOverride = runModels,
@@ -62,6 +65,17 @@ class LocalAgyRuntime implements AgyRuntime {
     Duration timeout,
   })?
   _runQuotaOverride;
+  @visibleForTesting
+  final Future<LocalAgyCredential?> Function({
+    required Map<String, String> environment,
+    required String geminiDir,
+  })?
+  probeCredential;
+
+  String? _lastCredentialFingerprint;
+  String? _lastCredentialAccount;
+  String? _effectiveFingerprint;
+  Future<AgyCredentialSyncResult>? _syncInFlight;
 
   static String? _adoptedForTarget;
 
@@ -122,10 +136,110 @@ class LocalAgyRuntime implements AgyRuntime {
   ];
 
   @override
+  Future<AgyCredentialSyncResult> syncCredentials() => _syncInFlight ??=
+      _syncCredentials().whenComplete(() => _syncInFlight = null);
+
+  Future<AgyCredentialSyncResult> _syncCredentials() async {
+    final env = await _runEnvironment();
+    final probed = await (probeCredential ?? probeLocalAgyCredential)(
+      environment: env,
+      geminiDir: home,
+    );
+    if (probed == null) return AgyCredentialSyncResult.unchanged;
+
+    final prevProbe = _lastCredentialFingerprint;
+    final prevAccount = _lastCredentialAccount ?? signedInAccount;
+    _lastCredentialFingerprint = probed.fingerprint;
+
+    if (prevProbe == null) {
+      final account = probed.email ?? prevAccount;
+      if (account != null) _lastCredentialAccount = account;
+      _effectiveFingerprint ??= probed.email != null
+          ? probed.fingerprint
+          : (account != null ? 'account:$account' : probed.fingerprint);
+      // If disk caches were written for a different account before this app
+      // started (e.g. switched externally while BaoCode was closed), clear the
+      // stale caches so models/quota/settings reflect the current account.
+      final staleCache =
+          probed.email != null &&
+          prevAccount != null &&
+          probed.email != prevAccount;
+      if (staleCache) {
+        dropSpare();
+        _cacheRoot = root;
+        _cache = null;
+        _quotaCache = null;
+        await AgyAccountCache(root).clear();
+        await AgyQuotaCache(root).clear();
+        _quotaUpdates.add(null);
+      }
+      return AgyCredentialSyncResult(
+        changed: staleCache,
+        switched: false,
+        account: account,
+        fingerprint: _effectiveFingerprint,
+      );
+    }
+
+    if (probed.fingerprint == prevProbe) {
+      return AgyCredentialSyncResult(
+        changed: false,
+        account: probed.email ?? _lastCredentialAccount ?? signedInAccount,
+        fingerprint: _effectiveFingerprint ?? probed.fingerprint,
+      );
+    }
+
+    var account = probed.email;
+    var refreshedModels = false;
+    if (account == null) {
+      // Metadata-only probe (macOS Keychain mdat without -w): refresh models
+      // once to distinguish a true account switch from a same-account access
+      // token refresh.
+      try {
+        await (_modelsInFlight ??= _fetchModels().whenComplete(
+          () => _modelsInFlight = null,
+        ));
+        account = _cache?.account;
+        refreshedModels = true;
+      } on Object {
+        // Best-effort lookup; proceed with switch handling below.
+      }
+      if (prevAccount != null && account != null && account == prevAccount) {
+        return AgyCredentialSyncResult(
+          changed: false,
+          account: account,
+          fingerprint: _effectiveFingerprint,
+        );
+      }
+    }
+
+    dropSpare();
+    _cacheRoot = root;
+    if (!refreshedModels) {
+      _cache = null;
+      await AgyAccountCache(root).clear();
+    }
+    _quotaCache = null;
+    await AgyQuotaCache(root).clear();
+    _quotaUpdates.add(null);
+    _lastCredentialAccount = account;
+    _effectiveFingerprint = probed.email != null
+        ? probed.fingerprint
+        : (account != null ? 'account:$account' : probed.fingerprint);
+    return AgyCredentialSyncResult(
+      changed: true,
+      switched: true,
+      account: account,
+      fingerprint: _effectiveFingerprint,
+    );
+  }
+
+  @override
   Future<AcpTransport> start(String cwd) async {
     if (!Directory(cwd).existsSync()) {
       throw AgyUnavailable('The folder $cwd is gone');
     }
+    await syncCredentials();
     if (_takeSpare() case final spare?) {
       warm();
       return spare;
@@ -286,7 +400,7 @@ class LocalAgyRuntime implements AgyRuntime {
   @override
   String? get signedInAccount {
     _ensureCacheLoaded();
-    return _cache?.account;
+    return _cache?.account ?? _lastCredentialAccount;
   }
 
   @override
@@ -306,7 +420,8 @@ class LocalAgyRuntime implements AgyRuntime {
   @override
   Future<AgyQuota> quota({bool refresh = false}) async {
     _ensureCacheLoaded();
-    if (!refresh) {
+    final synced = (await syncCredentials()).changed;
+    if (!refresh && !synced) {
       final cached = _quotaCache;
       if (cached != null &&
           cached.isNotEmpty &&
@@ -355,6 +470,7 @@ class LocalAgyRuntime implements AgyRuntime {
   @override
   Future<List<AgyModel>> models({bool refresh = false}) async {
     _ensureCacheLoaded();
+    await syncCredentials();
     if (!refresh) {
       final cached = _cache?.models;
       if (cached != null && cached.isNotEmpty) return cached;
@@ -440,6 +556,9 @@ class LocalAgyRuntime implements AgyRuntime {
   Future<void> signOut() => _session((connection) async {
     try {
       await connection.request('logout', {}).timeout(_wait);
+      _lastCredentialFingerprint = null;
+      _lastCredentialAccount = null;
+      _effectiveFingerprint = null;
       _cacheRoot = root;
       _cache = null;
       _quotaCache = null;

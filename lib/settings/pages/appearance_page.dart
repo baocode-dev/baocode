@@ -30,7 +30,8 @@ import '../../theme/app_theme.dart';
 import '../../theme/code_font.dart';
 import '../../theme/linux_code_fonts.dart';
 import '../../theme/window_blur.dart';
-import '../../theme/workbench_theme.dart' show ThemeSettingDefaults;
+import '../../theme/workbench_theme.dart'
+    show AutoColorThemePreferences, ThemeSettingDefaults;
 import '../user_settings.dart';
 import 'settings_dropdown.dart';
 import 'settings_widgets.dart';
@@ -109,6 +110,19 @@ class AppearanceSettingsPage extends StatelessWidget {
     themes.setColorTheme(id).catchError((Object error) {
       debugPrint('$id not applied: $error');
     }),
+  );
+
+  void _selectPreferred(
+    AutoColorThemePreferences auto,
+    String id, {
+    required bool dark,
+  }) => unawaited(
+    (dark
+            ? auto.setPreferredDarkColorTheme(id)
+            : auto.setPreferredLightColorTheme(id))
+        .catchError((Object error) {
+          debugPrint('$id preferred theme not kept: $error');
+        }),
   );
 
   /// The step of [steps] nearest [value]: the slider's position.
@@ -449,6 +463,56 @@ class AppearanceSettingsPage extends StatelessWidget {
         final currentId = themes.colorThemeId;
         final isAuto = currentId == IdeColorThemeController.autoId;
         final shown = isAuto ? l10n.themeAuto : labelOf(currentId);
+        final auto = themes is AutoColorThemePreferences
+            ? themes as AutoColorThemePreferences
+            : null;
+        Widget preferredRow(bool dark) {
+          final prefs = auto!;
+          final selected = dark
+              ? prefs.preferredDarkColorTheme
+              : prefs.preferredLightColorTheme;
+          final currentLabel = labelOf(selected);
+          final hcType = dark
+              ? ColorScheme.highContrastDark
+              : ColorScheme.highContrastLight;
+          final choices = [
+            groups[dark ? 1 : 0],
+            [
+              for (final t in groups[2])
+                if (t.type == hcType) t,
+            ],
+          ].where((g) => g.isNotEmpty);
+          return SettingsRow(
+            label: dark
+                ? l10n.appearanceSettingsPreferredDarkTheme
+                : l10n.appearanceSettingsPreferredLightTheme,
+            description: dark
+                ? l10n.appearanceSettingsPreferredDarkThemeDescription
+                : l10n.appearanceSettingsPreferredLightThemeDescription,
+            trailing: SettingsDropdown(
+              current: currentLabel,
+              width: 220,
+              semanticLabel: dark
+                  ? l10n.appearanceSettingsPreferredDarkThemeLabel(currentLabel)
+                  : l10n.appearanceSettingsPreferredLightThemeLabel(
+                      currentLabel,
+                    ),
+              entries: () => ideMenuGroups([
+                for (final group in choices)
+                  [
+                    for (final theme in group)
+                      IdeMenuAction(
+                        localizedColorThemeLabel(theme, l10n),
+                        checked: theme.id == selected,
+                        onSelected: () =>
+                            _selectPreferred(prefs, theme.id, dark: dark),
+                      ),
+                  ],
+              ]),
+            ),
+          );
+        }
+
         final key = ChatKeys.keyLabel(ideSelectColorThemeCommandId);
         return SettingsPage(
           title: l10n.appearanceSettingsTitle,
@@ -490,6 +554,10 @@ class AppearanceSettingsPage extends StatelessWidget {
                     ]),
                   ),
                 ),
+                if (isAuto && auto != null) ...[
+                  preferredRow(false),
+                  preferredRow(true),
+                ],
                 SettingsRow(
                   label: l10n.appearanceSettingsChatWidth,
                   description: l10n.appearanceSettingsChatWidthDescription,

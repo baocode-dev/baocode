@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart' show AgentPaths;
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../platform/app_paths.dart';
@@ -153,9 +154,10 @@ class ClaudeSessions {
   Future<List<ClaudeProjectSummary>> projects() async {
     final root = '${await _config()}/projects';
     final cache = cacheFile;
-    final key = '$cache\n$root';
-    Future<List<ClaudeProjectSummary>> scan() =>
-        _scanning[key] = Isolate.run(() => _scan(root, cache)).whenComplete(() {
+    final magpie = AppPaths.magpieDirectory(await ClaudeEnvironment.of());
+    final key = '$cache\n$root\n$magpie';
+    Future<List<ClaudeProjectSummary>> scan() => _scanning[key] =
+        Isolate.run(() => _scan(root, cache, magpie)).whenComplete(() {
           // Not returned: it is this very future, which would be waited for.
           _scanning.remove(key);
         });
@@ -598,14 +600,57 @@ void _delete(String id, String config, String temp) {
   }
 }
 
-List<ClaudeProjectSummary> _scan(String root, String cachePath) {
+// Mirrors magpie's internal/bridgesid: six checksum bytes, not a UUID prefix.
+final _bridgeId = RegExp(
+  r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$',
+);
+
+List<int>? _magpieKey(String? dir) {
+  if (dir == null) return null;
+  try {
+    final text = File(p.join(dir, 'claude-bridge-session-key'))
+        .readAsStringSync()
+        .trim();
+    if (!RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(text)) return null;
+    return _hexBytes(text);
+  } on FileSystemException {
+    return null;
+  } on FormatException {
+    return null;
+  }
+}
+
+List<int> _hexBytes(String hex) => [
+  for (var i = 0; i < hex.length; i += 2)
+    int.parse(hex.substring(i, i + 2), radix: 16),
+];
+
+bool _magpieSession(String id, List<int> key) {
+  if (!_bridgeId.hasMatch(id)) return false;
+  final hex = id.replaceAll('-', '').toLowerCase();
+  return sha256
+      .convert([...key, ..._hexBytes(hex.substring(0, 20))])
+      .toString()
+      .startsWith(hex.substring(20));
+}
+
+List<ClaudeProjectSummary> _scan(
+  String root,
+  String cachePath,
+  String? magpie,
+) {
   final dir = Directory(root);
   if (!dir.existsSync()) return const [];
   final cache = _SummaryCache.load(cachePath, root);
+  final key = _magpieKey(magpie);
   final byCwd = <String, List<ClaudeSessionSummary>>{};
   for (final project in dir.listSync().whereType<Directory>()) {
     for (final file in project.listSync().whereType<File>()) {
       if (!file.path.endsWith('.jsonl')) continue;
+      if (key != null &&
+          _magpieSession(p.basenameWithoutExtension(file.path), key)) {
+        continue;
+      }
       final session = cache.summarize(file);
       if (session == null) continue;
       (byCwd[session.cwd] ??= []).add(session);

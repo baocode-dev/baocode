@@ -83,7 +83,7 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate, NSSoundDelega
       let content = UNMutableNotificationContent()
       content.title = title
       content.body = body
-      content.threadIdentifier = id
+      content.threadIdentifier = "baocode.agent-activity"
       content.userInfo = ["thread": id]
       // Silent: the app plays the sound the user picked itself.
       content.sound = nil

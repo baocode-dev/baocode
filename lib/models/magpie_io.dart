@@ -12,7 +12,7 @@ import 'magpie.dart';
 /// and whether the gateway answers.
 Future<MagpieStatus> probeMagpie() async {
   final environment = await ClaudeEnvironment.of();
-  final dir = magpieDirectory(environment);
+  final dir = AppPaths.magpieDirectory(environment);
   var installed = false;
   var port = Magpie.defaultPort;
   if (dir != null) {
@@ -30,17 +30,6 @@ Future<MagpieStatus> probeMagpie() async {
     port: port,
     version: version,
   );
-}
-
-/// Where magpie keeps its settings: `$XDG_CONFIG_HOME/magpie`, else
-/// `~/.config/magpie`, on Windows too (under the user's folder).
-String? magpieDirectory(Map<String, String> environment) {
-  if (environment['XDG_CONFIG_HOME'] case final config?
-      when config.isNotEmpty) {
-    return p.join(config, 'magpie');
-  }
-  final home = AppPaths.home(environment);
-  return home.isEmpty ? null : p.join(home, '.config', 'magpie');
 }
 
 /// The version of the magpie at [port], as `/api/hello` answers; one before

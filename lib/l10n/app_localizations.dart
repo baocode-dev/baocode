@@ -8487,6 +8487,18 @@ abstract class AppLocalizations {
   /// **'{kind, select, definition{No definition found for \'{word}\'} typeDefinition{No type definition found for \'{word}\'} implementation{No implementation found for \'{word}\'} other{No references found for \'{word}\'}}'**
   String langNoneFoundFor(String kind, String word);
 
+  /// No description provided for @langSourceReadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot read library source \'{name}\'.'**
+  String langSourceReadFailed(String name);
+
+  /// No description provided for @langSourceUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'No source or decompiled content is available.'**
+  String get langSourceUnavailable;
+
   /// No description provided for @langNavigationUnavailable.
   ///
   /// In en, this message translates to:
@@ -13268,6 +13280,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Color theme: {theme}'**
   String appearanceSettingsColorThemeLabel(String theme);
+
+  /// No description provided for @appearanceSettingsPreferredLightTheme.
+  ///
+  /// In en, this message translates to:
+  /// **'Preferred Light Theme'**
+  String get appearanceSettingsPreferredLightTheme;
+
+  /// No description provided for @appearanceSettingsPreferredLightThemeDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Used in Auto mode when your system is in light appearance.'**
+  String get appearanceSettingsPreferredLightThemeDescription;
+
+  /// No description provided for @appearanceSettingsPreferredLightThemeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Preferred light theme: {theme}'**
+  String appearanceSettingsPreferredLightThemeLabel(String theme);
+
+  /// No description provided for @appearanceSettingsPreferredDarkTheme.
+  ///
+  /// In en, this message translates to:
+  /// **'Preferred Dark Theme'**
+  String get appearanceSettingsPreferredDarkTheme;
+
+  /// No description provided for @appearanceSettingsPreferredDarkThemeDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Used in Auto mode when your system is in dark appearance.'**
+  String get appearanceSettingsPreferredDarkThemeDescription;
+
+  /// No description provided for @appearanceSettingsPreferredDarkThemeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Preferred dark theme: {theme}'**
+  String appearanceSettingsPreferredDarkThemeLabel(String theme);
 
   /// No description provided for @appearanceSettingsChatWidth.
   ///

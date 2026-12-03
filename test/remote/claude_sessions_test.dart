@@ -58,6 +58,40 @@ void main() {
     'content': 'Conversation compacted',
   };
 
+  test('lists user sessions but not Magpie bridge sessions in the same project', () async {
+    ClaudeEnvironment.use({'XDG_CONFIG_HOME': temp.path});
+    addTearDown(() => ClaudeEnvironment.use(null));
+    final sessions = ClaudeSessions(
+      configDir: temp.path,
+      cacheFile: p.join(temp.path, 'cache.json'),
+    );
+    // Magpie bridgesid.New, with key bytes 00..1f and the same first ten bytes.
+    const bridge = '12345678-1234-4000-8000-c909d168fbd1';
+    const personal = '12345678-1234-4000-8000-c909d168fbd0';
+    for (final id in [bridge, personal]) {
+      writeSession(id, [
+        {...user('u', null, 'hello'), 'cwd': temp.path},
+      ]);
+    }
+    Future<List<String>> ids() async => [
+      for (final project in await sessions.projects())
+        for (final s in project.sessions) s.id,
+    ];
+    expect(await ids(), unorderedEquals([bridge, personal]));
+    final key = File(p.join(temp.path, 'magpie', 'claude-bridge-session-key'))
+      ..createSync(recursive: true);
+    key.writeAsStringSync(
+      '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\n',
+    );
+    expect(await ids(), [personal]); // Also applies to cached summaries.
+    expect(
+      File(p.join(temp.path, 'projects', '-p', '$bridge.jsonl')).existsSync(),
+      isTrue,
+    );
+    key.writeAsStringSync('not a key');
+    expect(await ids(), unorderedEquals([bridge, personal]));
+  });
+
   test('falls back to the nearest earlier kept main-chain line when '
       'logicalParentUuid or parentUuid is missing from the file', () async {
     final file = writeSession('broken-compaction', [

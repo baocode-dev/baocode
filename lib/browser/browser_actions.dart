@@ -98,8 +98,10 @@ final _actionTools = [
     name: 'browser_screenshot',
     description:
         'Takes a picture of what a shared tab shows (CSS pixels, as x and y '
-        'are). With marks, each element you can act on is boxed with its '
-        'ref: for pages whose words say little (canvas, icons).',
+        'are), also saving the exact image to a temporary file and returning '
+        'its path, size, format and timestamp. With marks, each element you '
+        'can act on is boxed with its ref: for pages whose words say little '
+        '(canvas, icons).',
     inputSchema: {
       'type': 'object',
       'properties': {
@@ -108,6 +110,7 @@ final _actionTools = [
       },
       'required': ['tabId'],
     },
+    files: savedBrowserScreenshots,
     run: (input, call) async {
       final browser = BrowserTools._browser();
       final tabId = input['tabId'] as int;
@@ -117,12 +120,27 @@ final _actionTools = [
           tabId,
           "elements('viewport')",
         ) as List).cast<Map>();
-        return [
-          await BrowserTools.screenshot(browser, tabId, marks: elements),
-          claudeSdkText(elements.map((e) => _elementLine(e.cast())).join('\n')),
+        final shot = await BrowserTools.captureAndSave(
+          browser,
+          tabId,
+          cwd: call.cwd,
+          marks: elements,
+        );
+        final lines = [
+          ?shot.describe(),
+          ...elements.map((e) => _elementLine(e.cast())),
         ];
+        return [shot.block, claudeSdkText(lines.join('\n'))];
       }
-      return [await BrowserTools.screenshot(browser, tabId)];
+      final shot = await BrowserTools.captureAndSave(
+        browser,
+        tabId,
+        cwd: call.cwd,
+      );
+      return [
+        shot.block,
+        if (shot.describe() case final info?) claudeSdkText(info),
+      ];
     },
   ),
   ClaudeSdkTool(
@@ -141,9 +159,10 @@ final _actionTools = [
       },
       'required': ['tabId'],
     },
+    files: savedBrowserScreenshots,
     run: (input, call) => _acting(input, [
       {...input, 'action': 'click'},
-    ]),
+    ], cwd: call.cwd),
   ),
   ClaudeSdkTool(
     name: 'browser_type',
@@ -167,9 +186,10 @@ final _actionTools = [
       },
       'required': ['tabId', 'text'],
     },
+    files: savedBrowserScreenshots,
     run: (input, call) => _acting(input, [
       {...input, 'action': 'type'},
-    ]),
+    ], cwd: call.cwd),
   ),
   ClaudeSdkTool(
     name: 'browser_press',
@@ -187,9 +207,10 @@ final _actionTools = [
       },
       'required': ['tabId', 'key'],
     },
+    files: savedBrowserScreenshots,
     run: (input, call) => _acting(input, [
       {...input, 'action': 'press'},
-    ]),
+    ], cwd: call.cwd),
   ),
   ClaudeSdkTool(
     name: 'browser_scroll',
@@ -273,6 +294,7 @@ final _actionTools = [
       },
       'required': ['tabId'],
     },
+    files: savedBrowserScreenshots,
     run: (input, call) async {
       var steps = input['steps'] as List? ?? const [];
       // Files from the agent's folder, or from beside the steps' file.
@@ -298,7 +320,7 @@ final _actionTools = [
             if (step['files'] case final List files)
               'files': [for (final f in files) _path('$f', folder)],
           },
-      ]);
+      ], cwd: call.cwd);
     },
   ),
 ];
@@ -307,8 +329,9 @@ final _actionTools = [
 /// shows it, if asked); throws, saying as much, at a step that fails.
 Future<Object> _acting(
   Map<String, Object?> input,
-  List<Map<String, Object?>> steps,
-) async {
+  List<Map<String, Object?>> steps, {
+  String? cwd,
+}) async {
   if (steps.isEmpty) throw const BrowserError('No step to do.');
   final browser = BrowserTools._browser();
   final tabId = input['tabId'] as int;
@@ -376,7 +399,9 @@ Future<Object> _acting(
   ].join('\n');
   if (failed != null) throw BrowserError(text);
   if (input['screenshot'] == true) {
-    return [claudeSdkText(text), await BrowserTools.screenshot(browser, tabId)];
+    final shot = await BrowserTools.captureAndSave(browser, tabId, cwd: cwd);
+    final withShot = [text, ?shot.describe()].join('\n');
+    return [claudeSdkText(withShot), shot.block];
   }
   return text;
 }

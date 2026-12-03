@@ -154,17 +154,35 @@ class ColorThemeSettings implements ColorThemeStorage {
   String? get colorThemeData => state.colorThemeData;
 
   static const autoKey = 'window.autoDetectColorScheme';
+  static const preferredLightKey = 'workbench.preferredLightColorTheme';
+  static const preferredDarkKey = 'workbench.preferredDarkColorTheme';
+
+  static String? _trimmed(Object? value) =>
+      value is String && value.trim().isNotEmpty ? value.trim() : null;
+
+  static String _migrated(Object? value, String fallback) {
+    final id = _trimmed(value);
+    return id == null ? fallback : migrateThemeSettingsId(id);
+  }
 
   @override
   bool get autoDetectColorScheme => settings[autoKey] == true;
 
-  ({String setting, bool automatic})? _writing;
+  @override
+  String? get preferredLightColorTheme => _trimmed(settings[preferredLightKey]);
+
+  @override
+  String? get preferredDarkColorTheme => _trimmed(settings[preferredDarkKey]);
+
+  ({String setting, bool automatic, String light, String dark})? _writing;
 
   @override
   Future<void> storeColorTheme({
     required String setting,
     String? data,
     bool autoDetectColorScheme = false,
+    String? preferredLightColorTheme,
+    String? preferredDarkColorTheme,
     bool cacheOnly = false,
   }) async {
     if (cacheOnly) {
@@ -172,14 +190,27 @@ class ColorThemeSettings implements ColorThemeStorage {
         setting: setting,
         data: data,
         autoDetectColorScheme: autoDetectColorScheme,
+        preferredLightColorTheme: preferredLightColorTheme,
+        preferredDarkColorTheme: preferredDarkColorTheme,
         cacheOnly: true,
       );
       return;
     }
-    _writing = (setting: setting, automatic: autoDetectColorScheme);
+    _writing = (
+      setting: setting,
+      automatic: autoDetectColorScheme,
+      light: _migrated(
+        preferredLightColorTheme ?? this.preferredLightColorTheme,
+        ThemeSettingDefaults.colorThemeLight,
+      ),
+      dark: _migrated(
+        preferredDarkColorTheme ?? this.preferredDarkColorTheme,
+        ThemeSettingDefaults.colorThemeDark,
+      ),
+    );
     try {
-      // Both in one read and write, its comments and indentation kept;
-      // Auto leaves the fixed theme as it is.
+      // All color theme keys in one read and write, its comments and
+      // indentation kept; Auto leaves the fixed theme as it is.
       await settings.transform((source) {
         final text = source ?? '';
         final errors = <JsoncParseError>[];
@@ -188,15 +219,23 @@ class ColorThemeSettings implements ColorThemeStorage {
           throw JsoncFileException(settings.path, errors.first.describe(text));
         }
         final values = parsed is Map ? parsed : const {};
-        final current = switch (values[key]) {
-          final String id when id.trim().isNotEmpty => migrateThemeSettingsId(
-            id.trim(),
-          ),
-          _ => ThemeSettingDefaults.colorThemeDark,
-        };
+        final current = _migrated(
+          values[key],
+          ThemeSettingDefaults.colorThemeDark,
+        );
+        final nextLight = _migrated(
+          preferredLightColorTheme ?? values[preferredLightKey],
+          ThemeSettingDefaults.colorThemeLight,
+        );
+        final nextDark = _migrated(
+          preferredDarkColorTheme ?? values[preferredDarkKey],
+          ThemeSettingDefaults.colorThemeDark,
+        );
         _writing = (
           setting: autoDetectColorScheme ? current : setting,
           automatic: autoDetectColorScheme,
+          light: nextLight,
+          dark: nextDark,
         );
         var next = text;
         try {
@@ -204,6 +243,12 @@ class ColorThemeSettings implements ColorThemeStorage {
             if (!autoDetectColorScheme && current != setting) (key, setting),
             if ((values[autoKey] == true) != autoDetectColorScheme)
               (autoKey, autoDetectColorScheme),
+            if (preferredLightColorTheme != null &&
+                (values[preferredLightKey] != nextLight))
+              (preferredLightKey, nextLight),
+            if (preferredDarkColorTheme != null &&
+                (values[preferredDarkKey] != nextDark))
+              (preferredDarkKey, nextDark),
           ]) {
             next = applyJsoncEdits(
               next,
@@ -229,6 +274,8 @@ class ColorThemeSettings implements ColorThemeStorage {
             setting: _writing!.setting,
             data: data,
             autoDetectColorScheme: autoDetectColorScheme,
+            preferredLightColorTheme: preferredLightColorTheme,
+            preferredDarkColorTheme: preferredDarkColorTheme,
           )
           .catchError((Object error) {
             debugPrint('Color theme cache not kept: $error');
@@ -254,14 +301,27 @@ class ColorThemeSettings implements ColorThemeStorage {
       colorThemeSetting ?? ThemeSettingDefaults.colorThemeDark,
     );
     final automatic = autoDetectColorScheme;
-    if (_writing == (setting: id, automatic: automatic)) return;
+    final light = migrateThemeSettingsId(
+      preferredLightColorTheme ?? ThemeSettingDefaults.colorThemeLight,
+    );
+    final dark = migrateThemeSettingsId(
+      preferredDarkColorTheme ?? ThemeSettingDefaults.colorThemeDark,
+    );
+    if (_writing ==
+        (setting: id, automatic: automatic, light: light, dark: dark)) {
+      return;
+    }
     if (id != themes.colorThemeSetting ||
-        automatic != themes.autoDetectColorScheme) {
+        automatic != themes.autoDetectColorScheme ||
+        light != themes.preferredLightColorTheme ||
+        dark != themes.preferredDarkColorTheme) {
       unawaited(
         themes
             .applyColorThemeSettings(
               setting: id,
               autoDetectColorScheme: automatic,
+              preferredLightColorTheme: light,
+              preferredDarkColorTheme: dark,
             )
             .catchError((Object error) {
               debugPrint('Color theme setting not applied: $error');
