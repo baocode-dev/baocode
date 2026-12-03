@@ -36,7 +36,8 @@ import '../antigravity/agy_runtime.dart'
         AgyRuntime,
         agyLocalBrainDir,
         agyLocalQuotaUpdates,
-        isAgySignInRequired;
+        isAgySignInRequired,
+        maskEmail;
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
 import '../kernel_event.dart';
@@ -2985,6 +2986,14 @@ class ClaudeCodeKernel
   List<RateLimitWindow> get accountLimits =>
       _onAgy ? _currentAgyLimits : _limits;
 
+  @override
+  String? get usageAccount {
+    if (!_onAgy) return null;
+    final raw = AgyRuntime.local.signedInAccount?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    return maskEmail(raw);
+  }
+
   // The account's usage, asked for (as `/usage` does): no more than once in
   // [_usageFresh], and one request at a time for all sessions.
   static Future<void>? _fetchingUsage;
@@ -3174,6 +3183,7 @@ class ClaudeCodeKernel
         limits: _onAgy ? _currentAgyLimits : _limits,
         limitsState: _onAgy ? _agyLimitsState : _limitsState,
         limitsOffBy: _onAgy ? null : _limitsOffBy,
+        account: usageAccount,
         cache: switch (_requests[_lastRequest]) {
           final last? when _cachingModels.contains(_lastModel) => PromptCache(
             last: last,

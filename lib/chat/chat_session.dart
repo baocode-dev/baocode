@@ -538,7 +538,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Cost and account limits; null when the kernel does not report them.
   UsageStats? get stats => switch (_kernel) {
     final ReportsUsage kernel =>
-      _transcript.stats ?? UsageStats(limits: kernel.accountLimits),
+      _transcript.stats ??
+          UsageStats(
+            limits: kernel.accountLimits,
+            account: kernel.usageAccount,
+          ),
     _ => null,
   };
 
