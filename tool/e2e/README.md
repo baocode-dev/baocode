@@ -52,3 +52,35 @@ for evidence, and use a new one for each run.
 This driver verifies local macOS navigation. SSH transport and Windows GUI
 coverage require a separately authenticated SSH environment and a Windows
 runner; a local passing run does not imply those environments were exercised.
+
+## Project repository rescan E2E
+
+The real macOS chat side panel and IDE are exercised by
+`repository_rescan_app.dart`, using native Git repositories and the same
+pointer-event driver. Build and run from the repository root:
+
+```sh
+flutter build macos --debug --target tool/e2e/repository_rescan_app.dart
+rescan_out="$(mktemp -d /private/tmp/baocode-repository-rescan.XXXXXX)"
+BAOCODE_E2E_OUT="$rescan_out" \
+  build/macos/Build/Products/Debug/BaoCode.app/Contents/MacOS/BaoCode
+```
+
+Keep the output outside any existing Git worktree, so an ancestor repository
+cannot appear as the opened project's repository. The driver creates isolated
+app data and throwaway repositories, with no model requests or remote Git calls.
+It opens a parent folder containing two existing repositories, then executes
+both `git init` and a real local `git clone` into that folder while the window
+stays open. Ordinary refresh must leave the dropdown at two choices;
+**Rescan Project Repositories** must grow it to four selectable choices. The
+existing selection is preserved, loading disables duplicate scans, new dropdown choices
+are selectable, repeated scans do not duplicate entries, removed repositories
+leave the list, empty projects have a working rescan action, and the IDE can
+also discover a newly added repository. A controlled delay exercises the loading
+state; repository discovery and Git commands themselves use production code.
+
+The driver writes `result.json` and screenshots of the menu, loading state,
+notification, repository dropdown and empty state. It exits 0 only when all
+checks pass without Flutter errors. Inspect the screenshots before treating the
+run as visual validation. This driver covers local macOS; remote transport and
+native Windows UI require separate environments.
