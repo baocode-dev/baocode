@@ -37,7 +37,7 @@ import '../antigravity/agy_runtime.dart'
         agyLocalBrainDir,
         agyLocalQuotaUpdates,
         isAgySignInRequired,
-        maskAgyAccount;
+        maskEmail;
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
 import '../kernel_event.dart';
@@ -2991,7 +2991,7 @@ class ClaudeCodeKernel
     if (!_onAgy) return null;
     final raw = AgyRuntime.local.signedInAccount?.trim();
     if (raw == null || raw.isEmpty) return null;
-    return maskAgyAccount(raw);
+    return maskEmail(raw);
   }
 
   // The account's usage, asked for (as `/usage` does): no more than once in
