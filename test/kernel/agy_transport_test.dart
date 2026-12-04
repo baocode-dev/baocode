@@ -1375,6 +1375,285 @@ void main() {
     transport.close();
   });
 
+  test(r'disable-model-invocation skills stay out of # Skills, appear in / menu with argumentHint, expand on /<name> (including symlinks and $ARGUMENTS), exclude user-invocable: false, yield to agy built-ins, and honor live skillOverrides', () async {
+    // 1. Normal model+user skill (cross-referenced by `implement`).
+    final tddFile = File('${home.path}/.claude/skills/tdd/SKILL.md')
+      ..parent.createSync(recursive: true);
+    tddFile.writeAsStringSync(
+      '---\n'
+      'name: tdd\n'
+      'description: Test-driven development\n'
+      '---\n'
+      'Write a failing test first.\n',
+    );
+
+    // 2. disable-model-invocation: true skill via symlinked directory, without
+    //    $ARGUMENTS placeholder.
+    final libImplement = Directory('${home.path}/skill-lib/implement')
+      ..createSync(recursive: true);
+    File('${libImplement.path}/SKILL.md').writeAsStringSync(
+      '---\n'
+      'name: implement\n'
+      'description: Implement from a spec\n'
+      'argument-hint: <ticket>\n'
+      'disable-model-invocation: true\n'
+      '---\n'
+      'Call the Skill tool with "tdd" and build it.\n',
+    );
+    Link('${home.path}/.claude/skills/implement').createSync(libImplement.path);
+
+    // 3. disable-model-invocation: true skill WITH $ARGUMENTS placeholder.
+    final specFile = File('$cwd/.claude/skills/to-spec/SKILL.md')
+      ..parent.createSync(recursive: true);
+    specFile.writeAsStringSync(
+      '---\n'
+      'name: to-spec\n'
+      'description: Turn notes into a spec\n'
+      'argument-hint: <topic>\n'
+      'disable-model-invocation: true\n'
+      '---\n'
+      'Draft a spec for \$ARGUMENTS now.\n',
+    );
+
+    // 4. user-invocable: false skill (model-only).
+    final shadcnFile = File('${home.path}/.claude/skills/shadcn-vue/SKILL.md')
+      ..parent.createSync(recursive: true);
+    shadcnFile.writeAsStringSync(
+      '---\n'
+      'name: shadcn-vue\n'
+      'description: Vue UI component guidance\n'
+      'user-invocable: false\n'
+      '---\n'
+      'Compose shadcn-vue primitives.\n',
+    );
+
+    // 5. Skill colliding with Antigravity's built-in /grill-me slash command.
+    final grillFile = File('${home.path}/.claude/skills/grill-me/SKILL.md')
+      ..parent.createSync(recursive: true);
+    grillFile.writeAsStringSync(
+      '---\n'
+      'name: grill-me\n'
+      'description: User custom grill skill\n'
+      'disable-model-invocation: true\n'
+      '---\n'
+      'USER_CUSTOM_GRILL_BODY\n',
+    );
+
+    String? appendedPrompt;
+    final receivedPrompts = <List<Map<String, Object?>>>[];
+    final runtime = FakeRuntime(
+      () => FakeAgent((agent, method, params) async {
+        switch (method) {
+          case 'initialize':
+            return {'protocolVersion': 1};
+          case 'session/new':
+            appendedPrompt =
+                ((((params['_meta'] as Map?)?['antigravity']
+                            as Map?)?['systemPrompt']
+                        as Map?)?['append'])
+                    as String?;
+            agent.say('agy-skill-sess', {
+              'sessionUpdate': 'available_commands_update',
+              'availableCommands': [
+                {'name': 'plan', 'description': 'Built-in plan'},
+                {'name': 'grill-me', 'description': 'Built-in grill-me'},
+              ],
+            });
+            return {'sessionId': 'agy-skill-sess'};
+          case 'session/set_config_option':
+            return {};
+          case 'session/prompt':
+            final session = params['sessionId'] as String;
+            final prompt = (params['prompt'] as List)
+                .cast<Map<Object?, Object?>>()
+                .map((b) => b.cast<String, Object?>())
+                .toList();
+            receivedPrompts.add(prompt);
+            agent.say(session, {
+              'sessionUpdate': 'agent_message_chunk',
+              'content': {'type': 'text', 'text': 'ok'},
+            });
+            return {'stopReason': 'end_turn'};
+        }
+        return {};
+      }),
+    );
+
+    final transport = await AgyTransport.start(
+      ClaudeLaunch(cwd: cwd, model: 'gemini-4-neon'),
+      runtime: runtime,
+    );
+    final kernel = Kernel(transport);
+
+    Future<Map<String, Object?>> control(
+      String id,
+      Map<String, Object?> request,
+    ) async {
+      transport.write({
+        'type': 'control_request',
+        'request_id': id,
+        'request': request,
+      });
+      while (!kernel.seen.any(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response'] as Map?)?['request_id'] == id,
+      )) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      return kernel.seen.lastWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response'] as Map?)?['request_id'] == id,
+      );
+    }
+
+    // 1. Initialize command catalog: includes disable-model-invocation skills
+    //    with argumentHint, excludes user-invocable: false, keeps agy built-in
+    //    for colliding grill-me.
+    final initResp = await control('init-skills', {'subtype': 'initialize'});
+    final initCmds =
+        (((initResp['response'] as Map)['response'] as Map)['commands'] as List)
+            .cast<Map>();
+    final initByName = {for (final c in initCmds) c['name']: c};
+    expect(initByName.keys, containsAll(['implement', 'to-spec', 'tdd']));
+    expect(initByName.keys, isNot(contains('shadcn-vue')));
+    expect(initByName['implement']!['argumentHint'], '<ticket>');
+    expect(initByName['implement']!['builtin'], isFalse);
+    expect(initByName['to-spec']!['argumentHint'], '<topic>');
+    expect(initByName['grill-me']!['builtin'], isTrue);
+    expect(
+      initByName['grill-me']!['description'],
+      isNot(contains('User custom grill skill')),
+    );
+
+    // 2. Sending /implement expands the symlinked SKILL.md while keeping it
+    //    filtered out of systemPrompt # Skills (which has the Skill tool note).
+    await kernel.sendContent([
+      {'type': 'text', 'text': '[Image #1]'},
+      {
+        'type': 'image',
+        'source': {'type': 'base64', 'media_type': 'image/png', 'data': 'AAAA'},
+      },
+      {
+        'type': 'text',
+        'text': '<system-reminder>Keep concise</system-reminder>',
+      },
+      {'type': 'text', 'text': '/implement [Image #1] ticket #42'},
+    ], uuid: 'u-implement');
+
+    expect(appendedPrompt, isNotNull);
+    expect(appendedPrompt, contains('- tdd:'));
+    expect(appendedPrompt, contains('- shadcn-vue:'));
+    expect(appendedPrompt, isNot(contains('- implement:')));
+    expect(appendedPrompt, isNot(contains('- to-spec:')));
+    expect(appendedPrompt, contains('Skill tool'));
+
+    final implementPrompt = receivedPrompts[0];
+    expect(implementPrompt[0], {'type': 'text', 'text': '[Image #1]'});
+    expect(implementPrompt[1]['type'], 'image');
+    expect(implementPrompt[2], {
+      'type': 'text',
+      'text': '<system-reminder>Keep concise</system-reminder>',
+    });
+    final expandedImplement = implementPrompt[3]['text']! as String;
+    expect(
+      expandedImplement,
+      contains('<command-name>/implement</command-name>'),
+    );
+    expect(
+      expandedImplement,
+      contains('<command-args>[Image #1] ticket #42</command-args>'),
+    );
+    expect(
+      expandedImplement,
+      contains(
+        'Base directory for this skill: ${home.path}/.claude/skills/implement',
+      ),
+    );
+    expect(
+      expandedImplement,
+      contains('Call the Skill tool with "tdd" and build it.'),
+    );
+    expect(expandedImplement, contains('ARGUMENTS: [Image #1] ticket #42'));
+
+    // Replay emitted to UI stays the original user message, not expanded body.
+    final replayed = kernel.seen.lastWhere(
+      (m) => m['type'] == 'user' && m['uuid'] == 'u-implement',
+    );
+    expect(
+      jsonEncode(replayed['message']),
+      contains('/implement [Image #1] ticket #42'),
+    );
+    expect(
+      jsonEncode(replayed['message']),
+      isNot(contains('Base directory for this skill')),
+    );
+
+    // 3. Skill with $ARGUMENTS substitutes inline without trailing ARGUMENTS.
+    await kernel.send('/to-spec auth flow', uuid: 'u-spec');
+    final specText = receivedPrompts[1].single['text']! as String;
+    expect(specText, contains('<command-name>/to-spec</command-name>'));
+    expect(specText, contains('Draft a spec for auth flow now.'));
+    expect(specText, isNot(contains('ARGUMENTS: auth flow')));
+
+    // 4. user-invocable: false is NOT expanded on /shadcn-vue.
+    await kernel.send('/shadcn-vue button', uuid: 'u-shadcn');
+    expect(receivedPrompts[2], [
+      {'type': 'text', 'text': '/shadcn-vue button'},
+    ]);
+
+    // 5. Antigravity built-in /grill-me is NOT swallowed by user skill of the
+    //    same name: passed through first ahead of trailing reminders.
+    await kernel.sendContent([
+      {
+        'type': 'text',
+        'text': '<system-reminder>Reply suggestions</system-reminder>',
+      },
+      {'type': 'text', 'text': '/grill-me auth architecture'},
+    ], uuid: 'u-grill');
+    expect(receivedPrompts[3], [
+      {'type': 'text', 'text': '/grill-me auth architecture'},
+      {
+        'type': 'text',
+        'text': '\n<system-reminder>Reply suggestions</system-reminder>',
+      },
+    ]);
+
+    // 6. Live apply_flag_settings disables `implement`: removes it from menu
+    //    via commands_changed and prevents expansion.
+    final changesBefore = kernel.seen
+        .where(
+          (m) => m['type'] == 'system' && m['subtype'] == 'commands_changed',
+        )
+        .length;
+    await control('disable-implement', {
+      'subtype': 'apply_flag_settings',
+      'settings': {
+        'skillOverrides': {'implement': 'off'},
+      },
+    });
+    final changesAfter = kernel.seen
+        .where(
+          (m) => m['type'] == 'system' && m['subtype'] == 'commands_changed',
+        )
+        .toList();
+    expect(changesAfter.length, greaterThan(changesBefore));
+    final updatedNames = (changesAfter.last['commands'] as List)
+        .cast<Map>()
+        .map((c) => c['name'])
+        .toSet();
+    expect(updatedNames, isNot(contains('implement')));
+    expect(updatedNames, contains('to-spec'));
+
+    await kernel.send('/implement ticket #99', uuid: 'u-disabled');
+    expect(receivedPrompts[4], [
+      {'type': 'text', 'text': '/implement ticket #99'},
+    ]);
+
+    transport.close();
+  });
+
   test('duringTurn (priority: next) queues while a foreground tool runs, allows cancel, and steers once the tool finishes', () async {
     final firstPrompt = Completer<Object?>();
     final toolFinish = Completer<void>();
