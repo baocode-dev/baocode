@@ -491,6 +491,144 @@ void main() {
       expect(reopened.single.messages, hasLength(1));
     });
 
+    test('summarizeWorkerTranscript includes cache_read_tokens and SwarmWatcher emits incremental worker usage', () async {
+      final tmp = await Directory.systemTemp.createTemp('swarm-usage-');
+      addTearDown(() => tmp.delete(recursive: true));
+      addTearDown(acp.SwarmWatcher.clearDiskCache);
+
+      const swarmId = 'swarm-usage-coord';
+      const backendConv = 'swarm-usage-backend';
+      final swarmDir = Directory(
+        p.join(tmp.path, swarmId, '.system_generated', 'swarm'),
+      )..createSync(recursive: true);
+      final coordLogs = Directory(
+        p.join(tmp.path, swarmId, '.system_generated', 'logs'),
+      )..createSync(recursive: true);
+      final backendLogs = Directory(
+        p.join(tmp.path, backendConv, '.system_generated', 'logs'),
+      )..createSync(recursive: true);
+
+      File(p.join(swarmDir.path, 'members.json')).writeAsStringSync(
+        jsonEncode({
+          'title': 'Usage Swarm',
+          'members': {
+            'coordinator': {
+              'conversation_id': swarmId,
+              'role': 'coordinator',
+              'model': 'gemini-4-neon-high',
+              'phase': 'RUNNING',
+              'wake_mode': 'working',
+              'killed': false,
+            },
+            'backend': {
+              'conversation_id': backendConv,
+              'role': 'worker',
+              'model': 'gemini-4-carbon-medium',
+              'phase': 'RUNNING',
+              'wake_mode': 'working',
+              'killed': false,
+            },
+          },
+        }),
+      );
+      File(p.join(swarmDir.path, 'board.jsonl')).writeAsStringSync(
+        '${jsonEncode({'seq': 1, 'agent': 'coordinator', 'kind': 'brief', 'text': '@backend build backend'})}\n',
+      );
+      // Coordinator transcript must never be emitted via onWorkerUsage.
+      File(p.join(coordLogs.path, 'transcript.jsonl')).writeAsStringSync(
+        '${jsonEncode({'step_index': 1, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'created_at': '2026-12-04T08:00:00Z', 'model': 'gemini-4-neon-high', 'input_tokens': 5000, 'cache_read_tokens': 10000, 'output_tokens': 200, 'content': 'Dispatching.'})}\n',
+      );
+      final backendTranscript = File(
+        p.join(backendLogs.path, 'transcript.jsonl'),
+      );
+      backendTranscript.writeAsStringSync(
+        '${jsonEncode({'step_index': 1, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'created_at': '2026-12-04T08:00:05Z', 'model': 'gemini-4-carbon-medium', 'input_tokens': 2000, 'cache_read_tokens': 30000, 'output_tokens': 150, 'tool_calls': [{'name': 'read_file', 'args': {'Path': '/p/a.dart'}}]})}\n',
+      );
+
+      final summary = summarizeWorkerTranscript(
+        backendTranscript.readAsStringSync(),
+      );
+      expect(summary.totalTokens, 2000 + 30000 + 150);
+      expect(summary.steps.single.cacheReadTokens, 30000);
+
+      final emitted = <SwarmWorkerUsageEvent>[];
+      final snapshots = <SwarmSnapshot>[];
+      final watcher = SwarmWatcher(
+        brainDir: tmp.path,
+        swarmId: swarmId,
+        pollInterval: const Duration(hours: 1),
+        onSnapshot: snapshots.add,
+        onWorkerUsage: emitted.addAll,
+      )..start();
+      addTearDown(watcher.dispose);
+
+      expect(snapshots, hasLength(1));
+      expect(
+        snapshots.single.memberNamed('backend')!.totalTokens,
+        2000 + 30000 + 150,
+      );
+      expect(emitted, hasLength(1));
+      expect(emitted.single.memberName, 'backend');
+      expect(emitted.single.conversationId, backendConv);
+      expect(emitted.single.brief, '@backend build backend');
+      expect(emitted.single.usage.stepIndex, 1);
+      expect(emitted.single.usage.inputTokens, 2000);
+      expect(emitted.single.usage.cacheReadTokens, 30000);
+      expect(emitted.single.usage.outputTokens, 150);
+
+      // Re-polling without new lines or reopening watcher does not re-emit.
+      watcher.checkNow();
+      expect(emitted, hasLength(1));
+
+      // Appending a second step emits only the new step.
+      backendTranscript.writeAsStringSync(
+        '${jsonEncode({'step_index': 3, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'created_at': '2026-12-04T08:00:20Z', 'model': 'gemini-4-carbon-medium', 'input_tokens': 500, 'cache_read_tokens': 32150, 'output_tokens': 80, 'content': 'Done'})}\n',
+        mode: FileMode.append,
+      );
+      watcher.checkNow();
+      expect(emitted, hasLength(2));
+      expect(emitted.last.usage.stepIndex, 3);
+      expect(emitted.last.usage.cacheReadTokens, 32150);
+
+      // Reopening on warm cache does not re-emit already reported steps.
+      watcher.dispose();
+      final reopenedEmitted = <SwarmWorkerUsageEvent>[];
+      final watcher2 = SwarmWatcher(
+        brainDir: tmp.path,
+        swarmId: swarmId,
+        pollInterval: const Duration(hours: 1),
+        onSnapshot: (_) {},
+        onWorkerUsage: reopenedEmitted.addAll,
+      )..start();
+      addTearDown(watcher2.dispose);
+      expect(reopenedEmitted, isEmpty);
+
+      // Simulating a cold process restart (cleared cache) with recordUsageSince
+      // skips historical steps and emits only steps created at/after cutoff.
+      watcher2.dispose();
+      acp.SwarmWatcher.clearDiskCache();
+      final resumedEmitted = <SwarmWorkerUsageEvent>[];
+      final watcher3 = SwarmWatcher(
+        brainDir: tmp.path,
+        swarmId: swarmId,
+        pollInterval: const Duration(hours: 1),
+        recordUsageSince: DateTime.parse('2026-12-04T08:01:00Z'),
+        onSnapshot: (_) {},
+        onWorkerUsage: resumedEmitted.addAll,
+      )..start();
+      addTearDown(watcher3.dispose);
+      expect(resumedEmitted, isEmpty);
+
+      backendTranscript.writeAsStringSync(
+        '${jsonEncode({'step_index': 5, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'created_at': '2026-12-04T08:01:05Z', 'model': 'gemini-4-carbon-medium', 'input_tokens': 300, 'cache_read_tokens': 33000, 'output_tokens': 60, 'content': 'Follow-up done'})}\n',
+        mode: FileMode.append,
+      );
+      watcher3.checkNow();
+      expect(resumedEmitted, hasLength(1));
+      expect(resumedEmitted.single.usage.stepIndex, 5);
+      expect(resumedEmitted.single.usage.cacheReadTokens, 33000);
+    });
+
     test('SwarmWatcher offloads to Isolate.run when rosterNamesChanged resets a non-empty board', () async {
       final tmp = await Directory.systemTemp.createTemp('swarm-roster-iso-');
       addTearDown(() => tmp.delete(recursive: true));

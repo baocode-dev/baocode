@@ -16,6 +16,9 @@ import 'package:baocode/kernel/mock/mock_kernels.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/platform/data_dir.dart';
 import 'package:baocode/swarm/swarm_model.dart';
+import 'package:baocode/swarm/swarm_watcher.dart';
+import 'package:baocode/usage/agy_usage_meter.dart';
+import 'package:baocode/usage/usage_record.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -431,10 +434,18 @@ void main() {
       addTearDown(transport.close);
 
       final transcriptEvents = <Map<String, Object?>>[];
+      final usageEvents = <Map<String, Object?>>[];
+      final taskNotifs = <Map<String, Object?>>[];
       final results = <Map<String, Object?>>[];
       transport.messages.listen((m) {
         if (m['type'] == 'system' && m['subtype'] == 'subagent_transcript') {
           transcriptEvents.add(m);
+        }
+        if (m['type'] == 'system' && m['subtype'] == 'agy_subagent_usage') {
+          usageEvents.add(m);
+        }
+        if (m['type'] == 'system' && m['subtype'] == 'task_notification') {
+          taskNotifs.add(m);
         }
         if (m['type'] == 'result') results.add(m);
       });
@@ -446,6 +457,11 @@ void main() {
           'step_index': 1,
           'type': 'PLANNER_RESPONSE',
           'status': 'DONE',
+          'created_at': '2026-12-04T08:37:43Z',
+          'model': 'gemini-4-hydrogen-medium',
+          'input_tokens': 1500,
+          'cache_read_tokens': 12000,
+          'output_tokens': 250,
           'tool_calls': [
             {
               'name': 'read_file',
@@ -474,10 +490,18 @@ void main() {
       expect(transcriptEvents.single['tool_use_id'], 'toolu_agy_sub_1');
       expect(transcriptEvents.single['steps'], hasLength(1));
       expect(transport.activeSubagentWatchCount, 1);
+      expect(usageEvents, hasLength(1));
+      expect(usageEvents.single['source'], 'subagent');
+      expect(usageEvents.single['conv_id'], convId);
+      expect(usageEvents.single['agent_id'], 'toolu_agy_sub_1');
+      expect(usageEvents.single['model'], 'gemini-4-hydrogen-medium');
+      expect(usageEvents.single['input_tokens'], 1500);
+      expect(usageEvents.single['cache_read_tokens'], 12000);
+      expect(usageEvents.single['output_tokens'], 250);
 
       // Append completion line so summarizeWorkerTranscript reports not working.
       tFile.writeAsStringSync(
-        '${jsonEncode({'step_index': 2, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'tool_calls': const <Object?>[], 'content': 'Subagent done.'})}\n',
+        '${jsonEncode({'step_index': 2, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'created_at': '2026-12-04T08:37:50Z', 'model': 'gemini-4-hydrogen-medium', 'input_tokens': 400, 'cache_read_tokens': 13750, 'output_tokens': 90, 'tool_calls': const <Object?>[], 'content': 'Subagent done.'})}\n',
         mode: FileMode.append,
       );
 
@@ -490,6 +514,14 @@ void main() {
       expect(transcriptEvents, hasLength(2));
       expect(transcriptEvents.last['steps'], hasLength(2));
       expect(transport.activeSubagentWatchCount, 0);
+      expect(usageEvents, hasLength(2));
+      expect(usageEvents.last['step_index'], 2);
+      expect(usageEvents.last['cache_read_tokens'], 13750);
+      expect(taskNotifs, isNotEmpty);
+      expect(
+        (taskNotifs.last['usage'] as Map)['total_tokens'],
+        1500 + 12000 + 250 + 400 + 13750 + 90,
+      );
     });
 
     test(
@@ -1385,6 +1417,155 @@ void main() {
       expect(replayedTerm.output, contains('All builds succeeded'));
       expect(replayedItems.last, isA<AssistantTextItem>());
       expect((replayedItems.last as AssistantTextItem).text, '测试包已经全部出好了。');
+    });
+
+    test('AgyTransport emits swarm worker usage into AgyUsageMeter without duplicating coordinator', () async {
+      SwarmWatcher.clearDiskCache();
+      addTearDown(SwarmWatcher.clearDiskCache);
+
+      const mainSession = 'agy-swarm-e2e-coord';
+      const backendConv = 'agy-swarm-e2e-backend';
+      const frontendConv = 'agy-swarm-e2e-frontend';
+
+      final runtime = _FakeAgyRuntime(
+        () => _FakeAcpAgent((agent, method, params) async {
+          switch (method) {
+            case 'initialize':
+              return {'protocolVersion': 1};
+            case 'session/new':
+              return {'sessionId': mainSession};
+            case 'session/prompt':
+              final swarmDir = Directory(
+                p.join(brainDir, mainSession, '.system_generated', 'swarm'),
+              )..createSync(recursive: true);
+              File(p.join(swarmDir.path, 'members.json')).writeAsStringSync(
+                jsonEncode({
+                  'title': 'E2E Usage Swarm',
+                  'members': {
+                    'coordinator': {
+                      'conversation_id': mainSession,
+                      'role': 'coordinator',
+                      'model': 'gemini-4-neon-high',
+                      'phase': 'RUNNING',
+                      'wake_mode': 'working',
+                      'killed': false,
+                    },
+                    'backend': {
+                      'conversation_id': backendConv,
+                      'role': 'worker',
+                      'model': 'gemini-4-carbon-medium',
+                      'phase': 'RUNNING',
+                      'wake_mode': 'working',
+                      'killed': false,
+                    },
+                    'frontend': {
+                      'conversation_id': frontendConv,
+                      'role': 'worker',
+                      'model': 'gemini-4-hydrogen-medium',
+                      'phase': 'RUNNING',
+                      'wake_mode': 'working',
+                      'killed': false,
+                    },
+                  },
+                }),
+              );
+              File(p.join(swarmDir.path, 'board.jsonl')).writeAsStringSync(
+                '${jsonEncode({'seq': 1, 'agent': 'coordinator', 'kind': 'brief', 'text': '@backend build api'})}\n'
+                '${jsonEncode({'seq': 2, 'agent': 'coordinator', 'kind': 'brief', 'text': '@frontend build ui'})}\n',
+              );
+              _transcriptFile(brainDir, mainSession).writeAsStringSync(
+                '${jsonEncode({'step_index': 1, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'created_at': '2026-12-04T08:30:00Z', 'model': 'gemini-4-neon-high', 'input_tokens': 9999, 'cache_read_tokens': 88888, 'output_tokens': 777, 'content': 'Dispatched.'})}\n',
+              );
+              _transcriptFile(brainDir, backendConv).writeAsStringSync(
+                '${jsonEncode({'step_index': 1, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'created_at': '2026-12-04T08:30:05Z', 'model': 'gemini-4-carbon-medium', 'input_tokens': 4000, 'cache_read_tokens': 60000, 'output_tokens': 500, 'content': 'API ready'})}\n',
+              );
+              _transcriptFile(brainDir, frontendConv).writeAsStringSync(
+                '${jsonEncode({'step_index': 1, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'created_at': '2026-12-04T08:30:06Z', 'model': 'gemini-4-hydrogen-medium', 'input_tokens': 3000, 'cache_read_tokens': 20000, 'output_tokens': 400, 'content': 'UI ready'})}\n',
+              );
+              agent.say(mainSession, {
+                'sessionUpdate': 'agent_message_chunk',
+                'content': {'type': 'text', 'text': 'All done.'},
+              });
+              return {
+                'stopReason': 'end_turn',
+                'usage': {
+                  'inputTokens': 1000,
+                  'cachedReadTokens': 5000,
+                  'outputTokens': 200,
+                },
+              };
+          }
+          return {};
+        }),
+      );
+
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, model: 'gemini-4-neon', effort: 'high'),
+        runtime: runtime,
+        brainDir: brainDir,
+      ) as AgyTransport;
+      addTearDown(transport.close);
+
+      final recorded = <UsageCall>[];
+      String? sessionId;
+      final meter = AgyUsageMeter(
+        record: (call, {trace}) => recorded.add(call),
+        session: () => sessionId,
+        provider: 'agy-1',
+        providerName: 'Antigravity',
+        effort: 'high',
+      );
+      final done = Completer<void>();
+      transport.messages.listen((m) {
+        sessionId ??= m['session_id'] as String?;
+        meter.receive(m);
+        if (m['type'] == 'result' && !done.isCompleted) done.complete();
+      });
+
+      meter.requested();
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-swarm',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': '/swarm build feature'},
+          ],
+        },
+      });
+      await done.future.timeout(const Duration(seconds: 5));
+      await pumpEventQueue();
+
+      final mainCalls = recorded
+          .where((c) => c.requestClass == UsageClass.main)
+          .toList();
+      final workerCalls = recorded
+          .where((c) => c.requestClass == UsageClass.subagent)
+          .toList();
+
+      expect(mainCalls, hasLength(1));
+      expect(mainCalls.single.model, 'gemini-4-neon');
+      expect(
+        (mainCalls.single.input, mainCalls.single.cacheRead, mainCalls.single.output),
+        (1000, 5000, 200),
+      );
+
+      expect(workerCalls, hasLength(2));
+      final byAgent = {for (final c in workerCalls) c.agentType: c};
+      expect(byAgent.keys, containsAll(['backend', 'frontend']));
+      expect(byAgent.containsKey('coordinator'), isFalse);
+
+      final backend = byAgent['backend']!;
+      expect(backend.session, sessionId);
+      expect(backend.agentId, 'swarm-worker:backend');
+      expect(backend.model, 'gemini-4-carbon-medium');
+      expect((backend.input, backend.cacheRead, backend.output), (4000, 60000, 500));
+
+      final frontend = byAgent['frontend']!;
+      expect(frontend.session, sessionId);
+      expect(frontend.agentId, 'swarm-worker:frontend');
+      expect(frontend.model, 'gemini-4-hydrogen-medium');
+      expect((frontend.input, frontend.cacheRead, frontend.output), (3000, 20000, 400));
     });
   });
 }

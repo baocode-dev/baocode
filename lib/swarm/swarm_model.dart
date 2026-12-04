@@ -14,6 +14,7 @@ export 'package:bao_remote/acp.dart'
         SwarmSnapshot,
         SwarmWorkerStep,
         SwarmWorkstream,
+        WorkerUsageEntry,
         buildSwarmSnapshot,
         computeSwarmEdges,
         parseBoardTime,
