@@ -188,23 +188,26 @@ class PromptCommand {
 
   /// [body] with [arguments] put in: `$ARGUMENTS` for all of them, `$1`…
   /// for each; at the end when it names none.
-  String expand(String arguments) {
+  String expand(String arguments, {String sessionId = ''}) {
     var text = body;
     if (plugin case final plugin?) text = plugin.expand(text);
     text = text
         .replaceAll(r'${CLAUDE_SKILL_DIR}', baseDir)
-        .replaceAll(r'${CLAUDE_SESSION_ID}', '');
+        .replaceAll(r'${CLAUDE_SESSION_ID}', sessionId);
     final words = _splitArguments(arguments);
-    final hadPlaceholder =
-        text.contains(r'$ARGUMENTS') || RegExp(r'\$\d').hasMatch(text);
-    text = text.replaceAllMapped(RegExp(r'\$ARGUMENTS\[(\d+)\]'), (m) {
-      final i = int.parse(m[1]!);
-      return i < words.length ? words[i] : '';
-    });
-    text = text.replaceAll(r'$ARGUMENTS', arguments);
-    text = text.replaceAllMapped(RegExp(r'\$(\d+)'), (m) {
-      final i = int.parse(m[1]!) - 1;
-      return i >= 0 && i < words.length ? words[i] : '';
+    final placeholder = RegExp(r'\$ARGUMENTS\[(\d+)\]|\$ARGUMENTS|\$(\d+)');
+    var hadPlaceholder = false;
+    text = text.replaceAllMapped(placeholder, (m) {
+      hadPlaceholder = true;
+      if (m[1] case final indexed?) {
+        final i = int.parse(indexed);
+        return i < words.length ? words[i] : '';
+      }
+      if (m[2] case final positional?) {
+        final i = int.parse(positional) - 1;
+        return i >= 0 && i < words.length ? words[i] : '';
+      }
+      return arguments;
     });
     if (!hadPlaceholder && arguments.trim().isNotEmpty) {
       text = '$text\n\nARGUMENTS: $arguments';
@@ -320,6 +323,7 @@ List<PromptCommand> _commands(String folder, String source, Plugin? plugin) {
         // A command is the user's to run: taken up by the model, its body
         // reads as the user's asking. Only one whose file says so.
         modelInvocable: front.flag('disable-model-invocation') == false,
+        userInvocable: front.flag('user-invocable') ?? true,
         plugin: plugin,
       ),
     );
