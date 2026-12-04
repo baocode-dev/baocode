@@ -650,6 +650,35 @@ void main() {
     expect((toggleOn(), panelView.evaluate().length), (true, 1));
   }, variant: _windows);
 
+  testWidgets(
+    'single-pane side panel visibility is isolated per conversation',
+    (tester) async {
+      final (workspace, _) = await pumpWindowsApp(tester);
+      final panelToggle = find.byType(SidePanelToggle);
+      final panelView = find.byType(AgentSidePanelView);
+      bool toggleOn() =>
+          tester.widget<SidePanelToggle>(panelToggle.first).shown;
+
+      final first = workspace.current!;
+      final second = workspace.threads.firstWhere(
+        (thread) => !identical(thread, first),
+      );
+
+      await tester.tap(panelToggle.first);
+      await tester.pumpAndSettle();
+      expect((toggleOn(), panelView.evaluate().length), (true, 1));
+
+      workspace.select(second);
+      await tester.pumpAndSettle();
+      expect((toggleOn(), panelView.evaluate().length), (false, 0));
+
+      workspace.select(first);
+      await tester.pumpAndSettle();
+      expect((toggleOn(), panelView.evaluate().length), (true, 1));
+    },
+    variant: _windows,
+  );
+
   testWidgets('over the IDE, the IDE\'s layout toggles as on its own title '
       'bar: the side bar\'s after the menus, the panel\'s and the chat\'s on '
       'the right; no editor to open the project in', (tester) async {
