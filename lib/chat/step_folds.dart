@@ -212,11 +212,14 @@ class StepFolds {
           break;
         }
       }
-      final shown = items
-          .sublist(start, answer)
-          .where((item) => item is! ThinkingItem)
-          .length;
-      if (shown < 2) continue;
+      var hasFoldable = false;
+      for (var i = start; i < answer; i++) {
+        if (!standsOutOfWork(items[i])) {
+          hasFoldable = true;
+          break;
+        }
+      }
+      if (!hasFoldable) continue;
       final fold = StepFold(
         StepFoldKind.work,
         start,
