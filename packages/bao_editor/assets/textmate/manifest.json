@@ -870,6 +870,12 @@
       "injectTo": [
         "text.html.vue"
       ]
+    },
+    {
+      "extension": "toml",
+      "language": "toml",
+      "scopeName": "source.toml",
+      "path": "grammars/toml/syntaxes/toml.tmLanguage.json"
     }
   ],
   "languages": [
@@ -2286,6 +2292,26 @@
         ".vue"
       ],
       "configuration": "grammars/vue/languages/vue-language-configuration.json"
+    },
+    {
+      "extension": "toml",
+      "id": "toml",
+      "aliases": [
+        "TOML",
+        "toml"
+      ],
+      "extensions": [
+        ".toml"
+      ],
+      "filenames": [
+        "Cargo.lock",
+        "Gopkg.lock",
+        "Pipfile",
+        "pdm.lock",
+        "poetry.lock",
+        "uv.lock"
+      ],
+      "configuration": "grammars/toml/language-configuration.json"
     }
   ],
   "configurationDefaults": {
