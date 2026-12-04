@@ -29,6 +29,8 @@ flutter:
     - assets/monaco/themes.json
     - assets/monaco/languages/
     - assets/textmate/
+    - assets/textmate/grammars/toml/
+    - assets/textmate/grammars/toml/syntaxes/
     - assets/textmate/grammars/bat/
     - assets/textmate/grammars/bat/syntaxes/
     - assets/textmate/grammars/clojure/
