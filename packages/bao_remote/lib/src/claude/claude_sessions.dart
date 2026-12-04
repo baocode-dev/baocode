@@ -573,9 +573,14 @@ Iterable<String> _toolResults(Map<String, Object?> entry) => [
 void _delete(String id, String config, String temp) {
   List<Directory> dirs(String path) {
     final dir = Directory(path);
-    return dir.existsSync()
-        ? dir.listSync().whereType<Directory>().toList()
-        : [];
+    if (!dir.existsSync()) return const [];
+    try {
+      return dir.listSync().whereType<Directory>().toList();
+    } on FileSystemException {
+      // Unreadable (e.g. another user's `/tmp/claude-<uid>` on a shared host)
+      // or gone meanwhile.
+      return const [];
+    }
   }
 
   final doomed = <FileSystemEntity>[
@@ -591,11 +596,11 @@ void _delete(String id, String config, String temp) {
         for (final project in dirs(user.path)) Directory('${project.path}/$id'),
   ];
   for (final entity in doomed) {
-    if (!entity.existsSync()) continue;
     try {
+      if (!entity.existsSync()) continue;
       entity.deleteSync(recursive: true);
     } on FileSystemException {
-      // Gone meanwhile.
+      // Gone meanwhile or held.
     }
   }
 }

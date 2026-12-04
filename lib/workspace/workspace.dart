@@ -4840,9 +4840,38 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       stopped = thread.session.stopped;
     }
     if ((catalog, id) case (final catalog?, final id?)) {
-      unawaited(stopped.then((_) => catalog.delete(id)).catchError((_) {}));
+      final cwd = thread.record?.cwd ?? project.path;
+      late final Future<void> pending;
+      pending = stopped
+          .then(
+            (_) => switch (catalog) {
+              final DeletesSessionIn scoped => scoped.deleteIn(id, cwd),
+              _ => catalog.delete(id),
+            },
+          )
+          .catchError((Object error) {
+            debugPrint('Session $id not deleted: $error');
+          })
+          .whenComplete(() => _pendingDeletes.remove(pending));
+      _pendingDeletes.add(pending);
+      unawaited(pending);
     }
     return true;
+  }
+
+  final Set<Future<void>> _pendingDeletes = {};
+
+  /// Waits for in-flight session deletions to finish (e.g. remote SSH RPCs)
+  /// before quitting closes SSH connections.
+  Future<void> finishPendingDeletes({
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    if (_pendingDeletes.isEmpty) return;
+    try {
+      await Future.wait([..._pendingDeletes]).timeout(timeout);
+    } on TimeoutException {
+      // Do not stall quit if a remote host is unreachable.
+    }
   }
 
   void _leaveMany(Set<AgentThread> gone) {

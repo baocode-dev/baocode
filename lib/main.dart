@@ -1007,6 +1007,7 @@ class _BaoCodeAppState extends State<BaoCodeApp>
         stopPtyProcesses(),
         ?_settings.link?.stopAdvertising(),
       ]);
+      await _workspace.finishPendingDeletes();
       // The remote hosts' servers end, and all they run with them.
       await SshHosts.instance.closeAll();
       appExit(updating ? 'quit to update' : 'quit');

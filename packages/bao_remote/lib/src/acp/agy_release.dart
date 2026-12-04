@@ -621,10 +621,22 @@ class ManagedAgy {
     if (sessionId.length < 8 || sessionId.contains(RegExp(r'[/\\.]'))) return;
     final data = Directory(p.join(home, 'antigravity-cli'));
     if (!data.existsSync()) return;
-    await for (final entity in data.list(recursive: true, followLinks: false)) {
-      if (!p.basename(entity.path).startsWith(sessionId)) continue;
+    final doomed = <FileSystemEntity>[];
+    try {
+      await for (final entity in data.list(
+        recursive: true,
+        followLinks: false,
+      )) {
+        if (p.basename(entity.path).startsWith(sessionId)) {
+          doomed.add(entity);
+        }
+      }
+    } on FileSystemException {
+      // Gone already or unreadable.
+    }
+    for (final entity in doomed) {
       try {
-        await entity.delete(recursive: true);
+        if (entity.existsSync()) await entity.delete(recursive: true);
       } on FileSystemException {
         // Gone already or held.
       }

@@ -1641,6 +1641,50 @@ void main() {
     );
     expect((store.preferences['sidebar'] as Map)['folders'], isEmpty);
   });
+
+  testWidgets(
+    'delete passes cwd to DeletesSessionIn and finishPendingDeletes awaits it',
+    (tester) async {
+      final gate = Completer<void>();
+      final deleted = <(String, String)>[];
+      final catalog = _ScopedDeletingCatalog(
+        [
+          SessionRecord(
+            id: 'remote-1',
+            title: 'Remote archived',
+            updatedAt: DateTime(2026, 9, 28),
+            cwd: '/tmp/remote-proj',
+            path: 'test/fixtures/claude_code/history.jsonl',
+          ),
+        ],
+        onDeleteIn: (id, cwd) async {
+          await gate.future;
+          deleted.add((id, cwd));
+        },
+      );
+      final workspace = await pumpLoaded(
+        tester,
+        kernel: _deletingClaude(catalog),
+      );
+      final thread = workspace.threads.singleWhere(
+        (t) => t.record?.id == 'remote-1',
+      );
+      workspace.setArchived(thread, true);
+      workspace.deleteArchived();
+
+      var finished = false;
+      final waiting = workspace.finishPendingDeletes().then((_) {
+        finished = true;
+      });
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      expect(finished, isFalse);
+
+      gate.complete();
+      await tester.runAsync(() => waiting);
+      expect(finished, isTrue);
+      expect(deleted, [('remote-1', '/tmp/remote-proj')]);
+    },
+  );
 }
 
 /// [Workspace] as the next run reads it, after a project's last agent was
@@ -1742,6 +1786,19 @@ class _DeletingCatalog implements SessionCatalog {
   @override
   Future<void> delete(String id) async =>
       sessions.removeWhere((session) => session.id == id);
+}
+
+class _ScopedDeletingCatalog extends _DeletingCatalog
+    implements DeletesSessionIn {
+  _ScopedDeletingCatalog(super.sessions, {required this.onDeleteIn});
+
+  final Future<void> Function(String id, String cwd) onDeleteIn;
+
+  @override
+  Future<void> deleteIn(String id, String cwd) async {
+    await onDeleteIn(id, cwd);
+    await super.delete(id);
+  }
 }
 
 KernelDescriptor _deletingClaude(_DeletingCatalog catalog) {

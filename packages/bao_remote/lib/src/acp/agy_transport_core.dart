@@ -210,7 +210,15 @@ class AgyTransportCore {
       for (final project in projects.listSync().whereType<Directory>()) {
         final file = File('${project.path}/$sessionId.jsonl');
         if (!file.existsSync()) continue;
-        for (final line in await file.readAsLines()) {
+        final List<String> lines;
+        try {
+          lines = await file.readAsLines(
+            encoding: const Utf8Codec(allowMalformed: true),
+          );
+        } on FileSystemException {
+          continue;
+        }
+        for (final line in lines) {
           if (!line.contains('"$syncType"')) continue;
           try {
             if (jsonDecode(line) case {

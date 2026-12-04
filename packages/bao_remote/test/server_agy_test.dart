@@ -791,6 +791,44 @@ done
     });
 
     test(
+      'claudeDelete deletes session even with invalid UTF-8 and nested agy brain files',
+      () async {
+        const claudeId = 'claude-session-invalid-utf8';
+        const agyId = '33333333-4444-5555-6666-777777777777';
+        final agyBrain = Directory(
+          p.join(harness.managed.brainDir, agyId, 'nested'),
+        )..createSync(recursive: true);
+        File(p.join(agyBrain.path, 'note.txt')).writeAsStringSync('hi');
+
+        final configDir = await ClaudeEnvironment.configDir();
+        final projectDir = Directory(
+          p.join(configDir, 'projects', 'server-agy-test-utf8'),
+        )..createSync(recursive: true);
+        final sessionFile = File(p.join(projectDir.path, '$claudeId.jsonl'))
+          ..writeAsBytesSync([
+            0xff,
+            0xfe,
+            ...utf8.encode(
+              '\n${jsonEncode({'type': AgyTransportCore.syncType, 'agySessionId': agyId})}\n',
+            ),
+          ]);
+        addTearDown(() {
+          if (sessionFile.existsSync()) sessionFile.deleteSync();
+          if (projectDir.existsSync() && projectDir.listSync().isEmpty) {
+            projectDir.deleteSync();
+          }
+        });
+
+        await harness.client.claudeDelete(claudeId);
+        expect(sessionFile.existsSync(), isFalse);
+        expect(
+          Directory(p.join(harness.managed.brainDir, agyId)).existsSync(),
+          isFalse,
+        );
+      },
+    );
+
+    test(
       'end-to-end baocode_server.dart agy with mock antigravity ACP script',
       () async {
         final (archive, build) = _makeTarGzBuild(
