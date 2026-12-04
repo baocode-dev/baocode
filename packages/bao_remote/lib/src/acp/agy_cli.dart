@@ -40,6 +40,7 @@ class AgyCommandLine {
     String? effort;
     int? autocompact;
     var persist = true;
+    var strictMcpConfig = false;
     final directories = <String>[];
     final flagSettings = <String, Object?>{};
     final sdkServers = <String>[];
@@ -58,10 +59,11 @@ class AgyCommandLine {
             '--include-partial-messages' ||
             '--replay-user-messages' ||
             '--allow-dangerously-skip-permissions' ||
-            '--strict-mcp-config' ||
             '--prompt-suggestions' ||
             '--disable-slash-commands':
           break;
+        case '--strict-mcp-config':
+          strictMcpConfig = true;
         case '--permission-prompt-tool' ||
             '--thinking-display' ||
             '--session-id' ||
@@ -176,6 +178,7 @@ class AgyCommandLine {
             ? null
             : instructionParts.join('\n\n'),
         ownPrompt: systemPrompt != null,
+        strictMcpConfig: strictMcpConfig,
         sdkServers: sdkServers,
         flagSettings: flagSettings,
         baseEnvironment: environment,

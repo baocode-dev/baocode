@@ -12,12 +12,21 @@ export 'src/api/model_client.dart'
     show ApiError, ModelClient, ModelRequest, RetryInfo, requestHints;
 export 'src/cli/agent_cli.dart' show AgentCommandLine, runAgentCommandLine;
 export 'src/config/foreign_brief.dart' show ForeignBrief, foreignAgentBrief;
+export 'src/config/foreign_mcp.dart' show ForeignMcpHost;
 export 'src/config/paths.dart' show AgentPaths;
 export 'src/engine/engine.dart'
     show AgentEngine, BuiltInCommand, builtInCommands, engineVersion;
 export 'src/engine/isolate.dart' show AgentIsolate;
 export 'src/engine/session.dart' show EngineOptions, MissingCredentials;
 export 'src/engine/session_store.dart' show SessionStore, agentVersion;
+export 'src/mcp/mcp_manager.dart'
+    show
+        McpHost,
+        McpManager,
+        McpServer,
+        mcpNormalize,
+        mcpProtocolVersion,
+        mcpToolName;
 export 'src/prompts/system_prompt.dart' show defaultCoreSystemPrompt;
 export 'src/tools/file_index.dart' show FileIndex;
 export 'src/util/processes.dart' show Shell, ShellKind;

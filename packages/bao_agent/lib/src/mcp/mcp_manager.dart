@@ -4,9 +4,9 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../config/extensions.dart';
+import '../config/paths.dart';
 import '../config/settings.dart';
-import '../engine/session.dart';
-import '../hooks/hooks.dart';
 import '../util/cancel.dart';
 import '../util/json.dart';
 import '../util/processes.dart';
@@ -83,17 +83,43 @@ class McpServer {
   };
 }
 
+/// What [McpManager] needs from the session hosting it: its config paths,
+/// settings, workspace folders, plugins, and host callbacks.
+abstract interface class McpHost {
+  AgentPaths get paths;
+  AgentSettings get settings;
+  String get cwd;
+  List<String> get workingDirectories;
+  Map<String, String> get environment;
+  Map<String, String> get commandEnvironment;
+  List<Plugin> get plugins;
+  List<String> get sdkServers;
+  bool get strictMcpConfig;
+  Future<Map<String, Object?>> Function(
+    String subtype,
+    Map<String, Object?> fields,
+  )
+  get hostRequest;
+  Future<bool> elicitationBlocked(String server, Map<String, Object?> payload);
+  void elicitationAnswered(String server, Map<String, Object?> payload);
+}
+
 /// The session's MCP servers: read from where Claude Code keeps them,
 /// connected, their tools offered to the model, and switched off, on and
 /// signed in to as the host asks.
 class McpManager {
-  McpManager(this.session)
+  McpManager(this.host, {this.isDenied})
     : oauth = McpOAuth(
-        storeFile: p.join(session.paths.configDir, '.baocode-mcp-oauth.json'),
-        environment: session.environment,
+        storeFile: p.join(host.paths.configDir, '.baocode-mcp-oauth.json'),
+        environment: host.environment,
       );
 
-  final AgentSession session;
+  final McpHost host;
+
+  /// Optional predicate for servers turned off outside `~/.claude.json` (e.g.
+  /// `permissions.deny` rules from Customize switches): skipped at startup and
+  /// disconnected by [syncDenied].
+  final bool Function(String serverName)? isDenied;
   final McpOAuth oauth;
   final Map<String, McpServer> servers = {};
 
@@ -111,8 +137,8 @@ class McpManager {
   /// `~/.claude.json`, the plugins', the host's.
   Map<String, McpServer> configured() {
     final found = <String, McpServer>{};
-    final claudeJson = AgentSettings.readJson(session.paths.claudeJson);
-    final project = asMap(asMap(claudeJson['projects'])[session.cwd]);
+    final claudeJson = AgentSettings.readJson(host.paths.claudeJson);
+    final project = asMap(asMap(claudeJson['projects'])[host.cwd]);
     void add(String scope, Map<String, Object?> servers) {
       for (final MapEntry(key: name, value: config) in servers.entries) {
         if (config is! Map) continue;
@@ -124,12 +150,12 @@ class McpManager {
       }
     }
 
-    if (session.options.strictMcpConfig) {
+    if (host.strictMcpConfig) {
       add(
         'flag',
-        asMap(session.settings.layer(SettingsSource.flag)['mcpServers']),
+        asMap(host.settings.layer(SettingsSource.flag)['mcpServers']),
       );
-      for (final name in session.sdkServers) {
+      for (final name in host.sdkServers) {
         found[name] = McpServer(
           name: name,
           scope: 'sdk',
@@ -139,27 +165,24 @@ class McpManager {
       return found;
     }
     add('user', asMap(claudeJson['mcpServers']));
-    final mcpJson = AgentSettings.readJson(p.join(session.cwd, '.mcp.json'));
+    final mcpJson = AgentSettings.readJson(p.join(host.cwd, '.mcp.json'));
     final rejected = {
       ...asList(project['disabledMcpjsonServers']).whereType<String>(),
-      ...asList(session.settings['disabledMcpjsonServers']).whereType<String>(),
+      ...asList(host.settings['disabledMcpjsonServers']).whereType<String>(),
     };
     add('project', {
       for (final MapEntry(:key, :value) in asMap(mcpJson['mcpServers']).entries)
         if (!rejected.contains(key)) key: value,
     });
     add('local', asMap(project['mcpServers']));
-    add(
-      'flag',
-      asMap(session.settings.layer(SettingsSource.flag)['mcpServers']),
-    );
-    for (final plugin in session.plugins) {
+    add('flag', asMap(host.settings.layer(SettingsSource.flag)['mcpServers']));
+    for (final plugin in host.plugins) {
       add('plugin', {
         for (final MapEntry(:key, :value) in plugin.mcpServers.entries)
           'plugin:${plugin.name}:$key': value,
       });
     }
-    for (final name in session.sdkServers) {
+    for (final name in host.sdkServers) {
       found[name] = McpServer(
         name: name,
         scope: 'sdk',
@@ -170,10 +193,13 @@ class McpManager {
   }
 
   Set<String> get _disabled {
-    final claudeJson = AgentSettings.readJson(session.paths.claudeJson);
-    final project = asMap(asMap(claudeJson['projects'])[session.cwd]);
+    final claudeJson = AgentSettings.readJson(host.paths.claudeJson);
+    final project = asMap(asMap(claudeJson['projects'])[host.cwd]);
     return {...asList(project['disabledMcpServers']).whereType<String>()};
   }
+
+  bool _isOff(String name, Set<String> disabled) =>
+      disabled.contains(name) || (isDenied?.call(name) ?? false);
 
   /// Connects every server set up, at once; returns when each has
   /// connected or failed.
@@ -181,7 +207,7 @@ class McpManager {
     final disabled = _disabled;
     for (final server in configured().values) {
       servers[server.name] = server;
-      if (disabled.contains(server.name)) server.status = 'disabled';
+      if (_isOff(server.name, disabled)) server.status = 'disabled';
     }
     await Future.wait([
       for (final server in servers.values)
@@ -199,12 +225,43 @@ class McpManager {
     ];
     for (final server in added) {
       servers[server.name] = server;
-      if (disabled.contains(server.name)) server.status = 'disabled';
+      if (_isOff(server.name, disabled)) server.status = 'disabled';
     }
     await Future.wait([
       for (final server in added)
         if (server.status != 'disabled') connect(server),
     ]);
+  }
+
+  /// Reconciles live server connections with [isDenied]: disconnects servers
+  /// newly turned off and reconnects those turned back on (unless disabled in
+  /// `~/.claude.json`).
+  Future<void> syncDenied() async {
+    if (isDenied == null) return;
+    final disabled = _disabled;
+    final toDisconnect = <McpServer>[];
+    final toConnect = <McpServer>[];
+    for (final server in servers.values) {
+      final off = _isOff(server.name, disabled);
+      if (off && server.status != 'disabled') {
+        toDisconnect.add(server);
+      } else if (!off && server.status == 'disabled') {
+        toConnect.add(server);
+      }
+    }
+    var changed = false;
+    for (final server in toDisconnect) {
+      await _disconnect(server);
+      server
+        ..status = 'disabled'
+        ..error = null;
+      changed = true;
+    }
+    if (toConnect.isNotEmpty) {
+      await Future.wait([for (final server in toConnect) connect(server)]);
+      changed = true;
+    }
+    if (changed) onToolsChanged?.call();
   }
 
   /// Connects [server] (again).
@@ -213,7 +270,7 @@ class McpManager {
     server
       ..status = 'pending'
       ..error = null;
-    final env = session.environment;
+    final env = host.environment;
     try {
       final transport = server.transport = _transport(server);
       final peer = server.peer = JsonRpcPeer(transport.send);
@@ -270,7 +327,7 @@ class McpManager {
 
   McpTransport _transport(McpServer server) {
     final config = server.config;
-    final env = session.environment;
+    final env = host.environment;
     Map<String, String> strings(Object? map) => {
       for (final MapEntry(:key, :value) in asMap(map).entries)
         if (value != null) key: expandEnv('$value', env),
@@ -279,7 +336,7 @@ class McpManager {
       case 'sdk':
         return SdkTransport(
           asString(config['name']) ?? server.name,
-          session.hostRequest,
+          host.hostRequest,
         );
       case 'http' || 'streamable-http':
         final url = server.urlIn(env)!;
@@ -306,10 +363,10 @@ class McpManager {
             for (final arg in asList(config['args'])) expandEnv('$arg', env),
           ],
           environment: caseFoldedEnvironment({
-            ...session.commandEnvironment,
+            ...host.commandEnvironment,
             ...strings(config['env']),
           }),
-          workingDirectory: session.cwd,
+          workingDirectory: host.cwd,
         );
     }
   }
@@ -326,7 +383,7 @@ class McpManager {
 
   Future<void> _list(McpServer server) async {
     final peer = server.peer!;
-    final timeout = _timeout(session.environment, 'MCP_TIMEOUT', 30000);
+    final timeout = _timeout(host.environment, 'MCP_TIMEOUT', 30000);
     Future<List<Map<String, Object?>>> all(String method, String key) async {
       final out = <Map<String, Object?>>[];
       String? cursor;
@@ -371,7 +428,7 @@ class McpManager {
       case 'roots/list':
         return {
           'roots': [
-            for (final dir in session.workingDirectories)
+            for (final dir in host.workingDirectories)
               {'uri': Uri.directory(dir).toString(), 'name': p.basename(dir)},
           ],
         };
@@ -383,15 +440,10 @@ class McpManager {
           'requested_schema': ?params['requestedSchema'],
           'url': ?params['url'],
         };
-        if (session.hooks.has(HookEvent.elicitation)) {
-          final hook = await session.hooks.run(
-            HookEvent.elicitation,
-            asked,
-            query: server.name,
-          );
-          if (hook.blocked) return {'action': 'decline'};
+        if (await host.elicitationBlocked(server.name, asked)) {
+          return {'action': 'decline'};
         }
-        final answer = await session.hostRequest('elicitation', {
+        final answer = await host.hostRequest('elicitation', {
           'mcp_server_name': server.name,
           'message': params['message'],
           'mode': params['mode'] ?? (params['url'] != null ? 'url' : 'form'),
@@ -399,11 +451,11 @@ class McpManager {
           'url': ?params['url'],
           'elicitation_id': ?params['elicitationId'],
         });
-        session.hooks.notify(HookEvent.elicitationResult, {
+        host.elicitationAnswered(server.name, {
           'mcp_server_name': server.name,
           'action': answer['action'] ?? 'cancel',
           'content': ?answer['content'],
-        }, query: server.name);
+        });
         return {
           'action': answer['action'] ?? 'cancel',
           if (answer['content'] != null) 'content': answer['content'],
@@ -451,19 +503,19 @@ class McpManager {
   Future<void> toggle(String name, bool enabled) async {
     final server = servers[name];
     if (server == null) throw StateError('No MCP server named $name');
-    AgentSettings.editJson(session.paths.claudeJson, (json) {
+    AgentSettings.editJson(host.paths.claudeJson, (json) {
       final projects = {...asMap(json['projects'])};
-      final project = {...asMap(projects[session.cwd])};
+      final project = {...asMap(projects[host.cwd])};
       final disabled = [
         ...asList(project['disabledMcpServers']).whereType<String>(),
       ];
       disabled.remove(name);
       if (!enabled) disabled.add(name);
       project['disabledMcpServers'] = disabled;
-      projects[session.cwd] = project;
+      projects[host.cwd] = project;
       json['projects'] = projects;
     });
-    if (enabled) {
+    if (enabled && !(isDenied?.call(name) ?? false)) {
       await connect(server);
     } else {
       await _disconnect(server);
@@ -484,7 +536,7 @@ class McpManager {
   /// when it needs no sign-in.
   Future<Uri?> authenticate(String name) async {
     final server = servers[name];
-    final url = server?.urlIn(session.environment);
+    final url = server?.urlIn(host.environment);
     if (server == null || url == null) return null;
     return oauth.begin(
       name,
@@ -516,7 +568,7 @@ class McpManager {
           'arguments': arguments,
           if (toolUseId != null) '_meta': {'claudecode/toolUseId': toolUseId},
         },
-        _timeout(session.environment, 'MCP_TOOL_TIMEOUT', 100000000),
+        _timeout(host.environment, 'MCP_TOOL_TIMEOUT', 100000000),
         cancel,
       );
     } on McpUnauthorized catch (error) {
