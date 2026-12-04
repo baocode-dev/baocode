@@ -40,6 +40,7 @@ class ChatTerminals extends ChangeNotifier {
   ChatTerminals(
     this.backend, {
     required this.rootOf,
+    this.conversationOf,
     this.backendFor,
     this.pathOf,
     this.foldersOf,
@@ -62,6 +63,12 @@ class ChatTerminals extends ChangeNotifier {
   /// The project the window's commands act on: the focused agent's; none
   /// without one.
   final String? Function() rootOf;
+
+  /// The focused conversation: its terminal panel's visibility is its own,
+  /// while the project's terminals are shared.
+  final Object? Function()? conversationOf;
+
+  Object? get conversation => conversationOf?.call();
 
   /// Each project's terminals: the panel's under its conversation, and its
   /// side panel's terminal page's.
@@ -86,20 +93,38 @@ class ChatTerminals extends ChangeNotifier {
   /// first shows there.
   TerminalService? get current => serviceOf(root);
 
-  /// The projects whose panel is open.
-  final Set<String> _shown = {};
+  /// Which conversations have their panel open, and for which project
+  /// generation (incremented when a project's last terminal closes).
+  final Expando<({String root, int gen})> _shown = Expando();
+  final Map<String, int> _generations = {};
 
-  /// Whether [root]'s panel shows: opened, and it has terminals. Open, it
-  /// shows again for a project that has (none are made for one that has
-  /// not, the agents gone through).
-  bool shownFor(String root) =>
-      _shown.contains(root) && (serviceOf(root)?.instances.isNotEmpty ?? false);
+  /// Fallback when no conversation is supplied (e.g. standalone unit tests).
+  final Set<String> _shownRoots = {};
 
-  /// Whether [root]'s panel, the focused project's, shows.
+  /// Whether [root]'s panel shows for [conversation]: opened there, and
+  /// [root] has terminals.
+  bool shownFor(String root, {Object? conversation}) {
+    if (!(serviceOf(root)?.instances.isNotEmpty ?? false)) return false;
+    if (conversation == null) return _shownRoots.contains(root);
+    final entry = _shown[conversation];
+    return entry != null &&
+        entry.root == root &&
+        entry.gen == (_generations[root] ?? 0);
+  }
+
+  /// Whether [root]'s panel, the focused conversation's, shows.
   bool get shown => switch (root) {
-    final root? => shownFor(root),
+    final root? => shownFor(root, conversation: conversation),
     null => false,
   };
+
+  /// [to] keeps [from]'s panel visibility when a conversation is reloaded.
+  void carryOver(Object from, Object to) {
+    if (_shown[from] case final entry?) {
+      _shown[to] = entry;
+      notifyListeners();
+    }
+  }
 
   /// Each project's panel as dragged; null: a third of the room, as the
   /// IDE's panel opens.
@@ -153,37 +178,54 @@ class ChatTerminals extends ChangeNotifier {
   }
 
   void _changed(String root, TerminalService service) {
-    if (_shown.contains(root) && service.instances.isEmpty) {
-      _shown.remove(root);
+    if (service.instances.isEmpty) {
+      final wasShown = shownFor(root, conversation: conversation);
+      _generations[root] = (_generations[root] ?? 0) + 1;
+      _shownRoots.remove(root);
       notifyListeners();
       // Only the focused project's, whose terminal may have had the
       // keyboard: another's closing leaves the chat where it is.
-      if (root == this.root) onLastClosed?.call();
+      if (wasShown && root == this.root) onLastClosed?.call();
       return;
     }
     notifyListeners();
   }
 
-  /// [root]'s panel (the focused project's), with a terminal made if there
-  /// is none, the active one focused.
-  void show({String? root}) {
+  void _markShown(String root, Object? conversation) {
+    if (conversation == null) {
+      _shownRoots.add(root);
+    } else {
+      _shown[conversation] = (root: root, gen: _generations[root] ?? 0);
+    }
+  }
+
+  /// [root]'s panel (the focused conversation's), with a terminal made if
+  /// there is none, the active one focused.
+  void show({String? root, Object? conversation}) {
     final target = root ?? this.root;
     if (target == null) return;
     final service = _serviceOf(target);
-    _shown.add(target);
+    _markShown(target, conversation ?? this.conversation);
     _shownTasks.remove(target);
     hosts.claim(service.ensureTerminal(), service);
     notifyListeners();
     _focusSoon(service);
   }
 
-  /// Hides [root]'s panel (the focused project's); true if a terminal of it
-  /// had the keyboard.
-  bool hide({String? root}) {
+  /// Hides [root]'s panel (the focused conversation's); true if a terminal
+  /// of it had the keyboard.
+  bool hide({String? root, Object? conversation}) {
     final target = root ?? this.root;
-    if (target == null || !_shown.contains(target)) return false;
+    final targetConversation = conversation ?? this.conversation;
+    if (target == null || !shownFor(target, conversation: targetConversation)) {
+      return false;
+    }
     final hadFocus = serviceOf(target)?.active?.focusNode.hasFocus ?? false;
-    _shown.remove(target);
+    if (targetConversation == null) {
+      _shownRoots.remove(target);
+    } else {
+      _shown[targetConversation] = null;
+    }
     notifyListeners();
     return hadFocus;
   }
@@ -195,12 +237,13 @@ class ChatTerminals extends ChangeNotifier {
     TerminalProfile? profile,
     String? root,
     String? cwd,
+    Object? conversation,
   }) {
     final target = root ?? this.root;
     if (target == null) return null;
     final service = _serviceOf(target);
     final terminal = service.create(profile: profile, cwd: cwd);
-    _shown.add(target);
+    _markShown(target, conversation ?? this.conversation);
     _shownTasks.remove(target);
     hosts.claim(terminal, service);
     notifyListeners();
@@ -270,6 +313,8 @@ class ChatTerminalArea extends StatefulWidget {
     required this.terminals,
     required this.root,
     required this.child,
+    this.conversation,
+    this.conversations = const [],
     this.below,
     this.tasks,
     this.files,
@@ -277,6 +322,12 @@ class ChatTerminalArea extends StatefulWidget {
   });
 
   final ChatTerminals terminals;
+
+  /// The conversation whose terminal toggle this area represents.
+  final Object? conversation;
+
+  /// Conversations in the same grid sharing this host panel (same project).
+  final List<Object> conversations;
 
   /// The conversation's row under its card (its branch): under the
   /// panel's card while that shows, at the window's foot.
@@ -318,7 +369,11 @@ class _ChatTerminalAreaState extends State<ChatTerminalArea> {
     builder: (context, _) => LayoutBuilder(
       builder: (context, constraints) {
         final service = _terminals.serviceOf(_root);
-        final shown = _terminals.shownFor(_root);
+        final shown = widget.conversations.isNotEmpty
+            ? widget.conversations.any(
+                (c) => _terminals.shownFor(_root, conversation: c),
+              )
+            : _terminals.shownFor(_root, conversation: widget.conversation);
         final foot = widget.below == null ? 0.0 : Islands.belowHeight;
         final room = constraints.maxHeight - ChatTerminalArea.sashHeight - foot;
         final rows = IdeRows.fit(
@@ -355,6 +410,8 @@ class _ChatTerminalAreaState extends State<ChatTerminalArea> {
                       terminals: _terminals,
                       root: _root,
                       service: service,
+                      conversation: widget.conversation,
+                      onHide: _hide,
                       tasks: widget.tasks,
                       files: widget.files,
                       onOpenLink: widget.onOpenLink,
@@ -414,7 +471,7 @@ class _ChatTerminalAreaState extends State<ChatTerminalArea> {
           // Snapped shut: it opens again as high as it was.
           _terminals.setHeight(_root, start.rows.panel);
           _endDrag();
-          _terminals.hide(root: _root);
+          _hide();
         }
       },
       onVerticalDragEnd: (_) => _endDrag(),
@@ -424,6 +481,16 @@ class _ChatTerminalAreaState extends State<ChatTerminalArea> {
       child: Islands.sashLine(dragging: _dragging, axis: Axis.vertical),
     ),
   );
+
+  void _hide() {
+    if (widget.conversations.isNotEmpty) {
+      for (final c in widget.conversations) {
+        _terminals.hide(root: _root, conversation: c);
+      }
+      return;
+    }
+    _terminals.hide(root: _root, conversation: widget.conversation);
+  }
 
   void _endDrag() {
     if (!mounted) return;
@@ -442,6 +509,8 @@ class _ChatTerminalPanel extends StatelessWidget {
     required this.terminals,
     required this.root,
     required this.service,
+    required this.onHide,
+    this.conversation,
     this.tasks,
     this.files,
     this.onOpenLink,
@@ -454,6 +523,8 @@ class _ChatTerminalPanel extends StatelessWidget {
   final String root;
 
   final TerminalService service;
+  final Object? conversation;
+  final VoidCallback onHide;
   final TerminalTasks? tasks;
   final IdeFileService? files;
   final ValueChanged<TerminalLink>? onOpenLink;
@@ -479,9 +550,14 @@ class _ChatTerminalPanel extends StatelessWidget {
         terminals.showTask(root, task);
       }
     },
-    onNew: ({cwd}) => terminals.create(root: root, cwd: cwd),
-    onNewWithProfile: (profile, {cwd}) =>
-        terminals.create(profile: profile, root: root, cwd: cwd),
+    onNew: ({cwd}) =>
+        terminals.create(root: root, cwd: cwd, conversation: conversation),
+    onNewWithProfile: (profile, {cwd}) => terminals.create(
+      profile: profile,
+      root: root,
+      cwd: cwd,
+      conversation: conversation,
+    ),
     folders: terminals.foldersOf?.call(root) ?? const [],
     tasks: tasks,
     files: files,
@@ -493,7 +569,7 @@ class _ChatTerminalPanel extends StatelessWidget {
         context.l10n.chatTerminalHide,
         toggleTerminalCommand,
       ),
-      onPressed: () => terminals.hide(root: root),
+      onPressed: onHide,
     ),
   );
 }

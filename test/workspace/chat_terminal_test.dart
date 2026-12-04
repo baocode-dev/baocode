@@ -264,6 +264,51 @@ void main() {
     expect(ptys, hasLength(2));
   }, variant: _mac);
 
+  testWidgets('conversations in the same project keep terminal visibility '
+      'isolated while sharing the project terminals', (tester) async {
+    final ptys = <FakePty>[];
+    final workspace = await _pumpApp(
+      tester,
+      terminalBackend: fakeTerminalBackend(ptys),
+    );
+    final first = workspace.current!;
+    final sameProject = workspace.threads.firstWhere(
+      (thread) => thread.project == first.project && !identical(thread, first),
+    );
+
+    await tester.tap(_toggle);
+    await _settle(tester);
+    expect(_panel, findsOneWidget);
+    expect(_toggleShown(tester), isTrue);
+    expect(ptys, hasLength(1));
+
+    // Switching to another conversation in the same project hides the panel
+    // without killing the shared terminal.
+    workspace.select(sameProject);
+    await _settle(tester);
+    expect(_panel, findsNothing);
+    expect(_toggleShown(tester), isFalse);
+    expect(ptys.single.kills, isEmpty);
+
+    // Opening it in the second conversation reuses the project's terminal.
+    await tester.tap(_toggle);
+    await _settle(tester);
+    expect(_panel, findsOneWidget);
+    expect(ptys, hasLength(1));
+
+    // Hiding it in the first leaves the second open.
+    workspace.select(first);
+    await _settle(tester);
+    expect(_panel, findsOneWidget);
+    await tester.tap(_toggle);
+    await _settle(tester);
+    expect(_panel, findsNothing);
+
+    workspace.select(sameProject);
+    await _settle(tester);
+    expect(_panel, findsOneWidget);
+  }, variant: _mac);
+
   testWidgets('each pane has its project\'s terminal under it, in its '
       'width, its own button its own: both showing at once', (tester) async {
     final ptys = <FakePty>[];
