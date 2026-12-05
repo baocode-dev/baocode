@@ -127,6 +127,7 @@ class AgyTransport implements ClaudeCodeTransport {
         ownPrompt: launch.ownPrompt,
         approvesAll: launch.approvesAll,
         sdkServers: launch.sdkServers,
+        strictMcpConfig: launch.tools != null && !launch.userServers,
         flagSettings: launch.settings,
         brainDir: resolvedBrainDir,
         appendedSystemPrompt: ClaudeLaunch.appendedSystemPrompt,

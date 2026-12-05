@@ -32,6 +32,7 @@ class AgyMcpBridge implements McpHost {
     settings = AgentSettings(paths: paths, cwd: this.cwd, flag: flagSettings);
     plugins = loadPlugins(paths, settings);
     manager = McpManager(this)..onToolsChanged = () => onChanged?.call();
+    _syncDenyRules();
   }
 
   @override
@@ -94,6 +95,8 @@ class AgyMcpBridge implements McpHost {
   final Map<String, McpEndpoint> _endpoints = {};
   final Map<String, String> _keys = {};
   int _nextKey = 0;
+  final Set<String> _deniedServers = {};
+  final Map<String, Set<String>> _deniedTools = {};
   String? _exposedSignature;
 
   List<String> get allServerNames => [..._sdkServers, ...manager.servers.keys];
@@ -107,9 +110,62 @@ class AgyMcpBridge implements McpHost {
     return _ready!;
   }
 
+  void applyFlagSettings(Map<String, Object?> flagSettings) {
+    settings.applyFlag(flagSettings);
+    _environment = null;
+    _commandEnvironment = null;
+    _syncDenyRules();
+  }
+
+  static ({String server, String? tool})? _parseMcpRule(Object? raw) {
+    if (raw is! String || !raw.startsWith('mcp__')) return null;
+    final rest = raw.substring(5);
+    final sep = rest.indexOf('__');
+    if (sep < 0) return rest.isEmpty ? null : (server: rest, tool: null);
+    final server = rest.substring(0, sep);
+    final tool = rest.substring(sep + 2);
+    return server.isEmpty || tool.isEmpty ? null : (server: server, tool: tool);
+  }
+
+  void _syncDenyRules() {
+    _deniedServers.clear();
+    _deniedTools.clear();
+    final permissions = settings.layer(SettingsSource.flag)['permissions'];
+    if (permissions is! Map || permissions['deny'] is! List) return;
+    for (final raw in permissions['deny'] as List) {
+      switch (_parseMcpRule(raw)) {
+        case (:final server, tool: null):
+          _deniedServers.add(server);
+        case (:final server, tool: final tool?):
+          _deniedTools.putIfAbsent(server, () => {}).add(tool);
+        case null:
+      }
+    }
+  }
+
+  bool isServerDenied(String serverName) =>
+      _deniedServers.contains(mcpNormalize(serverName));
+
+  bool isToolDenied(String serverName, String toolName) {
+    final norm = mcpNormalize(serverName);
+    return _deniedServers.contains(norm) ||
+        (_deniedTools[norm]?.contains(mcpNormalize(toolName)) ?? false);
+  }
+
+  bool isToolNameDenied(String? fullToolName) =>
+      switch (_parseMcpRule(fullToolName)) {
+        (:final server, :final tool) =>
+          _deniedServers.contains(server) ||
+              (tool != null && (_deniedTools[server]?.contains(tool) ?? false)),
+        null => false,
+      };
+
   List<McpServer> _exposedExternal() => [
     for (final s in manager.servers.values)
-      if (s.connected && !_sdkServers.contains(s.name)) s,
+      if (s.connected &&
+          !_sdkServers.contains(s.name) &&
+          !isServerDenied(s.name))
+        s,
   ];
 
   String _signature() => jsonEncode([
@@ -118,7 +174,10 @@ class AgyMcpBridge implements McpHost {
       for (final s in _exposedExternal())
         [
           s.name,
-          [for (final t in s.tools) t['name']],
+          [
+            for (final t in s.tools)
+              if (!isToolDenied(s.name, '${t['name'] ?? ''}')) t['name'],
+          ],
         ],
     ],
   ]);
@@ -210,9 +269,26 @@ class AgyMcpBridge implements McpHost {
         case 'ping':
           return ok(const <String, Object?>{});
         case 'tools/list':
-          return ok({'tools': server.tools});
+          return ok({
+            'tools': [
+              for (final t in server.tools)
+                if (!isToolDenied(server.name, '${t['name'] ?? ''}')) t,
+            ],
+          });
         case 'tools/call':
           final toolName = '${params['name'] ?? ''}';
+          if (isToolDenied(server.name, toolName)) {
+            return ok({
+              'content': [
+                {
+                  'type': 'text',
+                  'text':
+                      'MCP tool "$toolName" on "${server.name}" is disabled.',
+                },
+              ],
+              'isError': true,
+            });
+          }
           final args =
               (params['arguments'] as Map?)?.cast<String, Object?>() ??
               const <String, Object?>{};
@@ -259,6 +335,15 @@ class AgyMcpBridge implements McpHost {
   Future<Map<String, Object?>> mcpStatus() async {
     await ensureStarted();
     return statusSnapshot();
+  }
+
+  Future<void> reload() async {
+    await ensureStarted();
+    settings.reload();
+    plugins = loadPlugins(paths, settings);
+    _environment = null;
+    _commandEnvironment = null;
+    await manager.connectNew();
   }
 
   Future<void> close() async {

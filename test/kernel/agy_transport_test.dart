@@ -4157,6 +4157,111 @@ void main() {
       expect(sw2, hasLength(1));
       expect(sw2.single['account'], 'bo***es@gmail.com');
     });
+
+    test('AgyTransport exposes project .mcp.json servers and honors strict userServers: false', () async {
+      final overrides = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() => HttpOverrides.global = overrides);
+
+      final http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => http.close(force: true));
+      http.listen((request) async {
+        final response = request.response;
+        if (request.method != 'POST') {
+          response.statusCode = 200;
+          await response.close();
+          return;
+        }
+        final msg = (jsonDecode(await utf8.decoder.bind(request).join()) as Map)
+            .cast<String, Object?>();
+        final id = msg['id'];
+        if (id == null) {
+          response.statusCode = 202;
+          await response.close();
+          return;
+        }
+        response.headers.contentType = ContentType.json;
+        response.write(
+          jsonEncode({
+            'jsonrpc': '2.0',
+            'id': id,
+            'result': switch (msg['method']) {
+              'initialize' => {
+                'protocolVersion': '2025-06-18',
+                'capabilities': {'tools': {}},
+                'serverInfo': {'name': 'blender', 'version': '1.0.0'},
+              },
+              'tools/list' => {
+                'tools': [
+                  {
+                    'name': 'get_scene_info',
+                    'inputSchema': {'type': 'object'},
+                  },
+                ],
+              },
+              _ => const <String, Object?>{},
+            },
+          }),
+        );
+        await response.close();
+      });
+
+      File('$cwd/.mcp.json').writeAsStringSync(
+        jsonEncode({
+          'mcpServers': {
+            'blender': {
+              'type': 'http',
+              'url': 'http://127.0.0.1:${http.port}/mcp',
+            },
+          },
+        }),
+      );
+
+      final normalRuntime = FakeRuntime(() => FakeAgent(agentSaying('ok')));
+      final normal = await AgyTransport.start(
+        ClaudeLaunch(
+          cwd: cwd,
+          model: 'gemini-4-hydrogen',
+          sdkServers: const ['baocode'],
+          agy: true,
+        ),
+        runtime: normalRuntime,
+      );
+      addTearDown(normal.close);
+      final normalKernel = Kernel(normal);
+      await normalKernel.send('hello');
+      final createdNormal = normalRuntime.started.single.requests.firstWhere(
+        (r) => r.$1 == 'session/new',
+      );
+      expect(
+        (createdNormal.$2['mcpServers'] as List).map((s) => (s as Map)['name']),
+        containsAll(['baocode', 'blender']),
+      );
+
+      // Restricted launch (tools != null && !userServers) excludes external MCPs.
+      final strictRuntime = FakeRuntime(() => FakeAgent(agentSaying('ok')));
+      final strict = await AgyTransport.start(
+        ClaudeLaunch(
+          cwd: cwd,
+          model: 'gemini-4-hydrogen',
+          sdkServers: const ['baocode'],
+          tools: const [],
+          userServers: false,
+          agy: true,
+        ),
+        runtime: strictRuntime,
+      );
+      addTearDown(strict.close);
+      final strictKernel = Kernel(strict);
+      await strictKernel.send('hello strict');
+      final createdStrict = strictRuntime.started.single.requests.firstWhere(
+        (r) => r.$1 == 'session/new',
+      );
+      expect(
+        (createdStrict.$2['mcpServers'] as List).map((s) => (s as Map)['name']),
+        ['baocode'],
+      );
+    });
   });
 }
 
