@@ -14,6 +14,7 @@ export 'src/acp/agy_runtime.dart';
 export 'src/acp/agy_transport_core.dart';
 export 'src/acp/control_channel.dart';
 export 'src/acp/handoff.dart';
+export 'src/acp/mcp_bridge.dart';
 export 'src/acp/mcp_endpoint.dart';
 export 'src/acp/mcp_http_server.dart';
 export 'src/acp/swarm_model.dart';

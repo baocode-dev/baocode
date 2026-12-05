@@ -4,8 +4,9 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../config/extensions.dart';
+import '../config/paths.dart';
 import '../config/settings.dart';
-import '../engine/session.dart';
 import '../hooks/hooks.dart';
 import '../util/cancel.dart';
 import '../util/json.dart';
@@ -83,6 +84,26 @@ class McpServer {
   };
 }
 
+/// What [McpManager] reads and asks of the session it serves: shared by
+/// `AgentSession` and foreign ACP transports.
+abstract interface class McpHost {
+  String get cwd;
+  AgentPaths get paths;
+  AgentSettings get settings;
+  Map<String, String> get environment;
+  Map<String, String> get commandEnvironment;
+  List<String> get workingDirectories;
+  List<String> get sdkServers;
+  List<Plugin> get plugins;
+  bool get strictMcpConfig;
+  HookRunner? get hooks;
+  Future<Map<String, Object?>> Function(
+    String subtype,
+    Map<String, Object?> fields,
+  )
+  get hostRequest;
+}
+
 /// The session's MCP servers: read from where Claude Code keeps them,
 /// connected, their tools offered to the model, and switched off, on and
 /// signed in to as the host asks.
@@ -93,7 +114,7 @@ class McpManager {
         environment: session.environment,
       );
 
-  final AgentSession session;
+  final McpHost session;
   final McpOAuth oauth;
   final Map<String, McpServer> servers = {};
 
@@ -124,7 +145,7 @@ class McpManager {
       }
     }
 
-    if (session.options.strictMcpConfig) {
+    if (session.strictMcpConfig) {
       add(
         'flag',
         asMap(session.settings.layer(SettingsSource.flag)['mcpServers']),
@@ -383,8 +404,9 @@ class McpManager {
           'requested_schema': ?params['requestedSchema'],
           'url': ?params['url'],
         };
-        if (session.hooks.has(HookEvent.elicitation)) {
-          final hook = await session.hooks.run(
+        final hooks = session.hooks;
+        if (hooks != null && hooks.has(HookEvent.elicitation)) {
+          final hook = await hooks.run(
             HookEvent.elicitation,
             asked,
             query: server.name,
@@ -399,7 +421,7 @@ class McpManager {
           'url': ?params['url'],
           'elicitation_id': ?params['elicitationId'],
         });
-        session.hooks.notify(HookEvent.elicitationResult, {
+        hooks?.notify(HookEvent.elicitationResult, {
           'mcp_server_name': server.name,
           'action': answer['action'] ?? 'cancel',
           'content': ?answer['content'],
