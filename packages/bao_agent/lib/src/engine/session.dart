@@ -212,7 +212,7 @@ class MissingCredentials implements Exception {
 
 /// Everything one session works with: where it is, its settings, the
 /// model, its tools' state, and how it talks to the host.
-class AgentSession {
+class AgentSession implements McpHost {
   AgentSession({
     required this.options,
     required this._emit,
@@ -238,14 +238,18 @@ class AgentSession {
   }
 
   final EngineOptions options;
+  @override
   final String cwd;
+  @override
   late final AgentPaths paths;
+  @override
   late final AgentSettings settings;
   late final String sessionId;
   final void Function(Map<String, Object?>) _emit;
   final ModelClient Function(ApiConfig config) _clientFactory;
 
   /// Sends a control request to the host and waits for its answer.
+  @override
   final Future<Map<String, Object?>> Function(
     String subtype,
     Map<String, Object?> fields,
@@ -255,6 +259,7 @@ class AgentSession {
   late final PermissionEngine permissions;
   late final FileCheckpoints checkpoints;
   late final TaskManager tasks;
+  @override
   late final HookRunner hooks;
   late final McpManager mcp = McpManager(this);
   late final AgentRun mainRun;
@@ -265,8 +270,13 @@ class AgentSession {
   late final Shell shell = Shell.find(environment);
 
   /// The host's own MCP servers.
+  @override
   List<String> get sdkServers => options.sdkServers;
 
+  @override
+  bool get strictMcpConfig => options.strictMcpConfig;
+
+  @override
   List<Plugin> plugins = const [];
 
   /// The commands and skills, less those `skillOverrides` turns `off`:
@@ -413,6 +423,7 @@ class AgentSession {
 
   /// The environment the API's settings are read from: the user's shell's,
   /// with the settings' `env` over it.
+  @override
   Map<String, String> get environment => _environment ??= caseFoldedEnvironment(
     {...options.environment, ...settings.env},
   );
@@ -422,6 +433,7 @@ class AgentSession {
   /// The environment commands run in: [environment], but for the keys a
   /// provider was given (they are the session's, not the user's), and
   /// with what tells a program it runs under the agent.
+  @override
   Map<String, String> get commandEnvironment =>
       _commandEnvironment ??= caseFoldedEnvironment({
         ...options.environment,
@@ -666,6 +678,7 @@ class AgentSession {
   // --- Folders ------------------------------------------------------------------
 
   /// The folders the agent works in: the project first.
+  @override
   List<String> get workingDirectories {
     final out = <String>[cwd];
     for (final dir in [
