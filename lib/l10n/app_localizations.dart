@@ -5624,6 +5624,12 @@ abstract class AppLocalizations {
   /// **'Reserved for compaction'**
   String get usageReservedForCompaction;
 
+  /// No description provided for @usageCompactContext.
+  ///
+  /// In en, this message translates to:
+  /// **'Compact context'**
+  String get usageCompactContext;
+
   /// No description provided for @usagePromptCache.
   ///
   /// In en, this message translates to:

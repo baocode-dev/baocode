@@ -3169,6 +3169,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get usageReservedForCompaction => '为压缩预留';
 
   @override
+  String get usageCompactContext => '压缩上下文';
+
+  @override
   String get usagePromptCache => '提示缓存';
 
   @override
