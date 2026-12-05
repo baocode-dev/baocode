@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 
 /// Shared corner radii for panels docked above the composer: status bars morph
@@ -74,16 +76,28 @@ class PanelCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final borderRadius = BorderRadius.circular(DockRadius.interactive);
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 150),
-      decoration: BoxDecoration(
-        color: AppColors.bubbleFill,
-        borderRadius: borderRadius,
-        border: Border.all(
-          color: highlighted
-              ? themeColors['focusBorder']
-              : AppColors.bubbleBorder(),
+    final style = ThemeSurfaceStyle.current;
+    return OpticalDialogSurface.wrap(
+      borderRadius: borderRadius,
+      topColor: style?.composerFrostedTop,
+      bottomColor: style?.composerFrostedBottom,
+      blurSigma: 18,
+      showTopHighlight: false,
+      showTopAura: false,
+      highlighted: highlighted,
+      shadows: style?.elev2Shadows,
+      fallback: (content) => AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        decoration: BoxDecoration(
+          color: AppColors.bubbleFill,
+          borderRadius: borderRadius,
+          border: Border.all(
+            color: highlighted
+                ? themeColors['focusBorder']
+                : AppColors.bubbleBorder(),
+          ),
         ),
+        child: content,
       ),
       child: ClipRRect(
         borderRadius: borderRadius,

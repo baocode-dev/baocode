@@ -15,6 +15,7 @@ import '../../settings/settings_dialog.dart'
     show SettingsOpener, SettingsSection;
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
 import '../chat_session.dart';
 import '../resume_after_reset.dart';
 import '../widgets/hover_builder.dart';
@@ -209,12 +210,17 @@ class _SetUpPill extends StatelessWidget {
     return HoverBuilder(
       cursor: SystemMouseCursors.click,
       builder: (context, hovered) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.chip,
+          hovered: hovered,
+          selected: true,
+          semanticTint: accent,
           height: 22,
           padding: const EdgeInsets.symmetric(horizontal: 8),
-          decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(11),
+          fallbackDecoration: BoxDecoration(
             color: accent.withValues(alpha: hovered ? .2 : .12),
             border: Border.all(color: accent.withValues(alpha: .4)),
             borderRadius: BorderRadius.circular(11),

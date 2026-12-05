@@ -48,6 +48,8 @@ import '../../settings/user_settings.dart';
 import '../../theme/codicons.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/material_file_icons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
 import '../../workspace/islands.dart';
@@ -3676,10 +3678,15 @@ class _SplitButtonState extends State<_SplitButton> {
       ),
     );
     final onDropdown = widget.onDropdown;
+    final style = ThemeSurfaceStyle.current;
     return Opacity(
-      opacity: enabled ? 1 : .4,
-      child: Container(
-        decoration: BoxDecoration(
+      opacity: enabled || style != null ? 1 : .4,
+      child: OpticalControlSurface(
+        tier: OpticalControlTier.primary,
+        hovered: _hoverMain || _hoverDropdown,
+        enabled: enabled,
+        borderRadius: BorderRadius.circular(6),
+        fallbackDecoration: BoxDecoration(
           border: Border.all(color: border),
           borderRadius: BorderRadius.circular(4),
         ),
@@ -3690,7 +3697,7 @@ class _SplitButtonState extends State<_SplitButton> {
               Container(
                 width: 1,
                 height: 26,
-                color: background,
+                color: style != null ? Colors.transparent : background,
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 child: ColoredBox(color: colors['button.separator']),
               ),

@@ -22,6 +22,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/islands.dart';
 import 'ide_hover.dart';
@@ -267,6 +269,12 @@ class _IdeListRowState extends State<IdeListRow> {
   }
 
   @override
+  void deactivate() {
+    _hover = false;
+    super.deactivate();
+  }
+
+  @override
   void dispose() {
     if (identical(_lastTapped, this)) _lastTapped = null;
     super.dispose();
@@ -301,10 +309,89 @@ class _IdeListRowState extends State<IdeListRow> {
   Widget build(BuildContext context) {
     final selected = widget.selected;
     final outline = _outline;
+    final style = ThemeSurfaceStyle.current;
     // Rounder where the parts are islands (see [IslandStyle]).
     final radius = BorderRadius.circular(
       Islands.on(context) ? Islands.rowRadius : 4,
     );
+    final Widget rowSurface;
+    if (style != null) {
+      final paintSel = selected && widget.paintSelection;
+      final activeSel =
+          paintSel && (widget.focused || widget.keepSelectionActive);
+      rowSurface = SizedBox(
+        height: widget.height,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: IdeListColors.inset,
+            vertical: 1.0,
+          ),
+          child: OpticalHoverRim(
+            borderRadius: radius,
+            selected: paintSel,
+            showLeftSelectionArc: paintSel,
+            showLeftSelectionGlow: paintSel,
+            leftSelectionGlowAlphaScale: activeSel ? 1.0 : 0.72,
+            showInnerTopHighlight: !paintSel && _hover,
+            backgroundDuration: const Duration(milliseconds: 150),
+            backgroundGradient: paintSel
+                ? LinearGradient(
+                    colors: [
+                      activeSel
+                          ? style.selectedFillStart
+                          : style.selectedFillStart.withValues(alpha: 0.075),
+                      style.selectedFillEnd,
+                    ],
+                  )
+                : _hover
+                ? LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [style.rowHoverTop, style.rowHoverBottom],
+                  )
+                : null,
+            outsetShadows: paintSel
+                ? style.elev1Shadows
+                : _hover
+                ? const [
+                    BoxShadow(
+                      color: Color(0x4D000000),
+                      blurRadius: 3,
+                      offset: Offset(0, 1),
+                    ),
+                  ]
+                : null,
+            child: widget.builder(context, _hover),
+          ),
+        ),
+      );
+    } else {
+      rowSurface = Container(
+        height: widget.height,
+        margin: const EdgeInsets.symmetric(horizontal: IdeListColors.inset),
+        decoration: BoxDecoration(
+          borderRadius: radius,
+          color: selected
+              ? (widget.paintSelection
+                    ? (widget.focused || widget.keepSelectionActive
+                          ? IdeListColors.activeSelection
+                          : IdeListColors.inactiveSelection)
+                    : null)
+              : _hover
+              ? IdeListColors.hover
+              : null,
+        ),
+        // `outline: 1px solid; outline-offset: -1px`: drawn over the
+        // row, so selecting it moves nothing.
+        foregroundDecoration: outline == null
+            ? null
+            : BoxDecoration(
+                borderRadius: radius,
+                border: Border.all(color: outline),
+              ),
+        child: widget.builder(context, _hover),
+      );
+    }
     final row = MouseRegion(
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
@@ -320,31 +407,7 @@ class _IdeListRowState extends State<IdeListRow> {
           onSecondaryTapUp: widget.onContextMenu == null
               ? null
               : (details) => widget.onContextMenu!(details.globalPosition),
-          child: Container(
-            height: widget.height,
-            margin: const EdgeInsets.symmetric(horizontal: IdeListColors.inset),
-            decoration: BoxDecoration(
-              borderRadius: radius,
-              color: selected
-                  ? (widget.paintSelection
-                        ? (widget.focused || widget.keepSelectionActive
-                              ? IdeListColors.activeSelection
-                              : IdeListColors.inactiveSelection)
-                        : null)
-                  : _hover
-                  ? IdeListColors.hover
-                  : null,
-            ),
-            // `outline: 1px solid; outline-offset: -1px`: drawn over the
-            // row, so selecting it moves nothing.
-            foregroundDecoration: outline == null
-                ? null
-                : BoxDecoration(
-                    borderRadius: radius,
-                    border: Border.all(color: outline),
-                  ),
-            child: widget.builder(context, _hover),
-          ),
+          child: rowSurface,
         ),
       ),
     );

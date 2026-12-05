@@ -6,6 +6,8 @@ import '../../kernel/kernel_types.dart';
 import '../../keybindings/chat_keybindings.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_keys.dart';
 import '../chat_models.dart';
@@ -743,6 +745,13 @@ class _OptionRow extends StatelessWidget {
   Widget _buildOption(BuildContext context) {
     final hint = row.textHint;
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
+    InputBorder inputBorder(Color color) => style != null
+        ? InputBorder.none
+        : OutlineInputBorder(
+            borderRadius: BorderRadius.circular(6),
+            borderSide: BorderSide(color: color),
+          );
     // As upstream's question list: hover, then the selection; high contrast
     // themes outline the selection. At once, as the other panels' rows: the
     // frames between the faint hover and none flashed both rows dark grey
@@ -751,11 +760,17 @@ class _OptionRow extends StatelessWidget {
       cursor: SystemMouseCursors.click,
       onEnter: (_) => onHover(),
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: Container(
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.row,
+          hovered: highlighted,
+          selected: selected,
+          showLeftSelectionArc: selected,
           margin: const EdgeInsets.only(bottom: 2),
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-          decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(6),
+          fallbackDecoration: BoxDecoration(
             color: selected
                 ? colors['list.activeSelectionBackground']
                 : highlighted
@@ -784,7 +799,9 @@ class _OptionRow extends StatelessWidget {
                           row.label,
                           style: TextStyle(
                             color: selected
-                                ? colors['list.activeSelectionForeground']
+                                ? (style != null
+                                      ? AppColors.textPrimary
+                                      : colors['list.activeSelectionForeground'])
                                 : highlighted
                                 ? AppColors.textPrimary
                                 : AppColors.text,
@@ -814,41 +831,37 @@ class _OptionRow extends StatelessWidget {
                       const SingleActivator(LogicalKeyboardKey.escape):
                           onTextEscape,
                     },
-                    child: TextField(
-                      controller: text,
-                      focusNode: textFocus,
-                      autofocus: true,
-                      minLines: 1,
-                      maxLines: 4,
-                      onSubmitted: (_) => onTextSubmitted(),
-                      style: TextStyle(
-                        color: colors['input.foreground'],
-                        fontSize: 13,
-                      ),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        hintText: hint,
-                        hintStyle: TextStyle(
-                          color: colors['input.placeholderForeground'],
+                    child: OpticalInputSurface.wrap(
+                      focused: textFocus.hasFocus,
+                      child: TextField(
+                        controller: text,
+                        focusNode: textFocus,
+                        autofocus: true,
+                        minLines: 1,
+                        maxLines: 4,
+                        onSubmitted: (_) => onTextSubmitted(),
+                        style: TextStyle(
+                          color: colors['input.foreground'],
                           fontSize: 13,
                         ),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 7,
-                        ),
-                        filled: true,
-                        fillColor: colors['input.background'],
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(6),
-                          borderSide: BorderSide(color: AppColors.borderStrong),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(6),
-                          borderSide: BorderSide(color: AppColors.borderStrong),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(6),
-                          borderSide: BorderSide(color: colors['focusBorder']),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: hint,
+                          hintStyle: TextStyle(
+                            color: colors['input.placeholderForeground'],
+                            fontSize: 13,
+                          ),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 7,
+                          ),
+                          filled: style == null,
+                          fillColor: style == null
+                              ? colors['input.background']
+                              : null,
+                          border: inputBorder(AppColors.borderStrong),
+                          enabledBorder: inputBorder(AppColors.borderStrong),
+                          focusedBorder: inputBorder(colors['focusBorder']),
                         ),
                       ),
                     ),
@@ -1067,6 +1080,7 @@ class PanelButton extends StatelessWidget {
   Widget _buildButton() {
     final enabled = onTap != null;
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
     // A button as upstream's: primary or secondary; dimmed when disabled.
     final border = primary
         ? colors.get('button.border')
@@ -1074,15 +1088,21 @@ class PanelButton extends StatelessWidget {
     return HoverBuilder(
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
       builder: (context, hovered) => Opacity(
-        opacity: enabled ? 1 : 0.4,
+        opacity: enabled ? 1 : (style != null && primary ? 0.8 : 0.4),
         child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
+          child: OpticalControlSurface(
+            tier: primary
+                ? OpticalControlTier.primary
+                : OpticalControlTier.glass,
+            hovered: hovered,
+            enabled: enabled,
             height: 24,
             padding: EdgeInsets.symmetric(horizontal: pill ? 11 : 10),
             alignment: Alignment.center,
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(pill ? 12 : 6),
+            fallbackDecoration: BoxDecoration(
               color:
                   colors[switch ((primary, hovered && enabled)) {
                     (true, true) => 'button.hoverBackground',
@@ -1096,10 +1116,11 @@ class PanelButton extends StatelessWidget {
             child: Text(
               label,
               style: TextStyle(
-                color:
-                    colors[primary
-                        ? 'button.foreground'
-                        : 'button.secondaryForeground'],
+                color: style != null && !primary && hovered && enabled
+                    ? AppColors.textPrimary
+                    : colors[primary
+                          ? 'button.foreground'
+                          : 'button.secondaryForeground'],
                 fontSize: 12,
                 fontWeight: primary ? FontWeight.w600 : FontWeight.w400,
               ),

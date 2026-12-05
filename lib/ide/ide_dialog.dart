@@ -22,6 +22,8 @@ import 'package:flutter/services.dart';
 
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_button.dart';
 import 'ide_hover.dart';
@@ -249,10 +251,10 @@ class _IdeDialogState extends State<_IdeDialog> {
           alignment: const Alignment(0, -0.6),
           child: Material(
             type: MaterialType.transparency,
-            child: Container(
+            child: OpticalDialogSurface.wrap(
               width: width,
               padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
+              fallbackDecoration: BoxDecoration(
                 color: colors['editorWidget.background'],
                 border: border == null ? null : Border.all(color: border),
                 borderRadius: BorderRadius.circular(12),
@@ -389,6 +391,13 @@ class IdeCheckbox extends StatefulWidget {
 
 class IdeCheckboxState extends State<IdeCheckbox> {
   var _focused = false;
+  var _hovered = false;
+
+  @override
+  void deactivate() {
+    _hovered = false;
+    super.deactivate();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -400,6 +409,7 @@ class IdeCheckboxState extends State<IdeCheckbox> {
       child: FocusableActionDetector(
         mouseCursor: SystemMouseCursors.click,
         onShowFocusHighlight: (focused) => setState(() => _focused = focused),
+        onShowHoverHighlight: (hovered) => setState(() => _hovered = hovered),
         actions: {
           ActivateIntent: CallbackAction<ActivateIntent>(
             onInvoke: (_) => widget.onChanged(),
@@ -411,11 +421,19 @@ class IdeCheckboxState extends State<IdeCheckbox> {
           child: ExcludeSemantics(
             child: Row(
               children: [
-                Container(
+                OpticalControlSurface(
+                  tier: widget.checked
+                      ? OpticalControlTier.primary
+                      : OpticalControlTier.glass,
+                  scale: SpecularScale.micro,
+                  hovered: _hovered,
+                  selected: widget.checked || _focused,
                   width: 18,
                   height: 18,
                   margin: const EdgeInsets.only(right: 6),
-                  decoration: BoxDecoration(
+                  alignment: Alignment.center,
+                  borderRadius: BorderRadius.circular(5),
+                  fallbackDecoration: BoxDecoration(
                     color: colors['checkbox.background'],
                     border: Border.all(
                       color: _focused
@@ -428,9 +446,11 @@ class IdeCheckboxState extends State<IdeCheckbox> {
                       ? Icon(
                           Codicons.check,
                           size: 16,
-                          color: colors['checkbox.foreground'],
+                          color: ThemeSurfaceStyle.current != null
+                              ? const Color(0xFFF4F6FA)
+                              : colors['checkbox.foreground'],
                         )
-                      : null,
+                      : const SizedBox.shrink(),
                 ),
                 Flexible(
                   child: Text(

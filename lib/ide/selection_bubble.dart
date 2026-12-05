@@ -10,6 +10,8 @@ import 'package:flutter/rendering.dart';
 import '../chat/widgets/hover_builder.dart';
 import '../theme/app_theme.dart';
 import '../theme/svg_icons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_hover.dart';
 
@@ -56,24 +58,26 @@ class SelectionBubble extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => Container(
+  Widget build(BuildContext context) => SizedBox(
     height: height,
-    padding: const EdgeInsets.symmetric(horizontal: 4),
-    decoration: BoxDecoration(
-      color: color ?? themeColors['editorWidget.background'],
-      borderRadius: BorderRadius.circular(8),
-      border: Border.all(color: border ?? themeColors['editorWidget.border']),
-      boxShadow: [
-        BoxShadow(
-          color: themeColors['widget.shadow'],
-          blurRadius: 10,
-          offset: const Offset(0, 2),
-        ),
-      ],
-    ),
-    child: SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(mainAxisSize: MainAxisSize.min, children: children),
+    child: OpticalPopupSurface.wrap(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      fallbackDecoration: BoxDecoration(
+        color: color ?? themeColors['editorWidget.background'],
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: border ?? themeColors['editorWidget.border']),
+        boxShadow: [
+          BoxShadow(
+            color: themeColors['widget.shadow'],
+            blurRadius: 10,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(mainAxisSize: MainAxisSize.min, children: children),
+      ),
     ),
   );
 }
@@ -128,52 +132,61 @@ class SelectionBubbleButton extends StatelessWidget {
     final interactive = onTap != null;
     final button = HoverBuilder(
       cursor: interactive ? SystemMouseCursors.click : SystemMouseCursors.basic,
-      builder: (context, hovered) => GestureDetector(
-        // Keeps the editor's focus (and selection).
-        onTapDown: (_) {},
-        onTap: onTap,
-        behavior: HitTestBehavior.opaque,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 90),
-          height: 24,
-          constraints: const BoxConstraints(minWidth: 24),
-          padding: EdgeInsets.symmetric(horizontal: label == null ? 0 : 6),
-          margin: const EdgeInsets.symmetric(horizontal: 1),
-          decoration: BoxDecoration(
-            color: active
-                ? themeColors['toolbar.activeBackground']
-                : interactive && hovered
-                ? hover
-                : hover.withValues(alpha: 0),
+      builder: (context, hovered) {
+        final style = ThemeSurfaceStyle.current;
+        final lit = active || (interactive && hovered);
+        final fg = style != null && lit ? AppColors.textPrimary : color;
+        return GestureDetector(
+          // Keeps the editor's focus (and selection).
+          onTapDown: (_) {},
+          onTap: onTap,
+          behavior: HitTestBehavior.opaque,
+          child: OpticalControlSurface.tab(
+            scale: label == null ? SpecularScale.micro : SpecularScale.compact,
             borderRadius: BorderRadius.circular(5),
-          ),
-          alignment: Alignment.center,
-          child: leading == null && label != null && icon == Icons.title
-              ? Text(
-                  label!,
-                  style: TextStyle(
-                    color: color,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                )
-              : Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    leading ??
-                        AppIcon(
-                          icon,
-                          size: 15,
-                          color: busy ? AppColors.accent : color,
-                        ),
-                    if (label case final label?) ...[
-                      const SizedBox(width: 4),
-                      Text(label, style: TextStyle(color: color, fontSize: 12)),
+            hovered: hovered,
+            selected: active,
+            enabled: interactive,
+            height: 24,
+            constraints: const BoxConstraints(minWidth: 24),
+            padding: EdgeInsets.symmetric(horizontal: label == null ? 0 : 6),
+            margin: const EdgeInsets.symmetric(horizontal: 1),
+            alignment: Alignment.center,
+            fallbackDecoration: BoxDecoration(
+              color: active
+                  ? themeColors['toolbar.activeBackground']
+                  : interactive && hovered
+                  ? hover
+                  : hover.withValues(alpha: 0),
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: leading == null && label != null && icon == Icons.title
+                ? Text(
+                    label!,
+                    style: TextStyle(
+                      color: fg,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  )
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      leading ??
+                          AppIcon(
+                            icon,
+                            size: 15,
+                            color: busy ? AppColors.accent : fg,
+                          ),
+                      if (label case final label?) ...[
+                        const SizedBox(width: 4),
+                        Text(label, style: TextStyle(color: fg, fontSize: 12)),
+                      ],
                     ],
-                  ],
-                ),
-        ),
-      ),
+                  ),
+          ),
+        );
+      },
     );
     return switch (tooltip) {
       final tooltip? => IdeHover(message: tooltip, child: button),

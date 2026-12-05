@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../keybindings/keybinding_service.dart';
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_hover.dart';
 
@@ -110,12 +111,15 @@ class _SearchBoxState extends State<_SearchBox> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.glass,
+            hovered: _hover,
             constraints: const BoxConstraints(maxWidth: 380, minWidth: 160),
             height: 22,
             padding: const EdgeInsets.symmetric(horizontal: 8),
+            borderRadius: BorderRadius.circular(5),
             // `.command-center-center` (titlebarpart.css).
-            decoration: BoxDecoration(
+            fallbackDecoration: BoxDecoration(
               color:
                   colors[_hover
                       ? 'commandCenter.activeBackground'

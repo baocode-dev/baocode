@@ -13,6 +13,7 @@ import '../../platform/app_platform.dart';
 import '../../stash/stash_controller.dart';
 import '../../stash/stash_settings.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
 import '../user_settings.dart';
 import 'settings_widgets.dart';
 
@@ -162,18 +163,19 @@ class _StashHotkeyFieldState extends State<StashHotkeyField> {
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: _recording ? _stop : _start,
-            child: Container(
+            child: OpticalInputSurface.wrap(
+              focused: _recording,
+              hasError: _refused,
               width: 180,
               height: 28,
               padding: const EdgeInsets.symmetric(horizontal: 8),
-              alignment: Alignment.centerLeft,
-              decoration: BoxDecoration(
+              fallbackDecoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(5),
                 border: Border.all(
                   color: _recording ? AppColors.accent : AppColors.borderStrong,
                 ),
               ),
-              child: shown,
+              child: Align(alignment: Alignment.centerLeft, child: shown),
             ),
           ),
         ),
@@ -200,10 +202,7 @@ class StashHotkeyCard extends StatelessWidget {
     if (settings == null) return;
     unawaited(
       settings
-          .update(
-            StashSettings.hotkeyKey,
-            spec.isEmpty ? null : spec,
-          )
+          .update(StashSettings.hotkeyKey, spec.isEmpty ? null : spec)
           .catchError((Object error) {
             debugPrint('${StashSettings.hotkeyKey} not kept: $error');
           }),

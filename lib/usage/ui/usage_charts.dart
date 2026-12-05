@@ -7,6 +7,8 @@ import '../../chat/widgets/hover_builder.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart' show SpecularScale;
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'usage_style.dart';
 import '../../theme/svg_icons.dart';
@@ -37,8 +39,13 @@ class UsageCard extends StatelessWidget {
       Color.alphaBlend(AppColors.text.withValues(alpha: 0.035), AppColors.code);
 
   @override
-  Widget build(BuildContext context) => Container(
-    decoration: BoxDecoration(
+  Widget build(BuildContext context) => OpticalHoverRim.card(
+    borderRadius: const BorderRadius.all(Radius.circular(12)),
+    frosted: true,
+    showInnerTopHighlight: true,
+    backgroundColor: color,
+    padding: padding,
+    fallbackDecoration: BoxDecoration(
       color: color ?? background,
       borderRadius: BorderRadius.circular(12),
       border: switch (themeColors.get('contrastBorder')) {
@@ -46,7 +53,6 @@ class UsageCard extends StatelessWidget {
         null => null,
       },
     ),
-    padding: padding,
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -106,9 +112,13 @@ class UsageStatTile extends StatelessWidget {
   final IconData? icon;
 
   @override
-  Widget build(BuildContext context) => Container(
+  Widget build(BuildContext context) => OpticalHoverRim.card(
+    scale: SpecularScale.compact,
+    borderRadius: const BorderRadius.all(Radius.circular(12)),
+    frosted: true,
+    showInnerTopHighlight: true,
     padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
-    decoration: BoxDecoration(
+    fallbackDecoration: BoxDecoration(
       color: UsageCard.background,
       borderRadius: BorderRadius.circular(12),
     ),

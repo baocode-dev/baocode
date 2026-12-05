@@ -7,6 +7,7 @@ import '../ide/ide_spinning.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
 
@@ -120,7 +121,7 @@ class WelcomeFrame extends StatelessWidget {
         child: Center(
           child: Material(
             type: MaterialType.transparency,
-            child: Container(
+            child: OpticalDialogSurface.wrap(
               width: wide
                   ? _pictureWidth + _textWidth
                   : stacked
@@ -134,7 +135,8 @@ class WelcomeFrame extends StatelessWidget {
                   size.height - 2 * (WindowControls.headerInset + 8),
                 ),
               ),
-              decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(16),
+              fallbackDecoration: BoxDecoration(
                 color: themeColors['editorWidget.background'],
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: border),

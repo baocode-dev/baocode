@@ -5,6 +5,8 @@ import 'package:flutter/services.dart' show rootBundle;
 
 import '../theme/app_theme.dart';
 import '../theme/icon_registry.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/islands.dart';
 
@@ -242,18 +244,22 @@ class _StatusItemState extends State<_StatusItem> {
     final radius = islands
         ? const BorderRadius.all(Radius.circular(5))
         : BorderRadius.zero;
+    final style = ThemeSurfaceStyle.current;
+    final useGhost = style != null && tappable && item.background == null;
     Widget child = Container(
       height: islands ? IdeStatusBar.itemHeight : IdeStatusBar.height - 1,
       padding: const EdgeInsets.symmetric(horizontal: 6),
-      decoration: BoxDecoration(
-        color: hovered
-            ? item.hoverBackground ??
-                  (islands
-                      ? AppColors.hover
-                      : colors['statusBarItem.hoverBackground'])
-            : item.background ?? Colors.transparent,
-        borderRadius: radius,
-      ),
+      decoration: useGhost
+          ? null
+          : BoxDecoration(
+              color: hovered
+                  ? item.hoverBackground ??
+                        (islands
+                            ? AppColors.hover
+                            : colors['statusBarItem.hoverBackground'])
+                  : item.background ?? Colors.transparent,
+              borderRadius: radius,
+            ),
       foregroundDecoration: outline == null
           ? null
           : BoxDecoration(
@@ -279,6 +285,22 @@ class _StatusItemState extends State<_StatusItem> {
         ],
       ),
     );
+    if (useGhost) {
+      child = OpticalControlSurface(
+        tier: OpticalControlTier.ghost,
+        hovered: hovered,
+        borderRadius: radius,
+        child: child,
+      );
+    } else if (style != null && tappable) {
+      child = OpticalHoverRim(
+        scale: SpecularScale.micro,
+        borderRadius: radius,
+        enabled: !colors.highContrast,
+        semanticTint: item.background,
+        child: child,
+      );
+    }
     if (tappable || item.onContextMenu != null) {
       final anchor = item.onTapRect;
       child = MouseRegion(

@@ -25,6 +25,7 @@ import '../l10n/l10n.dart';
 import '../theme/app_theme.dart' show AppColors;
 import '../theme/codicons.dart';
 import '../theme/finder_icons.dart';
+import '../theme/theme_optical_widgets.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/islands.dart';
 import '../workspace/window_controls.dart';
@@ -507,14 +508,17 @@ class _RemoteBrowserDialogState extends State<RemoteBrowserDialog> {
                 : l10n.remoteBrowserFolderTitle(widget.hostLabel),
             child: Material(
               type: MaterialType.transparency,
-              child: Container(
+              child: OpticalDialogSurface.wrap(
                 width: width,
                 height: math.max(320, height),
-                clipBehavior: Clip.antiAlias,
+                borderRadius: BorderRadius.circular(
+                  Islands.radius + Islands.gap,
+                ),
+                fallbackClipBehavior: Clip.antiAlias,
                 // The window's color, the entries on a card of the editor's,
                 // apart by a gap rather than a line: an island's, its
                 // corners round the card's at the gap.
-                decoration: BoxDecoration(
+                fallbackDecoration: BoxDecoration(
                   color: AppColors.background,
                   border: Border.all(color: Islands.border),
                   borderRadius: BorderRadius.circular(

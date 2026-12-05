@@ -25,6 +25,7 @@ import 'package:bao_editor/textmate/textmate_syntax.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
 import '../../theme/workbench_theme.dart' hide ColorScheme;
 import '../ide_button.dart';
 import '../ide_dialog.dart';
@@ -574,10 +575,10 @@ class IdeGitMergeDialogState extends State<IdeGitMergeDialog> {
         child: Center(
           child: Material(
             type: MaterialType.transparency,
-            child: Container(
+            child: OpticalDialogSurface.wrap(
               width: math.max(600, size.width - 48),
               height: math.max(400, size.height - 48),
-              decoration: BoxDecoration(
+              fallbackDecoration: BoxDecoration(
                 color: colors['editorWidget.background'],
                 border: border == null ? null : Border.all(color: border),
                 borderRadius: BorderRadius.circular(12),
@@ -585,7 +586,7 @@ class IdeGitMergeDialogState extends State<IdeGitMergeDialog> {
                   BoxShadow(color: Color(0x26000000), blurRadius: 20),
                 ],
               ),
-              clipBehavior: Clip.antiAlias,
+              fallbackClipBehavior: Clip.antiAlias,
               child: DefaultTextStyle(
                 style: TextStyle(
                   fontSize: 13,

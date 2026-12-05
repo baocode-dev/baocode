@@ -39,6 +39,8 @@ import '../keybindings/key_chord.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart' show AppColors;
 import '../theme/icon_registry.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart'
     show ThemeTypeSelector, getThemeTypeSelector, themeColors;
 import '../workspace/islands.dart' show Islands;
@@ -811,7 +813,14 @@ class IdeQuickInputState extends State<IdeQuickInput> {
   /// box's border taking its validation's color (`showDecoration`).
   Widget _inputField(String? placeholder) {
     final validationBorder = _validation?.colors.$2;
-    return TextField(
+    final style = ThemeSurfaceStyle.current;
+    InputBorder border(Color color) => style != null
+        ? InputBorder.none
+        : OutlineInputBorder(
+            borderRadius: BorderRadius.circular(IdeQuickInput.innerRadius),
+            borderSide: BorderSide(color: color),
+          );
+    final field = TextField(
       controller: _controller,
       focusNode: _focusNode,
       autocorrect: false,
@@ -824,22 +833,25 @@ class IdeQuickInputState extends State<IdeQuickInput> {
         isDense: true,
         hintText: placeholder,
         hintStyle: TextStyle(color: IdeInputColors.placeholder, fontSize: 13),
-        filled: true,
+        filled: style == null,
         fillColor: IdeInputColors.background,
         contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(IdeQuickInput.innerRadius),
-          borderSide: BorderSide(
-            color: validationBorder ?? IdeInputColors.border,
-          ),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(IdeQuickInput.innerRadius),
-          borderSide: BorderSide(
-            color: validationBorder ?? IdeInputColors.focusBorder,
-          ),
-        ),
+        border: style != null ? InputBorder.none : null,
+        enabledBorder: border(validationBorder ?? IdeInputColors.border),
+        focusedBorder: border(validationBorder ?? IdeInputColors.focusBorder),
       ),
+    );
+    if (style == null) return field;
+    return ListenableBuilder(
+      listenable: _focusNode,
+      builder: (context, child) => OpticalInputSurface(
+        style: style,
+        focused: _focusNode.hasFocus,
+        hasError: _validation != null,
+        borderRadius: BorderRadius.circular(IdeQuickInput.innerRadius),
+        child: child!,
+      ),
+      child: field,
     );
   }
 
@@ -875,22 +887,31 @@ class IdeQuickInputState extends State<IdeQuickInput> {
                 // `.quick-input-widget`: `quickInput.*`, `widget.border`
                 // (quickInputController.ts), `cornerRadius.xLarge` and
                 // `--vscode-shadow-xl` (quickInput.css, style.css).
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(
-                      IdeQuickInput.cornerRadius,
-                    ),
-                    boxShadow: IdeQuickInput.shadows,
+                child: OpticalDialogSurface.wrap(
+                  borderRadius: BorderRadius.circular(
+                    IdeQuickInput.cornerRadius,
                   ),
-                  child: Material(
-                    color: IdeQuickInput.backgroundOf(context),
-                    shape: RoundedRectangleBorder(
+                  fallback: (child) => DecoratedBox(
+                    decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(
                         IdeQuickInput.cornerRadius,
                       ),
-                      side: BorderSide(color: IdeQuickInput.border),
+                      boxShadow: IdeQuickInput.shadows,
                     ),
-                    clipBehavior: Clip.antiAlias,
+                    child: Material(
+                      color: IdeQuickInput.backgroundOf(context),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(
+                          IdeQuickInput.cornerRadius,
+                        ),
+                        side: BorderSide(color: IdeQuickInput.border),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: child,
+                    ),
+                  ),
+                  child: Material(
+                    type: MaterialType.transparency,
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1003,6 +1024,12 @@ class _QuickPickRow extends StatefulWidget {
 
 class _QuickPickRowState extends State<_QuickPickRow> {
   bool _hover = false;
+
+  @override
+  void deactivate() {
+    _hover = false;
+    super.deactivate();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1147,9 +1174,15 @@ class _QuickPickRowState extends State<_QuickPickRow> {
         ],
       );
     }
-    Widget row = Container(
+    Widget row = OpticalControlSurface(
+      tier: OpticalControlTier.row,
+      hovered: _hover && !message,
+      selected: focused,
+      enabled: !message,
+      showLeftSelectionArc: focused,
       padding: const EdgeInsets.symmetric(horizontal: 8),
-      decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(IdeQuickInput.innerRadius),
+      fallbackDecoration: BoxDecoration(
         color: background,
         borderRadius: BorderRadius.circular(IdeQuickInput.innerRadius),
         border: outline == null ? null : Border.all(color: outline),
@@ -1159,7 +1192,13 @@ class _QuickPickRowState extends State<_QuickPickRow> {
     if (widget.separatorLine) {
       row = DecoratedBox(
         decoration: BoxDecoration(
-          border: Border(top: BorderSide(color: colors['pickerGroup.border'])),
+          border: Border(
+            top: BorderSide(
+              color:
+                  ThemeSurfaceStyle.current?.cardHeaderDividerColor ??
+                  colors['pickerGroup.border'],
+            ),
+          ),
         ),
         child: row,
       );
@@ -1271,9 +1310,12 @@ class IdeKeycap extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = themeColors;
-    return Container(
+    return OpticalControlSurface(
+      tier: OpticalControlTier.glass,
+      enabled: false,
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-      decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(4),
+      fallbackDecoration: BoxDecoration(
         color: colors['keybindingLabel.background'],
         borderRadius: BorderRadius.circular(3),
         border: Border.all(color: colors['keybindingLabel.border']),
