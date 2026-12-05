@@ -3268,6 +3268,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get usageReservedForCompaction => 'Reserved for compaction';
 
   @override
+  String get usageCompactContext => 'Compact context';
+
+  @override
   String get usagePromptCache => 'Prompt cache';
 
   @override
