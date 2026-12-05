@@ -788,6 +788,7 @@ class IdeGitLogView extends StatefulWidget {
     this.ai,
     this.onAsk,
     this.onFixup,
+    this.onRescanRepositories,
   });
 
   /// Commits the local changes checked into a commit (Fixup); not offered
@@ -805,6 +806,10 @@ class IdeGitLogView extends StatefulWidget {
 
   /// The IDE's workspace, or the chat window's side panel's project.
   final IdeScmHost host;
+
+  /// Rediscovers repositories in the open project folders, without switching
+  /// the active repository. Separate from refreshing a repository's status.
+  final Future<void> Function()? onRescanRepositories;
 
   /// The session of the repository shown ([IdeScmHost.git]): its log's
   /// state ([IdeScmSession.log]).
@@ -872,6 +877,75 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
       widget.border ?? themeColors.get('panel.border') ?? AppColors.partBorder;
 
   Timer? _searchDebounce;
+  bool _rescanning = false;
+
+  Set<String> get _repositoryRoots => {
+    for (final (_, git) in widget.host.repositories)
+      if (git.state case final state?) state.root,
+    if (widget.host.repositories.isEmpty)
+      if (widget.host.git?.state case final state?) state.root,
+  };
+
+  Future<void> _rescanRepositories() async {
+    final rescan = widget.onRescanRepositories;
+    if (_rescanning || rescan == null) return;
+    final before = _repositoryRoots;
+    setState(() => _rescanning = true);
+    try {
+      await rescan();
+      // Side-panel hosts are snapshots rebuilt after their owner's setState.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      final after = _repositoryRoots;
+      final added = after.difference(before).length;
+      final l10n = context.l10n;
+      widget.notifications.notify(
+        IdeSeverity.info,
+        after.isEmpty
+            ? l10n.scmRescanRepositoriesNone
+            : added > 0
+            ? l10n.scmRescanRepositoriesFound(added)
+            : before.length == after.length && before.containsAll(after)
+            ? l10n.scmRescanRepositoriesUpToDate
+            : l10n.scmRescanRepositoriesUpdated,
+      );
+    } catch (error) {
+      if (mounted) {
+        _report(context.l10n.scmRescanRepositoriesFailed('$error'));
+      }
+    } finally {
+      if (mounted) setState(() => _rescanning = false);
+    }
+  }
+
+  Widget _rescanEmpty(Widget child) => widget.onRescanRepositories == null
+      ? child
+      : SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              child,
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: IdeHover(
+                    message: context.l10n.scmRescanProjectRepositoriesTooltip,
+                    child: IdeButton(
+                      label: _rescanning
+                          ? context.l10n.scmRescanningProjectRepositories
+                          : context.l10n.scmRescanProjectRepositories,
+                      icon: Codicons.search,
+                      secondary: true,
+                      spinning: _rescanning,
+                      onPressed: _rescanning ? null : _rescanRepositories,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
 
   /// The user's email (`user.email`), for My Commits and the user filter's
   /// Me; null until read, or where there is none.
@@ -974,7 +1048,7 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
     final view = ColoredBox(
       color: widget.islands ? Colors.transparent : _background,
       child: git == null
-          ? card(_overlay() ?? widget.changes)
+          ? card(_overlay() ?? _rescanEmpty(widget.changes))
           : ListenableBuilder(
               listenable: Listenable.merge([
                 git,
@@ -990,7 +1064,7 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
                 return git.state == null
                     // Not a repository (yet): Source Control's welcome, but
                     // for a change opened.
-                    ? card(_overlay() ?? widget.changes)
+                    ? card(_overlay() ?? _rescanEmpty(widget.changes))
                     : _page(git, git.state!);
               },
             ),
@@ -1502,6 +1576,14 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
     final filter = git.graphFilter;
     final repositories = widget.host.repositories;
     return [
+      if (_rescanning)
+        Padding(
+          padding: const EdgeInsets.only(right: 6),
+          child: IdeHover(
+            message: l10n.scmRescanningProjectRepositories,
+            child: const IdeSpinning(Icon(Codicons.loading, size: 14)),
+          ),
+        ),
       if (repositories.length > 1)
         Padding(
           padding: const EdgeInsets.only(right: 6),
@@ -1764,7 +1846,7 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
               onSelected: () => _goToCurrent(git),
             ),
             IdeMenuAction(
-              l10n.commonRefresh,
+              l10n.scmRefreshCurrentRepository,
               onSelected: () => unawaited(_run(git.refresh)),
             ),
             if (compact)
@@ -1774,6 +1856,16 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
                 onSelected: toggleSort,
               ),
           ],
+          if (widget.onRescanRepositories != null)
+            [
+              IdeMenuAction(
+                _rescanning
+                    ? l10n.scmRescanningProjectRepositories
+                    : l10n.scmRescanProjectRepositories,
+                enabled: !_rescanning,
+                onSelected: () => unawaited(_rescanRepositories()),
+              ),
+            ],
           [
             IdeMenuAction(
               l10n.scmFetchFromAllRemotes,

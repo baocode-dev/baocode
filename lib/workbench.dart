@@ -4347,6 +4347,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                 insertSpaces: insertSpaces,
               ),
       git: _shownGit(thread),
+      onRescanRepositories:
+          widget.gitFor == null || widget.repositoriesIn == null
+          ? null
+          : () => _rescanSidePanelRepositories(thread),
       terminals: _terminals?.terminalsOf(thread.project.path),
       terminalHosts: _terminals?.hosts,
       terminalSkipShell: chatTerminalSkipShell,
@@ -4392,11 +4396,94 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (_ideSpaces[multi.path] case final space?) return space.repositories;
     final gitFor = widget.gitFor;
     if (gitFor == null) return const [];
+    final seen = Set<IdeGitRepository>.identity();
     return [
       for (final folder in multi.folders)
-        (folder, _sidePanelGits[folder] ??= gitFor(folder)),
+        for (final entry in ideFolderRepositories(
+          ProjectHost.of(folder).pathOf(folder),
+          _sidePanelGits[folder] ??= gitFor(folder),
+          _sidePanelFound[folder] ?? const [],
+        ))
+          if (seen.add(entry.$2)) entry,
     ];
   }
+
+  Future<void> _rescanSidePanelRepositories(AgentThread thread) {
+    final multi = _workspace.multiRootAt(thread.project.path);
+    final location = multi?.path ?? thread.project.path;
+    final pending = _sidePanelRescans[location];
+    if (pending != null) return pending;
+    late final Future<void> scan;
+    scan = _rescanSidePanelFolders(thread, multi).whenComplete(() {
+      if (identical(_sidePanelRescans[location], scan)) {
+        _sidePanelRescans.remove(location);
+      }
+    });
+    _sidePanelRescans[location] = scan;
+    return scan;
+  }
+
+  Future<void> _rescanSidePanelFolders(
+    AgentThread thread,
+    ProjectWorkspace? multi,
+  ) async {
+    final location = multi?.path ?? thread.project.path;
+    if (_ideSpaces[location] case final space?) {
+      await space.rescanRepositories();
+      if (mounted) setState(() {});
+      return;
+    }
+    final gitFor = widget.gitFor;
+    final find = widget.repositoriesIn;
+    if (gitFor == null || find == null) return;
+    final options = IdeRepositoryScan.parse(
+      widget.settings?.files?.settings.values ?? const {},
+    );
+    final failures = <String>[];
+    for (final folder in multi?.folders.toList() ?? [thread.project.path]) {
+      final generation = (_sidePanelScanGeneration[folder] ?? 0) + 1;
+      _sidePanelScanGeneration[folder] = generation;
+      try {
+        final host = ProjectHost.of(folder);
+        final paths = await find(folder, options);
+        if (!mounted || _sidePanelScanGeneration[folder] != generation) {
+          continue;
+        }
+        final found = [
+          for (final path in paths.toSet())
+            (
+              path,
+              _sidePanelGits[RemoteLocation.of(host.name, path)] ??= gitFor(
+                RemoteLocation.of(host.name, path),
+              ),
+            ),
+        ];
+        final root = _sidePanelGits[folder] ??= gitFor(folder);
+        await Future.wait([
+          root.refresh(),
+          for (final (_, git) in found) git.refresh(),
+        ]);
+        for (final git in [root, for (final (_, git) in found) git]) {
+          if (git.error case final error?) throw error;
+        }
+        if (!mounted || _sidePanelScanGeneration[folder] != generation) {
+          continue;
+        }
+        if (multi != null &&
+            !(_workspace.workspaceAt(multi.path)?.folders.contains(folder) ??
+                false)) {
+          continue;
+        }
+        setState(() => _sidePanelFound[folder] = found);
+      } catch (error) {
+        failures.add('$folder: $error');
+      }
+    }
+    if (failures.isNotEmpty) throw StateError(failures.join('\n'));
+  }
+
+  final Map<String, Future<void>> _sidePanelRescans = {};
+  final Map<String, int> _sidePanelScanGeneration = {};
 
   /// The repositories of [thread]'s folder and its subfolders the side
   /// panel lists, as Source Control does (`git.autoRepositoryDetection`):
@@ -4414,6 +4501,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final found = _sidePanelFound[location];
     if (found == null) {
       _sidePanelFound[location] = const [];
+      final generation = (_sidePanelScanGeneration[location] ?? 0) + 1;
+      _sidePanelScanGeneration[location] = generation;
       final host = ProjectHost.of(location);
       unawaited(() async {
         final List<String> paths;
@@ -4427,7 +4516,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         } catch (_) {
           return;
         }
-        if (!mounted || paths.isEmpty) return;
+        if (!mounted ||
+            paths.isEmpty ||
+            _sidePanelScanGeneration[location] != generation) {
+          return;
+        }
         setState(() {
           _sidePanelFound[location] = [
             for (final path in paths)

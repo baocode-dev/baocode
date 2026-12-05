@@ -442,7 +442,7 @@ void main() {
         '${gitLogRecord('c1', [], 'First')}';
     await tester.tap(find.byTooltip('More Actions...').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Refresh').last);
+    await tester.tap(find.text('Refresh Current Repository Status').last);
     await tester.pumpAndSettle();
     expect(find.text('Third'), findsOneWidget);
   });
