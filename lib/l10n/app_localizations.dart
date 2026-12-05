@@ -24792,6 +24792,252 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).'**
   String get generalSettingsAutoGuessEncodingDescription;
+
+  /// No description provided for @settingsSectionDevices.
+  ///
+  /// In en, this message translates to:
+  /// **'Device Connections'**
+  String get settingsSectionDevices;
+
+  /// No description provided for @desktopLinkConnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect to a computer'**
+  String get desktopLinkConnect;
+
+  /// No description provided for @desktopLinkPasteHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste the invitation link from the other computer.'**
+  String get desktopLinkPasteHint;
+
+  /// No description provided for @desktopLinkConnectAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect'**
+  String get desktopLinkConnectAction;
+
+  /// No description provided for @desktopLinkAllow.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow connections from other computers'**
+  String get desktopLinkAllow;
+
+  /// No description provided for @desktopLinkAllowDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Paired computers can continue your listed conversations and respond to approval requests.'**
+  String get desktopLinkAllowDescription;
+
+  /// No description provided for @desktopLinkInvite.
+  ///
+  /// In en, this message translates to:
+  /// **'Invite another computer'**
+  String get desktopLinkInvite;
+
+  /// No description provided for @desktopLinkCopyInvite.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy invitation link'**
+  String get desktopLinkCopyInvite;
+
+  /// No description provided for @desktopLinkExpiry.
+  ///
+  /// In en, this message translates to:
+  /// **'Valid for {minutes} minutes and can be used once.'**
+  String desktopLinkExpiry(int minutes);
+
+  /// No description provided for @desktopLinkVerify.
+  ///
+  /// In en, this message translates to:
+  /// **'Compare security codes'**
+  String get desktopLinkVerify;
+
+  /// No description provided for @desktopLinkVerifyHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Check that both computers show the same code.'**
+  String get desktopLinkVerifyHint;
+
+  /// No description provided for @desktopLinkVerifyAccept.
+  ///
+  /// In en, this message translates to:
+  /// **'Codes match'**
+  String get desktopLinkVerifyAccept;
+
+  /// No description provided for @desktopLinkAllowConnection.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow connection'**
+  String get desktopLinkAllowConnection;
+
+  /// No description provided for @desktopLinkRequested.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} wants to connect.'**
+  String desktopLinkRequested(String name);
+
+  /// No description provided for @desktopLinkWaitingForHost.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for {name} to allow the connection…'**
+  String desktopLinkWaitingForHost(String name);
+
+  /// No description provided for @desktopLinkWaitingForClient.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for the other computer to confirm the code…'**
+  String get desktopLinkWaitingForClient;
+
+  /// No description provided for @desktopLinkInvalidInvite.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste a valid BaoCode pairing link.'**
+  String get desktopLinkInvalidInvite;
+
+  /// No description provided for @desktopLinkExpiredInvite.
+  ///
+  /// In en, this message translates to:
+  /// **'The invitation is invalid or expired. Copy a fresh link from the other computer.'**
+  String get desktopLinkExpiredInvite;
+
+  /// No description provided for @desktopLinkSameDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'This invitation is for this computer.'**
+  String get desktopLinkSameDevice;
+
+  /// No description provided for @desktopLinkNeedsDesktopInvite.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy an invitation from Device Connections on the other computer.'**
+  String get desktopLinkNeedsDesktopInvite;
+
+  /// No description provided for @desktopLinkRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer declined or cancelled pairing.'**
+  String get desktopLinkRejected;
+
+  /// No description provided for @desktopLinkBusy.
+  ///
+  /// In en, this message translates to:
+  /// **'The other computer is already pairing a device.'**
+  String get desktopLinkBusy;
+
+  /// No description provided for @desktopLinkUnpaired.
+  ///
+  /// In en, this message translates to:
+  /// **'This connection is unavailable. Check that the host allows computer connections or pair again.'**
+  String get desktopLinkUnpaired;
+
+  /// No description provided for @desktopLinkUnableToConnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to reach the other computer. Check that BaoCode is open there.'**
+  String get desktopLinkUnableToConnect;
+
+  /// No description provided for @desktopLinkHosts.
+  ///
+  /// In en, this message translates to:
+  /// **'Computers you connect to'**
+  String get desktopLinkHosts;
+
+  /// No description provided for @desktopLinkClients.
+  ///
+  /// In en, this message translates to:
+  /// **'Computers allowed to connect here'**
+  String get desktopLinkClients;
+
+  /// No description provided for @desktopLinkForget.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove pairing'**
+  String get desktopLinkForget;
+
+  /// No description provided for @desktopLinkForgetPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove pairing with {name}?'**
+  String desktopLinkForgetPrompt(String name);
+
+  /// No description provided for @desktopLinkUnknownDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'Unknown computer'**
+  String get desktopLinkUnknownDevice;
+
+  /// No description provided for @desktopLinkNoSessions.
+  ///
+  /// In en, this message translates to:
+  /// **'No conversations on this computer.'**
+  String get desktopLinkNoSessions;
+
+  /// No description provided for @desktopLinkSelectSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a conversation to continue.'**
+  String get desktopLinkSelectSession;
+
+  /// No description provided for @desktopLinkRunningOn.
+  ///
+  /// In en, this message translates to:
+  /// **'Running on {name}'**
+  String desktopLinkRunningOn(String name);
+
+  /// No description provided for @desktopLinkContinue.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue this conversation…'**
+  String get desktopLinkContinue;
+
+  /// No description provided for @desktopLinkFirstMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Write the first message…'**
+  String get desktopLinkFirstMessage;
+
+  /// No description provided for @desktopLinkSend.
+  ///
+  /// In en, this message translates to:
+  /// **'Send message'**
+  String get desktopLinkSend;
+
+  /// No description provided for @desktopLinkApproval.
+  ///
+  /// In en, this message translates to:
+  /// **'Awaiting approval'**
+  String get desktopLinkApproval;
+
+  /// No description provided for @desktopLinkOtherInteraction.
+  ///
+  /// In en, this message translates to:
+  /// **'This conversation needs a response on {name}.'**
+  String desktopLinkOtherInteraction(String name);
+
+  /// No description provided for @desktopLinkSessionError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to load this conversation.'**
+  String get desktopLinkSessionError;
+
+  /// No description provided for @desktopLinkNewChatError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to create a conversation on the connected computer.'**
+  String get desktopLinkNewChatError;
+
+  /// No description provided for @desktopLinkSendError.
+  ///
+  /// In en, this message translates to:
+  /// **'Message not confirmed. Try sending it again.'**
+  String get desktopLinkSendError;
+
+  /// No description provided for @desktopLinkAnswerError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to apply this decision. The request may already have been handled.'**
+  String get desktopLinkAnswerError;
 }
 
 class _AppLocalizationsDelegate

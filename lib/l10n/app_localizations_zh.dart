@@ -14462,4 +14462,139 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get generalSettingsAutoGuessEncodingDescription =>
       '打开非 UTF-8 文件时自动推测其字符集编码（如 GBK、Shift JIS、Big5 等）。';
+
+  @override
+  String get settingsSectionDevices => '设备连接';
+
+  @override
+  String get desktopLinkConnect => '连接电脑';
+
+  @override
+  String get desktopLinkPasteHint => '粘贴另一台电脑生成的邀请链接。';
+
+  @override
+  String get desktopLinkConnectAction => '连接';
+
+  @override
+  String get desktopLinkAllow => '允许其他电脑连接';
+
+  @override
+  String get desktopLinkAllowDescription => '已配对的电脑可以继续侧栏中的会话，并处理审批请求。';
+
+  @override
+  String get desktopLinkInvite => '邀请另一台电脑';
+
+  @override
+  String get desktopLinkCopyInvite => '复制邀请链接';
+
+  @override
+  String desktopLinkExpiry(int minutes) {
+    return '$minutes 分钟内有效，仅可使用一次。';
+  }
+
+  @override
+  String get desktopLinkVerify => '核对安全码';
+
+  @override
+  String get desktopLinkVerifyHint => '两台电脑上的安全码应一致。';
+
+  @override
+  String get desktopLinkVerifyAccept => '安全码一致';
+
+  @override
+  String get desktopLinkAllowConnection => '允许连接';
+
+  @override
+  String desktopLinkRequested(String name) {
+    return '$name 请求连接。';
+  }
+
+  @override
+  String desktopLinkWaitingForHost(String name) {
+    return '等待 $name 允许连接…';
+  }
+
+  @override
+  String get desktopLinkWaitingForClient => '等待另一台电脑确认安全码…';
+
+  @override
+  String get desktopLinkInvalidInvite => '请粘贴有效的 BaoCode 配对链接。';
+
+  @override
+  String get desktopLinkExpiredInvite => '邀请无效或已过期，请从另一台电脑复制新链接。';
+
+  @override
+  String get desktopLinkSameDevice => '这是这台电脑自己的邀请链接。';
+
+  @override
+  String get desktopLinkNeedsDesktopInvite => '请在另一台电脑的「设备连接」里复制邀请链接。';
+
+  @override
+  String get desktopLinkRejected => '另一台电脑拒绝或取消了配对。';
+
+  @override
+  String get desktopLinkBusy => '另一台电脑正在配对设备。';
+
+  @override
+  String get desktopLinkUnpaired => '连接不可用，请确认主机允许电脑连接，或重新配对。';
+
+  @override
+  String get desktopLinkUnableToConnect => '无法连接另一台电脑，请确认对方的 BaoCode 正在运行。';
+
+  @override
+  String get desktopLinkHosts => '连接的电脑';
+
+  @override
+  String get desktopLinkClients => '允许连接本机的电脑';
+
+  @override
+  String get desktopLinkForget => '解除配对';
+
+  @override
+  String desktopLinkForgetPrompt(String name) {
+    return '解除与 $name 的配对？';
+  }
+
+  @override
+  String get desktopLinkUnknownDevice => '未知电脑';
+
+  @override
+  String get desktopLinkNoSessions => '这台电脑上没有可接力的会话。';
+
+  @override
+  String get desktopLinkSelectSession => '选择要继续的会话。';
+
+  @override
+  String desktopLinkRunningOn(String name) {
+    return '在 $name 上运行';
+  }
+
+  @override
+  String get desktopLinkContinue => '继续此会话…';
+
+  @override
+  String get desktopLinkFirstMessage => '输入第一条消息…';
+
+  @override
+  String get desktopLinkSend => '发送消息';
+
+  @override
+  String get desktopLinkApproval => '等待审批';
+
+  @override
+  String desktopLinkOtherInteraction(String name) {
+    return '此会话需要在 $name 上处理。';
+  }
+
+  @override
+  String get desktopLinkSessionError => '无法加载此会话。';
+
+  @override
+  String get desktopLinkNewChatError => '无法在远程电脑上新建会话。';
+
+  @override
+  String get desktopLinkSendError => '未收到发送确认，可以重试。';
+
+  @override
+  String get desktopLinkAnswerError => '无法提交审批结果，请求可能已在主机上处理。';
 }
