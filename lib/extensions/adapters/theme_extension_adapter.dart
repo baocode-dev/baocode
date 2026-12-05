@@ -1,6 +1,8 @@
 // Pluggable theme extension adapters: maps extension settings and VS Code user
 // customizations into `ColorThemeData` overrides without running extension JS.
 
+import 'catppuccin_adapter.dart';
+
 /// Color, TextMate token, and semantic token overrides applied on top of a
 /// loaded [ColorThemeData].
 class ThemeCustomizations {
@@ -183,7 +185,7 @@ class ThemeExtensionAdapterRegistry {
 
   /// Default registry pre-populated with BaoCode's built-in theme adapters.
   factory ThemeExtensionAdapterRegistry.withDefaults() =>
-      ThemeExtensionAdapterRegistry();
+      ThemeExtensionAdapterRegistry([const CatppuccinThemeAdapter()]);
 
   static final instance = ThemeExtensionAdapterRegistry.withDefaults();
 
