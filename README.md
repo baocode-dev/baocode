@@ -125,7 +125,7 @@ Releases are built and published by CI when a `v*` tag is pushed; versions, sign
 
 ## Feedback
 
-Issues and pull requests are welcome. Discuss a change in an issue before you write it; large pull requests, and pull requests for changes not discussed first, are not accepted. See [CONTRIBUTING.md](CONTRIBUTING.md).
+[Issues](https://github.com/baocode-dev/baocode/issues) are welcome. With code production efficiency having exploded, what we need most are your ideas and verification results—so public pull requests are closed, and we no longer accept external code contributions.
 
 ## Code signing policy
 

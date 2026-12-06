@@ -126,7 +126,7 @@ La CI compila y publica las versiones cuando se sube una etiqueta `v*`; las vers
 
 ## Comentarios
 
-Las issues y las pull requests son bienvenidas. Comenta un cambio en una issue antes de escribirlo; no se aceptan pull requests grandes ni pull requests de cambios que no se hayan comentado antes. Consulta [CONTRIBUTING.md](CONTRIBUTING.md).
+Las [issues](https://github.com/baocode-dev/baocode/issues) son bienvenidas. Dado que la eficiencia en la producción de código se ha disparado, lo que más necesitamos son tus ideas y resultados de verificación; por ello, las pull requests públicas están cerradas y ya no aceptamos contribuciones de código externas.
 
 ## Licencia
 
