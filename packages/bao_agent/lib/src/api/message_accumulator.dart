@@ -20,6 +20,7 @@ class MessageAccumulator {
   String? model;
   String? requestId;
   String? stopReason;
+  Map<String, Object?>? stopDetails;
   Map<String, Object?> usage = {};
   final Map<int, Map<String, Object?>> _open = {};
   final Map<int, StringBuffer> _json = {};
@@ -101,6 +102,9 @@ class MessageAccumulator {
       case 'message_delta':
         final delta = asMap(event['delta']);
         stopReason = delta['stop_reason'] as String? ?? stopReason;
+        if (delta['stop_details'] case final Map<Object?, Object?> details) {
+          stopDetails = details.cast<String, Object?>();
+        }
         for (final MapEntry(:key, :value) in asMap(event['usage']).entries) {
           if (value != null) usage[key] = value;
         }
@@ -128,6 +132,7 @@ class MessageAccumulator {
     'content': content,
     'stop_reason': stopReason,
     'stop_sequence': null,
+    'stop_details': ?stopDetails,
     'usage': usage,
   };
 }
