@@ -38,6 +38,7 @@ import '../antigravity/agy_runtime.dart'
         agyLocalQuotaUpdates,
         isAgySignInRequired,
         maskEmail;
+import '../agent_mode_contributions.dart';
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
 import '../kernel_event.dart';
@@ -186,10 +187,34 @@ class ClaudeCodeKernel
           ..onForkedCommandEnded = _forkedEnded;
     _providers.addListener(_providersChanged);
     ExtensionSwitches.changes?.addListener(_applySwitches);
+    // A mode contributed or withdrawn while this kernel lives: the picker
+    // rebuilds; the pick itself gone (its plugin disabled or uninstalled),
+    // it falls back to Agent — restarting, since a contributed prompt is
+    // in the running process no more.
+    _modeChanges = AgentModeContributions.changes.listen((_) {
+      emitInfoChanged();
+      if (AgentModeContributions.byId(_work) == null &&
+          !_works.any((option) => option.id == _work)) {
+        _work = 'agent';
+        if (_running) {
+          _teardown();
+          _translator.endTasks();
+          _setHealth(KernelHealth.idle);
+        }
+        _applyMode();
+      }
+    });
     _live.add(this);
     _sessionId = _context.resume?.id;
     final settings = _context.settings;
-    _work = _pick(settings[KernelChoiceKind.mode.name], _works, 'agent');
+    // A contributed mode (a plugin's), gone since the settings kept it —
+    // the plugin disabled or uninstalled — falls back to Agent, the pick
+    // unknown to anyone.
+    _work = _pick(
+      settings[KernelChoiceKind.mode.name],
+      _modeOptions,
+      'agent',
+    );
     _approval = _pick(
       settings[KernelChoiceKind.permission.name],
       _approvals,
@@ -287,6 +312,10 @@ class ClaudeCodeKernel
   ClaudeCodeTransport? _transport;
   ControlChannel? _control;
   StreamSubscription<Map<String, Object?>>? _subscription;
+
+  /// Listening for contributed modes coming and going (a plugin enabled,
+  /// disabled or uninstalled), so the picker and a stale pick follow.
+  StreamSubscription<void>? _modeChanges;
 
   /// Keeps the calls of a process on Claude Code's own models (Settings →
   /// Usage): those to a provider of the user's go through the model proxy,
@@ -808,17 +837,33 @@ class ClaudeCodeKernel
           builtinCore: custom != null && _providers.builtinCoreOnly(custom.$1),
           agy: agy,
           directories: [...?workspace?.folders, ...?workspace?.reaches],
-          folderInstructions: workspace?.folders.isNotEmpty ?? false,
+          // A contributed mode may keep the project's CLAUDE.md out of
+          // the prompt entirely (context isolation); else the usual rule.
+          folderInstructions:
+              _contributedMode?.folderInstructions ??
+              (workspace?.folders.isNotEmpty ?? false),
           // Long pastes are kept on this machine: only its agent reads them.
           // A remote one's reads the files of this machine's copied there.
           readable: RemoteLocation.isRemote(_cwd)
               ? RemoteDrops.folders
               : [?PasteStore.directory],
-          instructions: workspace?.instructions,
-          ownPrompt: workspace?.ownPrompt ?? false,
+          instructions: switch (_contributedMode) {
+            // A contributed mode's prompt: over the workspace's in place
+            // of everything, or after both its and the workspace's.
+            final mode? when mode.promptMode == AgentPromptMode.replace =>
+              mode.prompt,
+            final mode? when mode.prompt.isNotEmpty =>
+              [?workspace?.instructions, mode.prompt]
+                  .where((text) => text.isNotEmpty)
+                  .join('\n\n'),
+            _ => workspace?.instructions,
+          },
+          ownPrompt:
+              _contributedMode?.promptMode == AgentPromptMode.replace ||
+              (workspace?.ownPrompt ?? false),
           approvesAll: workspace?.approvesAll ?? false,
-          tools: workspace?.tools,
-          userServers: workspace?.userServers ?? false,
+          tools: _contributedMode?.tools ?? workspace?.tools,
+          userServers: _contributedMode?.userServers ?? workspace?.userServers ?? false,
           allowed: workspace?.allowedTools ?? const [],
           models: switch (custom) {
             (final provider, _) => _requestedModels(provider),
@@ -1115,6 +1160,7 @@ class ClaudeCodeKernel
   void dispose() {
     _disposed = true;
     _goalRetry?.cancel();
+    unawaited(_modeChanges?.cancel());
     _providers.removeListener(_providersChanged);
     ExtensionSwitches.changes?.removeListener(_applySwitches);
     _live.remove(this);
@@ -4603,6 +4649,18 @@ class ClaudeCodeKernel
     ),
   ];
 
+  /// The kernel's own modes plus those contributed for it (plugins'), as
+  /// they stand now: the picker's options rebuild with the registry.
+  List<KernelOption> get _modeOptions => [
+    ..._works,
+    for (final mode in AgentModeContributions.forKernel(descriptor.id))
+      mode.option,
+  ];
+
+  /// The contribution the pick of [_work] is, when it is one.
+  AgentModeContribution? get _contributedMode =>
+      AgentModeContributions.byId(_work);
+
   static const _approvals = [
     KernelOption(
       'default',
@@ -4748,10 +4806,28 @@ class ClaudeCodeKernel
 
   @override
   late final KernelChoiceSource mode = _Choice(
-    options: () => _works,
+    options: () => _modeOptions,
     selected: () => _work,
     select: (id) {
+      if (_work == id) return;
+      // A mode carrying a prompt (a contributed one) is fixed when the
+      // process starts — `--system-prompt` is a launch argument — so
+      // picking one, or leaving one, restarts the process with the next
+      // message, as a window change does. The session is resumed, the
+      // conversation unaffected.
+      final restartNeeded =
+          AgentModeContributions.byId(id) != null || _contributedMode != null;
       _work = id;
+      if (restartNeeded && _running) {
+        _teardown();
+        _translator.endTasks();
+        _setHealth(KernelHealth.idle);
+      }
+      final permission = _contributedMode?.permissionMode;
+      if (permission != null &&
+          _approvals.any((option) => option.id == permission)) {
+        _approval = permission;
+      }
       _applyMode();
     },
   );
