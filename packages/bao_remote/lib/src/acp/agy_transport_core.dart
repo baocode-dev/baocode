@@ -681,7 +681,10 @@ class AgyTransportCore {
         turn.heard = now;
         return;
       }
-      if (now.difference(turn.heard) < stallAfter) return;
+      final limit = _hasActiveBackgroundAgents
+          ? backgroundStallAfter
+          : stallAfter;
+      if (now.difference(turn.heard) < limit) return;
       turn.stalled = true;
       _interrupt();
       _dropConnection();
@@ -1131,6 +1134,14 @@ class AgyTransportCore {
   @visibleForTesting
   static Duration stallAfter = const Duration(minutes: 15);
 
+  /// How long a turn goes without any ACP or background-agent activity while
+  /// background subagents or native swarm workers are active before it is
+  /// taken to hang: a subagent with a large context or long output may retry
+  /// across transient network drops for 20+ minutes without writing a new
+  /// transcript step.
+  @visibleForTesting
+  static Duration backgroundStallAfter = const Duration(minutes: 45);
+
   /// How often a turn's silence is checked.
   @visibleForTesting
   static Duration checkEvery = const Duration(minutes: 1);
@@ -1144,12 +1155,27 @@ class AgyTransportCore {
   static Duration cancelGrace = const Duration(seconds: 15);
 
   /// Whether agy's silence in [turn] is a wait, not a hang: on the user
-  /// (an approval), on a tool running (a long command; with no limit, as
-  /// a build or tests may take long), on one of the app's MCP servers.
+  /// (an approval), on a tool or non-daemon background command running (a long
+  /// command; with no limit, as a build or tests may take long), or on one of
+  /// the app's MCP servers.
   bool _waiting(_Turn turn) =>
       _asked.isNotEmpty ||
       _mcpOpen > 0 ||
-      turn.calls.any((id) => _calls[id]?.acp.running ?? false);
+      _bgCommands.values.any((bg) => !bg.isDaemon) ||
+      turn.calls.any((id) {
+        final call = _calls[id];
+        if (call == null || !call.acp.running) return false;
+        return !(_bgCommands[call.claudeId]?.isDaemon ?? false);
+      });
+
+  /// Whether background subagents or native swarm workers are still active
+  /// while the main turn waits on them.
+  bool get _hasActiveBackgroundAgents =>
+      _activeSubagentTasks.isNotEmpty || (_swarm?.hasActiveWorkers ?? false);
+
+  void _noteBackgroundActivity() {
+    _turn?.heard = DateTime.now();
+  }
 
   void _interrupt() {
     _stopAllActiveSwarmWorkers();
@@ -1701,6 +1727,7 @@ class AgyTransportCore {
         agentType: agentType,
         task: prompt,
       );
+      _noteBackgroundActivity();
       _emit({
         'type': 'system',
         'subtype': 'task_started',
@@ -1722,6 +1749,7 @@ class AgyTransportCore {
   }) {
     final state = _activeSubagentTasks.remove(toolUseId);
     if (state == null) return;
+    _noteBackgroundActivity();
     final text = (summary != null && summary.isNotEmpty)
         ? summary
         : state.lastReply;
@@ -1831,8 +1859,10 @@ class AgyTransportCore {
       description: desc,
       agyTaskId: agyTaskId,
       outputFile: logPath,
+      isDaemon: call.acp.input['IsDaemon'] == true,
     );
     _bgCommands[call.claudeId] = bg;
+    _noteBackgroundActivity();
     if (agyTaskId != null) _agyBgTaskIdToCall[agyTaskId] = call.claudeId;
     if (!call.done && !call.bgResultSent) {
       call
@@ -1889,6 +1919,7 @@ class AgyTransportCore {
   }) {
     final bg = _bgCommands.remove(toolUseId);
     if (bg == null) return;
+    _noteBackgroundActivity();
     if (bg.agyTaskId != null) _agyBgTaskIdToCall.remove(bg.agyTaskId);
     _emit({
       'type': 'system',
@@ -1947,9 +1978,13 @@ class AgyTransportCore {
       missingPollsToStop: subagentMissingPollsToStop,
       isolateThresholdBytes: subagentIsolateThresholdBytes,
       onIsolateOffload: () => _subagentIsolateOffloadCount++,
-      onBytesRead: (bytes) => _subagentBytesReadCount += bytes,
+      onBytesRead: (bytes) {
+        _subagentBytesReadCount += bytes;
+        if (bytes > 0) _noteBackgroundActivity();
+      },
       onUsage: (entries) {
         if (_closed) return;
+        if (entries.isNotEmpty) _noteBackgroundActivity();
         final state = _activeSubagentTasks[toolUseId];
         for (final entry in entries) {
           _emitSubagentUsage(
@@ -1964,6 +1999,7 @@ class AgyTransportCore {
       },
       onSteps: (steps, totalTokens, isWorking) {
         if (_closed) return;
+        _noteBackgroundActivity();
         _emit({
           'type': 'system',
           'subtype': 'subagent_transcript',
@@ -2323,7 +2359,11 @@ class AgyTransportCore {
       recordUsageSince: options.resume != null ? _usageSince : null,
       onSnapshot: (snapshot) {
         if (_closed) return;
+        final hadSwarm = _swarm != null;
         _swarm = snapshot;
+        if (hadSwarm || snapshot.hasActiveWorkers) {
+          _noteBackgroundActivity();
+        }
         _emit({
           'type': 'system',
           'subtype': 'swarm_update',
@@ -2332,6 +2372,7 @@ class AgyTransportCore {
       },
       onWorkerUsage: (events) {
         if (_closed) return;
+        if (events.isNotEmpty) _noteBackgroundActivity();
         for (final event in events) {
           _emitSubagentUsage(
             source: 'swarm',
@@ -4529,6 +4570,7 @@ class _BgCommandTask {
     required this.description,
     this.agyTaskId,
     this.outputFile,
+    this.isDaemon = false,
   });
 
   final String taskId;
@@ -4536,6 +4578,7 @@ class _BgCommandTask {
   final String description;
   String? agyTaskId;
   String? outputFile;
+  final bool isDaemon;
 }
 
 class _SubagentTaskState {
