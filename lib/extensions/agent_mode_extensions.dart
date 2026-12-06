@@ -1,196 +1,126 @@
-// Agent modes contributed by installed extensions: declarative entries of
-// `contributes.baoAgentModes` (also accepted under `bao.agentModes` for a
-// namespaced layout) in an extension's package.json, each pointing at a
-// markdown prompt file inside the extension. As with themes, no extension
-// code runs — the entries are data, applied by the kernel when its
-// process starts.
-//
-// The registry being static, the feature comes and goes with the scans:
-// an extension disabled or uninstalled drops out of the mode picker, and
-// a kernel whose pick is gone falls back to Agent (see
-// AgentModeContributions).
-//
-// Example (package.json of an extension `me.ctf`):
-//
-//   "contributes": {
-//     "baoAgentModes": [{
-//       "id": "ctf",
-//       "label": "CTF Agent",
-//       "description": "CTF 渗透模式，独立系统提示词",
-//       "icon": "shield",
-//       "prompt": "prompts/ctf.md",
-//       "promptMode": "append",
-//       "permissionMode": "bypassPermissions",
-//       "folderInstructions": false,
-//       "kernels": ["claude-code"]
-//     }]
-//   }
-//
-// Its picker id becomes `plugin:me.ctf/ctf` — namespaced, so two
-// extensions' modes cannot collide, and a stale pick of a removed mode
-// stops matching anything.
-
+// 模式插件只提供声明和提示词资源，不执行扩展代码。
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
 
 import '../kernel/agent_mode_contributions.dart';
 import 'gallery/extension_management_backend.dart';
+import 'vsix/agent_mode_manifest.dart';
 import 'vsix/extension_files.dart';
 
-/// Parses and applies the agent modes of installed extensions.
-///
-/// One scan reads each enabled extension's manifest, resolves every
-/// declared mode's prompt file (within the extension, never outside it),
-/// and replaces the registry entries of those extensions — cheap enough
-/// to rerun on every install/enablement change.
+/// 将完整的已安装扩展快照同步到模式注册表。
 abstract final class AgentModeExtensions {
-  /// The most bytes of a prompt file read: generous for a system prompt,
-  /// small enough to keep a corrupt or hostile extension from stalling
-  /// the scan.
   static const maxPromptBytes = 256 * 1024;
+  static final Set<String> _ownedIds = {};
+  static int _generation = 0;
 
-  /// Scans [installed] (as `ThemeExtensions.getInstalled()` lists them)
-  /// and syncs the registry: modes of enabled extensions are registered,
-  /// those of the rest (disabled, uninstalled, unparsable) removed.
-  ///
-  /// [openFolder] reads an extension's folder, injectable for tests;
-  /// errors of one extension skip it without failing the scan.
+  /// 只清理本加载器注册的条目；卸载后的扩展不再出现在 [installed] 中，
+  /// 因此必须用上次拥有的 ID，而不能用本次扫描的来源集合清理。
+  /// 单个坏包只影响自身；并发扫描只允许最新一次发布结果。
   static Future<List<AgentModeContribution>> scan(
     List<InstalledExtension> installed, {
     Future<ExtensionFiles> Function(String folder)? openFolder,
+    void Function(String extensionId, Object error)? onError,
   }) async {
-    openFolder ??= _defaultOpen;
+    final generation = ++_generation;
     final wanted = <String, AgentModeContribution>{};
-    final sources = <String>{};
     for (final extension in installed) {
-      // Sources are keyed even when the extension parses to no modes, so
-      // a mode it had in a version since uninstalled is dropped.
-      sources.add(extension.id);
       if (!extension.enabled) continue;
-      final entries = _declarationsOf(extension.manifest.manifest);
-      if (entries.isEmpty) continue;
-      final files = await openFolder(extension.location);
+      ExtensionFiles? files;
       try {
-        for (final entry in entries) {
-          final mode = await _modeOf(extension.id, entry, files);
-          if (mode != null) wanted[mode.id] = mode;
+        if (agentModeDeclarations(extension.manifest.manifest).isEmpty) {
+          continue;
         }
+        files = await (openFolder ?? _defaultOpen)(extension.location);
+        for (final mode in await scanFolder(
+          extension.key,
+          files,
+          manifest: extension.manifest.manifest,
+          onError: (error) => onError?.call(extension.id, error),
+        )) {
+          wanted.putIfAbsent(mode.id, () => mode);
+        }
+      } on Object catch (error) {
+        onError?.call(extension.id, error);
       } finally {
-        await files.close();
+        try {
+          await files?.close();
+        } on Object catch (error) {
+          onError?.call(extension.id, error);
+        }
       }
     }
-    _sync(wanted, sources);
+    if (generation == _generation) {
+      for (final id in _ownedIds.difference(wanted.keys.toSet())) {
+        AgentModeContributions.unregister(id);
+      }
+      for (final mode in wanted.values) {
+        AgentModeContributions.register(mode);
+      }
+      _ownedIds
+        ..clear()
+        ..addAll(wanted.keys);
+    }
     return wanted.values.toList();
   }
 
-  /// The modes [scan] would register for one extension folder, without
-  /// touching the registry: for tests and previews.
+  /// 预览或测试一个包，不修改注册表，文件生命周期仍由调用方管理。
   static Future<List<AgentModeContribution>> scanFolder(
     String id,
     ExtensionFiles files, {
     required Map<String, Object?> manifest,
+    void Function(Object error)? onError,
   }) async {
-    final out = <AgentModeContribution>[];
-    for (final entry in _declarationsOf(manifest)) {
-      final mode = await _modeOf(id, entry, files);
-      if (mode != null) out.add(mode);
-    }
-    return out;
-  }
-
-  /// Puts the registry in sync with [wanted] for the extensions in
-  /// [sources] only: modes of extensions outside the scan (none today,
-  /// but e.g. another data directory's) are left alone.
-  static void _sync(
-    Map<String, AgentModeContribution> wanted,
-    Set<String> sources,
-  ) {
-    for (final mode in AgentModeContributions.all) {
-      if (!wanted.containsKey(mode.id) &&
-          mode.source.isNotEmpty &&
-          sources.contains(mode.source)) {
-        AgentModeContributions.unregister(mode.id);
+    final out = <String, AgentModeContribution>{};
+    for (final entry in agentModeDeclarations(manifest)) {
+      try {
+        final mode = await _modeOf(id.toLowerCase(), entry, files);
+        if (mode != null) out.putIfAbsent(mode.id, () => mode);
+      } on Object catch (error) {
+        onError?.call(error);
       }
     }
-    for (final mode in wanted.values) {
-      AgentModeContributions.register(mode);
-    }
+    return out.values.toList();
   }
 
-  /// The raw mode declarations of a manifest, from either accepted key.
-  static List<Map<String, Object?>> _declarationsOf(
-    Map<String, Object?> manifest,
-  ) {
-    final contributes = manifest['contributes'];
-    if (contributes is! Map) return const [];
-    final direct = contributes['baoAgentModes'];
-    final nested = switch (contributes['bao']) {
-      final Map<Object?, Object?> bao => bao['agentModes'],
-      _ => null,
-    };
-    return [
-      for (final raw in [?direct, ?nested])
-        if (raw is List)
-          for (final entry in raw)
-            if (entry is Map) entry.cast<String, Object?>(),
-    ];
-  }
-
-  /// One declaration as a contribution; null when it is not usable —
-  /// missing fields, an unusable prompt path, or an unreadable prompt.
   static Future<AgentModeContribution?> _modeOf(
     String extensionId,
     Map<String, Object?> declaration,
     ExtensionFiles files,
   ) async {
-    String? text(Object? value) =>
-        value is String && value.trim().isNotEmpty ? value.trim() : null;
-    final id = text(declaration['id']);
-    final label = text(declaration['label']);
-    final promptPath = text(declaration['prompt']);
-    if (id == null || label == null || promptPath == null) return null;
-    // No path tricks: the prompt is inside the extension, `/`-separated.
-    if (promptPath.split('/').contains('..') ||
-        promptPath.startsWith('/') ||
-        RegExp(r'^[a-zA-Z]:').hasMatch(promptPath)) {
-      return null;
+    final promptPath = agentModePromptPath(declaration['prompt']! as String)!;
+    if (files is FolderExtensionFiles) {
+      // 字符串路径合法仍可能经符号链接离开扩展目录；以实际目标再检查一次。
+      final root = await Directory(files.location).resolveSymbolicLinks();
+      final target = await File(p.join(root, promptPath))
+          .resolveSymbolicLinks();
+      if (!p.isWithin(root, target)) return null;
     }
-    final bytes = await files.read(promptPath, maxBytes: maxPromptBytes);
-    if (bytes == null) return null;
-    final prompt = utf8.decode(bytes, allowMalformed: true).trim();
+    // 多读一字节来检测超长，而不是静默截断提示词或半个 UTF-8 字符。
+    final bytes = await files.read(promptPath, maxBytes: maxPromptBytes + 1);
+    if (bytes == null || bytes.length > maxPromptBytes) return null;
+    final prompt = utf8.decode(bytes).trim();
     if (prompt.isEmpty) return null;
     return AgentModeContribution(
-      id: 'plugin:$extensionId/$id',
-      label: label,
-      icon: iconForAgentMode(text(declaration['icon'])),
-      description: text(declaration['description']) ?? '',
+      id: 'plugin:$extensionId/${declaration['id']}',
+      label: (declaration['label']! as String).trim(),
+      icon: iconForAgentMode(declaration['icon'] as String?),
+      description: declaration['description'] as String? ?? '',
       prompt: prompt,
       promptMode: declaration['promptMode'] == 'replace'
           ? AgentPromptMode.replace
           : AgentPromptMode.append,
       source: extensionId,
-      permissionMode: text(declaration['permissionMode']),
-      tools: switch (declaration['tools']) {
-        final List list => [for (final tool in list) if (tool is String) tool],
-        _ => null,
-      },
-      userServers: declaration['userServers'] == true,
-      folderInstructions: declaration['folderInstructions'] is bool
-          ? declaration['folderInstructions'] as bool
-          : null,
-      appliesTo: switch (declaration['kernels']) {
-        final List list => [
-          for (final kernel in list)
-            if (kernel is String) kernel,
-        ],
-        _ => const [],
-      },
+      permissionMode: declaration['permissionMode'] as String?,
+      tools: (declaration['tools'] as List?)?.cast<String>(),
+      userServers: declaration['userServers'] as bool?,
+      folderInstructions: declaration['folderInstructions'] as bool?,
+      appliesTo: (declaration['kernels'] as List?)?.cast<String>() ?? const [],
     );
   }
 
-  /// The icon a declaration names; codicon-ish names fall back to a
-  /// rocket, the "not the kernel's own" marker.
   static IconData iconForAgentMode(String? name) => switch (name) {
     'shield' => Icons.shield_outlined,
     'bug' || 'debug' => Icons.bug_report_outlined,

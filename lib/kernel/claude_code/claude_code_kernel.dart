@@ -187,22 +187,14 @@ class ClaudeCodeKernel
           ..onForkedCommandEnded = _forkedEnded;
     _providers.addListener(_providersChanged);
     ExtensionSwitches.changes?.addListener(_applySwitches);
-    // A mode contributed or withdrawn while this kernel lives: the picker
-    // rebuilds; the pick itself gone (its plugin disabled or uninstalled),
-    // it falls back to Agent — restarting, since a contributed prompt is
-    // in the running process no more.
+    // A withdrawn or incompatible mode falls back for the next idle turn.
+    // A running turn still owns its launch snapshot, including on updates.
     _modeChanges = AgentModeContributions.changes.listen((_) {
-      emitInfoChanged();
-      if (AgentModeContributions.byId(_work) == null &&
-          !_works.any((option) => option.id == _work)) {
+      if (!_modeOptions.any((option) => option.id == _work)) {
         _work = 'agent';
-        if (_running) {
-          _teardown();
-          _translator.endTasks();
-          _setHealth(KernelHealth.idle);
-        }
-        _applyMode();
+        _pluginPlan = false;
       }
+      _applyMode();
     });
     _live.add(this);
     _sessionId = _context.resume?.id;
@@ -210,11 +202,7 @@ class ClaudeCodeKernel
     // A contributed mode (a plugin's), gone since the settings kept it —
     // the plugin disabled or uninstalled — falls back to Agent, the pick
     // unknown to anyone.
-    _work = _pick(
-      settings[KernelChoiceKind.mode.name],
-      _modeOptions,
-      'agent',
-    );
+    _work = _pick(settings[KernelChoiceKind.mode.name], _modeOptions, 'agent');
     _approval = _pick(
       settings[KernelChoiceKind.permission.name],
       _approvals,
@@ -602,6 +590,16 @@ class ClaudeCodeKernel
   String _work = 'agent';
   String _approval = 'default';
 
+  /// Plan is a permission overlay for a contributed agent, not a change
+  /// of its prompt identity. Native Agent / Ask / Plan keep their rules.
+  bool _pluginPlan = false;
+
+  /// The contribution instance used by the process, not the registry's
+  /// current entry. Replacing the same id therefore invalidates the launch.
+  AgentModeContribution? _launchedMode;
+
+  bool get _modeRestartNeeded => _launchedMode != _contributedMode;
+
   /// The last message went out in Ask: the next one, out of it, says so.
   bool _inAsk = false;
 
@@ -738,13 +736,21 @@ class ClaudeCodeKernel
       // Out of view while it started: freed now, unless a message sent
       // meanwhile has it at work.
       if (_releaseWanted) release();
+      // Messages held across a changed launch can now follow its first turn.
+      if (_modeQueuePending) _release();
     });
   }
 
   /// What a process started now is on: the provider, the model as it is
   /// asked for, the effort, and the context window. A model of a provider
   /// gone falls back to the CLI's.
-  ({String provider, String? model, String? effort, int? window})
+  ({
+    String provider,
+    String? model,
+    String? effort,
+    int? window,
+    AgentModeContribution? agentMode,
+  })
   get _launchTarget {
     final custom = _custom;
     final effort = switch (custom) {
@@ -765,6 +771,7 @@ class ClaudeCodeKernel
       },
       effort: effort,
       window: _autocompact,
+      agentMode: _contributedMode,
     );
   }
 
@@ -779,7 +786,9 @@ class ClaudeCodeKernel
       // the model's window.
       final custom = _custom;
       final target = _launchTarget;
-      final (:model, :effort, provider: _, window: _) = target;
+      final model = target.model;
+      final effort = target.effort;
+      final agentMode = target.agentMode;
       // Through the proxy, the effort goes with the model's name; to
       // Anthropic's API, as Claude Code's own, if it is one of its.
       final direct = custom == null || !custom.$1.protocolOf(custom.$2).proxied;
@@ -804,6 +813,7 @@ class ClaudeCodeKernel
         }
       }
       final workspace = _workspace;
+      _launchedMode = agentMode;
       _launchedProvider = target.provider;
       _launchedModel = custom != null ? _model : null;
       _modelRefused = false;
@@ -837,33 +847,34 @@ class ClaudeCodeKernel
           builtinCore: custom != null && _providers.builtinCoreOnly(custom.$1),
           agy: agy,
           directories: [...?workspace?.folders, ...?workspace?.reaches],
-          // A contributed mode may keep the project's CLAUDE.md out of
-          // the prompt entirely (context isolation); else the usual rule.
+          // Only additional directories' rules are controlled here, not
+          // cwd/user CLAUDE.md or persisted memory.
           folderInstructions:
-              _contributedMode?.folderInstructions ??
+              agentMode?.folderInstructions ??
               (workspace?.folders.isNotEmpty ?? false),
           // Long pastes are kept on this machine: only its agent reads them.
           // A remote one's reads the files of this machine's copied there.
           readable: RemoteLocation.isRemote(_cwd)
               ? RemoteDrops.folders
               : [?PasteStore.directory],
-          instructions: switch (_contributedMode) {
+          instructions: switch (agentMode) {
             // A contributed mode's prompt: over the workspace's in place
             // of everything, or after both its and the workspace's.
             final mode? when mode.promptMode == AgentPromptMode.replace =>
               mode.prompt,
-            final mode? when mode.prompt.isNotEmpty =>
-              [?workspace?.instructions, mode.prompt]
-                  .where((text) => text.isNotEmpty)
-                  .join('\n\n'),
+            final mode? when mode.prompt.isNotEmpty => [
+              ?workspace?.instructions,
+              mode.prompt,
+            ].where((text) => text.isNotEmpty).join('\n\n'),
             _ => workspace?.instructions,
           },
           ownPrompt:
-              _contributedMode?.promptMode == AgentPromptMode.replace ||
+              agentMode?.promptMode == AgentPromptMode.replace ||
               (workspace?.ownPrompt ?? false),
           approvesAll: workspace?.approvesAll ?? false,
-          tools: _contributedMode?.tools ?? workspace?.tools,
-          userServers: _contributedMode?.userServers ?? workspace?.userServers ?? false,
+          tools: agentMode?.tools ?? workspace?.tools,
+          userServers:
+              agentMode?.userServers ?? workspace?.userServers ?? false,
           allowed: workspace?.allowedTools ?? const [],
           models: switch (custom) {
             (final provider, _) => _requestedModels(provider),
@@ -928,8 +939,8 @@ class ClaudeCodeKernel
         _cliMode = _mode;
         await control.request('set_permission_mode', {'mode': _mode});
       }
-      // Another model picked as it started (back in view, say), which it
-      // was not told: nothing was said to it yet, so it starts again on it.
+      // The model or contribution changed while starting. No user message
+      // has been written yet, so restart on the latest launch snapshot.
       if (_launchTarget != target) {
         _teardown();
         return await _launch();
@@ -1134,7 +1145,10 @@ class ClaudeCodeKernel
   void _applyWindow() {
     if (!_running) return;
     final otherModel = _providerKey != _launchedProvider || _modelRefused;
-    if (!otherModel && _autocompact == _launchedWindow) return;
+    final otherWindow = _autocompact != _launchedWindow;
+    if (!otherModel && !otherWindow) {
+      if (!_modeRestartNeeded || !_modeChangeIdle) return;
+    }
     _teardown();
     _translator.endTasks();
     _setHealth(KernelHealth.idle);
@@ -1178,7 +1192,8 @@ class ClaudeCodeKernel
   @override
   void startBuilding() {
     _startsPlan = true;
-    _work = 'agent';
+    if (_contributedMode == null) _work = 'agent';
+    _pluginPlan = false;
     _applyMode();
   }
 
@@ -1224,9 +1239,12 @@ class ClaudeCodeKernel
   }
 
   /// Starts a turn with [turn], or queues it behind the one running.
-  void _submit(KernelTurn turn) {
-    final busy = _turn != null;
-    final hold = busy && _holds;
+  void _submit(KernelTurn turn, {bool? ask}) {
+    final busy =
+        _turn != null || (_running && _modeRestartNeeded && !_modeChangeIdle);
+    final modeHold = busy && _modeRestartNeeded;
+    final hold = busy && (_holds || modeHold);
+    if (modeHold) _modeQueuePending = true;
     if (busy) {
       _queued.add(turn.id);
     } else {
@@ -1248,11 +1266,11 @@ class ClaudeCodeKernel
     }
     emit(ItemUpserted(nextSeq, turn.id, _sentItem(turn, queued: busy)));
     // Taken now, as the message was sent.
-    final ask = _work == 'ask';
+    final answerOnly = ask ?? _work == 'ask';
     if (hold) {
-      _held[turn.id] = ask;
+      _held[turn.id] = answerOnly;
     } else {
-      _write(turn, ask: ask);
+      _write(turn, ask: answerOnly);
     }
   }
 
@@ -1260,6 +1278,34 @@ class ClaudeCodeKernel
   /// to be answered only ([_askNote]). The CLI takes up all it queued as one
   /// turn: one of them waits there at a time (see [_holds]), the rest here.
   final Map<String, bool> _held = {};
+
+  /// Some messages await the selected launch configuration instead of
+  /// joining the old process. Already-written messages finish there first.
+  bool _modeQueuePending = false;
+
+  bool get _modeChangeIdle =>
+      _turn == null &&
+      !_cliWorking &&
+      _starting == null &&
+      _permissions.isEmpty &&
+      !_pendingTaskNotification &&
+      !_translator.workingInBackground &&
+      _queued.every(_held.containsKey);
+
+  /// Resume only after all work owned by the old process has ended. The
+  /// existing queue/events keep each message visible and submitted once.
+  bool _resumeModeQueue() {
+    if (_disposed || !_modeQueuePending || !_modeChangeIdle) return false;
+    _modeQueuePending = false;
+    if (_held.isEmpty) return false;
+    final held = Map<String, bool>.of(_held);
+    _queued.clear();
+    _held.clear();
+    for (final MapEntry(key: id, value: ask) in held.entries) {
+      if (_sent[id] case final turn?) _submit(turn, ask: ask);
+    }
+    return true;
+  }
 
   /// Whether a message queued now waits in [_held]: while another waits in
   /// the CLI, unless messages join the turn running (then all wait there,
@@ -1273,11 +1319,15 @@ class ClaudeCodeKernel
   /// Gives the CLI the messages held for it, as far as [_holds] lets it: one
   /// waiting there was taken up, or taken back.
   void _release() {
+    if (_disposed) return;
+    if (_modeRestartNeeded && _held.isNotEmpty) _modeQueuePending = true;
+    if (_resumeModeQueue() || _modeRestartNeeded) return;
     while (_held.isNotEmpty && !_holds) {
       final MapEntry(key: id, value: ask) = _held.entries.first;
       _held.remove(id);
       if (_sent[id] case final turn?) _write(turn, ask: ask);
     }
+    if (_held.isEmpty) _modeQueuePending = false;
   }
 
   void _write(KernelTurn turn, {required bool ask}) {
@@ -2322,7 +2372,10 @@ class ClaudeCodeKernel
       case 'system' when message['subtype'] == 'session_state_changed':
         _cliWorking = message['state'] != 'idle';
         // A turn's checks of the goal are all kept by now.
-        if (!_cliWorking) _syncGoal();
+        if (!_cliWorking) {
+          _syncGoal();
+          _resumeModeQueue();
+        }
         if (!_cliWorking && _releaseWanted) release();
       // Its name as it stands, at start and on each change. The host's own
       // come back too, in the order sent: not told. Nor the old name, told
@@ -2725,6 +2778,7 @@ class ClaudeCodeKernel
     } else {
       unawaited(_refreshContext(completed: _custom == null || _onAgy));
     }
+    _resumeModeQueue();
   }
 
   // --- Goal ------------------------------------------------------------------------
@@ -4659,7 +4713,9 @@ class ClaudeCodeKernel
 
   /// The contribution the pick of [_work] is, when it is one.
   AgentModeContribution? get _contributedMode =>
-      AgentModeContributions.byId(_work);
+      AgentModeContributions.forKernel(descriptor.id)
+          .where((mode) => mode.id == _work)
+          .firstOrNull;
 
   static const _approvals = [
     KernelOption(
@@ -4723,7 +4779,7 @@ class ClaudeCodeKernel
 
   /// The CLI's permission mode for what is picked: the approvals, but in
   /// Plan.
-  String get _mode => _work == 'plan' ? 'plan' : _cliApproval;
+  String get _mode => _work == 'plan' || _pluginPlan ? 'plan' : _cliApproval;
 
   /// The CLI's mode for the approvals picked. Full access is not the
   /// CLI's bypassPermissions, which it refuses as root and cannot switch
@@ -4758,8 +4814,9 @@ class ClaudeCodeKernel
     _applyPlanReview();
     _approveWaiting();
     emitInfoChanged();
+    if (_modeQueuePending || _modeRestartNeeded) _release();
     final mode = _mode;
-    if (!_running || mode == _cliMode) return;
+    if (!_running || _modeRestartNeeded || mode == _cliMode) return;
     _cliMode = mode;
     unawaited(
       _control!
@@ -4776,8 +4833,11 @@ class ClaudeCodeKernel
   void _reported(String mode) {
     if (mode == _cliMode) return;
     _cliMode = mode;
+    // A report from the old process must not replace a pending selection.
+    if (_modeRestartNeeded) return;
+    _pluginPlan = _contributedMode != null && mode == 'plan';
     if (mode == 'plan') {
-      _work = 'plan';
+      if (_contributedMode == null) _work = 'plan';
     } else {
       if (_work == 'plan') _work = 'agent';
       final keepApproval =
@@ -4809,25 +4869,11 @@ class ClaudeCodeKernel
     options: () => _modeOptions,
     selected: () => _work,
     select: (id) {
-      if (_work == id) return;
-      // A mode carrying a prompt (a contributed one) is fixed when the
-      // process starts — `--system-prompt` is a launch argument — so
-      // picking one, or leaving one, restarts the process with the next
-      // message, as a window change does. The session is resumed, the
-      // conversation unaffected.
-      final restartNeeded =
-          AgentModeContributions.byId(id) != null || _contributedMode != null;
+      if (_work == id || !_modeOptions.any((option) => option.id == id)) return;
+      // Prompts are launch-only. Keep the active turn intact; messages for
+      // the new selection wait here until the old process is truly idle.
       _work = id;
-      if (restartNeeded && _running) {
-        _teardown();
-        _translator.endTasks();
-        _setHealth(KernelHealth.idle);
-      }
-      final permission = _contributedMode?.permissionMode;
-      if (permission != null &&
-          _approvals.any((option) => option.id == permission)) {
-        _approval = permission;
-      }
+      _pluginPlan = false;
       _applyMode();
     },
   );

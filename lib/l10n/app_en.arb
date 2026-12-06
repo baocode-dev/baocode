@@ -6750,9 +6750,9 @@
   "networkTestHintOffline": "No site answers: check this computer's network connection and the proxy.",
   "networkTestHintBlocked": "Only Baidu answers: the proxy isn't getting the others through. Check the proxy above, or Clash's mode and rules.",
   "extsCapabilityFull": "Fully supported",
-  "extsCapabilityFullDetail": "Its color or file icon themes all apply.",
+  "extsCapabilityFullDetail": "Its declarative themes and agent modes are supported.",
   "extsCapabilityPartial": "Partly supported",
-  "extsCapabilityPartialDetail": "Its themes apply; the rest of it does nothing in BaoCode.",
+  "extsCapabilityPartialDetail": "Its declarative themes and agent modes apply; unsupported contributions and extension code do not run.",
   "extsEngineIncompatible": "Needs VS Code {requested}; this is {current}.",
   "@extsEngineIncompatible": {
     "placeholders": {
@@ -6913,7 +6913,7 @@
   "themeSelectIconThemePlaceholder": "Select File Icon Theme (Up/Down Keys to Preview)",
   "themeIconThemeBuiltIn": "Built-in",
   "extsCapabilityUnsupported": "Not supported",
-  "extsCapabilityUnsupportedDetail": "It has no color or file icon theme: BaoCode only uses themes from extensions.",
+  "extsCapabilityUnsupportedDetail": "It has no supported color theme, file icon theme or declarative agent mode.",
   "extsFindingCode": "Its code does not run.",
   "extsFindingContribution": "Not used: {name}",
   "@extsFindingContribution": {

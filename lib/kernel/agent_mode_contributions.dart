@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/widgets.dart';
 
 import 'kernel_types.dart';
@@ -20,7 +21,7 @@ class AgentModeContribution {
     this.source = '',
     this.permissionMode,
     this.tools,
-    this.userServers = false,
+    this.userServers,
     this.folderInstructions,
     this.appliesTo = const [],
   });
@@ -46,17 +47,21 @@ class AgentModeContribution {
   /// mode apart from the kernel's own.
   final String source;
 
-  /// The permission mode entering it starts with (e.g. a mode meant for
-  /// unattended work); the user's pick where null.
+  /// Legacy manifest metadata, not an authorization grant. Kernels keep
+  /// the user's permission choice; selecting a contribution must not
+  /// silently change approvals or leak them into a native mode.
   final String? permissionMode;
 
   /// The only built-in tools it has, as KernelWorkspace.tools; all when
   /// null. Paired with [userServers] as there.
   final List<String>? tools;
-  final bool userServers;
 
-  /// Whether the project's CLAUDE.md is read in this mode; the kernel's
-  /// usual rule (the workspace's) where null.
+  /// 未声明时继承工作区设置，不把一次模式选择变成全局 MCP 开关。
+  final bool? userServers;
+
+  /// Whether CLAUDE.md from additional workspace directories is loaded;
+  /// the workspace's rule where null. This does not disable the working
+  /// directory's CLAUDE.md, user instructions, or persisted memory.
   final bool? folderInstructions;
 
   /// The kernel ids it is offered on (`claude-code`); on all when empty.
@@ -81,7 +86,8 @@ abstract final class AgentModeContributions {
   static Stream<void> get changes => _changes.stream;
 
   /// Every registered mode, in registration order.
-  static List<AgentModeContribution> get all => List.unmodifiable(_modes.values);
+  static List<AgentModeContribution> get all =>
+      List.unmodifiable(_modes.values);
 
   /// Those offered on [kernelId]: the unspecific ones, and the ones
   /// naming it.
@@ -94,6 +100,22 @@ abstract final class AgentModeContributions {
 
   /// Registers [mode]; an id already taken is replaced (a plugin update).
   static void register(AgentModeContribution mode) {
+    final previous = _modes[mode.id];
+    // 重扫未变更的包不更新实例：内核以启动快照判断是否要换进程。
+    if (previous != null &&
+        previous.label == mode.label &&
+        previous.icon == mode.icon &&
+        previous.description == mode.description &&
+        previous.prompt == mode.prompt &&
+        previous.promptMode == mode.promptMode &&
+        previous.source == mode.source &&
+        previous.permissionMode == mode.permissionMode &&
+        previous.userServers == mode.userServers &&
+        previous.folderInstructions == mode.folderInstructions &&
+        listEquals(previous.tools, mode.tools) &&
+        listEquals(previous.appliesTo, mode.appliesTo)) {
+      return;
+    }
     _modes[mode.id] = mode;
     if (!_changes.isClosed) _changes.add(null);
   }
