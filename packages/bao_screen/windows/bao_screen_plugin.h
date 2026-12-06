@@ -22,6 +22,7 @@
 #include "mf_h264_decoder.h"
 #include "vdd_client.h"
 #include "win_input.h"
+#include "secure_capture_client.h"
 
 namespace bao_screen {
 
@@ -82,6 +83,7 @@ class BaoScreenPlugin : public flutter::Plugin {
   void StartLocalInputMonitor();
   void StopLocalInputMonitor(bool notify_dart = true);
   bool IsLocalInputYielding() const;
+  void ReleaseRemoteInput();
   void OnLocalInputDetectedFromHook();
   void OnLocalYieldMessage(bool active);
   void OnLocalYieldTimer();
@@ -107,6 +109,9 @@ class BaoScreenPlugin : public flutter::Plugin {
   std::deque<std::vector<uint8_t>> pending_frames_;
 
   std::mutex capture_mutex_;
+  std::mutex secure_input_mutex_;
+  std::shared_ptr<SecureCaptureClient> secure_input_client_;
+  uint64_t last_input_log_ms_ = 0;
   std::thread capture_thread_;
   std::atomic<bool> capture_running_{false};
   std::atomic<bool> force_idr_{false};
