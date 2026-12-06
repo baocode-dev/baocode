@@ -993,7 +993,9 @@ class AgentEngine {
       'duration_api_ms': result.apiDuration.inMilliseconds,
       'num_turns': result.requests,
       'result': error ? (result.error ?? 'Error') : result.lastText,
-      'stop_reason': result.reason == 'end_turn' ? 'end_turn' : null,
+      'stop_reason':
+          result.stopReason ??
+          (result.reason == 'end_turn' ? 'end_turn' : null),
       'total_cost_usd': session.totalCost,
       'usage': {
         'input_tokens': 0,
