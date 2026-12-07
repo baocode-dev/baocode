@@ -50,6 +50,14 @@ const excludedThemes = ['Visual Studio Light', 'Light+', 'Visual Studio Dark', '
 
 const installedExtensions = [
   {
+    extension: 'toml',
+    name: 'Even Better TOML',
+    repository: 'tamasfe/taplo',
+    revision: '08f343be02ce1b20296470396a42f0fa47820449',
+    folder: 'editors/vscode',
+    languages: ['toml'],
+  },
+  {
     extension: 'vue',
     name: 'Vue - Official',
     repository: 'vuejs/language-tools',
@@ -307,43 +315,6 @@ for (const extension of themeExtensions) {
     themes.push({ extension, id: theme.id, label: theme.label, uiTheme: theme.uiTheme, path: await copyTheme(extension, theme.path) });
   }
 }
-// BaoCode's own grammar extension, kept in tool/textmate_grammars/<extension>/:
-// its languages, grammars and configurations, registered after the extensions'
-// as an installed extension's would be.
-const localGrammarExtensions = [
-  {
-    extension: 'toml',
-    languages: [
-      {
-        id: 'toml',
-        aliases: ['TOML', 'toml'],
-        extensions: ['.toml'],
-        filenames: ['Cargo.lock', 'Gopkg.lock', 'Pipfile', 'pdm.lock', 'poetry.lock', 'uv.lock'],
-        configuration: 'language-configuration.json',
-      },
-    ],
-    grammars: [
-      { language: 'toml', scopeName: 'source.toml', path: 'syntaxes/toml.tmLanguage.json' },
-    ],
-  },
-];
-for (const own of localGrammarExtensions) {
-  const base = new URL(`textmate_grammars/${own.extension}/`, import.meta.url);
-  for (const language of own.languages) {
-    const entry = { extension: own.extension, ...language };
-    if (language.configuration) {
-      entry.configuration = `grammars/${own.extension}/${language.configuration}`;
-      files.set(entry.configuration, await readFile(new URL(language.configuration, base)));
-    }
-    languages.push(entry);
-  }
-  for (const grammar of own.grammars) {
-    const path = `grammars/${own.extension}/${grammar.path}`;
-    files.set(path, await readFile(new URL(grammar.path, base)));
-    grammars.push({ extension: own.extension, ...grammar, path });
-  }
-}
-
 // BaoCode's own themes, kept in tool/textmate_themes/<extension>/: each includes
 // a bundled theme (`../../theme-defaults/...`) and sets its colors over it.
 const localThemes = [

@@ -1,0 +1,25 @@
+# Sample Cargo.toml for TextMate parity tests.
+[package]
+name = "demo-app"
+version = "0.1.0"
+edition = "2024"
+publish = false
+released = 2026-12-07T08:30:00Z
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+"quoted.key" = 'C:\Users\demo\path'
+ports = [8000, 8001, 0x1f42]
+ratio = 3.14
+limit = +inf
+
+[profile.release]
+opt-level = 3
+description = """
+Line one with escape \n and \u0041 \
+joined line and quote ""."""
+raw = '''no \escapes here'''
+
+[[bin]]
+name = "demo"
+path = "src/main.rs"

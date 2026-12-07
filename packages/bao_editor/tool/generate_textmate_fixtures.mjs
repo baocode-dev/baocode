@@ -43,6 +43,11 @@ async function download(path) {
   for (let attempt = 1; ; attempt++) {
     try {
       const response = await fetch(path.startsWith('https:') ? path : source + path, { headers: { 'User-Agent': 'baocode-textmate-fixtures' } });
+      if (response.status === 429 && attempt < 8) {
+        const retryAfter = Number(response.headers.get('retry-after'));
+        await new Promise(resolve => setTimeout(resolve, (Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 10_000 * attempt)));
+        continue;
+      }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return Buffer.from(await response.arrayBuffer());
     } catch (error) {
@@ -498,9 +503,10 @@ try {
     }, null, 1) + '\n');
   }
   const colorizeThemes = themes.filter(theme => theme.colorizeName);
-  // The colorize results of light_vs and light_plus, Light (Visual Studio)
-  // and Light+, which generate_textmate_assets.mjs leaves out: not checked.
-  const unbundledColorizeThemes = ['light_vs', 'light_plus'];
+  // The colorize results of themes generate_textmate_assets.mjs leaves out
+  // (Light (Visual Studio), Light+, Dark (Visual Studio), Dark 2026 and
+  // Light 2026): not checked.
+  const unbundledColorizeThemes = ['light_vs', 'light_plus', 'dark_vs', '2026-dark', '2026-light'];
 
   // --- Language of a file name: src/vs/editor/common/services/languagesAssociations.ts ---
   // The colorize test calls `guessLanguageIdByFilepathOrFirstLine(URI.file(fileName))`

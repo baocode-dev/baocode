@@ -45,6 +45,7 @@ void main() {
     await IdeLanguageNames.load();
     expect(IdeLanguageNames.forPath('/x/Cargo.toml'), 'TOML');
     expect(IdeLanguageNames.forPath('/x/Cargo.lock'), 'TOML');
+    expect(IdeLanguageNames.forPath('/x/uv.lock'), 'TOML');
     expect({
       for (final language in IdeLanguageNames.all) language.id,
     }, contains('toml'));
