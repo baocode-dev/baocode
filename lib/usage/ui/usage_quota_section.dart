@@ -88,12 +88,8 @@ class UsageQuotaSection extends StatelessWidget {
           resets: [
             if (showResets && type == 'five_hour')
               l10n.ustatNextResetAt(_resetText(context, '5-hour limit')),
-            if (showResets && type == 'seven_day') ...[
+            if (showResets && type == 'seven_day')
               l10n.ustatNextResetAt(_resetText(context, 'Weekly limit')),
-              l10n.ustatFableNextResetAt(
-                _resetText(context, 'Weekly Fable limit'),
-              ),
-            ],
           ],
         ),
       );

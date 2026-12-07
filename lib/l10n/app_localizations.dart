@@ -23563,12 +23563,6 @@ abstract class AppLocalizations {
   /// **'Next reset: {value}'**
   String ustatNextResetAt(String value);
 
-  /// No description provided for @ustatFableNextResetAt.
-  ///
-  /// In en, this message translates to:
-  /// **'Fable next reset: {value}'**
-  String ustatFableNextResetAt(String value);
-
   /// No description provided for @ustatSignInForReset.
   ///
   /// In en, this message translates to:

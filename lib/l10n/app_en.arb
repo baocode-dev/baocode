@@ -9245,8 +9245,6 @@
   "ustatResetDeviceTime": "Reset times in device time",
   "ustatNextResetAt": "Next reset: {value}",
   "@ustatNextResetAt": {"placeholders": {"value": {"type": "String"}}},
-  "ustatFableNextResetAt": "Fable next reset: {value}",
-  "@ustatFableNextResetAt": {"placeholders": {"value": {"type": "String"}}},
   "ustatSignInForReset": "Sign in to view",
   "ustatResetUnavailable": "Not available",
   "ustatResetPending": "Awaiting update",

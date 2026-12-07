@@ -3918,7 +3918,6 @@
   "ustatQuotaDetail": "Claude Code 自带模型这段时间用掉了多少订阅额度，按每次调用后记下的额度计算。",
   "ustatResetDeviceTime": "预计重置时间按设备时区显示",
   "ustatNextResetAt": "下次重置：{value}",
-  "ustatFableNextResetAt": "Fable 下次重置：{value}",
   "ustatSignInForReset": "登录后查看",
   "ustatResetUnavailable": "未提供",
   "ustatResetPending": "等待更新",

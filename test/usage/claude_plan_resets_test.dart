@@ -51,15 +51,9 @@ void main() {
       expect(top.dx, closeTo(bottom.dx, 1));
       expect(top.dy, closeTo(bottom.dy, 1));
     }
-    final weekly = tester.getBottomLeft(resets.last);
-    final fable = tester.getTopLeft(
-      find.text('Fable next reset: Not available'),
-    );
-    expect(fable.dx, closeTo(weekly.dx, 1));
-    expect(fable.dy, closeTo(weekly.dy, 1));
   });
 
-  testWidgets('account windows show device times and match Fable by name', (
+  testWidgets('only the two account reset times are shown in device time', (
     tester,
   ) async {
     final five = DateTime.utc(2099, 12, 1, 22);
@@ -85,9 +79,10 @@ void main() {
       app(UsageQuotaSection(quota: null, showResets: true, reading: r)),
     );
     await show(reading);
-    for (final at in [five, week, fable]) {
+    for (final at in [five, week]) {
       expect(find.textContaining(localLabel(at)), findsOneWidget);
     }
+    expect(find.textContaining(localLabel(fable)), findsNothing);
     await show(
       ClaudePlanReading(
         windows: [
@@ -96,11 +91,10 @@ void main() {
         ],
       ),
     );
-    expect(find.textContaining('Not available'), findsOneWidget);
     expect(find.textContaining('Awaiting update'), findsOneWidget);
     expect(find.textContaining(localLabel(week)), findsOneWidget);
     await show(const ClaudePlanReading(signedOut: true));
-    expect(find.textContaining('Sign in to view'), findsNWidgets(3));
+    expect(find.textContaining('Sign in to view'), findsNWidgets(2));
   });
 
   testWidgets(
@@ -132,7 +126,7 @@ void main() {
       await tester.pump();
       local.complete(const ClaudePlanReading());
       await tester.pump();
-      expect(find.textContaining('Sign in to view'), findsNWidgets(3));
+      expect(find.textContaining('Sign in to view'), findsNWidgets(2));
       final previous = requests['ssh://example/'];
       await tester.tap(
         find.byWidgetPredicate(
@@ -145,7 +139,7 @@ void main() {
       refreshed.complete(const ClaudePlanReading(windows: []));
       await tester.pump();
       await tester.pump();
-      expect(find.textContaining('Not available'), findsNWidgets(3));
+      expect(find.textContaining('Not available'), findsNWidgets(2));
       await tester.pumpWidget(const SizedBox());
     },
   );

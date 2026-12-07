@@ -14512,11 +14512,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String ustatFableNextResetAt(String value) {
-    return 'Fable next reset: $value';
-  }
-
-  @override
   String get ustatSignInForReset => 'Sign in to view';
 
   @override

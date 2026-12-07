@@ -13731,11 +13731,6 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String ustatFableNextResetAt(String value) {
-    return 'Fable 下次重置：$value';
-  }
-
-  @override
   String get ustatSignInForReset => '登录后查看';
 
   @override
