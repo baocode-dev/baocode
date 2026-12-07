@@ -592,6 +592,59 @@ void main() {
         ),
       );
     });
+
+    test(
+      'returns unchanged when stamp matches and fresh bytes after overwrite',
+      () async {
+        final dir = await Directory.systemTemp.createTemp(
+          'bridge_image_stamp_',
+        );
+        addTearDown(() => dir.delete(recursive: true));
+        final imgFile = File('${dir.path}/shot.png');
+        final v1 = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 1, 2, 3]);
+        final v2 = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 9, 8, 7, 6]);
+        await imgFile.writeAsBytes(v1);
+
+        final localWorkspace = Workspace(
+          projects: [Project('tmp', dir.path)],
+          kernels: workspace.kernels,
+        );
+        addTearDown(localWorkspace.dispose);
+        final (_, desktop) = await peers();
+        final localBridge = WorkspaceBridge(
+          workspace: localWorkspace,
+          peer: desktop,
+          device: () =>
+              const DeviceInfo(name: 'Mac', kind: 'mac', system: 'macOS'),
+        );
+        addTearDown(localBridge.dispose);
+
+        final first = await localBridge.handle(LinkMethods.image, {
+          'project': dir.path,
+          'path': 'shot.png',
+        }) as Map<String, Object?>;
+        expect(base64Decode(first['data']! as String), v1);
+        final stamp1 = first['stamp'] as String?;
+        expect(stamp1, isNotNull);
+
+        final same = await localBridge.handle(LinkMethods.image, {
+          'project': dir.path,
+          'path': 'shot.png',
+          'stamp': stamp1,
+        }) as Map<String, Object?>;
+        expect(same['unchanged'], isTrue);
+        expect(same.containsKey('data'), isFalse);
+
+        await imgFile.writeAsBytes(v2);
+        final updated = await localBridge.handle(LinkMethods.image, {
+          'project': dir.path,
+          'path': 'shot.png',
+          'stamp': stamp1,
+        }) as Map<String, Object?>;
+        expect(base64Decode(updated['data']! as String), v2);
+        expect(updated['stamp'], isNot(stamp1));
+      },
+    );
   });
 
   test('a bot\'s agent: its model the user picks, not how it asks', () async {

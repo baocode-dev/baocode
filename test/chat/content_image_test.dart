@@ -5,7 +5,8 @@ import 'dart:ui' as ui;
 
 import 'package:baocode/base/step_clock.dart';
 import 'package:baocode/chat/chat_models.dart';
-import 'package:baocode/chat/composer/composer_embeds.dart' show FileImageChip;
+import 'package:baocode/chat/composer/composer_embeds.dart'
+    show CopiedComposerImages, FileImageChip, composerEmbedsIn;
 import 'package:baocode/chat/side_panel/file_link_menu.dart';
 import 'package:baocode/chat/side_panel/file_open.dart';
 import 'package:baocode/chat/widgets/chat_item_view.dart' show defaultExpanded;
@@ -13,12 +14,14 @@ import 'package:baocode/chat/widgets/content_image.dart';
 import 'package:baocode/chat/widgets/fold_line.dart';
 import 'package:baocode/chat/widgets/image_thumbnails.dart';
 import 'package:baocode/chat/widgets/markdown_view.dart';
+import 'package:baocode/chat/widgets/selectable_token.dart';
 import 'package:baocode/chat/widgets/step_header.dart';
 import 'package:baocode/chat/widgets/tool_call_row.dart';
 import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/workspace/temp_folder_io.dart';
+import 'package:baocode/workspace/window_controls.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -838,6 +841,253 @@ void main() {
         expect(readPaths, [target]);
         expect(find.byType(ContentImage), findsNWidgets(2));
       },
+    );
+
+    testWidgets(
+      'opening preview and copying refreshes overwritten image and updates mounted views',
+      (tester) async {
+        ChatFileImageCache.clear();
+        final v1 = (await tester.runAsync(() => _png(100, 50)))!;
+        final v2 = (await tester.runAsync(() => _png(200, 50)))!;
+        var version = 1;
+        Future<Uint8List> readBytes(String path) async =>
+            version == 1 ? v1 : v2;
+        Future<Object?> stamp(String path) async => version;
+
+        final copied = <Uint8List>[];
+        const channel = MethodChannel('baocode/window');
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (call) async {
+              if (call.method == 'writePasteboardImage') {
+                final args = call.arguments as Map<Object?, Object?>;
+                copied.add(args['bytes']! as Uint8List);
+                return true;
+              }
+              return null;
+            });
+        addTearDown(
+          () => TestDefaultBinaryMessengerBinding
+              .instance
+              .defaultBinaryMessenger
+              .setMockMethodCallHandler(channel, null),
+        );
+
+        final existence = FileExistence((_) async => true);
+        addTearDown(existence.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: FileOpenScope(
+                root: '/p',
+                onOpen: (_) {},
+                existence: existence,
+                readBytes: readBytes,
+                fileStamp: stamp,
+                child: const MarkdownView('![shot](shots/overwrite.png)'),
+              ),
+            ),
+          ),
+        );
+        await _decode(tester);
+        await _decode(tester);
+        expect(
+          tester.widget<ContentImage>(find.byType(ContentImage)).image.bytes,
+          v1,
+        );
+
+        // Overwrite on disk while the existing MarkdownImage stays mounted.
+        version = 2;
+        await tester.tap(find.byType(ContentImage));
+        await _decode(tester);
+        await _decode(tester);
+
+        // Preview shows v2, and the still-mounted inline MarkdownImage updated to v2.
+        final previewImage = tester.widget<Image>(
+          find.descendant(
+            of: find.byType(InteractiveViewer),
+            matching: find.byType(Image),
+          ),
+        );
+        expect((previewImage.image as MemoryImage).bytes, v2);
+        expect(
+          tester.widget<ContentImage>(find.byType(ContentImage)).image.bytes,
+          v2,
+        );
+
+        // Copying from preview via shortcut copies v2, not cached v1.
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+        await tester.pump();
+        expect(copied, [v2]);
+      },
+      variant: const TargetPlatformVariant({TargetPlatform.macOS}),
+    );
+
+    testWidgets(
+      'FileImageChip refreshes cached image and copies updated bytes when file changes',
+      (tester) async {
+        ChatFileImageCache.clear();
+        CopiedComposerImages.clear();
+        final v1 = (await tester.runAsync(() => _png(60, 40)))!;
+        final v2 = (await tester.runAsync(() => _png(120, 40)))!;
+        var version = 1;
+        Future<Uint8List> readBytes(String path) async =>
+            version == 1 ? v1 : v2;
+        Future<Object?> stamp(String path) async => version;
+
+        final existence = FileExistence((_) async => true);
+        addTearDown(existence.dispose);
+        Future<void> pumpChips(int count) async {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: buildAppTheme(),
+              home: Scaffold(
+                body: FileOpenScope(
+                  root: '/p',
+                  onOpen: (_) {},
+                  existence: existence,
+                  readBytes: readBytes,
+                  fileStamp: stamp,
+                  child: Column(
+                    children: [
+                      for (var i = 0; i < count; i++)
+                        MarkdownView(
+                          key: ValueKey('msg-$i'),
+                          '[shot](shots/chip.png)',
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+          await _decode(tester);
+          await _decode(tester);
+        }
+
+        await pumpChips(1);
+        final firstToken = tester.widget<SelectableToken>(
+          find.byType(SelectableToken),
+        );
+        final copiedV1 = CopiedComposerImages.decode(
+          composerEmbedsIn(firstToken.richText!()).single.embed.data,
+        ).image;
+        expect(copiedV1?.bytes, v1);
+
+        // Overwrite on disk and mount a second message referencing the same path.
+        version = 2;
+        await pumpChips(2);
+
+        // Both the older mounted chip and the newer chip must now copy v2.
+        final tokens = tester
+            .widgetList<SelectableToken>(find.byType(SelectableToken))
+            .toList();
+        expect(tokens, hasLength(2));
+        for (final token in tokens) {
+          final decoded = CopiedComposerImages.decode(
+            composerEmbedsIn(token.richText!()).single.embed.data,
+          ).image;
+          expect(decoded?.bytes, v2);
+        }
+      },
+    );
+
+    testWidgets(
+      'ToolImages right-click copy uses the displayed snapshot instead of a modified disk file',
+      (tester) async {
+        final snapshotBytes = (await tester.runAsync(() => _png(40, 40)))!;
+        final diskBytes = (await tester.runAsync(() => _png(80, 40)))!;
+        final snapshot = ImageAttachment(
+          bytes: snapshotBytes,
+          mediaType: 'image/png',
+          name: 'snap.png',
+        );
+
+        final copied = <Uint8List>[];
+        const channel = MethodChannel('baocode/window');
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (call) async {
+              if (call.method == 'writePasteboardImage') {
+                final args = call.arguments as Map<Object?, Object?>;
+                copied.add(args['bytes']! as Uint8List);
+                return true;
+              }
+              return null;
+            });
+        addTearDown(
+          () => TestDefaultBinaryMessengerBinding
+              .instance
+              .defaultBinaryMessenger
+              .setMockMethodCallHandler(channel, null),
+        );
+
+        final existence = FileExistence((_) async => true);
+        addTearDown(existence.dispose);
+        late ChatItemMenu menu;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: FileOpenScope(
+                root: '/p',
+                onOpen: (_) {},
+                existence: existence,
+                readBytes: (_) async => diskBytes,
+                child: Builder(
+                  builder: (context) {
+                    menu = imageMenu(context, snapshot, '/p/snap.png');
+                    return const SizedBox.shrink();
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(menu, isA<FileLinkMenu>());
+        (menu as FileLinkMenu).onCopyImage!.call();
+        await tester.pump();
+        expect(copied, [snapshotBytes]);
+      },
+      variant: const TargetPlatformVariant({TargetPlatform.macOS}),
+    );
+
+    testWidgets(
+      'writePasteboardImage transcodes to PNG when native rejects non-PNG format',
+      (tester) async {
+        final pngBytes = (await tester.runAsync(() => _png(16, 16)))!;
+        final calls = <(String, Uint8List)>[];
+        const channel = MethodChannel('baocode/window');
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (call) async {
+              if (call.method == 'writePasteboardImage') {
+                final args = call.arguments as Map<Object?, Object?>;
+                final type = args['type']! as String;
+                final bytes = args['bytes']! as Uint8List;
+                calls.add((type, bytes));
+                return type == 'image/png';
+              }
+              return null;
+            });
+        addTearDown(
+          () => TestDefaultBinaryMessengerBinding
+              .instance
+              .defaultBinaryMessenger
+              .setMockMethodCallHandler(channel, null),
+        );
+
+        final wrote = await tester.runAsync(
+          () => WindowControls.writePasteboardImage(
+            ImageAttachment(bytes: pngBytes, mediaType: 'image/webp'),
+          ),
+        );
+        expect(wrote, isTrue);
+        expect(calls.map((c) => c.$1), ['image/webp', 'image/png']);
+        // PNG signature on the fallback write.
+        expect(calls.last.$2.take(4), [0x89, 0x50, 0x4E, 0x47]);
+      },
+      variant: const TargetPlatformVariant({TargetPlatform.macOS}),
     );
   });
 }

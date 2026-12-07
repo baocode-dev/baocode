@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:bao_link/bao_link.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
@@ -855,6 +856,7 @@ class WorkspaceBridge {
         return _readImage(
           _filesProject(params),
           params['path'] as String? ?? '',
+          stamp: params['stamp'] as String?,
         );
       case LinkMethods.download:
         return _download(
@@ -1154,8 +1156,14 @@ class WorkspaceBridge {
     return ComposerMessage(text: text, mentions: mentions, images: numbered);
   }
 
-  /// A picture of [project] the phone shows, as a reply names it.
-  Future<Map<String, Object?>> _readImage(Project project, String path) async {
+  /// A picture of [project] the phone shows, as a reply names it. When the
+  /// phone sends its cached [stamp] and the file has not changed, responds
+  /// with `{'unchanged': true, 'stamp': ...}` instead of re-sending bytes.
+  Future<Map<String, Object?>> _readImage(
+    Project project,
+    String path, {
+    String? stamp,
+  }) async {
     await _reach(project);
     final (:files, :paths) = _filesOf(project);
     final candidates = [
@@ -1180,7 +1188,17 @@ class WorkspaceBridge {
     if (type == null) {
       throw LinkRemoteException('bad', 'Not a picture: $path');
     }
+    final local = isLocalFileService(files);
     for (final full in candidates) {
+      String? currentStamp;
+      if (local) {
+        if (await fileStamp(full) case (final int modified, final int size)) {
+          currentStamp = 'stat:$modified:$size';
+          if (stamp != null && stamp == currentStamp) {
+            return {'unchanged': true, 'stamp': currentStamp};
+          }
+        }
+      }
       final Uint8List bytes;
       try {
         bytes = await readBytesThrough(files, full);
@@ -1190,7 +1208,15 @@ class WorkspaceBridge {
       if (bytes.length > LinkLimits.image) {
         return {'tooLarge': true, 'size': bytes.length};
       }
-      return {'type': type, 'data': await _encodeBytesAsync(bytes)};
+      currentStamp ??= 'sha256:${sha256.convert(bytes)}';
+      if (stamp != null && stamp == currentStamp) {
+        return {'unchanged': true, 'stamp': currentStamp};
+      }
+      return {
+        'type': type,
+        'data': await _encodeBytesAsync(bytes),
+        'stamp': currentStamp,
+      };
     }
     throw LinkRemoteException(LinkErrors.notFound, 'No file $path');
   }

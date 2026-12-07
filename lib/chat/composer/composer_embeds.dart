@@ -21,6 +21,8 @@ import '../widgets/file_label.dart';
 import '../side_panel/file_link.dart';
 import '../side_panel/file_link_menu.dart';
 import '../side_panel/file_open.dart';
+import '../widgets/content_image.dart'
+    show ChatFileImageCache, ChatFileImageKey, ChatFileImageRead;
 import '../widgets/image_thumbnails.dart';
 import '../widgets/selectable_token.dart';
 import '../widgets/text_preview.dart';
@@ -231,15 +233,14 @@ String encodeComposerCopy(
   for (final (:start, :end, :embed) in composerEmbedsIn(content)) {
     final String? replacement = switch (embed.type) {
       ComposerGhostEmbed.type => '',
-      ComposerImageEmbed.type when !embed.data.startsWith('{') => switch (
-        images[ComposerImageEmbed.decode(embed.data)]
-      ) {
-        final image? => CopiedComposerImages.embed(
-          ComposerImageEmbed.decode(embed.data),
-          image,
-        ).atom,
-        null => null,
-      },
+      ComposerImageEmbed.type when !embed.data.startsWith('{') =>
+        switch (images[ComposerImageEmbed.decode(embed.data)]) {
+          final image? => CopiedComposerImages.embed(
+            ComposerImageEmbed.decode(embed.data),
+            image,
+          ).atom,
+          null => null,
+        },
       ComposerTokenEmbed.type when root != null => _tagTokenWithRoot(
         embed.data,
         root,
@@ -1751,36 +1752,55 @@ class FileImageChip extends StatefulWidget {
 }
 
 class _FileImageChipState extends State<FileImageChip> {
-  /// The images read lately, by where they are read from (a project's
-  /// host) and path: the history builds its rows anew as they scroll into
-  /// view.
-  static final _read = <(Object?, String), Future<ImageAttachment?>>{};
+  late ChatFileImageKey _key;
+  late ChatFileImageRead _image;
 
-  /// Past this an image is not read to be shown this small.
-  static const _maxBytes = 20 << 20;
-
-  late Future<ImageAttachment?> _image = _imageOf(widget.path);
-
-  Future<ImageAttachment?> _imageOf(String path) {
-    final key = (widget.files.readBytes, path);
-    if (_read.remove(key) case final read?) return _read[key] = read;
-    if (_read.length >= 24) _read.remove(_read.keys.first);
-    return _read[key] = widget.files.image(path, maxBytes: _maxBytes);
+  @override
+  void initState() {
+    super.initState();
+    _bind();
   }
 
   @override
   void didUpdateWidget(FileImageChip oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.path != oldWidget.path) _image = _imageOf(widget.path);
+    if (widget.path != oldWidget.path ||
+        widget.files.readBytes != oldWidget.files.readBytes ||
+        widget.files.fileStamp != oldWidget.files.fileStamp) {
+      ChatFileImageCache.removeListener(_key, _onCacheUpdated);
+      _bind();
+    }
+  }
+
+  @override
+  void dispose() {
+    ChatFileImageCache.removeListener(_key, _onCacheUpdated);
+    super.dispose();
+  }
+
+  void _bind() {
+    _key = ChatFileImageCache.keyOf(widget.files, widget.path);
+    _image = ChatFileImageCache.readOf(widget.files, widget.path);
+    ChatFileImageCache.addListener(_key, _onCacheUpdated);
+    unawaited(ChatFileImageCache.refreshIfChanged(widget.files, widget.path));
+  }
+
+  void _onCacheUpdated() {
+    if (!mounted) return;
+    final latest = ChatFileImageCache.readOf(widget.files, widget.path);
+    if (!identical(latest, _image)) {
+      setState(() => _image = latest);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final FileImageChip(:path, :label, :files) = widget;
     return FutureBuilder(
-      future: _image,
+      future: _image.future,
+      initialData: _image.image,
       builder: (context, snapshot) {
-        final image = snapshot.data;
+        final image = _image.done ? _image.image : snapshot.data;
         Widget chip = _CenteredOnText(
           textStyle: widget.textStyle,
           child: DefaultTextStyle.merge(
@@ -1806,7 +1826,9 @@ class _FileImageChipState extends State<FileImageChip> {
                         dimension: ComposerImageChip._pictureSize,
                         child: image == null
                             ? Icon(
-                                snapshot.connectionState == ConnectionState.done
+                                snapshot.connectionState ==
+                                            ConnectionState.done ||
+                                        _image.done
                                     ? Icons.broken_image_outlined
                                     : Icons.image_outlined,
                                 size: 12,
@@ -1841,12 +1863,15 @@ class _FileImageChipState extends State<FileImageChip> {
             ),
           ),
         );
+        void syncCache(ImageAttachment fresh) =>
+            ChatFileImageCache.update(files, path, fresh);
         chip = PreviewClick(
           onOpen: () => unawaited(
             files.preview(
               context,
               path,
               orElse: () => files.onOpen(FileOpenRequest(path)),
+              onImageRead: syncCache,
             ),
           ),
           child: FileLinkMenuRegion(
@@ -1854,6 +1879,7 @@ class _FileImageChipState extends State<FileImageChip> {
               path,
               () => files.onOpen(FileOpenRequest(path)),
               context: context,
+              onImageRead: syncCache,
             ),
             child: chip,
           ),
