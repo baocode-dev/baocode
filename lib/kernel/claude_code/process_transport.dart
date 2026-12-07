@@ -5,8 +5,10 @@ import 'process_transport_stub.dart'
 
 /// Starts Claude Code as a local process; on the web, where there are no
 /// processes, fails saying so.
-Future<ClaudeCodeTransport> startClaudeProcess(ClaudeLaunch launch) =>
-    platform.ProcessTransport.start(launch);
+Future<ClaudeCodeTransport> startClaudeProcess(
+  ClaudeLaunch launch, {
+  bool install = true,
+}) => platform.ProcessTransport.start(launch, install: install);
 
 /// [executable], run locally, refused an option BaoCode starts it with:
 /// whether another, newer, may be run instead (one downloaded for it, if

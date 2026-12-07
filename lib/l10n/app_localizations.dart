@@ -23551,6 +23551,30 @@ abstract class AppLocalizations {
   /// **'How much of the plan\'s limits Claude Code\'s own models took in this time, from the limits as they stood after each call.'**
   String get ustatQuotaDetail;
 
+  /// No description provided for @ustatNextResets.
+  ///
+  /// In en, this message translates to:
+  /// **'Next expected reset · Device time'**
+  String get ustatNextResets;
+
+  /// No description provided for @ustatSignInForReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to view'**
+  String get ustatSignInForReset;
+
+  /// No description provided for @ustatResetUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Not available'**
+  String get ustatResetUnavailable;
+
+  /// No description provided for @ustatResetPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Awaiting update'**
+  String get ustatResetPending;
+
   /// No description provided for @ustatQuotaFiveHour.
   ///
   /// In en, this message translates to:

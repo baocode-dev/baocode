@@ -65,6 +65,19 @@ Future<ClaudeCodeTransport> startClaude(ClaudeLaunch launch) async {
   return RemoteClaudeTransport.start(SshHosts.instance[host], launch);
 }
 
+/// A short account query uses the installed CLI of the selected project.
+Future<ClaudeCodeTransport> startClaudeUsageProbe(ClaudeLaunch launch) async {
+  final host = RemoteLocation.hostOf(launch.cwd);
+  if (host == null) return startClaudeProcess(launch, install: false);
+  final client = await SshHosts.instance[host].ready;
+  final process = await client.startClaude(
+    cwd: RemoteLocation.pathOf(launch.cwd),
+    arguments: launch.arguments,
+    environment: ClaudeLaunch.environment,
+  );
+  return RemoteClaudeTransport._(process);
+}
+
 /// What runs Claude Code on [host]: as its server saved in the app says,
 /// else as kept for the host ([RemoteHostSettings.core], e.g. one of
 /// `~/.ssh/config`), defaulting to [SshCore.auto] (the CLI where it has
@@ -228,8 +241,7 @@ Future<String?> claudeUsageOffByAt(String? cwd) async {
 
 /// Claude Code's sessions: this machine's, and those of a remote project's
 /// host, listed as that project's (their folders as locations).
-class ClaudeCatalog
-    implements SessionCatalog, MovesSessions, DeletesSessionIn {
+class ClaudeCatalog implements SessionCatalog, MovesSessions, DeletesSessionIn {
   const ClaudeCatalog({this.local = const ClaudeStorage()});
 
   final ClaudeStorage local;
