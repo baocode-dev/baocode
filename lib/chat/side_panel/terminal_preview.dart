@@ -85,7 +85,8 @@ class _TerminalPreviewState extends State<TerminalPreview> {
   int _generation = 0;
 
   bool get _running => widget.task.status == CommandStatus.running;
-  bool get _canStop => _running && widget.task.stoppable && widget.onStop != null;
+  bool get _canStop =>
+      _running && widget.task.stoppable && widget.onStop != null;
 
   @override
   void initState() {
