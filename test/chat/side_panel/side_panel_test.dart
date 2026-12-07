@@ -443,6 +443,49 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets(
+    'non-stoppable running command shows disabled stop button with tooltip and clears onKill',
+    (tester) async {
+      var stopped = false;
+      final files = _Files({'/tmp/daemon.output': 'ready\n'});
+      final task = KernelTask(
+        id: 'daemon',
+        description: 'Run local server daemon',
+        kind: KernelTaskKind.command,
+        status: CommandStatus.running,
+        startedAt: DateTime.now(),
+        stoppable: false,
+        outputFile: '/tmp/daemon.output',
+      );
+      await tester.pumpWidget(
+        _app(
+          TerminalPreview(
+            task: task,
+            files: files,
+            onStop: () => stopped = true,
+          ),
+        ),
+      );
+      await tester.pump();
+      final stopButton = tester.widget<IdeActionButton>(
+        find.ancestor(
+          of: find.byIcon(Codicons.debugStop),
+          matching: find.byType(IdeActionButton),
+        ),
+      );
+      expect(stopButton.onPressed, isNull);
+      expect(
+        stopButton.tooltip,
+        'Cannot stop directly; ask the agent to stop it',
+      );
+      await tester.tap(find.byIcon(Codicons.debugStop));
+      expect(stopped, isFalse);
+      final view = tester.widget<TerminalView>(find.byType(TerminalView));
+      expect(view.onKill, isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('read-only file rows follow code size and interface size', (
     tester,
   ) async {

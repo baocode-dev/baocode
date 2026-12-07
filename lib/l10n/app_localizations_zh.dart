@@ -5087,6 +5087,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get termStopAllTasks => '停止所有运行中的任务';
 
   @override
+  String get termStopTaskUnsupported => '无法直接停止，请让 Agent 停止';
+
+  @override
   String get termRunInNewTerminal => '在新终端中运行';
 
   @override

@@ -3844,6 +3844,7 @@
   "termKillOtherTerminals": "Kill Other Terminals",
   "termKillAllTerminals": "Kill All Terminals",
   "termStopAllTasks": "Stop All Running Tasks",
+  "termStopTaskUnsupported": "Cannot stop directly; ask the agent to stop it",
   "termRunInNewTerminal": "Run in New Terminal",
   "termNoTerminals": "No terminals",
   "termNewTerminal": "New Terminal",
