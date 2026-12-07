@@ -1,6 +1,6 @@
 // The usage views, rendered offscreen with real fonts over made-up calls:
 // Settings → Usage and a conversation's side panel page. Written to
-// $USAGE_SHOTS (a folder) to look at; skipped without it.
+// $USAGE_SHOTS when capturing screenshots. The quota widget test runs by default.
 
 import 'dart:convert';
 import 'dart:io';
@@ -19,9 +19,11 @@ import 'package:baocode/theme/workbench_theme.dart';
 import 'package:baocode/usage/ui/conversation_usage_view.dart';
 import 'package:baocode/usage/ui/usage_calls.dart';
 import 'package:baocode/usage/ui/usage_dashboard.dart';
+import 'package:baocode/usage/ui/usage_quota_section.dart';
 import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/usage/usage_prices.dart';
 import 'package:baocode/usage/usage_query.dart';
+import 'package:baocode/usage/usage_quota.dart';
 import 'package:baocode/usage/usage_record.dart';
 import 'package:baocode/usage/usage_trace.dart';
 import 'package:flutter/material.dart';
@@ -438,43 +440,87 @@ void main() {
     ExtensionSwitches.save = (next) async => switches = next;
     // Some models priced on their upstreams; Claude Code's own at
     // Anthropic's.
-    UsagePrices.current = UsagePrices({
-      'relay/claude-opus-5-5': ModelPrice(
-        input: 5,
-        output: 25,
-        cacheRead: 0.5,
-        cacheWrite: 6.25,
-        source: 'https://www.anthropic.com/pricing',
-        updated: DateTime(2026, 10, 30, 9),
-      ),
-      // By the prompt's length and the hours, as Chinese upstreams price.
-      'glm/glm-5': ModelPrice(
-        input: 4,
-        output: 16,
-        cacheRead: 1,
-        currency: 'CNY',
-        tiers: const [
-          PriceTier(over: 32000, upTo: 128000, input: 6, output: 24),
-          PriceTier(over: 128000, input: 8, output: 32),
-        ],
-        schedule: PriceSchedule.fromJson(const {
-          'timezone': 'UTC+8',
-          'windows': [
-            {
-              'days': [1, 2, 3, 4, 5],
-              'from': '14:00',
-              'to': '18:00',
-              'factor': 2,
-            },
+    UsagePrices.current = UsagePrices(
+      {
+        'relay/claude-opus-5-5': ModelPrice(
+          input: 5,
+          output: 25,
+          cacheRead: 0.5,
+          cacheWrite: 6.25,
+          source: 'https://www.anthropic.com/pricing',
+          updated: DateTime(2026, 10, 30, 9),
+        ),
+        // By the prompt's length and the hours, as Chinese upstreams price.
+        'glm/glm-5': ModelPrice(
+          input: 4,
+          output: 16,
+          cacheRead: 1,
+          currency: 'CNY',
+          tiers: const [
+            PriceTier(over: 32000, upTo: 128000, input: 6, output: 24),
+            PriceTier(over: 128000, input: 8, output: 32),
           ],
-        }),
-      ),
-    }, {'relay': const UpstreamRate(multiplier: 0.3, currency: 'CNY')});
+          schedule: PriceSchedule.fromJson(const {
+            'timezone': 'UTC+8',
+            'windows': [
+              {
+                'days': [1, 2, 3, 4, 5],
+                'from': '14:00',
+                'to': '18:00',
+                'factor': 2,
+              },
+            ],
+          }),
+        ),
+      },
+      {'relay': const UpstreamRate(multiplier: 0.3, currency: 'CNY')},
+    );
   });
   tearDown(() {
     UsagePrices.current = UsagePrices();
     ExtensionSwitches.current = () => ExtensionSwitches.none;
     ExtensionSwitches.save = null;
+  });
+
+  testWidgets('Claude Plan appends only future resets to their quota', (
+    tester,
+  ) async {
+    final local = DateTime(2099, 12, 8, 9, 30);
+    final quota = UsageQuota.of([
+      UsageCall(
+        at: DateTime(2026),
+        duration: Duration.zero,
+        status: 200,
+        provider: 'claude-code',
+        model: 'claude',
+        quota: const {'five_hour': .17, 'seven_day': .32},
+      ),
+    ]);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        home: Scaffold(
+          body: UsageQuotaSection(
+            quota: quota,
+            limits: [
+              RateLimitWindow('5-hour limit', .17, resetsAt: local.toUtc()),
+              RateLimitWindow(
+                'Weekly limit',
+                .32,
+                resetsAt: DateTime.utc(2001),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(find.text('5-hour limit'), findsOneWidget);
+    expect(find.text('Weekly limit'), findsOneWidget);
+    expect(find.textContaining('Next reset:'), findsOneWidget);
+    final reset = find.text('Next reset: 12-08 09:30');
+    final detail = find.textContaining('used in this time').first;
+    expect(tester.getTopLeft(reset), tester.getBottomLeft(detail));
+    expect(tester.widget<Text>(reset).style, tester.widget<Text>(detail).style);
   });
 
   testWidgets('Settings → Usage', (tester) async {
