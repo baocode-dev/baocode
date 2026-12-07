@@ -243,6 +243,85 @@ void main() {
       );
       expect(ReplySuggestions.of(afterClosedFence), ['继续']);
     });
+
+    test('nested square brackets inside buttons are parsed', () {
+      final raw =
+          '（刚建好的发布单还没部署的话，可以一起推上去再发。）\n\n'
+          '${_btn('前后端一起修，补单测，bw-go准备重新发一版')} '
+          '${_btn('只修 bw-go 的 dependence.go 先让线上联动生效')} '
+          '${_btn('检查全空间还有多少报表用裸 [dependence] 联动')}';
+      expect(ReplySuggestions.strip(raw), '（刚建好的发布单还没部署的话，可以一起推上去再发。）');
+      expect(ReplySuggestions.of(raw), [
+        '前后端一起修，补单测，bw-go准备重新发一版',
+        '只修 bw-go 的 dependence.go 先让线上联动生效',
+        '检查全空间还有多少报表用裸 [dependence] 联动',
+      ]);
+
+      final deeper =
+          '好了\n'
+          '${_btn('把 [foo] 和 [bar] 都改了')} '
+          '${_btn('检查 a[b[0]] 越界')}';
+      expect(ReplySuggestions.strip(deeper), '好了');
+      expect(ReplySuggestions.of(deeper), [
+        '把 [foo] 和 [bar] 都改了',
+        '检查 a[b[0]] 越界',
+      ]);
+
+      // Standalone mid-text button line with nested brackets.
+      final mid =
+          '前文\n\n'
+          '${_btn('方案一')} ${_btn('检查裸 [dependence] 联动')}\n\n'
+          '补充说明。';
+      expect(ReplySuggestions.strip(mid), '前文\n\n补充说明。');
+      expect(ReplySuggestions.of(mid), ['方案一', '检查裸 [dependence] 联动']);
+    });
+
+    test(
+      'unmatched brackets inside inline code spans in a button stay intact',
+      () {
+        final raw =
+            '好了\n'
+            '${_btn('把 `[` 改成 `(`')} '
+            '${_btn('处理孤立的 `]` 符号')} '
+            '${_btn('查一下 ``a]b`` 的解析')} '
+            '${_btn('去掉多余的 ` 字符')}';
+        expect(ReplySuggestions.strip(raw), '好了');
+        expect(ReplySuggestions.of(raw), [
+          '把 `[` 改成 `(`',
+          '处理孤立的 `]` 符号',
+          '查一下 ``a]b`` 的解析',
+          '去掉多余的 ` 字符',
+        ]);
+      },
+    );
+
+    test(
+      'streaming button with nested brackets stays hidden until outer closes',
+      () {
+        for (final tail in [
+          '[$_b:检查裸 [dependence',
+          '[$_b:检查裸 [dependence]',
+          '[$_b:检查裸 [dependence] 联动',
+          '[$_b:处理 `]`',
+          '[$_b:处理 `]` 符号',
+        ]) {
+          final raw = '好了\n${_btn('先这样')} $tail';
+          expect(ReplySuggestions.strip(raw), '好了');
+          expect(ReplySuggestions.of(raw), ['先这样']);
+        }
+      },
+    );
+
+    test('earlier inline-code or prose mentions do not block tail buttons', () {
+      final raw =
+          '格式是 `${_btn('例子')}`，正文里也可以写 ${_btn('占位')} 接着说。\n\n'
+          '${_btn('继续')} ${_btn('检查 [dependence] 联动')}';
+      expect(
+        ReplySuggestions.strip(raw),
+        '格式是 `${_btn('例子')}`，正文里也可以写 ${_btn('占位')} 接着说。',
+      );
+      expect(ReplySuggestions.of(raw), ['继续', '检查 [dependence] 联动']);
+    });
   });
 
   group('in the text (legacy XML tag compatibility)', () {
