@@ -761,6 +761,33 @@ class _FilePreviewState extends State<FilePreview> {
     }
   }
 
+  /// Encoding and language-mode actions for right-click menus instead of
+  /// cluttering the narrow preview header bar.
+  List<IdeMenuAction> _modeMenuActions(BuildContext context) {
+    if (_image || !widget.language) return const [];
+    final l10n = context.l10n;
+    final path = _request.path;
+    final encoding = TextEncodings.labelShortOf(_edit?.encoding ?? _encoding);
+    final language = IdeLanguageNames.forPath(path);
+    return [
+      if (_loaded != null && _loaded is! _Failed)
+        IdeMenuAction(
+          '${l10n.wbSelectEncoding} ($encoding)',
+          onSelected: () => _openEncodingPicker(context),
+        ),
+      IdeMenuAction(
+        '${l10n.languageModeChange} ($language)',
+        onSelected: () => unawaited(changeLanguageMode(context, path)),
+      ),
+    ];
+  }
+
+  void _showHeaderMenu(BuildContext context, Offset position) {
+    final actions = _modeMenuActions(context);
+    if (actions.isEmpty) return;
+    unawaited(showIdeMenu(context, position: position, entries: actions));
+  }
+
   @override
   Widget build(BuildContext context) {
     _syncAgent();
@@ -786,91 +813,81 @@ class _FilePreviewState extends State<FilePreview> {
         ? paths.relative(path, from: root)
         : path;
     final range = _request.range;
-    return Container(
-      height: 30,
-      padding: const EdgeInsets.only(left: 12, right: 6),
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: AppColors.partBorder)),
-      ),
-      child: Row(
-        children: [
-          FileIcon(path, size: 14),
-          const SizedBox(width: 6),
-          Expanded(
-            // The whole path, which the bar may cut short.
-            child: IdeHover(
-              message: path,
-              followMouse: true,
-              child: Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(text: shown),
-                    if (range != null &&
-                        !_request.diff &&
-                        !_request.agentChange)
-                      TextSpan(
-                        text: '  ${range.label}',
-                        style: TextStyle(color: AppColors.textFaint),
-                      ),
-                  ],
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onSecondaryTapUp: (details) =>
+          _showHeaderMenu(context, details.globalPosition),
+      child: Container(
+        height: 30,
+        padding: const EdgeInsets.only(left: 12, right: 6),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: AppColors.partBorder)),
+        ),
+        child: Row(
+          children: [
+            FileIcon(path, size: 14),
+            const SizedBox(width: 6),
+            Expanded(
+              // The whole path, which the bar may cut short.
+              child: IdeHover(
+                message: path,
+                followMouse: true,
+                child: Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(text: shown),
+                      if (range != null &&
+                          !_request.diff &&
+                          !_request.agentChange)
+                        TextSpan(
+                          text: '  ${range.label}',
+                          style: TextStyle(color: AppColors.textFaint),
+                        ),
+                    ],
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: AppColors.textMuted, fontSize: 12),
                 ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: AppColors.textMuted, fontSize: 12),
               ),
             ),
-          ),
-          if (!_image &&
-              widget.language &&
-              _loaded != null &&
-              _loaded is! _Failed)
-            _TextButton(
-              label: TextEncodings.labelShortOf(_edit?.encoding ?? _encoding),
-              tooltip: l10n.wbSelectEncoding,
-              onPressed: () => _openEncodingPicker(context),
-            ),
-          if (!_image && widget.language)
-            _TextButton(
-              label: IdeLanguageNames.forPath(path),
-              tooltip: l10n.languageModeChange,
-              onPressed: () => unawaited(changeLanguageMode(context, path)),
-            ),
-          if (_isMarkdown && _markdown != null)
-            _TextButton(
-              label: _source
-                  ? l10n.sidePanelPreview
-                  : _loaded is _Diff
-                  ? l10n.sidePanelChanges
-                  : l10n.sidePanelSource,
-              onPressed: () => setState(() {
-                _source = !_source;
-                if (!_source && _tailing) {
-                  _stopTailWatch();
-                  _tailing = false;
-                  _tailPaused = false;
-                }
-              }),
-            ),
-          if ((widget.agentEdit, _agent) case (final edit?, _?)
-              when !_isMarkdown || _source)
-            IdeAgentEditActions(edit: edit, hunks: _hunks),
-          if (_canTail && (_tailing || _isLog))
-            IdeTailActionButton(
-              tailing: _tailing,
-              dirty: _edit?.dirty ?? false,
-              onPressed: _toggleTail,
-            ),
-          // Its lines, the editor's or only shown, wrapped or not: the
-          // editors' one setting.
-          if (_loaded is _Text && !_image && (_markdown == null || _source))
-            IdeActionButton(
-              icon: Codicons.wordWrap,
-              tooltip: l10n.menuWordWrap,
-              checked: EditorWordWrap.on.value,
-              onPressed: EditorWordWrap.toggle,
-            ),
-          ...widget.actions,
-        ],
+            if (_isMarkdown && _markdown != null)
+              _TextButton(
+                label: _source
+                    ? l10n.sidePanelPreview
+                    : _loaded is _Diff
+                    ? l10n.sidePanelChanges
+                    : l10n.sidePanelSource,
+                onPressed: () => setState(() {
+                  _source = !_source;
+                  if (!_source && _tailing) {
+                    _stopTailWatch();
+                    _tailing = false;
+                    _tailPaused = false;
+                  }
+                }),
+              ),
+            if ((widget.agentEdit, _agent) case (final edit?, _?)
+                when !_isMarkdown || _source)
+              IdeAgentEditActions(edit: edit, hunks: _hunks),
+            if (_canTail && (_tailing || _isLog))
+              IdeTailActionButton(
+                tailing: _tailing,
+                dirty: _edit?.dirty ?? false,
+                onPressed: _toggleTail,
+              ),
+            // Its lines, the editor's or only shown, wrapped or not: the
+            // editors' one setting.
+            if (_loaded is _Text && !_image && (_markdown == null || _source))
+              IdeActionButton(
+                icon: Codicons.wordWrap,
+                tooltip: l10n.menuWordWrap,
+                checked: EditorWordWrap.on.value,
+                onPressed: EditorWordWrap.toggle,
+              ),
+            ...widget.actions,
+          ],
+        ),
       ),
     );
   }
@@ -1045,6 +1062,7 @@ class _FilePreviewState extends State<FilePreview> {
             enabled: _tailing || !edit.dirty,
             onSelected: _toggleTail,
           ),
+        ..._modeMenuActions(context),
       ],
       decorations: [
         if (marked)
@@ -1640,23 +1658,17 @@ class _LineRow extends StatelessWidget {
   }
 }
 
-/// A button in the bar named by its [label], as the IDE's status bar's:
-/// the file's language (a click changes it), a markdown file's Edit or
-/// Preview. [tooltip] over it when given.
+/// A button in the bar named by its [label] (e.g. a markdown file's
+/// Source or Preview toggle).
 class _TextButton extends StatelessWidget {
-  const _TextButton({
-    required this.label,
-    required this.onPressed,
-    this.tooltip,
-  });
+  const _TextButton({required this.label, required this.onPressed});
 
   final String label;
-  final String? tooltip;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
-    final button = HoverBuilder(
+    return HoverBuilder(
       cursor: SystemMouseCursors.click,
       builder: (context, hovered) => GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -1676,10 +1688,6 @@ class _TextButton extends StatelessWidget {
         ),
       ),
     );
-    if (tooltip case final message?) {
-      return IdeHover(message: message, child: button);
-    }
-    return button;
   }
 }
 
