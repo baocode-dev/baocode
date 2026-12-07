@@ -193,14 +193,14 @@ main.dart onExitRequested
 启动阶段：在应用退出**之前**，以分离进程的方式直接运行 Setup，中间没有 PowerShell：
 
 ```
-<setup.exe> /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH /ALLUSERS 或 /CURRENTUSER /DIR=<exe 所在目录> /WAITPID=<应用 pid> /LOG=updates\install.log
+<setup.exe> /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH /MERGETASKS=!desktopicon /ALLUSERS 或 /CURRENTUSER /DIR=<exe 所在目录> /WAITPID=<应用 pid> /LOG=updates\install.log
 ```
 
 - Setup 由还在前台的应用启动，按机器安装时 UAC 弹窗会出现在前面，而不是在任务栏上闪（应用已经退出、没有前台窗口时就会这样，用户看不到）。
 - `/WAITPID` 是 `tool/baocode.iss` 自己的参数：`InitializeSetup` 里用 `OpenProcess` + `WaitForSingleObject` 最多等 120 秒，应用退出后再安装；还没退出就继续，`CloseApplications=force` 会把它关掉。
 - `/DIR` 指定装回当前 exe 所在的目录，不管 Setup 记录的上次目录是什么，保证覆盖的正是正在运行的这一份。
 - `/LOG` 写到 `updates\install.log`；`SetupLogging=yes` 让没带 `/LOG` 的安装（包括 1.0.0 通过 PowerShell 启动的更新）也会在 `%TEMP%\Setup Log <日期> #<n>.txt` 留下日志。
-- `/SILENT` 会显示进度窗口但不提问；Inno Setup 会沿用上次勾选的选项（桌面图标、PATH、右键菜单）。
+- `/SILENT` 会显示进度窗口但不提问；`/MERGETASKS=!desktopicon` 沿用上次勾选的其他选项（PATH、右键菜单），但跳过桌面快捷方式，避免 Inno Setup 先删后建导致桌面布局或桌面整理工具里的图标位置丢失。
 - `tool/baocode.iss` 的 `[Run]` 里有一条 `Check: RelaunchRequested`：只有静默安装并且带了 `/RELAUNCH` 时，才以原用户身份重新打开应用。
 - 1.0.0 的应用仍用旧方式（隐藏的 PowerShell 等应用退出后 `Start-Process`，不带 `/WAITPID`、`/DIR`、`/LOG`）启动新版 Setup，新版 Setup 要继续兼容这种命令行。
 
