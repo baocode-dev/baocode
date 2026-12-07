@@ -41,6 +41,21 @@ void main() {
     expect(IdeLanguageNames.forPath('/x/notes.txt'), isNot('Python'));
   });
 
+  test('TOML is a language mode, and .toml files are TOML', () async {
+    await IdeLanguageNames.load();
+    expect(IdeLanguageNames.forPath('/x/Cargo.toml'), 'TOML');
+    expect(IdeLanguageNames.forPath('/x/Cargo.lock'), 'TOML');
+    expect(IdeLanguageNames.forPath('/x/uv.lock'), 'TOML');
+    expect({
+      for (final language in IdeLanguageNames.all) language.id,
+    }, contains('toml'));
+    final pick = languageModePick(englishLocalizations, '/x/Cargo.toml');
+    expect(
+      pick.items.whereType<IdeQuickPickItem>().map((item) => item.label),
+      contains('TOML'),
+    );
+  });
+
   test('the pick lists Auto Detect first, the one picked active', () async {
     await IdeLanguageNames.load();
     overrides.set('/x/a.log', 'python');
