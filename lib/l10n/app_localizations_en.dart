@@ -14504,7 +14504,16 @@ class AppLocalizationsEn extends AppLocalizations {
       'How much of the plan\'s limits Claude Code\'s own models took in this time, from the limits as they stood after each call.';
 
   @override
-  String get ustatNextResets => 'Next expected reset · Device time';
+  String get ustatResetDeviceTime => 'Reset times in device time';
+
+  @override
+  String get ustatFiveHourReset => '5-hour reset';
+
+  @override
+  String get ustatWeeklyReset => 'Weekly reset';
+
+  @override
+  String get ustatFableReset => 'Fable reset';
 
   @override
   String get ustatSignInForReset => 'Sign in to view';

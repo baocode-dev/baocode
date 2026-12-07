@@ -64,59 +64,61 @@ class UsageQuotaSection extends StatelessWidget {
           ],
         ),
     ];
+    Widget stat(int index, UsageQuotaWindow window) => _Stat(
+      color: UsagePalette.series(index),
+      label: label(context, window.type),
+      value: UsageFormat.percent(window.now),
+      detail: window.resets > 0
+          ? l10n.ustatQuotaPeak(UsageFormat.percent(window.peak), window.resets)
+          : l10n.ustatQuotaUsed(UsageFormat.percent(window.used)),
+    );
+
+    Widget reset(String key, String title) => Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title, style: UsageText.label),
+        const SizedBox(height: 3),
+        Text(_resetText(context, key), style: UsageText.label),
+      ],
+    );
+    final subtitle = [
+      if (windows.isNotEmpty) l10n.ustatQuotaDetail,
+      if (showResets)
+        '${l10n.ustatResetDeviceTime} (${DateTime.now().timeZoneName})',
+    ].join('  ·  ');
     return UsageCard(
       title: l10n.ustatQuota,
-      subtitle: windows.isEmpty ? null : l10n.ustatQuotaDetail,
+      subtitle: subtitle.isEmpty ? null : subtitle,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (showResets) ...[
-            Text(
-              '${l10n.ustatNextResets} (${DateTime.now().timeZoneName})',
-              style: UsageText.label,
-            ),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 28,
-              runSpacing: 10,
-              children: [
-                for (final (key, title) in [
-                  ('5-hour limit', l10n.ustatQuotaFiveHour),
-                  ('Weekly limit', l10n.ustatQuotaWeek),
-                  ('Weekly Fable limit', l10n.ustatQuotaWeekOf('Fable')),
+          Wrap(
+            spacing: 28,
+            runSpacing: 12,
+            children: [
+              if (showResets) ...[
+                for (final (type, key, title) in [
+                  ('five_hour', '5-hour limit', l10n.ustatFiveHourReset),
+                  ('seven_day', 'Weekly limit', l10n.ustatWeeklyReset),
                 ])
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
+                  Wrap(
+                    spacing: 16,
+                    runSpacing: 6,
                     children: [
-                      Text(title, style: UsageText.muted),
-                      Text(_resetText(context, key), style: UsageText.label),
+                      for (final (i, window) in windows.indexed)
+                        if (window.type == type) stat(i, window),
+                      reset(key, title),
                     ],
                   ),
+                reset('Weekly Fable limit', l10n.ustatFableReset),
               ],
-            ),
-            if (windows.isNotEmpty) const SizedBox(height: 14),
-          ],
-          if (windows.isNotEmpty)
-            Wrap(
-              spacing: 28,
-              runSpacing: 10,
-              children: [
-                for (final (i, window) in windows.indexed)
-                  _Stat(
-                    color: UsagePalette.series(i),
-                    label: label(context, window.type),
-                    value: UsageFormat.percent(window.now),
-                    // What it took; one that started over, its highest.
-                    detail: window.resets > 0
-                        ? l10n.ustatQuotaPeak(
-                            UsageFormat.percent(window.peak),
-                            window.resets,
-                          )
-                        : l10n.ustatQuotaUsed(UsageFormat.percent(window.used)),
-                  ),
-              ],
-            ),
+              for (final (i, window) in windows.indexed)
+                if (!showResets ||
+                    (window.type != 'five_hour' && window.type != 'seven_day'))
+                  stat(i, window),
+            ],
+          ),
           if (lines.any((line) => line.points.length > 1)) ...[
             const SizedBox(height: 12),
             UsageLineChart(

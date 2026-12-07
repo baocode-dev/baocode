@@ -23551,11 +23551,29 @@ abstract class AppLocalizations {
   /// **'How much of the plan\'s limits Claude Code\'s own models took in this time, from the limits as they stood after each call.'**
   String get ustatQuotaDetail;
 
-  /// No description provided for @ustatNextResets.
+  /// No description provided for @ustatResetDeviceTime.
   ///
   /// In en, this message translates to:
-  /// **'Next expected reset · Device time'**
-  String get ustatNextResets;
+  /// **'Reset times in device time'**
+  String get ustatResetDeviceTime;
+
+  /// No description provided for @ustatFiveHourReset.
+  ///
+  /// In en, this message translates to:
+  /// **'5-hour reset'**
+  String get ustatFiveHourReset;
+
+  /// No description provided for @ustatWeeklyReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Weekly reset'**
+  String get ustatWeeklyReset;
+
+  /// No description provided for @ustatFableReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Fable reset'**
+  String get ustatFableReset;
 
   /// No description provided for @ustatSignInForReset.
   ///

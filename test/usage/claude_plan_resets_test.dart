@@ -8,6 +8,7 @@ import 'package:baocode/usage/ui/usage_filters.dart';
 import 'package:baocode/usage/ui/usage_quota_section.dart';
 import 'package:baocode/usage/ui/usage_style.dart';
 import 'package:baocode/usage/usage_ledger.dart';
+import 'package:baocode/usage/usage_quota.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -21,6 +22,38 @@ String localLabel(DateTime at) =>
     '${UsageFormat.day(at.toLocal())} ${UsageFormat.clock(at.toLocal())}';
 
 void main() {
+  testWidgets('wide panel places each reset beside its quota', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final quota = UsageQuota(
+      windows: [
+        for (final type in ['five_hour', 'seven_day'])
+          UsageQuotaWindow(
+            type: type,
+            now: .1,
+            used: .1,
+            peak: .1,
+            resets: 0,
+            points: const [],
+          ),
+      ],
+    );
+    await tester.pumpWidget(
+      app(UsageQuotaSection(quota: quota, showResets: true)),
+    );
+    final headings = [
+      '5-hour limit',
+      '5-hour reset',
+      'Weekly limit',
+      'Weekly reset',
+      'Fable reset',
+    ].map((s) => tester.getTopLeft(find.text(s))).toList();
+    for (var i = 1; i < headings.length; i++) {
+      expect(headings[i].dy, closeTo(headings.first.dy, 1));
+      expect(headings[i].dx, greaterThan(headings[i - 1].dx));
+    }
+  });
+
   testWidgets('account windows show device times and match Fable by name', (
     tester,
   ) async {
