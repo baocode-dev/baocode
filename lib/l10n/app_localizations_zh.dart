@@ -13723,21 +13723,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get ustatQuotaDetail => 'Claude Code 自带模型这段时间用掉了多少订阅额度，按每次调用后记下的额度计算。';
 
   @override
-  String get ustatResetDeviceTime => '预计重置时间按设备时区显示';
-
-  @override
   String ustatNextResetAt(String value) {
     return '下次重置：$value';
   }
-
-  @override
-  String get ustatSignInForReset => '登录后查看';
-
-  @override
-  String get ustatResetUnavailable => '未提供';
-
-  @override
-  String get ustatResetPending => '等待更新';
 
   @override
   String get ustatQuotaFiveHour => '5 小时额度';

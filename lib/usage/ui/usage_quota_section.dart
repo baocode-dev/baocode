@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
-import '../../l10n/l10n.dart';
 import '../../kernel/kernel_types.dart';
+import '../../l10n/l10n.dart';
 import '../usage_quota.dart';
 import '../usage_query.dart';
 import 'usage_charts.dart';
@@ -15,15 +15,11 @@ class UsageQuotaSection extends StatelessWidget {
   const UsageQuotaSection({
     super.key,
     required this.quota,
-    this.showResets = false,
-    this.reading,
-    this.checking = false,
+    this.limits = const [],
   });
 
-  final UsageQuota? quota;
-  final bool showResets;
-  final ClaudePlanReading? reading;
-  final bool checking;
+  final UsageQuota quota;
+  final List<RateLimitWindow> limits;
 
   static String label(BuildContext context, String type) {
     final l10n = context.l10n;
@@ -39,8 +35,8 @@ class UsageQuotaSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final windows = quota?.windows ?? const <UsageQuotaWindow>[];
-    final per = quota?.tokensPerPercent;
+    final windows = quota.windows;
+    final per = quota.tokensPerPercent;
     final lines = [
       for (final (i, window) in windows.indexed)
         UsageLine(
@@ -64,48 +60,32 @@ class UsageQuotaSection extends StatelessWidget {
           ],
         ),
     ];
-    final types = <String>{
-      if (showResets) ...['five_hour', 'seven_day'],
-      for (final w in windows) w.type,
-    };
-    final stats = <Widget>[];
-    for (final type in types) {
-      final index = windows.indexWhere((w) => w.type == type);
-      final window = index < 0 ? null : windows[index];
-      stats.add(
-        _Stat(
-          color: index < 0 ? null : UsagePalette.series(index),
-          label: label(context, type),
-          value: window == null ? null : UsageFormat.percent(window.now),
-          detail: window == null
-              ? null
-              : window.resets > 0
-              ? l10n.ustatQuotaPeak(
-                  UsageFormat.percent(window.peak),
-                  window.resets,
-                )
-              : l10n.ustatQuotaUsed(UsageFormat.percent(window.used)),
-          resets: [
-            if (showResets && type == 'five_hour')
-              l10n.ustatNextResetAt(_resetText(context, '5-hour limit')),
-            if (showResets && type == 'seven_day')
-              l10n.ustatNextResetAt(_resetText(context, 'Weekly limit')),
-          ],
-        ),
-      );
-    }
-    final subtitle = [
-      if (windows.isNotEmpty) l10n.ustatQuotaDetail,
-      if (showResets)
-        '${l10n.ustatResetDeviceTime} (${DateTime.now().timeZoneName})',
-    ].join('  ·  ');
     return UsageCard(
       title: l10n.ustatQuota,
-      subtitle: subtitle.isEmpty ? null : subtitle,
+      subtitle: l10n.ustatQuotaDetail,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(spacing: 28, runSpacing: 12, children: stats),
+          Wrap(
+            spacing: 28,
+            runSpacing: 10,
+            children: [
+              for (final (i, window) in windows.indexed)
+                _Stat(
+                  color: UsagePalette.series(i),
+                  label: label(context, window.type),
+                  value: UsageFormat.percent(window.now),
+                  reset: _reset(context, window.type),
+                  // What it took; one that started over, its highest.
+                  detail: window.resets > 0
+                      ? l10n.ustatQuotaPeak(
+                          UsageFormat.percent(window.peak),
+                          window.resets,
+                        )
+                      : l10n.ustatQuotaUsed(UsageFormat.percent(window.used)),
+                ),
+            ],
+          ),
           if (lines.any((line) => line.points.length > 1)) ...[
             const SizedBox(height: 12),
             UsageLineChart(
@@ -123,7 +103,7 @@ class UsageQuotaSection extends StatelessWidget {
             Text(
               [
                 l10n.ustatQuotaPerPercent(UsageFormat.tokens(per)),
-                if (quota?.costPerPercent?.text case final cost?)
+                if (quota.costPerPercent?.text case final cost?)
                   l10n.ustatQuotaPerPercentCost(cost),
               ].join('  ·  '),
               style: UsageText.muted,
@@ -134,18 +114,21 @@ class UsageQuotaSection extends StatelessWidget {
     );
   }
 
-  String _resetText(BuildContext context, String key) {
-    final l10n = context.l10n;
-    if (checking) return l10n.usageCheckingLimits;
-    if (reading?.signedOut ?? false) return l10n.ustatSignInForReset;
-    final at = reading?.windows
-        ?.where((w) => w.label == key)
+  String? _reset(BuildContext context, String type) {
+    final key = switch (type) {
+      'five_hour' => '5-hour limit',
+      'seven_day' => 'Weekly limit',
+      _ => null,
+    };
+    final at = limits
+        .where((w) => w.label == key)
         .firstOrNull
         ?.resetsAt
         ?.toLocal();
-    if (at == null) return l10n.ustatResetUnavailable;
-    if (!at.isAfter(DateTime.now())) return l10n.ustatResetPending;
-    return '${UsageFormat.day(at)} ${UsageFormat.clock(at)}';
+    if (at == null || !at.isAfter(DateTime.now())) return null;
+    return context.l10n.ustatNextResetAt(
+      '${UsageFormat.day(at)} ${UsageFormat.clock(at)}',
+    );
   }
 
   /// Whether [summary]'s calls tell of a plan's limits.
@@ -161,14 +144,14 @@ class _Stat extends StatelessWidget {
     required this.label,
     required this.value,
     required this.detail,
-    required this.resets,
+    this.reset,
   });
 
-  final Color? color;
+  final Color color;
   final String label;
-  final String? value;
-  final String? detail;
-  final List<String> resets;
+  final String value;
+  final String detail;
+  final String? reset;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -178,24 +161,22 @@ class _Stat extends StatelessWidget {
       Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (color != null) ...[
-            Container(
-              width: 8,
-              height: 8,
-              decoration: BoxDecoration(
-                color: color,
-                borderRadius: BorderRadius.circular(2),
-              ),
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.circular(2),
             ),
-            const SizedBox(width: 6),
-          ],
+          ),
+          const SizedBox(width: 6),
           Text(label, style: UsageText.label),
         ],
       ),
       const SizedBox(height: 3),
-      if (value case final value?) Text(value, style: UsageText.value),
-      if (detail case final detail?) Text(detail, style: UsageText.faint),
-      for (final line in resets) Text(line, style: UsageText.faint),
+      Text(value, style: UsageText.value),
+      Text(detail, style: UsageText.faint),
+      if (reset case final line?) Text(line, style: UsageText.faint),
     ],
   );
 }

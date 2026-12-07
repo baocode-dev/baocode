@@ -395,13 +395,6 @@ class RateLimitWindow {
   final DateTime? resetsAt;
 }
 
-/// A fresh account reading for the Claude Plan dashboard.
-class ClaudePlanReading {
-  const ClaudePlanReading({this.windows, this.signedOut = false});
-  final List<RateLimitWindow>? windows;
-  final bool signedOut;
-}
-
 /// Where asking for the account's limits stands.
 enum LimitsState {
   /// Not being asked for; or they do not apply (e.g. an API key).

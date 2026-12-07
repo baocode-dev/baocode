@@ -21,28 +21,37 @@ Widget app(Widget child) => MaterialApp(
 String localLabel(DateTime at) =>
     '${UsageFormat.day(at.toLocal())} ${UsageFormat.clock(at.toLocal())}';
 
+UsageQuota history(List<String> types) => UsageQuota(
+  windows: [
+    for (final type in types)
+      UsageQuotaWindow(
+        type: type,
+        now: .1,
+        used: .1,
+        peak: .1,
+        resets: 0,
+        points: const [],
+      ),
+  ],
+);
+
 void main() {
   testWidgets('each reset follows its own usage detail', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1200, 600));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    final quota = UsageQuota(
-      windows: [
-        for (final type in ['five_hour', 'seven_day'])
-          UsageQuotaWindow(
-            type: type,
-            now: .1,
-            used: .1,
-            peak: .1,
-            resets: 0,
-            points: const [],
-          ),
-      ],
-    );
     await tester.pumpWidget(
-      app(UsageQuotaSection(quota: quota, showResets: true)),
+      app(
+        UsageQuotaSection(
+          quota: history(['five_hour', 'seven_day']),
+          limits: [
+            for (final label in ['5-hour limit', 'Weekly limit'])
+              RateLimitWindow(label, 0, resetsAt: DateTime.utc(2099)),
+          ],
+        ),
+      ),
     );
     final details = find.textContaining('used in this time');
-    final resets = find.text('Next reset: Not available');
+    final resets = find.textContaining('Next reset:');
     expect(details, findsNWidgets(2));
     expect(resets, findsNWidgets(2));
     for (var i = 0; i < 2; i++) {
@@ -67,49 +76,50 @@ void main() {
       'utilization': 5,
       'resets_at': at.toIso8601String(),
     };
-    final reading = ClaudePlanReading(
-      windows: ClaudeCodeKernel.accountWindows({
-        'rate_limits': {
-          'five_hour': window(five),
-          'seven_day': window(week),
-          'model_scoped': [
-            {'display_name': 'Opus', ...window(five)},
-            {'display_name': 'Fable', ...window(fable)},
-          ],
-        },
-      }),
-    );
-    Future<void> show(ClaudePlanReading r) => tester.pumpWidget(
-      app(UsageQuotaSection(quota: null, showResets: true, reading: r)),
+    final reading = ClaudeCodeKernel.accountWindows({
+      'rate_limits': {
+        'five_hour': window(five),
+        'seven_day': window(week),
+        'model_scoped': [
+          {'display_name': 'Opus', ...window(five)},
+          {'display_name': 'Fable', ...window(fable)},
+        ],
+      },
+    })!;
+    Future<void> show(
+      List<RateLimitWindow> r, {
+      List<String> types = const ['five_hour', 'seven_day'],
+    }) => tester.pumpWidget(
+      app(UsageQuotaSection(quota: history(types), limits: r)),
     );
     await show(reading);
     for (final at in [five, week]) {
       expect(find.textContaining(localLabel(at)), findsOneWidget);
     }
     expect(find.textContaining(localLabel(fable)), findsNothing);
-    await show(
-      ClaudePlanReading(
-        windows: [
-          RateLimitWindow('5-hour limit', 0, resetsAt: DateTime(2001)),
-          RateLimitWindow('Weekly limit', 0, resetsAt: week),
-        ],
-      ),
-    );
-    expect(find.textContaining('Awaiting update'), findsOneWidget);
+    await show([
+      RateLimitWindow('5-hour limit', 0, resetsAt: DateTime(2001)),
+      RateLimitWindow('Weekly limit', 0, resetsAt: week),
+    ]);
+    expect(find.textContaining('Next reset:'), findsOneWidget);
     expect(find.textContaining(localLabel(week)), findsOneWidget);
-    await show(const ClaudePlanReading(signedOut: true));
-    expect(find.textContaining('Sign in to view'), findsNWidgets(2));
+    await show(reading, types: ['five_hour']);
+    expect(find.text('Weekly limit'), findsNothing);
+    expect(find.textContaining('Next reset:'), findsOneWidget);
+    await show([]);
+    expect(find.text('Weekly limit'), findsOneWidget);
+    expect(find.textContaining('Next reset:'), findsNothing);
   });
 
   testWidgets(
-    'empty history shows the selected host and ignores late results',
+    'empty history keeps the original empty view even with a live reset',
     (tester) async {
       final workspace = Workspace(
         projects: const [Project('local', '/project')],
       );
       final ledger = UsageLedger(MemoryUsageStorage());
       addTearDown(ledger.dispose);
-      final requests = <String, Completer<ClaudePlanReading>>{};
+      final requests = <String, Completer<List<RateLimitWindow>>>{};
       await tester.pumpWidget(
         app(
           UsageSettingsPage(
@@ -124,13 +134,13 @@ void main() {
       workspace.addSshHost('example');
       workspace.sidebarHost = 'example';
       await tester.pump();
-      requests['ssh://example/']!.complete(
-        const ClaudePlanReading(signedOut: true),
-      );
+      requests['ssh://example/']!.complete([
+        RateLimitWindow('Weekly limit', 0, resetsAt: DateTime.utc(2099)),
+      ]);
       await tester.pump();
-      local.complete(const ClaudePlanReading());
+      local.complete(const []);
       await tester.pump();
-      expect(find.textContaining('Sign in to view'), findsNWidgets(2));
+      expect(find.byType(UsageQuotaSection), findsNothing);
       final previous = requests['ssh://example/'];
       await tester.tap(
         find.byWidgetPredicate(
@@ -140,10 +150,10 @@ void main() {
       await tester.pump();
       final refreshed = requests['ssh://example/']!;
       expect(refreshed, isNot(same(previous)));
-      refreshed.complete(const ClaudePlanReading(windows: []));
+      refreshed.complete(const []);
       await tester.pump();
       await tester.pump();
-      expect(find.textContaining('Not available'), findsNWidgets(2));
+      expect(find.byType(UsageQuotaSection), findsNothing);
       await tester.pumpWidget(const SizedBox());
     },
   );

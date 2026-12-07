@@ -3127,39 +3127,28 @@ class ClaudeCodeKernel
   }
 
   Future<LimitsState?> _probeUsage(ControlChannel? _) =>
-      _withUsageProcess(_cwd, _start, (control, _) => _askUsage(control));
+      _withUsageProcess(_cwd, _start, _askUsage);
 
   /// Settings shows the account of the selected project. Its reading must
   /// never be taken from the shared conversation cache or another SSH host.
-  static Future<ClaudePlanReading> readPlan(String cwd) async {
+  static Future<List<RateLimitWindow>> readPlan(String cwd) async {
     try {
-      if (await claudeUsageOffByAt(cwd) != null) {
-        return const ClaudePlanReading();
-      }
-      return await _withUsageProcess(cwd, startClaudeUsageProbe, (
-        control,
-        init,
-      ) async {
-        final usage = await _readUsage(control);
-        final windows = usage == null ? null : accountWindows(usage);
-        return ClaudePlanReading(
-          windows: windows,
-          signedOut:
-              windows == null &&
-              init.containsKey('account') &&
-              (init['account'] == null ||
-                  (init['account'] is Map && (init['account'] as Map).isEmpty)),
-        );
-      });
-    } on Exception catch (error) {
-      return ClaudePlanReading(signedOut: _notLoggedIn(error.toString()));
+      if (await claudeUsageOffByAt(cwd) != null) return const [];
+      final usage = await _withUsageProcess(
+        cwd,
+        startClaudeUsageProbe,
+        _readUsage,
+      );
+      return usage == null ? const [] : accountWindows(usage) ?? const [];
+    } on Exception {
+      return const [];
     }
   }
 
   static Future<T> _withUsageProcess<T>(
     String cwd,
     ClaudeTransportFactory start,
-    Future<T> Function(ControlChannel, Map<String, Object?>) read,
+    Future<T> Function(ControlChannel) read,
   ) async {
     final transport = await start(
       ClaudeLaunch(cwd: cwd, permissionMode: 'default', persist: false),
@@ -3176,12 +3165,8 @@ class ClaudeCodeKernel
       onDone: () => control.failAll('exited'),
     );
     try {
-      final init = await control.request(
-        'initialize',
-        {},
-        const Duration(seconds: 30),
-      );
-      return await read(control, init);
+      await control.request('initialize', {}, const Duration(seconds: 30));
+      return await read(control);
     } finally {
       unawaited(subscription.cancel());
       transport.close();

@@ -100,7 +100,7 @@ class UsageSettingsPage extends StatefulWidget {
     this.readPlan = ClaudeCodeKernel.readPlan,
   });
 
-  final Future<ClaudePlanReading> Function(String project) readPlan;
+  final Future<List<RateLimitWindow>> Function(String project) readPlan;
 
   /// The app's by default.
   final UsageLedger? ledger;
@@ -133,7 +133,7 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
   DateTime? _staleSince;
 
   String? _planProject;
-  ClaudePlanReading? _plan;
+  List<RateLimitWindow> _plan = const [];
   int _planRequest = 0;
   bool _checkingPlan = false;
   Timer? _resetTimer;
@@ -151,7 +151,7 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
           );
     if (project == _planProject) return;
     _planProject = project;
-    _plan = null;
+    _plan = const [];
     unawaited(_refreshPlan());
   }
 
@@ -173,7 +173,7 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
   void _watchReset() {
     final now = DateTime.now();
     final future = [
-      for (final window in _plan?.windows ?? const <RateLimitWindow>[])
+      for (final window in _plan)
         if (window.resetsAt case final at? when at.isAfter(now)) at,
     ]..sort();
     if (future.isNotEmpty) {
@@ -519,17 +519,6 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
     );
   }
 
-  Widget? _quotaCard(UsageSummary summary) {
-    final quota = UsageQuotaSection.of(summary);
-    if (quota == null && _planProject == null) return null;
-    return UsageQuotaSection(
-      quota: quota,
-      showResets: _planProject != null,
-      reading: _plan,
-      checking: _checkingPlan,
-    );
-  }
-
   List<Widget> _dashboard(UsageSummary summary) {
     final l10n = context.l10n;
     final filter = _filter;
@@ -538,7 +527,8 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
     return [
       UsageOverview(summary: summary),
       UsageTimeSection(summary: summary, height: 160, onPickBucket: _pin),
-      ?_quotaCard(summary),
+      if (UsageQuotaSection.of(summary) case final quota?)
+        UsageQuotaSection(quota: quota, limits: _plan),
       UsageColumns(
         children: [
           UsageRankCard(
@@ -677,8 +667,6 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
             ],
           ),
         if (summary != null) ...[
-          if (summary.calls.isEmpty && _planProject != null)
-            _quotaCard(summary)!,
           AnimatedOpacity(
             duration: const Duration(milliseconds: 150),
             opacity: _loading ? 0.5 : 1,
