@@ -64,24 +64,40 @@ class UsageQuotaSection extends StatelessWidget {
           ],
         ),
     ];
-    Widget stat(int index, UsageQuotaWindow window) => _Stat(
-      color: UsagePalette.series(index),
-      label: label(context, window.type),
-      value: UsageFormat.percent(window.now),
-      detail: window.resets > 0
-          ? l10n.ustatQuotaPeak(UsageFormat.percent(window.peak), window.resets)
-          : l10n.ustatQuotaUsed(UsageFormat.percent(window.used)),
-    );
-
-    Widget reset(String key, String title) => Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(title, style: UsageText.label),
-        const SizedBox(height: 3),
-        Text(_resetText(context, key), style: UsageText.label),
-      ],
-    );
+    final types = <String>{
+      if (showResets) ...['five_hour', 'seven_day'],
+      for (final w in windows) w.type,
+    };
+    final stats = <Widget>[];
+    for (final type in types) {
+      final index = windows.indexWhere((w) => w.type == type);
+      final window = index < 0 ? null : windows[index];
+      stats.add(
+        _Stat(
+          color: index < 0 ? null : UsagePalette.series(index),
+          label: label(context, type),
+          value: window == null ? null : UsageFormat.percent(window.now),
+          detail: window == null
+              ? null
+              : window.resets > 0
+              ? l10n.ustatQuotaPeak(
+                  UsageFormat.percent(window.peak),
+                  window.resets,
+                )
+              : l10n.ustatQuotaUsed(UsageFormat.percent(window.used)),
+          resets: [
+            if (showResets && type == 'five_hour')
+              l10n.ustatNextResetAt(_resetText(context, '5-hour limit')),
+            if (showResets && type == 'seven_day') ...[
+              l10n.ustatNextResetAt(_resetText(context, 'Weekly limit')),
+              l10n.ustatFableNextResetAt(
+                _resetText(context, 'Weekly Fable limit'),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
     final subtitle = [
       if (windows.isNotEmpty) l10n.ustatQuotaDetail,
       if (showResets)
@@ -93,32 +109,7 @@ class UsageQuotaSection extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            spacing: 28,
-            runSpacing: 12,
-            children: [
-              if (showResets) ...[
-                for (final (type, key, title) in [
-                  ('five_hour', '5-hour limit', l10n.ustatFiveHourReset),
-                  ('seven_day', 'Weekly limit', l10n.ustatWeeklyReset),
-                ])
-                  Wrap(
-                    spacing: 16,
-                    runSpacing: 6,
-                    children: [
-                      for (final (i, window) in windows.indexed)
-                        if (window.type == type) stat(i, window),
-                      reset(key, title),
-                    ],
-                  ),
-                reset('Weekly Fable limit', l10n.ustatFableReset),
-              ],
-              for (final (i, window) in windows.indexed)
-                if (!showResets ||
-                    (window.type != 'five_hour' && window.type != 'seven_day'))
-                  stat(i, window),
-            ],
-          ),
+          Wrap(spacing: 28, runSpacing: 12, children: stats),
           if (lines.any((line) => line.points.length > 1)) ...[
             const SizedBox(height: 12),
             UsageLineChart(
@@ -174,12 +165,14 @@ class _Stat extends StatelessWidget {
     required this.label,
     required this.value,
     required this.detail,
+    required this.resets,
   });
 
-  final Color color;
+  final Color? color;
   final String label;
-  final String value;
-  final String detail;
+  final String? value;
+  final String? detail;
+  final List<String> resets;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -189,21 +182,24 @@ class _Stat extends StatelessWidget {
       Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(
-              color: color,
-              borderRadius: BorderRadius.circular(2),
+          if (color != null) ...[
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                color: color,
+                borderRadius: BorderRadius.circular(2),
+              ),
             ),
-          ),
-          const SizedBox(width: 6),
+            const SizedBox(width: 6),
+          ],
           Text(label, style: UsageText.label),
         ],
       ),
       const SizedBox(height: 3),
-      Text(value, style: UsageText.value),
-      Text(detail, style: UsageText.faint),
+      if (value case final value?) Text(value, style: UsageText.value),
+      if (detail case final detail?) Text(detail, style: UsageText.faint),
+      for (final line in resets) Text(line, style: UsageText.muted),
     ],
   );
 }

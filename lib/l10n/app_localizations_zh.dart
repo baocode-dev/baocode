@@ -13726,13 +13726,14 @@ class AppLocalizationsZh extends AppLocalizations {
   String get ustatResetDeviceTime => '预计重置时间按设备时区显示';
 
   @override
-  String get ustatFiveHourReset => '5 小时重置';
+  String ustatNextResetAt(String value) {
+    return '下次重置：$value';
+  }
 
   @override
-  String get ustatWeeklyReset => '每周重置';
-
-  @override
-  String get ustatFableReset => 'Fable 每周重置';
+  String ustatFableNextResetAt(String value) {
+    return 'Fable 下次重置：$value';
+  }
 
   @override
   String get ustatSignInForReset => '登录后查看';

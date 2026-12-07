@@ -14507,13 +14507,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get ustatResetDeviceTime => 'Reset times in device time';
 
   @override
-  String get ustatFiveHourReset => '5-hour reset';
+  String ustatNextResetAt(String value) {
+    return 'Next reset: $value';
+  }
 
   @override
-  String get ustatWeeklyReset => 'Weekly reset';
-
-  @override
-  String get ustatFableReset => 'Fable reset';
+  String ustatFableNextResetAt(String value) {
+    return 'Fable next reset: $value';
+  }
 
   @override
   String get ustatSignInForReset => 'Sign in to view';

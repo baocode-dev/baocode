@@ -23557,23 +23557,17 @@ abstract class AppLocalizations {
   /// **'Reset times in device time'**
   String get ustatResetDeviceTime;
 
-  /// No description provided for @ustatFiveHourReset.
+  /// No description provided for @ustatNextResetAt.
   ///
   /// In en, this message translates to:
-  /// **'5-hour reset'**
-  String get ustatFiveHourReset;
+  /// **'Next reset: {value}'**
+  String ustatNextResetAt(String value);
 
-  /// No description provided for @ustatWeeklyReset.
+  /// No description provided for @ustatFableNextResetAt.
   ///
   /// In en, this message translates to:
-  /// **'Weekly reset'**
-  String get ustatWeeklyReset;
-
-  /// No description provided for @ustatFableReset.
-  ///
-  /// In en, this message translates to:
-  /// **'Fable reset'**
-  String get ustatFableReset;
+  /// **'Fable next reset: {value}'**
+  String ustatFableNextResetAt(String value);
 
   /// No description provided for @ustatSignInForReset.
   ///

@@ -22,7 +22,7 @@ String localLabel(DateTime at) =>
     '${UsageFormat.day(at.toLocal())} ${UsageFormat.clock(at.toLocal())}';
 
 void main() {
-  testWidgets('wide panel places each reset beside its quota', (tester) async {
+  testWidgets('each reset follows its own usage detail', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1200, 600));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final quota = UsageQuota(
@@ -41,17 +41,22 @@ void main() {
     await tester.pumpWidget(
       app(UsageQuotaSection(quota: quota, showResets: true)),
     );
-    final headings = [
-      '5-hour limit',
-      '5-hour reset',
-      'Weekly limit',
-      'Weekly reset',
-      'Fable reset',
-    ].map((s) => tester.getTopLeft(find.text(s))).toList();
-    for (var i = 1; i < headings.length; i++) {
-      expect(headings[i].dy, closeTo(headings.first.dy, 1));
-      expect(headings[i].dx, greaterThan(headings[i - 1].dx));
+    final details = find.textContaining('used in this time');
+    final resets = find.text('Next reset: Not available');
+    expect(details, findsNWidgets(2));
+    expect(resets, findsNWidgets(2));
+    for (var i = 0; i < 2; i++) {
+      final bottom = tester.getBottomLeft(details.at(i));
+      final top = tester.getTopLeft(resets.at(i));
+      expect(top.dx, closeTo(bottom.dx, 1));
+      expect(top.dy, closeTo(bottom.dy, 1));
     }
+    final weekly = tester.getBottomLeft(resets.last);
+    final fable = tester.getTopLeft(
+      find.text('Fable next reset: Not available'),
+    );
+    expect(fable.dx, closeTo(weekly.dx, 1));
+    expect(fable.dy, closeTo(weekly.dy, 1));
   });
 
   testWidgets('account windows show device times and match Fable by name', (
@@ -81,7 +86,7 @@ void main() {
     );
     await show(reading);
     for (final at in [five, week, fable]) {
-      expect(find.text(localLabel(at)), findsOneWidget);
+      expect(find.textContaining(localLabel(at)), findsOneWidget);
     }
     await show(
       ClaudePlanReading(
@@ -91,11 +96,11 @@ void main() {
         ],
       ),
     );
-    expect(find.text('Not available'), findsOneWidget);
-    expect(find.text('Awaiting update'), findsOneWidget);
-    expect(find.text(localLabel(week)), findsOneWidget);
+    expect(find.textContaining('Not available'), findsOneWidget);
+    expect(find.textContaining('Awaiting update'), findsOneWidget);
+    expect(find.textContaining(localLabel(week)), findsOneWidget);
     await show(const ClaudePlanReading(signedOut: true));
-    expect(find.text('Sign in to view'), findsNWidgets(3));
+    expect(find.textContaining('Sign in to view'), findsNWidgets(3));
   });
 
   testWidgets(
@@ -127,7 +132,7 @@ void main() {
       await tester.pump();
       local.complete(const ClaudePlanReading());
       await tester.pump();
-      expect(find.text('Sign in to view'), findsNWidgets(3));
+      expect(find.textContaining('Sign in to view'), findsNWidgets(3));
       final previous = requests['ssh://example/'];
       await tester.tap(
         find.byWidgetPredicate(
@@ -140,7 +145,7 @@ void main() {
       refreshed.complete(const ClaudePlanReading(windows: []));
       await tester.pump();
       await tester.pump();
-      expect(find.text('Not available'), findsNWidgets(3));
+      expect(find.textContaining('Not available'), findsNWidgets(3));
       await tester.pumpWidget(const SizedBox());
     },
   );
