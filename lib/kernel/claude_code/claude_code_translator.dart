@@ -2863,6 +2863,7 @@ class ClaudeTranslator {
           _tasks[taskId] = task.copyWith(
             status: _taskStatus(patch['status']) ?? task.status,
             background: patch['is_backgrounded'] as bool?,
+            stoppable: patch['stoppable'] as bool?,
             description: _string(patch['description']),
             summary: _string(patch['error']) ?? _string(patch['summary']),
             outputFile: _string(patch['output_file']),

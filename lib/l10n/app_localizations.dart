@@ -8781,6 +8781,12 @@ abstract class AppLocalizations {
   /// **'Stop All Running Tasks'**
   String get termStopAllTasks;
 
+  /// No description provided for @termStopTaskUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot stop directly; ask the agent to stop it'**
+  String get termStopTaskUnsupported;
+
   /// No description provided for @termRunInNewTerminal.
   ///
   /// In en, this message translates to:

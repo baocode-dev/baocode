@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_models.dart' show CommandStatus;
 import 'package:baocode/chat/side_panel/terminal_preview.dart';
 import 'package:baocode/ide/ide_explorer.dart';
+import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/ide/ide_workbench.dart';
 import 'package:baocode/ide/terminal/terminal_tasks.dart';
 import 'package:baocode/kernel/kernel_types.dart';
@@ -191,6 +192,43 @@ void main() {
       find.byKey(const ValueKey('terminal-tabs-clear-ended')),
       findsNothing,
     );
+  });
+
+  testWidgets('non-stoppable background task hides stop controls in panel '
+      'and tabs', (tester) async {
+    final tasks = _Tasks([
+      KernelTask(
+        id: 'daemon',
+        description: 'Local daemon',
+        kind: KernelTaskKind.command,
+        status: CommandStatus.running,
+        startedAt: DateTime(2026),
+        stoppable: false,
+      ),
+    ]);
+    await pumpWorkbench(tester, {'a.txt': 'a'}, terminalTasks: tasks);
+    _workbench(tester).showTerminalTask('daemon');
+    await tester.pump();
+    await tester.pump();
+
+    final stopButton = tester.widget<IdeActionButton>(
+      find.ancestor(
+        of: find.byIcon(Codicons.debugStop),
+        matching: find.byType(IdeActionButton),
+      ),
+    );
+    expect(stopButton.onPressed, isNull);
+    expect(
+      stopButton.tooltip,
+      'Cannot stop directly; ask the agent to stop it',
+    );
+    await tester.tapAt(
+      tester.getCenter(_inTabs(find.text('Local daemon'))),
+      buttons: kSecondaryMouseButton,
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Stop'), findsNothing);
   });
 
   testWidgets('⌃` opens the panel on TERMINAL with a terminal of its own, '

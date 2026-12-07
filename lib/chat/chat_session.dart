@@ -879,6 +879,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   final Set<String> _clearedTasks = {};
 
   void stopTask(KernelTask task) {
+    if (!canStopTask(task)) return;
     if (_kernel case final RunsBackgroundTasks kernel) kernel.stopTask(task.id);
   }
 

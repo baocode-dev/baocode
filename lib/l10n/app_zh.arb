@@ -1446,6 +1446,7 @@
   "termKillOtherTerminals": "终止其他终端",
   "termKillAllTerminals": "终止所有终端",
   "termStopAllTasks": "停止所有运行中的任务",
+  "termStopTaskUnsupported": "无法直接停止，请让 Agent 停止",
   "termRunInNewTerminal": "在新终端中运行",
   "termNoTerminals": "没有终端",
   "termNewTerminal": "新建终端",
