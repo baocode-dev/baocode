@@ -46,6 +46,10 @@ void main() {
     expect(details, findsNWidgets(2));
     expect(resets, findsNWidgets(2));
     for (var i = 0; i < 2; i++) {
+      expect(
+        tester.widget<Text>(resets.at(i)).style,
+        tester.widget<Text>(details.at(i)).style,
+      );
       final bottom = tester.getBottomLeft(details.at(i));
       final top = tester.getTopLeft(resets.at(i));
       expect(top.dx, closeTo(bottom.dx, 1));

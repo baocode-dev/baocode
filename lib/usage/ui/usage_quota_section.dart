@@ -195,7 +195,7 @@ class _Stat extends StatelessWidget {
       const SizedBox(height: 3),
       if (value case final value?) Text(value, style: UsageText.value),
       if (detail case final detail?) Text(detail, style: UsageText.faint),
-      for (final line in resets) Text(line, style: UsageText.muted),
+      for (final line in resets) Text(line, style: UsageText.faint),
     ],
   );
 }
