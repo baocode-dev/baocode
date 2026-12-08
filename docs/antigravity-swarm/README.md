@@ -17,6 +17,7 @@
 | --- | --- | --- |
 | 功能定向测试 | 147 项通过、2 项按配置跳过；未运行全量套件 | [测试日志](evidence/related-tests.txt) |
 | 图形详情补充验证 | 14 项通过 | [补充日志](evidence/graph-detail-tests.txt) |
+| 合入上游 `8259512a` 后兼容验证 | 112 项通过、1 项按配置跳过；属于相关子集复跑，不与 147 项相加 | [发布前日志](evidence/upstream-merge-tests.txt) |
 | 静态分析 | 无问题 | [分析输出](evidence/analysis.txt) |
 | 真实 Antigravity 1.5.25 | 三个独立工蜂会话、同一工蜂两轮复用、工蜂创建辅助工蜂、原生 fork | [原生摘要](evidence/native-smoke.json) · [测试日志](evidence/native-test.txt) |
 | 实际 Windows 应用 | 19 项交互检查全部通过、0 个渲染错误 | [桌面结果](evidence/windows-smoke.json) |

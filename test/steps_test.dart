@@ -285,6 +285,67 @@ void main() {
       expect(find.textContaining('-0', findRichText: true), findsNothing);
     });
 
+    testWidgets('failed and denied Write/Edit tool calls show failure state '
+        'instead of Wrote/Edited', (tester) async {
+      const writeDenied = ToolCallItem(
+        kind: ToolKind.edit,
+        tool: 'Write',
+        target: 'SimulatorConfig.cs',
+        path: 'SimulatorConfig.cs',
+        status: ToolStatus.denied,
+        output: 'permission check failed: user denied permission',
+      );
+      await pumpStep(tester, writeDenied);
+      expect(header('Write denied SimulatorConfig.cs'), findsOneWidget);
+      expect(find.byIcon(Icons.block_rounded), findsOneWidget);
+      expect(chatItemPlainText(writeDenied), 'Write denied SimulatorConfig.cs');
+      await tester.tap(header('Write denied SimulatorConfig.cs'));
+      await tester.pump();
+      expect(
+        find.text('permission check failed: user denied permission'),
+        findsOneWidget,
+      );
+
+      const editFailed = ToolCallItem(
+        kind: ToolKind.edit,
+        tool: 'Edit',
+        target: 'app.csproj',
+        path: 'app.csproj',
+        status: ToolStatus.failed,
+        output: 'target not found',
+      );
+      await pumpStep(tester, editFailed);
+      expect(header('Edit failed app.csproj'), findsOneWidget);
+      expect(find.byIcon(Icons.error_outline_rounded), findsOneWidget);
+      expect(chatItemPlainText(editFailed), 'Edit failed app.csproj');
+
+      const writeFailed = ToolCallItem(
+        kind: ToolKind.edit,
+        tool: 'Write',
+        target: 'notes.txt',
+        path: 'notes.txt',
+        status: ToolStatus.failed,
+        output: 'disk full',
+      );
+      await pumpStep(tester, writeFailed);
+      expect(header('Write failed notes.txt'), findsOneWidget);
+      expect(find.byIcon(Icons.error_outline_rounded), findsOneWidget);
+      expect(chatItemPlainText(writeFailed), 'Write failed notes.txt');
+
+      const editDenied = ToolCallItem(
+        kind: ToolKind.edit,
+        tool: 'Edit',
+        target: 'main.dart',
+        path: 'lib/main.dart',
+        status: ToolStatus.denied,
+        output: 'denied',
+      );
+      await pumpStep(tester, editDenied);
+      expect(header('Edit denied main.dart'), findsOneWidget);
+      expect(find.byIcon(Icons.block_rounded), findsOneWidget);
+      expect(chatItemPlainText(editDenied), 'Edit denied main.dart');
+    });
+
     testWidgets('a search opens to its matches; a read does not open', (
       tester,
     ) async {

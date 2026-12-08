@@ -171,7 +171,7 @@ class ToolCallRow extends StatelessWidget {
     return FileOpenRequest(
       full,
       range: kind == ToolKind.read ? FileLineRange.parseDetail(detail) : null,
-      diff: kind == ToolKind.edit,
+      diff: kind == ToolKind.edit && status == ToolStatus.succeeded,
     );
   }
 
@@ -298,6 +298,16 @@ class ToolCallRow extends StatelessWidget {
                   BlendMode.srcIn,
                 ),
               ),
+            ToolKind.edit when status == ToolStatus.failed => Icon(
+              Icons.error_outline_rounded,
+              size: 14,
+              color: themeColors['testing.iconFailed'],
+            ),
+            ToolKind.edit when status == ToolStatus.denied => Icon(
+              Icons.block_rounded,
+              size: 14,
+              color: themeColors['editorWarning.foreground'],
+            ),
             _ => _toolStepIcon(tool, input),
           });
     // A file read or edit shows only its name: the whole path on hover.
@@ -598,6 +608,28 @@ final _taskLine = RegExp(r'^#\S+ \[(\w+)\] (.+)$');
   final s = l10n ?? englishLocalizations;
   final running = status == ToolStatus.running;
   switch (tool) {
+    case 'Write':
+      return (
+        verb: running
+            ? s.toolWriting
+            : status == ToolStatus.succeeded
+            ? s.toolWrote
+            : status == ToolStatus.denied
+            ? s.toolWriteDenied
+            : s.toolWriteFailed,
+        object: target,
+      );
+    case 'Edit' || 'MultiEdit' || 'NotebookEdit':
+      return (
+        verb: running
+            ? s.toolEditing
+            : status == ToolStatus.succeeded
+            ? s.toolEdited
+            : status == ToolStatus.denied
+            ? s.toolEditDenied
+            : s.toolEditFailed,
+        object: target,
+      );
     case 'BashOutput' || 'TaskOutput':
       return (
         verb: running ? s.toolReadingOutput : s.toolReadOutput,
@@ -695,7 +727,14 @@ String toolVerb(
     ToolKind.grep => running ? s.toolGrepping : s.toolGrepped,
     ToolKind.listDir => running ? s.toolListing : s.toolListed,
     ToolKind.search => running ? s.toolSearching : s.toolSearched,
-    ToolKind.edit => running ? s.toolEditing : s.toolEdited,
+    ToolKind.edit =>
+      running
+          ? s.toolEditing
+          : status == ToolStatus.succeeded
+          ? s.toolEdited
+          : status == ToolStatus.denied
+          ? s.toolEditDenied
+          : s.toolEditFailed,
     ToolKind.command => running ? s.toolRunning : s.toolRan,
     ToolKind.web => running ? s.toolFetching : s.toolFetched,
     ToolKind.agent => s.toolAgent,

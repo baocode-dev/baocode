@@ -2385,6 +2385,24 @@ class AppLocalizationsZh extends AppLocalizations {
   String get toolEdited => '已编辑';
 
   @override
+  String get toolEditFailed => '编辑失败';
+
+  @override
+  String get toolEditDenied => '编辑被拒';
+
+  @override
+  String get toolWriting => '正在写入';
+
+  @override
+  String get toolWrote => '已写入';
+
+  @override
+  String get toolWriteFailed => '写入失败';
+
+  @override
+  String get toolWriteDenied => '写入被拒';
+
+  @override
   String get toolRunning => '正在运行';
 
   @override
