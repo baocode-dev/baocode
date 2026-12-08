@@ -1128,7 +1128,8 @@ class WorkspaceBridge {
     if (!asked.hasWords) return {'text': text};
 
     AgentThread? thread;
-    if (params['session'] case final String sessionId when sessionId.isNotEmpty) {
+    if (params['session'] case final String sessionId
+        when sessionId.isNotEmpty) {
       for (final candidate in workspace.threads) {
         if (idOf(candidate) == sessionId) {
           thread = candidate;

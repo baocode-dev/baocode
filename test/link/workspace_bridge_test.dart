@@ -1636,18 +1636,12 @@ void main() {
   test('polishPrompt uses desktop auxiliary model with session context and preserves markers', () async {
     String? seenPrompt;
     String? seenLocation;
-    composerPolishAsker = (
-      system,
-      prompt, {
-      cancel,
-      model,
-      exact = false,
-      location,
-    }) async {
-      seenPrompt = prompt;
-      seenLocation = location;
-      return '请重构 ⟦1⟧ 中的登录校验逻辑并补充测试';
-    };
+    composerPolishAsker =
+        (system, prompt, {cancel, model, exact = false, location}) async {
+          seenPrompt = prompt;
+          seenLocation = location;
+          return '请重构 ⟦1⟧ 中的登录校验逻辑并补充测试';
+        };
     addTearDown(() => composerPolishAsker = null);
 
     final result =
@@ -1663,40 +1657,37 @@ void main() {
     expect(seenLocation, workspace.threads.first.session.kernelContext.cwd);
   });
 
-  test('cancelPolishPrompt cancels an in-flight polishPrompt request', () async {
-    final started = Completer<void>();
-    final cancelled = Completer<void>();
-    composerPolishAsker = (
-      system,
-      prompt, {
-      cancel,
-      model,
-      exact = false,
-      location,
-    }) async {
-      started.complete();
-      await cancel;
-      cancelled.complete();
-      throw const ClaudeHaikuCancelled();
-    };
-    addTearDown(() => composerPolishAsker = null);
+  test(
+    'cancelPolishPrompt cancels an in-flight polishPrompt request',
+    () async {
+      final started = Completer<void>();
+      final cancelled = Completer<void>();
+      composerPolishAsker =
+          (system, prompt, {cancel, model, exact = false, location}) async {
+            started.complete();
+            await cancel;
+            cancelled.complete();
+            throw const ClaudeHaikuCancelled();
+          };
+      addTearDown(() => composerPolishAsker = null);
 
-    final pending = bridge.handle(LinkMethods.polishPrompt, {
-      'text': '优化接口',
-      'id': 'req-cancel',
-    });
-    final rejected = expectLater(
-      pending,
-      throwsA(
-        isA<LinkRemoteException>().having((e) => e.code, 'code', 'cancelled'),
-      ),
-    );
-    await started.future;
+      final pending = bridge.handle(LinkMethods.polishPrompt, {
+        'text': '优化接口',
+        'id': 'req-cancel',
+      });
+      final rejected = expectLater(
+        pending,
+        throwsA(
+          isA<LinkRemoteException>().having((e) => e.code, 'code', 'cancelled'),
+        ),
+      );
+      await started.future;
 
-    await bridge.handle(LinkMethods.cancelPolishPrompt, {'id': 'req-cancel'});
-    await cancelled.future;
-    await rejected;
-  });
+      await bridge.handle(LinkMethods.cancelPolishPrompt, {'id': 'req-cancel'});
+      await cancelled.future;
+      await rejected;
+    },
+  );
 }
 
 class _GateLinkConnection implements LinkConnection {
