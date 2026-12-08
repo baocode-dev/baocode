@@ -101,14 +101,11 @@ class ProcessTransport implements ClaudeCodeTransport {
           ].join('\n\n'),
         );
 
-  static Future<ClaudeCodeTransport> start(
-    ClaudeLaunch launch, {
-    bool install = true,
-  }) async {
+  static Future<ClaudeCodeTransport> start(ClaudeLaunch launch) async {
     // Left over from a run that ended without stopping them: gone first, so
     // two processes never go on with one session.
     await registry.reaped;
-    final cli = await LocalClaude.locate(install: install);
+    final cli = await LocalClaude.locate();
     if (!Directory(launch.cwd).existsSync()) {
       throw ClaudeFolderGone(launch.cwd);
     }

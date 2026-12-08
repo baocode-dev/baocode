@@ -19,8 +19,7 @@ import '../../models/model_providers.dart';
 import '../../models/model_runtime.dart';
 import '../../remote/port_forwards.dart';
 import '../../remote/remote_agy.dart' show RemoteAgySetups;
-import '../../remote/remote_claude.dart'
-    show claudeUsageOffByAt, remoteCoreOf, startClaudeUsageProbe;
+import '../../remote/remote_claude.dart' show remoteCoreOf;
 import '../../remote/remote_location.dart';
 import '../../remote/ssh_host.dart' show SshHosts;
 import '../../settings/user_settings.dart';
@@ -3109,70 +3108,33 @@ class ClaudeCodeKernel
   /// Asks [control] until it tells the limits, or tells they do not apply;
   /// null when it never does.
   Future<LimitsState?> _askUsage(ControlChannel? control) async {
-    final usage = await _readUsage(control!);
-    if (usage == null) return null;
-    if (accountWindows(usage) case final windows?) _updateLimits(windows);
-    _usageFetchedAt = DateTime.now();
-    return LimitsState.idle;
-  }
-
-  static Future<Map<String, Object?>?> _readUsage(
-    ControlChannel control,
-  ) async {
     for (var attempt = 1; attempt <= usageAttempts; attempt++) {
-      final usage = await control.request('get_usage', {
+      final usage = await control!.request('get_usage', {
         'skip_behaviors': true,
       }, const Duration(seconds: 20));
-      if (usage['rate_limits_available'] == false ||
-          usage['rate_limits'] is Map) {
-        return usage;
+      if (usage['rate_limits_available'] == false || _accountUsage(usage)) {
+        _usageFetchedAt = DateTime.now();
+        return LimitsState.idle;
       }
       if (attempt < usageAttempts) await Future.delayed(usageRetryDelay);
     }
     return null;
   }
 
-  Future<LimitsState?> _probeUsage(ControlChannel? _) =>
-      _withUsageProcess(_cwd, _start, _askUsage);
-
-  /// Settings shows the account of the selected project. Its reading must
-  /// never be taken from the shared conversation cache or another SSH host.
-  static Future<List<RateLimitWindow>> readPlan(String cwd) async {
-    try {
-      if (await claudeUsageOffByAt(cwd) != null) return const [];
-      final usage = await _withUsageProcess(
-        cwd,
-        startClaudeUsageProbe,
-        _readUsage,
-      );
-      return usage == null ? const [] : accountWindows(usage) ?? const [];
-    } on Exception {
-      return const [];
-    }
-  }
-
-  static Future<T> _withUsageProcess<T>(
-    String cwd,
-    ClaudeTransportFactory start,
-    Future<T> Function(ControlChannel) read,
-  ) async {
-    final transport = await start(
-      ClaudeLaunch(cwd: cwd, permissionMode: 'default', persist: false),
+  /// Starts Claude Code just to ask for the usage: no model call, and no
+  /// session left behind.
+  Future<LimitsState?> _probeUsage(ControlChannel? _) async {
+    final transport = await _start(
+      ClaudeLaunch(cwd: _cwd, permissionMode: 'default', persist: false),
     );
     final control = ControlChannel(transport.write);
-    final subscription = transport.messages.listen(
-      (message) {
-        if (message['type'] == ClaudeExit.type) {
-          control.failAll('${message['stderr'] ?? 'exited'}');
-        }
-        control.receive(message);
-      },
-      onError: (Object e) => control.failAll(e.toString()),
-      onDone: () => control.failAll('exited'),
-    );
+    final subscription = transport.messages.listen((message) {
+      if (message['type'] == ClaudeExit.type) control.failAll('exited');
+      control.receive(message);
+    });
     try {
       await control.request('initialize', {}, const Duration(seconds: 30));
-      return await read(control);
+      return await _askUsage(control);
     } finally {
       unawaited(subscription.cancel());
       transport.close();
@@ -3187,9 +3149,9 @@ class ClaudeCodeKernel
 
   /// From a `get_usage` response: percentages, and ISO reset times.
   /// Whether it had them.
-  static List<RateLimitWindow>? accountWindows(Map<String, Object?> usage) {
+  static bool _accountUsage(Map<String, Object?> usage) {
     final limits = usage['rate_limits'];
-    if (usage['rate_limits_available'] == false || limits is! Map) return null;
+    if (limits is! Map) return false;
     RateLimitWindow? window(String label, Object? value) {
       if (value is! Map || value['utilization'] is! num) return null;
       return RateLimitWindow(
@@ -3203,7 +3165,7 @@ class ClaudeCodeKernel
     }
 
     final models = limits['model_scoped'];
-    return [
+    _updateLimits([
       for (final type in const [
         'five_hour',
         'seven_day',
@@ -3215,7 +3177,8 @@ class ClaudeCodeKernel
         for (final model in models)
           if (model is Map && model['display_name'] is String)
             ?window('Weekly ${model['display_name']} limit', model),
-    ];
+    ]);
+    return true;
   }
 
   void _reportStats() => emit(

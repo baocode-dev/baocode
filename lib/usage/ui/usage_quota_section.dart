@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../kernel/kernel_types.dart';
 import '../../l10n/l10n.dart';
 import '../usage_quota.dart';
 import '../usage_query.dart';
@@ -12,14 +11,9 @@ import 'usage_style.dart';
 /// the time; and what a share of the week's came to. None without a
 /// reading (no call on a plan in the time).
 class UsageQuotaSection extends StatelessWidget {
-  const UsageQuotaSection({
-    super.key,
-    required this.quota,
-    this.limits = const [],
-  });
+  const UsageQuotaSection({super.key, required this.quota});
 
   final UsageQuota quota;
-  final List<RateLimitWindow> limits;
 
   static String label(BuildContext context, String type) {
     final l10n = context.l10n;
@@ -117,16 +111,8 @@ class UsageQuotaSection extends StatelessWidget {
   }
 
   String? _reset(BuildContext context, UsageQuotaWindow window) {
-    final key = switch (window.type) {
-      'five_hour' => '5-hour limit',
-      'seven_day' => 'Weekly limit',
-      _ => null,
-    };
-    if (key == null) return null;
-    final at =
-        (limits.where((w) => w.label == key).firstOrNull?.resetsAt ??
-                window.resetsAt)
-            ?.toLocal();
+    if (window.type != 'five_hour' && window.type != 'seven_day') return null;
+    final at = window.resetsAt?.toLocal();
     if (at == null || !at.isAfter(DateTime.now())) return null;
     return context.l10n.ustatNextResetAt(
       '${UsageFormat.day(at)} ${UsageFormat.clock(at)}',

@@ -497,26 +497,16 @@ void main() {
             provider: 'claude-code',
             model: 'claude',
             quota: {'five_hour': five, 'seven_day': week},
-            quotaResetsAt: {'seven_day': weekly.toUtc()},
+            quotaResetsAt: {
+              'five_hour': local.toUtc(),
+              'seven_day': ?(day == 1 ? weekly : weekReset)?.toUtc(),
+            },
           ),
       ]);
       await tester.pumpWidget(
         MaterialApp(
           localizationsDelegates: AppLocalizations.localizationsDelegates,
-          home: Scaffold(
-            body: UsageQuotaSection(
-              quota: quota,
-              limits: [
-                RateLimitWindow('5-hour limit', .01, resetsAt: local.toUtc()),
-                if (weekReset != null)
-                  RateLimitWindow(
-                    'Weekly limit',
-                    weekUsage,
-                    resetsAt: weekReset.toUtc(),
-                  ),
-              ],
-            ),
-          ),
+          home: Scaffold(body: UsageQuotaSection(quota: quota)),
         ),
       );
     }
@@ -529,6 +519,9 @@ void main() {
     expect(tester.widget<Text>(reset).style, tester.widget<Text>(peak).style);
 
     await show(weekUsage: .01);
+    expect(find.textContaining('Next reset:'), findsOneWidget);
+
+    await show(weekUsage: .01, weekReset: weekly);
     expect(find.text('Next reset: 12-14 09:30'), findsOneWidget);
     expect(find.textContaining('Next reset:'), findsNWidgets(2));
 

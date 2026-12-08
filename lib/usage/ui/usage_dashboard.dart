@@ -7,10 +7,7 @@ import '../../ide/ide_dialog.dart';
 import '../../ide/ide_menu.dart';
 import '../../ide/ide_spinning.dart';
 import '../../l10n/l10n.dart';
-import '../../kernel/claude_code/claude_code_kernel.dart';
-import '../../kernel/kernel_types.dart';
 import '../../models/model_icons.dart';
-import '../../remote/remote_location.dart';
 import '../../settings/pages/settings_dropdown.dart';
 import '../../settings/pages/settings_widgets.dart';
 import '../../theme/codicons.dart';
@@ -94,14 +91,7 @@ String usageSessionLabel(
 /// the upstreams, models, kinds and conversations picked; then how they
 /// are kept, and deleting them.
 class UsageSettingsPage extends StatefulWidget {
-  const UsageSettingsPage({
-    super.key,
-    this.ledger,
-    this.workspace,
-    this.readPlan = ClaudeCodeKernel.readPlan,
-  });
-
-  final Future<List<RateLimitWindow>> Function(String project) readPlan;
+  const UsageSettingsPage({super.key, this.ledger, this.workspace});
 
   /// The app's by default.
   final UsageLedger? ledger;
@@ -134,51 +124,13 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
   /// Since when the calls shown are out of date, a reload put off.
   DateTime? _staleSince;
 
-  String? _planProject;
-  List<RateLimitWindow> _plan = const [];
-  int _planRequest = 0;
-  bool _checkingPlan = false;
   Timer? _resetTimer;
-
-  void _projectChanged() {
-    final workspace = widget.workspace;
-    final selected = workspace?.current?.project;
-    final project = workspace == null
-        ? null
-        : selected != null && workspace.listsHost(selected.host)
-        ? selected.path
-        : RemoteLocation.of(
-            workspace.sidebarHost,
-            workspace.sidebarHost == null ? '.' : '/',
-          );
-    if (project == _planProject) return;
-    _planProject = project;
-    _plan = const [];
-    unawaited(_refreshPlan());
-  }
-
-  Future<void> _refreshPlan() async {
-    final version = ++_planRequest;
-    _watchReset();
-    final project = _planProject;
-    setState(() => _checkingPlan = project != null);
-    if (project == null) return;
-    final reading = await widget.readPlan(project);
-    if (!mounted || version != _planRequest) return;
-    setState(() {
-      _plan = reading;
-      _checkingPlan = false;
-    });
-    _watchReset();
-  }
 
   void _watchReset() {
     _resetTimer?.cancel();
     final now = DateTime.now();
     final future = [
       for (final window in _quota?.windows ?? const <UsageQuotaWindow>[])
-        if (window.resetsAt case final at? when at.isAfter(now)) at,
-      for (final window in _plan)
         if (window.resetsAt case final at? when at.isAfter(now)) at,
     ]..sort();
     if (future.isNotEmpty) {
@@ -193,8 +145,6 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
   @override
   void initState() {
     super.initState();
-    widget.workspace?.addListener(_projectChanged);
-    _projectChanged();
     _ledger.addListener(_changed);
     _settingsVersion = _ledger.settingsVersion;
     UsagePrices.current.addListener(_repriced);
@@ -204,11 +154,6 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
   @override
   void didUpdateWidget(UsageSettingsPage old) {
     super.didUpdateWidget(old);
-    if (old.workspace != widget.workspace) {
-      old.workspace?.removeListener(_projectChanged);
-      widget.workspace?.addListener(_projectChanged);
-      _projectChanged();
-    }
     if (old.ledger != widget.ledger) {
       (old.ledger ?? UsageLedger.current).removeListener(_changed);
       _ledger.addListener(_changed);
@@ -219,7 +164,6 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
 
   @override
   void dispose() {
-    widget.workspace?.removeListener(_projectChanged);
     _resetTimer?.cancel();
     _reload?.cancel();
     _ledger.removeListener(_changed);
@@ -446,10 +390,7 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
         UsageIconButton(
           icon: Codicons.refresh,
           tooltip: l10n.ustatRefresh,
-          onPressed: () {
-            unawaited(_load());
-            if (!_checkingPlan) unawaited(_refreshPlan());
-          },
+          onPressed: () => unawaited(_load()),
         ),
       ],
       children: [
@@ -535,8 +476,7 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
     return [
       UsageOverview(summary: summary),
       UsageTimeSection(summary: summary, height: 160, onPickBucket: _pin),
-      if (_quota case final quota?)
-        UsageQuotaSection(quota: quota, limits: _plan),
+      if (_quota case final quota?) UsageQuotaSection(quota: quota),
       UsageColumns(
         children: [
           UsageRankCard(
