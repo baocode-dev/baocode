@@ -11,7 +11,7 @@
 | --- | --- | --- |
 | [Google Swarm 文档](https://antigravity.google/docs/swarm/) | 工蜂有独立会话和公共 brief；等待不调用模型；唤醒靠定向提及 | 成员会话跳转、讨论板、等待连线、多轮复用 |
 | [Google CLI 会话文档](https://antigravity.google/docs/cli/conversations/) | resume 保留会话；fork 复制会话历史；工作区隔离与 fork 是两件事 | `parent` 和 `fork` 分开呈现，保留原生 workspace 字段 |
-| [ACP Session Config Options](https://agentclientprotocol.com/protocol/session-config-options) | 配置归属于指定 session；`currentValue` 是当前设置；没有跨工蜂自动传播保证 | 不把协调者 model/mode 设置误当成工蜂设置 |
+| [ACP 会话配置选项](https://agentclientprotocol.com/protocol/session-config-options) | 配置归属于指定 session；`currentValue` 是当前设置；没有跨工蜂自动传播保证 | 不把协调者 model/mode 设置误当成工蜂设置 |
 | [Google 上下文缓存文档](https://aistudio.google.com/docs/caching) | 缓存依赖共同前缀和实际用量元数据；会话/分支标识不是缓存命中证明 | 保持策略稳定、每个原生上下文注入一次，缓存读取展示实际报告值 |
 | 用户提供的 `native_swarm` / `swarm_monitor` / `swarm_narrator` / `swarm_pane` 技能 | 原生 add/model/fork/channels 语义；plan.json 任务结构；监控与叙述角色；新版 Overview 可从 board+roster 派生 | 任务分组、增量板读取、无默认额外 narrator、带范围和验收条件的工蜂 brief |
 | 本机 CLI 1.5.25 的隔离实测 | 子工蜂可 add helper + fork；roster 用 `added_by` 表示创建者，`applied_model` 表示模型；fork 参数在创建者 transcript 中 | 真实父级解析、工具记录中的 fork 来源、模型归属回归测试 |

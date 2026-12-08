@@ -1,0 +1,17 @@
+{
+    "programs": [
+
+    ],
+    "stream_groups": [
+
+    ],
+    "streams": [
+        {
+            "codec_name": "gif",
+            "width": 720,
+            "height": 236,
+            "duration": "6.000000",
+            "nb_frames": "12"
+        }
+    ]
+}
