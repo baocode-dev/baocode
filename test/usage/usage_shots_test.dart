@@ -482,45 +482,60 @@ void main() {
     ExtensionSwitches.save = null;
   });
 
-  testWidgets('Claude Plan appends only future resets to their quota', (
+  testWidgets('Claude Plan appends future resets only below peak details', (
     tester,
   ) async {
     final local = DateTime(2099, 12, 8, 9, 30);
-    final quota = UsageQuota.of([
-      UsageCall(
-        at: DateTime(2026),
-        duration: Duration.zero,
-        status: 200,
-        provider: 'claude-code',
-        model: 'claude',
-        quota: const {'five_hour': .17, 'seven_day': .32},
-      ),
-    ]);
-    await tester.pumpWidget(
-      MaterialApp(
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        home: Scaffold(
-          body: UsageQuotaSection(
-            quota: quota,
-            limits: [
-              RateLimitWindow('5-hour limit', .17, resetsAt: local.toUtc()),
-              RateLimitWindow(
-                'Weekly limit',
-                .32,
-                resetsAt: DateTime.utc(2001),
-              ),
-            ],
+    final weekly = local.add(const Duration(days: 6));
+    Future<void> show({
+      required double weekUsage,
+      required DateTime weekReset,
+    }) async {
+      final quota = UsageQuota.of([
+        for (final (day, five, week) in [(1, .17, .32), (2, .01, weekUsage)])
+          UsageCall(
+            at: DateTime(2026, 1, day),
+            duration: Duration.zero,
+            status: 200,
+            provider: 'claude-code',
+            model: 'claude',
+            quota: {'five_hour': five, 'seven_day': week},
+          ),
+      ]);
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: Scaffold(
+            body: UsageQuotaSection(
+              quota: quota,
+              limits: [
+                RateLimitWindow('5-hour limit', .01, resetsAt: local.toUtc()),
+                RateLimitWindow(
+                  'Weekly limit',
+                  weekUsage,
+                  resetsAt: weekReset.toUtc(),
+                ),
+              ],
+            ),
           ),
         ),
-      ),
-    );
-    expect(find.text('5-hour limit'), findsOneWidget);
-    expect(find.text('Weekly limit'), findsOneWidget);
-    expect(find.textContaining('Next reset:'), findsOneWidget);
+      );
+    }
+
+    await show(weekUsage: .33, weekReset: weekly);
     final reset = find.text('Next reset: 12-08 09:30');
-    final detail = find.textContaining('used in this time').first;
-    expect(tester.getTopLeft(reset), tester.getBottomLeft(detail));
-    expect(tester.widget<Text>(reset).style, tester.widget<Text>(detail).style);
+    final peak = find.textContaining('Peak 17%');
+    expect(find.textContaining('Next reset:'), findsOneWidget);
+    expect(tester.getTopLeft(reset), tester.getBottomLeft(peak));
+    expect(tester.widget<Text>(reset).style, tester.widget<Text>(peak).style);
+
+    await show(weekUsage: .01, weekReset: weekly);
+    expect(find.text('Next reset: 12-14 09:30'), findsOneWidget);
+    expect(find.textContaining('Next reset:'), findsNWidgets(2));
+
+    await show(weekUsage: .01, weekReset: DateTime.utc(2001));
+    expect(find.textContaining('Peak 32%'), findsOneWidget);
+    expect(find.textContaining('Next reset:'), findsOneWidget);
   });
 
   testWidgets('Settings → Usage', (tester) async {

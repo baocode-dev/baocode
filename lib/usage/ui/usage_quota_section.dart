@@ -75,7 +75,9 @@ class UsageQuotaSection extends StatelessWidget {
                   color: UsagePalette.series(i),
                   label: label(context, window.type),
                   value: UsageFormat.percent(window.now),
-                  reset: _reset(context, window.type),
+                  reset: window.resets > 0
+                      ? _reset(context, window.type)
+                      : null,
                   // What it took; one that started over, its highest.
                   detail: window.resets > 0
                       ? l10n.ustatQuotaPeak(
