@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:bao_agent/bao_agent.dart'
-    show AgentPaths, ForeignBrief, SessionStore, newUuid;
+    show AgentPaths, ForeignBrief, PromptCommand, SessionStore, newUuid;
 import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
@@ -182,6 +182,7 @@ class AgyTransportCore {
     _model = options.model;
     _effort = options.effort;
     _sdkServers = [...options.sdkServers];
+    _flagSettings = Map<String, Object?>.of(options.flagSettings);
     if (_syncLine case final line?) {
       _agySession = line.session;
       _synced = line.synced;
@@ -343,6 +344,7 @@ class AgyTransportCore {
   String? _model;
   String? _effort;
   List<String> _sdkServers = const [];
+  late Map<String, Object?> _flagSettings;
 
   /// The hooks the kernel has called back (`initialize`'s), by event.
   Map<String, Object?> _hooks = const {};
@@ -387,8 +389,10 @@ class AgyTransportCore {
         }
         await _ensureBriefAsync(prepareAutoMemory: false);
         if (_closed) return;
+        final commands = _commandList;
+        _lastCommandsJson = jsonEncode(commands);
         _respond(id, {
-          'commands': _commandList,
+          'commands': commands,
           'models': const [],
           'current_permission_mode': _mode,
         });
@@ -406,6 +410,19 @@ class AgyTransportCore {
         if (settings['effortLevel'] case final String effort) {
           _effort = effort;
           unawaited(_applyOption('thought_level', _effort));
+        }
+        if (settings.containsKey('skillOverrides')) {
+          final next = Map<String, Object?>.of(_flagSettings);
+          final overrides = settings['skillOverrides'];
+          if (overrides is Map) {
+            next['skillOverrides'] = overrides.cast<String, Object?>();
+          } else {
+            next.remove('skillOverrides');
+          }
+          _flagSettings = next;
+          _toldBrief = null;
+          await _ensureBriefAsync(prepareAutoMemory: false);
+          if (!_closed) _emitCommandsIfChanged();
         }
         _respond(id);
       case 'get_settings':
@@ -563,17 +580,18 @@ class AgyTransportCore {
     final content = _contentOf(message);
     // Never steer `/compact` or `/plan` into an active turn: they need their
     // own turn so mode switches, compacting status, and boundaries emit cleanly.
-    final slashName = _slashCommandIn(content)?.name;
-    if (slashName == 'compact' || slashName == 'plan') {
+    final slash = _slashCommandIn(content);
+    if (slash?.name == 'compact' || slash?.name == 'plan') {
       return false;
     }
+    final expandedCommand = _expandSlashCommandSync(slash);
     _closeOpen();
     _takeUp(uuid, content);
     turn
       ..begun = DateTime.now()
       ..prompt = connection.request('session/prompt', {
         'sessionId': session,
-        'prompt': _acpPrompt(content),
+        'prompt': _acpPrompt(content, expandedCommand: expandedCommand),
       });
     return true;
   }
@@ -696,6 +714,10 @@ class AgyTransportCore {
       if (_closed || _connection == null) {
         throw const AcpError(AcpError.closedCode, 'Antigravity stopped');
       }
+      final expandedCommand = await _expandSlashCommandAsync(slash);
+      if (_closed || _connection == null) {
+        throw const AcpError(AcpError.closedCode, 'Antigravity stopped');
+      }
       final transcriptFile = _writeHandoffTranscript(session, before);
       final sessionFile = switch (_store.file) {
         final path? when File(path).existsSync() => path,
@@ -710,7 +732,11 @@ class AgyTransportCore {
       if (handoff != null) _handedOff += agyTokens(handoff);
       turn.prompt = _connection!.request('session/prompt', {
         'sessionId': session,
-        'prompt': _acpPrompt(content, handoff: handoff),
+        'prompt': _acpPrompt(
+          content,
+          handoff: handoff,
+          expandedCommand: expandedCommand,
+        ),
       });
       // Ended by one the user folded in ([_steer]): on in that one.
       while (true) {
@@ -887,25 +913,107 @@ class AgyTransportCore {
         _ => null,
       };
 
-  /// [content] (Claude's blocks) as ACP's, with optional [handoff] reminder.
+  /// Formats a matched Claude skill or command for delivery to `agy acp`,
+  /// substituting `$ARGUMENTS` / `$N` / `${CLAUDE_SKILL_DIR}` /
+  /// `${CLAUDE_PLUGIN_ROOT}` and including the skill's base directory.
+  static String _formatExpandedCommand(
+    PromptCommand command,
+    String args, {
+    String sessionId = '',
+  }) {
+    final header = [
+      '<command-message>${command.name}</command-message>',
+      '<command-name>/${command.name}</command-name>',
+      if (args.isNotEmpty) '<command-args>$args</command-args>',
+    ].join('\n');
+    final body = command
+        .withBaseDir(command.expand(args, sessionId: sessionId))
+        .trim();
+    return body.isEmpty ? header : '$header\n\n$body';
+  }
+
+  /// Resolves a user-invocable skill or custom command off the UI isolate
+  /// before sending a turn, yielding to Antigravity's built-in slash commands
+  /// of the same name.
+  Future<String?> _expandSlashCommandAsync(
+    ({int index, String name, String args, String text})? slash,
+  ) async {
+    if (slash == null || options.ownPrompt) return null;
+    if (_builtinCommandNames.contains(slash.name)) return null;
+    final env = Map<String, String>.of(_environment);
+    final cwd = options.cwd;
+    final dirs = List<String>.of(options.directories);
+    final flags = Map<String, Object?>.of(_flagSettings);
+    final command = await Isolate.run(() {
+      try {
+        final commands = ForeignBrief.userCommands(
+          environment: env,
+          cwd: cwd,
+          additional: dirs,
+          flagSettings: flags,
+        );
+        return ForeignBrief(commands: commands).findCommand(slash.name);
+      } on Object {
+        return null;
+      }
+    });
+    if (command == null) return null;
+    return _formatExpandedCommand(
+      command,
+      slash.args,
+      sessionId: _store.sessionId,
+    );
+  }
+
+  /// Synchronous variant used when steering a message into an active turn.
+  String? _expandSlashCommandSync(
+    ({int index, String name, String args, String text})? slash,
+  ) {
+    if (slash == null || options.ownPrompt) return null;
+    if (_builtinCommandNames.contains(slash.name)) return null;
+    final brief = _toldBrief ?? _brief(prepareAutoMemory: false);
+    final command = brief.findCommand(slash.name);
+    if (command == null) return null;
+    return _formatExpandedCommand(
+      command,
+      slash.args,
+      sessionId: _store.sessionId,
+    );
+  }
+
+  /// [content] (Claude's blocks) as ACP's, with optional [handoff] reminder
+  /// and [expandedCommand] replacement for a matched user-invocable skill.
   ///
   /// Claude Code expects the user's text last (after `<system-reminder>` notes
   /// and `[Image #N]` labels), whereas `agy acp` concatenates text blocks in
-  /// order and only triggers a slash command (`/compact`, `/plan`, `/swarm`,
-  /// `/goal`, `/grill-me`, built-in skills, …) when `<USER_REQUEST>` starts
-  /// with `/<command>`. For slash commands, the command block is placed first
-  /// with `\n`-separated trailing blocks; for `/compact`, synthetic
-  /// `<system-reminder>` notes are dropped so `agy` does not treat them as
-  /// compaction instructions or run an unwanted follow-up reply.
+  /// order and only triggers a built-in slash command (`/compact`, `/plan`,
+  /// `/swarm`, `/goal`, `/grill-me`, …) when `<USER_REQUEST>` starts with
+  /// `/<command>`. For matched user skills/commands, [expandedCommand] replaces
+  /// the slash command block in place (preserving normal block order, images,
+  /// and reminders). For built-in/unexpanded slash commands, the command block
+  /// is placed first with `\n`-separated trailing blocks; for `/compact`,
+  /// synthetic `<system-reminder>` notes are dropped so `agy` does not treat
+  /// them as compaction instructions or run an unwanted follow-up reply.
   static List<Map<String, Object?>> _acpPrompt(
     List<Map<String, Object?>> content, {
     String? handoff,
+    String? expandedCommand,
   }) {
     final slash = _slashCommandIn(content);
     if (slash == null) {
       return [
         if (handoff != null) {'type': 'text', 'text': handoff},
         for (final block in content) ?_acpBlock(block),
+      ];
+    }
+    if (expandedCommand != null) {
+      return [
+        if (handoff != null) {'type': 'text', 'text': handoff},
+        for (var i = 0; i < content.length; i++)
+          if (i == slash.index)
+            {'type': 'text', 'text': expandedCommand}
+          else
+            ?_acpBlock(content[i]),
       ];
     }
 
@@ -2165,6 +2273,7 @@ class AgyTransportCore {
   bool _open = false;
 
   final List<McpEndpoint> _endpoints = [];
+  String? _lastCommandsJson;
 
   /// Last credential fingerprint observed by this conversation, so multiple
   /// open conversations sharing a singleton [AgyRuntime] each detect account
@@ -2449,7 +2558,7 @@ class AgyTransportCore {
     options.cwd,
     options.directories,
     options.folderInstructions,
-    options.flagSettings,
+    _flagSettings,
   ]);
 
   static ForeignBrief? _cachedBrief(String key) {
@@ -2528,7 +2637,7 @@ class AgyTransportCore {
     final cwd = options.cwd;
     final dirs = List<String>.of(options.directories);
     final readAdditional = options.folderInstructions;
-    final flags = Map<String, Object?>.of(options.flagSettings);
+    final flags = Map<String, Object?>.of(_flagSettings);
     if (!prepareAutoMemory) {
       final inFlight = _briefInFlight[key];
       if (inFlight != null) {
@@ -2601,7 +2710,7 @@ class AgyTransportCore {
       cwd: options.cwd,
       additional: options.directories,
       readAdditional: options.folderInstructions,
-      flagSettings: options.flagSettings,
+      flagSettings: _flagSettings,
       prepareAutoMemory: prepareAutoMemory,
     );
     _putCachedBrief(key, brief);
@@ -3455,18 +3564,30 @@ class AgyTransportCore {
 
   List<Map<String, Object?>> _commands = const [];
 
+  static String _normalizeCommandName(String raw) {
+    final trimmed = raw.trim();
+    return trimmed.startsWith('/') ? trimmed.substring(1) : trimmed;
+  }
+
+  List<Map<String, Object?>> get _builtinCommands => _commands.isNotEmpty
+      ? _commands
+      : (_cachedCommands.isNotEmpty
+            ? _cachedCommands
+            : _defaultBuiltinCommands);
+
+  Set<String> get _builtinCommandNames => {
+    for (final command in _builtinCommands)
+      if (_normalizeCommandName('${command['name'] ?? ''}') case final name
+          when name.isNotEmpty)
+        name.toLowerCase(),
+  };
+
   List<Map<String, Object?>> get _commandList {
-    final base = _commands.isNotEmpty
-        ? _commands
-        : (_cachedCommands.isNotEmpty
-              ? _cachedCommands
-              : _defaultBuiltinCommands);
     final seen = <String>{};
     final out = <Map<String, Object?>>[];
-    for (final command in base) {
-      final rawName = '${command['name'] ?? ''}'.trim();
-      final name = rawName.startsWith('/') ? rawName.substring(1) : rawName;
-      if (name.isEmpty || !seen.add(name)) continue;
+    for (final command in _builtinCommands) {
+      final name = _normalizeCommandName('${command['name'] ?? ''}');
+      if (name.isEmpty || !seen.add(name.toLowerCase())) continue;
       out.add({
         'name': name,
         'description': '${command['description'] ?? ''}',
@@ -3478,31 +3599,20 @@ class AgyTransportCore {
       });
     }
     final brief = _toldBrief ??= _brief(prepareAutoMemory: false);
-    for (final skill in brief.skills) {
-      final name = skill.name.trim();
-      if (name.isEmpty || !seen.add(name)) continue;
-      out.add({
-        'name': name,
-        'description': _skillDescription(skill.name, skill.text),
-        'builtin': false,
-        'argumentHint': '',
-      });
+    for (final command in brief.commands) {
+      final name = command.name.trim();
+      if (name.isEmpty || !seen.add(name.toLowerCase())) continue;
+      out.add({...command.toCommandJson(), 'name': name, 'builtin': false});
     }
     return out;
   }
 
-  static String _skillDescription(String name, String line) {
-    var desc = line.trim();
-    final prefix = '- $name:';
-    if (desc.startsWith(prefix)) {
-      desc = desc.substring(prefix.length).trim();
-    }
-    // Strip trailing "(path/to/SKILL.md)" suffix used in the prompt brief.
-    final pathIdx = desc.lastIndexOf(' (');
-    if (pathIdx > 0 && desc.endsWith(')')) {
-      desc = desc.substring(0, pathIdx).trim();
-    }
-    return desc;
+  void _emitCommandsIfChanged() {
+    final after = _commandList;
+    final encoded = jsonEncode(after);
+    if (encoded == _lastCommandsJson) return;
+    _lastCommandsJson = encoded;
+    _emit({'type': 'system', 'subtype': 'commands_changed', 'commands': after});
   }
 
   void _updateCommands(Map<String, Object?> said) {
@@ -3514,11 +3624,13 @@ class AgyTransportCore {
           command.cast<String, Object?>(),
     ];
     if (parsed.isEmpty) return;
-    final before = jsonEncode(_commandList);
+    final before = _lastCommandsJson ?? jsonEncode(_commandList);
     _commands = parsed;
     _cachedCommands = parsed;
     final after = _commandList;
-    if (jsonEncode(after) == before) return;
+    final encoded = jsonEncode(after);
+    if (encoded == before) return;
+    _lastCommandsJson = encoded;
     _emit({'type': 'system', 'subtype': 'commands_changed', 'commands': after});
   }
 

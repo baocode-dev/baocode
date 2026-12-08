@@ -42,8 +42,41 @@ class ForeignBrief {
     this.text,
     this.files = const [],
     this.skills = const [],
+    this.commands = const [],
     this.autoMemoryDir,
   });
+
+  /// User-invocable skills and commands for [cwd] and [additional] folders:
+  /// includes `disable-model-invocation: true` skills, `user-invocable-only`
+  /// skills, and `.claude/commands` files; excludes `user-invocable: false`
+  /// skills and those turned `off` by `skillOverrides`.
+  static List<PromptCommand> userCommands({
+    required Map<String, String> environment,
+    required String cwd,
+    List<String> additional = const [],
+    Map<String, Object?> flagSettings = const {},
+  }) {
+    final paths = AgentPaths.from(environment);
+    final settings = AgentSettings(paths: paths, cwd: cwd, flag: flagSettings);
+    final loaded = loadPromptCommands(
+      paths: paths,
+      cwd: cwd,
+      plugins: loadPlugins(paths, settings),
+      additional: additional,
+    );
+    return _userCommands(loaded, settings.skillOverrides);
+  }
+
+  static List<PromptCommand> _userCommands(
+    List<PromptCommand> loaded,
+    Map<String, String> overrides,
+  ) => [
+    for (final command in loaded)
+      if (command.userInvocable &&
+          command.source != 'bundled' &&
+          overrides[command.name] != 'off')
+        command,
+  ];
 
   /// As [foreignAgentBrief] has it, with its arguments.
   factory ForeignBrief.of({
@@ -82,13 +115,14 @@ class ForeignBrief {
       }
     }
     final overrides = settings.skillOverrides;
+    final loaded = loadPromptCommands(
+      paths: paths,
+      cwd: cwd,
+      plugins: loadPlugins(paths, settings),
+      additional: additional,
+    );
     final skills = [
-      for (final command in loadPromptCommands(
-        paths: paths,
-        cwd: cwd,
-        plugins: loadPlugins(paths, settings),
-        additional: additional,
-      ))
+      for (final command in loaded)
         if (command.isSkill &&
             command.modelInvocable &&
             command.source != 'bundled' &&
@@ -96,6 +130,7 @@ class ForeignBrief {
             overrides[command.name] != 'user-invocable-only')
           command,
     ];
+    final commands = _userCommands(loaded, overrides);
     final files = [
       for (final file in memory)
         if (!file.conditional)
@@ -131,7 +166,9 @@ class ForeignBrief {
           'Skills are instructions for kinds of tasks, each in a SKILL.md '
               'file. Before taking on a task, see whether one fits it: if one '
               'does, read its file first and follow it. A "/<name>" the user '
-              'writes is the skill of that name.',
+              'writes is the skill of that name. If a skill asks to call the '
+              'Skill tool with another skill, read that skill\'s SKILL.md file '
+              'from the list below and follow it instead.',
           for (final skill in listed) skill.text,
         ].join('\n'),
     ];
@@ -139,8 +176,35 @@ class ForeignBrief {
       text: parts.isEmpty ? null : parts.join('\n\n'),
       files: files,
       skills: listed,
+      commands: commands,
       autoMemoryDir: autoMemoryDir,
     );
+  }
+
+  /// Looks up a user-invocable command or skill by [name] (or alias), matching
+  /// exact case first and falling back to case-insensitive matching.
+  PromptCommand? findCommand(String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return null;
+    final wanted = trimmed.startsWith('/') ? trimmed.substring(1) : trimmed;
+    final lower = wanted.toLowerCase();
+    PromptCommand? folded;
+    for (final command in commands) {
+      if (command.name == wanted) return command;
+      if (folded == null && command.name.toLowerCase() == lower) {
+        folded = command;
+      }
+    }
+    if (folded != null) return folded;
+    for (final command in commands) {
+      for (final alias in command.aliases) {
+        if (alias == wanted) return command;
+        if (folded == null && alias.toLowerCase() == lower) {
+          folded = command;
+        }
+      }
+    }
+    return folded;
   }
 
   /// The whole of it; null when there is nothing to tell.
@@ -150,8 +214,13 @@ class ForeignBrief {
   /// name), and its heading and content as told.
   final List<({String path, String type, String text})> files;
 
-  /// Each skill's line.
+  /// Each model-invocable skill's line told in `# Skills`.
   final List<({String name, String text})> skills;
+
+  /// All user-invocable skills and commands (including
+  /// `disable-model-invocation: true`, excluding `user-invocable: false` and
+  /// `off` overrides), for slash completion and `/<name>` expansion.
+  final List<PromptCommand> commands;
 
   /// The folder the agent's own memory of this project is kept in; null when
   /// auto memory is turned off.

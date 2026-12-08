@@ -245,76 +245,185 @@ void main() {
       expect(MemoryLoader(paths).nested(p.join(cwd, 'lib'), {}), isEmpty);
     });
 
-    test('ForeignBrief includes auto memory index, instructions, and toggles', () {
-      final cwd = p.join(root.path, 'work', 'app');
-      Directory(cwd).createSync(recursive: true);
-      final env = {
-        'HOME': paths.home,
-        'CLAUDE_CONFIG_DIR': paths.configDir,
-      };
-      final realCwd = Directory(cwd).resolveSymbolicLinksSync();
-      final expectedDir = p.join(paths.projectDir(realCwd), 'memory');
+    test(
+      'ForeignBrief includes auto memory index, instructions, and toggles',
+      () {
+        final cwd = p.join(root.path, 'work', 'app');
+        Directory(cwd).createSync(recursive: true);
+        final env = {'HOME': paths.home, 'CLAUDE_CONFIG_DIR': paths.configDir};
+        final realCwd = Directory(cwd).resolveSymbolicLinksSync();
+        final expectedDir = p.join(paths.projectDir(realCwd), 'memory');
 
-      // prepareAutoMemory: false does not create the folder yet.
-      final dry = ForeignBrief.of(
+        // prepareAutoMemory: false does not create the folder yet.
+        final dry = ForeignBrief.of(
+          environment: env,
+          cwd: cwd,
+          prepareAutoMemory: false,
+        );
+        expect(dry.autoMemoryDir, expectedDir);
+        expect(Directory(expectedDir).existsSync(), isFalse);
+        expect(dry.text, allOf(contains('# Memory'), contains(expectedDir)));
+
+        // Default prepares the folder and includes # Memory instructions.
+        final fresh = ForeignBrief.of(environment: env, cwd: cwd);
+        expect(Directory(expectedDir).existsSync(), isTrue);
+        expect(fresh.text, allOf(contains('# Memory'), contains(expectedDir)));
+        expect(fresh.files, isEmpty);
+
+        // Existing MEMORY.md is loaded as an auto memory file.
+        final indexFile = File(p.join(expectedDir, 'MEMORY.md'));
+        indexFile.writeAsStringSync('- [Prefs](prefs.md) — speak Chinese\n');
+        final loaded = ForeignBrief.of(environment: env, cwd: cwd);
+        expect(
+          loaded.files.any((f) => f.type == 'auto' && f.path == indexFile.path),
+          isTrue,
+        );
+        expect(
+          loaded.text,
+          allOf(contains('speak Chinese'), contains('# Memory')),
+        );
+
+        // Disabled via flagSettings.autoMemoryEnabled = false.
+        final offBySetting = ForeignBrief.of(
+          environment: env,
+          cwd: cwd,
+          flagSettings: const {'autoMemoryEnabled': false},
+        );
+        expect(offBySetting.autoMemoryDir, isNull);
+        expect(offBySetting.files, isEmpty);
+        expect(offBySetting.text, isNull);
+
+        // Disabled via CLAUDE_CODE_DISABLE_AUTO_MEMORY env var.
+        final offByEnv = ForeignBrief.of(
+          environment: {...env, 'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'},
+          cwd: cwd,
+        );
+        expect(offByEnv.autoMemoryDir, isNull);
+        expect(offByEnv.text, isNull);
+
+        // Custom autoMemoryDirectory setting.
+        final customDir = p.join(root.path, 'custom-mem');
+        Directory(customDir).createSync(recursive: true);
+        File(p.join(customDir, 'MEMORY.md')).writeAsStringSync('- [X](x.md)\n');
+        final custom = ForeignBrief.of(
+          environment: env,
+          cwd: cwd,
+          flagSettings: {'autoMemoryDirectory': customDir},
+        );
+        expect(custom.autoMemoryDir, p.normalize(customDir));
+        expect(
+          custom.text,
+          allOf(contains('- [X](x.md)'), contains(customDir)),
+        );
+      },
+    );
+
+    test('ForeignBrief separates model-invocable # Skills from user-invocable commands', () {
+      final cwd = p.join(root.path, 'work', 'skills-app');
+      Directory(cwd).createSync(recursive: true);
+      final env = {'HOME': paths.home, 'CLAUDE_CONFIG_DIR': paths.configDir};
+
+      void writeFile(String path, String content) {
+        final file = File(path)..parent.createSync(recursive: true);
+        file.writeAsStringSync(content);
+      }
+
+      // 1. Normal skill (both model-invocable and user-invocable).
+      writeFile(
+        p.join(paths.configDir, 'skills', 'tdd', 'SKILL.md'),
+        '---\n'
+        'name: tdd\n'
+        'description: Test-driven development\n'
+        '---\n'
+        'Write tests first.\n',
+      );
+
+      // 2. disable-model-invocation: true via symlinked folder.
+      final targetDir = Directory(p.join(root.path, 'library', 'implement'))
+        ..createSync(recursive: true);
+      writeFile(
+        p.join(targetDir.path, 'SKILL.md'),
+        '---\n'
+        'name: implement\n'
+        'description: Implement from a spec\n'
+        'argument-hint: <ticket>\n'
+        'disable-model-invocation: true\n'
+        '---\n'
+        'Implement \$ARGUMENTS using TDD.\n',
+      );
+      Link(p.join(paths.configDir, 'skills', 'implement'))
+          .createSync(targetDir.path);
+
+      // 3. user-invocable: false (model-only skill).
+      writeFile(
+        p.join(paths.configDir, 'skills', 'shadcn-vue', 'SKILL.md'),
+        '---\n'
+        'name: shadcn-vue\n'
+        'description: Vue component library helper\n'
+        'user-invocable: false\n'
+        '---\n'
+        'Use shadcn-vue.\n',
+      );
+
+      // 4. Custom slash command under .claude/commands.
+      writeFile(
+        p.join(cwd, '.claude', 'commands', 'fix.md'),
+        '---\n'
+        'description: Fix issue\n'
+        'argument-hint: <id>\n'
+        '---\n'
+        'Fix #\$1 carefully.\n',
+      );
+
+      final brief = ForeignBrief.of(
         environment: env,
         cwd: cwd,
         prepareAutoMemory: false,
       );
-      expect(dry.autoMemoryDir, expectedDir);
-      expect(Directory(expectedDir).existsSync(), isFalse);
-      expect(dry.text, allOf(contains('# Memory'), contains(expectedDir)));
 
-      // Default prepares the folder and includes # Memory instructions.
-      final fresh = ForeignBrief.of(environment: env, cwd: cwd);
-      expect(Directory(expectedDir).existsSync(), isTrue);
-      expect(fresh.text, allOf(contains('# Memory'), contains(expectedDir)));
-      expect(fresh.files, isEmpty);
-
-      // Existing MEMORY.md is loaded as an auto memory file.
-      final indexFile = File(p.join(expectedDir, 'MEMORY.md'));
-      indexFile.writeAsStringSync('- [Prefs](prefs.md) — speak Chinese\n');
-      final loaded = ForeignBrief.of(environment: env, cwd: cwd);
+      // # Skills prompt lists model-invocable skills only (tdd + shadcn-vue),
+      // excludes disable-model-invocation: true (implement) and commands (fix),
+      // and explains how to handle Skill tool cross-references.
       expect(
-        loaded.files.any(
-          (f) => f.type == 'auto' && f.path == indexFile.path,
-        ),
-        isTrue,
+        brief.skills.map((s) => s.name),
+        unorderedEquals(['tdd', 'shadcn-vue']),
       );
-      expect(
-        loaded.text,
-        allOf(contains('speak Chinese'), contains('# Memory')),
-      );
+      expect(brief.text, contains('tdd'));
+      expect(brief.text, contains('shadcn-vue'));
+      expect(brief.text, isNot(contains('- implement:')));
+      expect(brief.text, contains('Skill tool'));
 
-      // Disabled via flagSettings.autoMemoryEnabled = false.
-      final offBySetting = ForeignBrief.of(
+      // User-invocable commands include implement (symlink), tdd, and fix,
+      // and exclude user-invocable: false (shadcn-vue).
+      expect(
+        brief.commands.map((c) => c.name),
+        unorderedEquals(['tdd', 'implement', 'fix']),
+      );
+      final implement = brief.findCommand('implement');
+      expect(implement, isNotNull);
+      expect(implement!.argumentHint, '<ticket>');
+      expect(
+        implement.expand(r'pricing $100'),
+        'Implement pricing \$100 using TDD.\n',
+      );
+      expect(brief.findCommand('shadcn-vue'), isNull);
+      expect(brief.findCommand('FIX')?.expand('42'), 'Fix #42 carefully.\n');
+
+      // skillOverrides: off excludes from both; user-invocable-only hides from
+      // # Skills while keeping in commands.
+      final overridden = ForeignBrief.of(
         environment: env,
         cwd: cwd,
-        flagSettings: const {'autoMemoryEnabled': false},
+        flagSettings: const {
+          'skillOverrides': {'tdd': 'user-invocable-only', 'implement': 'off'},
+        },
+        prepareAutoMemory: false,
       );
-      expect(offBySetting.autoMemoryDir, isNull);
-      expect(offBySetting.files, isEmpty);
-      expect(offBySetting.text, isNull);
-
-      // Disabled via CLAUDE_CODE_DISABLE_AUTO_MEMORY env var.
-      final offByEnv = ForeignBrief.of(
-        environment: {...env, 'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'},
-        cwd: cwd,
+      expect(overridden.skills.map((s) => s.name), ['shadcn-vue']);
+      expect(
+        overridden.commands.map((c) => c.name),
+        unorderedEquals(['tdd', 'fix']),
       );
-      expect(offByEnv.autoMemoryDir, isNull);
-      expect(offByEnv.text, isNull);
-
-      // Custom autoMemoryDirectory setting.
-      final customDir = p.join(root.path, 'custom-mem');
-      Directory(customDir).createSync(recursive: true);
-      File(p.join(customDir, 'MEMORY.md')).writeAsStringSync('- [X](x.md)\n');
-      final custom = ForeignBrief.of(
-        environment: env,
-        cwd: cwd,
-        flagSettings: {'autoMemoryDirectory': customDir},
-      );
-      expect(custom.autoMemoryDir, p.normalize(customDir));
-      expect(custom.text, allOf(contains('- [X](x.md)'), contains(customDir)));
     });
   });
 
