@@ -71,21 +71,7 @@ class UsageQuotaSection extends StatelessWidget {
             runSpacing: 10,
             children: [
               for (final (i, window) in windows.indexed)
-                _Stat(
-                  color: UsagePalette.series(i),
-                  label: label(context, window.type),
-                  value: UsageFormat.percent(window.now),
-                  reset: window.resets > 0
-                      ? _reset(context, window.type)
-                      : null,
-                  // What it took; one that started over, its highest.
-                  detail: window.resets > 0
-                      ? l10n.ustatQuotaPeak(
-                          UsageFormat.percent(window.peak),
-                          window.resets,
-                        )
-                      : l10n.ustatQuotaUsed(UsageFormat.percent(window.used)),
-                ),
+                _stat(context, window, UsagePalette.series(i)),
             ],
           ),
           if (lines.any((line) => line.points.length > 1)) ...[
@@ -113,6 +99,20 @@ class UsageQuotaSection extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+
+  _Stat _stat(BuildContext context, UsageQuotaWindow window, Color color) {
+    final hasReset = window.resets > 0;
+    final l10n = context.l10n;
+    return _Stat(
+      color: color,
+      label: label(context, window.type),
+      value: UsageFormat.percent(window.now),
+      detail: hasReset
+          ? l10n.ustatQuotaPeak(UsageFormat.percent(window.peak), window.resets)
+          : l10n.ustatQuotaUsed(UsageFormat.percent(window.used)),
+      reset: hasReset ? _reset(context, window.type) : null,
     );
   }
 
