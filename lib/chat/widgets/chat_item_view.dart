@@ -262,14 +262,29 @@ String chatItemPlainText(
           (:final verb, :final object, detail: final todoDetail)
               when label == null =>
             StepHeader.text(verb, object, todoDetail ?? detail),
-          _ => StepHeader.text(
-            label ??
-                (kind == ToolKind.browser
-                    ? browserVerb(tool, input, status: status, l10n: strings)
-                    : toolVerb(kind, status: status, l10n: strings)),
-            target,
-            detail,
-          ),
+          _ => switch (label == null
+              ? localizedToolStep(
+                  tool,
+                  input,
+                  target,
+                  status: status,
+                  l10n: strings,
+                )
+              : null) {
+            (:final verb, :final object) => StepHeader.text(
+              verb,
+              object,
+              detail,
+            ),
+            null => StepHeader.text(
+              label ??
+                  (kind == ToolKind.browser
+                      ? browserVerb(tool, input, status: status, l10n: strings)
+                      : toolVerb(kind, status: status, l10n: strings)),
+              target,
+              detail,
+            ),
+          },
         },
         if (expanded)
           if (results.isNotEmpty)

@@ -2459,6 +2459,24 @@ class AppLocalizationsEn extends AppLocalizations {
   String get toolEdited => 'Edited';
 
   @override
+  String get toolEditFailed => 'Edit failed';
+
+  @override
+  String get toolEditDenied => 'Edit denied';
+
+  @override
+  String get toolWriting => 'Writing';
+
+  @override
+  String get toolWrote => 'Wrote';
+
+  @override
+  String get toolWriteFailed => 'Write failed';
+
+  @override
+  String get toolWriteDenied => 'Write denied';
+
+  @override
   String get toolRunning => 'Running';
 
   @override

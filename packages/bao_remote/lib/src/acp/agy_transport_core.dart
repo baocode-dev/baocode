@@ -2926,13 +2926,9 @@ class AgyTransportCore {
     if (call.edits && _isBrainArtifact(call)) return true;
     if (call.edits && _isAutoMemory(call)) return true;
     if (options.approvesAll) return true;
-    if (_mode == 'plan') {
-      if (call.mutatesFiles) return false;
-    } else {
-      if (_mode == 'bypassPermissions') return true;
-      if (call.edits && (_mode == 'acceptEdits' || _mode == 'auto')) {
-        return true;
-      }
+    if (_mode == 'bypassPermissions') return true;
+    if (call.edits && (_mode == 'acceptEdits' || _mode == 'auto')) {
+      return true;
     }
     if (call.acp.kind case 'read' || 'search' || 'fetch' || 'think') {
       return true;
@@ -2968,6 +2964,12 @@ class AgyTransportCore {
       ],
     });
     if (answer == null || answer['behavior'] != 'allow') {
+      _emit({
+        'type': 'system',
+        'subtype': 'permission_denied',
+        'tool_use_id': call.claudeId,
+        'tool_name': call.name,
+      });
       if (call.edits && !_isBrainArtifact(call)) {
         await _hook('PermissionDenied', call);
       }
@@ -2978,7 +2980,15 @@ class AgyTransportCore {
       switch (raw['type']) {
         case 'setMode':
           if (raw['mode'] case final String mode) {
+            final changed = mode != _mode;
             _setLocalMode(mode);
+            if (changed) {
+              _emit({
+                'type': 'system',
+                'subtype': 'status',
+                'permissionMode': _mode,
+              });
+            }
             unawaited(_applyAcpMode());
           }
         case 'addRules' || 'replaceRules' when raw['behavior'] == 'allow':
@@ -4207,9 +4217,6 @@ class _Call {
 
   /// Whether it changes a file.
   bool get edits => acp.kind == 'edit' || name == 'Edit' || name == 'Write';
-
-  /// Whether it edits, deletes, or moves a file.
-  bool get mutatesFiles => edits || acp.kind == 'delete' || acp.kind == 'move';
 }
 
 class _MainTranscriptEntry {

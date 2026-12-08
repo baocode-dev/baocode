@@ -2977,7 +2977,7 @@ void main() {
       transport.close();
     });
 
-    test('plan mode permissions & hooks: brain artifacts auto-allowed without EditWatch hooks, workspace edits strictly denied without can_use_tool, read/commands handled properly', () async {
+    test('plan mode permissions & hooks: brain artifacts auto-allowed without EditWatch hooks, workspace mutations forwarded to can_use_tool (full access / user approval takes precedence)', () async {
       final brainDir = Directory.systemTemp.createTempSync('agy-plan-perms');
       addTearDown(() => brainDir.deleteSync(recursive: true));
       final sessionBrain = '${brainDir.path}/agy-perm-sess';
@@ -2985,224 +2985,267 @@ void main() {
       final metadataFile = '$sessionBrain/implementation_plan.md.metadata.json';
       final workspaceFile = '$cwd/lib/app.dart';
 
-      final outcomes = <String, Object?>{};
-      final runtime = FakeRuntime(
-        () => FakeAgent((agent, method, params) async {
-          switch (method) {
-            case 'initialize':
-              return {'protocolVersion': 1};
-            case 'session/new':
-              return {
-                'sessionId': 'agy-perm-sess',
-                'modes': {'currentModeId': 'default'},
-              };
-            case 'session/set_config_option':
-            case 'session/set_mode':
-              return {};
-            case 'session/prompt':
-              final session = params['sessionId'] as String;
-              const opts = [
-                {'optionId': 'allow', 'kind': 'allow_once', 'name': 'Allow'},
-                {'optionId': 'deny', 'kind': 'reject_once', 'name': 'Deny'},
-              ];
+      Future<({Map<String, Object?> outcomes, Kernel kernel})> runScenario({
+        required bool allow,
+      }) async {
+        final outcomes = <String, Object?>{};
+        final runtime = FakeRuntime(
+          () => FakeAgent((agent, method, params) async {
+            switch (method) {
+              case 'initialize':
+                return {'protocolVersion': 1};
+              case 'session/new':
+                return {
+                  'sessionId': 'agy-perm-sess',
+                  'modes': {'currentModeId': 'default'},
+                };
+              case 'session/set_config_option':
+              case 'session/set_mode':
+                return {};
+              case 'session/prompt':
+                final session = params['sessionId'] as String;
+                const opts = [
+                  {'optionId': 'allow', 'kind': 'allow_once', 'name': 'Allow'},
+                  {'optionId': 'deny', 'kind': 'reject_once', 'name': 'Deny'},
+                ];
 
-              // 1. Brain plan .md write -> auto-allowed, no hooks, no can_use_tool.
-              agent.say(session, {
-                'sessionUpdate': 'tool_call',
-                'toolCallId': 'brain-md',
-                'name': 'write_file',
-                'kind': 'edit',
-                'status': 'pending',
-                'rawInput': {'Path': planFile, 'Content': '# Plan\nStep 1'},
-              });
-              outcomes['brain-md'] = await agent.ask(
-                'session/request_permission',
-                {
-                  'sessionId': session,
-                  'toolCall': {'toolCallId': 'brain-md'},
-                  'options': opts,
-                },
-              );
-              agent.say(session, {
-                'sessionUpdate': 'tool_call_update',
-                'toolCallId': 'brain-md',
-                'status': 'completed',
-              });
+                // 1. Brain plan .md write -> auto-allowed, no hooks, no can_use_tool.
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call',
+                  'toolCallId': 'brain-md',
+                  'name': 'write_file',
+                  'kind': 'edit',
+                  'status': 'pending',
+                  'rawInput': {'Path': planFile, 'Content': '# Plan\nStep 1'},
+                });
+                outcomes['brain-md'] = await agent.ask(
+                  'session/request_permission',
+                  {
+                    'sessionId': session,
+                    'toolCall': {'toolCallId': 'brain-md'},
+                    'options': opts,
+                  },
+                );
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call_update',
+                  'toolCallId': 'brain-md',
+                  'status': 'completed',
+                });
 
-              // 2. Brain .metadata.json write -> auto-allowed, no hooks, no can_use_tool.
-              agent.say(session, {
-                'sessionUpdate': 'tool_call',
-                'toolCallId': 'brain-meta',
-                'name': 'write_file',
-                'kind': 'edit',
-                'status': 'pending',
-                'rawInput': {'Path': metadataFile, 'Content': '{}'},
-              });
-              outcomes['brain-meta'] = await agent.ask(
-                'session/request_permission',
-                {
-                  'sessionId': session,
-                  'toolCall': {'toolCallId': 'brain-meta'},
-                  'options': opts,
-                },
-              );
-              agent.say(session, {
-                'sessionUpdate': 'tool_call_update',
-                'toolCallId': 'brain-meta',
-                'status': 'completed',
-              });
+                // 2. Brain .metadata.json write -> auto-allowed, no hooks, no can_use_tool.
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call',
+                  'toolCallId': 'brain-meta',
+                  'name': 'write_file',
+                  'kind': 'edit',
+                  'status': 'pending',
+                  'rawInput': {'Path': metadataFile, 'Content': '{}'},
+                });
+                outcomes['brain-meta'] = await agent.ask(
+                  'session/request_permission',
+                  {
+                    'sessionId': session,
+                    'toolCall': {'toolCallId': 'brain-meta'},
+                    'options': opts,
+                  },
+                );
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call_update',
+                  'toolCallId': 'brain-meta',
+                  'status': 'completed',
+                });
 
-              // 3. Workspace edit -> strictly denied (reject_once), NEVER forwarded to can_use_tool.
-              agent.say(session, {
-                'sessionUpdate': 'tool_call',
-                'toolCallId': 'ws-edit',
-                'name': 'write_file',
-                'kind': 'edit',
-                'status': 'pending',
-                'rawInput': {'Path': workspaceFile, 'Content': 'hack() {}'},
-              });
-              outcomes['ws-edit'] = await agent.ask(
-                'session/request_permission',
-                {
-                  'sessionId': session,
-                  'toolCall': {'toolCallId': 'ws-edit'},
-                  'options': opts,
-                },
-              );
-              agent.say(session, {
-                'sessionUpdate': 'tool_call_update',
-                'toolCallId': 'ws-edit',
-                'status': 'failed',
-              });
+                // 3. Workspace edit -> forwarded to can_use_tool (full access auto-allows, else prompts user).
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call',
+                  'toolCallId': 'ws-edit',
+                  'name': 'write_file',
+                  'kind': 'edit',
+                  'status': 'pending',
+                  'rawInput': {'Path': workspaceFile, 'Content': 'hack() {}'},
+                });
+                outcomes['ws-edit'] = await agent.ask(
+                  'session/request_permission',
+                  {
+                    'sessionId': session,
+                    'toolCall': {'toolCallId': 'ws-edit'},
+                    'options': opts,
+                  },
+                );
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call_update',
+                  'toolCallId': 'ws-edit',
+                  'status': allow ? 'completed' : 'failed',
+                });
 
-              // 4. Workspace delete & move -> also strictly denied in plan mode.
-              agent.say(session, {
-                'sessionUpdate': 'tool_call',
-                'toolCallId': 'ws-del',
-                'name': 'delete_file',
-                'kind': 'delete',
-                'status': 'pending',
-                'rawInput': {'Path': workspaceFile},
-              });
-              outcomes['ws-del'] = await agent.ask(
-                'session/request_permission',
-                {
-                  'sessionId': session,
-                  'toolCall': {'toolCallId': 'ws-del'},
-                  'options': opts,
-                },
-              );
-              agent.say(session, {
-                'sessionUpdate': 'tool_call_update',
-                'toolCallId': 'ws-del',
-                'status': 'failed',
-              });
+                // 4. Workspace delete -> also forwarded to can_use_tool in plan mode.
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call',
+                  'toolCallId': 'ws-del',
+                  'name': 'delete_file',
+                  'kind': 'delete',
+                  'status': 'pending',
+                  'rawInput': {'Path': workspaceFile},
+                });
+                outcomes['ws-del'] = await agent.ask(
+                  'session/request_permission',
+                  {
+                    'sessionId': session,
+                    'toolCall': {'toolCallId': 'ws-del'},
+                    'options': opts,
+                  },
+                );
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call_update',
+                  'toolCallId': 'ws-del',
+                  'status': allow ? 'completed' : 'failed',
+                });
 
-              // 5. Read / think -> auto-allowed without can_use_tool.
-              agent.say(session, {
-                'sessionUpdate': 'tool_call',
-                'toolCallId': 'ws-read',
-                'name': 'read_file',
-                'kind': 'read',
-                'status': 'pending',
-                'rawInput': {'Path': workspaceFile},
-              });
-              outcomes['ws-read'] = await agent.ask(
-                'session/request_permission',
-                {
-                  'sessionId': session,
-                  'toolCall': {'toolCallId': 'ws-read'},
-                  'options': opts,
-                },
-              );
-              agent.say(session, {
-                'sessionUpdate': 'tool_call_update',
-                'toolCallId': 'ws-read',
-                'status': 'completed',
-              });
+                // 5. Read / think -> auto-allowed without can_use_tool.
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call',
+                  'toolCallId': 'ws-read',
+                  'name': 'read_file',
+                  'kind': 'read',
+                  'status': 'pending',
+                  'rawInput': {'Path': workspaceFile},
+                });
+                outcomes['ws-read'] = await agent.ask(
+                  'session/request_permission',
+                  {
+                    'sessionId': session,
+                    'toolCall': {'toolCallId': 'ws-read'},
+                    'options': opts,
+                  },
+                );
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call_update',
+                  'toolCallId': 'ws-read',
+                  'status': 'completed',
+                });
 
-              // 6. Execute (run_command) -> still goes through can_use_tool.
-              agent.say(session, {
-                'sessionUpdate': 'tool_call',
-                'toolCallId': 'ws-cmd',
-                'name': 'run_command',
-                'kind': 'execute',
-                'status': 'pending',
-                'rawInput': {'CommandLine': 'git status'},
-              });
-              outcomes['ws-cmd'] = await agent.ask(
-                'session/request_permission',
-                {
-                  'sessionId': session,
-                  'toolCall': {'toolCallId': 'ws-cmd'},
-                  'options': opts,
-                },
-              );
-              agent.say(session, {
-                'sessionUpdate': 'tool_call_update',
-                'toolCallId': 'ws-cmd',
-                'status': 'completed',
-              });
+                // 6. Execute (run_command) -> goes through can_use_tool.
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call',
+                  'toolCallId': 'ws-cmd',
+                  'name': 'run_command',
+                  'kind': 'execute',
+                  'status': 'pending',
+                  'rawInput': {'CommandLine': 'git status'},
+                });
+                outcomes['ws-cmd'] = await agent.ask(
+                  'session/request_permission',
+                  {
+                    'sessionId': session,
+                    'toolCall': {'toolCallId': 'ws-cmd'},
+                    'options': opts,
+                  },
+                );
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call_update',
+                  'toolCallId': 'ws-cmd',
+                  'status': allow ? 'completed' : 'failed',
+                });
 
-              return {'stopReason': 'end_turn'};
-          }
-          return {};
-        }),
-      );
+                return {'stopReason': 'end_turn'};
+            }
+            return {};
+          }),
+        );
 
-      final transport = await AgyTransport.start(
-        ClaudeLaunch(cwd: cwd, model: 'gemini-4-neon', permissionMode: 'plan'),
-        runtime: runtime,
-        brainDir: brainDir.path,
-      );
-      // Kernel(allow: true) simulates bypassPermissions auto-allowing everything it receives.
-      final kernel = Kernel(transport, allow: true);
+        final transport = await AgyTransport.start(
+          ClaudeLaunch(
+            cwd: cwd,
+            model: 'gemini-4-neon',
+            permissionMode: 'plan',
+          ),
+          runtime: runtime,
+          brainDir: brainDir.path,
+        );
+        final kernel = Kernel(transport, allow: allow);
 
-      // Register EditWatch PreToolUse / PostToolUse hooks.
-      await sendControl(transport, kernel, 'init-hooks', {
-        'subtype': 'initialize',
-        'hooks': {
-          'PreToolUse': [
-            {
-              'matcher': 'Write|Edit',
-              'hookCallbackIds': ['pre-edit'],
-            },
-          ],
-          'PostToolUse': [
-            {
-              'matcher': 'Write|Edit',
-              'hookCallbackIds': ['post-edit'],
-            },
-          ],
-        },
-      });
+        // Register EditWatch PreToolUse / PostToolUse / PermissionDenied hooks.
+        await sendControl(transport, kernel, 'init-hooks', {
+          'subtype': 'initialize',
+          'hooks': {
+            'PreToolUse': [
+              {
+                'matcher': 'Write|Edit',
+                'hookCallbackIds': ['pre-edit'],
+              },
+            ],
+            'PostToolUse': [
+              {
+                'matcher': 'Write|Edit',
+                'hookCallbackIds': ['post-edit'],
+              },
+            ],
+            'PermissionDenied': [
+              {
+                'matcher': 'Write|Edit',
+                'hookCallbackIds': ['denied-edit'],
+              },
+            ],
+          },
+        });
 
-      await kernel.send('inspect and plan');
+        await kernel.send('inspect and plan');
+        transport.close();
+        return (outcomes: outcomes, kernel: kernel);
+      }
 
-      String? picked(String key) =>
+      String? picked(Map<String, Object?> outcomes, String key) =>
           ((outcomes[key] as Map?)?['outcome'] as Map?)?['optionId'] as String?;
 
-      expect(picked('brain-md'), 'allow');
-      expect(picked('brain-meta'), 'allow');
-      expect(picked('ws-edit'), 'deny');
-      expect(picked('ws-del'), 'deny');
-      expect(picked('ws-read'), 'allow');
-      expect(picked('ws-cmd'), 'allow');
+      // Case 1: Full access / user allows -> workspace edits & deletes are allowed,
+      // brain artifacts skip can_use_tool and EditWatch hooks.
+      final allowed = await runScenario(allow: true);
+      expect(picked(allowed.outcomes, 'brain-md'), 'allow');
+      expect(picked(allowed.outcomes, 'brain-meta'), 'allow');
+      expect(picked(allowed.outcomes, 'ws-edit'), 'allow');
+      expect(picked(allowed.outcomes, 'ws-del'), 'allow');
+      expect(picked(allowed.outcomes, 'ws-read'), 'allow');
+      expect(picked(allowed.outcomes, 'ws-cmd'), 'allow');
 
-      // can_use_tool was ONLY asked for Bash and synthetic ExitPlanMode (never ws-edit/ws-del/brain-md/brain-meta/ws-read).
-      final canUseTools = [
-        for (final r in kernel.asked)
+      final allowedCanUse = [
+        for (final r in allowed.kernel.asked)
           if (r['subtype'] == 'can_use_tool') r['tool_name'],
       ];
-      expect(canUseTools, ['Bash', 'ExitPlanMode']);
+      expect(allowedCanUse, ['Write', 'delete_file', 'Bash', 'ExitPlanMode']);
 
-      // EditWatch hooks were NEVER invoked for brain artifact writes.
-      final hookCalls = [
-        for (final r in kernel.asked)
-          if (r['subtype'] == 'hook_callback') r,
+      final allowedHookIds = [
+        for (final r in allowed.kernel.asked)
+          if (r['subtype'] == 'hook_callback') r['callback_id'],
       ];
-      expect(hookCalls, isEmpty);
-      transport.close();
+      expect(allowedHookIds, ['pre-edit', 'post-edit']);
+
+      // Case 2: User denies -> workspace mutations are forwarded to can_use_tool and denied.
+      final denied = await runScenario(allow: false);
+      expect(picked(denied.outcomes, 'brain-md'), 'allow');
+      expect(picked(denied.outcomes, 'brain-meta'), 'allow');
+      expect(picked(denied.outcomes, 'ws-edit'), 'deny');
+      expect(picked(denied.outcomes, 'ws-del'), 'deny');
+      expect(picked(denied.outcomes, 'ws-read'), 'allow');
+      expect(picked(denied.outcomes, 'ws-cmd'), 'deny');
+
+      final deniedCanUse = [
+        for (final r in denied.kernel.asked)
+          if (r['subtype'] == 'can_use_tool') r['tool_name'],
+      ];
+      expect(deniedCanUse, ['Write', 'delete_file', 'Bash', 'ExitPlanMode']);
+
+      final deniedHookIds = [
+        for (final r in denied.kernel.asked)
+          if (r['subtype'] == 'hook_callback') r['callback_id'],
+      ];
+      expect(deniedHookIds, ['denied-edit']);
+
+      final deniedEvents = [
+        for (final m in denied.kernel.seen)
+          if (m['type'] == 'system' && m['subtype'] == 'permission_denied')
+            m['tool_name'],
+      ];
+      expect(deniedEvents, ['Write', 'delete_file', 'Bash']);
     });
 
     test('plan artifact write_file and edit_file revision synthesize ExitPlanMode before result; non-plan artifacts, questions, and interrupted turns do not', () async {
@@ -3526,6 +3569,15 @@ void main() {
       expect(
         permModeRuntime.started.single.requests.any(
           (r) => r.$1 == 'session/set_mode' && r.$2['modeId'] == 'plan',
+        ),
+        isTrue,
+      );
+      expect(
+        permModeKernel.seen.any(
+          (m) =>
+              m['type'] == 'system' &&
+              m['subtype'] == 'status' &&
+              m['permissionMode'] == 'plan',
         ),
         isTrue,
       );

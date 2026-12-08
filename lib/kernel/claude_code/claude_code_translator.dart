@@ -1777,9 +1777,7 @@ class ClaudeTranslator {
       ),
       'Edit' || 'MultiEdit' || 'Write' || 'NotebookEdit' => ToolCallItem(
         kind: ToolKind.edit,
-        label: name == 'Write'
-            ? tense('Wrote', 'Writing')
-            : tense('Edited', 'Editing'),
+        tool: name,
         target: base(path('file_path') ?? path('notebook_path')),
         path: path('file_path') ?? path('notebook_path'),
         status: status,
@@ -3562,6 +3560,7 @@ class ClaudeTranslator {
           case 'edit_file' || 'write_file':
             return ToolCallItem(
               kind: ToolKind.edit,
+              tool: step.toolName == 'write_file' ? 'Write' : 'Edit',
               target: step.target ?? step.title,
               path: step.path,
               status: toolStatus,
