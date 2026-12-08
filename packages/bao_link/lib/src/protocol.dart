@@ -336,6 +336,16 @@ abstract final class LinkMethods {
   /// from a desktop before it.
   static const screenSetResolution = 'screenSetResolution';
 
+  /// `{"text", "session"?, "project"?, "id"?}` -> `{"text"}`: polishes [text]
+  /// into a clearer, more specific prompt using the desktop's auxiliary model
+  /// (with the session's last reply, model, and working directory when
+  /// `session` or `project` is given). `id` lets [cancelPolishPrompt] stop an
+  /// in-flight request. `unknown` from a desktop before it.
+  static const polishPrompt = 'polishPrompt';
+
+  /// `{"id"}`: cancels an in-flight [polishPrompt] request for `id`.
+  static const cancelPolishPrompt = 'cancelPolishPrompt';
+
   /// Those whose answers, or requests, can be large: each goes on a stream
   /// of its own (see [LinkPeer]), holding up nothing else. A picture sent
   /// (the user's, a bot's) is up to a megabyte: on the control stream, an
@@ -354,6 +364,7 @@ abstract final class LinkMethods {
     groupImage,
     setMe,
     saveBot,
+    polishPrompt,
   };
 }
 

@@ -7,12 +7,16 @@ import 'package:bao_link/bao_link.dart';
 import 'package:bao_remote/claude.dart' show ClaudeHistoryPage;
 import 'package:baocode/chat/chat_session.dart' show ComposerMessage, UserPlace;
 import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/composer/composer_polish.dart'
+    show composerPolishAsker;
 import 'package:baocode/chat/reply_suggestions.dart';
 import 'package:baocode/bots/bot_folders.dart';
 import 'package:baocode/bots/bot_groups.dart';
 import 'package:baocode/bots/bots.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
+import 'package:baocode/kernel/claude_code/claude_haiku.dart'
+    show ClaudeHaikuCancelled;
 import 'package:baocode/models/codex/codex_service.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/link/chat_codec.dart';
@@ -1628,6 +1632,71 @@ void main() {
       expect(emitted.last['live'], isFalse);
     },
   );
+
+  test('polishPrompt uses desktop auxiliary model with session context and preserves markers', () async {
+    String? seenPrompt;
+    String? seenLocation;
+    composerPolishAsker = (
+      system,
+      prompt, {
+      cancel,
+      model,
+      exact = false,
+      location,
+    }) async {
+      seenPrompt = prompt;
+      seenLocation = location;
+      return '请重构 ⟦1⟧ 中的登录校验逻辑并补充测试';
+    };
+    addTearDown(() => composerPolishAsker = null);
+
+    final result =
+        (await bridge.handle(LinkMethods.polishPrompt, {
+              'text': '改一下 `/src/auth.dart` 的登录',
+              'session': id,
+              'id': 'req-1',
+            }))!
+            as Map<String, Object?>;
+
+    expect(result['text'], '请重构 `/src/auth.dart` 中的登录校验逻辑并补充测试');
+    expect(seenPrompt, contains('⟦1⟧'));
+    expect(seenLocation, workspace.threads.first.session.kernelContext.cwd);
+  });
+
+  test('cancelPolishPrompt cancels an in-flight polishPrompt request', () async {
+    final started = Completer<void>();
+    final cancelled = Completer<void>();
+    composerPolishAsker = (
+      system,
+      prompt, {
+      cancel,
+      model,
+      exact = false,
+      location,
+    }) async {
+      started.complete();
+      await cancel;
+      cancelled.complete();
+      throw const ClaudeHaikuCancelled();
+    };
+    addTearDown(() => composerPolishAsker = null);
+
+    final pending = bridge.handle(LinkMethods.polishPrompt, {
+      'text': '优化接口',
+      'id': 'req-cancel',
+    });
+    final rejected = expectLater(
+      pending,
+      throwsA(
+        isA<LinkRemoteException>().having((e) => e.code, 'code', 'cancelled'),
+      ),
+    );
+    await started.future;
+
+    await bridge.handle(LinkMethods.cancelPolishPrompt, {'id': 'req-cancel'});
+    await cancelled.future;
+    await rejected;
+  });
 }
 
 class _GateLinkConnection implements LinkConnection {
