@@ -358,6 +358,7 @@ class UsageCall {
     this.responseBytes = 0,
     this.traceId,
     this.quota = const {},
+    this.quotaResetsAt = const {},
   });
 
   /// When it was asked.
@@ -472,6 +473,7 @@ class UsageCall {
   /// A Claude plan's limits as they stood after it, by window
   /// (`five_hour`, `seven_day`…), 0 to 1.
   final Map<String, double> quota;
+  final Map<String, DateTime> quotaResetsAt;
 
   /// All of its input: read, written and neither.
   int get prompt => input + cacheRead + cacheWrite;
@@ -553,6 +555,11 @@ class UsageCall {
     if (requestBytes > 0) 'qb': requestBytes,
     if (responseBytes > 0) 'ab': responseBytes,
     'tid': ?traceId,
+    if (quotaResetsAt.isNotEmpty)
+      'qr': {
+        for (final entry in quotaResetsAt.entries)
+          entry.key: entry.value.toUtc().toIso8601String(),
+      },
     if (quota.isNotEmpty)
       'q': {
         for (final MapEntry(:key, :value) in quota.entries)
@@ -638,6 +645,14 @@ class UsageCall {
       requestBytes: count('qb'),
       responseBytes: count('ab'),
       traceId: text('tid'),
+      quotaResetsAt: switch (json['qr']) {
+        final Map<Object?, Object?> times => {
+          for (final MapEntry(:key, :value) in times.entries)
+            if (key is String && value is String)
+              key: ?DateTime.tryParse(value),
+        },
+        _ => const {},
+      },
       quota: switch (json['q']) {
         final Map<Object?, Object?> quota => {
           for (final MapEntry(:key, :value) in quota.entries)
@@ -688,6 +703,7 @@ class UsageCall {
     account: account,
     traceId: traceId,
     quota: quota,
+    quotaResetsAt: quotaResetsAt,
   );
 
   UsageCall labeled({String? sessionTitle, String? project, String? task}) =>
@@ -737,9 +753,13 @@ class UsageCall {
         responseBytes: responseBytes,
         traceId: traceId,
         quota: quota,
+        quotaResetsAt: quotaResetsAt,
       );
 
-  UsageCall withQuota(Map<String, double> quota) => UsageCall(
+  UsageCall withQuota(
+    Map<String, double> quota,
+    Map<String, DateTime> quotaResetsAt,
+  ) => UsageCall(
     at: at,
     duration: duration,
     headers: headers,
@@ -785,5 +805,6 @@ class UsageCall {
     responseBytes: responseBytes,
     traceId: traceId,
     quota: quota,
+    quotaResetsAt: quotaResetsAt,
   );
 }

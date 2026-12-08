@@ -487,10 +487,7 @@ void main() {
   ) async {
     final local = DateTime(2099, 12, 8, 9, 30);
     final weekly = local.add(const Duration(days: 6));
-    Future<void> show({
-      required double weekUsage,
-      required DateTime weekReset,
-    }) async {
+    Future<void> show({required double weekUsage, DateTime? weekReset}) async {
       final quota = UsageQuota.of([
         for (final (day, five, week) in [(1, .17, .32), (2, .01, weekUsage)])
           UsageCall(
@@ -500,6 +497,7 @@ void main() {
             provider: 'claude-code',
             model: 'claude',
             quota: {'five_hour': five, 'seven_day': week},
+            quotaResetsAt: {'seven_day': weekly.toUtc()},
           ),
       ]);
       await tester.pumpWidget(
@@ -510,11 +508,12 @@ void main() {
               quota: quota,
               limits: [
                 RateLimitWindow('5-hour limit', .01, resetsAt: local.toUtc()),
-                RateLimitWindow(
-                  'Weekly limit',
-                  weekUsage,
-                  resetsAt: weekReset.toUtc(),
-                ),
+                if (weekReset != null)
+                  RateLimitWindow(
+                    'Weekly limit',
+                    weekUsage,
+                    resetsAt: weekReset.toUtc(),
+                  ),
               ],
             ),
           ),
@@ -529,9 +528,12 @@ void main() {
     expect(tester.getTopLeft(reset), tester.getBottomLeft(peak));
     expect(tester.widget<Text>(reset).style, tester.widget<Text>(peak).style);
 
-    await show(weekUsage: .01, weekReset: weekly);
+    await show(weekUsage: .01);
     expect(find.text('Next reset: 12-14 09:30'), findsOneWidget);
     expect(find.textContaining('Next reset:'), findsNWidgets(2));
+
+    await show(weekUsage: .01, weekReset: weekly.add(const Duration(hours: 1)));
+    expect(find.text('Next reset: 12-14 10:30'), findsOneWidget);
 
     await show(weekUsage: .01, weekReset: DateTime.utc(2001));
     expect(find.textContaining('Peak 32%'), findsOneWidget);

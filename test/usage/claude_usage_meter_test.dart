@@ -37,7 +37,10 @@ void main() {
       record: (call, {trace}) => kept.add(call),
       session: () => 's1',
       providerName: 'Claude Max',
-      quota: () => {'five_hour': 0.25, 'seven_day': 0.4},
+      quota: () => (
+        utilization: {'five_hour': 0.25, 'seven_day': 0.4},
+        resetsAt: {'five_hour': start.toUtc()},
+      ),
       clock: () => now,
     );
   });
@@ -139,6 +142,8 @@ void main() {
     // Kept and read back as it was.
     final read2 = UsageCall.decode(call.encode())!;
     expect(read2.cacheWriteLong, 50);
+    expect(read2.quotaResetsAt, {'five_hour': start.toUtc()});
+    expect(call.brief.labeled().quotaResetsAt, read2.quotaResetsAt);
     expect(read2.quota, {'five_hour': 0.25, 'seven_day': 0.4});
   });
 

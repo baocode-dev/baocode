@@ -9,6 +9,7 @@ class UsageQuotaWindow {
   const UsageQuotaWindow({
     required this.type,
     required this.now,
+    this.resetsAt,
     required this.used,
     required this.peak,
     required this.resets,
@@ -20,6 +21,7 @@ class UsageQuotaWindow {
 
   /// As it stood after the last call, 0 to 1.
   final double now;
+  final DateTime? resetsAt;
 
   /// What the calls took of it: each rise from one call to the next (a
   /// fall is the window starting over).
@@ -62,6 +64,7 @@ class UsageQuota {
   static UsageQuota of(List<UsageCall> calls, {UsagePrices? prices}) {
     final points = <String, List<({DateTime at, double value})>>{};
     final used = <String, double>{};
+    final resetsAt = <String, DateTime?>{};
     final resets = <String, int>{};
     for (final call in calls) {
       for (final MapEntry(key: type, :value) in call.quota.entries) {
@@ -71,6 +74,7 @@ class UsageQuota {
         } else if (line.isNotEmpty && value < line.last.value) {
           resets[type] = (resets[type] ?? 0) + 1;
         }
+        resetsAt[type] = call.quotaResetsAt[type];
         line.add((at: call.at, value: value));
       }
     }
@@ -83,6 +87,7 @@ class UsageQuota {
         UsageQuotaWindow(
           type: type,
           now: line.last.value,
+          resetsAt: resetsAt[type],
           used: used[type] ?? 0,
           peak: line.fold(0, (peak, point) => math.max(peak, point.value)),
           resets: resets[type] ?? 0,

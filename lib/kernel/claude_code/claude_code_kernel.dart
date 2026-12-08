@@ -2771,10 +2771,16 @@ class ClaudeCodeKernel
 
   /// The plan's limits as last told, by their type (`five_hour`…), for the
   /// calls kept.
-  static Map<String, double> get _quota => {
-    for (final limit in _limits)
-      _limitTypes[limit.label] ?? limit.label: limit.utilization,
-  };
+  static ClaudeQuotaReading get _quota {
+    final utilization = <String, double>{};
+    final resetsAt = <String, DateTime>{};
+    for (final limit in _limits) {
+      final type = _limitTypes[limit.label] ?? limit.label;
+      utilization[type] = limit.utilization;
+      if (limit.resetsAt case final at?) resetsAt[type] = at;
+    }
+    return (utilization: utilization, resetsAt: resetsAt);
+  }
 
   static final _limitTypes = {
     for (final type in const [

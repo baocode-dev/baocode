@@ -112,21 +112,21 @@ class UsageQuotaSection extends StatelessWidget {
       detail: hasReset
           ? l10n.ustatQuotaPeak(UsageFormat.percent(window.peak), window.resets)
           : l10n.ustatQuotaUsed(UsageFormat.percent(window.used)),
-      reset: hasReset ? _reset(context, window.type) : null,
+      reset: hasReset ? _reset(context, window) : null,
     );
   }
 
-  String? _reset(BuildContext context, String type) {
-    final key = switch (type) {
+  String? _reset(BuildContext context, UsageQuotaWindow window) {
+    final key = switch (window.type) {
       'five_hour' => '5-hour limit',
       'seven_day' => 'Weekly limit',
       _ => null,
     };
-    final at = limits
-        .where((w) => w.label == key)
-        .firstOrNull
-        ?.resetsAt
-        ?.toLocal();
+    if (key == null) return null;
+    final at =
+        (limits.where((w) => w.label == key).firstOrNull?.resetsAt ??
+                window.resetsAt)
+            ?.toLocal();
     if (at == null || !at.isAfter(DateTime.now())) return null;
     return context.l10n.ustatNextResetAt(
       '${UsageFormat.day(at)} ${UsageFormat.clock(at)}',
