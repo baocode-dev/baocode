@@ -1,8 +1,13 @@
-import 'package:flutter/foundation.dart' show Listenable;
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show ChangeNotifier, Listenable;
 
 import '../chat/chat_session.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
+import '../kernel/antigravity/agy_runtime.dart'
+    show AgyQuota, AgyRuntime, agyLocalQuotaUpdates, maskEmail;
 import '../kernel/kernel_types.dart';
+import '../models/antigravity/agy_quota_windows.dart';
 import '../models/codex/codex_service.dart';
 import '../models/codex/codex_usage.dart';
 import '../models/model_provider.dart';
@@ -10,17 +15,30 @@ import '../models/model_providers.dart';
 
 /// A conversation's quota as the phone reads it (see
 /// [LinkSessionUpdate.quota]): on a model of ChatGPT accounts, theirs, as
-/// the bar under the composer has it (ChatQuotaBar); on Claude's own, the
-/// plan's limits, as its kernel tells them.
+/// the bar under the composer has it (ChatQuotaBar); on Antigravity ACP,
+/// its CLI quota pools; on Claude's own, the plan's limits, as its kernel
+/// tells them.
 class LinkQuota {
-  LinkQuota({required this.providers, required this.codex});
+  LinkQuota({
+    required this.providers,
+    required this.codex,
+    AgyRuntime Function()? agy,
+    Stream<AgyQuota?>? agyUpdates,
+  }) : _agy = agy ?? (() => AgyRuntime.local),
+       _agyChanges = _StreamListenable(agyUpdates ?? agyLocalQuotaUpdates);
 
   final ModelProviders providers;
   final CodexService codex;
+  final AgyRuntime Function() _agy;
+  final _StreamListenable<AgyQuota?> _agyChanges;
 
   /// Tells when what [of] gives may have changed, but for the session's
   /// own (its limits, its model).
-  late final Listenable changes = Listenable.merge([providers, codex]);
+  late final Listenable changes = Listenable.merge([
+    providers,
+    codex,
+    _agyChanges,
+  ]);
 
   /// The provider of [session]'s model, when it has ChatGPT accounts.
   ModelProvider? _provider(ChatSession session) {
@@ -33,11 +51,24 @@ class LinkQuota {
     };
   }
 
+  /// The provider of [session]'s model, when it is Antigravity CLI (ACP).
+  ModelProvider? _agyProvider(ChatSession session) {
+    final ref = parseModelRef(session.selected(KernelChoiceKind.model));
+    return switch (providers.provider(ref?.provider)) {
+      final provider? when provider.protocol == ProviderProtocol.agy =>
+        provider,
+      _ => null,
+    };
+  }
+
   /// [session]'s quota now; null when it has none told here (another
   /// provider's model, an API key).
   Map<String, Object?>? of(ChatSession session) {
     if (_provider(session) case final provider?) {
       return _accounts(session, provider);
+    }
+    if (_agyProvider(session) case final provider?) {
+      return _agyQuota(session, provider);
     }
     // Another provider's model: its limits are its own.
     if (parseModelRef(session.selected(KernelChoiceKind.model)) != null) {
@@ -74,10 +105,48 @@ class LinkQuota {
   Future<void> refresh(ChatSession session, {bool force = true}) async {
     if (_provider(session) case final provider?) {
       await codex.refreshUsage(provider, force: force);
+    } else if (_agyProvider(session) != null) {
+      await _agy().quota(refresh: force);
+      _agyChanges.ping();
     } else if (force &&
         parseModelRef(session.selected(KernelChoiceKind.model)) == null) {
       await session.refreshUsage();
     }
+  }
+
+  Map<String, Object?> _agyQuota(ChatSession session, ModelProvider provider) {
+    final runtime = _agy();
+    final model = parseModelRef(session.selected(KernelChoiceKind.model))
+        ?.model;
+    final quota = runtime.cachedQuota;
+    final windows = quota == null
+        ? const <CodexWindow>[]
+        : agyQuotaWindowsFor(quota, model, models: provider.models);
+    final until = agyQuotaLimitedUntil(windows, DateTime.now());
+    final rawAccount = runtime.signedInAccount?.trim();
+    final account = rawAccount != null && rawAccount.isNotEmpty
+        ? maskEmail(rawAccount)
+        : null;
+    return {
+      'provider': provider.name,
+      'back': ?until?.millisecondsSinceEpoch,
+      'accounts': [
+        {
+          'name': ?account,
+          'until': ?until?.millisecondsSinceEpoch,
+          'at': ?quota?.fetchedAt.millisecondsSinceEpoch,
+          'windows': [
+            for (final window in windows)
+              {
+                'minutes': ?window.minutes,
+                'name': ?window.name,
+                'left': window.leftPercent.round(),
+                'resets': ?window.resetsAt?.millisecondsSinceEpoch,
+              },
+          ],
+        },
+      ],
+    };
   }
 
   Map<String, Object?> _accounts(ChatSession session, ModelProvider provider) {
@@ -140,5 +209,34 @@ class LinkQuota {
           : ((1 - limit.utilization) * 100).clamp(0, 100).round(),
       'resets': ?resets?.millisecondsSinceEpoch,
     };
+  }
+}
+
+/// Bridges a broadcast [Stream] to [Listenable], subscribing only while it has
+/// active listeners.
+class _StreamListenable<T> extends ChangeNotifier {
+  _StreamListenable(this._stream);
+
+  final Stream<T> _stream;
+  StreamSubscription<T>? _subscription;
+
+  void ping() => notifyListeners();
+
+  @override
+  void addListener(void Function() listener) {
+    final had = hasListeners;
+    super.addListener(listener);
+    if (!had && hasListeners) {
+      _subscription = _stream.listen((_) => notifyListeners());
+    }
+  }
+
+  @override
+  void removeListener(void Function() listener) {
+    super.removeListener(listener);
+    if (!hasListeners) {
+      unawaited(_subscription?.cancel());
+      _subscription = null;
+    }
   }
 }

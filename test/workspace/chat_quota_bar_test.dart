@@ -1,5 +1,9 @@
+import 'dart:async';
+
 import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/kernel/acp/acp_connection.dart';
 import 'package:baocode/kernel/agent_kernel.dart' show KernelChoiceKind;
+import 'package:baocode/kernel/antigravity/agy_runtime.dart';
 import 'package:baocode/l10n/app_localizations.dart';
 import 'package:baocode/models/antigravity/antigravity_api.dart';
 import 'package:baocode/models/codex/codex_service.dart';
@@ -114,6 +118,8 @@ Future<void> _pump(
   required _Session session,
   required ModelProviders providers,
   required _Codex codex,
+  AgyRuntime? agy,
+  Stream<AgyQuota?>? agyUpdates,
   Locale locale = const Locale('en'),
 }) async {
   await tester.pumpWidget(
@@ -131,6 +137,8 @@ Future<void> _pump(
               session: session,
               providers: providers,
               codex: codex,
+              agy: agy,
+              agyUpdates: agyUpdates,
               branch: const Text('main'),
             ),
           ),
@@ -395,4 +403,149 @@ void main() {
     expect(find.text('bob · 5 小时剩 80% · 每周剩 60% · 2/2 可用'), findsOneWidget);
     await _unmount(tester);
   });
+
+  testWidgets('Antigravity ACP: pill shows model pool, panel lists all pools', (
+    tester,
+  ) async {
+    const agyProvider = ModelProvider(
+      id: 'agy',
+      name: 'Antigravity',
+      protocol: ProviderProtocol.agy,
+      models: [
+        ProviderModel(id: 'gemini-4-neon', label: 'Gemini 4 Neon'),
+        ProviderModel(id: 'claude-opus-5-5', label: 'Claude Opus 5.5'),
+      ],
+    );
+    await providers.save(agyProvider);
+    final updates = StreamController<AgyQuota?>.broadcast();
+    addTearDown(updates.close);
+    final runtime = _FakeAgyBarRuntime(
+      account: 'alice.smith@gmail.com',
+      updates: updates,
+      nextQuota: AgyQuota(
+        fetchedAt: DateTime.now(),
+        groups: [
+          AgyQuotaGroup(
+            name: 'Gemini Models',
+            description: 'Models within this group: Gemini 4 Neon',
+            buckets: [
+              AgyQuotaBucket(
+                id: 'gemini-5h',
+                window: '5h',
+                name: 'Five Hour Limit Remaining',
+                remainingFraction: 0.68,
+                resetTime: DateTime.now().add(const Duration(hours: 2)),
+              ),
+              AgyQuotaBucket(
+                id: 'gemini-weekly',
+                window: 'weekly',
+                name: 'Weekly Limit Remaining',
+                remainingFraction: 0.65,
+                resetTime: DateTime.now().add(const Duration(days: 4)),
+              ),
+            ],
+          ),
+          const AgyQuotaGroup(
+            name: 'Claude and GPT models',
+            description: 'Models within this group: Claude Opus 5.5',
+            buckets: [
+              AgyQuotaBucket(
+                id: '3p-5h',
+                window: '5h',
+                name: 'Five Hour Limit Remaining',
+                remainingFraction: 1.0,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+    session.select(modelRef('agy', 'gemini-4-neon'));
+    await _pump(
+      tester,
+      session: session,
+      providers: providers,
+      codex: codex,
+      agy: runtime,
+      agyUpdates: updates.stream,
+      locale: const Locale('zh'),
+    );
+    await tester.pump();
+    expect(runtime.calls, [false]);
+    expect(find.text('5 小时 Gemini 剩 68% · 每周 Gemini 剩 65%'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Codicons.dashboard));
+    await tester.pumpAndSettle();
+    expect(find.text('Antigravity'), findsOneWidget);
+    expect(find.text('al***th@gmail.com'), findsOneWidget);
+    expect(find.text('5 小时 Gemini'), findsOneWidget);
+    expect(find.text('每周 Gemini'), findsOneWidget);
+    expect(find.text('5 小时 Claude & GPT'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Codicons.refresh));
+    await tester.pump();
+    expect(runtime.calls, [false, true]);
+    await _unmount(tester);
+  });
+}
+
+class _FakeAgyBarRuntime implements AgyRuntime {
+  _FakeAgyBarRuntime({
+    required this.account,
+    required this.nextQuota,
+    required this.updates,
+  });
+
+  final String? account;
+  final AgyQuota nextQuota;
+  final StreamController<AgyQuota?> updates;
+  final List<bool> calls = [];
+  AgyQuota? _cached;
+
+  @override
+  String? get signedInAccount => account;
+
+  @override
+  AgyQuota? get cachedQuota => _cached;
+
+  @override
+  Future<AgyQuota> quota({bool refresh = false}) async {
+    calls.add(refresh);
+    _cached = nextQuota;
+    updates.add(nextQuota);
+    return nextQuota;
+  }
+
+  @override
+  Future<String?> version() async => '1.5.23';
+
+  @override
+  Future<String> latestVersion() async => '1.5.23';
+
+  @override
+  Future<void> install({void Function(double progress)? onProgress}) async {}
+
+  @override
+  Future<AcpTransport> start(String cwd) => throw UnimplementedError();
+
+  @override
+  void warm() {}
+
+  @override
+  Future<List<AgyModel>> models({bool refresh = false}) async => const [];
+
+  @override
+  List<AgyModel>? get cachedModels => null;
+
+  @override
+  Future<void> signIn({Future<void>? cancel}) async {}
+
+  @override
+  Future<void> signOut() async {}
+
+  @override
+  Future<void> deleteSession(String sessionId) async {}
+
+  @override
+  Future<void> stopAll() async {}
 }

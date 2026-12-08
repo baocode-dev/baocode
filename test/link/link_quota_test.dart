@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/kernel/acp/acp_connection.dart';
 import 'package:baocode/kernel/agent_kernel.dart' show KernelChoiceKind;
+import 'package:baocode/kernel/antigravity/agy_runtime.dart';
 import 'package:baocode/link/link_quota.dart';
 import 'package:baocode/models/antigravity/antigravity_api.dart';
 import 'package:baocode/models/codex/codex_service.dart';
@@ -26,7 +29,10 @@ class _Accounts extends CodexService {
   final limitedOn = <String, DateTime>{};
 
   @override
-  Future<void> refreshUsage(ModelProvider provider, {bool force = true}) async {}
+  Future<void> refreshUsage(
+    ModelProvider provider, {
+    bool force = true,
+  }) async {}
 
   @override
   ProviderAccount? accountFor(ModelProvider provider, {String? session}) =>
@@ -37,9 +43,8 @@ class _Accounts extends CodexService {
     ModelProvider provider, {
     String? session,
     String? model,
-  }) => provider.accounts.firstWhere(
-    (a) => limitedOn['${a.id}/$model'] == null,
-  );
+  }) =>
+      provider.accounts.firstWhere((a) => limitedOn['${a.id}/$model'] == null);
 
   @override
   DateTime? backAt(ModelProvider provider) => null;
@@ -166,4 +171,195 @@ void main() {
       {'minutes': 300, 'name': 'Claude & GPT', 'left': 100},
     ]);
   });
+
+  test('Antigravity ACP: CLI quota pools, masked account, and refresh', () async {
+    final fetchedAt = DateTime.utc(2026, 12, 8, 3, 12);
+    final reset5h = DateTime.utc(2026, 12, 8, 4, 34, 18);
+    final resetWeekly = DateTime.utc(2026, 12, 12, 22, 36, 33);
+    final providers = ModelProviders.memory(
+      providers: [
+        const ModelProvider(
+          id: 'agy',
+          name: 'Antigravity',
+          protocol: ProviderProtocol.agy,
+          models: [
+            ProviderModel(id: 'gemini-4-neon', label: 'Gemini 4 Neon'),
+            ProviderModel(
+              id: 'gemini-pro-orchestrator-neon',
+              label: 'Orchestrator (Neon)',
+            ),
+            ProviderModel(id: 'claude-opus-5-5', label: 'Claude Opus 5.5'),
+          ],
+        ),
+      ],
+    );
+    final updates = StreamController<AgyQuota?>.broadcast();
+    addTearDown(updates.close);
+    final runtime = _FakeAgyRuntime(
+      account: 'alice.smith@gmail.com',
+      nextQuota: AgyQuota(
+        fetchedAt: fetchedAt,
+        groups: [
+          AgyQuotaGroup(
+            name: 'Gemini Models',
+            description:
+                'Models within this group: Gemini 4 Neon, Orchestrator (Neon)',
+            buckets: [
+              AgyQuotaBucket(
+                id: 'gemini-5h',
+                window: '5h',
+                name: 'Five Hour Limit Remaining',
+                remainingFraction: 0.68,
+                resetTime: reset5h,
+              ),
+              AgyQuotaBucket(
+                id: 'gemini-weekly',
+                window: 'weekly',
+                name: 'Weekly Limit Remaining',
+                remainingFraction: 0.65,
+                resetTime: resetWeekly,
+              ),
+            ],
+          ),
+          const AgyQuotaGroup(
+            name: 'Claude and GPT models',
+            description: 'Models within this group: Claude Opus 5.5',
+            buckets: [
+              AgyQuotaBucket(
+                id: '3p-5h',
+                window: '5h',
+                name: 'Five Hour Limit Remaining',
+                remainingFraction: 1.0,
+              ),
+            ],
+          ),
+        ],
+      ),
+      updates: updates,
+    );
+    final quota = LinkQuota(
+      providers: providers,
+      codex: _Accounts(),
+      agy: () => runtime,
+      agyUpdates: updates.stream,
+    );
+    var notifications = 0;
+    quota.changes.addListener(() => notifications++);
+
+    final geminiSession = _Session(modelRef('agy', 'gemini-4-neon'));
+    await quota.refresh(geminiSession);
+    await pumpEventQueue();
+    expect(runtime.quotaCalls, [true]);
+    expect(notifications, greaterThanOrEqualTo(1));
+
+    final gemini = quota.of(geminiSession)!;
+    expect(gemini['provider'], 'Antigravity');
+    expect(gemini['accounts'], [
+      {
+        'name': 'al***th@gmail.com',
+        'at': fetchedAt.millisecondsSinceEpoch,
+        'windows': [
+          {
+            'minutes': 300,
+            'name': 'Gemini',
+            'left': 68,
+            'resets': reset5h.millisecondsSinceEpoch,
+          },
+          {
+            'minutes': 10080,
+            'name': 'Gemini',
+            'left': 65,
+            'resets': resetWeekly.millisecondsSinceEpoch,
+          },
+        ],
+      },
+    ]);
+    expect(jsonDecode(jsonEncode(gemini)), gemini);
+
+    // Orchestrator matches Gemini via group description.
+    final orch = quota.of(
+      _Session(modelRef('agy', 'gemini-pro-orchestrator-neon')),
+    )!;
+    expect(((orch['accounts']! as List).single as Map)['windows'], [
+      {
+        'minutes': 300,
+        'name': 'Gemini',
+        'left': 68,
+        'resets': reset5h.millisecondsSinceEpoch,
+      },
+      {
+        'minutes': 10080,
+        'name': 'Gemini',
+        'left': 65,
+        'resets': resetWeekly.millisecondsSinceEpoch,
+      },
+    ]);
+
+    // Claude & GPT model receives its own pool without epoch-0 resets.
+    final claude = quota.of(_Session(modelRef('agy', 'claude-opus-5-5')))!;
+    expect(((claude['accounts']! as List).single as Map)['windows'], [
+      {'minutes': 300, 'name': 'Claude & GPT', 'left': 100},
+    ]);
+  });
+}
+
+class _FakeAgyRuntime implements AgyRuntime {
+  _FakeAgyRuntime({
+    required this.account,
+    required this.nextQuota,
+    required this.updates,
+  });
+
+  final String? account;
+  final AgyQuota nextQuota;
+  final StreamController<AgyQuota?> updates;
+  final List<bool> quotaCalls = [];
+  AgyQuota? _cached;
+
+  @override
+  String? get signedInAccount => account;
+
+  @override
+  AgyQuota? get cachedQuota => _cached;
+
+  @override
+  Future<AgyQuota> quota({bool refresh = false}) async {
+    quotaCalls.add(refresh);
+    _cached = nextQuota;
+    updates.add(nextQuota);
+    return nextQuota;
+  }
+
+  @override
+  Future<String?> version() async => '1.5.23';
+
+  @override
+  Future<String> latestVersion() async => '1.5.23';
+
+  @override
+  Future<void> install({void Function(double progress)? onProgress}) async {}
+
+  @override
+  Future<AcpTransport> start(String cwd) => throw UnimplementedError();
+
+  @override
+  void warm() {}
+
+  @override
+  Future<List<AgyModel>> models({bool refresh = false}) async => const [];
+
+  @override
+  List<AgyModel>? get cachedModels => null;
+
+  @override
+  Future<void> signIn({Future<void>? cancel}) async {}
+
+  @override
+  Future<void> signOut() async {}
+
+  @override
+  Future<void> deleteSession(String sessionId) async {}
+
+  @override
+  Future<void> stopAll() async {}
 }
