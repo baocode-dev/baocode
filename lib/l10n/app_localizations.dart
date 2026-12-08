@@ -7412,6 +7412,24 @@ abstract class AppLocalizations {
   /// **'Initialize Repository'**
   String get scmInitializeRepository;
 
+  /// No description provided for @scmRefusedOwnership.
+  ///
+  /// In en, this message translates to:
+  /// **'The folder currently open has a Git repository that Git refuses to read: its .git folder is owned by another user. This happens after reinstalling the system, switching accounts, or restoring from a backup. Git refuses such repositories for security (CVE-2022-24765).'**
+  String get scmRefusedOwnership;
+
+  /// No description provided for @scmMarkSafe.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark Repository as Safe'**
+  String get scmMarkSafe;
+
+  /// No description provided for @scmGitUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Source Control needs Git, and Git could not be run.'**
+  String get scmGitUnavailable;
+
   /// No description provided for @scmChanges.
   ///
   /// In en, this message translates to:

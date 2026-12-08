@@ -38,6 +38,48 @@ void main() {
     await file.writeAsString(text);
   }
 
+  /// A runner answering by [answer], its commands kept in [calls].
+  IdeGitRunner answering(
+    List<List<String>> calls,
+    IdeGitOutput Function(List<String> arguments) answer,
+  ) =>
+      (
+        arguments, {
+        required workingDirectory,
+        limit,
+        stdin,
+        environment,
+      }) async {
+        calls.add(arguments);
+        return answer(arguments);
+      };
+
+  /// Gives the repository's `.git` to SYSTEM, as a reinstall, an account
+  /// switch or a restore does; false where that cannot be done here (not
+  /// Windows, or no administrator rights). The owner goes back before
+  /// tearDown deletes the folder: a `.git` of another user's cannot be.
+  Future<bool> giveGitFolderToSystem() async {
+    if (!Platform.isWindows) return false;
+    final owned = await Process.run('icacls', [
+      p.join(root, '.git'),
+      '/setowner',
+      'NT AUTHORITY\\SYSTEM',
+    ]);
+    if (owned.exitCode != 0) return false;
+    final user = Platform.environment['USERNAME'] ?? '';
+    if (user.isNotEmpty) {
+      addTearDown(
+        () => Process.run('icacls', [
+          p.join(root, '.git'),
+          '/setowner',
+          user,
+          '/T',
+        ]),
+      );
+    }
+    return true;
+  }
+
   setUp(() async {
     temp = await Directory.systemTemp.createTemp('baocode_git_');
     root = p.normalize((await temp.resolveSymbolicLinks()));
@@ -210,6 +252,155 @@ void main() {
     final service = IdeGitService(outside.path);
     expect(await service.status(), isNull);
   }, skip: hasGit ? false : 'Git is not installed');
+
+  test(
+    'a .git another user owns is refused, and marking it safe reads it',
+    () async {
+      // The real thing, as it happens after a reinstall, an account switch
+      // or a restore.
+      if (!await giveGitFolderToSystem()) {
+        markTestSkipped('Changes the .git owner through icacls.');
+        return;
+      }
+
+      // Git is the machine's own; its global configuration is this test's,
+      // a file by the repository, so marking safe writes none of the
+      // user's and the entry goes away with the folder.
+      final config = p.join(temp.path, 'gitconfig');
+      final service = IdeGitService(
+        root,
+        runner:
+            (
+              arguments, {
+              required workingDirectory,
+              limit,
+              stdin,
+              environment,
+            }) => runGit(
+              arguments,
+              workingDirectory: workingDirectory,
+              limit: limit,
+              stdin: stdin,
+              environment: {...?environment, 'GIT_CONFIG_GLOBAL': config},
+            ),
+      );
+      final refusal = await service.repositoryRoot().then<Object?>(
+        (_) => null,
+        onError: (Object error) => error,
+      );
+      expect(refusal, isA<IdeGitDubiousOwnershipException>());
+      // Every read of the repository says so, not that there is none.
+      await expectLater(
+        service.status(),
+        throwsA(isA<IdeGitDubiousOwnershipException>()),
+      );
+
+      final safe = (refusal! as IdeGitDubiousOwnershipException).root;
+      await service.markSafe(safe);
+
+      expect(await service.repositoryRoot(), root);
+      expect((await service.status())!.head.branch, 'main');
+    },
+    skip: hasGit ? false : 'Git is not installed',
+  );
+
+  test('a repository Git refuses to read is told apart from no repository, '
+      'whatever language Git says it in', () async {
+    // The same exit code as no repository; Git translates the message on
+    // some systems, so it is not read. With the check off (the `-c`
+    // `safe.directory=*` probe), the same command succeeds: that is the
+    // difference.
+    final calls = <List<String>>[];
+    final service = IdeGitService(
+      root,
+      runner: answering(
+        calls,
+        (arguments) => arguments.first == '-c'
+            ? IdeGitOutput(0, '$root\n')
+            : const IdeGitOutput(128, '', 'fatal: 在仓库处检测到可疑的所有权\n'),
+      ),
+    );
+    await expectLater(
+      service.repositoryRoot(),
+      throwsA(
+        isA<IdeGitDubiousOwnershipException>().having(
+          (error) => error.root,
+          'root',
+          root,
+        ),
+      ),
+    );
+    expect(calls, [
+      ['rev-parse', '--show-toplevel'],
+      ['-c', 'safe.directory=*', 'rev-parse', '--show-toplevel'],
+    ]);
+  });
+
+  test('a folder that is no repository is no repository, even with the check '
+      'off', () async {
+    final service = IdeGitService(
+      root,
+      runner: answering(
+        [],
+        (_) => const IdeGitOutput(128, '', 'fatal: not a git repository'),
+      ),
+    );
+    expect(await service.repositoryRoot(), isNull);
+    expect(await service.status(), isNull);
+  });
+
+  test('a bare repository is no working tree, not a refusal', () async {
+    // `--show-toplevel` fails in a bare repository too; the probe must not
+    // take that failure for a refusal.
+    final bare = await Directory.systemTemp.createTemp('baocode_bare_');
+    addTearDown(() => bare.delete(recursive: true));
+    await git(['init', '-q', '--bare', bare.path]);
+    final service = IdeGitService(bare.path);
+    expect(await service.repositoryRoot(), isNull);
+  }, skip: hasGit ? false : 'Git is not installed');
+
+  test(
+    "marking it safe adds the entry once, other users' settings kept",
+    () async {
+      final entries = <String>['D:/someone/else'];
+      final calls = <List<String>>[];
+      final service = IdeGitService(
+        root,
+        runner: answering(calls, (arguments) {
+          if (arguments case [
+            'config',
+            '--global',
+            '--get-all',
+            'safe.directory',
+          ]) {
+            return IdeGitOutput(0, '${entries.join('\n')}\n');
+          }
+          if (arguments case [
+            'config',
+            '--global',
+            '--add',
+            'safe.directory',
+            final path,
+          ]) {
+            entries.add(path);
+          }
+          return const IdeGitOutput(0, '');
+        }),
+      );
+      await service.markSafe('D:/project');
+      expect(calls.last, [
+        'config',
+        '--global',
+        '--add',
+        'safe.directory',
+        'D:/project',
+      ]);
+      expect(entries, ['D:/someone/else', 'D:/project']);
+      // Already there: nothing added again.
+      await service.markSafe('D:/project');
+      expect(calls.where((call) => call.contains('--add')), hasLength(1));
+    },
+  );
 
   test('the repository commits everything, untracked files included', () async {
     final repository = IdeGitRepository(

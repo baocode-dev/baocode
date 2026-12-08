@@ -1686,12 +1686,22 @@ class IdeGitCommitPanelState extends State<IdeGitCommitPanel>
     await _run(() => git.continueOperation(abort: true));
   }
 
-  /// Not a repository: why, and Initialize Repository where Git is there.
+  /// Not a repository: why, and Initialize Repository (or, for one Git
+  /// refuses to read, Mark Repository as Safe) where Git is there.
   Widget _welcome(IdeGitRepository git) {
     final l10n = context.l10n;
-    if (git.error case final IdeGitException error
-        when error.message.startsWith('Git is')) {
-      return _Welcome('${l10n.scmInstallGit}\n\n${error.message}');
+    if (git.error case final IdeGitUnavailableException error) {
+      final why = error.notInstalled
+          ? l10n.scmInstallGit
+          : l10n.scmGitUnavailable;
+      return _Welcome('$why\n\n${error.message}');
+    }
+    if (git.ownershipRefusal case final refusal?) {
+      return _Welcome(
+        l10n.scmRefusedOwnership,
+        button: l10n.scmMarkSafe,
+        onPressed: () => unawaited(_run(() => git.markSafe(refusal))),
+      );
     }
     return _Welcome(
       l10n.scmNoRepository,

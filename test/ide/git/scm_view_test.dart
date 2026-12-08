@@ -11,6 +11,7 @@ import 'package:baocode/ide/ide_input.dart';
 import 'package:baocode/ide/ide_explorer.dart';
 import 'package:baocode/ide/ide_list.dart';
 import 'package:baocode/ide/ide_modern_ui.dart';
+import 'package:path/path.dart' as p;
 
 import '../workbench/fake_files.dart';
 import 'fake_git.dart';
@@ -80,6 +81,27 @@ void main() {
     expect(find.text('No source control providers registered.'), findsOne);
   });
 
+  testWidgets('Git not installed says to install it, not to initialize', (
+    tester,
+  ) async {
+    git.gitUnavailable = true;
+    await pumpScm(tester);
+    expect(find.textContaining('Install Git'), findsWidgets);
+    expect(find.text('Initialize Repository'), findsNothing);
+  });
+
+  testWidgets('a timeout says Git could not run, not to install it', (
+    tester,
+  ) async {
+    // Not installed is not the same as not answering: the second one
+    // installing Git would not fix.
+    git.gitUnavailable = true;
+    git.gitUnavailableNotInstalled = false;
+    await pumpScm(tester);
+    expect(find.textContaining('Git could not be run'), findsOneWidget);
+    expect(find.textContaining('Install Git'), findsNothing);
+  });
+
   testWidgets('a folder without a repository can be initialized', (
     tester,
   ) async {
@@ -93,6 +115,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(git.callsTo('init'), hasLength(1));
     expect(find.text('Changes'), findsWidgets);
+    expect(find.text('Local Changes (3)'), findsOneWidget);
+  });
+
+  testWidgets('a repository Git refuses to read says why, and Mark Repository '
+      'as Safe opens it', (tester) async {
+    git.refusedOwnership = true;
+    await pumpScm(tester);
+    // Not the welcome of a folder without one: the reason, and the way to
+    // recover, adding safe.directory rather than initializing.
+    expect(find.textContaining('refuses to read'), findsOneWidget);
+    expect(find.text('Initialize Repository'), findsNothing);
+    await tester.tap(find.text('Mark Repository as Safe'));
+    await tester.pumpAndSettle();
+    expect(git.callsTo('init'), isEmpty);
+    expect(git.safeDirectories, [p.normalize(git.root)]);
     expect(find.text('Local Changes (3)'), findsOneWidget);
   });
 
