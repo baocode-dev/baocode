@@ -1,0 +1,27 @@
+{
+  "kind": "real-native-antigravity-smoke",
+  "cliVersion": "1.5.25",
+  "workspace": "isolated temporary workspace with two read-only fixture files",
+  "coordinatorModel": "gemini-4-neon-low",
+  "workerModel": "claude-sonnet-5-5-low",
+  "distinctWorkerConversations": 3,
+  "reusedWorker": "one-reader",
+  "completedRounds": 2,
+  "helper": {
+    "name": "context-checker",
+    "parent": "one-reader",
+    "fork": "coordinator",
+    "appliedModel": "claude-sonnet-5-5-low",
+    "mode": null,
+    "effort": null
+  },
+  "nativeForkArgumentObserved": true,
+  "forkToolCaller": "one-reader",
+  "boardPosts": 10,
+  "snapshots": 40,
+  "loadedTranscriptCacheReadTokens": 443314,
+  "cacheCaveat": "Loaded transcripts can include forked history. This figure proves native cache-read reporting; it is not a de-duplicated billable total or savings measurement.",
+  "durationSeconds": 144,
+  "result": "passed",
+  "sourceLog": "final-native-test.log"
+}

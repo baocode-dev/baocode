@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart' show sha256;
+
 import 'acp_to_claude.dart' show normalizeAcpPath;
 
 /// Lifecycle state of a member in an Antigravity native swarm.
@@ -79,7 +81,13 @@ class SwarmMember {
     required this.role,
     required this.status,
     this.model,
+    this.appliedModel,
+    this.desiredModel,
     this.workspaceMode = 'inherit',
+    this.parent,
+    this.fork,
+    this.mode,
+    this.effort,
     this.channels = const [],
     this.wakeMode,
     this.waitSince = 0,
@@ -101,8 +109,25 @@ class SwarmMember {
   final String conversationId;
   final SwarmMemberRole role;
   final SwarmMemberStatus status;
+
+  /// Effective model as reported by the native roster. Never inferred from a
+  /// requested model: [appliedModel] and [desiredModel] are kept separate.
   final String? model;
+
+  /// Model the native roster reports as actually running on the worker.
+  final String? appliedModel;
+
+  /// Model the native roster reports as requested, which may not be applied.
+  final String? desiredModel;
+
   final String workspaceMode;
+
+  /// Real hierarchy fields, present only when the roster reports them.
+  final String? parent;
+  final String? fork;
+  final String? mode;
+  final String? effort;
+
   final List<String> channels;
   final String? wakeMode;
   final int waitSince;
@@ -128,7 +153,13 @@ class SwarmMember {
     'role': role.name,
     'status': status.name,
     if (model != null) 'model': model,
+    if (appliedModel != null) 'appliedModel': appliedModel,
+    if (desiredModel != null) 'desiredModel': desiredModel,
     'workspaceMode': workspaceMode,
+    if (parent != null) 'parent': parent,
+    if (fork != null) 'fork': fork,
+    if (mode != null) 'mode': mode,
+    if (effort != null) 'effort': effort,
     if (channels.isNotEmpty) 'channels': channels,
     if (wakeMode != null) 'wakeMode': wakeMode,
     'waitSince': waitSince,
@@ -154,7 +185,13 @@ class SwarmMember {
       role: SwarmMemberRole.parse(json['role'] as String?, name),
       status: SwarmMemberStatus.parse(json['status'] as String?),
       model: json['model'] as String?,
+      appliedModel: json['appliedModel'] as String?,
+      desiredModel: json['desiredModel'] as String?,
       workspaceMode: json['workspaceMode'] as String? ?? 'inherit',
+      parent: json['parent'] as String?,
+      fork: json['fork'] as String?,
+      mode: json['mode'] as String?,
+      effort: json['effort'] as String?,
       channels: [for (final c in json['channels'] as List? ?? const []) '$c'],
       wakeMode: json['wakeMode'] as String?,
       waitSince: (json['waitSince'] as num?)?.toInt() ?? 0,
@@ -541,6 +578,7 @@ class WorkerUsageEntry {
     this.cacheWriteTokens = 0,
     this.outputTokens = 0,
     this.reasoningTokens = 0,
+    this.fingerprint,
   });
 
   final int stepIndex;
@@ -551,6 +589,10 @@ class WorkerUsageEntry {
   final int cacheWriteTokens;
   final int outputTokens;
   final int reasoningTokens;
+
+  /// Exact native-line fingerprint used only to detect calls inherited from a
+  /// fork source conversation. Null for legacy callers/tests.
+  final String? fingerprint;
 
   int get totalTokens =>
       inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens;
@@ -707,6 +749,38 @@ class SwarmSnapshot {
 
   SwarmMember? memberNamed(String name) =>
       members.where((m) => m.name == name).firstOrNull;
+
+  /// The named parent of [member], from a real roster `parent` field only.
+  /// `fork` is a context source, not a spawning parent. Returns null for
+  /// unknown names, self-parents and [visited] names.
+  SwarmMember? parentOf(SwarmMember member, {Set<String> visited = const {}}) {
+    final name = member.parent;
+    if (name == null || name.isEmpty || name == member.name) return null;
+    if (visited.contains(name)) return null;
+    return memberNamed(name);
+  }
+
+  /// Depth from a root, using only roster-reported `parent` fields.
+  /// A cycle or unknown parent stops the walk instead of recursing forever.
+  int memberDepth(SwarmMember member) {
+    var depth = 0;
+    final seen = {member.name};
+    var current = member;
+    while (depth < members.length) {
+      final parent = parentOf(current, visited: seen);
+      if (parent == null) break;
+      depth++;
+      if (!seen.add(parent.name)) break;
+      current = parent;
+    }
+    return depth;
+  }
+
+  /// Child members of [name], according to roster-reported parentage only.
+  List<SwarmMember> childrenOf(String name) => [
+    for (final member in members)
+      if (member.parent == name) member,
+  ];
 
   /// Recomputes edges for posts up to [maxSeq] (for interactive graph replay).
   List<SwarmEdge> edgesUpTo(int maxSeq, {bool expandAll = false}) =>
@@ -897,6 +971,7 @@ List<SwarmEdge> computeSwarmEdges(
 /// Summary extracted from a member's `transcript.jsonl`.
 class MemberTranscriptSummary {
   const MemberTranscriptSummary({
+    this.forkCalls = const {},
     this.stepsCount = 0,
     this.isWorking = false,
     this.hasTranscript = false,
@@ -919,6 +994,13 @@ class MemberTranscriptSummary {
   final String? failure;
   final bool failureIsQuota;
   final int totalTokens;
+
+  /// Latest native `swarm` add-with-fork call per added member in this
+  /// transcript. The watcher indexes these once in its incremental pass and
+  /// resolves them against `added_by` when building the snapshot; forked
+  /// transcripts may contain inherited source history.
+  final SwarmForkEvidence forkCalls;
+
   final List<SwarmWorkerStep> steps;
 }
 
@@ -930,6 +1012,15 @@ class MemberTranscriptSummary {
 class WorkerTranscriptAccumulator {
   static const int maxRecentSteps = 120;
   static const int _compactThreshold = maxRecentSteps * 2;
+
+  /// Latest verified structured fork call per added member in this transcript.
+  /// Populated once during the single incremental pass from native planner
+  /// tool arguments, never from board text or tool output.
+  final SwarmForkEvidence _forkCalls = {};
+
+  /// Increments only when a committed usage line is ingested. The watcher
+  /// caches inherited fingerprints until this revision changes.
+  int usageRevision = 0;
 
   final List<SwarmWorkerStep> _steps = [];
   final List<int> _pendingTools = [];
@@ -953,6 +1044,8 @@ class WorkerTranscriptAccumulator {
   String? _lastPlannerActivity;
 
   void reset() {
+    _forkCalls.clear();
+    usageRevision = 0;
     _steps.clear();
     _pendingTools.clear();
     _usageEntries.clear();
@@ -994,6 +1087,34 @@ class WorkerTranscriptAccumulator {
   void _ingestMap(Map<String, Object?> map) {
     final type = '${map['type'] ?? ''}';
     final status = '${map['status'] ?? ''}';
+    // A successful `swarm` add with `fork` is the only accepted proof of a
+    // native fork. A failed call may still spawn a worker, so it is not used
+    // as provenance; roster `added_by` remains the hierarchy authority.
+    if (type == 'PLANNER_RESPONSE' && status != 'ERROR') {
+      for (final call in map['tool_calls'] as List? ?? const []) {
+        if (call is! Map) continue;
+        final c = call.cast<String, Object?>();
+        if ('${c['name'] ?? ''}' != 'swarm') continue;
+        final args = c['args'] is Map
+            ? (c['args'] as Map).cast<String, Object?>()
+            : const <String, Object?>{};
+        if (_unquoteArg(args['action']).toLowerCase() != 'add') continue;
+        final name = _unquoteArg(args['name']);
+        final fork = _unquoteArg(args['fork']);
+        if (name.isEmpty || fork.isEmpty || name == fork) continue;
+        final step = (map['step_index'] as num?)?.toInt() ?? _totalStepsAdded;
+        final existing = _forkCalls[name];
+        if (existing == null || step >= existing.stepIndex) {
+          _forkCalls[name] = SwarmForkCall(
+            caller: '',
+            target: name,
+            fork: fork,
+            stepIndex: step,
+            time: map['created_at'] as String?,
+          );
+        }
+      }
+    }
     _hasLastStep = true;
     _lastType = type;
     _lastStatus = status;
@@ -1043,6 +1164,32 @@ class WorkerTranscriptAccumulator {
         (map['thought_tokens'] as num?)?.toInt() ??
         0;
 
+    // Exact fingerprint of the native line for inherited-prefix detection.
+    // `idx` is part of the source transcript's own line identity; it is not
+    // compared with a different conversation's step index.
+    // Keep a fixed-size identity, not every historical tool argument payload.
+    // Large write_file content must not stay alive in the usage ledger index.
+    final fingerprint = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode([
+              idx,
+              map['source'],
+              type,
+              status,
+              time,
+              model,
+              inputTokens,
+              cacheReadTokens,
+              cacheWriteTokens,
+              outputTokens,
+              reasoningTokens,
+              map['tool_calls'],
+            ]),
+          ),
+        )
+        .toString();
+
     switch (type) {
       case 'PLANNER_RESPONSE':
         _pendingTools.clear();
@@ -1060,8 +1207,10 @@ class WorkerTranscriptAccumulator {
               cacheWriteTokens: cacheWriteTokens,
               outputTokens: outputTokens,
               reasoningTokens: reasoningTokens,
+              fingerprint: fingerprint,
             ),
           );
+          usageRevision++;
         }
         final thinking = (map['thinking'] as String?)?.trim() ?? '';
         if (thinking.isNotEmpty) {
@@ -1175,6 +1324,8 @@ class WorkerTranscriptAccumulator {
       .._hasLastPlanner = _hasLastPlanner
       .._lastPlannerCalledWait = _lastPlannerCalledWait
       .._lastPlannerActivity = _lastPlannerActivity;
+    copy._forkCalls.addAll(_forkCalls);
+    copy.usageRevision = usageRevision;
     copy._steps.addAll(_steps);
     copy._pendingTools.addAll(_pendingTools);
     copy._usageEntries.addAll(_usageEntries);
@@ -1216,6 +1367,7 @@ class WorkerTranscriptAccumulator {
         : List<SwarmWorkerStep>.unmodifiable(_steps);
 
     return MemberTranscriptSummary(
+      forkCalls: _forkCalls,
       stepsCount: _plannerSteps,
       isWorking: working,
       hasTranscript: true,
@@ -1622,6 +1774,163 @@ class SwarmBoardAccumulator {
       });
 }
 
+/// One successful native `swarm{action:"add"}` call observed in a worker
+/// transcript, used only as verified fork provenance.
+class SwarmForkCall {
+  const SwarmForkCall({
+    required this.caller,
+    required this.target,
+    required this.fork,
+    required this.stepIndex,
+    this.time,
+  });
+
+  /// Roster name whose transcript contains the structured call.
+  final String caller;
+
+  /// `args.name`: the member added by the call.
+  final String target;
+
+  /// `args.fork`: the context source named by the call, never a parent.
+  final String fork;
+
+  /// Source transcript step index of the call, for deterministic latest-wins
+  /// updates and for bounding the inherited usage prefix.
+  final int stepIndex;
+
+  /// `created_at` on the source transcript line that issued the structured
+  /// fork add. Required to exclude inherited calls without hiding calls the
+  /// forked worker actually made after creation.
+  final String? time;
+
+  Map<String, Object?> toJson() => {
+    'caller': caller,
+    'target': target,
+    'fork': fork,
+    'stepIndex': stepIndex,
+    if (time != null) 'time': time,
+  };
+}
+
+/// Verified native fork calls indexed by added member name.
+///
+/// Only structured `tool_calls` on `PLANNER_RESPONSE` lines are considered;
+/// board text and plain tool output are never parsed as fork evidence.
+typedef SwarmForkEvidence = Map<String, SwarmForkCall>;
+
+/// Extracts verified native `swarm` add-with-fork calls from one transcript
+/// line. Returns null for inherited history or non-add calls.
+SwarmForkCall? parseSwarmForkCall(String line, String caller) {
+  if (caller.isEmpty || !line.contains('"swarm"')) return null;
+  try {
+    final decoded = jsonDecode(line);
+    if (decoded is! Map) return null;
+    final map = decoded.cast<String, Object?>();
+    // Native completion lines are GENERIC; only planner tool calls carry the
+    // structured arguments of an actually issued swarm command.
+    if (map['type'] != 'PLANNER_RESPONSE' || map['status'] == 'ERROR') {
+      return null;
+    }
+    final calls = map['tool_calls'] as List? ?? const [];
+    final stepIndex = (map['step_index'] as num?)?.toInt() ?? 0;
+    for (final call in calls) {
+      if (call is! Map) continue;
+      final c = call.cast<String, Object?>();
+      if ('${c['name'] ?? ''}' != 'swarm') continue;
+      final args = c['args'] is Map
+          ? (c['args'] as Map).cast<String, Object?>()
+          : const <String, Object?>{};
+      if (_unquoteArg(args['action']).toLowerCase() != 'add') continue;
+      final target = _unquoteArg(args['name']);
+      final fork = _unquoteArg(args['fork']);
+      if (target.isEmpty || fork.isEmpty || target == fork) continue;
+      return SwarmForkCall(
+        caller: caller,
+        target: target,
+        fork: fork,
+        stepIndex: stepIndex,
+        time: map['created_at'] as String?,
+      );
+    }
+  } on FormatException {
+    // Partial trailing line while being written.
+  }
+  return null;
+}
+
+/// Finalizes fork provenance from verified native calls. A call counts only
+/// when its caller is the member the roster reports as `added_by` and its
+/// target is a current roster member; `fork` never creates a parent edge and
+/// never changes model attribution. Roster-reported fork fields win.
+void applyVerifiedForkEvidence({
+  required List<SwarmMember> members,
+  required Map<String, Object?> rawRoster,
+  required SwarmForkEvidence evidence,
+}) {
+  for (var i = 0; i < members.length; i++) {
+    final member = members[i];
+    // Roster-reported fork fields are authoritative; native tool evidence
+    // only fills a missing field.
+    if (member.fork != null && member.fork!.isNotEmpty) continue;
+    final raw = rawRoster[member.name];
+    if (raw is! Map) continue;
+    final addedBy =
+        (raw['added_by'] ??
+                raw['parent'] ??
+                raw['parent_name'] ??
+                raw['parentName'])
+            as String?;
+    // Do not resolve an inherited call in a forked transcript: only a call
+    // in the transcript of the roster-reported adder can prove this member's
+    // native fork.
+    SwarmForkCall? call;
+    for (final candidate in evidence.values) {
+      if (candidate.target != member.name || candidate.caller != addedBy) {
+        continue;
+      }
+      if (call == null || candidate.stepIndex >= call.stepIndex) {
+        call = candidate;
+      }
+    }
+    if (call == null ||
+        addedBy == null ||
+        addedBy.isEmpty ||
+        !rawRoster.containsKey(call.target) ||
+        !rawRoster.containsKey(call.fork)) {
+      continue;
+    }
+    members[i] = SwarmMember(
+      name: member.name,
+      conversationId: member.conversationId,
+      role: member.role,
+      status: member.status,
+      model: member.model,
+      appliedModel: member.appliedModel,
+      desiredModel: member.desiredModel,
+      workspaceMode: member.workspaceMode,
+      parent: member.parent,
+      fork: call.fork,
+      mode: member.mode,
+      effort: member.effort,
+      channels: member.channels,
+      wakeMode: member.wakeMode,
+      waitSince: member.waitSince,
+      lastReadSeq: member.lastReadSeq,
+      postsCount: member.postsCount,
+      unreadCount: member.unreadCount,
+      stepsCount: member.stepsCount,
+      currentActivity: member.currentActivity,
+      lastPostSeq: member.lastPostSeq,
+      lastPostTime: member.lastPostTime,
+      failure: member.failure,
+      failureIsQuota: member.failureIsQuota,
+      brief: member.brief,
+      totalTokens: member.totalTokens,
+      steps: member.steps,
+    );
+  }
+}
+
 /// Builds a [SwarmSnapshot] from already-parsed components (used by
 /// [SwarmWatcher] to avoid re-decoding unchanged files).
 SwarmSnapshot buildSwarmSnapshotFromParsed({
@@ -1635,6 +1944,7 @@ SwarmSnapshot buildSwarmSnapshotFromParsed({
   Map<String, MemberTranscriptSummary> transcripts = const {},
   Set<String> stoppedMembers = const {},
   bool allowUnwrittenWorking = true,
+  SwarmForkEvidence forkEvidence = const {},
 }) {
   final messages = List<SwarmMessage>.unmodifiable(board.messages);
   final headSeq = messages.isEmpty ? 0 : messages.last.seq;
@@ -1676,8 +1986,9 @@ SwarmSnapshot buildSwarmSnapshotFromParsed({
     }
     final lastRead = (m['last_read_seq'] as num?)?.toInt() ?? 0;
     final unread = killed ? 0 : (headSeq - lastRead).clamp(0, headSeq);
-    final model =
-        (m['applied_model'] ?? m['model'] ?? m['desired_model']) as String?;
+    final appliedModel = (m['applied_model'] ?? m['appliedModel']) as String?;
+    final desiredModel = (m['desired_model'] ?? m['desiredModel']) as String?;
+    final model = (appliedModel ?? m['model'] ?? m['current_model']) as String?;
     members.add(
       SwarmMember(
         name: key,
@@ -1685,7 +1996,19 @@ SwarmSnapshot buildSwarmSnapshotFromParsed({
         role: role,
         status: status,
         model: model,
+        appliedModel: appliedModel,
+        desiredModel: desiredModel,
         workspaceMode: m['workspace_mode'] as String? ?? 'inherit',
+        // Only real roster fields: mentions are communication, not parentage.
+        parent:
+            (m['added_by'] ??
+                    m['parent'] ??
+                    m['parent_name'] ??
+                    m['parentName'])
+                as String?,
+        fork: (m['fork'] ?? m['forked_from'] ?? m['forkedFrom']) as String?,
+        mode: (m['mode'] ?? m['permission_mode']) as String?,
+        effort: (m['effort'] ?? m['thought_level']) as String?,
         channels: [for (final c in m['channels'] as List? ?? const []) '$c'],
         wakeMode: m['wake_mode'] as String?,
         waitSince: (m['wait_since'] as num?)?.toInt() ?? 0,
@@ -1724,6 +2047,14 @@ SwarmSnapshot buildSwarmSnapshotFromParsed({
     return a.name.compareTo(b.name);
   });
 
+  if (forkEvidence.isNotEmpty) {
+    applyVerifiedForkEvidence(
+      members: members,
+      rawRoster: rawRoster,
+      evidence: forkEvidence,
+    );
+  }
+
   return SwarmSnapshot(
     swarmId: swarmId,
     title: title.isEmpty ? (plan?.goalTitle ?? 'Swarm') : title,
@@ -1751,6 +2082,7 @@ SwarmSnapshot? buildSwarmSnapshot({
   Map<String, MemberTranscriptSummary> transcripts = const {},
   Set<String> stoppedMembers = const {},
   bool allowUnwrittenWorking = true,
+  SwarmForkEvidence forkEvidence = const {},
 }) {
   Map<String, Object?> parsedMembers;
   try {
@@ -1800,5 +2132,6 @@ SwarmSnapshot? buildSwarmSnapshot({
     transcripts: transcripts,
     stoppedMembers: stoppedMembers,
     allowUnwrittenWorking: allowUnwrittenWorking,
+    forkEvidence: forkEvidence,
   );
 }

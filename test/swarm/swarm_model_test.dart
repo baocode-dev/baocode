@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_remote/acp.dart' as acp;
+import 'package:bao_remote/acp.dart' show AcpProcessTransport;
 import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/kernel/antigravity/agy_runtime.dart' show AgyRuntime;
 import 'package:baocode/chat/composer/composer_embeds.dart';
 import 'package:baocode/chat/composer/composer_mock_data.dart';
 import 'package:baocode/kernel/antigravity/acp_to_claude.dart';
-import 'package:baocode/kernel/antigravity/agy_runtime_io.dart';
 import 'package:baocode/kernel/antigravity/agy_transport_io.dart';
+import 'package:baocode/kernel/acp/acp_connection.dart' show AcpTransport;
 import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/kernel_types.dart';
@@ -20,6 +22,29 @@ import 'package:path/path.dart' as p;
 
 void main() {
   group('SwarmModel & parsers', () {
+    test('usage fingerprints do not retain large tool payloads', () {
+      final accumulator = acp.WorkerTranscriptAccumulator();
+      accumulator.addLine(
+        jsonEncode({
+          'step_index': 1,
+          'source': 'MODEL',
+          'type': 'PLANNER_RESPONSE',
+          'status': 'DONE',
+          'created_at': '2026-12-08T10:00:00Z',
+          'input_tokens': 100,
+          'output_tokens': 12,
+          'tool_calls': [
+            {
+              'name': 'write_file',
+              'args': {'Content': 'x' * 100000},
+            },
+          ],
+        }),
+      );
+      final fingerprint = accumulator.usageEntries.single.fingerprint!;
+      expect(fingerprint, matches(RegExp(r'^[0-9a-f]{64}$')));
+      expect(fingerprint, isNot(contains('Content')));
+    });
     test('parses mentions, numbered shard groups, @all, and @#channel', () {
       final roster = {'coordinator', 'fix-1', 'fix-2', 'verifier'};
       final r = parseMentions(
@@ -166,6 +191,280 @@ void main() {
       expect(roundTrip.members.length, snap.members.length);
       expect(roundTrip.edges.length, snap.edges.length);
       expect(roundTrip.plan?.threads.first.title, 'Parser core');
+    });
+
+    test('keeps real fork/mode/model metadata and ancestry cycle guards', () {
+      final membersJson = jsonEncode({
+        'members': {
+          'coordinator': {
+            'conversation_id': 'c0',
+            'role': 'coordinator',
+            'wake_mode': 'mentions',
+          },
+          'reader': {
+            'conversation_id': 'c1',
+            'role': 'worker',
+            'wake_mode': 'mentions',
+            'applied_model': 'flash-applied',
+            'desired_model': 'flash-requested',
+            'mode': 'plan',
+            'effort': 'low',
+            'channels': ['docs'],
+          },
+          'reviewer': {
+            'conversation_id': 'c2',
+            'role': 'worker',
+            'wake_mode': 'mentions',
+          },
+          'helper': {
+            'conversation_id': 'c5',
+            'role': 'worker',
+            'wake_mode': 'mentions',
+            'added_by': 'reviewer',
+            'fork': 'coordinator',
+            'applied_model': 'sonnet-applied',
+            'desired_model': 'sonnet-requested',
+          },
+          'desired-only': {
+            'conversation_id': 'c6',
+            'role': 'worker',
+            'wake_mode': 'mentions',
+            'desired_model': 'not-running',
+          },
+          'cycle-a': {
+            'conversation_id': 'c3',
+            'role': 'worker',
+            'wake_mode': 'mentions',
+            'parent': 'cycle-b',
+          },
+          'cycle-b': {
+            'conversation_id': 'c4',
+            'role': 'worker',
+            'wake_mode': 'mentions',
+            'parent': 'cycle-a',
+          },
+        },
+      });
+      final board = [
+        jsonEncode({
+          'seq': 1,
+          'agent': 'reader',
+          'text': '@helper please check #1',
+        }),
+      ].join('\n');
+      final snapshot = buildSwarmSnapshot(
+        swarmId: 's',
+        membersJson: membersJson,
+        boardJsonl: board,
+      );
+      expect(snapshot, isNotNull);
+      final reader = snapshot!.memberNamed('reader')!;
+      final helper = snapshot.memberNamed('helper')!;
+      expect(reader.model, 'flash-applied');
+      expect(reader.appliedModel, 'flash-applied');
+      expect(reader.desiredModel, 'flash-requested');
+      expect(reader.mode, 'plan');
+      expect(reader.effort, 'low');
+      expect(reader.channels, ['docs']);
+      expect(helper.fork, 'coordinator');
+      // Fork names a context source; only parent creates a hierarchy edge.
+      expect(helper.parent, 'reviewer');
+      expect(snapshot.parentOf(helper)?.name, 'reviewer');
+      expect(snapshot.childrenOf('reviewer').map((m) => m.name), ['helper']);
+      expect(snapshot.childrenOf('coordinator'), isEmpty);
+      expect(snapshot.memberDepth(helper), 1);
+      // A desired model alone is not evidence of an applied model.
+      expect(snapshot.memberNamed('desired-only')!.model, isNull);
+      expect(snapshot.memberNamed('desired-only')!.desiredModel, 'not-running');
+      // A cycle from real roster fields is bounded, not an infinite loop.
+      expect(snapshot.memberDepth(snapshot.memberNamed('cycle-a')!), 1);
+      // The direct parent is still real; only the walk is cut short.
+      expect(
+        snapshot.parentOf(snapshot.memberNamed('cycle-a')!)?.name,
+        'cycle-b',
+      );
+      expect(
+        snapshot.parentOf(
+          snapshot.memberNamed('cycle-b')!,
+          visited: {'cycle-a', 'cycle-b'},
+        ),
+        isNull,
+      );
+
+      final roundTrip = acp.SwarmSnapshot.fromJson(snapshot.toJson());
+      final roundTripHelper = roundTrip.memberNamed('helper')!;
+      expect(roundTripHelper.fork, 'coordinator');
+      expect(roundTripHelper.parent, 'reviewer');
+      expect(roundTripHelper.appliedModel, 'sonnet-applied');
+      expect(roundTripHelper.desiredModel, 'sonnet-requested');
+      expect(roundTrip.memberNamed('reader')!.mode, 'plan');
+    });
+
+    test(
+      'resolves real added_by hierarchy and verified native fork provenance',
+      () {
+        final line = jsonEncode({
+          'step_index': 13,
+          'type': 'PLANNER_RESPONSE',
+          'status': 'DONE',
+          'tool_calls': [
+            {
+              'name': 'swarm',
+              'args': {
+                'action': '"add"',
+                'brief': '"Confirm the goal"',
+                'fork': '"coordinator"',
+                'model': '"claude-sonnet-5-5-low"',
+                'name': '"context-checker"',
+              },
+            },
+          ],
+        });
+        final call = acp.parseSwarmForkCall(line, 'one-reader');
+        expect(call, isNotNull);
+        expect(call!.target, 'context-checker');
+        expect(call.fork, 'coordinator');
+        expect(call.caller, 'one-reader');
+
+        final acc = acp.WorkerTranscriptAccumulator()..addLine(line);
+        expect(
+          acc.buildSummary().forkCalls['context-checker']!.fork,
+          'coordinator',
+        );
+
+        final membersJson = jsonEncode({
+          'members': {
+            'coordinator': {
+              'conversation_id': 'c0',
+              'role': 'coordinator',
+              'desired_model': 'gemini-4-neon-low',
+              'applied_model': 'gemini-4-neon-low',
+              'workspace_mode': 'inherit',
+              'wake_mode': 'mentions',
+            },
+            'one-reader': {
+              'conversation_id': 'c1',
+              'role': 'worker',
+              'desired_model': 'claude-sonnet-5-5-low',
+              'applied_model': 'claude-sonnet-5-5-low',
+              'workspace_mode': 'inherit',
+              'wake_mode': 'mentions',
+            },
+            'context-checker': {
+              'conversation_id': 'c2',
+              'role': 'worker',
+              'added_by': 'one-reader',
+              'desired_model': 'claude-sonnet-5-5-low',
+              'applied_model': 'claude-sonnet-5-5-low',
+              'workspace_mode': 'inherit',
+              'wake_mode': 'mentions',
+            },
+          },
+        });
+        final snapshot = acp.buildSwarmSnapshot(
+          swarmId: 's',
+          membersJson: membersJson,
+          boardJsonl: '',
+          forkEvidence: {'context-checker': call},
+        )!;
+        final helper = snapshot.memberNamed('context-checker')!;
+        expect(helper.parent, 'one-reader');
+        expect(helper.fork, 'coordinator');
+        expect(snapshot.parentOf(helper)?.name, 'one-reader');
+        expect(snapshot.childrenOf('coordinator'), isEmpty);
+        expect(helper.desiredModel, 'claude-sonnet-5-5-low');
+        expect(helper.appliedModel, 'claude-sonnet-5-5-low');
+      },
+    );
+
+    test('ignores inherited fork calls and ambiguous text as provenance', () {
+      // A forked worker transcript inherits the source's add calls. The
+      // caller here is not the roster-added_by, so it must not overwrite the
+      // hierarchy or claim a native fork.
+      final inherited = acp.parseSwarmForkCall(
+        jsonEncode({
+          'step_index': 5,
+          'type': 'PLANNER_RESPONSE',
+          'status': 'DONE',
+          'tool_calls': [
+            {
+              'name': 'swarm',
+              'args': {
+                'action': '"add"',
+                'name': '"one-reader"',
+                'fork': '"coordinator"',
+              },
+            },
+          ],
+        }),
+        'context-checker',
+      )!;
+      final plain = acp.parseSwarmForkCall(
+        jsonEncode({
+          'type': 'GENERIC',
+          'content': 'swarm{action:"add", name:"helper", fork:"reader"}',
+        }),
+        'coordinator',
+      );
+      expect(plain, isNull);
+
+      final snapshot = acp.buildSwarmSnapshot(
+        swarmId: 's',
+        membersJson: jsonEncode({
+          'members': {
+            'coordinator': {'conversation_id': 'c0', 'role': 'coordinator'},
+            'one-reader': {
+              'conversation_id': 'c1',
+              'role': 'worker',
+              'added_by': 'coordinator',
+              'desired_model': 'wanted',
+            },
+            'context-checker': {
+              'conversation_id': 'c2',
+              'role': 'worker',
+              'added_by': 'one-reader',
+            },
+          },
+        }),
+        boardJsonl: '',
+        forkEvidence: {'one-reader': inherited},
+      )!;
+      expect(snapshot.memberNamed('one-reader')!.fork, isNull);
+      expect(snapshot.memberNamed('one-reader')!.parent, 'coordinator');
+      expect(snapshot.memberNamed('context-checker')!.fork, isNull);
+      // A desired model alone never becomes an applied/effective model.
+      expect(snapshot.memberNamed('one-reader')!.model, isNull);
+      expect(snapshot.memberNamed('one-reader')!.desiredModel, 'wanted');
+    });
+
+    test('native swarm tool inputs keep fork, channels, mode and effort', () {
+      final add = AcpToolCall('add')
+        ..merge({
+          'name': 'swarm',
+          'rawInput': {
+            'action': 'add',
+            'name': 'helper',
+            'brief': 'Verify the docs',
+            'fork': 'reader',
+            'channels': ['docs'],
+            'model': 'flash',
+            'mode': 'plan',
+            'effort': 'low',
+          },
+        });
+      final use = claudeToolUse(add);
+      expect(use.input['fork'], 'reader');
+      expect(use.input['channels'], ['docs']);
+      expect(use.input['mode'], 'plan');
+      expect(use.input['effort'], 'low');
+      expect(use.input['model'], 'flash');
+
+      final plain = AcpToolCall('plain')
+        ..merge({
+          'name': 'swarm',
+          'rawInput': {'action': 'status'},
+        });
+      expect(claudeToolUse(plain).input, {'action': 'status'});
     });
 
     test('maps Antigravity swarm ACP tools cleanly to Claude tools', () {
@@ -542,7 +841,22 @@ void main() {
         p.join(backendLogs.path, 'transcript.jsonl'),
       );
       backendTranscript.writeAsStringSync(
-        '${jsonEncode({'step_index': 1, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'created_at': '2026-12-04T08:00:05Z', 'model': 'gemini-4-carbon-medium', 'input_tokens': 2000, 'cache_read_tokens': 30000, 'output_tokens': 150, 'tool_calls': [{'name': 'read_file', 'args': {'Path': '/p/a.dart'}}]})}\n',
+        '${jsonEncode({
+          'step_index': 1,
+          'type': 'PLANNER_RESPONSE',
+          'status': 'DONE',
+          'created_at': '2026-12-04T08:00:05Z',
+          'model': 'gemini-4-carbon-medium',
+          'input_tokens': 2000,
+          'cache_read_tokens': 30000,
+          'output_tokens': 150,
+          'tool_calls': [
+            {
+              'name': 'read_file',
+              'args': {'Path': '/p/a.dart'},
+            },
+          ],
+        })}\n',
       );
 
       final summary = summarizeWorkerTranscript(
@@ -628,6 +942,405 @@ void main() {
       expect(resumedEmitted.single.usage.stepIndex, 5);
       expect(resumedEmitted.single.usage.cacheReadTokens, 33000);
     });
+
+    test('SwarmWatcher emits metadata-only changes without rescanning an unchanged transcript', () async {
+      final tmp = await Directory.systemTemp.createTemp('swarm-metadata-');
+      addTearDown(() => tmp.delete(recursive: true));
+      addTearDown(acp.SwarmWatcher.clearDiskCache);
+      const swarmId = 'swarm-metadata-coord';
+      const workerConv = 'swarm-metadata-worker';
+      final swarmDir = Directory(
+        p.join(tmp.path, swarmId, '.system_generated', 'swarm'),
+      )..createSync(recursive: true);
+      final logsDir = Directory(
+        p.join(tmp.path, workerConv, '.system_generated', 'logs'),
+      )..createSync(recursive: true);
+      final membersFile = File(p.join(swarmDir.path, 'members.json'));
+      final transcript = File(p.join(logsDir.path, 'transcript.jsonl'));
+      void writeRoster({
+        required String desiredModel,
+        required String appliedModel,
+        required String parent,
+        required String fork,
+      }) {
+        membersFile.writeAsStringSync(
+          jsonEncode({
+            'title': 'Metadata Swarm',
+            'members': {
+              'coordinator': {
+                'conversation_id': swarmId,
+                'role': 'coordinator',
+                'phase': 'RUNNING',
+                'wake_mode': 'mentions',
+              },
+              'worker': {
+                'conversation_id': workerConv,
+                'role': 'worker',
+                'added_by': parent,
+                'desired_model': desiredModel,
+                'applied_model': appliedModel,
+                'workspace_mode': 'share',
+                'channels': ['docs'],
+                'wake_mode': 'mentions',
+                'fork': fork,
+              },
+            },
+          }),
+        );
+      }
+
+      writeRoster(
+        desiredModel: 'model-requested',
+        appliedModel: 'model-applied',
+        parent: 'coordinator',
+        fork: 'reader',
+      );
+      final forkLine = jsonEncode({
+        'step_index': 1,
+        'type': 'PLANNER_RESPONSE',
+        'status': 'DONE',
+        'tool_calls': [
+          {
+            'name': 'swarm',
+            'args': {
+              'action': '"add"',
+              'name': '"worker"',
+              'fork': '"coordinator"',
+            },
+          },
+        ],
+      });
+      final usageLine = jsonEncode({
+        'step_index': 2,
+        'type': 'PLANNER_RESPONSE',
+        'status': 'DONE',
+        'created_at': '2026-12-08T12:45:46Z',
+        'model': 'per-call-model',
+        'input_tokens': 100,
+        'cache_read_tokens': 200,
+        'output_tokens': 50,
+      });
+      transcript.writeAsStringSync('$forkLine\n$usageLine\n');
+
+      final snapshots = <SwarmSnapshot>[];
+      final emitted = <acp.SwarmWorkerUsageEvent>[];
+      final watcher = acp.SwarmWatcher(
+        brainDir: tmp.path,
+        swarmId: swarmId,
+        pollInterval: const Duration(hours: 1),
+        onSnapshot: snapshots.add,
+        onWorkerUsage: emitted.addAll,
+      )..start();
+      addTearDown(watcher.dispose);
+
+      expect(snapshots, hasLength(1));
+      // Without an exact inherited source fingerprint, calls are reported.
+      expect(emitted, hasLength(1));
+      expect(emitted.single.usage.stepIndex, 2);
+      transcript.writeAsStringSync(
+        '${jsonEncode({'step_index': 3, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'created_at': '2026-12-08T12:45:50Z', 'model': 'per-call-model', 'input_tokens': 10, 'cache_read_tokens': 20, 'output_tokens': 5})}\n',
+        mode: FileMode.append,
+      );
+      watcher.checkNow();
+      expect(emitted, hasLength(2));
+      expect(emitted.last.usage.stepIndex, 3);
+      expect(emitted.last.usage.model, 'per-call-model');
+      // A desired model is not falsely reported as applied.
+      final firstSnapshot = snapshots.first.memberNamed('worker')!;
+      expect(firstSnapshot.model, 'model-applied');
+      expect(firstSnapshot.desiredModel, 'model-requested');
+      expect(firstSnapshot.parent, 'coordinator');
+      // The roster's explicit fork field wins; the structured call is
+      // resolved only when no explicit fork is present.
+      expect(firstSnapshot.fork, 'reader');
+
+      watcher.checkNow();
+      expect(snapshots, hasLength(2));
+      // Metadata-only changes emit even when no transcript bytes changed.
+      writeRoster(
+        desiredModel: 'model-requested',
+        appliedModel: 'model-applied',
+        parent: 'coordinator',
+        fork: 'coordinator',
+      );
+      watcher.checkNow();
+      expect(snapshots, hasLength(3));
+      expect(snapshots.last.memberNamed('worker')!.fork, 'coordinator');
+      expect(emitted, hasLength(2));
+      watcher.checkNow();
+      expect(snapshots, hasLength(3));
+    });
+
+    test('suppresses only exact inherited fork prefix and keeps child calls after creation', () async {
+      final tmp = await Directory.systemTemp.createTemp('swarm-fork-usage-');
+      addTearDown(() => tmp.delete(recursive: true));
+      addTearDown(acp.SwarmWatcher.clearDiskCache);
+      const swarmId = 'swarm-fork-usage-coord';
+      const sourceConv = 'swarm-fork-usage-source';
+      const childConv = 'swarm-fork-usage-child';
+      final swarmDir = Directory(
+        p.join(tmp.path, swarmId, '.system_generated', 'swarm'),
+      )..createSync(recursive: true);
+      final sourceLogs = Directory(
+        p.join(tmp.path, sourceConv, '.system_generated', 'logs'),
+      )..createSync(recursive: true);
+      final childLogs = Directory(
+        p.join(tmp.path, childConv, '.system_generated', 'logs'),
+      )..createSync(recursive: true);
+
+      String usageLine(int step, String at, String model) => jsonEncode({
+        'step_index': step,
+        'source': 'MODEL',
+        'type': 'PLANNER_RESPONSE',
+        'status': 'DONE',
+        'created_at': at,
+        'model': model,
+        'input_tokens': 100 + step,
+        'cache_read_tokens': 200 + step,
+        'output_tokens': 10 + step,
+        'tool_calls': [
+          {
+            'name': 'read_file',
+            'args': {'Path': '"/repo/a.dart"'},
+          },
+        ],
+      });
+      final inherited1 = usageLine(1, '2026-12-08T12:45:04Z', 'source-model');
+      final inherited2 = usageLine(2, '2026-12-08T12:45:09Z', 'source-model');
+      final inherited3 = usageLine(4, '2026-12-08T12:45:31Z', 'source-model');
+      final forkCall = jsonEncode({
+        'step_index': 5,
+        'source': 'MODEL',
+        'type': 'PLANNER_RESPONSE',
+        'status': 'DONE',
+        'created_at': '2026-12-08T12:45:46Z',
+        'tool_calls': [
+          {
+            'name': 'swarm',
+            'args': {
+              'action': '"add"',
+              'name': '"child"',
+              'fork': '"coordinator"',
+            },
+          },
+        ],
+      });
+      final own = usageLine(6, '2026-12-08T12:45:50Z', 'child-model');
+
+      File(p.join(swarmDir.path, 'members.json')).writeAsStringSync(
+        jsonEncode({
+          'title': 'Fork Usage Swarm',
+          'members': {
+            'coordinator': {
+              'conversation_id': sourceConv,
+              'role': 'coordinator',
+              'wake_mode': 'mentions',
+            },
+            'child': {
+              'conversation_id': childConv,
+              'role': 'worker',
+              'added_by': 'coordinator',
+              'wake_mode': 'mentions',
+            },
+          },
+        }),
+      );
+      File(
+        p.join(sourceLogs.path, 'transcript.jsonl'),
+      ).writeAsStringSync('$inherited1\n$inherited2\n$inherited3\n$forkCall\n');
+      final childFile = File(p.join(childLogs.path, 'transcript.jsonl'))
+        ..writeAsStringSync('$inherited1\n$inherited2\n$own\n$inherited3');
+
+      final emitted = <acp.SwarmWorkerUsageEvent>[];
+      final watcher = acp.SwarmWatcher(
+        brainDir: tmp.path,
+        swarmId: swarmId,
+        pollInterval: const Duration(hours: 1),
+        onSnapshot: (_) {},
+        onWorkerUsage: emitted.addAll,
+      )..start();
+      addTearDown(watcher.dispose);
+
+      // Two preloaded inherited calls and one inherited trailing line are
+      // withheld; the child's own preloaded call is still billed.
+      expect(emitted, hasLength(1));
+      expect(emitted.single.usage.stepIndex, 6);
+      expect(emitted.single.usage.model, 'child-model');
+      expect(acp.SwarmWatcher.suppressedForkUsageCount, 3);
+
+      final own2 = usageLine(7, '2026-12-08T12:45:52Z', 'child-model');
+      childFile.writeAsStringSync('\n$own2\n', mode: FileMode.append);
+      watcher.checkNow();
+      expect(emitted, hasLength(2));
+      expect(emitted.last.usage.stepIndex, 7);
+
+      watcher.dispose();
+      final reopened = <acp.SwarmWorkerUsageEvent>[];
+      final watcher2 = acp.SwarmWatcher(
+        brainDir: tmp.path,
+        swarmId: swarmId,
+        pollInterval: const Duration(hours: 1),
+        onSnapshot: (_) {},
+        onWorkerUsage: reopened.addAll,
+      )..start();
+      addTearDown(watcher2.dispose);
+      expect(reopened, isEmpty);
+    });
+
+    test(
+      'uses fork source rather than transcript caller for inherited usage',
+      () async {
+        final tmp = await Directory.systemTemp.createTemp('swarm-fork-source-');
+        addTearDown(() => tmp.delete(recursive: true));
+        addTearDown(acp.SwarmWatcher.clearDiskCache);
+        const swarmId = 'swarm-fork-source-coord';
+        const sourceConv = 'swarm-fork-source-source';
+        const callerConv = 'swarm-fork-source-caller';
+        const childConv = 'swarm-fork-source-child';
+        final swarmDir = Directory(
+          p.join(tmp.path, swarmId, '.system_generated', 'swarm'),
+        )..createSync(recursive: true);
+        for (final conv in [sourceConv, callerConv, childConv]) {
+          Directory(p.join(tmp.path, conv, '.system_generated', 'logs'))
+              .createSync(recursive: true);
+        }
+
+        String usageLine({
+          required int step,
+          required String at,
+          required String model,
+          required int tokens,
+        }) => jsonEncode({
+          'step_index': step,
+          'source': 'MODEL',
+          'type': 'PLANNER_RESPONSE',
+          'status': 'DONE',
+          'created_at': at,
+          'model': model,
+          'input_tokens': tokens,
+          'cache_read_tokens': tokens * 10,
+          'output_tokens': tokens ~/ 10,
+          'tool_calls': [
+            {
+              'name': 'read_file',
+              'args': {'Path': '"/repo/source.dart"'},
+            },
+          ],
+        });
+        // This call exists in the coordinator source and is copied verbatim
+        // into the forked child. The caller has a different history.
+        final sourceInherited = usageLine(
+          step: 1,
+          at: '2026-12-08T12:45:04Z',
+          model: 'coordinator-model',
+          tokens: 900,
+        );
+        final callerOwn = usageLine(
+          step: 1,
+          at: '2026-12-08T12:45:22Z',
+          model: 'caller-model',
+          tokens: 700,
+        );
+        final forkCall = jsonEncode({
+          'step_index': 2,
+          'source': 'MODEL',
+          'type': 'PLANNER_RESPONSE',
+          'status': 'DONE',
+          'created_at': '2026-12-08T12:45:46Z',
+          'tool_calls': [
+            {
+              'name': 'swarm',
+              'args': {
+                'action': '"add"',
+                'name': '"helper"',
+                'fork': '"coordinator"',
+              },
+            },
+          ],
+        });
+        final childOwn = usageLine(
+          step: 9,
+          at: '2026-12-08T12:45:50Z',
+          model: 'child-model',
+          tokens: 100,
+        );
+
+        File(p.join(swarmDir.path, 'members.json')).writeAsStringSync(
+          jsonEncode({
+            'title': 'Fork Source Swarm',
+            'members': {
+              'coordinator': {
+                'conversation_id': sourceConv,
+                'role': 'coordinator',
+                'wake_mode': 'mentions',
+              },
+              'one-reader': {
+                'conversation_id': callerConv,
+                'role': 'worker',
+                'wake_mode': 'mentions',
+              },
+              'helper': {
+                'conversation_id': childConv,
+                'role': 'worker',
+                'added_by': 'one-reader',
+                'wake_mode': 'mentions',
+              },
+            },
+          }),
+        );
+        File(
+          p.join(
+            tmp.path,
+            sourceConv,
+            '.system_generated',
+            'logs',
+            'transcript.jsonl',
+          ),
+        ).writeAsStringSync('$sourceInherited\n');
+        File(
+          p.join(
+            tmp.path,
+            callerConv,
+            '.system_generated',
+            'logs',
+            'transcript.jsonl',
+          ),
+        ).writeAsStringSync('$callerOwn\n$forkCall\n');
+        // Native fork transcript carries coordinator history, not the caller's.
+        File(
+          p.join(
+            tmp.path,
+            childConv,
+            '.system_generated',
+            'logs',
+            'transcript.jsonl',
+          ),
+        ).writeAsStringSync('$sourceInherited\n$childOwn\n');
+
+        final emitted = <acp.SwarmWorkerUsageEvent>[];
+        final snapshots = <acp.SwarmSnapshot>[];
+        final watcher = acp.SwarmWatcher(
+          brainDir: tmp.path,
+          swarmId: swarmId,
+          pollInterval: const Duration(hours: 1),
+          onSnapshot: snapshots.add,
+          onWorkerUsage: (events) =>
+              emitted.addAll(events.where((e) => e.memberName == 'helper')),
+        )..start();
+        addTearDown(watcher.dispose);
+
+        final helper = snapshots.single.memberNamed('helper')!;
+        expect(helper.fork, 'coordinator');
+        expect(helper.parent, 'one-reader');
+        expect(emitted, hasLength(1));
+        expect(emitted.single.usage.stepIndex, 9);
+        expect(emitted.single.usage.model, 'child-model');
+        expect(acp.SwarmWatcher.suppressedForkUsageCount, 1);
+
+        final synced = acp.readSwarmSnapshotSync(tmp.path, swarmId)!;
+        expect(synced.memberNamed('helper')!.fork, 'coordinator');
+      },
+    );
 
     test('SwarmWatcher offloads to Isolate.run when rosterNamesChanged resets a non-empty board', () async {
       final tmp = await Directory.systemTemp.createTemp('swarm-roster-iso-');
@@ -1432,10 +2145,19 @@ void main() {
     });
   });
 
-  // Real end-to-end ACP test against the locally installed `antigravity acp`
-  // binary. Run with: REAL_AGY_SWARM_TEST=1 flutter test test/swarm/swarm_model_test.dart
+  // Opt-in real ACP smoke: REAL_AGY_SWARM_TEST=1 flutter test
+  // test/swarm/swarm_model_test.dart --plain-name 'Real agy acp'
+  //
+  // AGY_EXECUTABLE may point straight at agy.exe. AGY_ROOT may point to a
+  // BaoCode-managed agy root whose bin/<version>/ contains
+  // antigravity[.exe]; when neither is set, the system binary on PATH is
+  // used. AGY_SWARM_MODEL selects a currently available model. The test uses
+  // a temp workspace and a temp --gemini-dir, so it does not join or change
+  // the user's own conversations. It asks for read-only work, default
+  // permissions, at most two workers and one helper, and cleans up its own
+  // swarm workers afterwards.
   test(
-    'Real agy acp /swarm emits live swarm_update through AgyTransport',
+    'Real agy acp /swarm two-round reuse and fork smoke',
     () async {
       final tmp = await Directory.systemTemp.createTemp('agy-real-swarm-');
       addTearDown(() => tmp.delete(recursive: true));
@@ -1443,50 +2165,114 @@ void main() {
       File(p.join(ws.path, 'one.txt')).writeAsStringSync('Module One: auth\n');
       File(p.join(ws.path, 'two.txt'))
           .writeAsStringSync('Module Two: billing\n');
-
-      // Reuse installed antigravity binary from BaoCode's data dir, with a
-      // temp home so we don't pollute user conversations.
-      final homeDir = Platform.environment['HOME'] ?? '';
-      final realRoot =
-          Platform.environment['AGY_ROOT'] ??
-          p.join(
-            homeDir,
-            'Library',
-            'Application Support',
-            'baocode',
-            'antigravity',
-          );
-      final realRuntime = LocalAgyRuntime(root: realRoot);
-      final ver = await realRuntime.version();
-      expect(
-        ver,
-        isNotNull,
-        reason: 'Antigravity CLI must be installed at $realRoot',
-      );
-      final binDir = Directory(p.join(tmp.path, 'bin', ver!))
+      final geminiDir = Directory(p.join(tmp.path, 'gemini'))
         ..createSync(recursive: true);
-      await File(p.join(tmp.path, 'bin', 'current')).writeAsString(ver);
-      final realExe = p.join(realRuntime.root, 'bin', ver, 'antigravity');
-      await Link(p.join(binDir.path, 'antigravity')).create(realExe);
+      final brainDir = p.join(geminiDir.path, 'antigravity-cli', 'brain');
 
-      final testRuntime = LocalAgyRuntime(root: tmp.path);
+      String executable;
+      final override = Platform.environment['AGY_EXECUTABLE'];
+      final root = Platform.environment['AGY_ROOT'];
+      if (override != null && override.isNotEmpty) {
+        executable = override;
+        expect(
+          File(executable).existsSync(),
+          isTrue,
+          reason: 'AGY_EXECUTABLE does not exist: $executable',
+        );
+      } else if (root != null && root.isNotEmpty) {
+        final managed = acp.ManagedAgy(root);
+        final version = managed.versionSync();
+        expect(
+          version,
+          isNotNull,
+          reason: 'AGY_ROOT has no installed antigravity binary: $root',
+        );
+        executable = managed.executableOf(version!);
+      } else {
+        // Shortest path read: only locate the binary, never print or read
+        // token/credential material; the temp gemini dir stays separate.
+        final path =
+            Platform.environment['PATH'] ?? Platform.environment['Path'] ?? '';
+        final separator = Platform.isWindows ? ';' : ':';
+        final names = Platform.isWindows
+            ? const ['agy.exe', 'antigravity.exe']
+            : const ['agy', 'antigravity'];
+        final candidates = [
+          for (final folder in path.split(separator))
+            if (folder.isNotEmpty)
+              for (final name in names) p.join(folder, name),
+        ];
+        final found = candidates
+            .where((file) => File(file).existsSync())
+            .firstOrNull;
+        expect(
+          found,
+          isNotNull,
+          reason: 'Set AGY_ROOT to a managed install or put agy/antigravity on PATH',
+        );
+        executable = found!;
+      }
+      final model =
+          Platform.environment['AGY_SWARM_MODEL'] ?? 'gemini-4-neon-low';
+      final runtime = _DirectAgyRuntime(executable, geminiDir.path);
       final transport = await AgyTransport.start(
         ClaudeLaunch(
           cwd: ws.path,
-          model: 'gemini-3.8-flash',
-          effort: 'low',
-          permissionMode: 'bypassPermissions',
+          model: model,
+          permissionMode: 'default',
           persist: false,
+          folderInstructions: false,
         ),
-        runtime: testRuntime,
+        runtime: runtime,
+        // _DirectAgyRuntime has no brain-dir capability. Without this the
+        // watcher would see null and never observe the temp native swarm.
+        brainDir: brainDir,
       );
       addTearDown(transport.close);
 
       final swarmUpdates = <SwarmSnapshot>[];
       final swarmTools = <String>[];
-      final turnDone = Completer<void>();
-
+      final swarmInputs = <Map<String, Object?>>[];
+      final results = <Map<String, Object?>>[];
       final sub = transport.messages.listen((msg) {
+        // Default mode: allow only board coordination, deny mutations.
+        if (msg case {
+          'type': 'control_request',
+          'request_id': final String requestId,
+          'request': {
+            'subtype': 'can_use_tool',
+            'tool_name': final String toolName,
+          },
+        }) {
+          final request = (msg['request'] as Map).cast<String, Object?>();
+          final input = request['input'] as Map? ?? const {};
+          final readPath = switch (input) {
+            {'file_path': final String value} => value,
+            {'path': final String value} => value,
+            _ => null,
+          };
+          // Reads of the two fixtures are fine; all other file/shell tools
+          // stay denied. Board tools are allowed under default permissions.
+          final fixtureRead = readPath != null && p.isWithin(ws.path, readPath);
+          final allowed =
+              toolName == 'Swarm' ||
+              toolName == 'SendMessage' ||
+              toolName == 'SwarmBoard' ||
+              fixtureRead;
+          transport.write({
+            'type': 'control_response',
+            'response': {
+              'subtype': 'success',
+              'request_id': requestId,
+              'response': {
+                'behavior': allowed ? 'allow' : 'deny',
+                'message': allowed
+                    ? ''
+                    : 'Smoke test allows only swarm board tools',
+              },
+            },
+          });
+        }
         if (msg case {
           'type': 'system',
           'subtype': 'swarm_update',
@@ -1499,18 +2285,23 @@ void main() {
           'message': {'content': final List blocks},
         }) {
           for (final b in blocks) {
-            if (b case {'type': 'tool_use', 'name': final String name}) {
+            if (b case {
+              'type': 'tool_use',
+              'name': final String name,
+              'input': final Map input,
+            }) {
               if (name == 'Swarm' ||
                   name == 'SendMessage' ||
                   name == 'SwarmBoard') {
                 swarmTools.add(name);
+                if (name == 'Swarm') {
+                  swarmInputs.add(input.cast<String, Object?>());
+                }
               }
             }
           }
         }
-        if (msg['type'] == 'result' && !turnDone.isCompleted) {
-          turnDone.complete();
-        }
+        if (msg['type'] == 'result') results.add(msg);
       });
       addTearDown(sub.cancel);
 
@@ -1521,32 +2312,367 @@ void main() {
       });
       await Future<void>.delayed(const Duration(milliseconds: 50));
 
-      transport.write({
-        'type': 'user',
-        'uuid': 'u-1',
-        'message': {
-          'role': 'user',
-          'content': [
-            {
-              'type': 'text',
-              'text': '/swarm Read one.txt and two.txt with two workers (one-reader and two-reader), have each post a 1-sentence summary to the board, then summarize both and finish.',
-            },
-          ],
-        },
-      });
+      Future<void> turn(String text, String uuid) async {
+        final before = results.length;
+        transport.write({
+          'type': 'user',
+          'uuid': uuid,
+          'message': {
+            'role': 'user',
+            'content': [
+              {'type': 'text', 'text': text},
+            ],
+          },
+        });
+        while (results.length == before) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+      }
 
-      await turnDone.future.timeout(const Duration(seconds: 90));
-      // Give watcher a brief moment to emit the final state.
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-
+      await turn(
+        '/swarm Read only one.txt and two.txt with exactly two workers '
+            '(one-reader and two-reader). Each must read its own file and post a '
+            'one-sentence summary to the board. In a second round, reuse a '
+            'waiting one-reader by @name to verify the other summary. In that '
+            'second round, explicitly tell one-reader to create exactly one '
+            'helper named context-checker using swarm add with fork:coordinator. '
+            'That helper must confirm the goal from the forked context and post '
+            '[done] back to one-reader; one-reader must then post its own second '
+            '[done] to the coordinator. Do not create narrator or monitor '
+            'workers for this bounded smoke. Do not edit files or change '
+            'permissions. Wait for all three worker reports before summarizing. '
+            'Keep the workers waiting for a separate cleanup turn.',
+        'u-1',
+      );
+      expect(
+        results.last['is_error'],
+        isNot(true),
+        reason: '${results.last['result']}',
+      );
       expect(swarmTools, contains('Swarm'));
       expect(swarmUpdates, isNotEmpty);
+      final first = swarmUpdates.last;
+      expect(first.members.length, greaterThanOrEqualTo(3));
+      expect(first.messages.length, greaterThanOrEqualTo(3));
+      final workers = first.members
+          .where((m) => m.role == acp.SwarmMemberRole.worker)
+          .toList();
+      expect(workers.length, greaterThanOrEqualTo(2));
+      expect(
+        workers.map((m) => m.conversationId).toSet().length,
+        greaterThanOrEqualTo(2),
+        reason: 'Two workers must be independent native conversations',
+      );
+
+      // Cleanup is bounded to swarm members this test started: the native
+      // coordinator owns the kills, and the temp conversation ends with it.
+      await turn(
+        'Finish the swarm now: @coordinator post [done] and kill only the '
+            'workers and helpers this swarm added. Do not edit files or touch '
+            'anything outside this swarm.',
+        'u-2',
+      );
+      expect(
+        results.last['is_error'],
+        isNot(true),
+        reason: '${results.last['result']}',
+      );
       final last = swarmUpdates.last;
-      expect(last.members.length, greaterThanOrEqualTo(3));
-      expect(last.messages.length, greaterThanOrEqualTo(3));
-      expect(last.edges, isNotEmpty);
+      expect(last.messages, isNotEmpty);
+
+      // Self-contained evidence, written before assertions so a failed native
+      // fork attempt can be diagnosed without the temp fixture being deleted.
+      // Only data from this isolated swarm is included: no user files and no
+      // credential material.
+      final workerSwarmCalls = <Map<String, Object?>>[];
+      for (final member in last.members) {
+        final transcript = File(
+          p.join(
+            brainDir,
+            member.conversationId,
+            '.system_generated',
+            'logs',
+            'transcript.jsonl',
+          ),
+        );
+        if (!transcript.existsSync()) continue;
+        void collect(Object? value) {
+          if (value is Map) {
+            if (value['name'] == 'swarm' && value['args'] is Map) {
+              final args = <String, Object?>{};
+              for (final entry in (value['args'] as Map).entries) {
+                Object? argument = entry.value;
+                if (argument is String) {
+                  try {
+                    argument = jsonDecode(argument);
+                  } on FormatException {
+                    /* Plain string. */
+                  }
+                }
+                args['${entry.key}'] = argument;
+              }
+              workerSwarmCalls.add({'calledBy': member.name, ...args});
+            }
+            for (final entry in value.values) {
+              collect(entry);
+            }
+          } else if (value is List) {
+            for (final entry in value) {
+              collect(entry);
+            }
+          }
+        }
+
+        for (final line in transcript.readAsLinesSync()) {
+          try {
+            collect(jsonDecode(line));
+          } on FormatException {
+            /* Incomplete tail. */
+          }
+        }
+      }
+      final evidenceFile = Platform.environment['AGY_SWARM_REPORT'];
+      if (evidenceFile != null && evidenceFile.isNotEmpty) {
+        final stepsByMember = <String, List<Map<String, Object?>>>{};
+        for (final member in last.members) {
+          stepsByMember[member.name] = [
+            for (final step in member.steps) step.toJson(),
+          ];
+        }
+        final rawRoster = <String, Map<String, Object?>>{};
+        for (final member in last.members) {
+          rawRoster[member.name] = {
+            'conversationId': member.conversationId,
+            'role': member.role.name,
+            'model': member.model,
+            'appliedModel': member.appliedModel,
+            'desiredModel': member.desiredModel,
+            'parent': member.parent,
+            'fork': member.fork,
+            'mode': member.mode,
+            'effort': member.effort,
+            'derivedParent': last.parentOf(member)?.name,
+            'derivedDepth': last.memberDepth(member),
+          };
+        }
+        final workerSwarmEvidenceLines = <String, List<String>>{};
+        for (final member in last.members) {
+          if (member.conversationId.isEmpty) continue;
+          final transcript = File(
+            p.join(
+              brainDir,
+              member.conversationId,
+              '.system_generated',
+              'logs',
+              'transcript.jsonl',
+            ),
+          );
+          if (!transcript.existsSync()) continue;
+          try {
+            final lines = transcript
+                .readAsLinesSync()
+                .where(
+                  (line) =>
+                      line.toLowerCase().contains('swarm') ||
+                      line.toLowerCase().contains('fork'),
+                )
+                .toList();
+            if (lines.isNotEmpty) {
+              workerSwarmEvidenceLines[member.name] = lines;
+            }
+          } on Object {
+            // Evidence is best-effort; assertions below still report failure.
+          }
+        }
+
+        Object? rawRosterFromDisk;
+        final rawMembersFile = File(
+          p.join(
+            brainDir,
+            last.swarmId,
+            '.system_generated',
+            'swarm',
+            'members.json',
+          ),
+        );
+        if (rawMembersFile.existsSync()) {
+          try {
+            rawRosterFromDisk = jsonDecode(rawMembersFile.readAsStringSync());
+          } on Object {
+            rawRosterFromDisk = '<unparseable>';
+          }
+        }
+        final report = {
+          'rawRosterFromDisk': rawRosterFromDisk,
+          'workerSwarmCalls': workerSwarmCalls,
+          'rootSwarmToolCalls': [
+            for (final input in swarmInputs)
+              {
+                'action': input['action'],
+                'name': input['name'],
+                'fork': input['fork'],
+                'channels': input['channels'],
+                'model': input['model'],
+                'mode': input['mode'],
+              },
+          ],
+          'roster': rawRoster,
+          'board': [
+            for (final message in last.messages)
+              {
+                'seq': message.seq,
+                'agent': message.agent,
+                'kind': message.kind,
+                'isDone': message.isDone,
+                'mentions': message.mentions,
+                'text': message.text,
+              },
+          ],
+          'workerSteps': stepsByMember,
+          'workerSwarmEvidenceLines': workerSwarmEvidenceLines,
+          'snapshotCount': swarmUpdates.length,
+          'finalHeadSeq': last.headSeq,
+        };
+        File(evidenceFile).writeAsStringSync(
+          '${const JsonEncoder.withIndent('  ').convert(report)}\n',
+        );
+      }
+
+      final conversationByName = <String, String>{
+        for (final m in last.members) m.name: m.conversationId,
+      };
+      final workerNames = workers.map((m) => m.name).toSet();
+      final doneByWorker = <String, List<SwarmMessage>>{};
+      for (final message in last.messages) {
+        if (!message.isDone || !workerNames.contains(message.agent)) continue;
+        doneByWorker.putIfAbsent(message.agent, () => []).add(message);
+      }
+      final reused = doneByWorker.entries.where((e) => e.value.length >= 2);
+      expect(
+        reused,
+        isNotEmpty,
+        reason:
+            'Second round must produce a second [done] from the same worker '
+            'conversation',
+      );
+      final reuse = reused.first;
+      final firstDoneSeq = reuse.value
+          .map((m) => m.seq)
+          .reduce((a, b) => a < b ? a : b);
+      final rebriefed = last.messages.any(
+        (message) =>
+            message.seq > firstDoneSeq &&
+            message.agent == 'coordinator' &&
+            message.mentions.contains(reuse.key),
+      );
+      expect(
+        rebriefed,
+        isTrue,
+        reason: 'Second round must reuse the waiting worker by @name',
+      );
+      expect(
+        conversationByName[reuse.key],
+        workers.firstWhere((m) => m.name == reuse.key).conversationId,
+        reason: 'Round reuse must stay in the same native conversation',
+      );
+
+      final forkCalls = [
+        ...swarmInputs,
+        ...workerSwarmCalls,
+      ].where((input) => input['action'] == 'add' && input['fork'] != null);
+      expect(
+        forkCalls.any((input) => input['fork'] == 'coordinator'),
+        isTrue,
+        reason: 'The explicit helper request must use native fork',
+      );
+      expect(last.memberNamed('context-checker'), isNotNull);
+      expect(
+        last.messages.any(
+          (message) => message.agent == 'context-checker' && message.isDone,
+        ),
+        isTrue,
+      );
+      // Only fields and counters observed in this isolated native swarm.
+      // ignore: avoid_print
+      print(
+        'NATIVE_SWARM_EVIDENCE ${jsonEncode({
+          'distinctWorkerConversations': workers.map((m) => m.conversationId).toSet().length,
+          'reusedWorker': reuse.key,
+          'completedRounds': reuse.value.length,
+          'forkCalls': forkCalls.length,
+          'helperParent': last.memberNamed('context-checker')?.parent,
+          'workerModels': {for (final m in workers) m.name: m.model},
+          'boardPosts': last.messages.length,
+          'observedCacheReadTokens': last.members.fold<int>(0, (sum, member) => sum + member.steps.fold<int>(0, (sum, step) => sum + step.cacheReadTokens)),
+        })}',
+      );
     },
     skip: Platform.environment['REAL_AGY_SWARM_TEST'] != '1',
-    timeout: const Timeout(Duration(seconds: 120)),
+    timeout: const Timeout(Duration(minutes: 6)),
   );
+}
+
+/// Minimal real-process runtime for the opt-in smoke: no credential probing,
+/// no model/version CLI calls, and no access to user conversation folders.
+class _DirectAgyRuntime implements AgyRuntime {
+  _DirectAgyRuntime(this.executable, this.geminiDir);
+
+  final String executable;
+  final String geminiDir;
+
+  @override
+  Future<String?> version() async => 'smoke';
+
+  @override
+  Future<String> latestVersion() async => 'smoke';
+
+  @override
+  Future<void> install({void Function(double progress)? onProgress}) async {}
+
+  @override
+  Future<AcpTransport> start(String cwd) async {
+    final environment = {
+      ...Platform.environment,
+      'AGY_CLI_DISABLE_AUTO_UPDATE': 'true',
+    };
+    final process = await Process.start(
+      executable,
+      ['acp', '--disable-telemetry', '--gemini-dir', geminiDir],
+      workingDirectory: cwd,
+      environment: environment,
+      includeParentEnvironment: false,
+    );
+    return AcpProcessTransport(process);
+  }
+
+  @override
+  void warm() {}
+
+  @override
+  Future<List<acp.AgyModel>> models({bool refresh = false}) async => const [];
+
+  @override
+  List<acp.AgyModel>? get cachedModels => null;
+
+  @override
+  String? get signedInAccount => null;
+
+  @override
+  acp.AgyQuota? get cachedQuota => null;
+
+  @override
+  Future<acp.AgyQuota> quota({bool refresh = false}) async =>
+      acp.AgyQuota(groups: const [], fetchedAt: DateTime.now());
+
+  @override
+  Future<void> signIn({Future<void>? cancel}) async {}
+
+  @override
+  Future<void> signOut() async {}
+
+  @override
+  Future<void> deleteSession(String sessionId) async {}
+
+  @override
+  Future<void> stopAll() async {}
 }

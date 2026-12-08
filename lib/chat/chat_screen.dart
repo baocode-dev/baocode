@@ -26,6 +26,7 @@ import '../remote/remote_status.dart' show ClaudeInstallBanner, SshHostBanner;
 import '../stash/stash_actions.dart';
 import '../stash/stash_store.dart';
 import '../swarm/swarm_model.dart' show SwarmMemberRole;
+import 'panels/swarm_pane.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../workspace/editor_launcher.dart';
@@ -108,6 +109,7 @@ class ChatScreen extends StatefulWidget {
     this.onOpenCode,
     this.fileLinks,
     this.followPlan,
+    this.onOpenSwarm,
     this.onOpenTerminalTask,
     this.colorizeCode,
     this.colorizeCodeBlock,
@@ -248,6 +250,10 @@ class ChatScreen extends StatefulWidget {
   /// another). Null means always, while on screen.
   final bool Function()? followPlan;
 
+  /// Opens the native swarm beside this conversation. Without a side panel,
+  /// the entry above the composer opens it in a dialog.
+  final VoidCallback? onOpenSwarm;
+
   final ValueChanged<KernelTask>? onOpenTerminalTask;
 
   /// Colors the code the agent cites.
@@ -322,6 +328,10 @@ class ChatScreen extends StatefulWidget {
   /// by its keybinding).
   static void focusInput(GlobalKey key) =>
       (key.currentState as _ChatScreenState?)?._focusInput();
+
+  /// Opens an existing worker's conversation from the swarm side panel.
+  static void openSwarmMember(GlobalKey key, String name) =>
+      (key.currentState as _ChatScreenState?)?._openSwarmMember(name);
 
   /// Finds [query] in the conversation of the chat [key] is on (a search's
   /// hit there), its first match brought into view.
@@ -521,6 +531,8 @@ class _ChatScreenState extends State<ChatScreen>
     _session.addListener(_checkStarting);
     _planShown = _session.plan?.seq;
     _session.addListener(_followPlan);
+    _swarmShown = _session.swarm?.swarmId;
+    _session.addListener(_followSwarm);
     _restoreAgents();
     ChatWidth.current.addListener(_widthChanged);
     ChatMinimap.enabled.addListener(_widthChanged);
@@ -548,6 +560,7 @@ class _ChatScreenState extends State<ChatScreen>
     _backMinimapRoom.dispose();
     _session.removeListener(_checkStarting);
     _session.removeListener(_followPlan);
+    _session.removeListener(_followSwarm);
     ChatWidth.current.removeListener(_widthChanged);
     ChatMinimap.enabled.removeListener(_widthChanged);
     _existence?.dispose();
@@ -587,6 +600,102 @@ class _ChatScreenState extends State<ChatScreen>
       if (!_shown || !(widget.followPlan?.call() ?? true)) return;
       _openFile(FileOpenRequest(plan.path, plan: true));
     }
+  }
+
+  String? _swarmShown;
+
+  void _followSwarm() {
+    final id = _session.swarm?.swarmId;
+    if (id == null || id == _swarmShown) return;
+    _swarmShown = id;
+    if (!_shown || !(widget.followPlan?.call() ?? true)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          _shown &&
+          (widget.followPlan?.call() ?? true) &&
+          _session.swarm?.swarmId == id) {
+        widget.onOpenSwarm?.call();
+      }
+    });
+  }
+
+  void _openSwarmMember(String name) {
+    if (name == 'coordinator') {
+      _back(0);
+      return;
+    }
+    final id = '${ClaudeTranslator.swarmWorkerPrefix}$name';
+    if (_agentShown?.feed.path.lastOrNull == id) return;
+    final feed = SubagentFeed(_session, [id]);
+    if (feed.agent == null) {
+      feed.dispose();
+      return;
+    }
+    // A different member picked on the board is a sibling, not a subagent
+    // of the member previously open.
+    for (final layer in _layers) {
+      layer.dispose();
+    }
+    _layers.clear();
+    _leftAgents = null;
+    _enter(feed);
+  }
+
+  void _openSwarm() {
+    if (widget.onOpenSwarm case final open?) {
+      open();
+      return;
+    }
+    unawaited(
+      showDialog<void>(
+        context: context,
+        builder: (dialogContext) => Dialog(
+          backgroundColor: AppColors.surface,
+          insetPadding: const EdgeInsets.all(24),
+          child: SizedBox(
+            width: 1000,
+            height: 780,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(left: 16, right: 8),
+                  child: Row(
+                    children: [
+                      Expanded(child: Text(context.l10n.swarmTitle)),
+                      IconButton(
+                        tooltip: MaterialLocalizations.of(context)
+                            .closeButtonTooltip,
+                        icon: const Icon(Codicons.close, size: 16),
+                        onPressed: () => Navigator.of(dialogContext).pop(),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: ListenableBuilder(
+                    listenable: _session,
+                    builder: (context, _) => switch (_session.swarm) {
+                      final swarm? => SwarmPane(
+                        key: ValueKey(swarm.swarmId),
+                        snapshot: swarm,
+                        onOpenMember: (member) {
+                          Navigator.of(dialogContext).pop();
+                          _openSwarmMember(member.name);
+                        },
+                      ),
+                      null => Center(
+                        child: Text(context.l10n.swarmUnavailable),
+                      ),
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   // --- Keys ------------------------------------------------------------------
@@ -1856,6 +1965,16 @@ class _ChatScreenState extends State<ChatScreen>
             _ => null,
           },
         ),
+        if (_session.swarm != null)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              key: const ValueKey('open-swarm-pane'),
+              onPressed: _openSwarm,
+              icon: const Icon(Codicons.organization, size: 16),
+              label: Text(context.l10n.swarmOpenPane),
+            ),
+          ),
         _activityStrip(),
         ChatComposer(
           key: _composerKey,

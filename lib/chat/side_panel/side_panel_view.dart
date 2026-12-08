@@ -59,6 +59,8 @@ import '../../theme/workbench_theme.dart' show themeColors;
 import '../../usage/ui/conversation_usage_view.dart';
 import '../../usage/usage_ledger.dart';
 import '../chat_session.dart';
+import '../panels/swarm_pane.dart';
+import '../../swarm/swarm_model.dart' show SwarmMember;
 import '../widgets/code_citation.dart' show CodeColorizer;
 import '../widgets/plan_start.dart';
 import '../chat_column.dart';
@@ -534,6 +536,7 @@ class AgentSidePanelView extends StatelessWidget {
     this.terminalHosts,
     this.terminalSkipShell = const [],
     this.onOpenTerminalLink,
+    this.onOpenSwarmMember,
     this.commitMessage,
     required this.notifications,
     this.workspaceName,
@@ -669,6 +672,9 @@ class AgentSidePanelView extends StatelessWidget {
   /// Opens a link ⌘-clicked (Ctrl-clicked off macOS) in one of them.
   final ValueChanged<TerminalLink>? onOpenTerminalLink;
 
+  /// Opens a worker in the conversation's existing subagent view.
+  final ValueChanged<SwarmMember>? onOpenSwarmMember;
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([
@@ -708,6 +714,14 @@ class AgentSidePanelView extends StatelessWidget {
             key: ValueKey(('page', SidePanelSection.usage, session)),
             session: session,
           ),
+          SidePanelSection.swarm => switch (session.swarm) {
+            final swarm? => SwarmPane(
+              key: ValueKey(('swarm', session, swarm.swarmId)),
+              snapshot: swarm,
+              onOpenMember: onOpenSwarmMember,
+            ),
+            null => Center(child: Text(context.l10n.swarmUnavailable)),
+          },
           SidePanelSection.plan => _planPage(context, tabs.plan!),
           SidePanelSection.ports => switch (_portsHost(session)) {
             final host? => PortsView(
@@ -1485,6 +1499,7 @@ extension SidePanelSectionUi on SidePanelSection {
     SidePanelSection.changes => Codicons.sourceControl,
     SidePanelSection.terminal => Codicons.terminal,
     SidePanelSection.usage => SvgIcons.usage,
+    SidePanelSection.swarm => Codicons.organization,
     SidePanelSection.plan => Codicons.checklist,
     SidePanelSection.ports => Codicons.plug,
   };
@@ -1495,7 +1510,9 @@ extension SidePanelSectionUi on SidePanelSection {
     SidePanelSection.changes => ChatCommandIds.sidePanelChanges,
     SidePanelSection.terminal => ChatCommandIds.sidePanelTerminal,
     SidePanelSection.usage => ChatCommandIds.sidePanelUsage,
-    SidePanelSection.plan || SidePanelSection.ports => null,
+    SidePanelSection.swarm ||
+    SidePanelSection.plan ||
+    SidePanelSection.ports => null,
   };
 
   String label(BuildContext context) => switch (this) {
@@ -1503,6 +1520,7 @@ extension SidePanelSectionUi on SidePanelSection {
     SidePanelSection.changes => context.l10n.sidePanelChanges,
     SidePanelSection.terminal => context.l10n.sidePanelTerminal,
     SidePanelSection.usage => context.l10n.sidePanelUsage,
+    SidePanelSection.swarm => context.l10n.swarmTitle,
     SidePanelSection.plan => context.l10n.sidePanelPlan,
     SidePanelSection.ports => context.l10n.sidePanelPorts,
   };
@@ -1556,6 +1574,7 @@ class SidePanelRail extends StatelessWidget {
               .where((task) => task.status == CommandStatus.running)
               .length ??
           0,
+    SidePanelSection.swarm => session?.swarm?.activeCount ?? 0,
     SidePanelSection.files ||
     SidePanelSection.usage ||
     SidePanelSection.plan ||
@@ -1588,6 +1607,7 @@ class SidePanelRail extends StatelessWidget {
             for (final section in alwaysShownSections)
               if (section != SidePanelSection.usage || _usageOffered(session))
                 section,
+            if (session?.swarm != null) SidePanelSection.swarm,
             if (_portsHost(session) != null) SidePanelSection.ports,
           ].indexed) ...[
             if (i > 0) const SizedBox(height: _gap),
@@ -1666,6 +1686,8 @@ class _SectionBar extends StatelessWidget {
       if (section != SidePanelSection.usage ||
           _usageOffered(session, picked: tabs.section))
         section,
+    if (session.swarm != null || tabs.section == SidePanelSection.swarm)
+      SidePanelSection.swarm,
     if (tabs.plan != null) SidePanelSection.plan,
     if (_portsHost(session) != null) SidePanelSection.ports,
   ];
@@ -1768,6 +1790,7 @@ class _SectionBar extends StatelessWidget {
                     SidePanelSection.ports => 0,
                     SidePanelSection.changes => changes,
                     SidePanelSection.terminal => running,
+                    SidePanelSection.swarm => session.swarm?.activeCount ?? 0,
                   },
                   onTap: () => panel.showSection(session, section),
                 ),

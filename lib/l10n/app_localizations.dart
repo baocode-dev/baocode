@@ -24798,6 +24798,948 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).'**
   String get generalSettingsAutoGuessEncodingDescription;
+
+  /// No description provided for @swarmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm'**
+  String get swarmTitle;
+
+  /// No description provided for @swarmOpenPane.
+  ///
+  /// In en, this message translates to:
+  /// **'Open swarm'**
+  String get swarmOpenPane;
+
+  /// No description provided for @swarmUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'This conversation has no swarm yet. Start with /swarm.'**
+  String get swarmUnavailable;
+
+  /// No description provided for @swarmPaneOverview.
+  ///
+  /// In en, this message translates to:
+  /// **'Overview'**
+  String get swarmPaneOverview;
+
+  /// No description provided for @swarmPaneBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Board'**
+  String get swarmPaneBoard;
+
+  /// No description provided for @swarmPaneMembers.
+  ///
+  /// In en, this message translates to:
+  /// **'Members'**
+  String get swarmPaneMembers;
+
+  /// No description provided for @swarmPaneGraph.
+  ///
+  /// In en, this message translates to:
+  /// **'Graph'**
+  String get swarmPaneGraph;
+
+  /// No description provided for @swarmGoal.
+  ///
+  /// In en, this message translates to:
+  /// **'Goal'**
+  String get swarmGoal;
+
+  /// No description provided for @swarmNoGoal.
+  ///
+  /// In en, this message translates to:
+  /// **'No plan goal yet'**
+  String get swarmNoGoal;
+
+  /// Swarm task completion readout, e.g. '3 of 8 tasks completed'.
+  ///
+  /// In en, this message translates to:
+  /// **'{done} of {total} tasks completed'**
+  String swarmTasksCompleted(num done, num total);
+
+  /// No description provided for @swarmThreads.
+  ///
+  /// In en, this message translates to:
+  /// **'Threads'**
+  String get swarmThreads;
+
+  /// No description provided for @swarmOtherThread.
+  ///
+  /// In en, this message translates to:
+  /// **'Other'**
+  String get swarmOtherThread;
+
+  /// No description provided for @swarmTeam.
+  ///
+  /// In en, this message translates to:
+  /// **'Team'**
+  String get swarmTeam;
+
+  /// No description provided for @swarmSearchBoard.
+  ///
+  /// In en, this message translates to:
+  /// **'Search posts, sender, channel, @mentions…'**
+  String get swarmSearchBoard;
+
+  /// No description provided for @swarmSearchMembers.
+  ///
+  /// In en, this message translates to:
+  /// **'Search members, models, channels…'**
+  String get swarmSearchMembers;
+
+  /// No description provided for @swarmBoardEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No board messages match this search'**
+  String get swarmBoardEmpty;
+
+  /// No description provided for @swarmMembersEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No members match this search'**
+  String get swarmMembersEmpty;
+
+  /// No description provided for @swarmChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Channel'**
+  String get swarmChannel;
+
+  /// No description provided for @swarmSequence.
+  ///
+  /// In en, this message translates to:
+  /// **'Seq'**
+  String get swarmSequence;
+
+  /// No description provided for @swarmTime.
+  ///
+  /// In en, this message translates to:
+  /// **'Time'**
+  String get swarmTime;
+
+  /// No description provided for @swarmSender.
+  ///
+  /// In en, this message translates to:
+  /// **'Sender'**
+  String get swarmSender;
+
+  /// No description provided for @swarmMentionsLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Mentions'**
+  String get swarmMentionsLabel;
+
+  /// No description provided for @swarmRole.
+  ///
+  /// In en, this message translates to:
+  /// **'Role'**
+  String get swarmRole;
+
+  /// No description provided for @swarmModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Model'**
+  String get swarmModel;
+
+  /// No description provided for @swarmWorkspace.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace'**
+  String get swarmWorkspace;
+
+  /// No description provided for @swarmTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Tokens'**
+  String get swarmTokens;
+
+  /// No description provided for @swarmCacheRead.
+  ///
+  /// In en, this message translates to:
+  /// **'Cached tokens in loaded steps'**
+  String get swarmCacheRead;
+
+  /// No description provided for @swarmParent.
+  ///
+  /// In en, this message translates to:
+  /// **'Parent'**
+  String get swarmParent;
+
+  /// No description provided for @swarmFork.
+  ///
+  /// In en, this message translates to:
+  /// **'Forked context'**
+  String get swarmFork;
+
+  /// No description provided for @swarmMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Mode'**
+  String get swarmMode;
+
+  /// No description provided for @swarmEffort.
+  ///
+  /// In en, this message translates to:
+  /// **'Effort'**
+  String get swarmEffort;
+
+  /// No description provided for @swarmCacheWrite.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache write'**
+  String get swarmCacheWrite;
+
+  /// No description provided for @swarmStatusWorking.
+  ///
+  /// In en, this message translates to:
+  /// **'Working'**
+  String get swarmStatusWorking;
+
+  /// No description provided for @swarmStatusWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting'**
+  String get swarmStatusWaiting;
+
+  /// No description provided for @swarmStatusStopped.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopped'**
+  String get swarmStatusStopped;
+
+  /// No description provided for @swarmStatusKilled.
+  ///
+  /// In en, this message translates to:
+  /// **'Killed'**
+  String get swarmStatusKilled;
+
+  /// No description provided for @swarmOutcomeDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Done'**
+  String get swarmOutcomeDone;
+
+  /// No description provided for @swarmOutcomeStalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Stalled'**
+  String get swarmOutcomeStalled;
+
+  /// No description provided for @swarmOutcomePending.
+  ///
+  /// In en, this message translates to:
+  /// **'Pending'**
+  String get swarmOutcomePending;
+
+  /// Accessibility label of the button opening a swarm worker session.
+  ///
+  /// In en, this message translates to:
+  /// **'Open {name}'**
+  String swarmOpenMember(String name);
+
+  /// No description provided for @swarmNoMessages.
+  ///
+  /// In en, this message translates to:
+  /// **'No board messages'**
+  String get swarmNoMessages;
+
+  /// No description provided for @swarmNoMembers.
+  ///
+  /// In en, this message translates to:
+  /// **'No members'**
+  String get swarmNoMembers;
+
+  /// No description provided for @swarmNoThreads.
+  ///
+  /// In en, this message translates to:
+  /// **'No threads'**
+  String get swarmNoThreads;
+
+  /// No description provided for @swarmGraphTimeline.
+  ///
+  /// In en, this message translates to:
+  /// **'Timeline'**
+  String get swarmGraphTimeline;
+
+  /// No description provided for @swarmGraphPlay.
+  ///
+  /// In en, this message translates to:
+  /// **'Play'**
+  String get swarmGraphPlay;
+
+  /// No description provided for @swarmGraphPause.
+  ///
+  /// In en, this message translates to:
+  /// **'Pause'**
+  String get swarmGraphPause;
+
+  /// No description provided for @swarmGraphModeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Graph mode'**
+  String get swarmGraphModeLabel;
+
+  /// No description provided for @swarmGraphModeAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All'**
+  String get swarmGraphModeAll;
+
+  /// No description provided for @swarmGraphModeDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct'**
+  String get swarmGraphModeDirect;
+
+  /// No description provided for @swarmGraphModeChannels.
+  ///
+  /// In en, this message translates to:
+  /// **'Channels'**
+  String get swarmGraphModeChannels;
+
+  /// No description provided for @swarmGraphExpandAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Expand @all'**
+  String get swarmGraphExpandAll;
+
+  /// No description provided for @swarmGraphHideInactive.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide inactive'**
+  String get swarmGraphHideInactive;
+
+  /// No description provided for @swarmGraphDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Details'**
+  String get swarmGraphDetails;
+
+  /// Current sequence shown on the graph timeline.
+  ///
+  /// In en, this message translates to:
+  /// **'Sequence {seq}'**
+  String swarmGraphCurrentSeq(num seq);
+
+  /// No description provided for @swarmGraphNoSelection.
+  ///
+  /// In en, this message translates to:
+  /// **'Select a node to see details'**
+  String get swarmGraphNoSelection;
+
+  /// No description provided for @swarmGraphNoMessages.
+  ///
+  /// In en, this message translates to:
+  /// **'No board messages'**
+  String get swarmGraphNoMessages;
+
+  /// No description provided for @swarmGraphTimestamp.
+  ///
+  /// In en, this message translates to:
+  /// **'Time'**
+  String get swarmGraphTimestamp;
+
+  /// No description provided for @swarmGraphFrom.
+  ///
+  /// In en, this message translates to:
+  /// **'From'**
+  String get swarmGraphFrom;
+
+  /// No description provided for @swarmGraphTo.
+  ///
+  /// In en, this message translates to:
+  /// **'To'**
+  String get swarmGraphTo;
+
+  /// No description provided for @swarmGraphCount.
+  ///
+  /// In en, this message translates to:
+  /// **'Count'**
+  String get swarmGraphCount;
+
+  /// No description provided for @swarmGraphMemberFilter.
+  ///
+  /// In en, this message translates to:
+  /// **'Filter members'**
+  String get swarmGraphMemberFilter;
+
+  /// No description provided for @swarmGraphFirst.
+  ///
+  /// In en, this message translates to:
+  /// **'First'**
+  String get swarmGraphFirst;
+
+  /// No description provided for @swarmGraphPrevious.
+  ///
+  /// In en, this message translates to:
+  /// **'Previous'**
+  String get swarmGraphPrevious;
+
+  /// No description provided for @swarmGraphNext.
+  ///
+  /// In en, this message translates to:
+  /// **'Next'**
+  String get swarmGraphNext;
+
+  /// No description provided for @swarmGraphLatest.
+  ///
+  /// In en, this message translates to:
+  /// **'Latest'**
+  String get swarmGraphLatest;
+
+  /// No description provided for @swarmGraphResume.
+  ///
+  /// In en, this message translates to:
+  /// **'Resume live'**
+  String get swarmGraphResume;
+
+  /// No description provided for @swarmGraphLive.
+  ///
+  /// In en, this message translates to:
+  /// **'Live'**
+  String get swarmGraphLive;
+
+  /// No description provided for @swarmGraphHistorical.
+  ///
+  /// In en, this message translates to:
+  /// **'Replay'**
+  String get swarmGraphHistorical;
+
+  /// No description provided for @swarmGraphPlanThreads.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan threads'**
+  String get swarmGraphPlanThreads;
+
+  /// No description provided for @swarmGraphMentions.
+  ///
+  /// In en, this message translates to:
+  /// **'Mentions'**
+  String get swarmGraphMentions;
+
+  /// No description provided for @swarmGraphMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Member'**
+  String get swarmGraphMember;
+
+  /// No description provided for @swarmGraphThread.
+  ///
+  /// In en, this message translates to:
+  /// **'Thread'**
+  String get swarmGraphThread;
+
+  /// No description provided for @swarmGraphPosts.
+  ///
+  /// In en, this message translates to:
+  /// **'Posts'**
+  String get swarmGraphPosts;
+
+  /// No description provided for @swarmGraphEdges.
+  ///
+  /// In en, this message translates to:
+  /// **'Edges'**
+  String get swarmGraphEdges;
+
+  /// No description provided for @swarmGraphNoPlanThreads.
+  ///
+  /// In en, this message translates to:
+  /// **'No plan threads yet'**
+  String get swarmGraphNoPlanThreads;
+
+  /// No description provided for @swarmGraphNoEdges.
+  ///
+  /// In en, this message translates to:
+  /// **'No mention edges yet'**
+  String get swarmGraphNoEdges;
+
+  /// No description provided for @swarmGraphNoMessagesAtSeq.
+  ///
+  /// In en, this message translates to:
+  /// **'No board message at this point'**
+  String get swarmGraphNoMessagesAtSeq;
+
+  /// No description provided for @swarmGraphSelectMemberOrThread.
+  ///
+  /// In en, this message translates to:
+  /// **'Select a node to see details'**
+  String get swarmGraphSelectMemberOrThread;
+
+  /// No description provided for @swarmGraphCoordinator.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinator'**
+  String get swarmGraphCoordinator;
+
+  /// No description provided for @swarmGraphWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Worker'**
+  String get swarmGraphWorker;
+
+  /// No description provided for @swarmGraphNarrator.
+  ///
+  /// In en, this message translates to:
+  /// **'Narrator'**
+  String get swarmGraphNarrator;
+
+  /// No description provided for @swarmGraphMonitor.
+  ///
+  /// In en, this message translates to:
+  /// **'Monitor'**
+  String get swarmGraphMonitor;
+
+  /// No description provided for @swarmGraphStatusWorking.
+  ///
+  /// In en, this message translates to:
+  /// **'Working'**
+  String get swarmGraphStatusWorking;
+
+  /// No description provided for @swarmGraphStatusWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting'**
+  String get swarmGraphStatusWaiting;
+
+  /// No description provided for @swarmGraphStatusStopped.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopped'**
+  String get swarmGraphStatusStopped;
+
+  /// No description provided for @swarmGraphStatusKilled.
+  ///
+  /// In en, this message translates to:
+  /// **'Killed'**
+  String get swarmGraphStatusKilled;
+
+  /// Accessibility label of a selectable plan-thread node.
+  ///
+  /// In en, this message translates to:
+  /// **'Select thread {title}'**
+  String swarmGraphSelectThreadAccessibility(String title);
+
+  /// Accessibility label of a selectable member node.
+  ///
+  /// In en, this message translates to:
+  /// **'Select member {name}'**
+  String swarmGraphSelectMemberAccessibility(String name);
+
+  /// Accessibility label of a selectable board-message node.
+  ///
+  /// In en, this message translates to:
+  /// **'Select message {seq}'**
+  String swarmGraphSelectMessageAccessibility(num seq);
+
+  /// No description provided for @swarmGraphRole.
+  ///
+  /// In en, this message translates to:
+  /// **'Role'**
+  String get swarmGraphRole;
+
+  /// No description provided for @swarmGraphSequence.
+  ///
+  /// In en, this message translates to:
+  /// **'Sequence'**
+  String get swarmGraphSequence;
+
+  /// No description provided for @swarmGraphThreadDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Done'**
+  String get swarmGraphThreadDone;
+
+  /// No description provided for @swarmGraphThreadPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Pending'**
+  String get swarmGraphThreadPending;
+
+  /// No description provided for @swarmGraphThreadStalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Stalled'**
+  String get swarmGraphThreadStalled;
+
+  /// No description provided for @swarmGraphLegend.
+  ///
+  /// In en, this message translates to:
+  /// **'Legend'**
+  String get swarmGraphLegend;
+
+  /// No description provided for @swarmGraphLegendDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct mention'**
+  String get swarmGraphLegendDirect;
+
+  /// No description provided for @swarmGraphLegendViaAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Via @all'**
+  String get swarmGraphLegendViaAll;
+
+  /// Number of directed mention edges in the swarm graph.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} edges'**
+  String swarmGraphEdgesCount(num count);
+
+  /// Tooltip for a directed mention edge in the swarm graph.
+  ///
+  /// In en, this message translates to:
+  /// **'{from} to {to}: {count} messages'**
+  String swarmGraphEdgeTooltip(String from, String to, num count);
+
+  /// No description provided for @swarmGraphThreadWorkers.
+  ///
+  /// In en, this message translates to:
+  /// **'Workers'**
+  String get swarmGraphThreadWorkers;
+
+  /// Swarm task completion summary shown in the graph.
+  ///
+  /// In en, this message translates to:
+  /// **'{done} of {total} done'**
+  String swarmGraphTotalTasks(num done, num total);
+
+  /// No description provided for @swarmPaneLive.
+  ///
+  /// In en, this message translates to:
+  /// **'Live'**
+  String get swarmPaneLive;
+
+  /// No description provided for @swarmPaneDone.
+  ///
+  /// In en, this message translates to:
+  /// **'done'**
+  String get swarmPaneDone;
+
+  /// No description provided for @swarmPaneIdle.
+  ///
+  /// In en, this message translates to:
+  /// **'idle'**
+  String get swarmPaneIdle;
+
+  /// Inline live member count in the swarm pane tabs.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} active'**
+  String swarmPaneActiveMembers(num count);
+
+  /// Board post count next to the Board tab.
+  ///
+  /// In en, this message translates to:
+  /// **'{count}'**
+  String swarmPaneBoardCount(num count);
+
+  /// No description provided for @swarmPaneCollapse.
+  ///
+  /// In en, this message translates to:
+  /// **'Collapse details'**
+  String get swarmPaneCollapse;
+
+  /// No description provided for @swarmPaneExpand.
+  ///
+  /// In en, this message translates to:
+  /// **'Expand details'**
+  String get swarmPaneExpand;
+
+  /// Expandable swarm progress summary; only credible [done] posts count.
+  ///
+  /// In en, this message translates to:
+  /// **'{done} of {total} done'**
+  String swarmPaneProgressSummary(num done, num total);
+
+  /// Mini completion count on a thread group card.
+  ///
+  /// In en, this message translates to:
+  /// **'{done}/{total}'**
+  String swarmPaneThreadProgress(num done, num total);
+
+  /// Worker count on an expanded thread group card.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} workers'**
+  String swarmPaneThreadWorkers(num count);
+
+  /// A worker and its task inside an expanded thread card.
+  ///
+  /// In en, this message translates to:
+  /// **'{worker} · {task}'**
+  String swarmPaneWorkerDetail(String worker, String task);
+
+  /// No description provided for @swarmPaneThreadNoGoal.
+  ///
+  /// In en, this message translates to:
+  /// **'No goal recorded for this thread'**
+  String get swarmPaneThreadNoGoal;
+
+  /// Collapsed section of members who left the swarm.
+  ///
+  /// In en, this message translates to:
+  /// **'Exited {count}'**
+  String swarmPaneExited(num count);
+
+  /// No description provided for @swarmPaneNoActivity.
+  ///
+  /// In en, this message translates to:
+  /// **'No activity yet'**
+  String get swarmPaneNoActivity;
+
+  /// No description provided for @swarmPaneTo.
+  ///
+  /// In en, this message translates to:
+  /// **'to'**
+  String get swarmPaneTo;
+
+  /// No description provided for @swarmPaneSearchChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'All channels'**
+  String get swarmPaneSearchChannel;
+
+  /// No description provided for @swarmPaneSearchMember.
+  ///
+  /// In en, this message translates to:
+  /// **'All members'**
+  String get swarmPaneSearchMember;
+
+  /// No description provided for @swarmPaneFilterChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Filter by channel'**
+  String get swarmPaneFilterChannel;
+
+  /// No description provided for @swarmPaneFilterMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Filter by member'**
+  String get swarmPaneFilterMember;
+
+  /// No description provided for @swarmPaneShortBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Show more'**
+  String get swarmPaneShortBody;
+
+  /// No description provided for @swarmPaneHideBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Show less'**
+  String get swarmPaneHideBody;
+
+  /// No description provided for @swarmPaneCurrent.
+  ///
+  /// In en, this message translates to:
+  /// **'Current'**
+  String get swarmPaneCurrent;
+
+  /// No description provided for @swarmPaneSteps.
+  ///
+  /// In en, this message translates to:
+  /// **'Loaded steps'**
+  String get swarmPaneSteps;
+
+  /// Count of cached worker transcript steps, shown only when expanded.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} loaded steps'**
+  String swarmPaneWorkerSteps(num count);
+
+  /// No description provided for @swarmPaneNoSteps.
+  ///
+  /// In en, this message translates to:
+  /// **'No transcript steps loaded'**
+  String get swarmPaneNoSteps;
+
+  /// No description provided for @swarmPaneNoTask.
+  ///
+  /// In en, this message translates to:
+  /// **'No task recorded'**
+  String get swarmPaneNoTask;
+
+  /// No description provided for @swarmPaneRoleCoordinator.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinator'**
+  String get swarmPaneRoleCoordinator;
+
+  /// No description provided for @swarmPaneRoleWorker.
+  ///
+  /// In en, this message translates to:
+  /// **'Worker'**
+  String get swarmPaneRoleWorker;
+
+  /// No description provided for @swarmPaneRoleNarrator.
+  ///
+  /// In en, this message translates to:
+  /// **'Narrator'**
+  String get swarmPaneRoleNarrator;
+
+  /// No description provided for @swarmPaneRoleMonitor.
+  ///
+  /// In en, this message translates to:
+  /// **'Monitor'**
+  String get swarmPaneRoleMonitor;
+
+  /// No description provided for @swarmPaneOpenSwarm.
+  ///
+  /// In en, this message translates to:
+  /// **'Open swarm'**
+  String get swarmPaneOpenSwarm;
+
+  /// Accessibility label for a #seq reference in a board post.
+  ///
+  /// In en, this message translates to:
+  /// **'Open board post {seq}'**
+  String swarmPaneOpenBoardSeq(num seq);
+
+  /// No description provided for @swarmPaneDemoOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Demo data — not a live swarm'**
+  String get swarmPaneDemoOnly;
+
+  /// No description provided for @swarmGraphExportGif.
+  ///
+  /// In en, this message translates to:
+  /// **'Export GIF'**
+  String get swarmGraphExportGif;
+
+  /// No description provided for @swarmGraphPacingUniform.
+  ///
+  /// In en, this message translates to:
+  /// **'Uniform'**
+  String get swarmGraphPacingUniform;
+
+  /// No description provided for @swarmGraphPacingTimestamps.
+  ///
+  /// In en, this message translates to:
+  /// **'Timestamps'**
+  String get swarmGraphPacingTimestamps;
+
+  /// No description provided for @swarmGraphCurrentTime.
+  ///
+  /// In en, this message translates to:
+  /// **'Current time'**
+  String get swarmGraphCurrentTime;
+
+  /// No description provided for @swarmGraphElapsed.
+  ///
+  /// In en, this message translates to:
+  /// **'Elapsed'**
+  String get swarmGraphElapsed;
+
+  /// No description provided for @swarmGraphCurrentMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Current message'**
+  String get swarmGraphCurrentMessage;
+
+  /// No description provided for @swarmGraphWaitingEdge.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting'**
+  String get swarmGraphWaitingEdge;
+
+  /// No description provided for @swarmGraphHoverHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Hover a node for details'**
+  String get swarmGraphHoverHint;
+
+  /// No description provided for @swarmGraphThreadWorkersShort.
+  ///
+  /// In en, this message translates to:
+  /// **'Workers'**
+  String get swarmGraphThreadWorkersShort;
+
+  /// No description provided for @swarmGraphMemberPostsShort.
+  ///
+  /// In en, this message translates to:
+  /// **'Posts'**
+  String get swarmGraphMemberPostsShort;
+
+  /// No description provided for @swarmGraphThreadDoneShort.
+  ///
+  /// In en, this message translates to:
+  /// **'Done'**
+  String get swarmGraphThreadDoneShort;
+
+  /// No description provided for @swarmGraphThreadPendingShort.
+  ///
+  /// In en, this message translates to:
+  /// **'Pending'**
+  String get swarmGraphThreadPendingShort;
+
+  /// No description provided for @swarmGraphNoThreadWorkers.
+  ///
+  /// In en, this message translates to:
+  /// **'No workers in this thread'**
+  String get swarmGraphNoThreadWorkers;
+
+  /// No description provided for @swarmGraphNoTask.
+  ///
+  /// In en, this message translates to:
+  /// **'No task recorded'**
+  String get swarmGraphNoTask;
+
+  /// No description provided for @swarmGraphChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Channel'**
+  String get swarmGraphChannel;
+
+  /// No description provided for @swarmGraphCurrentTask.
+  ///
+  /// In en, this message translates to:
+  /// **'Current task'**
+  String get swarmGraphCurrentTask;
+
+  /// No description provided for @swarmGraphMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Message'**
+  String get swarmGraphMessage;
+
+  /// No description provided for @swarmGraphSpeed.
+  ///
+  /// In en, this message translates to:
+  /// **'Speed'**
+  String get swarmGraphSpeed;
+
+  /// No description provided for @swarmExportGif.
+  ///
+  /// In en, this message translates to:
+  /// **'Export GIF'**
+  String get swarmExportGif;
+
+  /// No description provided for @swarmExporting.
+  ///
+  /// In en, this message translates to:
+  /// **'Exporting…'**
+  String get swarmExporting;
+
+  /// No description provided for @swarmExportFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not export replay'**
+  String get swarmExportFailed;
+
+  /// No description provided for @swarmExportSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Replay saved'**
+  String get swarmExportSaved;
+
+  /// No description provided for @swarmCancelExport.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel export'**
+  String get swarmCancelExport;
 }
 
 class _AppLocalizationsDelegate

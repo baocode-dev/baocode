@@ -1,0 +1,33 @@
+{
+  "app": "native Windows BaoCodeApp, scripted fixture data, no live model call",
+  "fixture": {
+    "source": "test/fixtures/swarm_reference_fixture.dart referenceSwarmSnapshot()",
+    "injection": "ChatSession.setSwarmForTest (documented testing hook)",
+    "kernels": "Swarm demo kernel (in-memory events only)",
+    "liveModelCalls": 0
+  },
+  "checks": {
+    "zh-dark/pane-open": true,
+    "zh-dark/overview-goal": true,
+    "zh-dark/board-rows": true,
+    "zh-dark/member-rows": true,
+    "zh-dark/graph-modes": true,
+    "zh-dark/mentions-mode": true,
+    "zh-dark/playback-controls": true,
+    "zh-dark/playback-advanced": true,
+    "zh-dark/graph-historical": true,
+    "zh-dark/gif-encoded": true,
+    "zh-light/pane-open": true,
+    "zh-light/overview-goal": true,
+    "zh-light/board-rows": true,
+    "zh-light/member-rows": true,
+    "zh-light/graph-modes": true,
+    "zh-light/mentions-mode": true,
+    "zh-light/playback-controls": true,
+    "zh-light/playback-advanced": true,
+    "zh-light/graph-historical": true
+  },
+  "errors": [],
+  "ok": true,
+  "imageCount": 34
+}

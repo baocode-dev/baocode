@@ -9,6 +9,13 @@ import 'package:baocode/kernel/antigravity/agy_transport_io.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_environment.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+/// Some artifacts are built with `path` (backslashes on Windows), others are
+/// embedded in prompts by hand (forward slashes). Compare path text without
+/// letting that platform spelling difference hide a real product failure.
+String normalizeAssertPath(Object? value) =>
+    p.normalize('$value').replaceAll(r'\', '/');
 
 /// An `agy acp` in memory: answers what the client asks as [onRequest]
 /// says, and tells it what [say] is given.
@@ -1736,7 +1743,10 @@ void main() {
             as String;
     expect(appended, contains('reply in Chinese'));
     expect(appended, contains('# Memory'));
-    expect(appended, contains(memoryDir));
+    expect(
+      normalizeAssertPath(appended),
+      contains(normalizeAssertPath(memoryDir)),
+    );
 
     // Context usage lists MEMORY.md as an auto memory file.
     transport.write({
@@ -1761,7 +1771,10 @@ void main() {
     final memoryFiles = (usage['memoryFiles'] as List).cast<Map>();
     expect(
       memoryFiles.any(
-        (f) => f['type'] == 'auto' && f['path'] == memoryIndex.path,
+        (f) =>
+            f['type'] == 'auto' &&
+            normalizeAssertPath(f['path'] as String) ==
+                normalizeAssertPath(memoryIndex.path),
       ),
       isTrue,
     );
@@ -2199,6 +2212,293 @@ void main() {
     transport.close();
   });
 
+  group('Antigravity native swarm prompt policy', () {
+    Future<Object?> Function(FakeAgent, String, Map) promptRecorder(
+      List<List<Map<String, Object?>>> prompts,
+    ) => (agent, method, params) async {
+      switch (method) {
+        case 'initialize':
+          return {'protocolVersion': 1};
+        case 'session/new':
+          return {'sessionId': 'agy-swarm-policy'};
+        case 'session/set_config_option':
+        case 'session/set_mode':
+          return {};
+        case 'session/prompt':
+          prompts.add(
+            (params['prompt'] as List)
+                .cast<Map>()
+                .map((b) => b.cast<String, Object?>())
+                .toList(),
+          );
+          agent.say(params['sessionId'] as String, {
+            'sessionUpdate': 'agent_message_chunk',
+            'content': {'type': 'text', 'text': 'ok'},
+          });
+          return {'stopReason': 'end_turn'};
+      }
+      return {};
+    };
+
+    test('appends bounded policy to the real /swarm prompt, preserving slash and images', () async {
+      final prompts = <List<Map<String, Object?>>>[];
+      final runtime = _SwarmFactsRuntime(
+        () => FakeAgent(promptRecorder(prompts)),
+      );
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(
+          cwd: cwd,
+          model: 'gemini-3.8-flash',
+          permissionMode: 'plan',
+          effort: 'high',
+        ),
+        runtime: runtime,
+      );
+      addTearDown(transport.close);
+      final kernel = Kernel(transport);
+      await kernel.sendContent([
+        {'type': 'text', 'text': '<system-reminder>note</system-reminder>'},
+        {
+          'type': 'image',
+          'source': {
+            'type': 'base64',
+            'media_type': 'image/png',
+            'data': 'AAAA',
+          },
+        },
+        {'type': 'text', 'text': '/swarm model=claude-sonnet-5 split the work'},
+      ], uuid: 'sw-1');
+
+      expect(prompts, hasLength(1));
+      final prompt = prompts.single;
+      expect(prompt.first, {
+        'type': 'text',
+        'text': '/swarm model=claude-sonnet-5 split the work',
+      });
+      expect(prompt.any((b) => b['type'] == 'image'), isTrue);
+      final appended = prompt.last['text'] as String;
+      expect(appended, startsWith('\n<baocode_swarm_policy>'));
+      expect(appended, contains('<baocode_swarm_context>'));
+      expect(appended, contains('user_model_constraint: claude-sonnet-5'));
+      expect(appended, contains('permission_mode: plan'));
+      expect(appended, contains('gemini-3.8-flash'));
+      expect(appended, contains('claude-sonnet-5'));
+      expect(appended, contains('Gemini Models/five-hour 80% remaining'));
+      expect(appended, contains('no default narrator'));
+      // The policy is appended, never substituted for the slash command.
+      expect(appended, isNot(startsWith('/swarm')));
+
+      final created = runtime.started.single.requests
+          .firstWhere((r) => r.$1 == 'session/new')
+          .$2;
+      final options = [
+        for (final (method, params) in runtime.started.single.requests)
+          if (method == 'session/set_config_option')
+            '${params['configId']}=${params['value']}',
+      ];
+      expect(options, contains('model=gemini-3.8-flash'));
+      expect(created['cwd'], cwd);
+      final modes = [
+        for (final (method, params) in runtime.started.single.requests)
+          if (method == 'session/set_mode') params['modeId'],
+      ];
+      // No mode escalation: no bypass/approve-all request is sent.
+      expect(modes, isNot(contains('bypass')));
+      expect(modes, isNot(contains('approve-all')));
+
+      // Follow-up rounds reuse the native session's context: no repeated
+      // policy page, while the user's request is still sent normally.
+      await kernel.send('continue with the waiting worker', uuid: 'sw-2');
+      expect(prompts, hasLength(2));
+      expect(prompts[1].last['text'], 'continue with the waiting worker');
+      expect(
+        prompts[1].any(
+          (b) => '${b['text'] ?? ''}'.contains('<baocode_swarm_policy>'),
+        ),
+        isFalse,
+      );
+      // Explicit /swarm re-enables the policy in the same native session.
+      await kernel.send('/swarm add a verifier', uuid: 'sw-3');
+      expect(prompts, hasLength(3));
+      expect(prompts[2].first['text'], '/swarm add a verifier');
+      expect(prompts[2].last['text'], contains('<baocode_swarm_policy>'));
+    });
+
+    test('re-tells the policy after a native session restart', () async {
+      var starts = 0;
+      final prompts = <List<Map<String, Object?>>>[];
+      final runtime = FakeRuntime(() {
+        final attempt = ++starts;
+        return FakeAgent((agent, method, params) async {
+          switch (method) {
+            case 'initialize':
+              return {'protocolVersion': 1};
+            case 'session/new':
+              return {'sessionId': 'agy-restart-$attempt'};
+            case 'session/set_config_option':
+            case 'session/set_mode':
+              return {};
+            case 'session/prompt':
+              prompts.add(
+                (params['prompt'] as List)
+                    .cast<Map>()
+                    .map((b) => b.cast<String, Object?>())
+                    .toList(),
+              );
+              if (attempt == 1) {
+                throw 'Authentication required';
+              }
+              agent.say(params['sessionId'] as String, {
+                'sessionUpdate': 'agent_message_chunk',
+                'content': {'type': 'text', 'text': 'ok'},
+              });
+              return {'stopReason': 'end_turn'};
+          }
+          return {};
+        });
+      });
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, model: 'gemini-4-neon'),
+        runtime: runtime,
+      );
+      addTearDown(transport.close);
+      final kernel = Kernel(transport);
+
+      await kernel.send('/swarm first attempt', uuid: 'r-1');
+      expect(prompts.first.last['text'], contains('<baocode_swarm_policy>'));
+      await kernel.send('/swarm after restart', uuid: 'r-2');
+
+      expect(starts, 2);
+      expect(prompts, hasLength(2));
+      expect(prompts[1].first['text'], '/swarm after restart');
+      expect(prompts[1].last['text'], contains('<baocode_swarm_policy>'));
+    });
+
+    test('re-tells the policy after compaction for a live swarm', () async {
+      final brainDir = '${home.path}/swarm-policy-brain';
+      final boardFile = File(
+        '$brainDir/agy-policy-compact/.system_generated/swarm/board.jsonl',
+      );
+      final sawSwarm = Completer<void>();
+      final prompts = <List<Map<String, Object?>>>[];
+      final runtime = FakeRuntime(
+        () => FakeAgent((agent, method, params) async {
+          switch (method) {
+            case 'initialize':
+              return {'protocolVersion': 1};
+            case 'session/new':
+              final swarmDir = Directory(
+                '$brainDir/agy-policy-compact/.system_generated/swarm',
+              )..createSync(recursive: true);
+              File('${swarmDir.path}/members.json').writeAsStringSync(
+                jsonEncode({
+                  'title': 'Policy Smoke',
+                  'members': {
+                    'coordinator': {
+                      'conversation_id': 'coord',
+                      'role': 'coordinator',
+                      'wake_mode': 'mentions',
+                    },
+                    'worker': {
+                      'conversation_id': 'worker',
+                      'role': 'worker',
+                      'wake_mode': 'mentions',
+                    },
+                  },
+                }),
+              );
+              // Written after the test listener is attached, so the watcher
+              // emits a fresh snapshot that the test can observe.
+              boardFile.parent.createSync(recursive: true);
+              boardFile.writeAsStringSync('');
+              return {'sessionId': 'agy-policy-compact'};
+            case 'session/set_config_option':
+            case 'session/set_mode':
+              return {};
+            case 'session/prompt':
+              final prompt = (params['prompt'] as List)
+                  .cast<Map>()
+                  .map((b) => b.cast<String, Object?>())
+                  .toList();
+              prompts.add(prompt);
+              if (prompts.length == 3) {
+                final tlog = File(
+                  '$brainDir/agy-policy-compact/.system_generated/logs/transcript.jsonl',
+                )..parent.createSync(recursive: true);
+                tlog.writeAsStringSync(
+                  '${jsonEncode({'step_index': 2, 'source': 'SYSTEM', 'type': 'CHECKPOINT', 'status': 'DONE', 'content': 'Compact summary.'})}\n',
+                );
+              }
+              agent.say(params['sessionId'] as String, {
+                'sessionUpdate': 'agent_message_chunk',
+                'content': {'type': 'text', 'text': 'ok'},
+              });
+              return {'stopReason': 'end_turn'};
+          }
+          return {};
+        }),
+      );
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, model: 'gemini-4-neon'),
+        runtime: runtime,
+        brainDir: brainDir,
+      );
+      addTearDown(transport.close);
+      final sub = transport.messages.listen((message) {
+        if (message['type'] == 'system' &&
+            message['subtype'] == 'swarm_update' &&
+            !sawSwarm.isCompleted) {
+          sawSwarm.complete();
+        }
+      });
+      addTearDown(sub.cancel);
+      final kernel = Kernel(transport);
+
+      await kernel.send('/swarm round one', uuid: 'c-1');
+      boardFile.writeAsStringSync(
+        '${jsonEncode({'seq': 1, 'agent': 'coordinator', 'text': '@worker start'})}\n',
+      );
+      await sawSwarm.future.timeout(const Duration(seconds: 5));
+      expect(prompts[0].last['text'], contains('<baocode_swarm_policy>'));
+      await kernel.send('round two', uuid: 'c-2');
+      expect(prompts[1].last['text'], 'round two');
+      expect(
+        prompts[1].any(
+          (b) => '${b['text'] ?? ''}'.contains('<baocode_swarm_policy>'),
+        ),
+        isFalse,
+      );
+      await kernel.send('/compact', uuid: 'c-3');
+      expect(prompts[2].first['text'], '/compact');
+      await kernel.send('round three', uuid: 'c-4');
+      expect(prompts[3].last['text'], contains('<baocode_swarm_policy>'));
+    });
+
+    test('leaves ordinary turns and /plan untouched', () async {
+      final prompts = <List<Map<String, Object?>>>[];
+      final runtime = FakeRuntime(() => FakeAgent(promptRecorder(prompts)));
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, model: 'gemini-4-neon'),
+        runtime: runtime,
+      );
+      addTearDown(transport.close);
+      final kernel = Kernel(transport);
+      await kernel.send('a normal request', uuid: 'p-0');
+      await kernel.send('/plan show the plan', uuid: 'p-1');
+
+      expect(prompts, hasLength(2));
+      for (final prompt in prompts) {
+        expect(
+          prompt.any(
+            (b) => '${b['text'] ?? ''}'.contains('baocode_swarm_policy'),
+          ),
+          isFalse,
+        );
+      }
+      expect(prompts[1].first['text'], '/plan show the plan');
+    });
+  });
+
   test('other slash commands (/plan, /swarm, skills) are placed first ahead of reminders, images, and handoff; paths keep normal order', () async {
     // Seed a prior Claude turn so AgyTransportCore prepends a handoff reminder.
     final firstRuntime = FakeRuntime(() => FakeAgent(agentSaying('One.')));
@@ -2317,7 +2617,7 @@ void main() {
       },
       {'type': 'text', 'text': '/swarm'},
     ], uuid: 'u-swarm');
-    expect(receivedPrompts[1], [
+    expect(receivedPrompts[1].take(2).toList(), [
       {'type': 'text', 'text': '/swarm'},
       {
         'type': 'text',
@@ -2325,6 +2625,8 @@ void main() {
             '\n<system-reminder>Reply suggestions still on</system-reminder>',
       },
     ]);
+    // /swarm also receives BaoCode's bounded coordinator policy at the end.
+    expect(receivedPrompts[1].last['text'], contains('<baocode_swarm_policy>'));
 
     // 3. A filesystem path like `/Users/me/app.dart` is NOT treated as a command.
     await kernel.sendContent([
@@ -2452,8 +2754,14 @@ void main() {
 
     final handoffText = receivedPrompts.single.first['text'] as String;
     final expectedFile = '${brainDir.path}/agy-1/scratch/handoff-1.md';
-    expect(handoffText, contains(expectedFile));
-    expect(handoffText, contains(sessionFile.path));
+    expect(
+      normalizeAssertPath(handoffText),
+      contains(normalizeAssertPath(expectedFile)),
+    );
+    expect(
+      normalizeAssertPath(handoffText),
+      contains(normalizeAssertPath(sessionFile.path)),
+    );
     expect(handoffText, contains('Found 58s CreateFileW hang.'));
 
     final exported = File(expectedFile);
@@ -2503,7 +2811,10 @@ void main() {
 
     final secondHandoffText = receivedPrompts[1].first['text'] as String;
     final expectedFile2 = '${brainDir.path}/agy-1/scratch/handoff-2.md';
-    expect(secondHandoffText, contains(expectedFile2));
+    expect(
+      normalizeAssertPath(secondHandoffText),
+      contains(normalizeAssertPath(expectedFile2)),
+    );
     expect(File(expectedFile).existsSync(), isTrue);
     expect(File(expectedFile2).existsSync(), isTrue);
     expect(
@@ -3347,7 +3658,10 @@ void main() {
       final uses1 = exitPlanToolUses(0);
       expect(uses1, hasLength(1));
       final use1Input = (uses1.single['input'] as Map).cast<String, Object?>();
-      expect(use1Input['planFilePath'], planFile);
+      expect(
+        normalizeAssertPath(use1Input['planFilePath']),
+        normalizeAssertPath(planFile),
+      );
       expect(use1Input['plan'], '# Initial Plan\n- Step 1\n');
       final use1Id = uses1.single['id'] as String;
 
@@ -3385,7 +3699,10 @@ void main() {
       final uses2 = exitPlanToolUses(mark2);
       expect(uses2, hasLength(1));
       final use2Input = (uses2.single['input'] as Map).cast<String, Object?>();
-      expect(use2Input['planFilePath'], planFile);
+      expect(
+        normalizeAssertPath(use2Input['planFilePath']),
+        normalizeAssertPath(planFile),
+      );
       expect(use2Input['plan'], '# Revised Plan\n- Step 1\n- Step 2\n');
       // edit_file was also translated as Claude 'Edit' (not raw 'edit_file').
       expect(
@@ -4652,6 +4969,35 @@ void main() {
       expect(sw2.single['account'], 'bo***es@gmail.com');
     });
   });
+}
+
+/// Fake runtime with cached model/quota facts for the swarm policy context.
+class _SwarmFactsRuntime extends FakeRuntime {
+  _SwarmFactsRuntime(super.agent);
+
+  @override
+  List<AgyModel>? get cachedModels => const [
+    AgyModel('gemini-3.8-flash', 'Flash', efforts: ['low', 'high']),
+    AgyModel('claude-sonnet-5', 'Sonnet'),
+  ];
+
+  @override
+  AgyQuota? get cachedQuota => AgyQuota(
+    groups: [
+      AgyQuotaGroup(
+        name: 'Gemini Models',
+        buckets: [
+          AgyQuotaBucket(
+            id: 'five-hour',
+            window: '5h',
+            name: '5h',
+            remainingFraction: 0.8,
+          ),
+        ],
+      ),
+    ],
+    fetchedAt: DateTime.utc(2026, 12, 8),
+  );
 }
 
 class _SyncingFakeRuntime extends FakeRuntime implements AgyCredentialSync {

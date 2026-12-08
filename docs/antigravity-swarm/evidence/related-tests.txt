@@ -1,0 +1,187 @@
+Flutter assets will be downloaded from https://storage.flutter-io.cn. Make sure you trust this source!
+Microsoft (R) C/C++ Optimizing Compiler Version 19.51.36260 for x64
+
+
+鐗堟潈鎵€鏈?C) Microsoft Corporation銆備繚鐣欐墍鏈夋潈鍒┿€?
+
+
+
+Microsoft (R) C/C++ Optimizing Compiler Version 19.51.36260 for x64
+
+
+鐗堟潈鎵€鏈?C) Microsoft Corporation銆備繚鐣欐墍鏈夋潈鍒┿€?
+
+
+
+Microsoft (R) C/C++ Optimizing Compiler Version 19.51.36260 for x64
+
+
+鐗堟潈鎵€鏈?C) Microsoft Corporation銆備繚鐣欐墍鏈夋潈鍒┿€?
+
+
+
+Microsoft (R) C/C++ Optimizing Compiler Version 19.51.36260 for x64
+鐗堟潈鎵€鏈?C) Microsoft Corporation銆備繚鐣欐墍鏈夋潈鍒┿€?
+
+
+
+00:00 +0: loading C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_presentation_test.dart
+00:00 +0: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_presentation_test.dart: computeSwarmTaskCompletion (real native schema) empty plan and auxiliary reports never fabricate success
+00:00 +1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_presentation_test.dart: computeSwarmTaskCompletion (real native schema) plan tasks are worker names; brief assignment + worker [done]
+00:00 +2: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_presentation_test.dart: computeSwarmTaskCompletion (real native schema) plan worker is pending before any brief evidence
+00:00 +3: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_presentation_test.dart: computeSwarmTaskCompletion (real native schema) later brief reopens a task; killed worker is not success
+00:00 +4: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_presentation_test.dart: computeSwarmTaskCompletion (real native schema) ordinary leading @worker request reopens without brief kind
+00:00 +5: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_presentation_test.dart: computeSwarmTaskCompletion (real native schema) mid-sentence @worker in ordinary post does not reopen
+00:00 +6: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_presentation_test.dart: computeSwarmTaskCompletion (real native schema) peer follow-ups and mentions inside another brief keep done work
+00:00 +7: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_presentation_test.dart: computeSwarmTaskCompletion (real native schema) a reported parent can reopen its helper in another round
+00:00 +8: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_presentation_test.dart: computeSwarmTaskCompletion (real native schema) worker [stall] after [done] is reported as stalled
+00:00 +9: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_presentation_test.dart: computeSwarmTaskCompletion (real native schema) quoted [done], auxiliary and other-worker reports never count
+00:00 +10: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_presentation_test.dart: computeSwarmTaskCompletion (real native schema) worker in two threads is counted once (first wins)
+00:00 +11: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_presentation_test.dart: computeSwarmTaskCompletion (real native schema) auxiliary entries in plan are excluded
+00:00 +12: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_presentation_test.dart: computeSwarmTaskCompletion (real native schema) no plan falls back to real worker roster
+00:00 +13: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_presentation_test.dart: computeSwarmTaskCompletion (real native schema) maxSeq limits board evidence for graph replay
+00:00 +14: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_presentation_test.dart: groupSwarmMessagesByOutcome groups by own outcome prefix and sorts newest first
+00:00 +15: loading C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_timeline_test.dart
+00:04 +15: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_timeline_test.dart: SwarmTimeline a startup brief makes its addressed worker visible before its first reply
+00:05 +16: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_timeline_test.dart: SwarmTimeline parity with computeSwarmTaskCompletion (branch: no plan)
+00:05 +17: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_timeline_test.dart: SwarmTimeline parity with plan threads, duplicate-thread first wins, Other fallback
+00:05 +18: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_timeline_test.dart: SwarmTimeline multi-round assignment restarts pending on direct new request
+00:05 +19: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_timeline_test.dart: SwarmTimeline fork is not a parent: parent-only direct follow-ups count
+00:05 +20: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_timeline_test.dart: SwarmTimeline waitingFor reflects latest outgoing mentions until a report
+00:05 +21: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_timeline_test.dart: SwarmTimeline sparse starting sequence and gapped frameAt are handled
+00:05 +22: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_timeline_test.dart: SwarmTimeline append update reuses prefix, processedMessages counts new posts
+00:05 +23: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_timeline_test.dart: SwarmTimeline full replacement and truncation rebuild from scratch
+00:05 +24: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_timeline_test.dart: SwarmTimeline JSON round-trip append ingests only new tail
+00:05 +25: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_timeline_test.dart: SwarmTimeline same content with new swarmId forces full rebuild
+00:05 +26: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_timeline_test.dart: SwarmTimeline metadata-only update refreshes live frame without re-ingest
+00:05 +27: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_timeline_test.dart: SwarmTimeline update with different roster rebuilds visibility
+00:05 +28: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_timeline_test.dart: SwarmTimeline update with different plan rebuilds completion
+00:05 +29: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_timeline_test.dart: SwarmTimeline latestPosts includes done/stall reports
+00:05 +30: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_timeline_test.dart: SwarmTimeline auxiliary members are excluded from visible/membership
+00:05 +31: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_timeline_test.dart: SwarmTimeline frame cache is bounded to 24 entries
+00:05 +32: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_timeline_test.dart: SwarmTimeline @all expansion includes only members visible at broadcast time
+00:05 +33: loading C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_export_test.dart
+00:08 +33: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_export_test.dart: samples real sequences with both endpoints and a bounded frame count
+00:08 +34: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_export_test.dart: encodes multiple actual frames as a readable animated GIF
+00:08 +35: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_export_test.dart: rejects empty and corrupted captured frames
+00:08 +36: loading C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_pane_test.dart
+00:12 +36: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_pane_test.dart: compact tabs show real board and live member counts
+00:16 +37: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_pane_test.dart: goal card uses an eyebrow and expandable real progress
+00:17 +38: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_pane_test.dart: overview shows one card per thread with expandable workers
+00:18 +39: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_pane_test.dart: thread #seq jumps to board filtered to that post
+00:20 +40: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_pane_test.dart: board is chronological with sender, recipients and markdown
+00:23 +41: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_pane_test.dart: board search and channel/member filters narrow the feed
+00:27 +42: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_pane_test.dart: long board rows expand; #seq references navigate
+00:29 +43: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_pane_test.dart: board and member searches show real empty states
+00:30 +44: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_pane_test.dart: members show current roles/tasks and collapsed exited section
+00:31 +45: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_pane_test.dart: member details expose provenance and loaded steps on expand
+00:32 +46: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_pane_test.dart: member open action still uses stable key
+00:33 +47: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_pane_test.dart: snapshot updates preserve tab and search selections
+00:34 +48: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_pane_test.dart: layout fits 360px without overflow
+00:35 +49: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_pane_test.dart: layout fits 720px without overflow
+00:35 +50: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_pane_test.dart: layout fits 1080px without overflow
+00:36 +51: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_pane_test.dart: Chinese locale shows translated tabs and labels
+00:37 +52: loading C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_graph_view_test.dart
+00:40 +52: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_graph_view_test.dart: plan honeycomb keeps ten workers inside the canvas at every width
+00:40 +53: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_graph_view_test.dart: worker bees carry stable names and assignment identity inside cells
+00:40 +54: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_graph_view_test.dart: mention links use normalized node ids and preserve counts
+00:40 +55: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_graph_view_test.dart: bidirectional mention pairs are marked on both links
+00:40 +56: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_graph_view_test.dart: a shared timeline is consumed once per frame
+00:45 +57: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_graph_view_test.dart: replay never shows future done evidence
+00:47 +58: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_graph_view_test.dart: partial thread and first-seen workers respect the frame
+00:48 +59: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_graph_view_test.dart: channel and @all edges follow expand toggle without leaks
+00:51 +60: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_graph_view_test.dart: speed, pacing and reduced-motion controls work
+00:56 +61: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_graph_view_test.dart: play advances by real post and stops at the end
+00:58 +62: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_graph_view_test.dart: live follow, hide inactive and details work
+01:01 +63: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_graph_view_test.dart: narrow and long labels render without overflow
+01:01 +64: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_graph_view_test.dart: gapped sequences step by real posts, not raw seq
+01:02 +65: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_graph_view_test.dart: export button captures the actual graph as an animated GIF (variant: TargetPlatform.windows)
+01:17 +66: loading C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_pane_integration_test.dart
+01:23 +66: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_pane_integration_test.dart: opens a newly reported swarm once, and reopens by its entry
+01:35 +67: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_pane_integration_test.dart: background conversations do not open a side panel
+01:36 +68: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_pane_integration_test.dart: embedded swarm opens an existing worker without a new session
+01:42 +69: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_pane_integration_test.dart: the side rail offers swarm only when the session has one
+01:43 +70: loading C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/agy_swarm_policy_test.dart
+01:46 +70: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/agy_swarm_policy_test.dart: Antigravity swarm coordinator policy is stable, bounded and truthful about cached facts
+01:46 +71: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/agy_swarm_policy_test.dart: Antigravity swarm coordinator policy extracts only an explicit user model constraint
+01:46 +72: loading C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart
+01:50 +72: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers usage fingerprints do not retain large tool payloads
+01:50 +73: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers parses mentions, numbered shard groups, @all, and @#channel
+01:50 +74: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers builds SwarmSnapshot from real Antigravity swarm disk layout
+01:50 +75: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers keeps real fork/mode/model metadata and ancestry cycle guards
+01:50 +76: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers resolves real added_by hierarchy and verified native fork provenance
+01:50 +77: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers ignores inherited fork calls and ambiguous text as provenance
+01:50 +78: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers native swarm tool inputs keep fork, channels, mode and effort
+01:50 +79: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers maps Antigravity swarm ACP tools cleanly to Claude tools
+01:51 +80: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers SwarmWatcher emits snapshot when swarm files appear on disk
+01:51 +81: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers SwarmWatcher incrementally parses appended transcripts, partial lines, truncation, and state overrides
+01:51 +82: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers summarizeWorkerTranscript compacts long transcripts while keeping exact token totals and recent 120 steps
+01:51 +83: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers SwarmWatcher.startAsync cold-loads off isolate and reuses cached disk state on reopen
+01:51 +84: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers summarizeWorkerTranscript includes cache_read_tokens and SwarmWatcher emits incremental worker usage
+01:51 +85: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers SwarmWatcher emits metadata-only changes without rescanning an unchanged transcript
+01:51 +86: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers suppresses only exact inherited fork prefix and keeps child calls after creation
+01:52 +87: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers uses fork source rather than transcript caller for inherited usage
+01:52 +88: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers SwarmWatcher offloads to Isolate.run when rosterNamesChanged resets a non-empty board
+01:52 +89: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers SwarmWatcher offloads large unread delta (> 256 KiB), coalesces overlapping polls, and drops results on dispose
+01:52 +90: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers ClaudeTranslator projects swarm workers into native AgentItem, KernelTask, and AgentMessageCard bubbles
+01:52 +91: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers parses thinking + batched tool_calls 1-to-1 and maps to native ChatItems
+01:52 +92: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers paged swarm replay interleaves board posts chronologically without appending earlier workers/posts at the bottom, and live resume respects high-water mark
+01:52 +93: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: Real agy acp /swarm two-round reuse and fork smoke
+01:53 +93 ~1: loading C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart
+01:57 +93 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a turn: asked for its command, kept as Claude Code keeps one
+01:57 +94 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a command turned down fails, and the turn goes on
+01:57 +95 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: taken up again: resumed, told what another model did since
+01:57 +96 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a session agy lost: a new one, told all of it
+01:58 +97 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: deleted: what agy kept of it goes too
+01:58 +98 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a question asked: put to the user, the answer given back
+01:58 +99 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a message folded into the turn running, as the user has it
+01:58 +100 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a message to wait for the turn: sent once it ends
+01:58 +101 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: an app MCP tool's result shown as its server gave it
+01:58 +102 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a turn agy goes silent in saying nothing, nothing waited on: stopped, restarted
+01:58 +103 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a turn agy goes silent in a tool running long is waited for
+01:59 +104 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a turn agy goes silent in a cancel not heard: its process ended
+01:59 +105 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a turn agy goes silent in active background subagent silent within backgroundStallAfter is waited for
+02:00 +106 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a turn agy goes silent in active background subagent writing transcript refreshes watchdog beyond backgroundStallAfter
+02:01 +107 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a turn agy goes silent in hung background subagent still times out after backgroundStallAfter
+02:02 +108 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a turn agy goes silent in non-daemon background command is waited for across turns
+02:02 +109 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a turn agy goes silent in daemon background command does not suppress stall detection
+02:03 +110 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a turn agy goes silent in active swarm workers extend stall timeout, refresh on progress, and time out if truly hung
+02:04 +111 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: an automatic title names an untitled session, not a named one
+02:04 +112 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: context usage streams on usage_update, persists across resume, and resets on rewind
+02:05 +113 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: auto memory: MEMORY.md and instructions injected, memory edits auto-allowed
+02:05 +114 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: slash commands: populated on initialize with built-ins + local skills, and updated from early available_commands_update during session/new
+02:05 +115 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: duringTurn (priority: next) queues while a foreground tool runs, allows cancel, and steers once the tool finishes
+02:05 +116 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: /compact strips leading system reminders, emits compacting status & compact_boundary, and persists checkpoint summary
+02:06 +117 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: /compact with unknown prior usage uses compaction usage_update as pre_tokens without poisoning _used
+02:06 +118 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Antigravity native swarm prompt policy appends bounded policy to the real /swarm prompt, preserving slash and images
+02:06 +119 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Antigravity native swarm prompt policy re-tells the policy after a native session restart
+02:06 +120 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Antigravity native swarm prompt policy re-tells the policy after compaction for a live swarm
+02:06 +121 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Antigravity native swarm prompt policy leaves ordinary turns and /plan untouched
+02:06 +122 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: other slash commands (/plan, /swarm, skills) are placed first ahead of reminders, images, and handoff; paths keep normal order
+02:06 +123 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: handoff writes lossless transcript file into brain scratch dir and links it in prompt
+02:06 +124 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: ACP native Plan mode set_permission_mode syncs session/set_mode without clobbering local mode on echoed current_mode_update, and awaits in-flight switch before session/prompt
+02:07 +125 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: ACP native Plan mode cold session/new and session/resume re-apply plan mode via session/set_mode and survive AcpError
+02:07 +126 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: ACP native Plan mode inbound current_mode_update transitions emit system/status permissionMode and restore prior non-plan mode
+02:07 +127 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: ACP native Plan mode /plan bare switches to plan mode without sending session/prompt; /plan <prompt> switches and stays in plan mode
+02:07 +128 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: ACP native Plan mode plan mode permissions & hooks: brain artifacts auto-allowed without EditWatch hooks, workspace edits strictly denied without can_use_tool, read/commands handled properly
+02:07 +129 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: ACP native Plan mode plan artifact write_file and edit_file revision synthesize ExitPlanMode before result; non-plan artifacts, questions, and interrupted turns do not
+02:07 +130 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Incremental & async transcript I/O main transcript reads incrementally by byte offset, resets on truncation, and offloads large checkpoint reads to Isolate.run
+02:07 +131 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Incremental & async transcript I/O subagent transcript watch reads incrementally, offloads large deltas to Isolate.run, and drops stale results on close
+02:08 +132 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Incremental & async transcript I/O _finish skips sync read on oversized files without breaking ACP event ordering while small edits keep exact line offsets
+02:08 +133 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Incremental & async transcript I/O search_web recovers Sources asynchronously (with step output on truncation) and preserves strict event ordering
+02:08 +134 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Incremental & async transcript I/O drops ACP connection on Authentication required so the next turn reconnects cleanly
+02:08 +135 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Incremental & async transcript I/O restarts ACP process and emits masked account_switch when synced credentials switch
+02:08 +136 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Incremental & async transcript I/O does not emit account_switch on the first turn of a brand-new conversation
+02:08 +137 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Incremental & async transcript I/O each open conversation sharing a singleton runtime restarts and emits account_switch when fingerprint changes
+02:08 +138 ~1: loading C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_worker_composer_test.dart
+02:12 +138 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_worker_composer_test.dart: SwarmWorkerComposer layout & alignment prefix, hint, TextField line 1, and send button align on single line (zh & en)
+02:15 +139 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_worker_composer_test.dart: SwarmWorkerComposer layout & alignment prefix stays aligned with first line and send button aligns with bottom line when multiline
+02:15 +140 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_worker_composer_test.dart: SwarmWorkerComposer layout & alignment Enter submits, Shift+Enter does not submit, and IME composing Enter does not submit
+02:16 +141 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_worker_composer_test.dart: ChatScreen swarm worker send & return to main chat sending via Enter dispatches @<worker> to coordinator and returns to main conversation
+02:18 +142 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_worker_composer_test.dart: ChatScreen swarm worker send & return to main chat tapping send button dispatches already-prefixed @worker without double prefix and returns to main chat
+02:19 +143 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_worker_composer_test.dart: ChatScreen swarm worker send & return to main chat similar worker prefix (@protocol-auditor-2) still gets prefixed with @protocol-auditor
+02:20 +144 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_worker_composer_test.dart: ChatScreen swarm worker send & return to main chat nested subagent layer returns all the way to main conversation (depth 0)
+02:21 +145 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_worker_composer_test.dart: ChatScreen swarm worker send & return to main chat whitespace-only input does not send or navigate back
+02:22 +146 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_worker_composer_test.dart: ChatScreen swarm worker send & return to main chat canSend: false does not send or navigate back
+02:24 +147 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_worker_composer_test.dart: visual verification shot: swarm worker composer alignment
+02:24 +147 ~2: All tests passed!

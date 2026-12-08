@@ -9659,5 +9659,253 @@
     }
   },
   "generalSettingsAutoGuessEncoding": "Auto Guess Encoding",
-  "generalSettingsAutoGuessEncodingDescription": "Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.)."
+  "generalSettingsAutoGuessEncodingDescription": "Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).",
+  "swarmTitle": "Swarm",
+  "swarmOpenPane": "Open swarm",
+  "swarmUnavailable": "This conversation has no swarm yet. Start with /swarm.",
+  "swarmPaneOverview": "Overview",
+  "swarmPaneBoard": "Board",
+  "swarmPaneMembers": "Members",
+  "swarmPaneGraph": "Graph",
+  "swarmGoal": "Goal",
+  "swarmNoGoal": "No plan goal yet",
+  "swarmTasksCompleted": "{done} of {total} tasks completed",
+  "@swarmTasksCompleted": {
+    "description": "Swarm task completion readout, e.g. '3 of 8 tasks completed'.",
+    "placeholders": {
+      "done": {"type": "num", "format": "compact"},
+      "total": {"type": "num", "format": "compact"}
+    }
+  },
+  "swarmThreads": "Threads",
+  "swarmOtherThread": "Other",
+  "swarmTeam": "Team",
+  "swarmSearchBoard": "Search posts, sender, channel, @mentions…",
+  "swarmSearchMembers": "Search members, models, channels…",
+  "swarmBoardEmpty": "No board messages match this search",
+  "swarmMembersEmpty": "No members match this search",
+  "swarmChannel": "Channel",
+  "swarmSequence": "Seq",
+  "swarmTime": "Time",
+  "swarmSender": "Sender",
+  "swarmMentionsLabel": "Mentions",
+  "swarmRole": "Role",
+  "swarmModel": "Model",
+  "swarmWorkspace": "Workspace",
+  "swarmTokens": "Tokens",
+  "swarmCacheRead": "Cached tokens in loaded steps",
+  "swarmParent": "Parent",
+  "swarmFork": "Forked context",
+  "swarmMode": "Mode",
+  "swarmEffort": "Effort",
+  "swarmCacheWrite": "Cache write",
+  "swarmStatusWorking": "Working",
+  "swarmStatusWaiting": "Waiting",
+  "swarmStatusStopped": "Stopped",
+  "swarmStatusKilled": "Killed",
+  "swarmOutcomeDone": "Done",
+  "swarmOutcomeStalled": "Stalled",
+  "swarmOutcomePending": "Pending",
+  "swarmOpenMember": "Open {name}",
+  "@swarmOpenMember": {
+    "description": "Accessibility label of the button opening a swarm worker session.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "swarmNoMessages": "No board messages",
+  "swarmNoMembers": "No members",
+  "swarmNoThreads": "No threads",
+  "swarmGraphTimeline": "Timeline",
+  "swarmGraphPlay": "Play",
+  "swarmGraphPause": "Pause",
+  "swarmGraphModeLabel": "Graph mode",
+  "swarmGraphModeAll": "All",
+  "swarmGraphModeDirect": "Direct",
+  "swarmGraphModeChannels": "Channels",
+  "swarmGraphExpandAll": "Expand @all",
+  "swarmGraphHideInactive": "Hide inactive",
+  "swarmGraphDetails": "Details",
+  "swarmGraphCurrentSeq": "Sequence {seq}",
+  "@swarmGraphCurrentSeq": {
+    "description": "Current sequence shown on the graph timeline.",
+    "placeholders": {"seq": {"type": "num", "format": "compact"}}
+  },
+  "swarmGraphNoSelection": "Select a node to see details",
+  "swarmGraphNoMessages": "No board messages",
+  "swarmGraphTimestamp": "Time",
+  "swarmGraphFrom": "From",
+  "swarmGraphTo": "To",
+  "swarmGraphCount": "Count",
+  "swarmGraphMemberFilter": "Filter members",
+  "swarmGraphFirst": "First",
+  "swarmGraphPrevious": "Previous",
+  "swarmGraphNext": "Next",
+  "swarmGraphLatest": "Latest",
+  "swarmGraphResume": "Resume live",
+  "swarmGraphLive": "Live",
+  "swarmGraphHistorical": "Replay",
+  "swarmGraphPlanThreads": "Plan threads",
+  "swarmGraphMentions": "Mentions",
+  "swarmGraphMember": "Member",
+  "swarmGraphThread": "Thread",
+  "swarmGraphPosts": "Posts",
+  "swarmGraphEdges": "Edges",
+  "swarmGraphNoPlanThreads": "No plan threads yet",
+  "swarmGraphNoEdges": "No mention edges yet",
+  "swarmGraphNoMessagesAtSeq": "No board message at this point",
+  "swarmGraphSelectMemberOrThread": "Select a node to see details",
+  "swarmGraphCoordinator": "Coordinator",
+  "swarmGraphWorker": "Worker",
+  "swarmGraphNarrator": "Narrator",
+  "swarmGraphMonitor": "Monitor",
+  "swarmGraphStatusWorking": "Working",
+  "swarmGraphStatusWaiting": "Waiting",
+  "swarmGraphStatusStopped": "Stopped",
+  "swarmGraphStatusKilled": "Killed",
+  "swarmGraphSelectThreadAccessibility": "Select thread {title}",
+  "@swarmGraphSelectThreadAccessibility": {
+    "description": "Accessibility label of a selectable plan-thread node.",
+    "placeholders": {"title": {"type": "String"}}
+  },
+  "swarmGraphSelectMemberAccessibility": "Select member {name}",
+  "@swarmGraphSelectMemberAccessibility": {
+    "description": "Accessibility label of a selectable member node.",
+    "placeholders": {"name": {"type": "String"}}
+  },
+  "swarmGraphSelectMessageAccessibility": "Select message {seq}",
+  "@swarmGraphSelectMessageAccessibility": {
+    "description": "Accessibility label of a selectable board-message node.",
+    "placeholders": {"seq": {"type": "num", "format": "compact"}}
+  },
+  "swarmGraphRole": "Role",
+  "swarmGraphSequence": "Sequence",
+  "swarmGraphThreadDone": "Done",
+  "swarmGraphThreadPending": "Pending",
+  "swarmGraphThreadStalled": "Stalled",
+  "swarmGraphLegend": "Legend",
+  "swarmGraphLegendDirect": "Direct mention",
+  "swarmGraphLegendViaAll": "Via @all",
+  "swarmGraphEdgesCount": "{count} edges",
+  "@swarmGraphEdgesCount": {
+    "description": "Number of directed mention edges in the swarm graph.",
+    "placeholders": {"count": {"type": "num", "format": "compact"}}
+  },
+  "swarmGraphEdgeTooltip": "{from} to {to}: {count} messages",
+  "@swarmGraphEdgeTooltip": {
+    "description": "Tooltip for a directed mention edge in the swarm graph.",
+    "placeholders": {
+      "from": {"type": "String"},
+      "to": {"type": "String"},
+      "count": {"type": "num", "format": "compact"}
+    }
+  },
+  "swarmGraphThreadWorkers": "Workers",
+  "swarmGraphTotalTasks": "{done} of {total} done",
+  "@swarmGraphTotalTasks": {
+    "description": "Swarm task completion summary shown in the graph.",
+    "placeholders": {
+      "done": {"type": "num", "format": "compact"},
+      "total": {"type": "num", "format": "compact"}
+    }
+  },
+  "swarmPaneLive": "Live",
+  "swarmPaneDone": "done",
+  "swarmPaneIdle": "idle",
+  "swarmPaneActiveMembers": "{count} active",
+  "@swarmPaneActiveMembers": {
+    "description": "Inline live member count in the swarm pane tabs.",
+    "placeholders": {"count": {"type": "num", "format": "compact"}}
+  },
+  "swarmPaneBoardCount": "{count}",
+  "@swarmPaneBoardCount": {
+    "description": "Board post count next to the Board tab.",
+    "placeholders": {"count": {"type": "num", "format": "compact"}}
+  },
+  "swarmPaneCollapse": "Collapse details",
+  "swarmPaneExpand": "Expand details",
+  "swarmPaneProgressSummary": "{done} of {total} done",
+  "@swarmPaneProgressSummary": {
+    "description": "Expandable swarm progress summary; only credible [done] posts count.",
+    "placeholders": {
+      "done": {"type": "num", "format": "compact"},
+      "total": {"type": "num", "format": "compact"}
+    }
+  },
+  "swarmPaneThreadProgress": "{done}/{total}",
+  "@swarmPaneThreadProgress": {
+    "description": "Mini completion count on a thread group card.",
+    "placeholders": {
+      "done": {"type": "num", "format": "compact"},
+      "total": {"type": "num", "format": "compact"}
+    }
+  },
+  "swarmPaneThreadWorkers": "{count} workers",
+  "@swarmPaneThreadWorkers": {
+    "description": "Worker count on an expanded thread group card.",
+    "placeholders": {"count": {"type": "num", "format": "compact"}}
+  },
+  "swarmPaneWorkerDetail": "{worker} · {task}",
+  "@swarmPaneWorkerDetail": {
+    "description": "A worker and its task inside an expanded thread card.",
+    "placeholders": {
+      "worker": {"type": "String"},
+      "task": {"type": "String"}
+    }
+  },
+  "swarmPaneThreadNoGoal": "No goal recorded for this thread",
+  "swarmPaneExited": "Exited {count}",
+  "@swarmPaneExited": {
+    "description": "Collapsed section of members who left the swarm.",
+    "placeholders": {"count": {"type": "num", "format": "compact"}}
+  },
+  "swarmPaneNoActivity": "No activity yet",
+  "swarmPaneTo": "to",
+  "swarmPaneSearchChannel": "All channels",
+  "swarmPaneSearchMember": "All members",
+  "swarmPaneFilterChannel": "Filter by channel",
+  "swarmPaneFilterMember": "Filter by member",
+  "swarmPaneShortBody": "Show more",
+  "swarmPaneHideBody": "Show less",
+  "swarmPaneCurrent": "Current",
+  "swarmPaneSteps": "Loaded steps",
+  "swarmPaneWorkerSteps": "{count} loaded steps",
+  "@swarmPaneWorkerSteps": {
+    "description": "Count of cached worker transcript steps, shown only when expanded.",
+    "placeholders": {"count": {"type": "num", "format": "compact"}}
+  },
+  "swarmPaneNoSteps": "No transcript steps loaded",
+  "swarmPaneNoTask": "No task recorded",
+  "swarmPaneRoleCoordinator": "Coordinator",
+  "swarmPaneRoleWorker": "Worker",
+  "swarmPaneRoleNarrator": "Narrator",
+  "swarmPaneRoleMonitor": "Monitor",
+  "swarmPaneOpenSwarm": "Open swarm",
+  "swarmPaneOpenBoardSeq": "Open board post {seq}",
+  "@swarmPaneOpenBoardSeq": {
+    "description": "Accessibility label for a #seq reference in a board post.",
+    "placeholders": {"seq": {"type": "num", "format": "compact"}}
+  },
+  "swarmPaneDemoOnly": "Demo data — not a live swarm",
+  "swarmGraphExportGif": "Export GIF",
+  "swarmGraphPacingUniform": "Uniform",
+  "swarmGraphPacingTimestamps": "Timestamps",
+  "swarmGraphCurrentTime": "Current time",
+  "swarmGraphElapsed": "Elapsed",
+  "swarmGraphCurrentMessage": "Current message",
+  "swarmGraphWaitingEdge": "Waiting",
+  "swarmGraphHoverHint": "Hover a node for details",
+  "swarmGraphThreadWorkersShort": "Workers",
+  "swarmGraphMemberPostsShort": "Posts",
+  "swarmGraphThreadDoneShort": "Done",
+  "swarmGraphThreadPendingShort": "Pending",
+  "swarmGraphNoThreadWorkers": "No workers in this thread",
+  "swarmGraphNoTask": "No task recorded",
+  "swarmGraphChannel": "Channel",
+  "swarmGraphCurrentTask": "Current task",
+  "swarmGraphMessage": "Message",
+  "swarmGraphSpeed": "Speed",
+  "swarmExportGif": "Export GIF",
+  "swarmExporting": "Exporting…",
+  "swarmExportFailed": "Could not export replay",
+  "swarmExportSaved": "Replay saved",
+  "swarmCancelExport": "Cancel export"
 }

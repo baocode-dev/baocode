@@ -11,6 +11,7 @@ export 'src/acp/agy_models.dart';
 export 'src/acp/agy_quota.dart';
 export 'src/acp/agy_release.dart';
 export 'src/acp/agy_runtime.dart';
+export 'src/acp/agy_swarm_policy.dart';
 export 'src/acp/agy_transport_core.dart';
 export 'src/acp/control_channel.dart';
 export 'src/acp/handoff.dart';
