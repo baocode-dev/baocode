@@ -5,6 +5,7 @@
 //   baocode-vdd-helper.exe --install "<driver_dir>"
 //   baocode-vdd-helper.exe --uninstall
 //   baocode-vdd-helper.exe --service
+//   baocode-vdd-helper.exe --authorize-capture "<canonical-host-exe>"
 //
 // In --service mode, runs as LocalSystem Windows Service "BaoCodeVdd" and
 // serves local-only commands over \\.\pipe\BaoCodeVddControl (rejecting remote
@@ -26,6 +27,7 @@
 #endif
 
 #include <windows.h>
+#include "secure_capture_broker.h"
 #include <cfgmgr32.h>
 #include <newdev.h>
 #include <sddl.h>
@@ -387,30 +389,34 @@ bool InstallAndStartService() {
     StopServiceIfRunning(svc);
   }
 
-  // Stage the service binary in C:\VirtualDisplayDriver so the running
-  // LocalSystem service never locks BaoCode's per-user install folder during
-  // unprivileged app updates.
-  CreateDirectoryW(kVddDir, nullptr);
-  const std::wstring staged_exe =
-      std::wstring(kVddDir) + L"\\baocode-vdd-helper.exe";
-  std::wstring service_exe = self_exe;
-  if (_wcsicmp(self_exe.c_str(), staged_exe.c_str()) == 0 ||
-      CopyFileW(self_exe.c_str(), staged_exe.c_str(), FALSE)) {
-    service_exe = staged_exe;
+  // A SYSTEM service never executes binaries from an ordinary user's folder.
+  // The adjacent worker and helper must both stage successfully; no fallback.
+  std::wstring service_exe;
+  const DWORD stage_error = bao_screen::StageSecureCaptureServiceBinaries(
+      self_exe, &service_exe);
+  if (stage_error != ERROR_SUCCESS) {
+    if (svc) CloseServiceHandle(svc);
+    CloseServiceHandle(scm);
+    SetLastError(stage_error);
+    return false;
   }
   const std::wstring bin_path = L"\"" + service_exe + L"\" --service";
 
   if (svc) {
-    ChangeServiceConfigW(svc, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START,
-                         SERVICE_ERROR_NORMAL, bin_path.c_str(), nullptr,
-                         nullptr, nullptr, nullptr, nullptr,
-                         kServiceDisplayName);
+    if (!ChangeServiceConfigW(svc, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START,
+                              SERVICE_ERROR_NORMAL, bin_path.c_str(), nullptr,
+                              nullptr, nullptr, L"LocalSystem", nullptr,
+                              kServiceDisplayName)) {
+      CloseServiceHandle(svc);
+      CloseServiceHandle(scm);
+      return false;
+    }
   } else {
     svc = CreateServiceW(scm, kServiceName, kServiceDisplayName,
                          SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS,
                          SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
-                         bin_path.c_str(), nullptr, nullptr, nullptr, nullptr,
-                         nullptr);
+                         bin_path.c_str(), nullptr, nullptr, nullptr,
+                         L"LocalSystem", nullptr);
   }
 
   if (!svc) {
@@ -490,6 +496,7 @@ int RunUninstall() {
     DeleteFileW(p.c_str());
   }
   RemoveDirectoryW(kVddDir);
+  bao_screen::RemoveSecureCaptureServiceFiles();
   return 0;
 }
 
@@ -711,6 +718,7 @@ void WINAPI ServiceMain(DWORD /*argc*/, LPWSTR* /*argv*/) {
   DisableAllVddNodes();
 
   std::thread watchdog(OwnerWatchdogLoop);
+  std::thread capture_broker(bao_screen::RunSecureCaptureBroker, g_stop_event);
   ReportServiceState(SERVICE_RUNNING);
 
   while (WaitForSingleObject(g_stop_event, 0) != WAIT_OBJECT_0) {
@@ -794,6 +802,7 @@ void WINAPI ServiceMain(DWORD /*argc*/, LPWSTR* /*argv*/) {
     CloseHandle(pipe);
   }
 
+  if (capture_broker.joinable()) capture_broker.join();
   if (watchdog.joinable()) watchdog.join();
   LocalFree(sa.lpSecurityDescriptor);
   CloseHandle(g_owner_changed_event);
@@ -824,6 +833,19 @@ int wmain(int argc, wchar_t* argv[]) {
     }
     if (mode == L"--uninstall") {
       return RunUninstall();
+    }
+    if (mode == L"--authorize-capture" && argc == 3) {
+      const DWORD error = bao_screen::AuthorizeSecureCaptureHost(argv[2]);
+      if (error != ERROR_SUCCESS) {
+        fwprintf(stderr, L"Secure capture authorization failed: %lu\n", error);
+        return 30;
+      }
+      if (!InstallAndStartService()) {
+        fwprintf(stderr, L"Secure capture service installation failed: %lu\n",
+                 GetLastError());
+        return 31;
+      }
+      return 0;
     }
   }
   return 2;

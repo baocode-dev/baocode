@@ -6,10 +6,12 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
 #include "mf_h264_encoder.h"
+#include "secure_capture_client.h"
 
 namespace bao_screen {
 
@@ -30,6 +32,32 @@ constexpr int32_t kMouseMoveThresholdPx = 20;
 constexpr uint64_t kMouseMoveWindowMs = 300;
 constexpr wchar_t kMsgWindowClassName[] = L"BaoScreenMsgWindowClass";
 constexpr size_t kMaxPendingFrames = 4;
+
+void LogCaptureState(const std::string& message) {
+  SYSTEMTIME now;
+  GetLocalTime(&now);
+  char stamp[40];
+  std::snprintf(stamp, sizeof(stamp), "%04u-%02u-%02u %02u:%02u:%02u ",
+                now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute,
+                now.wSecond);
+  const std::string line = std::string(stamp) + message + "\r\n";
+  OutputDebugStringA(line.c_str());
+  wchar_t local_app_data[MAX_PATH];
+  const DWORD length = GetEnvironmentVariableW(
+      L"LOCALAPPDATA", local_app_data, MAX_PATH);
+  if (length == 0 || length >= MAX_PATH) return;
+  const std::wstring directory = std::wstring(local_app_data) + L"\\BaoCode";
+  CreateDirectoryW(directory.c_str(), nullptr);
+  const std::wstring path = directory + L"\\remote-screen-native.log";
+  HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return;
+  DWORD written = 0;
+  WriteFile(file, line.data(), static_cast<DWORD>(line.size()), &written,
+            nullptr);
+  CloseHandle(file);
+}
 
 #ifndef LLMHF_INJECTED
 #define LLMHF_INJECTED 0x00000001
@@ -401,7 +429,7 @@ void BaoScreenPlugin::StopLocalInputMonitor(bool notify_dart) {
   if (msg_hwnd_) {
     KillTimer(msg_hwnd_, kTimerLocalYieldCheck);
   }
-  input_injector_.ReleaseHeldButtons();
+  ReleaseRemoteInput();
   local_yield_active_.store(false, std::memory_order_release);
   last_local_input_ms_.store(0, std::memory_order_release);
   hook_anchor_valid_.store(false, std::memory_order_release);
@@ -423,10 +451,20 @@ bool BaoScreenPlugin::IsLocalInputYielding() const {
   return now >= last && (now - last) < kLocalYieldDurationMs;
 }
 
+void BaoScreenPlugin::ReleaseRemoteInput() {
+  input_injector_.ReleaseHeldButtons();
+  std::shared_ptr<SecureCaptureClient> secure;
+  {
+    std::lock_guard<std::mutex> lock(secure_input_mutex_);
+    secure = secure_input_client_;
+  }
+  if (secure) secure->ReleaseInput();
+}
+
 void BaoScreenPlugin::OnLocalYieldMessage(bool active) {
   if (!capture_running_.load()) return;
   if (active) {
-    input_injector_.ReleaseHeldButtons();
+    ReleaseRemoteInput();
     if (msg_hwnd_) {
       SetTimer(msg_hwnd_, kTimerLocalYieldCheck, 400, nullptr);
     }
@@ -694,6 +732,8 @@ void BaoScreenPlugin::CaptureLoop(CaptureConfig cfg,
   } co_guard;
 
   DxgiCapture capture;
+  auto secure = std::make_shared<SecureCaptureClient>();
+  SecureCaptureClient& secure_capture = *secure;
   MfH264Encoder encoder;
   std::vector<uint8_t> nv12_buf;
   std::vector<uint8_t> annexb_buf;
@@ -701,38 +741,89 @@ void BaoScreenPlugin::CaptureLoop(CaptureConfig cfg,
   const auto start_tp = std::chrono::steady_clock::now();
   bool force_gdi = target_display.use_gdi;
   int consecutive_dxgi_failures = 0;
+  int64_t last_ts_ms = -1;
+  std::string last_capture_state;
+  const auto report_capture = [&last_capture_state](const std::string& state) {
+    if (state == last_capture_state) return;
+    LogCaptureState(state);
+    last_capture_state = state;
+  };
 
   while (capture_running_.load()) {
     std::string err;
-    if (!capture.Initialize(target_display, cfg.max_width, cfg.max_height,
-                            force_gdi, &err)) {
-      if (!force_gdi) {
-        ++consecutive_dxgi_failures;
-        if (consecutive_dxgi_failures >= 3) {
-          force_gdi = true;
+    nv12_buf.clear();
+    annexb_buf.clear();
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      pending_frames_.clear();
+    }
+    const bool secure_mode = secure_capture.Start(
+        target_display, cfg.max_width, cfg.max_height, &err);
+    {
+      std::lock_guard<std::mutex> lock(secure_input_mutex_);
+      secure_input_client_ = secure_mode ? secure : nullptr;
+    }
+    if (secure_mode && !err.empty())
+      LogCaptureState("mode=secure input_unavailable error=" + err);
+    bool prefetched_frame = false;
+    if (secure_mode) {
+      const auto deadline = std::chrono::steady_clock::now() +
+                            std::chrono::seconds(5);
+      while (capture_running_.load() &&
+             std::chrono::steady_clock::now() < deadline) {
+        bool desktop_changed = false;
+        if (!secure_capture.AcquireFrameNV12(100, &nv12_buf,
+                                             &prefetched_frame,
+                                             &desktop_changed, &err)) {
+          break;
         }
+        if (prefetched_frame) break;
       }
-      // Wait briefly before retrying (e.g. during UAC/lock screen transition).
-      for (int i = 0; i < 20 && capture_running_.load(); ++i) {
-        Sleep(25);
+      if (!prefetched_frame) {
+        if (err.empty()) err = "secure_initial_frame_timeout_1460";
+        report_capture("mode=secure no_initial_frame error=" + err);
+        secure_capture.Stop();
+        for (int i = 0; i < 20 && capture_running_.load(); ++i) Sleep(25);
+        continue;
       }
-      continue;
+    } else {
+      report_capture("mode=local secure_start_failed error=" + err);
+      if (!capture.Initialize(target_display, cfg.max_width,
+                              cfg.max_height, force_gdi, &err)) {
+        report_capture("mode=local initialize_failed error=" + err);
+        if (!force_gdi) {
+          ++consecutive_dxgi_failures;
+          if (consecutive_dxgi_failures >= 3) {
+            force_gdi = true;
+          }
+        }
+        // Wait briefly before retrying (e.g. during UAC/lock screen transition).
+        for (int i = 0; i < 20 && capture_running_.load(); ++i) {
+          Sleep(25);
+        }
+        continue;
+      }
     }
 
-    const int32_t enc_w = capture.output_width();
-    const int32_t enc_h = capture.output_height();
+    int32_t enc_w = secure_mode ? secure_capture.output_width()
+                                : capture.output_width();
+    int32_t enc_h = secure_mode ? secure_capture.output_height()
+                                : capture.output_height();
     if (!encoder.Initialize(enc_w, enc_h, target_fps_.load(),
                             target_bitrate_kbps_.load(), &err)) {
+      secure_capture.Stop();
       capture.Shutdown();
       for (int i = 0; i < 20 && capture_running_.load(); ++i) {
         Sleep(25);
       }
       continue;
     }
+    report_capture(std::string("mode=") + (secure_mode ? "secure" : "local") +
+                   " encoder_ready width=" + std::to_string(enc_w) +
+                   " height=" + std::to_string(enc_h));
 
     force_idr_.store(true);
     bool emitted_first_idr = false;
-    int64_t last_ts_ms = -1;
 
     auto last_frame_tp = std::chrono::steady_clock::now() -
                          std::chrono::seconds(1);
@@ -756,12 +847,23 @@ void BaoScreenPlugin::CaptureLoop(CaptureConfig cfg,
         encoder.SetBitrate(target_bitrate_kbps_.load());
       }
 
-      bool had_update = false;
+      bool had_update = prefetched_frame;
+      bool desktop_changed = false;
       bool access_lost = false;
       const uint32_t timeout_ms =
           static_cast<uint32_t>(std::clamp<int32_t>(1000 / fps, 16, 100));
-      if (!capture.AcquireFrameNV12(timeout_ms, &nv12_buf, &had_update,
-                                    &access_lost, &err)) {
+      if (prefetched_frame) {
+        prefetched_frame = false;
+      } else if (secure_mode) {
+        if (!secure_capture.AcquireFrameNV12(timeout_ms, &nv12_buf,
+                                             &had_update, &desktop_changed,
+                                             &err)) {
+          report_capture("mode=secure acquire_failed error=" + err);
+          break;
+        }
+      } else if (!capture.AcquireFrameNV12(timeout_ms, &nv12_buf, &had_update,
+                                           &access_lost, &err)) {
+        report_capture("mode=local acquire_failed error=" + err);
         if (access_lost) {
           if (!capture.is_gdi()) {
             ++consecutive_dxgi_failures;
@@ -775,15 +877,33 @@ void BaoScreenPlugin::CaptureLoop(CaptureConfig cfg,
         continue;
       }
 
+      if (secure_mode && had_update &&
+          (desktop_changed || enc_w != secure_capture.output_width() ||
+           enc_h != secure_capture.output_height())) {
+        // Discard queued pixels and delayed encoder output from the old desktop.
+        {
+          std::lock_guard<std::mutex> lock(queue_mutex_);
+          pending_frames_.clear();
+        }
+        encoder.Shutdown();
+        annexb_buf.clear();
+        enc_w = secure_capture.output_width();
+        enc_h = secure_capture.output_height();
+        if (!encoder.Initialize(enc_w, enc_h, target_fps_.load(),
+                                target_bitrate_kbps_.load(), &err)) {
+          break;
+        }
+        force_idr_.store(true);
+        emitted_first_idr = false;
+      }
+
       if (had_update) {
         consecutive_dxgi_failures = 0;
       } else {
         // Static desktop: emit nothing once initial IDR is out, unless a new
         // IDR was explicitly requested and we have a cached NV12 frame.
         if ((!force_idr_.load() && emitted_first_idr) || nv12_buf.empty()) {
-          // Pace GDI polling to target fps (unlike DXGI, BitBlt does not block
-          // for timeout_ms).
-          if (capture.is_gdi()) {
+          if (secure_mode || capture.is_gdi()) {
             last_frame_tp = std::chrono::steady_clock::now();
           }
           continue;
@@ -856,7 +976,12 @@ void BaoScreenPlugin::CaptureLoop(CaptureConfig cfg,
     }
 
     encoder.Shutdown();
+    secure_capture.Stop();
     capture.Shutdown();
+  }
+  {
+    std::lock_guard<std::mutex> lock(secure_input_mutex_);
+    if (secure_input_client_ == secure) secure_input_client_.reset();
   }
 }
 
@@ -1085,6 +1210,32 @@ void BaoScreenPlugin::HandleMethodCall(
         std::get_if<std::vector<uint8_t>>(method_call.arguments());
     if (!bytes || bytes->empty()) {
       result->Success(flutter::EncodableValue(false));
+      return;
+    }
+
+    std::shared_ptr<SecureCaptureClient> secure;
+    {
+      std::lock_guard<std::mutex> lock(secure_input_mutex_);
+      secure = secure_input_client_;
+    }
+    if (secure) {
+      SecureInputReply reply;
+      std::string error;
+      const bool ok = secure->InjectInput(bytes->data(), bytes->size(),
+          IsLocalInputYielding(), &reply, &error);
+      const uint64_t now = GetTickCount64();
+      if (now - last_input_log_ms_ >= (ok ? 2000u : 500u)) {
+        // Deliberately omit key codes, Unicode text and pointer coordinates.
+        LogCaptureState("input=secure kind=" + std::to_string((*bytes)[0]) +
+            " bytes=" + std::to_string(bytes->size()) +
+            " requested=" + std::to_string(reply.requested) +
+            " sent=" + std::to_string(reply.sent) +
+            " error=" + std::to_string(reply.error_code) +
+            " stage=" + std::to_string(static_cast<uint32_t>(reply.stage)) +
+            " generation=" + std::to_string(reply.desktop_generation));
+        last_input_log_ms_ = now;
+      }
+      result->Success(flutter::EncodableValue(ok));
       return;
     }
 
