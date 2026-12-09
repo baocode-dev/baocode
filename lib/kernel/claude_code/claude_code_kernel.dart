@@ -1136,9 +1136,14 @@ class ClaudeCodeKernel
     _applyMode();
   }
 
+  static final _swarmSlashPattern = RegExp(r'^/swarm(?:\s|$)');
+
   @override
   void send(KernelTurn sent) {
     if (_sent.containsKey(sent.id)) return;
+    if (_work == 'plan' && _swarmSlashPattern.hasMatch(sent.text.trimLeft())) {
+      startBuilding();
+    }
     var turn = sent;
     if (_startsPlan) {
       _startsPlan = false;

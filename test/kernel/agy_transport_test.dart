@@ -2974,6 +2974,32 @@ void main() {
         ],
         ['plan', 'default', 'plan', 'default', 'plan'],
       );
+
+      // Sending `/swarm` while in plan mode automatically exits plan mode,
+      // syncs session/set_mode('default') before session/prompt, and emits
+      // permissionMode status back to the prior non-plan mode.
+      final seenBeforeSwarm = kernel.seen.length;
+      final reqCountBeforeSwarm = agent.requests.length;
+      await kernel.send('/swarm execute the plan', uuid: 'u-swarm-exit-plan');
+      expect(receivedPrompts, hasLength(3));
+      expect(receivedPrompts.last.first['text'], '/swarm execute the plan');
+      expect(
+        kernel.seen
+            .skip(seenBeforeSwarm)
+            .any(
+              (m) =>
+                  m['type'] == 'system' &&
+                  m['subtype'] == 'status' &&
+                  m['permissionMode'] == 'default',
+            ),
+        isTrue,
+      );
+      final swarmRequests = [
+        for (final (m, p) in agent.requests.skip(reqCountBeforeSwarm))
+          if (m == 'session/set_mode' || m == 'session/prompt')
+            m == 'session/set_mode' ? '$m:${p['modeId']}' : m,
+      ];
+      expect(swarmRequests, ['session/set_mode:default', 'session/prompt']);
       transport.close();
     });
 

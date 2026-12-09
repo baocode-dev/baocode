@@ -561,10 +561,13 @@ class AgyTransportCore {
     }
     final uuid = message['uuid'] as String? ?? newUuid();
     final content = _contentOf(message);
-    // Never steer `/compact` or `/plan` into an active turn: they need their
-    // own turn so mode switches, compacting status, and boundaries emit cleanly.
+    // Never steer `/compact`, `/plan`, or `/swarm` (while in plan mode) into
+    // an active turn: they need their own turn so mode switches, compacting
+    // status, and boundaries emit cleanly.
     final slashName = _slashCommandIn(content)?.name;
-    if (slashName == 'compact' || slashName == 'plan') {
+    if (slashName == 'compact' ||
+        slashName == 'plan' ||
+        (slashName == 'swarm' && _mode == 'plan')) {
       return false;
     }
     _closeOpen();
@@ -597,13 +600,17 @@ class AgyTransportCore {
     final slash = _slashCommandIn(content);
     final isCompact = slash?.name == 'compact';
     final isPlanSlash = slash?.name == 'plan';
+    final isSwarmSlash = slash?.name == 'swarm';
     final hasImages = content.any((block) => block['type'] == 'image');
     final isBarePlan = isPlanSlash && slash!.args.isEmpty && !hasImages;
     turn.compacting = isCompact;
     turn.startedWithPlanSlash = isPlanSlash;
     final enteredPlanBySlash = isPlanSlash && _mode != 'plan';
+    final exitedPlanBySwarm = isSwarmSlash && _mode == 'plan';
     if (enteredPlanBySlash) {
       _setLocalMode('plan');
+    } else if (exitedPlanBySwarm) {
+      _setLocalMode(_modeBeforePlan ?? 'default');
     }
     final preCompactUsed = _used;
     _emit({
@@ -630,8 +637,8 @@ class AgyTransportCore {
       await _syncCredentials(hasHistory: before.isNotEmpty);
     }
     _takeUp(uuid, content, localOnly: isBarePlan);
-    if (enteredPlanBySlash || isBarePlan) {
-      _emit({'type': 'system', 'subtype': 'status', 'permissionMode': 'plan'});
+    if (enteredPlanBySlash || isBarePlan || exitedPlanBySwarm) {
+      _emit({'type': 'system', 'subtype': 'status', 'permissionMode': _mode});
     }
     if (isBarePlan) {
       if (_open && _connection != null && _agySession != null) {
