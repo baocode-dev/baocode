@@ -3,8 +3,10 @@
 #include <windows.h>
 #include <windowsx.h>
 
+#include <cstdio>
 #include <initializer_list>
 #include <optional>
+#include <string>
 #include <utility>
 
 namespace {
@@ -103,9 +105,63 @@ std::optional<WPARAM> CommandForButton(HWND window, LRESULT part) {
 // mode, its next key lost and its frames stalled until a click. A
 // WM_SYSKEYUP the engine neither hands back nor lets reach the default
 // procedure.
+struct StaleWinKeyDiag {
+  const char* source = nullptr;
+  UINT message = 0;
+  WPARAM wparam = 0;
+  uint16_t lwin_pre = 0;
+  uint16_t lwin_post = 0;
+  uint16_t rwin_pre = 0;
+  uint16_t rwin_post = 0;
+  bool set_called = false;
+  bool set_ok = false;
+  DWORD set_err = 0;
+  uint32_t hits = 0;
+};
+
+StaleWinKeyDiag g_last_stale_win_diag = {};
+
+uint16_t KeyStateBits(SHORT value) {
+  return static_cast<uint16_t>(value);
+}
+
+// Checks both bit 15 (MSDN high-order bit) and bit 7 (Flutter's
+// KeyboardKeyEmbedderHandler::kStateMaskPressed) on GetKeyState().
+bool IsKeyStateDown(int key) {
+  return (::GetKeyState(key) & 0x8080) != 0;
+}
+
+void RecordStaleWinAttempt(const char* source, UINT message, WPARAM wparam,
+                           uint16_t lwin_pre, uint16_t rwin_pre,
+                           bool set_called, bool set_ok, DWORD set_err) {
+  g_last_stale_win_diag.source = source;
+  g_last_stale_win_diag.message = message;
+  g_last_stale_win_diag.wparam = wparam;
+  g_last_stale_win_diag.lwin_pre = lwin_pre;
+  g_last_stale_win_diag.lwin_post = KeyStateBits(::GetKeyState(VK_LWIN));
+  g_last_stale_win_diag.rwin_pre = rwin_pre;
+  g_last_stale_win_diag.rwin_post = KeyStateBits(::GetKeyState(VK_RWIN));
+  g_last_stale_win_diag.set_called = set_called;
+  g_last_stale_win_diag.set_ok = set_ok;
+  g_last_stale_win_diag.set_err = set_err;
+  g_last_stale_win_diag.hits += 1;
+}
+
 void SyncThreadModifierKeyboardState() {
+  const uint16_t lwin_async = KeyStateBits(::GetAsyncKeyState(VK_LWIN));
+  const uint16_t lwin_pre = KeyStateBits(::GetKeyState(VK_LWIN));
+  const uint16_t rwin_async = KeyStateBits(::GetAsyncKeyState(VK_RWIN));
+  const uint16_t rwin_pre = KeyStateBits(::GetKeyState(VK_RWIN));
+  const bool win_stale =
+      ((lwin_async & 0x8000) == 0 && (lwin_pre & 0x8080) != 0) ||
+      ((rwin_async & 0x8000) == 0 && (rwin_pre & 0x8080) != 0);
+
   BYTE state[256] = {};
   if (!::GetKeyboardState(state)) {
+    if (win_stale) {
+      RecordStaleWinAttempt("sync", 0, 0, lwin_pre, rwin_pre, false, false,
+                            ::GetLastError());
+    }
     return;
   }
   bool changed = false;
@@ -131,26 +187,40 @@ void SyncThreadModifierKeyboardState() {
   sync_generic(VK_CONTROL, VK_LCONTROL, VK_RCONTROL);
   sync_generic(VK_MENU, VK_LMENU, VK_RMENU);
   if (changed) {
-    ::SetKeyboardState(state);
+    const BOOL ok = ::SetKeyboardState(state);
+    const DWORD err = ok ? 0 : ::GetLastError();
+    if (win_stale) {
+      RecordStaleWinAttempt("sync", 0, 0, lwin_pre, rwin_pre, true, ok != FALSE,
+                            err);
+    }
+  } else if (win_stale) {
+    RecordStaleWinAttempt("sync", 0, 0, lwin_pre, rwin_pre, false, false, 0);
   }
 }
 
-// Fast path before any non-Win key reaches Flutter's KeyboardKeyEmbedderHandler:
-// if GetKeyState() still has VK_LWIN/VK_RWIN stuck pressed while the hardware
-// key is up, clear it right before the engine's SynchronizeCriticalPressedStates
-// runs so the very first Backspace/Ctrl+V succeeds (#1444, R5EXWM9N). Shift and
-// Control are left untouched here so SendInput paste bursts (Win+V, Ditto) keep
-// their queued modifier state intact.
-void ClearStaleWinKeyState() {
-  const bool left_stale = (::GetAsyncKeyState(VK_LWIN) & 0x8000) == 0 &&
-                          (::GetKeyState(VK_LWIN) & 0x80) != 0;
-  const bool right_stale = (::GetAsyncKeyState(VK_RWIN) & 0x8000) == 0 &&
-                           (::GetKeyState(VK_RWIN) & 0x80) != 0;
+// Fast path before any non-Win key or char message reaches Flutter's
+// KeyboardKeyEmbedderHandler: if GetKeyState() still has VK_LWIN/VK_RWIN stuck
+// pressed while the hardware key is up, clear it right before the engine's
+// SynchronizeCriticalPressedStates runs so the very first Backspace/Ctrl+V
+// succeeds (#1444, R5EXWM9N). Shift and Control are left untouched here so
+// SendInput paste bursts (Win+V, Ditto) keep their queued modifier state
+// intact.
+void ClearStaleWinKeyState(UINT message, WPARAM wparam) {
+  const uint16_t lwin_async = KeyStateBits(::GetAsyncKeyState(VK_LWIN));
+  const uint16_t lwin_pre = KeyStateBits(::GetKeyState(VK_LWIN));
+  const uint16_t rwin_async = KeyStateBits(::GetAsyncKeyState(VK_RWIN));
+  const uint16_t rwin_pre = KeyStateBits(::GetKeyState(VK_RWIN));
+  const bool left_stale =
+      (lwin_async & 0x8000) == 0 && (lwin_pre & 0x8080) != 0;
+  const bool right_stale =
+      (rwin_async & 0x8000) == 0 && (rwin_pre & 0x8080) != 0;
   if (!left_stale && !right_stale) {
     return;
   }
   BYTE state[256] = {};
   if (!::GetKeyboardState(state)) {
+    RecordStaleWinAttempt("view", message, wparam, lwin_pre, rwin_pre, false,
+                          false, ::GetLastError());
     return;
   }
   if (left_stale) {
@@ -159,12 +229,22 @@ void ClearStaleWinKeyState() {
   if (right_stale) {
     state[VK_RWIN] &= static_cast<BYTE>(~0x80);
   }
-  ::SetKeyboardState(state);
+  const BOOL ok = ::SetKeyboardState(state);
+  const DWORD err = ok ? 0 : ::GetLastError();
+  RecordStaleWinAttempt("view", message, wparam, lwin_pre, rwin_pre, true,
+                        ok != FALSE, err);
 }
 
 // The bits of a key or character message's lparam that name the key: its
 // scancode (16-23) and whether it is an extended one (24).
 constexpr LPARAM kScancodeBits = 0x01FF0000;
+
+// Canonical extended scancode bits for the left and right Windows keys
+// (PS/2 Set 1: 0xE05B / 0xE05C). Hardcoded alongside MapVirtualKeyW so a
+// missing extended flag in injected messages (or in MapVirtualKeyW) never
+// produces Windows-plane physical keys 0x160000005b / 0x160000005c (#1444).
+constexpr LPARAM kLeftWinScancodeBits = (0x5Bu << 16) | (1u << 24);
+constexpr LPARAM kRightWinScancodeBits = (0x5Cu << 16) | (1u << 24);
 
 bool IsKeyMessage(UINT message) {
   return message == WM_KEYDOWN || message == WM_SYSKEYDOWN ||
@@ -203,7 +283,12 @@ void ReleaseModifiersLetGoElsewhere(HWND view) {
   }
   for (const int key : {VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL,
                         VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN}) {
-    if (::GetAsyncKeyState(key) & 0x8000) {
+    // Only synthesize WM_KEYUP when both the hardware state and thread
+    // GetKeyState() agree the key is up; if GetKeyState() is still stuck down
+    // despite SyncThreadModifierKeyboardState(), sending WM_KEYUP for one key
+    // followed by another would make Flutter's SynchronizeCriticalPressedStates
+    // immediately re-synthesize a KeyDown for the stuck key (#1444).
+    if ((::GetAsyncKeyState(key) & 0x8000) != 0 || IsKeyStateDown(key)) {
       continue;
     }
     // 0xE0 in the high byte for the extended keys (the right Control, right
@@ -213,7 +298,9 @@ void ReleaseModifiersLetGoElsewhere(HWND view) {
     if ((scancode & 0xFF) == 0) {
       continue;
     }
-    const bool extended = (scancode & 0xFF00) == 0xE000;
+    const bool extended = (scancode & 0xFF00) == 0xE000 ||
+                          key == VK_RCONTROL || key == VK_RMENU ||
+                          key == VK_LWIN || key == VK_RWIN;
     const LPARAM lparam = static_cast<LPARAM>(
         1 /* repeat count */ | ((scancode & 0xFF) << 16) |
         (extended ? 1u << 24 : 0u) | (1u << 30) /* was down */ |
@@ -229,6 +316,41 @@ void ReleaseModifiersLetGoElsewhere(HWND view) {
     }
     ::SendMessageW(view, alt ? WM_SYSKEYUP : WM_KEYUP, wparam, lparam);
   }
+}
+
+std::string ModifierKeyDiagnostics() {
+  const uint16_t lwin_async = KeyStateBits(::GetAsyncKeyState(VK_LWIN));
+  const uint16_t lwin_key = KeyStateBits(::GetKeyState(VK_LWIN));
+  const uint16_t rwin_async = KeyStateBits(::GetAsyncKeyState(VK_RWIN));
+  const uint16_t rwin_key = KeyStateBits(::GetKeyState(VK_RWIN));
+
+  char buf[256] = {};
+  int written = std::snprintf(
+      buf, sizeof(buf), "lwin(a=0x%x,k=0x%x) rwin(a=0x%x,k=0x%x)",
+      static_cast<unsigned>(lwin_async), static_cast<unsigned>(lwin_key),
+      static_cast<unsigned>(rwin_async), static_cast<unsigned>(rwin_key));
+  if (written < 0) {
+    return {};
+  }
+  if (g_last_stale_win_diag.hits > 0 &&
+      static_cast<size_t>(written) < sizeof(buf)) {
+    const StaleWinKeyDiag& d = g_last_stale_win_diag;
+    std::snprintf(
+        buf + written, sizeof(buf) - static_cast<size_t>(written),
+        " last(%s msg=0x%x vk=0x%x lwin=%x->%x rwin=%x->%x set=%d/%d err=%lu "
+        "n=%u)",
+        d.source != nullptr ? d.source : "?",
+        static_cast<unsigned>(d.message),
+        static_cast<unsigned>(d.wparam),
+        static_cast<unsigned>(d.lwin_pre),
+        static_cast<unsigned>(d.lwin_post),
+        static_cast<unsigned>(d.rwin_pre),
+        static_cast<unsigned>(d.rwin_post),
+        d.set_called ? 1 : 0, d.set_ok ? 1 : 0,
+        static_cast<unsigned long>(d.set_err),
+        static_cast<unsigned>(d.hits));
+  }
+  return std::string(buf);
 }
 
 ViewWindow::ViewWindow() {}
@@ -379,12 +501,23 @@ LRESULT CALLBACK ViewWindow::ViewProc(HWND hwnd, UINT const message,
   // down. VK_PACKET (text sent as such) has none, and the engine leaves it
   // to the character it comes with.
   LPARAM key_lparam = lparam;
-  if (that != nullptr && IsKeyMessage(message) && wparam != VK_LWIN &&
-      wparam != VK_RWIN) {
-    ClearStaleWinKeyState();
+  if (that != nullptr &&
+      ((IsKeyMessage(message) && wparam != VK_LWIN && wparam != VK_RWIN) ||
+       IsCharMessage(message))) {
+    ClearStaleWinKeyState(message, wparam);
   }
   if (that != nullptr && IsKeyMessage(message) &&
-      (lparam & kScancodeBits) == 0 && wparam != VK_PACKET) {
+      (wparam == VK_LWIN || wparam == VK_RWIN)) {
+    // Normalize VK_LWIN/VK_RWIN to canonical extended scancodes (0xE05B /
+    // 0xE05C). Injected messages omitting the extended bit resolve to
+    // Windows-plane physical keys (0x160000005b / 0x160000005c) which neither
+    // the engine's SynchronizeCriticalPressedStates nor RawKeyboard's
+    // _synchronizeModifiers can release (#1444, cf. flutter/flutter#181907).
+    const LPARAM canonical =
+        wparam == VK_LWIN ? kLeftWinScancodeBits : kRightWinScancodeBits;
+    key_lparam = (lparam & ~kScancodeBits) | canonical;
+  } else if (that != nullptr && IsKeyMessage(message) &&
+             (lparam & kScancodeBits) == 0 && wparam != VK_PACKET) {
     key_lparam = lparam | ScancodeBitsOf(wparam);
   }
   if (that != nullptr &&

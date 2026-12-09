@@ -18,6 +18,10 @@
 // view_window.cpp).
 void ReleaseModifiersLetGoElsewhere(HWND view);
 
+// Compact diagnostic snapshot of Win32 VK_LWIN/VK_RWIN GetAsyncKeyState and
+// GetKeyState values plus the most recent stale-state clear attempt (#1444).
+std::string ModifierKeyDiagnostics();
+
 // What the app's windows tell the one that keeps them (see app_windows.h).
 class WindowObserver {
  public:
