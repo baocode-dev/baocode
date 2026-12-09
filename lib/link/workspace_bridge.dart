@@ -749,10 +749,15 @@ class WorkspaceBridge {
           );
         }
         _choose(thread.session, kind, option);
-        if (bot != null && kind == 'model') {
-          if (thread.session.models?.selected.id case final model?) {
-            bots!.setModel(bot, model);
+        if (kind == 'model') {
+          if (bot != null) {
+            if (thread.session.models?.selected.id case final model?) {
+              bots!.setModel(bot, model);
+            }
           }
+          unawaited(
+            quota?.refresh(thread.session, force: false).catchError((_) {}),
+          );
         }
         return null;
       case LinkMethods.rename:
