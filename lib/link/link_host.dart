@@ -491,7 +491,7 @@ class LinkHost extends ChangeNotifier {
     if (_allowScreenView) {
       unawaited(screenHost.refreshPermissions());
     }
-    unawaited(screenHost.refreshVirtualDisplayStatus());
+    unawaited(screenHost.reconcileVirtualDisplayOnStartup());
     _pinnedRelays = _relayList(json['pinnedRelays']);
     if (_pinnedRelays.isEmpty && json['pinnedRelay'] is String) {
       _pinnedRelays = _relayList([json['pinnedRelay']]);
