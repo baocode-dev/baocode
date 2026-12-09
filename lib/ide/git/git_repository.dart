@@ -141,6 +141,14 @@ class IdeGitRepository extends ChangeNotifier {
   /// Whether the project is in a repository (after [loaded]).
   bool get isRepository => _state != null;
 
+  /// The repository Git refuses to read for its ownership, if that is why
+  /// the last read failed: the UI offers to mark it safe ([markSafe]) in
+  /// place of Initialize Repository.
+  IdeGitDubiousOwnershipException? get ownershipRefusal => switch (_error) {
+    final IdeGitDubiousOwnershipException refusal => refusal,
+    _ => null,
+  };
+
   /// Whether an operation is running (the view's progress, and what
   /// disables the commit button). Status reads are not counted: the
   /// watcher runs them whenever a file changes, and counting them made the
@@ -317,6 +325,13 @@ class IdeGitRepository extends ChangeNotifier {
 
   /// Makes the project a repository (`git init`).
   Future<void> initialize() => _operate(service.init);
+
+  /// Marks the repository Git refuses to read as safe (Git's
+  /// `safe.directory`), then reads it again: the status replaces the
+  /// welcome screen. Takes the refusal so that there is nothing to mark
+  /// without one.
+  Future<void> markSafe(IdeGitDubiousOwnershipException refusal) =>
+      _operate(() => service.markSafe(refusal.root));
 
   Future<void> stage(Iterable<IdeGitResource> resources) =>
       _operate(() => service.stage([for (final r in resources) r.path]));

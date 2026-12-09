@@ -4238,6 +4238,16 @@ class AppLocalizationsZh extends AppLocalizations {
   String get scmInitializeRepository => '初始化仓库';
 
   @override
+  String get scmRefusedOwnership =>
+      '当前打开的文件夹里有 Git 仓库，但 Git 拒绝读取：它的 .git 文件夹属于其他用户。重装系统、更换账户或从备份还原后会出现这种情况。出于安全考虑，Git 拒绝读取这类仓库（CVE-2022-24765）。';
+
+  @override
+  String get scmMarkSafe => '标记为安全并打开';
+
+  @override
+  String get scmGitUnavailable => '源代码管理需要 Git，但 Git 无法运行。';
+
+  @override
   String get scmChanges => '更改';
 
   @override

@@ -6,7 +6,7 @@ Future<IdeGitOutput> runGit(
   int? limit,
   String? stdin,
   Map<String, String>? environment,
-}) async => throw const IdeGitException(
+}) async => throw const IdeGitUnavailableException(
   'Git is unavailable in the browser. Open this project in the desktop app.',
 );
 

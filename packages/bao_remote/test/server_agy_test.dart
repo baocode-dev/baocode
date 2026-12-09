@@ -78,24 +78,11 @@ class _TestHarness {
 }
 
 void main() {
-  group('Protocol & RpcError', () {
-    test('RemoteProtocol.version is 13 and AgyUnavailable round-trips', () {
-      expect(RemoteProtocol.version, 13);
-      const original = AgyUnavailable(
-        'Sign in required',
-        notInstalled: true,
-        signIn: true,
-        detail: 'No cached token',
-      );
-      final encoded = RpcError.from(original).toJson();
-      final decoded = RpcError.fromJson(encoded).toException();
-      expect(decoded, isA<AgyUnavailable>());
-      final error = decoded as AgyUnavailable;
-      expect(error.message, 'Sign in required');
-      expect(error.notInstalled, isTrue);
-      expect(error.signIn, isTrue);
-      expect(error.detail, 'No cached token');
-    });
+  // The wire's own tests, RpcError round-trips included, are in
+  // rpc_error_test.dart; this pin stays here because raising the version is
+  // what this file cannot see (an older app and a newer server do not talk).
+  test('RemoteProtocol.version is 14', () {
+    expect(RemoteProtocol.version, 14);
   });
 
   group('ServerAgyRuntime environment & proxy helpers', () {
@@ -790,43 +777,40 @@ done
       expect(agyBrain.existsSync(), isFalse);
     });
 
-    test(
-      'claudeDelete deletes session even with invalid UTF-8 and nested agy brain files',
-      () async {
-        const claudeId = 'claude-session-invalid-utf8';
-        const agyId = '33333333-4444-5555-6666-777777777777';
-        final agyBrain = Directory(
-          p.join(harness.managed.brainDir, agyId, 'nested'),
-        )..createSync(recursive: true);
-        File(p.join(agyBrain.path, 'note.txt')).writeAsStringSync('hi');
+    test('claudeDelete deletes session even with invalid UTF-8 and nested agy brain files', () async {
+      const claudeId = 'claude-session-invalid-utf8';
+      const agyId = '33333333-4444-5555-6666-777777777777';
+      final agyBrain = Directory(
+        p.join(harness.managed.brainDir, agyId, 'nested'),
+      )..createSync(recursive: true);
+      File(p.join(agyBrain.path, 'note.txt')).writeAsStringSync('hi');
 
-        final configDir = await ClaudeEnvironment.configDir();
-        final projectDir = Directory(
-          p.join(configDir, 'projects', 'server-agy-test-utf8'),
-        )..createSync(recursive: true);
-        final sessionFile = File(p.join(projectDir.path, '$claudeId.jsonl'))
-          ..writeAsBytesSync([
-            0xff,
-            0xfe,
-            ...utf8.encode(
-              '\n${jsonEncode({'type': AgyTransportCore.syncType, 'agySessionId': agyId})}\n',
-            ),
-          ]);
-        addTearDown(() {
-          if (sessionFile.existsSync()) sessionFile.deleteSync();
-          if (projectDir.existsSync() && projectDir.listSync().isEmpty) {
-            projectDir.deleteSync();
-          }
-        });
+      final configDir = await ClaudeEnvironment.configDir();
+      final projectDir = Directory(
+        p.join(configDir, 'projects', 'server-agy-test-utf8'),
+      )..createSync(recursive: true);
+      final sessionFile = File(p.join(projectDir.path, '$claudeId.jsonl'))
+        ..writeAsBytesSync([
+          0xff,
+          0xfe,
+          ...utf8.encode(
+            '\n${jsonEncode({'type': AgyTransportCore.syncType, 'agySessionId': agyId})}\n',
+          ),
+        ]);
+      addTearDown(() {
+        if (sessionFile.existsSync()) sessionFile.deleteSync();
+        if (projectDir.existsSync() && projectDir.listSync().isEmpty) {
+          projectDir.deleteSync();
+        }
+      });
 
-        await harness.client.claudeDelete(claudeId);
-        expect(sessionFile.existsSync(), isFalse);
-        expect(
-          Directory(p.join(harness.managed.brainDir, agyId)).existsSync(),
-          isFalse,
-        );
-      },
-    );
+      await harness.client.claudeDelete(claudeId);
+      expect(sessionFile.existsSync(), isFalse);
+      expect(
+        Directory(p.join(harness.managed.brainDir, agyId)).existsSync(),
+        isFalse,
+      );
+    });
 
     test(
       'end-to-end baocode_server.dart agy with mock antigravity ACP script',

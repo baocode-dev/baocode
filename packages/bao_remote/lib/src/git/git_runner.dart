@@ -86,13 +86,18 @@ Future<IdeGitOutput> _runGit(
   } on ProcessException catch (error) {
     // Started in a folder there is not, the error is the same as for no Git.
     if (!Directory(workingDirectory).existsSync()) {
-      throw IdeGitException('No such folder to run Git in: $workingDirectory');
+      throw IdeGitUnavailableException(
+        'No such folder to run Git in: $workingDirectory',
+      );
     }
-    throw IdeGitException(
+    throw IdeGitUnavailableException(
       'Git is not installed or could not be started: ${error.message}',
+      notInstalled: true,
     );
   } on TimeoutException {
-    throw const IdeGitException('Git did not respond within 60 seconds.');
+    throw const IdeGitUnavailableException(
+      'Git did not respond within 60 seconds.',
+    );
   }
 }
 

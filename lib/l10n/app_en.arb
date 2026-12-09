@@ -3055,6 +3055,9 @@
   "scmInstallGit": "Install Git, a popular source control system, to track code changes and collaborate with others.",
   "scmNoRepository": "The folder currently open doesn't have a Git repository. You can initialize a repository which will enable source control features powered by Git.",
   "scmInitializeRepository": "Initialize Repository",
+  "scmRefusedOwnership": "The folder currently open has a Git repository that Git refuses to read: its .git folder is owned by another user. This happens after reinstalling the system, switching accounts, or restoring from a backup. Git refuses such repositories for security (CVE-2022-24765).",
+  "scmMarkSafe": "Mark Repository as Safe",
+  "scmGitUnavailable": "Source Control needs Git, and Git could not be run.",
   "scmChanges": "Changes",
   "scmTooManyChanges": "This repository has too many changes: only the first {count} are shown, and file changes no longer refresh them. Use Refresh to read them again.",
   "@scmTooManyChanges": {

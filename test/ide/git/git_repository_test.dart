@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:baocode/ide/git/git_repository.dart';
 import 'package:baocode/ide/git/git_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 import 'fake_git.dart';
 
@@ -28,6 +29,30 @@ void main() {
   });
 
   int statusReads() => git.callsTo('status').length;
+
+  test('a repository Git refuses to read is kept as the reason, and marking '
+      'it safe reads it', () async {
+    // From the start refused: the folder Git named is another user's
+    // (read at once, as the view does), not one that was read before.
+    git.refusedOwnership = true;
+    final refused = IdeGitRepository(
+      IdeGitService(git.root, runner: git.run, watcher: (_) => changes.stream),
+      refreshDelay: const Duration(milliseconds: 50),
+    );
+    addTearDown(refused.dispose);
+    await refused.refresh();
+    expect(refused.loaded, isTrue);
+    expect(refused.isRepository, isFalse);
+    final refusal = refused.ownershipRefusal;
+    // The root as the service spells it: this machine's separators.
+    expect(refusal?.root, p.normalize(git.root));
+
+    await refused.markSafe(refusal!);
+
+    expect(refused.ownershipRefusal, isNull);
+    expect(refused.isRepository, isTrue);
+    expect(refused.state?.head.branch, 'main');
+  });
 
   test('files that keep changing do not hold the status back', () async {
     final ticker = Timer.periodic(
