@@ -490,15 +490,86 @@ void main() {
       surface.controller.value.selection.textInside(workspace.active!.text),
       'needle',
     );
-    // Hit-testing the bottom visible row verifies the painted viewport moved
-    // while the find TextField owned focus, not just the stored selection.
+    // Hit-testing the center row verifies the painted viewport centered the
+    // match while the find TextField owned focus, not just the stored
+    // selection.
     final bounds = tester.getRect(find.byType(EditorSurface));
-    await tester.tapAt(bounds.bottomLeft + const Offset(120, -5));
+    await tester.tapAt(Offset(bounds.left + 120, bounds.center.dy));
     await tester.pump();
     final caret = workspace.active!.model.positionAtOffset(
       surface.controller.value.selection.extentOffset,
     );
     expect(caret.lineNumber, 48);
+  });
+
+  testWidgets('find next and previous center matches vertically in viewport', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 220);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final lines = List.generate(120, (i) => 'source line $i');
+    lines[19] = 'first needle';
+    lines[69] = 'second needle';
+    lines[109] = 'third needle';
+    final workspace = IdeWorkspace(
+      _root,
+      files: _MemoryFiles({_first: lines.join('\n')}),
+    );
+    addTearDown(workspace.dispose);
+    await workspace.open(_first);
+    final key = GlobalKey<IdeEditorState>();
+    await tester.pumpWidget(_host(workspace, key));
+    await key.currentState!.revealLine(1);
+    await tester.pump();
+    await tester.pump();
+    key.currentState!.openFind();
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'needle');
+    await tester.pump();
+
+    final view = tester.state(find.byType(EditorSurface)) as EditorSurfaceView;
+    final area = view.textArea!;
+    final expectedTop = area.top + (area.height - view.lineHeight) / 2;
+
+    void expectCentered(int lineNumber) {
+      final offset = workspace.active!.model.offsetAtPosition(
+        Position(lineNumber, 1),
+      );
+      expect(view.caretRectAt(offset)!.top, closeTo(expectedTop, 1.0));
+    }
+
+    // Jump down through matches 1 -> 2 -> 3.
+    await tester.tap(find.byTooltip('Next match (Enter)'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('1 of 3'), findsOneWidget);
+    expectCentered(20);
+
+    await tester.tap(find.byTooltip('Next match (Enter)'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('2 of 3'), findsOneWidget);
+    expectCentered(70);
+
+    await tester.tap(find.byTooltip('Next match (Enter)'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('3 of 3'), findsOneWidget);
+    expectCentered(110);
+
+    // Jump back up to match 2 and match 1.
+    await tester.tap(find.byTooltip('Previous match (Shift+Enter)'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('2 of 3'), findsOneWidget);
+    expectCentered(70);
+
+    await tester.tap(find.byTooltip('Previous match (Shift+Enter)'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('1 of 3'), findsOneWidget);
+    expectCentered(20);
   });
 
   testWidgets(

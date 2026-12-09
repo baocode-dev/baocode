@@ -363,10 +363,25 @@ class EditorSurfaceController extends ValueNotifier<TextEditingValue> {
     _columnSelectData = result;
   }
 
+  /// True during the notification of [revealSelection] with `center: true` so
+  /// a listening surface centers the selection vertically instead of
+  /// edge-scrolling.
+  bool get revealCentered => _revealCentered;
+  bool _revealCentered = false;
+
   /// Requests that a listening surface reveal the current selection, even when
-  /// its offsets have not changed. Does not alter text, composing, or history.
-  void revealSelection() {
-    if (!_disposed) notifyListeners();
+  /// its offsets have not changed. With [center], scrolls the selection into
+  /// the vertical center of the viewport. Does not alter text, composing, or
+  /// history.
+  void revealSelection({bool center = false}) {
+    if (_disposed) return;
+    final previous = _revealCentered;
+    _revealCentered = center;
+    try {
+      notifyListeners();
+    } finally {
+      _revealCentered = previous;
+    }
   }
 
   /// Sets cursors (normalized: clamped, overlapping ones merged) and, when

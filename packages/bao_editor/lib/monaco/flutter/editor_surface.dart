@@ -464,6 +464,7 @@ class _EditorSurfaceState extends State<EditorSurface>
   TextInputConnection? _connection;
   bool _updatingFromPlatform = false;
   bool _scrollToCaret = false;
+  bool _centerCaret = false;
   bool _scrollToBottom = false;
 
   // Layout and its inputs.
@@ -608,6 +609,7 @@ class _EditorSurfaceState extends State<EditorSurface>
   /// layout; the top for none.
   void _showViewState(EditorViewState? view) {
     _scrollToCaret = false;
+    _centerCaret = false;
     _scrollToBottom = false;
     _viewRestored = view != null;
     _pendingView = view;
@@ -645,6 +647,7 @@ class _EditorSurfaceState extends State<EditorSurface>
     _followingScroll = true;
     try {
       _scrollToCaret = false;
+      _centerCaret = false;
       if (_layout == null) {
         setState(() {
           _scrollLeft = position.dx;
@@ -774,6 +777,7 @@ class _EditorSurfaceState extends State<EditorSurface>
     // While drag-selecting or during a silent reload, keep scroll as is.
     if (!_isSelectionDrag && !widget.controller.suppressReveal) {
       _scrollToCaret = true;
+      _centerCaret = widget.controller.revealCentered;
     }
     _viewRestored = false;
     if (!_updatingFromPlatform) _sendInputWindow();
@@ -1243,6 +1247,7 @@ class _EditorSurfaceState extends State<EditorSurface>
     final h = layout.viewportSize.height;
     if (!center && caret.top >= 0 && caret.bottom <= h) return;
     _scrollToCaret = false;
+    _centerCaret = false;
     _scrollToBottom = false;
     _setScroll(top: _scrollTop + caret.top - (h - layout.lineHeight) / 2);
   }
@@ -1260,6 +1265,7 @@ class _EditorSurfaceState extends State<EditorSurface>
   @override
   void scrollToBottom() {
     _scrollToCaret = false;
+    _centerCaret = false;
     _wheel?.stop();
     _fling?.stop();
     final layout = _layout;
@@ -1344,6 +1350,7 @@ class _EditorSurfaceState extends State<EditorSurface>
 
   void _scrollBy(double dx, double dy) {
     _scrollToCaret = false;
+    _centerCaret = false;
     _scrollToBottom = false;
     _setScroll(top: _scrollTop + dy, left: _scrollLeft + dx);
   }
@@ -1357,6 +1364,7 @@ class _EditorSurfaceState extends State<EditorSurface>
     final layout = _layout;
     if (layout == null) return;
     _scrollToCaret = false;
+    _centerCaret = false;
     _scrollToBottom = false;
     _fling?.stop();
     (_wheel ??= WheelGlider(vsync: this, move: _glide)).add(
@@ -1414,22 +1422,47 @@ class _EditorSurfaceState extends State<EditorSurface>
       final caret = caretRect;
       if (_scrollToCaret) {
         _scrollToCaret = false;
+        final center = _centerCaret;
+        _centerCaret = false;
         final revealOffset = widget.controller.revealOffset.clamp(0, length);
         final caret = revealOffset == offset
             ? caretRect
             : layout.caretRect(revealOffset);
         final h = layout.viewportSize.height;
         final w = layout.viewportSize.width;
-        final nextV = caret.top < 0
+        final startRect = center && selection.isValid && !selection.isCollapsed
+            ? layout.caretRect(selection.start.clamp(0, length))
+            : caret;
+        final rawV = center
+            ? _scrollTop + startRect.top - (h - layout.lineHeight) / 2
+            : caret.top < 0
             ? _scrollTop + caret.top
             : caret.bottom > h
             ? _scrollTop + caret.bottom - h
             : _scrollTop;
-        final nextH = caret.left < 0
-            ? _scrollLeft + caret.left
-            : caret.left + EditorCaretPainter.caretWidth > w
-            ? _scrollLeft + caret.left + EditorCaretPainter.caretWidth - w
-            : _scrollLeft;
+        final double rawH;
+        if (center &&
+            selection.isValid &&
+            !selection.isCollapsed &&
+            startRect.top == caret.top) {
+          final left = math.min(startRect.left, caret.left);
+          final right =
+              math.max(startRect.left, caret.left) +
+              EditorCaretPainter.caretWidth;
+          rawH = left < 0
+              ? _scrollLeft + left
+              : right > w
+              ? _scrollLeft + math.min(left, right - w)
+              : _scrollLeft;
+        } else {
+          rawH = caret.left < 0
+              ? _scrollLeft + caret.left
+              : caret.left + EditorCaretPainter.caretWidth > w
+              ? _scrollLeft + caret.left + EditorCaretPainter.caretWidth - w
+              : _scrollLeft;
+        }
+        final nextV = rawV.clamp(0.0, _maxScrollTop(layout));
+        final nextH = rawH.clamp(0.0, _maxScrollLeft(layout));
         if (nextV != _scrollTop || nextH != _scrollLeft) {
           _setScroll(top: nextV, left: nextH);
           return; // _setScroll schedules the IME geometry again.
@@ -1719,6 +1752,7 @@ class _EditorSurfaceState extends State<EditorSurface>
             y >= minimap.sliderTop + minimap.sliderHeight) {
           // Clicking outside the slider centers that line, then drags.
           _scrollToCaret = false;
+          _centerCaret = false;
           _setScroll(
             top: minimap.scrollForClick(
               y,
@@ -1946,6 +1980,7 @@ class _EditorSurfaceState extends State<EditorSurface>
         final perPixel = _minimapGeometry(layout, geometry).pixelsPerScroll;
         if (perPixel > 0) {
           _scrollToCaret = false;
+          _centerCaret = false;
           _setScroll(
             top:
                 _dragStartScroll +
@@ -2516,7 +2551,10 @@ class _EditorSurfaceState extends State<EditorSurface>
     ];
   }
 
-  EditorGutterGlyphs _ensureGlyphs(TextScaler scaler, double? devicePixelRatio) {
+  EditorGutterGlyphs _ensureGlyphs(
+    TextScaler scaler,
+    double? devicePixelRatio,
+  ) {
     final theme = widget.theme;
     final key = (
       widget.style,
@@ -2752,6 +2790,7 @@ class _EditorSurfaceState extends State<EditorSurface>
         if (_scrollToBottom) {
           _scrollToBottom = false;
           _scrollToCaret = false;
+          _centerCaret = false;
           final nextTop = _bottomScrollTop(layout);
           if (nextTop != _scrollTop) {
             _scrollTop = nextTop;
@@ -2768,7 +2807,10 @@ class _EditorSurfaceState extends State<EditorSurface>
           _scrollLeft = math.min(_scrollLeft, maxLeft);
         }
         final paintScrollTop = _paintScrollTop(_scrollTop);
-        layout.setScrollOffset(horizontal: _scrollLeft, vertical: paintScrollTop);
+        layout.setScrollOffset(
+          horizontal: _scrollLeft,
+          vertical: paintScrollTop,
+        );
 
         final primary = value.selection;
         final pairs =

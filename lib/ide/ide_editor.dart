@@ -2820,6 +2820,7 @@ class IdeEditorState extends State<IdeEditor> {
     _selectOffsets(
       _snapshot.offsetAtPosition(match.range.getStartPosition()),
       _snapshot.offsetAtPosition(match.range.getEndPosition()),
+      center: true,
     );
   }
 
@@ -2838,7 +2839,7 @@ class IdeEditorState extends State<IdeEditor> {
     final end = _snapshot.offsetAtPosition(range.getEndPosition());
     if (_editingValue.selection.start != start ||
         _editingValue.selection.end != end) {
-      _selectOffsets(start, end);
+      _selectOffsets(start, end, center: true);
       return;
     }
     final matches = widget.active.model.findMatches(
@@ -2882,10 +2883,10 @@ class IdeEditorState extends State<IdeEditor> {
     _refreshFindResults();
   }
 
-  void _selectOffsets(int base, int extent) {
+  void _selectOffsets(int base, int extent, {bool center = false}) {
     if (widget.nativeEditorEnabled) {
       _nativeController?.select(base, extent);
-      _nativeController?.revealSelection();
+      _nativeController?.revealSelection(center: center);
     } else {
       _controller.selection = TextSelection(
         baseOffset: base,

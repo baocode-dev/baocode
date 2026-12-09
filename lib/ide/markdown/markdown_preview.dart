@@ -237,7 +237,7 @@ class IdeMarkdownPreviewState extends State<IdeMarkdownPreview> {
       baseOffset: match.start,
       extentOffset: match.end,
     );
-    _editor?.ensureVisible(match.start);
+    _editor?.ensureVisible(match.start, center: true);
   }
 
   /// The find bar, looking for what is selected (on one line).
