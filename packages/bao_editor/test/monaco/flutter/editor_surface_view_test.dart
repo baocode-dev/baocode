@@ -756,6 +756,46 @@ void main() {
     );
   });
 
+  testWidgets(
+    'revealSelection(center: true) centers vertically and reveals match '
+    'horizontally without affecting plain select',
+    (tester) async {
+      final lines = List.generate(200, (i) => 'line $i');
+      lines[120] = '${'a' * 120}needle${'b' * 20}';
+      final controller = _controller(lines.join('\n'));
+      controller.select(0, 0);
+      await _mount(tester, controller);
+      final view =
+          tester.state(find.byType(EditorSurface)) as EditorSurfaceView;
+      final area = view.textArea!;
+      final lineHeight = view.lineHeight;
+      final matchStart = controller.document.snapshot.lineStarts[120] + 120;
+      final matchEnd = matchStart + 'needle'.length;
+
+      controller.select(matchStart, matchEnd);
+      controller.revealSelection(center: true);
+      await tester.pump();
+      await tester.pump();
+
+      final startRect = view.caretRectAt(matchStart)!;
+      final endRect = view.caretRectAt(matchEnd)!;
+      expect(
+        startRect.top,
+        closeTo(area.top + (area.height - lineHeight) / 2, 1.0),
+      );
+      expect(startRect.left, greaterThanOrEqualTo(area.left));
+      expect(endRect.right, lessThanOrEqualTo(area.right));
+
+      // Subsequent plain select still edge-scrolls rather than recentering.
+      final nearby = controller.document.snapshot.lineStarts[122];
+      final scrollBefore = view.scrollOffset.dy;
+      controller.select(nearby, nearby);
+      await tester.pump();
+      await tester.pump();
+      expect(view.scrollOffset.dy, scrollBefore);
+    },
+  );
+
   testWidgets('wheel scrolls, shift+wheel scrolls horizontally, beyond end', (
     tester,
   ) async {

@@ -1056,9 +1056,10 @@ class MarkdownEditorState extends State<MarkdownEditor>
     });
   }
 
-  /// Scrolled to [offset] where it is out of view: to its line's estimated
-  /// place where it is not laid out, then to it once it is.
-  void ensureVisible(int offset, {int tries = 3}) {
+  /// Scrolled to [offset] where it is out of view (or centered when [center]):
+  /// to its line's estimated place where it is not laid out, then to it once
+  /// it is.
+  void ensureVisible(int offset, {int tries = 3, bool center = false}) {
     if (!scrollController.hasClients) return;
     final position = scrollController.position;
     final viewport = _viewport;
@@ -1074,7 +1075,9 @@ class MarkdownEditorState extends State<MarkdownEditor>
       const margin = 8.0;
       final height = viewport.size.height;
       var target = position.pixels;
-      if (rect.top < margin) {
+      if (center) {
+        target += rect.center.dy - height / 2;
+      } else if (rect.top < margin) {
         target += rect.top - margin;
       } else if (rect.bottom > height - margin) {
         target += math.min(rect.bottom - height + margin, rect.top - margin);
@@ -1093,7 +1096,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
       );
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) ensureVisible(offset, tries: tries - 1);
+      if (mounted) ensureVisible(offset, tries: tries - 1, center: center);
     });
   }
 
