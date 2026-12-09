@@ -5561,6 +5561,14 @@ void main() {
       expect(calls.first.toolCalls, isNotEmpty);
       // The plan's limits, told between them.
       expect(calls.last.quota, isNotEmpty);
+      expect(
+        calls.last.quotaResetsAt['five_hour']?.millisecondsSinceEpoch,
+        1790540400000,
+      );
+      expect(
+        calls.last.quotaResetsAt['seven_day']?.millisecondsSinceEpoch,
+        1790845200000,
+      );
       // What the CLI said they cost (its modelUsage's costUSD).
       expect(
         UsagePrices().costOf(calls).byCurrency['USD'],

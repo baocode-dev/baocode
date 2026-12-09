@@ -9248,6 +9248,8 @@
   "modelsAutoResetCreditsAnyDescription": "An account out of any window, five hours too, uses a reset credit at once and goes on. Credits go faster.",
   "ustatQuota": "Claude Plan",
   "ustatQuotaDetail": "How much of the plan's limits Claude Code's own models took in this time, from the limits as they stood after each call.",
+  "ustatNextResetAt": "Next reset: {value}",
+  "@ustatNextResetAt": {"placeholders": {"value": {"type": "String"}}},
   "ustatQuotaFiveHour": "5-hour limit",
   "ustatQuotaWeek": "Weekly limit",
   "ustatQuotaWeekOf": "Weekly {model} limit",

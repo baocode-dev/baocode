@@ -65,18 +65,7 @@ class UsageQuotaSection extends StatelessWidget {
             runSpacing: 10,
             children: [
               for (final (i, window) in windows.indexed)
-                _Stat(
-                  color: UsagePalette.series(i),
-                  label: label(context, window.type),
-                  value: UsageFormat.percent(window.now),
-                  // What it took; one that started over, its highest.
-                  detail: window.resets > 0
-                      ? l10n.ustatQuotaPeak(
-                          UsageFormat.percent(window.peak),
-                          window.resets,
-                        )
-                      : l10n.ustatQuotaUsed(UsageFormat.percent(window.used)),
-                ),
+                _stat(context, window, UsagePalette.series(i)),
             ],
           ),
           if (lines.any((line) => line.points.length > 1)) ...[
@@ -107,6 +96,29 @@ class UsageQuotaSection extends StatelessWidget {
     );
   }
 
+  _Stat _stat(BuildContext context, UsageQuotaWindow window, Color color) {
+    final hasReset = window.resets > 0;
+    final l10n = context.l10n;
+    return _Stat(
+      color: color,
+      label: label(context, window.type),
+      value: UsageFormat.percent(window.now),
+      detail: hasReset
+          ? l10n.ustatQuotaPeak(UsageFormat.percent(window.peak), window.resets)
+          : l10n.ustatQuotaUsed(UsageFormat.percent(window.used)),
+      reset: hasReset ? _reset(context, window) : null,
+    );
+  }
+
+  String? _reset(BuildContext context, UsageQuotaWindow window) {
+    if (window.type != 'five_hour' && window.type != 'seven_day') return null;
+    final at = window.resetsAt?.toLocal();
+    if (at == null || !at.isAfter(DateTime.now())) return null;
+    return context.l10n.ustatNextResetAt(
+      '${UsageFormat.day(at)} ${UsageFormat.clock(at)}',
+    );
+  }
+
   /// Whether [summary]'s calls tell of a plan's limits.
   static UsageQuota? of(UsageSummary summary) {
     final quota = UsageQuota.of(summary.calls);
@@ -120,12 +132,14 @@ class _Stat extends StatelessWidget {
     required this.label,
     required this.value,
     required this.detail,
+    this.reset,
   });
 
   final Color color;
   final String label;
   final String value;
   final String detail;
+  final String? reset;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -150,6 +164,7 @@ class _Stat extends StatelessWidget {
       const SizedBox(height: 3),
       Text(value, style: UsageText.value),
       Text(detail, style: UsageText.faint),
+      if (reset case final line?) Text(line, style: UsageText.faint),
     ],
   );
 }

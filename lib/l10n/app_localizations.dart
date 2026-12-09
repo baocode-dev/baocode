@@ -23587,6 +23587,12 @@ abstract class AppLocalizations {
   /// **'How much of the plan\'s limits Claude Code\'s own models took in this time, from the limits as they stood after each call.'**
   String get ustatQuotaDetail;
 
+  /// No description provided for @ustatNextResetAt.
+  ///
+  /// In en, this message translates to:
+  /// **'Next reset: {value}'**
+  String ustatNextResetAt(String value);
+
   /// No description provided for @ustatQuotaFiveHour.
   ///
   /// In en, this message translates to:
