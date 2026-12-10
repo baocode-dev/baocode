@@ -4,7 +4,6 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../icons/brand_logos.dart';
@@ -334,14 +333,9 @@ Future<ImageAttachment?> renderMarkdownReplyImage(
         continue;
       }
       if (MermaidCodeBlock.hasPendingRenders) {
-        SchedulerBinding.instance.scheduleFrame();
-        final remaining = deadline.difference(DateTime.now());
-        if (remaining <= Duration.zero) break;
-        await Future.any([
-          SchedulerBinding.instance.endOfFrame,
-          Future<void>.delayed(remaining),
-        ]);
+        MermaidCodeBlock.drainNextRender();
         if (dirty) pump();
+        await Future<void>.delayed(Duration.zero);
         continue;
       }
       if (pendingAsync > 0) {

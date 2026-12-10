@@ -8,6 +8,7 @@ import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/composer/composer_draft.dart';
 import 'package:baocode/chat/widgets/code_citation.dart';
 import 'package:baocode/chat/widgets/copy_button.dart';
+import 'package:baocode/chat/widgets/mermaid_code_block.dart';
 import 'package:baocode/chat/widgets/reply_image.dart';
 import 'package:baocode/chat/widgets/turn_footer.dart';
 import 'package:baocode/ide/ide_color_theme_picker.dart';
@@ -356,6 +357,47 @@ Here is a **rendered** reply with `inlineCode`, a list, and a table:
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets('drains uncached Mermaid diagrams instead of placeholders', (
+      tester,
+    ) async {
+      MermaidCodeBlock.clearCache();
+      late BuildContext captured;
+      await _pump(
+        tester,
+        Builder(
+          builder: (context) {
+            captured = context;
+            return const SizedBox.shrink();
+          },
+        ),
+      );
+
+      const mermaidMd = '''
+```mermaid
+flowchart LR
+  A[Start] --> B[End]
+```
+''';
+      final sw = Stopwatch()..start();
+      final result = await tester.runAsync(() async {
+        final img = await renderMarkdownReplyImage(
+          captured,
+          mermaidMd,
+          contentWidth: 520,
+          branding: false,
+        );
+        expect(img, isNotNull);
+        return _inspectPng(img!);
+      });
+      sw.stop();
+
+      expect(MermaidCodeBlock.hasPendingRenders, isFalse);
+      expect(result!.hasInk, isTrue);
+      // Must finish via drainNextRender rather than hitting the 3s timeout.
+      expect(sw.elapsedMilliseconds, lessThan(2000));
+      expect(tester.takeException(), isNull);
+    });
 
     testWidgets('returns null for blank markdown', (tester) async {
       late BuildContext captured;

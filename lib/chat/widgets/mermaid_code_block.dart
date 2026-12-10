@@ -58,6 +58,10 @@ class MermaidCodeBlock extends StatefulWidget {
   static bool get hasPendingRenders =>
       _MermaidCodeBlockState._renderQueue.isNotEmpty;
 
+  /// Synchronously lays out the next queued diagram (used by offscreen reply
+  /// image snapshots so uncached diagrams paint without waiting for vsync).
+  static void drainNextRender() => _MermaidCodeBlockState._drainOne();
+
   @visibleForTesting
   static void clearCache() {
     _MermaidCodeBlockState._sceneCache.clear();
