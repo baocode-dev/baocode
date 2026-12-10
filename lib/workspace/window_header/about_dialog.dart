@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../chat/panels/interaction_panel.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../update/version.dart';
 
@@ -27,10 +28,10 @@ class _AboutBaoCodeDialog extends StatelessWidget {
     return Dialog(
       backgroundColor: Colors.transparent,
       elevation: 0,
-      child: Container(
+      child: OpticalDialogSurface.wrap(
         width: 360,
         padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
-        decoration: BoxDecoration(
+        fallbackDecoration: BoxDecoration(
           color: AppColors.surface,
           borderRadius: BorderRadius.circular(10),
           border: switch (colors.get('contrastBorder')) {

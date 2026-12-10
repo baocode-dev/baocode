@@ -18,6 +18,7 @@ import '../../ide/ide_button.dart';
 import '../../ide/ide_hover.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../capabilities/capability_analysis.dart';
 import '../gallery/extension_management_backend.dart';
@@ -166,10 +167,10 @@ class _VsixInstallSheetState extends State<VsixInstallSheet> {
         autofocus: true,
         child: Material(
           type: MaterialType.transparency,
-          child: Container(
+          child: OpticalDialogSurface.wrap(
             width: width,
             padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
+            fallbackDecoration: BoxDecoration(
               color: colors['editorWidget.background'],
               border: border == null ? null : Border.all(color: border),
               borderRadius: BorderRadius.circular(12),

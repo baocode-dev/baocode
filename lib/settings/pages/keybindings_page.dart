@@ -62,6 +62,7 @@ import '../../l10n/command_titles.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../jsonc_file.dart' show JsoncFileException;
 import 'settings_dropdown.dart';
@@ -1423,10 +1424,11 @@ class _DefineKeybindingDialogState extends State<DefineKeybindingDialog> {
           focusNode: _focus,
           autofocus: true,
           onKeyEvent: _onKey,
-          child: Container(
+          child: OpticalDialogSurface.wrap(
             width: 400,
             padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            fallbackDecoration: BoxDecoration(
               color: colors['editorWidget.background'],
               borderRadius: BorderRadius.circular(6),
               border: Border.all(

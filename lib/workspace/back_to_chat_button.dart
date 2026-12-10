@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../chat/widgets/hover_builder.dart';
 import '../ide/ide_button.dart';
 import '../l10n/l10n.dart';
+import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import 'editor_launcher.dart';
 
 /// The title bar's way from the IDE layout back to the chat, filled in the
@@ -18,21 +22,65 @@ class BackToChatButton extends StatelessWidget {
   final String? label;
 
   @override
-  Widget build(BuildContext context) => ConstrainedBox(
-    // Centered in its width, it would take the bar's height too.
-    constraints: BoxConstraints(
-      minWidth: titleBarSwitchWidth(context),
-      minHeight: 22,
-      maxHeight: 22,
-    ),
-    child: IdeButton(
-      icon: Codicons.commentDiscussion,
-      label: label ?? context.l10n.workspaceBackToChat,
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      expand: true,
-      onPressed: onPressed,
-    ),
-  );
+  Widget build(BuildContext context) {
+    final text = label ?? context.l10n.workspaceBackToChat;
+    return ConstrainedBox(
+      // Centered in its width, it would take the bar's height too.
+      constraints: BoxConstraints(
+        minWidth: titleBarSwitchWidth(context),
+        minHeight: 22,
+        maxHeight: 22,
+      ),
+      child: ThemeSurfaceStyle.current == null
+          ? IdeButton(
+              icon: Codicons.commentDiscussion,
+              label: text,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              expand: true,
+              onPressed: onPressed,
+            )
+          : HoverBuilder(
+              cursor: SystemMouseCursors.click,
+              builder: (context, hovered) {
+                final fg = hovered
+                    ? AppColors.textPrimary
+                    : AppColors.textMuted;
+                return Semantics(
+                  button: true,
+                  label: text,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onPressed,
+                    child: OpticalControlSurface(
+                      tier: OpticalControlTier.glass,
+                      hovered: hovered,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Codicons.commentDiscussion, size: 15, color: fg),
+                          const SizedBox(width: 5),
+                          Text(
+                            text,
+                            style: TextStyle(
+                              color: fg,
+                              fontSize: 12,
+                              height: 16 / 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+    );
+  }
 }
 
 /// The chat's Open in Fast Ide button's chevron, with the line before it:

@@ -16,6 +16,7 @@ import '../ide/ide_input.dart';
 import '../ide/ide_menu.dart';
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'project_workspace.dart';
 import 'project_workspace_dir_stub.dart'
@@ -644,11 +645,11 @@ class _DialogFrame extends StatelessWidget {
           alignment: const Alignment(0, -0.5),
           child: Material(
             type: MaterialType.transparency,
-            child: Container(
+            child: OpticalDialogSurface.wrap(
               width: width,
               constraints: BoxConstraints(maxHeight: size.height * .85),
               padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
+              fallbackDecoration: BoxDecoration(
                 color: colors['editorWidget.background'],
                 border: border == null ? null : Border.all(color: border),
                 borderRadius: BorderRadius.circular(12),

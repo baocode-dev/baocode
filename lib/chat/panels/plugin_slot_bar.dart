@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import '../../customize/plugin_ui_slots.dart';
 import '../../ide/ide_hover.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
 import '../widgets/hover_builder.dart';
 
 /// Declarative `abovePrompt` plugin controls in the composer toolbar.
@@ -188,11 +189,16 @@ class _PluginSlotBarState extends State<PluginSlotBar> {
             onTap: busy ? null : () => unawaited(_activate(i)),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: _maxPillWidth),
-              child: Container(
+              child: OpticalControlSurface(
+                tier: OpticalControlTier.chip,
+                hovered: h && !busy,
+                selected: active,
+                enabled: !busy,
                 height: 22,
                 alignment: Alignment.center,
                 padding: const EdgeInsets.symmetric(horizontal: 7),
-                decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(11),
+                fallbackDecoration: BoxDecoration(
                   color: h && !busy ? hover : fill,
                   borderRadius: BorderRadius.circular(11),
                   border: Border.all(color: border),

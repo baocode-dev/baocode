@@ -20,6 +20,8 @@ import '../models/model_providers.dart';
 import '../models/model_runtime.dart' show codexService;
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 
 /// Under the composer: its branch and, on a model of ChatGPT accounts,
@@ -360,12 +362,17 @@ class _QuotaPillState extends State<_QuotaPill> {
     }
     final color = warn ? AppColors.caution : AppColors.textFaint;
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
     Widget pill = HoverBuilder(
       cursor: SystemMouseCursors.click,
-      builder: (context, hovered) => Container(
+      builder: (context, hovered) => OpticalControlSurface(
+        tier: OpticalControlTier.menuTrigger,
+        hovered: hovered,
+        selected: _open,
         height: 22,
         padding: const EdgeInsets.symmetric(horizontal: 6),
-        decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(11),
+        fallbackDecoration: BoxDecoration(
           color: _open
               ? colors['toolbar.activeBackground']
               : hovered
@@ -379,7 +386,9 @@ class _QuotaPillState extends State<_QuotaPill> {
             Icon(
               warn ? Codicons.warning : Codicons.dashboard,
               size: 13,
-              color: color,
+              color: !warn && style != null && (_open || hovered)
+                  ? AppColors.textPrimary
+                  : color,
             ),
             const SizedBox(width: 4),
             Flexible(
@@ -387,7 +396,12 @@ class _QuotaPillState extends State<_QuotaPill> {
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: color, fontSize: 12),
+                style: TextStyle(
+                  color: !warn && style != null && (_open || hovered)
+                      ? AppColors.textPrimary
+                      : color,
+                  fontSize: 12,
+                ),
               ),
             ),
           ],
@@ -480,10 +494,14 @@ class _QuotaPanel extends StatelessWidget {
         final current = codex
             .accountForModel(provider, session: session, model: model)
             ?.id;
-        return Container(
+        return OpticalDialogSurface.wrap(
           width: 320,
           constraints: const BoxConstraints(maxHeight: 420),
-          decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(8),
+          blurSigma: 18,
+          showTopHighlight: false,
+          showTopAura: false,
+          fallbackDecoration: BoxDecoration(
             color: IdeMenuColors.background,
             borderRadius: BorderRadius.circular(8),
             border: Border.all(color: IdeMenuColors.border),
