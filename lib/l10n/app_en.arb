@@ -1682,6 +1682,10 @@
   "@turnCopy": {
     "description": "Hint of the button at the end of a finished turn that copies its answer."
   },
+  "turnCopyAsImage": "Copy as Image",
+  "@turnCopyAsImage": {
+    "description": "Context menu item on the copy reply button that copies the rendered markdown reply as an image."
+  },
   "turnFork": "Fork from here",
   "turnRetry": "Run this turn again",
   "@turnFork": {
@@ -5938,6 +5942,8 @@
   "appearanceSettingsSidebarTimesDescription": "Each agent in the sidebar ends with when it last did something. Off: only its hover tells it.",
   "appearanceSettingsMessageTimes": "Message Times",
   "appearanceSettingsMessageTimesDescription": "Show when each message and reply was sent, and date dividers across days. Hover or click a time for the full date and time.",
+  "appearanceSettingsReplyImageBranding": "Reply Image Branding",
+  "appearanceSettingsReplyImageBrandingDescription": "Show the BaoCode mark in the bottom-right corner when copying a reply as an image.",
   "chatDateYearMonthDay": "{month, select, 1{Jan {day}, {year}} 2{Feb {day}, {year}} 3{Mar {day}, {year}} 4{Apr {day}, {year}} 5{May {day}, {year}} 6{Jun {day}, {year}} 7{Jul {day}, {year}} 8{Aug {day}, {year}} 9{Sep {day}, {year}} 10{Oct {day}, {year}} 11{Nov {day}, {year}} 12{Dec {day}, {year}} other{{year}-{month}-{day}}}",
   "@chatDateYearMonthDay": {
     "description": "A full date with year for a chat date divider: month is 1 to 12.",

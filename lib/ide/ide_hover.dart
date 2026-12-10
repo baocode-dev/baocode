@@ -189,7 +189,10 @@ class _IdeHoverState extends State<IdeHover> {
   @override
   Widget build(BuildContext context) {
     final widget = this.widget;
-    if (widget.message?.isEmpty ?? false) return widget.child;
+    if ((widget.message?.isEmpty ?? false) ||
+        Overlay.maybeOf(context) == null) {
+      return widget.child;
+    }
     return RawTooltip(
       semanticsTooltip: widget.excludeFromSemantics ? null : widget.message,
       hoverDelay: ideHoverDelay,

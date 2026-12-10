@@ -1,0 +1,497 @@
+import 'dart:async';
+import 'dart:ui' as ui;
+
+import 'package:baocode/chat/chat_feed.dart';
+import 'package:baocode/chat/chat_history_view.dart';
+import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/chat/composer/composer_draft.dart';
+import 'package:baocode/chat/widgets/code_citation.dart';
+import 'package:baocode/chat/widgets/copy_button.dart';
+import 'package:baocode/chat/widgets/reply_image.dart';
+import 'package:baocode/chat/widgets/turn_footer.dart';
+import 'package:baocode/ide/ide_color_theme_picker.dart';
+import 'package:baocode/ide/ide_hover.dart';
+import 'package:baocode/l10n/l10n.dart';
+import 'package:baocode/settings/pages/appearance_page.dart';
+import 'package:baocode/settings/user_settings.dart';
+import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/theme/workbench_theme.dart' show themeColors;
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class _RecordingSettings extends UserSettings {
+  _RecordingSettings() : super('/unused/settings.json');
+
+  final written = <String, Object?>{};
+
+  @override
+  Future<void> update(String key, Object? value) async {
+    written[key] = value;
+  }
+}
+
+class _FakeThemes extends ChangeNotifier implements IdeColorThemeController {
+  @override
+  List<IdeColorThemeEntry> get colorThemes => const [];
+
+  @override
+  String get colorThemeId => 'Dark 2026';
+
+  @override
+  Future<void> setColorTheme(String id, {bool preview = false}) async {}
+
+  @override
+  Future<void> restoreColorThemePreview() async {}
+}
+
+class _Feed extends ChangeNotifier implements ChatFeed {
+  _Feed(this.items);
+
+  final List<ChatItem> items;
+
+  @override
+  int get itemCount => items.length;
+  @override
+  ChatItem itemAt(int index) => items[index];
+  @override
+  bool get isStreaming => false;
+  @override
+  bool get isUnprompted => false;
+  @override
+  bool get canEditMessages => false;
+  @override
+  ({int index, ComposerDraft draft})? get editing => null;
+  @override
+  set editing(({int index, ComposerDraft draft})? value) {}
+  @override
+  void editMessage(int index, ComposerMessage message, {UserPlace? from}) {}
+  @override
+  VoidCallback? moveToBackgroundAt(int index) => null;
+  @override
+  VoidCallback? stopAt(int index) => null;
+}
+
+Future<void> _pump(WidgetTester tester, Widget child, {Locale? locale}) =>
+    tester.pumpWidget(
+      MaterialApp(
+        locale: locale,
+        theme: buildAppTheme(),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(body: child),
+      ),
+    );
+
+Future<({int width, int height, Color corner, bool hasInk, bool hasColor})>
+_inspectPng(ImageAttachment image, {Color? targetColor}) async {
+  final codec = await ui.instantiateImageCodec(image.bytes);
+  final frame = await codec.getNextFrame();
+  final decoded = frame.image;
+  try {
+    final pixels = (await decoded.toByteData())!;
+    final corner = Color.fromARGB(
+      pixels.getUint8(3),
+      pixels.getUint8(0),
+      pixels.getUint8(1),
+      pixels.getUint8(2),
+    );
+    var hasInk = false;
+    var hasColor = false;
+    final tr = targetColor == null ? 0 : (targetColor.r * 255).round();
+    final tg = targetColor == null ? 0 : (targetColor.g * 255).round();
+    final tb = targetColor == null ? 0 : (targetColor.b * 255).round();
+    for (var i = 0; i < pixels.lengthInBytes; i += 4) {
+      final r = pixels.getUint8(i);
+      final g = pixels.getUint8(i + 1);
+      final b = pixels.getUint8(i + 2);
+      final a = pixels.getUint8(i + 3);
+      if (a != (corner.a * 255).round() ||
+          r != (corner.r * 255).round() ||
+          g != (corner.g * 255).round() ||
+          b != (corner.b * 255).round()) {
+        hasInk = true;
+      }
+      if (targetColor != null &&
+          (r - tr).abs() <= 4 &&
+          (g - tg).abs() <= 4 &&
+          (b - tb).abs() <= 4) {
+        hasColor = true;
+      }
+    }
+    return (
+      width: decoded.width,
+      height: decoded.height,
+      corner: corner,
+      hasInk: hasInk,
+      hasColor: hasColor,
+    );
+  } finally {
+    decoded.dispose();
+    codec.dispose();
+  }
+}
+
+void main() {
+  tearDown(() {
+    ReplyImageBranding.shown.value = true;
+    debugWriteReplyImage = null;
+  });
+
+  group('ReplyImageBranding setting', () {
+    test('defaults to on, writes false when off, and follows changes', () {
+      expect(ReplyImageBranding.parse(null), isTrue);
+      expect(ReplyImageBranding.parse(true), isTrue);
+      expect(ReplyImageBranding.parse(false), isFalse);
+      expect(ReplyImageBranding.setting(true), isNull);
+      expect(ReplyImageBranding.setting(false), isFalse);
+
+      final changes = ChangeNotifier();
+      addTearDown(changes.dispose);
+      Object? value = false;
+      ReplyImageBranding.follow(changes, () => value);
+      expect(ReplyImageBranding.shown.value, isFalse);
+      value = null;
+      changes.notifyListeners();
+      expect(ReplyImageBranding.shown.value, isTrue);
+    });
+
+    testWidgets(
+      'AppearanceSettingsPage toggles ReplyImageBranding.shown and writes '
+      'settings.json',
+      (tester) async {
+        tester.view
+          ..physicalSize = const Size(900, 2400)
+          ..devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final themes = _FakeThemes();
+        final settings = _RecordingSettings();
+        addTearDown(themes.dispose);
+        addTearDown(settings.dispose);
+        await _pump(
+          tester,
+          MediaQuery(
+            data: const MediaQueryData(disableAnimations: true),
+            child: AppearanceSettingsPage(
+              themes: themes,
+              changes: themes,
+              settings: settings,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final label = find.text('Reply Image Branding');
+        expect(label, findsOneWidget);
+        expect(ReplyImageBranding.shown.value, isTrue);
+
+        await tester.tap(label);
+        await tester.pump();
+        expect(ReplyImageBranding.shown.value, isFalse);
+        expect(settings.written[ReplyImageBranding.settingKey], isFalse);
+
+        await tester.tap(label);
+        await tester.pump();
+        expect(ReplyImageBranding.shown.value, isTrue);
+        expect(
+          settings.written.containsKey(ReplyImageBranding.settingKey),
+          isTrue,
+        );
+        expect(settings.written[ReplyImageBranding.settingKey], isNull);
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(milliseconds: 20));
+      },
+    );
+  });
+
+  group('replyImagePixelRatio', () {
+    test(
+      'keeps 2x for ordinary replies and scales down for very tall ones',
+      () {
+        expect(replyImagePixelRatio(const Size(776, 1200)), 2.0);
+        expect(replyImagePixelRatio(const Size(776, 4000)), 2.0);
+
+        final tall = replyImagePixelRatio(const Size(776, 6000));
+        expect(tall, lessThan(2.0));
+        expect(6000 * tall, lessThanOrEqualTo(8192.0 + 1e-6));
+
+        final huge = replyImagePixelRatio(const Size(1096, 16000));
+        expect(16000 * huge, lessThanOrEqualTo(8192.0 + 1e-6));
+        expect(
+          1096 * 16000 * huge * huge,
+          lessThanOrEqualTo(16 * 1024 * 1024 + 1),
+        );
+        expect(huge, greaterThanOrEqualTo(0.25));
+      },
+    );
+  });
+
+  group('renderMarkdownReplyImage', () {
+    testWidgets('renders markdown with conversation background, ink, and toggleable '
+        'BaoCode branding', (tester) async {
+      late BuildContext captured;
+      await _pump(
+        tester,
+        Builder(
+          builder: (context) {
+            captured = context;
+            return const SizedBox.shrink();
+          },
+        ),
+      );
+
+      const markdown = '''
+# Summary
+
+Here is a **rendered** reply with `inlineCode`, a list, and a table:
+
+- First item
+- Second item
+
+| Column A | Column B | Column C | Column D |
+| --- | --- | --- | --- |
+| Alpha value that is fairly long | Beta value | Gamma value | Delta value |
+
+> Quoted note
+''';
+
+      final result = await tester.runAsync(() async {
+        final withBrand = await renderMarkdownReplyImage(
+          captured,
+          markdown,
+          contentWidth: 640,
+          branding: true,
+        );
+        final withoutBrand = await renderMarkdownReplyImage(
+          captured,
+          markdown,
+          contentWidth: 640,
+          branding: false,
+        );
+        expect(withBrand, isNotNull);
+        expect(withoutBrand, isNotNull);
+        return (
+          withBrand: await _inspectPng(withBrand!),
+          withoutBrand: await _inspectPng(withoutBrand!),
+        );
+      });
+
+      final expectedBackground = themeColors['editor.background'].withValues(
+        alpha: 1.0,
+      );
+      // 640 content + 2 * 28 horizontal padding = 696 logical px -> 1392 at 2x.
+      expect(result!.withBrand.width, (640 + 56) * 2);
+      expect(result.withBrand.corner, expectedBackground);
+      expect(result.withBrand.hasInk, isTrue);
+      expect(result.withoutBrand.width, (640 + 56) * 2);
+      expect(result.withoutBrand.corner, expectedBackground);
+      expect(result.withoutBrand.hasInk, isTrue);
+      // Branding footer adds vertical space in the bottom-right corner.
+      expect(result.withBrand.height, greaterThan(result.withoutBrand.height));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+      'waits for async syntax highlighting and wraps long code lines',
+      (tester) async {
+        const highlightColor = Color(0xFF00E5FF);
+        late BuildContext captured;
+        await _pump(
+          tester,
+          CodeCitationScope(
+            colorizeBlock: (language, code) async {
+              await Future<void>.delayed(const Duration(milliseconds: 10));
+              return [
+                for (final line in code.split('\n'))
+                  [
+                    TextSpan(
+                      text: line,
+                      style: const TextStyle(color: highlightColor),
+                    ),
+                  ],
+              ];
+            },
+            child: Builder(
+              builder: (context) {
+                captured = context;
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        );
+
+        const shortCode = '```dart\nfinal x = 1;\n```';
+        final longLine =
+            'final veryLongIdentifier = "${'abcdef0123456789' * 12}";';
+        final longCode = '```dart\n$longLine\n```';
+
+        final result = await tester.runAsync(() async {
+          final shortImg = await renderMarkdownReplyImage(
+            captured,
+            shortCode,
+            contentWidth: 520,
+            branding: false,
+          );
+          final longImg = await renderMarkdownReplyImage(
+            captured,
+            longCode,
+            contentWidth: 520,
+            branding: false,
+          );
+          expect(shortImg, isNotNull);
+          expect(longImg, isNotNull);
+          return (
+            short: await _inspectPng(shortImg!, targetColor: highlightColor),
+            long: await _inspectPng(longImg!, targetColor: highlightColor),
+          );
+        });
+
+        expect(result!.short.hasColor, isTrue);
+        expect(result.long.hasColor, isTrue);
+        // Wrapped long code line grows taller instead of clipping sideways.
+        expect(result.long.height, greaterThan(result.short.height));
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets('returns null for blank markdown', (tester) async {
+      late BuildContext captured;
+      await _pump(
+        tester,
+        Builder(
+          builder: (context) {
+            captured = context;
+            return const SizedBox.shrink();
+          },
+        ),
+      );
+      final image = await tester.runAsync(
+        () => renderMarkdownReplyImage(captured, '   \n  '),
+      );
+      expect(image, isNull);
+    });
+  });
+
+  group('Copy reply button context menu', () {
+    testWidgets(
+      'right-clicking copy reply in ChatHistoryView opens Copy as Image menu '
+      'and copies PNG',
+      (tester) async {
+        tester.view
+          ..physicalSize = const Size(900, 700)
+          ..devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final written = Completer<ImageAttachment>();
+        debugWriteReplyImage = (image) async {
+          if (!written.isCompleted) written.complete(image);
+          return true;
+        };
+
+        final feed = _Feed([
+          const UserMessageItem(text: 'Hello', worked: Duration(seconds: 1)),
+          const AssistantTextItem(
+            '# Hello\n\nRendered **markdown** reply.',
+            finalReply: true,
+          ),
+        ]);
+        addTearDown(feed.dispose);
+
+        await _pump(tester, ChatHistoryView(feed: feed));
+        await tester.pump();
+
+        final copyButton = find.byType(CopyButton);
+        expect(copyButton, findsOneWidget);
+
+        await tester.tap(
+          copyButton,
+          buttons: kSecondaryMouseButton,
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Copy as Image'), findsOneWidget);
+        // Replaces the chat selection menu instead of showing Select All.
+        expect(find.text('Select All'), findsNothing);
+
+        await tester.tap(find.text('Copy as Image'));
+        await tester.pumpAndSettle();
+        await tester.pump();
+
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (!written.isCompleted && DateTime.now().isBefore(deadline)) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+        expect(written.isCompleted, isTrue);
+        final copied = await written.future;
+
+        expect(copied.mediaType, 'image/png');
+        expect(copied.bytes, isNotEmpty);
+
+        await tester.pump();
+        final hover = tester.widget<IdeHover>(
+          find.descendant(of: copyButton, matching: find.byType(IdeHover)),
+        );
+        expect(hover.message, 'Copied');
+        // Let the 1500ms copied-state timer finish cleanly.
+        await tester.pump(const Duration(milliseconds: 1600));
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'right-clicking copy reply in standalone TurnFooter opens localized '
+      'Chinese menu',
+      (tester) async {
+        final written = Completer<ImageAttachment>();
+        debugWriteReplyImage = (image) async {
+          if (!written.isCompleted) written.complete(image);
+          return true;
+        };
+
+        await _pump(
+          tester,
+          const Center(child: TurnFooter(answer: '你好 **BaoCode**')),
+          locale: const Locale('zh'),
+        );
+        await tester.pump();
+
+        final copyButton = find.byType(CopyButton);
+        expect(copyButton, findsOneWidget);
+
+        await tester.tap(
+          copyButton,
+          buttons: kSecondaryMouseButton,
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('复制为图片'), findsOneWidget);
+
+        await tester.tap(find.text('复制为图片'));
+        await tester.pumpAndSettle();
+        await tester.pump();
+
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (!written.isCompleted && DateTime.now().isBefore(deadline)) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+        expect(written.isCompleted, isTrue);
+        final copied = await written.future;
+
+        expect(copied.mediaType, 'image/png');
+        await tester.pump(const Duration(milliseconds: 1600));
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
+}
