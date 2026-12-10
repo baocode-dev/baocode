@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:bao_agent/bao_agent.dart'
-    show AgentPaths, ForeignBrief, SessionStore, newUuid;
+    show AgentPaths, ForeignBrief, SessionStore, mcpToolName, newUuid;
 import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
@@ -16,8 +16,7 @@ import 'agy_context.dart';
 import 'agy_runtime.dart';
 import 'control_channel.dart';
 import 'handoff.dart';
-import 'mcp_endpoint.dart';
-import 'mcp_http_server.dart';
+import 'mcp_bridge.dart';
 import 'swarm_model.dart';
 import 'swarm_watcher.dart';
 
@@ -38,6 +37,7 @@ class AgyLaunchOptions {
     this.ownPrompt = false,
     this.approvesAll = false,
     this.sdkServers = const [],
+    this.strictMcpConfig = false,
     this.flagSettings = const {},
     this.baseEnvironment,
     this.brainDir,
@@ -63,6 +63,7 @@ class AgyLaunchOptions {
         sdkServers: [
           for (final s in json['sdkServers'] as List? ?? const []) '$s',
         ],
+        strictMcpConfig: json['strictMcpConfig'] == true,
         flagSettings: switch (json['flagSettings']) {
           final Map<Object?, Object?> m => m.cast<String, Object?>(),
           _ => const {},
@@ -90,6 +91,7 @@ class AgyLaunchOptions {
   final bool ownPrompt;
   final bool approvesAll;
   final List<String> sdkServers;
+  final bool strictMcpConfig;
   final Map<String, Object?> flagSettings;
   final Map<String, String>? baseEnvironment;
   final String? brainDir;
@@ -109,6 +111,7 @@ class AgyLaunchOptions {
     if (ownPrompt) 'ownPrompt': true,
     if (approvesAll) 'approvesAll': true,
     if (sdkServers.isNotEmpty) 'sdkServers': sdkServers,
+    if (strictMcpConfig) 'strictMcpConfig': true,
     if (flagSettings.isNotEmpty) 'flagSettings': flagSettings,
     if (baseEnvironment != null) 'baseEnvironment': baseEnvironment,
     if (brainDir != null) 'brainDir': brainDir,
@@ -181,7 +184,19 @@ class AgyTransportCore {
     if (_mode != 'plan') _modeBeforePlan = _mode;
     _model = options.model;
     _effort = options.effort;
-    _sdkServers = [...options.sdkServers];
+    _mcpBridge = AgyMcpBridge(
+      cwd: options.cwd,
+      directories: options.directories,
+      baseEnvironment: _environment,
+      flagSettings: options.flagSettings,
+      strictMcpConfig: options.strictMcpConfig,
+      sdkServers: options.sdkServers,
+      hostRequest: (subtype, fields) =>
+          _kernel.request(subtype, fields, const Duration(hours: 1)),
+      onSdkMessage: _mcp,
+      onExternalToolResult: _noteMcpResult,
+      onChanged: _scheduleMcpRefresh,
+    );
     if (_syncLine case final line?) {
       _agySession = line.session;
       _synced = line.synced;
@@ -342,7 +357,8 @@ class AgyTransportCore {
   Future<void>? _modeSync;
   String? _model;
   String? _effort;
-  List<String> _sdkServers = const [];
+  late final AgyMcpBridge _mcpBridge;
+  bool _mcpNeedsRefresh = false;
 
   /// The hooks the kernel has called back (`initialize`'s), by event.
   Map<String, Object?> _hooks = const {};
@@ -353,11 +369,14 @@ class AgyTransportCore {
     if (_closed) return;
     switch (message['type']) {
       case 'control_request':
+        final id = message['request_id'] as String;
         unawaited(
           _control(
-            message['request_id'] as String,
+            id,
             (message['request'] as Map).cast<String, Object?>(),
-          ),
+          ).catchError((Object error) {
+            if (!_closed) _refuse(id, '$error');
+          }),
         );
       case 'control_response':
         _kernel.receive(message);
@@ -383,8 +402,9 @@ class AgyTransportCore {
       case 'initialize':
         _hooks = (request['hooks'] as Map? ?? const {}).cast<String, Object?>();
         if (request['sdkMcpServers'] case final List<Object?> servers) {
-          _sdkServers = [for (final name in servers) '$name'];
+          _mcpBridge.setSdkServers([for (final name in servers) '$name']);
         }
+        _mcpBridge.start();
         await _ensureBriefAsync(prepareAutoMemory: false);
         if (_closed) return;
         _respond(id, {
@@ -407,6 +427,8 @@ class AgyTransportCore {
           _effort = effort;
           unawaited(_applyOption('thought_level', _effort));
         }
+        _mcpBridge.applyFlagSettings(settings.cast<String, Object?>());
+        _scheduleMcpRefresh();
         _respond(id);
       case 'get_settings':
         _respond(id, {
@@ -456,7 +478,41 @@ class AgyTransportCore {
       case 'rewind_conversation':
         _respond(id, await _rewind(request));
       case 'mcp_status':
-        _respond(id, {'mcpServers': const []});
+        _respond(id, await _mcpBridge.mcpStatus());
+      case 'mcp_toggle':
+        await _mcpBridge.ensureStarted();
+        await _mcpBridge.manager.toggle(
+          '${request['serverName']}',
+          request['enabled'] == true,
+        );
+        _scheduleMcpRefresh();
+        _respond(id);
+      case 'mcp_reconnect':
+        await _mcpBridge.ensureStarted();
+        await _mcpBridge.manager.reconnect('${request['serverName']}');
+        _scheduleMcpRefresh();
+        _respond(id);
+      case 'mcp_authenticate':
+        await _mcpBridge.ensureStarted();
+        final url = await _mcpBridge.manager.authenticate(
+          '${request['serverName']}',
+        );
+        if (url == null) {
+          _respond(id);
+        } else {
+          _respond(id, {
+            'authUrl': '$url',
+            'requiresUserAction': true,
+            'callbackExpected': true,
+          });
+        }
+      case 'reload_plugins' || 'reload_extensions':
+        await _mcpBridge.reload();
+        _scheduleMcpRefresh();
+        _respond(id, {
+          'commands': _commandList,
+          ..._mcpBridge.statusSnapshot(),
+        });
       case 'cancel_async_message':
         final uuid = request['message_uuid'];
         final queued = _queue.indexWhere((m) => m['uuid'] == uuid);
@@ -645,6 +701,7 @@ class AgyTransportCore {
         await _applyAcpMode();
       }
       _turn = null;
+      _flushPendingMcpRefresh();
       final size = _size;
       _emit({
         'type': 'result',
@@ -795,6 +852,7 @@ class AgyTransportCore {
       watch.poll();
     }
     _turn = null;
+    _flushPendingMcpRefresh();
     final size = _size;
     final compactedOnly = isCompact && compacted && !turn.emittedText;
     _emit({
@@ -2171,8 +2229,6 @@ class AgyTransportCore {
   /// Whether [_agySession] is open on [_connection].
   bool _open = false;
 
-  final List<McpEndpoint> _endpoints = [];
-
   /// Last credential fingerprint observed by this conversation, so multiple
   /// open conversations sharing a singleton [AgyRuntime] each detect account
   /// switches independently.
@@ -2696,30 +2752,25 @@ class AgyTransportCore {
     }
   }
 
-  /// The app's own MCP servers, served to agy over HTTP on this machine:
-  /// each message to them asked of the kernel (`mcp_message`), as the
-  /// CLI asks it.
-  Future<List<Map<String, Object?>>> _mcpServers() async {
-    if (_endpoints.isEmpty) {
-      for (final name in _sdkServers) {
-        _endpoints.add(
-          await McpHttpServer.start((message) => _mcp(name, message)),
-        );
-      }
+  void _scheduleMcpRefresh() {
+    if (_closed || !_mcpBridge.needsRefresh) return;
+    if (_turn != null) {
+      _mcpNeedsRefresh = true;
+      return;
     }
-    return [
-      for (final (i, endpoint) in _endpoints.indexed)
-        {
-          'type': 'http',
-          'name': _sdkServers[i],
-          'url': '${endpoint.url}',
-          'headers': [
-            for (final MapEntry(:key, :value) in endpoint.headers.entries)
-              {'name': key, 'value': value},
-          ],
-        },
-    ];
+    _mcpNeedsRefresh = false;
+    _dropConnection();
   }
+
+  void _flushPendingMcpRefresh() {
+    if (_closed || !_mcpNeedsRefresh || _turn != null) return;
+    _mcpNeedsRefresh = false;
+    if (_mcpBridge.needsRefresh) _dropConnection();
+  }
+
+  /// App SDK and connected external MCP servers served to agy over shared
+  /// loopback Streamable HTTP.
+  Future<List<Map<String, Object?>>> _mcpServers() => _mcpBridge.mcpServers();
 
   Future<Map<String, Object?>?> _mcp(
     String server,
@@ -2759,7 +2810,7 @@ class AgyTransportCore {
       final meta = params['_meta'] as Map? ?? const {};
       final conversation = meta['antigravity.google/conversation_id'];
       if (conversation != null && conversation != _agySession) return;
-      final name = 'mcp__${server}__${params['name']}';
+      final name = mcpToolName(server, '${params['name'] ?? ''}');
       final call = _calls.values
           .where(
             (c) =>
@@ -2929,6 +2980,7 @@ class AgyTransportCore {
 
   /// Whether [call] may go ahead: as the mode says, else as the user does.
   Future<bool> _allows(_Call call) async {
+    if (_mcpBridge.isToolNameDenied(call.name)) return false;
     final input = call.input;
     if (call.edits && _isBrainArtifact(call)) return true;
     if (call.edits && _isAutoMemory(call)) return true;
@@ -2967,7 +3019,16 @@ class AgyTransportCore {
             'destination': 'session',
           }
         else if (call.edits)
-          {'type': 'setMode', 'mode': 'acceptEdits', 'destination': 'session'},
+          {'type': 'setMode', 'mode': 'acceptEdits', 'destination': 'session'}
+        else if (call.name.startsWith('mcp__'))
+          {
+            'type': 'addRules',
+            'rules': [
+              {'toolName': call.name},
+            ],
+            'behavior': 'allow',
+            'destination': 'session',
+          },
       ],
     });
     if (answer == null || answer['behavior'] != 'allow') {
@@ -3710,7 +3771,7 @@ class AgyTransportCore {
 
   void _tell(_Call call) {
     if (call.told) return;
-    final use = claudeToolUse(call.acp, servers: _sdkServers);
+    final use = claudeToolUse(call.acp, servers: _mcpBridge.allServerNames);
     final parentToolUseId = _parentToolUseIdFor(call.acp.id);
     call
       ..told = true
@@ -4147,10 +4208,7 @@ class AgyTransportCore {
     _interrupt();
     _dropConnection();
     _kernel.failAll('Antigravity stopped');
-    for (final endpoint in _endpoints) {
-      unawaited(endpoint.close());
-    }
-    _endpoints.clear();
+    unawaited(_mcpBridge.close());
     if (_out.isClosed) return;
     _out
       ..add(const {'type': 'transport_exit', 'code': 0, 'stderr': ''})

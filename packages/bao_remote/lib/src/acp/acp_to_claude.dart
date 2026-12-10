@@ -7,6 +7,8 @@ library;
 
 import 'dart:convert';
 
+import 'package:bao_agent/bao_agent.dart' show mcpNormalize, mcpToolName;
+
 /// A tool call as agy reported it so far: `tool_call`, then its updates.
 class AcpToolCall {
   AcpToolCall(this.id);
@@ -308,20 +310,26 @@ Map<String, Object?> _todo(String content, Object? status) => {
       },
     );
   }
-  for (final server in servers) {
-    final prefix = 'mcp_${server}_';
-    if (name.startsWith(prefix)) {
-      return (
-        name: 'mcp__${server}__${name.substring(prefix.length)}',
-        input: {...input}..remove('toolSummary'),
-      );
+  final sortedServers = [...servers]
+    ..sort((a, b) => b.length.compareTo(a.length));
+  for (final server in sortedServers) {
+    final normalized = mcpNormalize(server);
+    for (final candidate in {server, normalized}) {
+      final prefix = 'mcp_${candidate}_';
+      if (name.startsWith(prefix)) {
+        final tool = name.substring(prefix.length);
+        return (
+          name: mcpToolName(server, tool),
+          input: {...input}..remove('toolSummary'),
+        );
+      }
     }
   }
   // An MCP tool reached through call_mcp_tool, as agy calls those its
   // context has no room to list: of kind `execute`, yet not a command.
   if (agyMcpCall(call) case (:final server, :final tool)) {
     return (
-      name: 'mcp__${server}__$tool',
+      name: mcpToolName(server, tool),
       input: switch (input['Arguments']) {
         final Map<Object?, Object?> arguments => arguments.cast(),
         _ => const {},
