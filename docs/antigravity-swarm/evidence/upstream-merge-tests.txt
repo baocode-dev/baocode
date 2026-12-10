@@ -1,0 +1,141 @@
+Flutter assets will be downloaded from https://storage.flutter-io.cn. Make sure you trust this source!
+Microsoft (R) C/C++ Optimizing Compiler Version 19.51.36260 for x64
+鐗堟潈鎵€鏈?C) Microsoft Corporation銆備繚鐣欐墍鏈夋潈鍒┿€?
+
+
+
+Microsoft (R) C/C++ Optimizing Compiler Version 19.51.36260 for x64
+鐗堟潈鎵€鏈?C) Microsoft Corporation銆備繚鐣欐墍鏈夋潈鍒┿€?
+
+
+
+Microsoft (R) C/C++ Optimizing Compiler Version 19.51.36260 for x64
+鐗堟潈鎵€鏈?C) Microsoft Corporation銆備繚鐣欐墍鏈夋潈鍒┿€?
+
+
+
+Microsoft (R) C/C++ Optimizing Compiler Version 19.51.36260 for x64
+
+鐗堟潈鎵€鏈?C) Microsoft Corporation銆備繚鐣欐墍鏈夋潈鍒┿€?
+
+
+
+00:00 +0: loading C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart
+00:00 +0: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a turn: asked for its command, kept as Claude Code keeps one
+00:00 +1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a command turned down fails, and the turn goes on
+00:00 +2: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: taken up again: resumed, told what another model did since
+00:00 +3: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a session agy lost: a new one, told all of it
+00:00 +4: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: deleted: what agy kept of it goes too
+00:00 +5: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a question asked: put to the user, the answer given back
+00:00 +6: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a message folded into the turn running, as the user has it
+00:00 +7: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a message to wait for the turn: sent once it ends
+00:00 +8: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: an app MCP tool's result shown as its server gave it
+00:00 +9: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a turn agy goes silent in saying nothing, nothing waited on: stopped, restarted
+00:00 +10: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a turn agy goes silent in a tool running long is waited for
+00:01 +11: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a turn agy goes silent in a cancel not heard: its process ended
+00:01 +12: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a turn agy goes silent in active background subagent silent within backgroundStallAfter is waited for
+00:01 +13: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a turn agy goes silent in active background subagent writing transcript refreshes watchdog beyond backgroundStallAfter
+00:02 +14: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a turn agy goes silent in hung background subagent still times out after backgroundStallAfter
+00:03 +15: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a turn agy goes silent in non-daemon background command is waited for across turns
+00:03 +16: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a turn agy goes silent in daemon background command does not suppress stall detection
+00:04 +17: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: a turn agy goes silent in active swarm workers extend stall timeout, refresh on progress, and time out if truly hung
+00:05 +18: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: an automatic title names an untitled session, not a named one
+00:05 +19: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: context usage streams on usage_update, persists across resume, and resets on rewind
+00:05 +20: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: auto memory: MEMORY.md and instructions injected, memory edits auto-allowed
+00:05 +21: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: slash commands: populated on initialize with built-ins + local skills, and updated from early available_commands_update during session/new
+00:06 +22: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: duringTurn (priority: next) queues while a foreground tool runs, allows cancel, and steers once the tool finishes
+00:06 +23: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: /compact strips leading system reminders, emits compacting status & compact_boundary, and persists checkpoint summary
+00:06 +24: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: /compact with unknown prior usage uses compaction usage_update as pre_tokens without poisoning _used
+00:06 +25: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Antigravity native swarm prompt policy appends bounded policy to the real /swarm prompt, preserving slash and images
+00:06 +26: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Antigravity native swarm prompt policy re-tells the policy after a native session restart
+00:06 +27: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Antigravity native swarm prompt policy re-tells the policy after compaction for a live swarm
+00:06 +28: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Antigravity native swarm prompt policy leaves ordinary turns and /plan untouched
+00:06 +29: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: other slash commands (/plan, /swarm, skills) are placed first ahead of reminders, images, and handoff; paths keep normal order
+00:06 +30: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: handoff writes lossless transcript file into brain scratch dir and links it in prompt
+00:06 +31: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: ACP native Plan mode set_permission_mode syncs session/set_mode without clobbering local mode on echoed current_mode_update, and awaits in-flight switch before session/prompt
+00:06 +32: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: ACP native Plan mode cold session/new and session/resume re-apply plan mode via session/set_mode and survive AcpError
+00:06 +33: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: ACP native Plan mode inbound current_mode_update transitions emit system/status permissionMode and restore prior non-plan mode
+00:06 +34: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: ACP native Plan mode /plan bare switches to plan mode without sending session/prompt; /plan <prompt> switches and stays in plan mode
+00:07 +35: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: ACP native Plan mode plan mode permissions & hooks: brain artifacts auto-allowed without EditWatch hooks, workspace mutations forwarded to can_use_tool (full access / user approval takes precedence)
+00:07 +36: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: ACP native Plan mode plan artifact write_file and edit_file revision synthesize ExitPlanMode before result; non-plan artifacts, questions, and interrupted turns do not
+00:07 +37: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Incremental & async transcript I/O main transcript reads incrementally by byte offset, resets on truncation, and offloads large checkpoint reads to Isolate.run
+00:07 +38: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Incremental & async transcript I/O subagent transcript watch reads incrementally, offloads large deltas to Isolate.run, and drops stale results on close
+00:07 +39: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Incremental & async transcript I/O _finish skips sync read on oversized files without breaking ACP event ordering while small edits keep exact line offsets
+00:07 +40: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Incremental & async transcript I/O search_web recovers Sources asynchronously (with step output on truncation) and preserves strict event ordering
+00:08 +41: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Incremental & async transcript I/O drops ACP connection on Authentication required so the next turn reconnects cleanly
+00:08 +42: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Incremental & async transcript I/O restarts ACP process and emits masked account_switch when synced credentials switch
+00:08 +43: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Incremental & async transcript I/O does not emit account_switch on the first turn of a brand-new conversation
+00:08 +44: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/kernel/agy_transport_test.dart: Incremental & async transcript I/O each open conversation sharing a singleton runtime restarts and emits account_switch when fingerprint changes
+00:08 +45: loading C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart
+00:09 +45: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps a subagent's message: a card under its name, not the user's bubble, and not to be edited
+00:11 +46: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps a command: its description, opening to the command and what it printed
+00:11 +47: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps a running command stays closed; still coming, it has nothing to open to
+00:11 +48: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps a running command shimmers; opened, its menu can move it to the background
+00:11 +49: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps a command's output shows as a terminal does: in color, what it wrote over as it ended; copied without escapes
+00:11 +50: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps plain output shows as it is
+00:11 +51: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps an edit: a card of its file and counts over the diff, always open
+00:12 +52: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps an edit, compact (the default): one line with its counts, opening to the diff
+00:12 +53: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps an edit leaves out a count of none
+00:12 +54: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps failed and denied Write/Edit tool calls show failure state instead of Wrote/Edited
+00:12 +55: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps a search opens to its matches; a read does not open
+00:12 +56: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps a thought counts its time while it streams, from 1s
+00:12 +57: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps a thought under a second is brief; tokens are not shown
+00:12 +58: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps a summarized thought is headed by its bold title alone, and opens to the rest
+00:12 +59: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps a summarized thought shows its title while it streams in
+00:12 +60: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps a subagent: a line, how it went after its description once done, opening on a click or Enter
+00:12 +61: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps a running subagent shimmers; stopping it does not open it
+00:12 +62: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps a subagent's card keeps its height whatever it did last
+00:13 +63: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps a subagent's last step flips up to the next, each staying a while
+00:13 +64: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps a message to an agent: someone speaking, in amber, saying it
+00:13 +65: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps todos written: their count and the one in progress, opening to the list, each item marked
+00:13 +66: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps a proposed goal offers to set it, once
+00:13 +67: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: steps the shell highlighter colors programs, strings and options
+00:13 +68: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: a running task's stop sits at the end of its row, what it did last after its description
+00:13 +69: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: narrow, the changes' label gives way to their buttons
+00:13 +70: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: more than three subagents come under a count, which folds them
+00:13 +71: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: many running tasks scroll within the strip
+00:13 +72: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: live output stays where it was once it stops following its end
+00:14 +73: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: wheel latch a gesture over the inner view stays there past its end
+00:14 +74: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: wheel latch a gesture begun outside keeps to the outer view over the inner one
+00:14 +75: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: wheel latch a zero-delta start leaves the inner gesture undecided (0:00:00.000000, 3.0)
+00:14 +76: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: wheel latch a zero-delta start leaves the inner gesture undecided (0:00:00.000000, -3.0)
+00:14 +77: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: wheel latch a zero-delta start leaves the inner gesture undecided (0:00:00.010000, 3.0)
+00:14 +78: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: wheel latch a zero-delta start leaves the inner gesture undecided (0:00:00.010000, -3.0)
+00:14 +79: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: wheel latch a zero-delta event outside does not claim an inner start
+00:14 +80: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: wheel latch zero-delta events do not transfer an outer gesture inward
+00:14 +81: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: wheel latch a zero-delta event at the inner end does not release it
+00:14 +82: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: wheel latch zero-delta events do not extend an old gesture
+00:14 +83: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: wheel latch horizontal wheel events still mark an outer gesture
+00:14 +84: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/steps_test.dart: wheel latch a reversed inner view (live output) scrolls the way the wheel goes
+00:14 +85: loading C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/agy_swarm_policy_test.dart
+00:15 +85: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/agy_swarm_policy_test.dart: Antigravity swarm coordinator policy is stable, bounded and truthful about cached facts
+00:15 +86: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/agy_swarm_policy_test.dart: Antigravity swarm coordinator policy extracts only an explicit user model constraint
+00:15 +87: loading C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart
+00:17 +87: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers usage fingerprints do not retain large tool payloads
+00:17 +88: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers parses mentions, numbered shard groups, @all, and @#channel
+00:17 +89: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers builds SwarmSnapshot from real Antigravity swarm disk layout
+00:17 +90: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers keeps real fork/mode/model metadata and ancestry cycle guards
+00:17 +91: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers resolves real added_by hierarchy and verified native fork provenance
+00:17 +92: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers ignores inherited fork calls and ambiguous text as provenance
+00:17 +93: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers native swarm tool inputs keep fork, channels, mode and effort
+00:17 +94: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers maps Antigravity swarm ACP tools cleanly to Claude tools
+00:17 +95: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers SwarmWatcher emits snapshot when swarm files appear on disk
+00:17 +96: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers SwarmWatcher incrementally parses appended transcripts, partial lines, truncation, and state overrides
+00:17 +97: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers summarizeWorkerTranscript compacts long transcripts while keeping exact token totals and recent 120 steps
+00:17 +98: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers SwarmWatcher.startAsync cold-loads off isolate and reuses cached disk state on reopen
+00:17 +99: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers summarizeWorkerTranscript includes cache_read_tokens and SwarmWatcher emits incremental worker usage
+00:17 +100: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers SwarmWatcher emits metadata-only changes without rescanning an unchanged transcript
+00:17 +101: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers suppresses only exact inherited fork prefix and keeps child calls after creation
+00:17 +102: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers uses fork source rather than transcript caller for inherited usage
+00:17 +103: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers SwarmWatcher offloads to Isolate.run when rosterNamesChanged resets a non-empty board
+00:17 +104: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers SwarmWatcher offloads large unread delta (> 256 KiB), coalesces overlapping polls, and drops results on dispose
+00:17 +105: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers ClaudeTranslator projects swarm workers into native AgentItem, KernelTask, and AgentMessageCard bubbles
+00:17 +106: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers parses thinking + batched tool_calls 1-to-1 and maps to native ChatItems
+00:17 +107: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: SwarmModel & parsers paged swarm replay interleaves board posts chronologically without appending earlier workers/posts at the bottom, and live resume respects high-water mark
+00:17 +108: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart: Real agy acp /swarm two-round reuse and fork smoke
+00:17 +108 ~1: loading C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_pane_integration_test.dart
+00:19 +108 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_pane_integration_test.dart: opens a newly reported swarm once, and reopens by its entry
+00:21 +109 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_pane_integration_test.dart: background conversations do not open a side panel
+00:21 +110 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_pane_integration_test.dart: embedded swarm opens an existing worker without a new session
+00:22 +111 ~1: C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/chat/swarm_pane_integration_test.dart: the side rail offers swarm only when the session has one
+00:23 +112 ~1: All tests passed!

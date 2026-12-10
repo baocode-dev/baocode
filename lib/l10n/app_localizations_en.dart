@@ -15320,4 +15320,598 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get generalSettingsAutoGuessEncodingDescription =>
       'Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).';
+
+  @override
+  String get swarmTitle => 'Swarm';
+
+  @override
+  String get swarmOpenPane => 'Open swarm';
+
+  @override
+  String get swarmUnavailable =>
+      'This conversation has no swarm yet. Start with /swarm.';
+
+  @override
+  String get swarmPaneOverview => 'Overview';
+
+  @override
+  String get swarmPaneBoard => 'Board';
+
+  @override
+  String get swarmPaneMembers => 'Members';
+
+  @override
+  String get swarmPaneGraph => 'Graph';
+
+  @override
+  String get swarmGoal => 'Goal';
+
+  @override
+  String get swarmNoGoal => 'No plan goal yet';
+
+  @override
+  String swarmTasksCompleted(num done, num total) {
+    final intl.NumberFormat doneNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String doneString = doneNumberFormat.format(done);
+    final intl.NumberFormat totalNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String totalString = totalNumberFormat.format(total);
+
+    return '$doneString of $totalString tasks completed';
+  }
+
+  @override
+  String get swarmThreads => 'Threads';
+
+  @override
+  String get swarmOtherThread => 'Other';
+
+  @override
+  String get swarmTeam => 'Team';
+
+  @override
+  String get swarmSearchBoard => 'Search posts, sender, channel, @mentions…';
+
+  @override
+  String get swarmSearchMembers => 'Search members, models, channels…';
+
+  @override
+  String get swarmBoardEmpty => 'No board messages match this search';
+
+  @override
+  String get swarmMembersEmpty => 'No members match this search';
+
+  @override
+  String get swarmChannel => 'Channel';
+
+  @override
+  String get swarmSequence => 'Seq';
+
+  @override
+  String get swarmTime => 'Time';
+
+  @override
+  String get swarmSender => 'Sender';
+
+  @override
+  String get swarmMentionsLabel => 'Mentions';
+
+  @override
+  String get swarmRole => 'Role';
+
+  @override
+  String get swarmModel => 'Model';
+
+  @override
+  String get swarmWorkspace => 'Workspace';
+
+  @override
+  String get swarmTokens => 'Tokens';
+
+  @override
+  String get swarmCacheRead => 'Cached tokens in loaded steps';
+
+  @override
+  String get swarmParent => 'Parent';
+
+  @override
+  String get swarmFork => 'Forked context';
+
+  @override
+  String get swarmMode => 'Mode';
+
+  @override
+  String get swarmEffort => 'Effort';
+
+  @override
+  String get swarmCacheWrite => 'Cache write';
+
+  @override
+  String get swarmStatusWorking => 'Working';
+
+  @override
+  String get swarmStatusWaiting => 'Waiting';
+
+  @override
+  String get swarmStatusStopped => 'Stopped';
+
+  @override
+  String get swarmStatusKilled => 'Killed';
+
+  @override
+  String get swarmOutcomeDone => 'Done';
+
+  @override
+  String get swarmOutcomeStalled => 'Stalled';
+
+  @override
+  String get swarmOutcomePending => 'Pending';
+
+  @override
+  String swarmOpenMember(String name) {
+    return 'Open $name';
+  }
+
+  @override
+  String get swarmNoMessages => 'No board messages';
+
+  @override
+  String get swarmNoMembers => 'No members';
+
+  @override
+  String get swarmNoThreads => 'No threads';
+
+  @override
+  String get swarmGraphTimeline => 'Timeline';
+
+  @override
+  String get swarmGraphPlay => 'Play';
+
+  @override
+  String get swarmGraphPause => 'Pause';
+
+  @override
+  String get swarmGraphModeLabel => 'Graph mode';
+
+  @override
+  String get swarmGraphModeAll => 'All';
+
+  @override
+  String get swarmGraphModeDirect => 'Direct';
+
+  @override
+  String get swarmGraphModeChannels => 'Channels';
+
+  @override
+  String get swarmGraphExpandAll => 'Expand @all';
+
+  @override
+  String get swarmGraphHideInactive => 'Hide inactive';
+
+  @override
+  String get swarmGraphDetails => 'Details';
+
+  @override
+  String swarmGraphCurrentSeq(num seq) {
+    final intl.NumberFormat seqNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String seqString = seqNumberFormat.format(seq);
+
+    return 'Sequence $seqString';
+  }
+
+  @override
+  String get swarmGraphNoSelection => 'Select a node to see details';
+
+  @override
+  String get swarmGraphNoMessages => 'No board messages';
+
+  @override
+  String get swarmGraphTimestamp => 'Time';
+
+  @override
+  String get swarmGraphFrom => 'From';
+
+  @override
+  String get swarmGraphTo => 'To';
+
+  @override
+  String get swarmGraphCount => 'Count';
+
+  @override
+  String get swarmGraphMemberFilter => 'Filter members';
+
+  @override
+  String get swarmGraphFirst => 'First';
+
+  @override
+  String get swarmGraphPrevious => 'Previous';
+
+  @override
+  String get swarmGraphNext => 'Next';
+
+  @override
+  String get swarmGraphLatest => 'Latest';
+
+  @override
+  String get swarmGraphResume => 'Resume live';
+
+  @override
+  String get swarmGraphLive => 'Live';
+
+  @override
+  String get swarmGraphHistorical => 'Replay';
+
+  @override
+  String get swarmGraphPlanThreads => 'Plan threads';
+
+  @override
+  String get swarmGraphMentions => 'Mentions';
+
+  @override
+  String get swarmGraphMember => 'Member';
+
+  @override
+  String get swarmGraphThread => 'Thread';
+
+  @override
+  String get swarmGraphPosts => 'Posts';
+
+  @override
+  String get swarmGraphEdges => 'Edges';
+
+  @override
+  String get swarmGraphNoPlanThreads => 'No plan threads yet';
+
+  @override
+  String get swarmGraphNoEdges => 'No mention edges yet';
+
+  @override
+  String get swarmGraphNoMessagesAtSeq => 'No board message at this point';
+
+  @override
+  String get swarmGraphSelectMemberOrThread => 'Select a node to see details';
+
+  @override
+  String get swarmGraphCoordinator => 'Coordinator';
+
+  @override
+  String get swarmGraphWorker => 'Worker';
+
+  @override
+  String get swarmGraphNarrator => 'Narrator';
+
+  @override
+  String get swarmGraphMonitor => 'Monitor';
+
+  @override
+  String get swarmGraphStatusWorking => 'Working';
+
+  @override
+  String get swarmGraphStatusWaiting => 'Waiting';
+
+  @override
+  String get swarmGraphStatusStopped => 'Stopped';
+
+  @override
+  String get swarmGraphStatusKilled => 'Killed';
+
+  @override
+  String swarmGraphSelectThreadAccessibility(String title) {
+    return 'Select thread $title';
+  }
+
+  @override
+  String swarmGraphSelectMemberAccessibility(String name) {
+    return 'Select member $name';
+  }
+
+  @override
+  String swarmGraphSelectMessageAccessibility(num seq) {
+    final intl.NumberFormat seqNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String seqString = seqNumberFormat.format(seq);
+
+    return 'Select message $seqString';
+  }
+
+  @override
+  String get swarmGraphRole => 'Role';
+
+  @override
+  String get swarmGraphSequence => 'Sequence';
+
+  @override
+  String get swarmGraphThreadDone => 'Done';
+
+  @override
+  String get swarmGraphThreadPending => 'Pending';
+
+  @override
+  String get swarmGraphThreadStalled => 'Stalled';
+
+  @override
+  String get swarmGraphLegend => 'Legend';
+
+  @override
+  String get swarmGraphLegendDirect => 'Direct mention';
+
+  @override
+  String get swarmGraphLegendViaAll => 'Via @all';
+
+  @override
+  String swarmGraphEdgesCount(num count) {
+    final intl.NumberFormat countNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String countString = countNumberFormat.format(count);
+
+    return '$countString edges';
+  }
+
+  @override
+  String swarmGraphEdgeTooltip(String from, String to, num count) {
+    final intl.NumberFormat countNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String countString = countNumberFormat.format(count);
+
+    return '$from to $to: $countString messages';
+  }
+
+  @override
+  String get swarmGraphThreadWorkers => 'Workers';
+
+  @override
+  String swarmGraphTotalTasks(num done, num total) {
+    final intl.NumberFormat doneNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String doneString = doneNumberFormat.format(done);
+    final intl.NumberFormat totalNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String totalString = totalNumberFormat.format(total);
+
+    return '$doneString of $totalString done';
+  }
+
+  @override
+  String get swarmPaneLive => 'Live';
+
+  @override
+  String get swarmPaneDone => 'done';
+
+  @override
+  String get swarmPaneIdle => 'idle';
+
+  @override
+  String swarmPaneActiveMembers(num count) {
+    final intl.NumberFormat countNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String countString = countNumberFormat.format(count);
+
+    return '$countString active';
+  }
+
+  @override
+  String swarmPaneBoardCount(num count) {
+    final intl.NumberFormat countNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String countString = countNumberFormat.format(count);
+
+    return '$countString';
+  }
+
+  @override
+  String get swarmPaneCollapse => 'Collapse details';
+
+  @override
+  String get swarmPaneExpand => 'Expand details';
+
+  @override
+  String swarmPaneProgressSummary(num done, num total) {
+    final intl.NumberFormat doneNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String doneString = doneNumberFormat.format(done);
+    final intl.NumberFormat totalNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String totalString = totalNumberFormat.format(total);
+
+    return '$doneString of $totalString done';
+  }
+
+  @override
+  String swarmPaneThreadProgress(num done, num total) {
+    final intl.NumberFormat doneNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String doneString = doneNumberFormat.format(done);
+    final intl.NumberFormat totalNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String totalString = totalNumberFormat.format(total);
+
+    return '$doneString/$totalString';
+  }
+
+  @override
+  String swarmPaneThreadWorkers(num count) {
+    final intl.NumberFormat countNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String countString = countNumberFormat.format(count);
+
+    return '$countString workers';
+  }
+
+  @override
+  String swarmPaneWorkerDetail(String worker, String task) {
+    return '$worker · $task';
+  }
+
+  @override
+  String get swarmPaneThreadNoGoal => 'No goal recorded for this thread';
+
+  @override
+  String swarmPaneExited(num count) {
+    final intl.NumberFormat countNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String countString = countNumberFormat.format(count);
+
+    return 'Exited $countString';
+  }
+
+  @override
+  String get swarmPaneNoActivity => 'No activity yet';
+
+  @override
+  String get swarmPaneTo => 'to';
+
+  @override
+  String get swarmPaneSearchChannel => 'All channels';
+
+  @override
+  String get swarmPaneSearchMember => 'All members';
+
+  @override
+  String get swarmPaneFilterChannel => 'Filter by channel';
+
+  @override
+  String get swarmPaneFilterMember => 'Filter by member';
+
+  @override
+  String get swarmPaneShortBody => 'Show more';
+
+  @override
+  String get swarmPaneHideBody => 'Show less';
+
+  @override
+  String get swarmPaneCurrent => 'Current';
+
+  @override
+  String get swarmPaneSteps => 'Loaded steps';
+
+  @override
+  String swarmPaneWorkerSteps(num count) {
+    final intl.NumberFormat countNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String countString = countNumberFormat.format(count);
+
+    return '$countString loaded steps';
+  }
+
+  @override
+  String get swarmPaneNoSteps => 'No transcript steps loaded';
+
+  @override
+  String get swarmPaneNoTask => 'No task recorded';
+
+  @override
+  String get swarmPaneRoleCoordinator => 'Coordinator';
+
+  @override
+  String get swarmPaneRoleWorker => 'Worker';
+
+  @override
+  String get swarmPaneRoleNarrator => 'Narrator';
+
+  @override
+  String get swarmPaneRoleMonitor => 'Monitor';
+
+  @override
+  String get swarmPaneOpenSwarm => 'Open swarm';
+
+  @override
+  String swarmPaneOpenBoardSeq(num seq) {
+    final intl.NumberFormat seqNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String seqString = seqNumberFormat.format(seq);
+
+    return 'Open board post $seqString';
+  }
+
+  @override
+  String get swarmPaneDemoOnly => 'Demo data — not a live swarm';
+
+  @override
+  String get swarmGraphExportGif => 'Export GIF';
+
+  @override
+  String get swarmGraphPacingUniform => 'Uniform';
+
+  @override
+  String get swarmGraphPacingTimestamps => 'Timestamps';
+
+  @override
+  String get swarmGraphCurrentTime => 'Current time';
+
+  @override
+  String get swarmGraphElapsed => 'Elapsed';
+
+  @override
+  String get swarmGraphCurrentMessage => 'Current message';
+
+  @override
+  String get swarmGraphWaitingEdge => 'Waiting';
+
+  @override
+  String get swarmGraphHoverHint => 'Hover a node for details';
+
+  @override
+  String get swarmGraphThreadWorkersShort => 'Workers';
+
+  @override
+  String get swarmGraphMemberPostsShort => 'Posts';
+
+  @override
+  String get swarmGraphThreadDoneShort => 'Done';
+
+  @override
+  String get swarmGraphThreadPendingShort => 'Pending';
+
+  @override
+  String get swarmGraphNoThreadWorkers => 'No workers in this thread';
+
+  @override
+  String get swarmGraphNoTask => 'No task recorded';
+
+  @override
+  String get swarmGraphChannel => 'Channel';
+
+  @override
+  String get swarmGraphCurrentTask => 'Current task';
+
+  @override
+  String get swarmGraphMessage => 'Message';
+
+  @override
+  String get swarmGraphSpeed => 'Speed';
+
+  @override
+  String get swarmExportGif => 'Export GIF';
+
+  @override
+  String get swarmExporting => 'Exporting…';
+
+  @override
+  String get swarmExportFailed => 'Could not export replay';
+
+  @override
+  String get swarmExportSaved => 'Replay saved';
+
+  @override
+  String get swarmCancelExport => 'Cancel export';
 }

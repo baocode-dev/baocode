@@ -185,6 +185,10 @@ Map<String, Object?> _todo(String content, Object? status) => {
         if (input['tasks'] is List) 'tasks': input['tasks'],
         'channel': ?_string(input['channel']),
         'op': ?_string(input['op']),
+        'fork': ?_string(input['fork']),
+        if (input['channels'] is List) 'channels': input['channels'],
+        'mode': ?_string(input['mode']),
+        'effort': ?_string(input['effort']),
       },
     );
   }

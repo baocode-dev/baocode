@@ -4320,6 +4320,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     return AgentSidePanelView(
       panel: _sidePanel,
       session: thread.session,
+      onOpenSwarmMember: (member) =>
+          ChatScreen.openSwarmMember(_chatKey(thread), member.name),
       files: files,
       readBytes: files is IdeHostFiles ? files.readBytes : readFileBytes,
       paths: paths,
@@ -5324,6 +5326,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         onOpenCode: (path, start, end) => _openCode(thread, path, start, end),
         fileLinks: _fileLinks(thread, embedded: embedded),
         followPlan: () => _windowInFront,
+        onOpenSwarm: embedded
+            ? null
+            : () => _sidePanel.showSection(
+                thread.session,
+                SidePanelSection.swarm,
+              ),
         onOpenTerminalTask: embedded
             ? (task) => _ide?.showTerminalTask(task.id)
             : (task) => _sidePanel.openTerminal(thread.session, task.id),
@@ -5596,6 +5604,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       },
       SidePanelSection.terminal ||
       SidePanelSection.usage ||
+      SidePanelSection.swarm ||
       SidePanelSection.ports ||
       SidePanelSection.plan => null,
     };

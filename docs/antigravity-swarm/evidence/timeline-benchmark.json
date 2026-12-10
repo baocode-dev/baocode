@@ -1,0 +1,26 @@
+{
+  "posts": 10000,
+  "workers": 32,
+  "frameSamples": 200,
+  "old": {
+    "totalMs": 3549.625,
+    "scannedMessages": 985100,
+    "assignments": 6400,
+    "edges": 177412
+  },
+  "indexed": {
+    "buildMs": 176.968,
+    "replayMs": 211.015,
+    "processedOnBuild": 10000,
+    "processedAfterAppend": 10010,
+    "totalMs": 387.98299999999995,
+    "assignments": 6400,
+    "edges": 177412
+  },
+  "append": {
+    "newPosts": 10,
+    "viaJsonRoundTrip": true,
+    "parsedSinceReset": 10,
+    "parseMs": 6.586
+  }
+}

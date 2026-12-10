@@ -14483,4 +14483,597 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get generalSettingsAutoGuessEncodingDescription =>
       '打开非 UTF-8 文件时自动推测其字符集编码（如 GBK、Shift JIS、Big5 等）。';
+
+  @override
+  String get swarmTitle => '蜂群';
+
+  @override
+  String get swarmOpenPane => '打开蜂群';
+
+  @override
+  String get swarmUnavailable => '此对话尚未启动蜂群，可输入 /swarm 开始。';
+
+  @override
+  String get swarmPaneOverview => '概览';
+
+  @override
+  String get swarmPaneBoard => '消息板';
+
+  @override
+  String get swarmPaneMembers => '成员';
+
+  @override
+  String get swarmPaneGraph => '关系图';
+
+  @override
+  String get swarmGoal => '目标';
+
+  @override
+  String get swarmNoGoal => '暂无计划目标';
+
+  @override
+  String swarmTasksCompleted(num done, num total) {
+    final intl.NumberFormat doneNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String doneString = doneNumberFormat.format(done);
+    final intl.NumberFormat totalNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String totalString = totalNumberFormat.format(total);
+
+    return '已完成 $doneString/$totalString 项任务';
+  }
+
+  @override
+  String get swarmThreads => '主题';
+
+  @override
+  String get swarmOtherThread => '其他';
+
+  @override
+  String get swarmTeam => '团队';
+
+  @override
+  String get swarmSearchBoard => '搜索消息、发送者、频道、@提及…';
+
+  @override
+  String get swarmSearchMembers => '搜索成员、模型、频道…';
+
+  @override
+  String get swarmBoardEmpty => '没有匹配的消息';
+
+  @override
+  String get swarmMembersEmpty => '没有匹配的成员';
+
+  @override
+  String get swarmChannel => '频道';
+
+  @override
+  String get swarmSequence => '序号';
+
+  @override
+  String get swarmTime => '时间';
+
+  @override
+  String get swarmSender => '发送者';
+
+  @override
+  String get swarmMentionsLabel => '提及';
+
+  @override
+  String get swarmRole => '角色';
+
+  @override
+  String get swarmModel => '模型';
+
+  @override
+  String get swarmWorkspace => '工作区';
+
+  @override
+  String get swarmTokens => '令牌';
+
+  @override
+  String get swarmCacheRead => '已加载步骤的缓存令牌';
+
+  @override
+  String get swarmParent => '父级';
+
+  @override
+  String get swarmFork => '上下文来源';
+
+  @override
+  String get swarmMode => '模式';
+
+  @override
+  String get swarmEffort => '思考强度';
+
+  @override
+  String get swarmCacheWrite => '缓存写入';
+
+  @override
+  String get swarmStatusWorking => '工作中';
+
+  @override
+  String get swarmStatusWaiting => '等待中';
+
+  @override
+  String get swarmStatusStopped => '已停止';
+
+  @override
+  String get swarmStatusKilled => '已终止';
+
+  @override
+  String get swarmOutcomeDone => '已完成';
+
+  @override
+  String get swarmOutcomeStalled => '受阻';
+
+  @override
+  String get swarmOutcomePending => '待处理';
+
+  @override
+  String swarmOpenMember(String name) {
+    return '打开 $name';
+  }
+
+  @override
+  String get swarmNoMessages => '暂无消息';
+
+  @override
+  String get swarmNoMembers => '暂无成员';
+
+  @override
+  String get swarmNoThreads => '暂无主题';
+
+  @override
+  String get swarmGraphTimeline => '时间轴';
+
+  @override
+  String get swarmGraphPlay => '播放';
+
+  @override
+  String get swarmGraphPause => '暂停';
+
+  @override
+  String get swarmGraphModeLabel => '图谱模式';
+
+  @override
+  String get swarmGraphModeAll => '全部';
+
+  @override
+  String get swarmGraphModeDirect => '直接';
+
+  @override
+  String get swarmGraphModeChannels => '频道';
+
+  @override
+  String get swarmGraphExpandAll => '展开 @all';
+
+  @override
+  String get swarmGraphHideInactive => '隐藏不活跃';
+
+  @override
+  String get swarmGraphDetails => '详情';
+
+  @override
+  String swarmGraphCurrentSeq(num seq) {
+    final intl.NumberFormat seqNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String seqString = seqNumberFormat.format(seq);
+
+    return '序号 $seqString';
+  }
+
+  @override
+  String get swarmGraphNoSelection => '选择节点查看详情';
+
+  @override
+  String get swarmGraphNoMessages => '暂无消息';
+
+  @override
+  String get swarmGraphTimestamp => '时间';
+
+  @override
+  String get swarmGraphFrom => '从';
+
+  @override
+  String get swarmGraphTo => '到';
+
+  @override
+  String get swarmGraphCount => '数量';
+
+  @override
+  String get swarmGraphMemberFilter => '筛选成员';
+
+  @override
+  String get swarmGraphFirst => '第一个';
+
+  @override
+  String get swarmGraphPrevious => '上一个';
+
+  @override
+  String get swarmGraphNext => '下一个';
+
+  @override
+  String get swarmGraphLatest => '最新';
+
+  @override
+  String get swarmGraphResume => '恢复实时';
+
+  @override
+  String get swarmGraphLive => '实时';
+
+  @override
+  String get swarmGraphHistorical => '回放';
+
+  @override
+  String get swarmGraphPlanThreads => '蜂巢图';
+
+  @override
+  String get swarmGraphMentions => '提及图';
+
+  @override
+  String get swarmGraphMember => '成员';
+
+  @override
+  String get swarmGraphThread => '主题';
+
+  @override
+  String get swarmGraphPosts => '发言';
+
+  @override
+  String get swarmGraphEdges => '连线';
+
+  @override
+  String get swarmGraphNoPlanThreads => '暂无计划主题';
+
+  @override
+  String get swarmGraphNoEdges => '暂无提及连线';
+
+  @override
+  String get swarmGraphNoMessagesAtSeq => '此时间点暂无消息';
+
+  @override
+  String get swarmGraphSelectMemberOrThread => '选择节点查看详情';
+
+  @override
+  String get swarmGraphCoordinator => '协调者';
+
+  @override
+  String get swarmGraphWorker => '执行者';
+
+  @override
+  String get swarmGraphNarrator => '叙述者';
+
+  @override
+  String get swarmGraphMonitor => '观察员';
+
+  @override
+  String get swarmGraphStatusWorking => '工作中';
+
+  @override
+  String get swarmGraphStatusWaiting => '等待中';
+
+  @override
+  String get swarmGraphStatusStopped => '已停止';
+
+  @override
+  String get swarmGraphStatusKilled => '已终止';
+
+  @override
+  String swarmGraphSelectThreadAccessibility(String title) {
+    return '选择主题 $title';
+  }
+
+  @override
+  String swarmGraphSelectMemberAccessibility(String name) {
+    return '选择成员 $name';
+  }
+
+  @override
+  String swarmGraphSelectMessageAccessibility(num seq) {
+    final intl.NumberFormat seqNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String seqString = seqNumberFormat.format(seq);
+
+    return '选择消息 $seqString';
+  }
+
+  @override
+  String get swarmGraphRole => '角色';
+
+  @override
+  String get swarmGraphSequence => '序号';
+
+  @override
+  String get swarmGraphThreadDone => '已完成';
+
+  @override
+  String get swarmGraphThreadPending => '待处理';
+
+  @override
+  String get swarmGraphThreadStalled => '受阻';
+
+  @override
+  String get swarmGraphLegend => '图例';
+
+  @override
+  String get swarmGraphLegendDirect => '直接提及';
+
+  @override
+  String get swarmGraphLegendViaAll => '通过 @all';
+
+  @override
+  String swarmGraphEdgesCount(num count) {
+    final intl.NumberFormat countNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String countString = countNumberFormat.format(count);
+
+    return '$countString 条连线';
+  }
+
+  @override
+  String swarmGraphEdgeTooltip(String from, String to, num count) {
+    final intl.NumberFormat countNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String countString = countNumberFormat.format(count);
+
+    return '$from 到 $to：$countString 条消息';
+  }
+
+  @override
+  String get swarmGraphThreadWorkers => '执行成员';
+
+  @override
+  String swarmGraphTotalTasks(num done, num total) {
+    final intl.NumberFormat doneNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String doneString = doneNumberFormat.format(done);
+    final intl.NumberFormat totalNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String totalString = totalNumberFormat.format(total);
+
+    return '已完成 $doneString/$totalString';
+  }
+
+  @override
+  String get swarmPaneLive => '实时';
+
+  @override
+  String get swarmPaneDone => '已完成';
+
+  @override
+  String get swarmPaneIdle => '空闲';
+
+  @override
+  String swarmPaneActiveMembers(num count) {
+    final intl.NumberFormat countNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String countString = countNumberFormat.format(count);
+
+    return '$countString 个活跃';
+  }
+
+  @override
+  String swarmPaneBoardCount(num count) {
+    final intl.NumberFormat countNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String countString = countNumberFormat.format(count);
+
+    return '$countString';
+  }
+
+  @override
+  String get swarmPaneCollapse => '收起详情';
+
+  @override
+  String get swarmPaneExpand => '展开详情';
+
+  @override
+  String swarmPaneProgressSummary(num done, num total) {
+    final intl.NumberFormat doneNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String doneString = doneNumberFormat.format(done);
+    final intl.NumberFormat totalNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String totalString = totalNumberFormat.format(total);
+
+    return '已完成 $doneString/$totalString';
+  }
+
+  @override
+  String swarmPaneThreadProgress(num done, num total) {
+    final intl.NumberFormat doneNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String doneString = doneNumberFormat.format(done);
+    final intl.NumberFormat totalNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String totalString = totalNumberFormat.format(total);
+
+    return '$doneString/$totalString';
+  }
+
+  @override
+  String swarmPaneThreadWorkers(num count) {
+    final intl.NumberFormat countNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String countString = countNumberFormat.format(count);
+
+    return '$countString 位成员';
+  }
+
+  @override
+  String swarmPaneWorkerDetail(String worker, String task) {
+    return '$worker · $task';
+  }
+
+  @override
+  String get swarmPaneThreadNoGoal => '此主题暂无目标';
+
+  @override
+  String swarmPaneExited(num count) {
+    final intl.NumberFormat countNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String countString = countNumberFormat.format(count);
+
+    return '已退出 $countString';
+  }
+
+  @override
+  String get swarmPaneNoActivity => '暂无活动';
+
+  @override
+  String get swarmPaneTo => '→';
+
+  @override
+  String get swarmPaneSearchChannel => '全部频道';
+
+  @override
+  String get swarmPaneSearchMember => '全部成员';
+
+  @override
+  String get swarmPaneFilterChannel => '按频道筛选';
+
+  @override
+  String get swarmPaneFilterMember => '按成员筛选';
+
+  @override
+  String get swarmPaneShortBody => '展开全文';
+
+  @override
+  String get swarmPaneHideBody => '收起全文';
+
+  @override
+  String get swarmPaneCurrent => '当前';
+
+  @override
+  String get swarmPaneSteps => '已加载步骤';
+
+  @override
+  String swarmPaneWorkerSteps(num count) {
+    final intl.NumberFormat countNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String countString = countNumberFormat.format(count);
+
+    return '已加载 $countString 个步骤';
+  }
+
+  @override
+  String get swarmPaneNoSteps => '暂无已加载的会话步骤';
+
+  @override
+  String get swarmPaneNoTask => '暂无任务记录';
+
+  @override
+  String get swarmPaneRoleCoordinator => '协调者';
+
+  @override
+  String get swarmPaneRoleWorker => '执行者';
+
+  @override
+  String get swarmPaneRoleNarrator => '叙述者';
+
+  @override
+  String get swarmPaneRoleMonitor => '观察员';
+
+  @override
+  String get swarmPaneOpenSwarm => '打开蜂群';
+
+  @override
+  String swarmPaneOpenBoardSeq(num seq) {
+    final intl.NumberFormat seqNumberFormat = intl.NumberFormat.compact(
+      locale: localeName,
+    );
+    final String seqString = seqNumberFormat.format(seq);
+
+    return '打开消息 #$seqString';
+  }
+
+  @override
+  String get swarmPaneDemoOnly => '演示数据，非实时蜂群';
+
+  @override
+  String get swarmGraphExportGif => '导出 GIF';
+
+  @override
+  String get swarmGraphPacingUniform => '匀速';
+
+  @override
+  String get swarmGraphPacingTimestamps => '按时间戳';
+
+  @override
+  String get swarmGraphCurrentTime => '当前时间';
+
+  @override
+  String get swarmGraphElapsed => '已用时间';
+
+  @override
+  String get swarmGraphCurrentMessage => '当前消息';
+
+  @override
+  String get swarmGraphWaitingEdge => '等待中';
+
+  @override
+  String get swarmGraphHoverHint => '悬停节点查看详情';
+
+  @override
+  String get swarmGraphThreadWorkersShort => '成员';
+
+  @override
+  String get swarmGraphMemberPostsShort => '发言';
+
+  @override
+  String get swarmGraphThreadDoneShort => '完成';
+
+  @override
+  String get swarmGraphThreadPendingShort => '待办';
+
+  @override
+  String get swarmGraphNoThreadWorkers => '此主题暂无成员';
+
+  @override
+  String get swarmGraphNoTask => '暂无任务记录';
+
+  @override
+  String get swarmGraphChannel => '频道';
+
+  @override
+  String get swarmGraphCurrentTask => '当前任务';
+
+  @override
+  String get swarmGraphMessage => '消息';
+
+  @override
+  String get swarmGraphSpeed => '速度';
+
+  @override
+  String get swarmExportGif => '导出 GIF';
+
+  @override
+  String get swarmExporting => '正在导出…';
+
+  @override
+  String get swarmExportFailed => '导出回放失败';
+
+  @override
+  String get swarmExportSaved => '回放已保存';
+
+  @override
+  String get swarmCancelExport => '取消导出';
 }

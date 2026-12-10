@@ -1,0 +1,31 @@
+Flutter assets will be downloaded from https://storage.flutter-io.cn. Make sure you trust this source!
+Microsoft (R) C/C++ Optimizing Compiler Version 19.51.36260 for x64
+
+
+鐗堟潈鎵€鏈?C) Microsoft Corporation銆備繚鐣欐墍鏈夋潈鍒┿€?
+
+
+
+Microsoft (R) C/C++ Optimizing Compiler Version 19.51.36260 for x64
+鐗堟潈鎵€鏈?C) Microsoft Corporation銆備繚鐣欐墍鏈夋潈鍒┿€?
+
+
+
+Microsoft (R) C/C++ Optimizing Compiler Version 19.51.36260 for x64
+
+
+鐗堟潈鎵€鏈?C) Microsoft Corporation銆備繚鐣欐墍鏈夋潈鍒┿€?
+
+
+
+Microsoft (R) C/C++ Optimizing Compiler Version 19.51.36260 for x64
+
+
+鐗堟潈鎵€鏈?C) Microsoft Corporation銆備繚鐣欐墍鏈夋潈鍒┿€?
+
+
+
+00:00 +0: loading C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm/swarm_model_test.dart
+00:00 +0: Real agy acp /swarm two-round reuse and fork smoke
+NATIVE_SWARM_EVIDENCE {"distinctWorkerConversations":3,"reusedWorker":"one-reader","completedRounds":2,"forkCalls":2,"helperParent":"one-reader","workerModels":{"context-checker":"claude-sonnet-5-5-low","one-reader":"claude-sonnet-5-5-low","two-reader":"claude-sonnet-5-5-low"},"boardPosts":10,"observedCacheReadTokens":443314}
+02:24 +1: All tests passed!

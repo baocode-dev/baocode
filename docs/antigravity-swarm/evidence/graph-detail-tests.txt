@@ -1,0 +1,41 @@
+Flutter assets will be downloaded from https://storage.flutter-io.cn. Make sure you trust this source!
+Microsoft (R) C/C++ Optimizing Compiler Version 19.51.36260 for x64
+
+
+鐗堟潈鎵€鏈?C) Microsoft Corporation銆備繚鐣欐墍鏈夋潈鍒┿€?
+
+
+
+Microsoft (R) C/C++ Optimizing Compiler Version 19.51.36260 for x64
+
+
+鐗堟潈鎵€鏈?C) Microsoft Corporation銆備繚鐣欐墍鏈夋潈鍒┿€?
+
+
+
+Microsoft (R) C/C++ Optimizing Compiler Version 19.51.36260 for x64
+鐗堟潈鎵€鏈?C) Microsoft Corporation銆備繚鐣欐墍鏈夋潈鍒┿€?
+
+
+
+Microsoft (R) C/C++ Optimizing Compiler Version 19.51.36260 for x64
+鐗堟潈鎵€鏈?C) Microsoft Corporation銆備繚鐣欐墍鏈夋潈鍒┿€?
+
+
+
+00:00 +0: loading C:/Users/Administrator/Desktop/coding/codingfile/github/baocode/.claude/worktrees/worktree1/test/swarm_graph_view_test.dart
+00:00 +0: plan honeycomb keeps ten workers inside the canvas at every width
+00:00 +1: worker bees carry stable names and assignment identity inside cells
+00:00 +2: mention links use normalized node ids and preserve counts
+00:00 +3: bidirectional mention pairs are marked on both links
+00:00 +4: a shared timeline is consumed once per frame
+00:06 +5: replay never shows future done evidence
+00:10 +6: partial thread and first-seen workers respect the frame
+00:10 +7: channel and @all edges follow expand toggle without leaks
+00:12 +8: speed, pacing and reduced-motion controls work
+00:13 +9: play advances by real post and stops at the end
+00:14 +10: live follow, hide inactive and details work
+00:16 +11: narrow and long labels render without overflow
+00:17 +12: gapped sequences step by real posts, not raw seq
+00:18 +13: export button captures the actual graph as an animated GIF (variant: TargetPlatform.windows)
+00:23 +14: All tests passed!

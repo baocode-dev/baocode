@@ -42,6 +42,7 @@ SwarmSnapshot? readSwarmSnapshotSync(
 
     final transcripts = <String, MemberTranscriptSummary>{};
     final stoppedMembers = <String>{};
+    final forkEvidence = <String, SwarmForkCall>{};
     if (jsonDecode(membersJson) case {'members': final Map roster}) {
       for (final MapEntry(key: memberKey, value: entry) in roster.entries) {
         if (entry is! Map) continue;
@@ -68,10 +69,26 @@ SwarmSnapshot? readSwarmSnapshotSync(
             stoppedMembers.add(name);
           }
           final stale = activeSince != null && mtime.isBefore(activeSince);
-          transcripts[convId] = summarizeWorkerTranscript(
+          final summary = summarizeWorkerTranscript(
             tFile.readAsStringSync(),
             stale: stale,
           );
+          transcripts[convId] = summary;
+          for (final call in summary.forkCalls.values) {
+            final targetRaw = roster[call.target];
+            if (_rosterAddedBy(targetRaw) != name) continue;
+            final current = forkEvidence[call.target];
+            final attributed = SwarmForkCall(
+              caller: name,
+              target: call.target,
+              fork: call.fork,
+              stepIndex: call.stepIndex,
+              time: call.time,
+            );
+            if (current == null || attributed.stepIndex >= current.stepIndex) {
+              forkEvidence[call.target] = attributed;
+            }
+          }
         } on FileSystemException {
           // Being written; retry next poll.
         }
@@ -87,6 +104,7 @@ SwarmSnapshot? readSwarmSnapshotSync(
       transcripts: transcripts,
       stoppedMembers: stoppedMembers,
       allowUnwrittenWorking: allowUnwrittenWorking,
+      forkEvidence: forkEvidence,
     );
   } on Object {
     return null;
@@ -659,6 +677,15 @@ Future<({_SwarmDiskState state, bool changed})> _syncSwarmDiskStateAsideAsync(
 bool _sameStringSet(Set<String> a, Set<String> b) =>
     a.length == b.length && a.containsAll(b);
 
+String? _rosterAddedBy(Object? raw) {
+  if (raw is! Map) return null;
+  return (raw['added_by'] ??
+          raw['parent'] ??
+          raw['parent_name'] ??
+          raw['parentName'])
+      as String?;
+}
+
 /// One newly observed model-call usage entry from a non-coordinator swarm
 /// member's `transcript.jsonl`.
 typedef SwarmWorkerUsageEvent = ({
@@ -703,11 +730,26 @@ class SwarmWatcher {
   static final Set<String> _emittedUsageKeys = <String>{};
   static const _maxEmittedUsageKeys = 20000;
 
+  /// Cached inherited usage fingerprints, keyed by the real fork source
+  /// conversation and creation time, invalidated by the source accumulator's
+  /// usage revision. Avoids copying/scanning the full source history per poll.
+  static final Map<String, ({int revision, Set<String> fingerprints})>
+  _forkInheritedFingerprintCache = {};
+
+  /// How many exact inherited calls this process declined to emit. These are
+  /// source-conversation calls, not savings or a claim about total cost.
+  static int _suppressedForkUsageCount = 0;
+
+  @visibleForTesting
+  static int get suppressedForkUsageCount => _suppressedForkUsageCount;
+
   /// Clears cached incremental disk states (e.g. between tests).
   @visibleForTesting
   static void clearDiskCache() {
     _diskCache.clear();
     _emittedUsageKeys.clear();
+    _forkInheritedFingerprintCache.clear();
+    _suppressedForkUsageCount = 0;
   }
 
   static bool _markUsageEmitted(String key) {
@@ -956,6 +998,7 @@ class SwarmWatcher {
     }
     _attachDirWatch();
 
+    final forkEvidence = <String, SwarmForkCall>{};
     final transcripts = <String, MemberTranscriptSummary>{};
     final stoppedMembers = <String>{};
     for (final MapEntry(key: memberKey, value: entry) in rawRoster.entries) {
@@ -990,6 +1033,24 @@ class SwarmWatcher {
       }
       if (cached.summary case final summary?) {
         transcripts[convId] = summary;
+        for (final call in summary.forkCalls.values) {
+          // The accumulator cannot know the roster name of the transcript it
+          // parses. The current loop's member key is the transcript owner;
+          // inherited history is rejected by the target's roster `added_by`.
+          final targetRaw = rawRoster[call.target];
+          if (_rosterAddedBy(targetRaw) != name) continue;
+          final current = forkEvidence[call.target];
+          final attributed = SwarmForkCall(
+            caller: name,
+            target: call.target,
+            fork: call.fork,
+            stepIndex: call.stepIndex,
+            time: call.time,
+          );
+          if (current == null || attributed.stepIndex >= current.stepIndex) {
+            forkEvidence[call.target] = attributed;
+          }
+        }
       }
     }
 
@@ -1016,6 +1077,7 @@ class SwarmWatcher {
       transcripts: transcripts,
       stoppedMembers: stoppedMembers,
       allowUnwrittenWorking: allowUnwrittenWorking,
+      forkEvidence: forkEvidence,
     );
 
     // Clear stop overrides once a member has woken up again past its cutoff.
@@ -1026,7 +1088,7 @@ class SwarmWatcher {
     }
     // Flush incremental worker usage even when the visual snapshot signature
     // does not change (e.g., cached tokens or resumed watcher state).
-    _flushWorkerUsage(rawRoster, effectiveBoard);
+    _flushWorkerUsage(rawRoster, effectiveBoard, forkEvidence: forkEvidence);
 
     final sig = jsonEncode({
       'title': snapshot.title,
@@ -1038,16 +1100,32 @@ class SwarmWatcher {
             m.name,
             m.status.name,
             m.model,
+            m.appliedModel,
+            m.desiredModel,
+            m.workspaceMode,
+            m.parent,
+            m.fork,
+            m.mode,
+            m.effort,
+            m.channels,
+            m.waitSince,
+            m.lastReadSeq,
+            m.lastPostSeq,
+            m.lastPostTime,
+            m.brief,
             m.stepsCount,
             m.totalTokens,
             m.postsCount,
             m.unreadCount,
             m.currentActivity,
             m.failure,
+            m.failureIsQuota,
             m.steps.length,
             m.steps.lastOrNull?.detail?.length,
           ],
       ],
+      'channels': [for (final c in snapshot.channels) c.toJson()],
+      'edges': [for (final e in snapshot.edges) e.toJson()],
       'plan': snapshot.plan?.toJson(),
       'overview': snapshot.overview?.toJson(),
     });
@@ -1058,12 +1136,62 @@ class SwarmWatcher {
 
   void _flushWorkerUsage(
     Map<String, Object?> rawRoster,
-    SwarmBoardAccumulator board,
-  ) {
+    SwarmBoardAccumulator board, {
+    required SwarmForkEvidence forkEvidence,
+  }) {
     final callback = onWorkerUsage;
     if (callback == null || _disposed) return;
     final cutoff = recordUsageSince?.toUtc();
     final events = <SwarmWorkerUsageEvent>[];
+
+    // Exact fingerprints of calls in the real fork source before the
+    // structured `add` line. Provenance must be valid (roster added_by equals
+    // the call's transcript owner) and carry a creation time. Source step
+    // indexes are never compared: they belong to a different conversation.
+    final inheritedByTarget = <String, Set<String>>{};
+    for (final call in forkEvidence.values) {
+      final created = call.time == null
+          ? null
+          : DateTime.tryParse(call.time!)?.toUtc();
+      if (created == null) continue;
+      final targetRaw = rawRoster[call.target];
+      if (_rosterAddedBy(targetRaw) != call.caller) continue;
+      final sourceRaw = rawRoster[call.fork];
+      if (sourceRaw is! Map) continue;
+      final sourceConv = sourceRaw['conversation_id'];
+      if (sourceConv is! String || sourceConv.isEmpty) continue;
+      final source = _disk.workers[sourceConv]?.accumulator;
+      if (source == null) continue;
+
+      final cacheKey = '$brainDir\x00$sourceConv\x00${call.time}';
+      final cachedFingerprints = _forkInheritedFingerprintCache.remove(
+        cacheKey,
+      );
+      if (cachedFingerprints != null) {
+        _forkInheritedFingerprintCache[cacheKey] = cachedFingerprints;
+      }
+      if (cachedFingerprints == null ||
+          cachedFingerprints.revision != source.usageRevision) {
+        final fingerprints = <String>{};
+        for (final entry in source.usageEntries) {
+          final at = DateTime.tryParse(entry.time ?? '')?.toUtc();
+          if (at == null || !at.isBefore(created)) continue;
+          final fingerprint = entry.fingerprint;
+          if (fingerprint != null) fingerprints.add(fingerprint);
+        }
+        _forkInheritedFingerprintCache[cacheKey] = (
+          revision: source.usageRevision,
+          fingerprints: fingerprints,
+        );
+      }
+      inheritedByTarget[call.target] =
+          _forkInheritedFingerprintCache[cacheKey]!.fingerprints;
+      while (_forkInheritedFingerprintCache.length > 64) {
+        _forkInheritedFingerprintCache.remove(
+          _forkInheritedFingerprintCache.keys.first,
+        );
+      }
+    }
 
     for (final MapEntry(key: memberKey, value: entry) in rawRoster.entries) {
       if (entry is! Map) continue;
@@ -1092,11 +1220,26 @@ class SwarmWatcher {
       }
       if (pending.isEmpty) continue;
 
-      final memberModel = entry['model'] as String?;
+      // Roster `model` often echoes the desired/forked model. Only a native
+      // applied/current field is a safe fallback when a call omits its own
+      // model; downstream attribution still prefers per-call `usage.model`.
+      final memberModel =
+          (entry['applied_model'] ??
+                  entry['appliedModel'] ??
+                  entry['current_model'] ??
+                  entry['model'])
+              as String?;
       final brief = board.briefs[memberKey];
       final mtimeUtc = cached.reader.lastMtime?.toUtc();
 
+      final inherited = inheritedByTarget[memberKey];
       for (final usage in pending) {
+        if (inherited != null &&
+            usage.fingerprint != null &&
+            inherited.contains(usage.fingerprint!)) {
+          _suppressedForkUsageCount++;
+          continue;
+        }
         if (cutoff != null) {
           final parsedAt = usage.time != null
               ? DateTime.tryParse(usage.time!)?.toUtc()

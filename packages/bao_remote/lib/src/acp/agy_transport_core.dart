@@ -14,6 +14,7 @@ import 'acp_connection.dart';
 import 'acp_to_claude.dart';
 import 'agy_context.dart';
 import 'agy_runtime.dart';
+import 'agy_swarm_policy.dart';
 import 'control_channel.dart';
 import 'handoff.dart';
 import 'mcp_endpoint.dart';
@@ -576,7 +577,7 @@ class AgyTransportCore {
       ..begun = DateTime.now()
       ..prompt = connection.request('session/prompt', {
         'sessionId': session,
-        'prompt': _acpPrompt(content),
+        'prompt': _acpPrompt(content, policy: _swarmPolicyFor(content)),
       });
     return true;
   }
@@ -717,7 +718,11 @@ class AgyTransportCore {
       if (handoff != null) _handedOff += agyTokens(handoff);
       turn.prompt = _connection!.request('session/prompt', {
         'sessionId': session,
-        'prompt': _acpPrompt(content, handoff: handoff),
+        'prompt': _acpPrompt(
+          content,
+          handoff: handoff,
+          policy: _swarmPolicyFor(content),
+        ),
       });
       // Ended by one the user folded in ([_steer]): on in that one.
       while (true) {
@@ -876,6 +881,38 @@ class AgyTransportCore {
     return null;
   }
 
+  /// Bounded policy text for a `/swarm` start or the first message
+  /// continuing a live native swarm. Sent at most once per native session,
+  /// again on an explicit `/swarm`, a resumed/new session, or compaction.
+  /// Only cached facts are used: no CLI call in the hot path, no provider
+  /// cache keys, and no change to BaoCode's own model or mode.
+  String? _swarmPolicyFor(List<Map<String, Object?>> content) {
+    if (options.ownPrompt) return null;
+    final slash = _slashCommandIn(content);
+    final isSwarmSlash = slash?.name == 'swarm';
+    final isSwarmContinuation =
+        slash == null && (_swarm?.members.isNotEmpty ?? false);
+    if (!isSwarmSlash && !isSwarmContinuation) return null;
+    final session = _agySession;
+    if (session == null) return null;
+    if (!isSwarmSlash && _swarmPolicyToldSession == session) return null;
+    _swarmPolicyToldSession = session;
+    final args = isSwarmSlash ? slash!.args : '';
+    return agySwarmPolicyPrompt(
+      AgySwarmPolicyFacts(
+        model: _model,
+        permissionMode: _mode,
+        effort: _effort,
+        userModelConstraint: extractSwarmModelConstraint(args),
+        availableModels: [
+          for (final model in _runtime.cachedModels ?? const []) model.id,
+        ],
+        quota: _runtime.cachedQuota,
+        hasSwarmPane: true,
+      ),
+    );
+  }
+
   static Map<String, Object?>? _acpBlock(Map<String, Object?> block) =>
       switch (block) {
         {'type': 'text', 'text': final String text} => {
@@ -907,12 +944,14 @@ class AgyTransportCore {
   static List<Map<String, Object?>> _acpPrompt(
     List<Map<String, Object?>> content, {
     String? handoff,
+    String? policy,
   }) {
     final slash = _slashCommandIn(content);
     if (slash == null) {
       return [
         if (handoff != null) {'type': 'text', 'text': handoff},
         for (final block in content) ?_acpBlock(block),
+        if (policy != null) {'type': 'text', 'text': '\n$policy'},
       ];
     }
 
@@ -942,6 +981,9 @@ class AgyTransportCore {
       } else if (_acpBlock(block) case final mapped?) {
         out.add(mapped);
       }
+    }
+    if (policy != null) {
+      appendText(policy);
     }
     return out;
   }
@@ -1056,6 +1098,7 @@ class AgyTransportCore {
     required int? beforeUsed,
     String? summary,
   }) {
+    _retellSwarmPolicyAfterCompaction();
     final int? afterUsed;
     if (beforeUsed != null && beforeUsed > 0 && summary != null) {
       final breakdown = _contextUsage(used: beforeUsed);
@@ -2171,6 +2214,15 @@ class AgyTransportCore {
   /// Whether [_agySession] is open on [_connection].
   bool _open = false;
 
+  /// Which native session was last told BaoCode's swarm policy. Once per
+  /// native session is enough: follow-up rounds already have it in context.
+  String? _swarmPolicyToldSession;
+
+  /// Reset at compaction so the policy survives a checkpoint boundary.
+  void _retellSwarmPolicyAfterCompaction() {
+    _swarmPolicyToldSession = null;
+  }
+
   final List<McpEndpoint> _endpoints = [];
 
   /// Last credential fingerprint observed by this conversation, so multiple
@@ -2779,6 +2831,9 @@ class AgyTransportCore {
     final connection = _connection;
     _connection = null;
     _open = false;
+    // A native restart/resume starts a new context for policy purposes even
+    // when agy hands back the same session id.
+    _swarmPolicyToldSession = null;
     _currentAcpMode = null;
     _pendingAcpMode = null;
     _pendingNotifications.clear();
