@@ -15320,4 +15320,152 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get generalSettingsAutoGuessEncodingDescription =>
       'Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).';
+
+  @override
+  String get settingsSectionDevices => 'Device Connections';
+
+  @override
+  String get desktopLinkConnect => 'Connect to a computer';
+
+  @override
+  String get desktopLinkPasteHint =>
+      'Paste the invitation link from the other computer.';
+
+  @override
+  String get desktopLinkConnectAction => 'Connect';
+
+  @override
+  String get desktopLinkAllow => 'Allow connections from other computers';
+
+  @override
+  String get desktopLinkAllowDescription =>
+      'Paired computers can continue your listed conversations and respond to approval requests.';
+
+  @override
+  String get desktopLinkInvite => 'Invite another computer';
+
+  @override
+  String get desktopLinkCopyInvite => 'Copy invitation link';
+
+  @override
+  String desktopLinkExpiry(int minutes) {
+    return 'Valid for $minutes minutes and can be used once.';
+  }
+
+  @override
+  String get desktopLinkVerify => 'Compare security codes';
+
+  @override
+  String get desktopLinkVerifyHint =>
+      'Check that both computers show the same code.';
+
+  @override
+  String get desktopLinkVerifyAccept => 'Codes match';
+
+  @override
+  String get desktopLinkAllowConnection => 'Allow connection';
+
+  @override
+  String desktopLinkRequested(String name) {
+    return '$name wants to connect.';
+  }
+
+  @override
+  String desktopLinkWaitingForHost(String name) {
+    return 'Waiting for $name to allow the connection…';
+  }
+
+  @override
+  String get desktopLinkWaitingForClient =>
+      'Waiting for the other computer to confirm the code…';
+
+  @override
+  String get desktopLinkInvalidInvite => 'Paste a valid BaoCode pairing link.';
+
+  @override
+  String get desktopLinkExpiredInvite =>
+      'The invitation is invalid or expired. Copy a fresh link from the other computer.';
+
+  @override
+  String get desktopLinkSameDevice => 'This invitation is for this computer.';
+
+  @override
+  String get desktopLinkNeedsDesktopInvite =>
+      'Copy an invitation from Device Connections on the other computer.';
+
+  @override
+  String get desktopLinkRejected =>
+      'The other computer declined or cancelled pairing.';
+
+  @override
+  String get desktopLinkBusy =>
+      'The other computer is already pairing a device.';
+
+  @override
+  String get desktopLinkUnpaired =>
+      'This connection is unavailable. Check that the host allows computer connections or pair again.';
+
+  @override
+  String get desktopLinkUnableToConnect =>
+      'Unable to reach the other computer. Check that BaoCode is open there.';
+
+  @override
+  String get desktopLinkHosts => 'Computers you connect to';
+
+  @override
+  String get desktopLinkClients => 'Computers allowed to connect here';
+
+  @override
+  String get desktopLinkForget => 'Remove pairing';
+
+  @override
+  String desktopLinkForgetPrompt(String name) {
+    return 'Remove pairing with $name?';
+  }
+
+  @override
+  String get desktopLinkUnknownDevice => 'Unknown computer';
+
+  @override
+  String get desktopLinkNoSessions => 'No conversations on this computer.';
+
+  @override
+  String get desktopLinkSelectSession => 'Choose a conversation to continue.';
+
+  @override
+  String desktopLinkRunningOn(String name) {
+    return 'Running on $name';
+  }
+
+  @override
+  String get desktopLinkContinue => 'Continue this conversation…';
+
+  @override
+  String get desktopLinkFirstMessage => 'Write the first message…';
+
+  @override
+  String get desktopLinkSend => 'Send message';
+
+  @override
+  String get desktopLinkApproval => 'Awaiting approval';
+
+  @override
+  String desktopLinkOtherInteraction(String name) {
+    return 'This conversation needs a response on $name.';
+  }
+
+  @override
+  String get desktopLinkSessionError => 'Unable to load this conversation.';
+
+  @override
+  String get desktopLinkNewChatError =>
+      'Unable to create a conversation on the connected computer.';
+
+  @override
+  String get desktopLinkSendError =>
+      'Message not confirmed. Try sending it again.';
+
+  @override
+  String get desktopLinkAnswerError =>
+      'Unable to apply this decision. The request may already have been handled.';
 }

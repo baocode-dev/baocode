@@ -40,6 +40,7 @@ import 'composer_images.dart';
 import 'composer_mock_data.dart';
 import 'composer_picker.dart';
 import 'composer_polish.dart';
+import 'composer_surface.dart';
 import 'pickers_row.dart';
 import 'session_model_picker.dart';
 import 'kernel_option_text.dart';
@@ -1861,17 +1862,9 @@ class ChatComposerState extends State<ChatComposer>
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       onTap: _focusNode.requestFocus,
-      child: AnimatedContainer(
+      child: ComposerSurface(
         key: _boxKey,
-        duration: const Duration(milliseconds: 150),
-        decoration: BoxDecoration(
-          // The agents window's chat input, editing a sent message too:
-          // the color of every bubble, and their line; typed into, the line
-          // turns a little towards the accent.
-          color: AppColors.bubbleFill,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppColors.bubbleBorder(focused: focused)),
-        ),
+        focused: focused,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2274,7 +2267,7 @@ class ChatComposerState extends State<ChatComposer>
                 const SizedBox(width: 2),
               ],
               const SizedBox(width: 2),
-              _SendButton(
+              ComposerSendButton(
                 streaming: _showsStop,
                 enabled: _canSend,
                 onSend: _submit,
@@ -2347,18 +2340,21 @@ class _PolishButton extends StatelessWidget {
   }
 }
 
-class _SendButton extends StatelessWidget {
-  const _SendButton({
-    required this.streaming,
+class ComposerSendButton extends StatelessWidget {
+  const ComposerSendButton({
+    super.key,
+    this.streaming = false,
     required this.enabled,
     required this.onSend,
-    required this.onStop,
+    this.onStop,
+    this.tooltip,
   });
 
   final bool streaming;
   final bool enabled;
   final VoidCallback onSend;
-  final VoidCallback onStop;
+  final VoidCallback? onStop;
+  final String? tooltip;
 
   @override
   Widget build(BuildContext context) {
@@ -2372,17 +2368,19 @@ class _SendButton extends StatelessWidget {
     return ListenableBuilder(
       listenable: KeybindingService.instance,
       builder: (context, child) => IdeHover(
-        message: streaming
-            ? ChatKeys.titleWithKey(
-                context.l10n.composerStop,
-                ChatCommandIds.cancel,
-                {...input, ChatContextKeys.requestInProgress: true},
-              )
-            : ChatKeys.titleWithKey(
-                context.l10n.cmdChatSubmit,
-                ChatCommandIds.submit,
-                input,
-              ),
+        message:
+            tooltip ??
+            (streaming
+                ? ChatKeys.titleWithKey(
+                    context.l10n.composerStop,
+                    ChatCommandIds.cancel,
+                    {...input, ChatContextKeys.requestInProgress: true},
+                  )
+                : ChatKeys.titleWithKey(
+                    context.l10n.cmdChatSubmit,
+                    ChatCommandIds.submit,
+                    input,
+                  )),
         child: child!,
       ),
       child: HoverBuilder(

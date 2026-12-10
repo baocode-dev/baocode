@@ -1,7 +1,10 @@
 import 'bots.dart';
 import 'groups.dart';
 
-/// What a phone asks a desktop ([LinkPeer.call]).
+/// Opts a desktop client into host-approved desktop pairing in [LinkMethods.hello].
+const desktopLinkClient = 'desktop';
+
+/// What a paired device asks a desktop ([LinkPeer.call]).
 abstract final class LinkMethods {
   /// The first request: `{"name", "system", "token"?, "request"?}`;
   /// answered with `{"device": DeviceInfo}`. Turned down (`unpaired`) for a
@@ -9,7 +12,10 @@ abstract final class LinkMethods {
   /// token (base64url), or, found nearby ([LinkAdvert]), asking to
   /// (`"request": true`) while the desktop pairs (else `notPairing`).
   /// Pairing, the answer has `"pairing": true`; asked for, `"approval":
-  /// true` too: the desktop's user has to allow it.
+  /// true` too: the desktop's user has to allow it. Desktop clients pass
+  /// `"client": "desktop"` with a desktop invitation token or a known key.
+  /// The host responds with `"desktop": true`; new desktops always require
+  /// explicit approval on the host.
   static const hello = 'hello';
 
   /// While pairing, the safety codes matched on the phone: the desktop keeps
