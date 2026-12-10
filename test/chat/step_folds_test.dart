@@ -76,11 +76,45 @@ void main() {
       ]);
     });
 
-    test('not while under way, nor stopped (untimed), nor short', () {
+    test('not while under way, nor stopped (untimed), nor without steps', () {
       final items = [_prompt(), _read, _grep, _words, _answer];
       expect(_folds(items, live: true), ['steps 1-3']);
       expect(_folds([_prompt(null), ...items.skip(1)]), ['steps 1-3']);
-      expect(_folds([_prompt(), _read, _answer]), isEmpty);
+      expect(_folds([_prompt(), _answer]), isEmpty);
+    });
+
+    test('folds single-step and thought-only finished turns', () {
+      expect(_folds([_prompt(), _thought, _answer]), ['work 1-2']);
+      expect(_folds([_prompt(), _read, _answer]), ['work 1-2']);
+      expect(_folds([_prompt(), _thought, _read, _thought, _answer]), [
+        'work 1-4',
+      ]);
+      const command = ToolCallItem(
+        kind: ToolKind.command,
+        target: 'Verify STS',
+      );
+      expect(_folds([_prompt(), _thought, command, _answer]), ['work 1-3']);
+    });
+
+    test('does not fold when only standalone items sit before the answer', () {
+      final picture = ToolCallItem(
+        kind: ToolKind.image,
+        target: 'a fox',
+        images: [ImageAttachment(bytes: Uint8List(4), mediaType: 'image/png')],
+      );
+      const asked = ToolCallItem(
+        kind: ToolKind.question,
+        target: 'Color',
+        input: {
+          'questions': [
+            {'question': 'Red or blue?', 'header': 'Color'},
+          ],
+          'answers': {'Red or blue?': 'Red'},
+        },
+      );
+      expect(_folds([_prompt(), picture, _answer]), isEmpty);
+      expect(_folds([_prompt(), asked, _answer]), isEmpty);
+      expect(_folds([_prompt(), _thought, picture, _answer]), ['work 1-3']);
     });
 
     test('a plan\'s card stands out of it: what came after the last folds', () {
@@ -108,8 +142,12 @@ void main() {
         ]),
         ['steps 1-3', 'work 6-8'],
       );
-      // Too little after it to fold.
+      // A single edit after approval still folds; nothing after it does not.
       expect(_folds([_prompt(), _read, _grep, approved, _edit, _answer]), [
+        'steps 1-3',
+        'work 4-5',
+      ]);
+      expect(_folds([_prompt(), _read, _grep, approved, _answer]), [
         'steps 1-3',
       ]);
     });

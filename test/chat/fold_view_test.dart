@@ -513,4 +513,72 @@ void main() {
       expect(_text('Replied to teammate.'), findsOneWidget);
     },
   );
+
+  testWidgets('a finished turn with a single tool call or only thoughts folds '
+      'before its answer', (tester) async {
+    final feed = _Feed([
+      const UserMessageItem(
+        text: 'What caused the delay?',
+        worked: Duration(seconds: 12),
+      ),
+      const ThinkingItem(text: 'Checking errors.py.', tokens: 3, seconds: 1),
+      const ToolCallItem(kind: ToolKind.read, target: 'errors.py'),
+      const ThinkingItem(text: 'Confirmed timeout.', tokens: 3, seconds: 1),
+      const AssistantTextItem('Confirmed: request timed out.'),
+    ]);
+    await _pump(tester, feed);
+
+    expect(_text('Worked for 12s · read 1 file · thought 2s'), findsOneWidget);
+    expect(_text('errors.py'), findsNothing);
+    expect(_text('Thought 1s'), findsNothing);
+    expect(_text('Confirmed: request timed out.'), findsOneWidget);
+
+    await _toggle(tester, _text('Worked for 12s'));
+    expect(_text('errors.py'), findsOneWidget);
+    expect(_text('Thought 1s'), findsNWidgets(2));
+
+    await _toggle(tester, _text('Worked for 12s'));
+    expect(_text('errors.py'), findsNothing);
+    expect(_text('Thought 1s'), findsNothing);
+
+    // Single command with preceding thought.
+    await tester.pumpWidget(const SizedBox());
+    await _pump(
+      tester,
+      _Feed([
+        const UserMessageItem(
+          text: 'Configure CLI',
+          worked: Duration(seconds: 38),
+        ),
+        const ThinkingItem(text: 'Prepare command.', tokens: 2, seconds: 1),
+        const ToolCallItem(kind: ToolKind.command, target: 'Verify STS'),
+        const AssistantTextItem('Configured and verified.'),
+      ]),
+    );
+
+    expect(
+      _text('Worked for 38s · ran 1 command · thought 1s'),
+      findsOneWidget,
+    );
+    expect(_text('Verify STS'), findsNothing);
+    expect(_text('Configured and verified.'), findsOneWidget);
+
+    // Thinking-only turn.
+    await tester.pumpWidget(const SizedBox());
+    await _pump(
+      tester,
+      _Feed([
+        const UserMessageItem(
+          text: 'Explain briefly',
+          worked: Duration(seconds: 5),
+        ),
+        const ThinkingItem(text: 'Organizing answer.', tokens: 4, seconds: 2),
+        const AssistantTextItem('Here is the short answer.'),
+      ]),
+    );
+
+    expect(_text('Worked for 5s · thought 2s'), findsOneWidget);
+    expect(_text('Thought 2s'), findsNothing);
+    expect(_text('Here is the short answer.'), findsOneWidget);
+  });
 }
