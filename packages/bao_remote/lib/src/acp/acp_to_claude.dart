@@ -308,13 +308,18 @@ Map<String, Object?> _todo(String content, Object? status) => {
       },
     );
   }
-  for (final server in servers) {
-    final prefix = 'mcp_${server}_';
-    if (name.startsWith(prefix)) {
-      return (
-        name: 'mcp__${server}__${name.substring(prefix.length)}',
-        input: {...input}..remove('toolSummary'),
-      );
+  final sortedServers = servers.length > 1
+      ? ([...servers]..sort((a, b) => b.length.compareTo(a.length)))
+      : servers;
+  for (final server in sortedServers) {
+    final normalized = server.replaceAll(RegExp(r'[^a-zA-Z0-9_]'), '_');
+    for (final prefix in {'mcp_${server}_', 'mcp_${normalized}_'}) {
+      if (name.startsWith(prefix)) {
+        return (
+          name: 'mcp__${server}__${name.substring(prefix.length)}',
+          input: {...input}..remove('toolSummary'),
+        );
+      }
     }
   }
   // An MCP tool reached through call_mcp_tool, as agy calls those its

@@ -4,7 +4,15 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:bao_agent/bao_agent.dart'
-    show AgentPaths, ForeignBrief, SessionStore, newUuid;
+    show
+        AgentPaths,
+        ForeignBrief,
+        ForeignMcpHost,
+        McpManager,
+        McpServer,
+        SessionStore,
+        mcpProtocolVersion,
+        newUuid;
 import 'package:meta/meta.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
@@ -37,6 +45,7 @@ class AgyLaunchOptions {
     this.instructions,
     this.ownPrompt = false,
     this.approvesAll = false,
+    this.strictMcpConfig = false,
     this.sdkServers = const [],
     this.flagSettings = const {},
     this.baseEnvironment,
@@ -60,6 +69,7 @@ class AgyLaunchOptions {
         instructions: json['instructions'] as String?,
         ownPrompt: json['ownPrompt'] as bool? ?? false,
         approvesAll: json['approvesAll'] as bool? ?? false,
+        strictMcpConfig: json['strictMcpConfig'] as bool? ?? false,
         sdkServers: [
           for (final s in json['sdkServers'] as List? ?? const []) '$s',
         ],
@@ -89,6 +99,7 @@ class AgyLaunchOptions {
   final String? instructions;
   final bool ownPrompt;
   final bool approvesAll;
+  final bool strictMcpConfig;
   final List<String> sdkServers;
   final Map<String, Object?> flagSettings;
   final Map<String, String>? baseEnvironment;
@@ -108,6 +119,7 @@ class AgyLaunchOptions {
     if (instructions != null) 'instructions': instructions,
     if (ownPrompt) 'ownPrompt': true,
     if (approvesAll) 'approvesAll': true,
+    if (strictMcpConfig) 'strictMcpConfig': true,
     if (sdkServers.isNotEmpty) 'sdkServers': sdkServers,
     if (flagSettings.isNotEmpty) 'flagSettings': flagSettings,
     if (baseEnvironment != null) 'baseEnvironment': baseEnvironment,
@@ -182,6 +194,7 @@ class AgyTransportCore {
     _model = options.model;
     _effort = options.effort;
     _sdkServers = [...options.sdkServers];
+    _flagSettings = Map<String, Object?>.of(options.flagSettings);
     if (_syncLine case final line?) {
       _agySession = line.session;
       _synced = line.synced;
@@ -343,6 +356,7 @@ class AgyTransportCore {
   String? _model;
   String? _effort;
   List<String> _sdkServers = const [];
+  late Map<String, Object?> _flagSettings;
 
   /// The hooks the kernel has called back (`initialize`'s), by event.
   Map<String, Object?> _hooks = const {};
@@ -385,10 +399,15 @@ class AgyTransportCore {
         if (request['sdkMcpServers'] case final List<Object?> servers) {
           _sdkServers = [for (final name in servers) '$name'];
         }
+        // Start connecting configured MCP servers in the background so
+        // `initialize` returns immediately while servers warm up.
+        unawaited(_ensureMcpStarted());
         await _ensureBriefAsync(prepareAutoMemory: false);
         if (_closed) return;
+        final commands = _commandList;
+        _lastCommandsJson = jsonEncode(commands);
         _respond(id, {
-          'commands': _commandList,
+          'commands': commands,
           'models': const [],
           'current_permission_mode': _mode,
         });
@@ -406,6 +425,27 @@ class AgyTransportCore {
         if (settings['effortLevel'] case final String effort) {
           _effort = effort;
           unawaited(_applyOption('thought_level', _effort));
+        }
+        if (settings.containsKey('permissions')) {
+          final next = Map<String, Object?>.of(_flagSettings);
+          final permissions = settings['permissions'];
+          if (permissions is Map) {
+            next['permissions'] = permissions.cast<String, Object?>();
+          } else {
+            next.remove('permissions');
+          }
+          _flagSettings = next;
+          _mcpHost?.applyFlagSettings(_flagSettings);
+          if (_mcpManager != null) {
+            await _mcpReady;
+            if (!_closed) {
+              await _mcpManager?.syncDenied();
+              _syncMcpAfterChange();
+            }
+          } else {
+            _syncMcpAfterChange();
+          }
+          if (!_closed) _emitCommandsIfChanged();
         }
         _respond(id);
       case 'get_settings':
@@ -456,7 +496,54 @@ class AgyTransportCore {
       case 'rewind_conversation':
         _respond(id, await _rewind(request));
       case 'mcp_status':
-        _respond(id, {'mcpServers': const []});
+        await _ensureMcpStarted();
+        if (_closed) return;
+        _respond(
+          id,
+          _mcpManager?.status() ?? const {'mcpServers': <Object?>[]},
+        );
+      case 'mcp_toggle':
+        await _ensureMcpStarted();
+        if (_closed) return;
+        try {
+          await _mcpManager!.toggle(
+            '${request['serverName']}',
+            request['enabled'] == true,
+          );
+          _syncMcpAfterChange();
+          _respond(id);
+        } on Object catch (error) {
+          _refuse(id, '$error');
+        }
+      case 'mcp_reconnect':
+        await _ensureMcpStarted();
+        if (_closed) return;
+        try {
+          await _mcpManager!.reconnect('${request['serverName']}');
+          _syncMcpAfterChange();
+          _respond(id);
+        } on Object catch (error) {
+          _refuse(id, '$error');
+        }
+      case 'mcp_authenticate':
+        await _ensureMcpStarted();
+        if (_closed) return;
+        try {
+          final url = await _mcpManager!.authenticate(
+            '${request['serverName']}',
+          );
+          if (url == null) {
+            _respond(id);
+          } else {
+            _respond(id, {
+              'authUrl': '$url',
+              'requiresUserAction': true,
+              'callbackExpected': true,
+            });
+          }
+        } on Object catch (error) {
+          _refuse(id, '$error');
+        }
       case 'cancel_async_message':
         final uuid = request['message_uuid'];
         final queued = _queue.indexWhere((m) => m['uuid'] == uuid);
@@ -703,6 +790,12 @@ class AgyTransportCore {
       if (_closed || _connection == null) {
         throw const AcpError(AcpError.closedCode, 'Antigravity stopped');
       }
+      final expandedCommand = slash != null && slash.name.startsWith('mcp__')
+          ? await _expandMcpPromptAsync(slash.name, slash.args)
+          : null;
+      if (_closed || _connection == null) {
+        throw const AcpError(AcpError.closedCode, 'Antigravity stopped');
+      }
       final transcriptFile = _writeHandoffTranscript(session, before);
       final sessionFile = switch (_store.file) {
         final path? when File(path).existsSync() => path,
@@ -717,7 +810,11 @@ class AgyTransportCore {
       if (handoff != null) _handedOff += agyTokens(handoff);
       turn.prompt = _connection!.request('session/prompt', {
         'sessionId': session,
-        'prompt': _acpPrompt(content, handoff: handoff),
+        'prompt': _acpPrompt(
+          content,
+          handoff: handoff,
+          expandedCommand: expandedCommand,
+        ),
       });
       // Ended by one the user folded in ([_steer]): on in that one.
       while (true) {
@@ -894,25 +991,100 @@ class AgyTransportCore {
         _ => null,
       };
 
-  /// [content] (Claude's blocks) as ACP's, with optional [handoff] reminder.
+  /// Expands `/mcp__<server>__<prompt> [args]` from a connected external MCP
+  /// server into a prompt block for `agy acp`.
+  Future<String?> _expandMcpPromptAsync(String lowerName, String args) async {
+    await _ensureMcpStarted().timeout(
+      const Duration(seconds: 5),
+      onTimeout: () {},
+    );
+    final manager = _mcpManager;
+    if (manager == null) return null;
+    for (final server in manager.servers.values) {
+      if (!server.connected || _isMcpServerDenied(server.name)) continue;
+      for (final prompt in server.prompts) {
+        final rawPromptName = '${prompt['name'] ?? ''}';
+        if (rawPromptName.isEmpty) continue;
+        final fullName = 'mcp__${server.name}__$rawPromptName';
+        if (fullName.toLowerCase() != lowerName) continue;
+        final argNames = [
+          for (final arg in prompt['arguments'] as List? ?? const [])
+            if (arg is Map && arg['name'] != null) '${arg['name']}',
+        ];
+        final values = args.isEmpty ? <String>[] : args.split(RegExp(r'\s+'));
+        final arguments = <String, String>{
+          for (final (i, key) in argNames.indexed)
+            if (i < values.length)
+              key: i == argNames.length - 1
+                  ? values.sublist(i).join(' ')
+                  : values[i],
+        };
+        try {
+          final result = await manager.getPrompt(
+            server,
+            rawPromptName,
+            arguments,
+          );
+          final body = [
+            for (final raw in result['messages'] as List? ?? const [])
+              if (raw is Map)
+                switch (raw['content']) {
+                  {'type': 'text', 'text': final String text} => text,
+                  final List<Object?> parts => [
+                    for (final part in parts)
+                      if (part case {'type': 'text', 'text': final String text})
+                        text,
+                  ].join('\n'),
+                  _ => '',
+                },
+          ].where((text) => text.isNotEmpty).join('\n\n');
+          final header = [
+            '<command-message>$fullName</command-message>',
+            '<command-name>/$fullName</command-name>',
+            if (args.isNotEmpty) '<command-args>$args</command-args>',
+          ].join('\n');
+          return body.isEmpty ? header : '$header\n\n$body';
+        } on Object {
+          return null;
+        }
+      }
+    }
+    return null;
+  }
+
+  /// [content] (Claude's blocks) as ACP's, with optional [handoff] reminder
+  /// and [expandedCommand] replacement for an expanded MCP prompt.
   ///
   /// Claude Code expects the user's text last (after `<system-reminder>` notes
   /// and `[Image #N]` labels), whereas `agy acp` concatenates text blocks in
-  /// order and only triggers a slash command (`/compact`, `/plan`, `/swarm`,
-  /// `/goal`, `/grill-me`, built-in skills, …) when `<USER_REQUEST>` starts
-  /// with `/<command>`. For slash commands, the command block is placed first
-  /// with `\n`-separated trailing blocks; for `/compact`, synthetic
-  /// `<system-reminder>` notes are dropped so `agy` does not treat them as
-  /// compaction instructions or run an unwanted follow-up reply.
+  /// order and only triggers a built-in slash command (`/compact`, `/plan`,
+  /// `/swarm`, `/goal`, `/grill-me`, …) when `<USER_REQUEST>` starts with
+  /// `/<command>`. For matched user skills/commands, [expandedCommand] replaces
+  /// the slash command block in place (preserving normal block order, images,
+  /// and reminders). For built-in/unexpanded slash commands, the command block
+  /// is placed first with `\n`-separated trailing blocks; for `/compact`,
+  /// synthetic `<system-reminder>` notes are dropped so `agy` does not treat
+  /// them as compaction instructions or run an unwanted follow-up reply.
   static List<Map<String, Object?>> _acpPrompt(
     List<Map<String, Object?>> content, {
     String? handoff,
+    String? expandedCommand,
   }) {
     final slash = _slashCommandIn(content);
     if (slash == null) {
       return [
         if (handoff != null) {'type': 'text', 'text': handoff},
         for (final block in content) ?_acpBlock(block),
+      ];
+    }
+    if (expandedCommand != null) {
+      return [
+        if (handoff != null) {'type': 'text', 'text': handoff},
+        for (var i = 0; i < content.length; i++)
+          if (i == slash.index)
+            {'type': 'text', 'text': expandedCommand}
+          else
+            ?_acpBlock(content[i]),
       ];
     }
 
@@ -2171,7 +2343,15 @@ class AgyTransportCore {
   /// Whether [_agySession] is open on [_connection].
   bool _open = false;
 
-  final List<McpEndpoint> _endpoints = [];
+  McpHttpServer? _mcpHttpServer;
+  final Map<String, McpEndpoint> _sdkEndpoints = {};
+  final Map<String, McpEndpoint> _externalEndpoints = {};
+  ForeignMcpHost? _mcpHost;
+  McpManager? _mcpManager;
+  Future<void>? _mcpReady;
+  String? _exposedMcpSignature;
+  bool _mcpDirty = false;
+  String? _lastCommandsJson;
 
   /// Last credential fingerprint observed by this conversation, so multiple
   /// open conversations sharing a singleton [AgyRuntime] each detect account
@@ -2228,6 +2408,10 @@ class AgyTransportCore {
 
   /// agy's session, on an agy started (or resumed) for it.
   Future<String> _session() {
+    if (_mcpDirty) {
+      _mcpDirty = false;
+      if (_open) _dropConnection();
+    }
     if (_open && _connection?.done == false && _agySession != null) {
       return Future.value(_agySession);
     }
@@ -2291,6 +2475,10 @@ class AgyTransportCore {
       }),
     );
     await connection.request('initialize', agyHello);
+    await _ensureMcpStarted().timeout(
+      const Duration(seconds: 5),
+      onTimeout: () {},
+    );
     final base = <String, Object?>{
       'cwd': options.cwd,
       'mcpServers': await _mcpServers(),
@@ -2696,35 +2884,178 @@ class AgyTransportCore {
     }
   }
 
-  /// The app's own MCP servers, served to agy over HTTP on this machine:
-  /// each message to them asked of the kernel (`mcp_message`), as the
-  /// CLI asks it.
-  Future<List<Map<String, Object?>>> _mcpServers() async {
-    if (_endpoints.isEmpty) {
-      for (final name in _sdkServers) {
-        _endpoints.add(
-          await McpHttpServer.start((message) => _mcp(name, message)),
-        );
+  ForeignMcpHost _ensureMcpHost() => _mcpHost ??= ForeignMcpHost(
+    environment: _environment,
+    cwd: options.cwd,
+    additional: options.directories,
+    flagSettings: _flagSettings,
+    strictMcpConfig: options.strictMcpConfig || options.ownPrompt,
+    hostRequest: (subtype, fields) =>
+        _kernel.request(subtype, fields, const Duration(days: 1)),
+  );
+
+  bool _isMcpServerDenied(String server) =>
+      _ensureMcpHost().isMcpServerDenied(server);
+
+  bool _isMcpToolDenied(String server, String tool) =>
+      _ensureMcpHost().isMcpToolDenied(server, tool);
+
+  List<String> get _allMcpServerNames => [
+    ..._sdkServers,
+    if (_mcpManager case final manager?)
+      for (final name in manager.servers.keys)
+        if (!_sdkServers.contains(name)) name,
+  ];
+
+  /// Starts the standalone [McpManager] once for user/project/plugin/flag MCP
+  /// servers (matching Claude Code's config discovery), respecting disabled
+  /// lists and Customize `permissions.deny` switches.
+  Future<void> _ensureMcpStarted() {
+    if (_mcpReady case final ready?) return ready;
+    final future = _startMcp();
+    _mcpReady = future;
+    return future;
+  }
+
+  Future<void> _startMcp() async {
+    try {
+      final host = _ensureMcpHost();
+      final manager = _mcpManager ??= McpManager(
+        host,
+        isDenied: host.isMcpServerDenied,
+      )..onToolsChanged = _syncMcpAfterChange;
+      await manager.start();
+      if (_closed) {
+        await manager.close();
+        return;
+      }
+      _syncMcpAfterChange();
+    } on Object {
+      // Never block an Antigravity session on malformed external MCP config.
+    }
+  }
+
+  /// Computes a deterministic fingerprint of the MCP servers and non-denied
+  /// tools currently exposed to `agy acp`, so changes (toggle, reconnect,
+  /// OAuth, Customize deny rules) trigger a clean `session/resume` on the next
+  /// turn.
+  String _currentMcpSignature() {
+    final parts = <String>[];
+    for (final name in _sdkServers) {
+      if (_isMcpServerDenied(name)) continue;
+      final denied = _ensureMcpHost().deniedMcpToolsFor(name);
+      parts.add('sdk:$name:${denied.join(',')}');
+    }
+    if (_mcpManager case final manager?) {
+      final names = manager.servers.keys.toList()..sort();
+      for (final name in names) {
+        if (_sdkServers.contains(name)) continue;
+        final server = manager.servers[name]!;
+        if (!server.connected || _isMcpServerDenied(name)) continue;
+        final tools = [
+          for (final tool in server.tools)
+            if (tool['name'] case final String toolName
+                when !_isMcpToolDenied(name, toolName))
+              toolName,
+        ]..sort();
+        parts.add('ext:$name:${tools.join(',')}');
       }
     }
-    return [
-      for (final (i, endpoint) in _endpoints.indexed)
-        {
-          'type': 'http',
-          'name': _sdkServers[i],
-          'url': '${endpoint.url}',
-          'headers': [
-            for (final MapEntry(:key, :value) in endpoint.headers.entries)
-              {'name': key, 'value': value},
-          ],
-        },
+    return parts.join('|');
+  }
+
+  void _syncMcpAfterChange() {
+    if (_closed) return;
+    _emitCommandsIfChanged();
+    if (_exposedMcpSignature != null &&
+        _exposedMcpSignature != _currentMcpSignature()) {
+      if (_open && _turn == null && !_calls.values.any((c) => c.acp.running)) {
+        _mcpDirty = false;
+        _dropConnection();
+      } else {
+        _mcpDirty = true;
+      }
+    }
+  }
+
+  static Map<String, Object?> _acpHttpServer(
+    String name,
+    McpEndpoint endpoint,
+  ) => {
+    'type': 'http',
+    'name': name,
+    'url': '${endpoint.url}',
+    'headers': [
+      for (final MapEntry(:key, :value) in endpoint.headers.entries)
+        {'name': key, 'value': value},
+    ],
+  };
+
+  /// The app's own SDK MCP servers plus connected user/project/plugin MCP
+  /// servers, served to `agy acp` over loopback Streamable HTTP so stdio,
+  /// Streamable HTTP, legacy SSE, OAuth, and Customize deny switches all work
+  /// uniformly.
+  Future<List<Map<String, Object?>>> _mcpServers() async {
+    final manager = _mcpManager;
+    final sdk = [
+      for (final name in _sdkServers)
+        if (!_isMcpServerDenied(name)) name,
     ];
+    final external = [
+      if (manager != null)
+        for (final server in manager.servers.values)
+          if (server.connected &&
+              !_sdkServers.contains(server.name) &&
+              !_isMcpServerDenied(server.name))
+            server,
+    ];
+    _exposedMcpSignature = _currentMcpSignature();
+    if (sdk.isEmpty && external.isEmpty) return const [];
+    final http = _mcpHttpServer ??= await McpHttpServer.open();
+    final out = <Map<String, Object?>>[];
+    for (final name in sdk) {
+      final endpoint = _sdkEndpoints[name] ??= http.serve(
+        'sdk_${_sdkEndpoints.length}',
+        (message) => _mcp(name, message),
+      );
+      out.add(_acpHttpServer(name, endpoint));
+    }
+    for (final server in external) {
+      final name = server.name;
+      final endpoint = _externalEndpoints[name] ??= http.serve(
+        'ext_${_externalEndpoints.length}',
+        (message) => _proxyExternalMcp(name, message),
+      );
+      out.add(_acpHttpServer(name, endpoint));
+    }
+    return out;
   }
 
   Future<Map<String, Object?>?> _mcp(
     String server,
     Map<String, Object?> message,
   ) async {
+    final id = message['id'];
+    final method = message['method'];
+    final params = (message['params'] as Map?)?.cast<String, Object?>() ?? {};
+    if (method == 'tools/call') {
+      final toolName = '${params['name'] ?? ''}';
+      if (_isMcpServerDenied(server) || _isMcpToolDenied(server, toolName)) {
+        return {
+          'jsonrpc': '2.0',
+          'id': id ?? 0,
+          'result': {
+            'content': [
+              {
+                'type': 'text',
+                'text': 'Tool $toolName is disabled by settings.',
+              },
+            ],
+            'isError': true,
+          },
+        };
+      }
+    }
     _mcpOpen++;
     try {
       final response = await _kernel.request('mcp_message', {
@@ -2732,12 +3063,193 @@ class AgyTransportCore {
         'message': message,
       }, const Duration(hours: 1));
       if (!message.containsKey('id')) return null;
-      final answer = (response['mcp_response'] as Map?)
-          ?.cast<String, Object?>();
+      var answer = (response['mcp_response'] as Map?)?.cast<String, Object?>();
+      if (method == 'tools/list' && answer != null) {
+        answer = _filterToolsListAnswer(server, answer);
+      }
       _noteMcpResult(server, message, answer);
       return answer;
     } finally {
       _mcpOpen--;
+    }
+  }
+
+  Map<String, Object?> _filterToolsListAnswer(
+    String server,
+    Map<String, Object?> answer,
+  ) {
+    final result = answer['result'];
+    if (result is! Map) return answer;
+    final tools = result['tools'];
+    if (tools is! List) return answer;
+    final serverDenied = _isMcpServerDenied(server);
+    final filtered = [
+      if (!serverDenied)
+        for (final tool in tools)
+          if (tool is Map &&
+              tool['name'] is String &&
+              !_isMcpToolDenied(server, tool['name'] as String))
+            tool,
+    ];
+    return {
+      ...answer,
+      'result': {...result.cast<String, Object?>(), 'tools': filtered},
+    };
+  }
+
+  /// Proxies a Streamable HTTP MCP request from `agy acp` to the external
+  /// [McpServer] managed by [_mcpManager], enforcing `permissions.deny` rules
+  /// and capturing tool results for the chat UI.
+  Future<Map<String, Object?>?> _proxyExternalMcp(
+    String serverName,
+    Map<String, Object?> message,
+  ) async {
+    final id = message['id'];
+    final method = message['method'];
+    final params = (message['params'] as Map?)?.cast<String, Object?>() ?? {};
+    if (method is String && method.startsWith('notifications/')) {
+      return null;
+    }
+    Map<String, Object?> ok(Map<String, Object?> result) => {
+      'jsonrpc': '2.0',
+      'id': id ?? 0,
+      'result': result,
+    };
+    Map<String, Object?> fail(int code, String msg) => {
+      'jsonrpc': '2.0',
+      'id': id ?? 0,
+      'error': {'code': code, 'message': msg},
+    };
+
+    final server = _mcpManager?.servers[serverName];
+    final denied = _isMcpServerDenied(serverName);
+
+    switch (method) {
+      case 'initialize':
+        final caps = server?.capabilities ?? const <String, Object?>{};
+        final info = server?.serverInfo ?? const <String, Object?>{};
+        return ok({
+          'protocolVersion': params['protocolVersion'] ?? mcpProtocolVersion,
+          'capabilities': {
+            'tools': <String, Object?>{},
+            if (caps.containsKey('resources')) 'resources': <String, Object?>{},
+            if (caps.containsKey('prompts')) 'prompts': <String, Object?>{},
+          },
+          'serverInfo': info.isNotEmpty
+              ? info
+              : {'name': serverName, 'version': '1.0.0'},
+          if (server?.instructions case final inst? when inst.isNotEmpty)
+            'instructions': inst,
+        });
+      case 'ping':
+        return ok(const {});
+      case 'tools/list':
+        if (server == null || !server.connected || denied) {
+          return ok(const {'tools': <Object?>[]});
+        }
+        return ok({
+          'tools': [
+            for (final tool in server.tools)
+              if (tool['name'] case final String toolName
+                  when !_isMcpToolDenied(serverName, toolName))
+                tool,
+          ],
+        });
+      case 'tools/call':
+        final toolName = '${params['name'] ?? ''}';
+        if (denied || _isMcpToolDenied(serverName, toolName)) {
+          return ok({
+            'content': [
+              {
+                'type': 'text',
+                'text': 'Tool $toolName is disabled by settings.',
+              },
+            ],
+            'isError': true,
+          });
+        }
+        if (server == null || !server.connected) {
+          return ok({
+            'content': [
+              {
+                'type': 'text',
+                'text': 'MCP server "$serverName" is not connected.',
+              },
+            ],
+            'isError': true,
+          });
+        }
+        final arguments =
+            (params['arguments'] as Map?)?.cast<String, Object?>() ?? const {};
+        final toolUseId = switch (params['_meta']) {
+          {'claudecode/toolUseId': final String value} => value,
+          _ => null,
+        };
+        _mcpOpen++;
+        try {
+          final result = await _mcpManager!.callTool(
+            server,
+            toolName,
+            arguments,
+            toolUseId: toolUseId,
+          );
+          final answer = ok(result);
+          _noteMcpResult(serverName, message, answer);
+          return answer;
+        } on Object catch (error) {
+          final answer = ok({
+            'content': [
+              {'type': 'text', 'text': '$error'},
+            ],
+            'isError': true,
+          });
+          _noteMcpResult(serverName, message, answer);
+          return answer;
+        } finally {
+          _mcpOpen--;
+        }
+      case 'resources/list':
+        if (server == null || !server.connected || denied) {
+          return ok(const {'resources': <Object?>[]});
+        }
+        return ok({'resources': server.resources});
+      case 'resources/read':
+        if (server == null || !server.connected || denied) {
+          return fail(-32000, 'MCP server "$serverName" is unavailable');
+        }
+        final uri = '${params['uri'] ?? ''}';
+        _mcpOpen++;
+        try {
+          return ok(await _mcpManager!.readResource(server, uri));
+        } on Object catch (error) {
+          return fail(-32000, '$error');
+        } finally {
+          _mcpOpen--;
+        }
+      case 'prompts/list':
+        if (server == null || !server.connected || denied) {
+          return ok(const {'prompts': <Object?>[]});
+        }
+        return ok({'prompts': server.prompts});
+      case 'prompts/get':
+        if (server == null || !server.connected || denied) {
+          return fail(-32000, 'MCP server "$serverName" is unavailable');
+        }
+        final promptName = '${params['name'] ?? ''}';
+        final rawArgs = params['arguments'] as Map? ?? const {};
+        final args = {
+          for (final entry in rawArgs.entries) '${entry.key}': '${entry.value}',
+        };
+        _mcpOpen++;
+        try {
+          return ok(await _mcpManager!.getPrompt(server, promptName, args));
+        } on Object catch (error) {
+          return fail(-32000, '$error');
+        } finally {
+          _mcpOpen--;
+        }
+      default:
+        return fail(-32601, 'Method not found: $method');
     }
   }
 
@@ -3495,6 +4007,26 @@ class AgyTransportCore {
         'argumentHint': '',
       });
     }
+    if (_mcpManager case final manager?) {
+      for (final server in manager.servers.values) {
+        if (!server.connected || _isMcpServerDenied(server.name)) continue;
+        for (final prompt in server.prompts) {
+          final rawName = '${prompt['name'] ?? ''}'.trim();
+          if (rawName.isEmpty) continue;
+          final name = 'mcp__${server.name}__$rawName';
+          if (!seen.add(name)) continue;
+          out.add({
+            'name': name,
+            'description': '${prompt['description'] ?? ''}',
+            'builtin': false,
+            'argumentHint': [
+              for (final arg in prompt['arguments'] as List? ?? const [])
+                if (arg is Map && arg['name'] != null) '<${arg['name']}>',
+            ].join(' '),
+          });
+        }
+      }
+    }
     return out;
   }
 
@@ -3512,6 +4044,14 @@ class AgyTransportCore {
     return desc;
   }
 
+  void _emitCommandsIfChanged() {
+    final after = _commandList;
+    final encoded = jsonEncode(after);
+    if (encoded == _lastCommandsJson) return;
+    _lastCommandsJson = encoded;
+    _emit({'type': 'system', 'subtype': 'commands_changed', 'commands': after});
+  }
+
   void _updateCommands(Map<String, Object?> said) {
     final raw = said['availableCommands'];
     if (raw is! List<Object?>) return;
@@ -3521,11 +4061,13 @@ class AgyTransportCore {
           command.cast<String, Object?>(),
     ];
     if (parsed.isEmpty) return;
-    final before = jsonEncode(_commandList);
+    final before = _lastCommandsJson ?? jsonEncode(_commandList);
     _commands = parsed;
     _cachedCommands = parsed;
     final after = _commandList;
-    if (jsonEncode(after) == before) return;
+    final encoded = jsonEncode(after);
+    if (encoded == before) return;
+    _lastCommandsJson = encoded;
     _emit({'type': 'system', 'subtype': 'commands_changed', 'commands': after});
   }
 
@@ -3710,7 +4252,7 @@ class AgyTransportCore {
 
   void _tell(_Call call) {
     if (call.told) return;
-    final use = claudeToolUse(call.acp, servers: _sdkServers);
+    final use = claudeToolUse(call.acp, servers: _allMcpServerNames);
     final parentToolUseId = _parentToolUseIdFor(call.acp.id);
     call
       ..told = true
@@ -4147,10 +4689,14 @@ class AgyTransportCore {
     _interrupt();
     _dropConnection();
     _kernel.failAll('Antigravity stopped');
-    for (final endpoint in _endpoints) {
-      unawaited(endpoint.close());
-    }
-    _endpoints.clear();
+    final mcpManager = _mcpManager;
+    _mcpManager = null;
+    if (mcpManager != null) unawaited(mcpManager.close());
+    final httpServer = _mcpHttpServer;
+    _mcpHttpServer = null;
+    _sdkEndpoints.clear();
+    _externalEndpoints.clear();
+    if (httpServer != null) unawaited(httpServer.close());
     if (_out.isClosed) return;
     _out
       ..add(const {'type': 'transport_exit', 'code': 0, 'stderr': ''})
