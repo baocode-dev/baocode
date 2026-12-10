@@ -14934,7 +14934,7 @@ abstract class AppLocalizations {
   /// No description provided for @extsCapabilityFullDetail.
   ///
   /// In en, this message translates to:
-  /// **'Its color or file icon themes all apply.'**
+  /// **'Its declarative themes and agent modes are supported.'**
   String get extsCapabilityFullDetail;
 
   /// No description provided for @extsCapabilityPartial.
@@ -14946,7 +14946,7 @@ abstract class AppLocalizations {
   /// No description provided for @extsCapabilityPartialDetail.
   ///
   /// In en, this message translates to:
-  /// **'Its themes apply; the rest of it does nothing in BaoCode.'**
+  /// **'Its declarative themes and agent modes apply; unsupported contributions and extension code do not run.'**
   String get extsCapabilityPartialDetail;
 
   /// No description provided for @extsEngineIncompatible.
@@ -15312,7 +15312,7 @@ abstract class AppLocalizations {
   /// No description provided for @extsCapabilityUnsupportedDetail.
   ///
   /// In en, this message translates to:
-  /// **'It has no color or file icon theme: BaoCode only uses themes from extensions.'**
+  /// **'It has no supported color theme, file icon theme or declarative agent mode.'**
   String get extsCapabilityUnsupportedDetail;
 
   /// No description provided for @extsFindingCode.

@@ -1,14 +1,7 @@
-// What of an extension BaoCode uses: its color themes and file icon themes
-// (and the colors and icons they refer to). No extension code runs, so the
-// rest of it does nothing here. Told from its manifest alone, before it is
-// installed (a .vsix, a folder, a gallery entry) or after.
-//
-// - Supported: themes and nothing else of note.
-// - Partly supported: themes, and code or contributions that will not run
-//   (settings or commands of an icon theme that generates its own).
-// - Not supported: no theme: it cannot be installed.
+// 声明式主题和 Agent 模式可安装；其他贡献点仍逐项报告，不运行扩展代码。
 
 import '../adapters/theme_extension_adapter.dart';
+import '../vsix/agent_mode_manifest.dart';
 import '../vsix/extension_manifest.dart';
 import '../vsix/vsix_reader.dart';
 
@@ -57,7 +50,7 @@ class CapabilityReport {
   final ExtensionCapabilityLevel level;
   final List<CapabilityFinding> findings;
 
-  /// Whether it may be installed: it has a theme.
+  /// Whether it may be installed: it has a theme or declarative agent modes.
   bool get installable => level != ExtensionCapabilityLevel.unsupported;
 
   @override
@@ -69,7 +62,12 @@ const themeContributions = {'themes', 'iconThemes'};
 
 /// What goes with them: the colors and icons themes refer to, and what
 /// only describes the extension.
-const _usedContributions = {...themeContributions, 'colors', 'icons'};
+const _usedContributions = {
+  ...themeContributions,
+  'colors',
+  'icons',
+  'baoAgentModes',
+};
 
 /// Whether [manifest] contributes a color or file icon theme.
 bool hasThemes(ExtensionManifestInfo manifest) =>
@@ -79,6 +77,10 @@ bool hasThemes(ExtensionManifestInfo manifest) =>
       ),
       _ => false,
     };
+
+/// A valid declarative mode contribution; its prompt is read at activation.
+bool hasAgentModes(ExtensionManifestInfo manifest) =>
+    agentModeDeclarations(manifest.manifest).isNotEmpty;
 
 /// Classifies the extension whose manifest is [manifest].
 CapabilityReport analyzeExtensionCapabilities(
@@ -98,10 +100,18 @@ CapabilityReport analyzeExtensionCapabilities(
             !_usedContributions.contains(key) &&
             !handledContributions.contains(key) &&
             _present(value))
-          CapabilityFinding(CapabilityFindingKind.contribution, key),
+          if (key == 'bao' && value is Map) ...[
+            for (final MapEntry(key: nested, value: data) in value.entries)
+              if (nested != 'agentModes' && _present(data))
+                CapabilityFinding(
+                  CapabilityFindingKind.contribution,
+                  'bao.$nested',
+                ),
+          ] else
+            CapabilityFinding(CapabilityFindingKind.contribution, key),
   ];
   return CapabilityReport(
-    level: !hasThemes(manifest)
+    level: !hasThemes(manifest) && !hasAgentModes(manifest)
         ? ExtensionCapabilityLevel.unsupported
         : findings.isEmpty
         ? ExtensionCapabilityLevel.full

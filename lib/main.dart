@@ -39,6 +39,7 @@ import 'diagnostics/frame_watch.dart';
 import 'diagnostics/hang_watch.dart';
 import 'diagnostics/key_watch.dart';
 import 'diagnostics/diagnostics_upload.dart';
+import 'extensions/agent_mode_extensions.dart';
 import 'extensions/theme_extensions.dart';
 import 'ide/editor_minimap_setting.dart';
 import 'ide/editor_word_wrap.dart';
@@ -231,6 +232,34 @@ Future<void> main(List<String> arguments) async {
   EmojiSheet.start(EmojiSheetStore.cache());
   await prepareClaudeOnboarding();
   final locale = AppLocale(storage: files?.argv);
+  // 模式注册必须早于会话恢复，否则持久化的插件模式会被误判为已卸载。
+  final themeExtensions = files == null
+      ? null
+      : ThemeExtensions.inDataDirectory(
+          DataDirectory.current.path,
+          locale:
+              locale.setting ??
+              switch (WidgetsBinding.instance.platformDispatcher.locale) {
+                Locale(languageCode: 'zh') => AppLocale.simplifiedChinese,
+                _ => AppLocale.english,
+              },
+        );
+  if (themeExtensions != null) {
+    Future<void> pendingScan = Future.value();
+    Future<void> scanAgentModes() => pendingScan = pendingScan.then((_) async {
+      try {
+        await AgentModeExtensions.scan(
+          await themeExtensions.getInstalled(),
+          onError: (id, error) =>
+              debugPrint('Agent mode extension $id: $error'),
+        );
+      } on Object catch (error) {
+        debugPrint('Agent mode scan failed: $error');
+      }
+    });
+    themeExtensions.onDidChange.listen((_) => unawaited(scanAgentModes()));
+    await scanAgentModes();
+  }
   // The agents to go on once the usage limit resets, kept beside
   // state.json: one due while the app was closed goes on as it opens.
   if (!kIsWeb) {
@@ -474,17 +503,6 @@ Future<void> main(List<String> arguments) async {
   // The theme extensions (lib/extensions/): color and file icon themes
   // from Open VSX or a .vsix, `workbench.iconTheme` followed as
   // settings.json changes.
-  final themeExtensions = files == null
-      ? null
-      : ThemeExtensions.inDataDirectory(
-          DataDirectory.current.path,
-          locale:
-              locale.setting ??
-              switch (WidgetsBinding.instance.platformDispatcher.locale) {
-                Locale(languageCode: 'zh') => AppLocale.simplifiedChinese,
-                _ => AppLocale.english,
-              },
-        );
   if (themeExtensions != null) {
     unawaited(themeExtensions.apply());
     themeExtensions.followIconThemeSetting(files!.settings);

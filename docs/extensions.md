@@ -1,8 +1,8 @@
 # 扩展（VS Code 插件）
 
 BaoCode **不运行 VS Code 插件的代码**。Node 扩展宿主曾经接入过，后来因为它让
-工作台变重、变卡，在 `a572d6a`（2026-10-10）里整体移除了。现在扩展只用来装
-**颜色主题和文件图标主题**；语言功能走原生 LSP 客户端，调试走原生 DAP 客户端。
+工作台变重、变卡，在 `a572d6a`（2026-10-10）里整体移除了。扩展支持
+**颜色主题、文件图标主题和声明式 Agent 模式**；语言功能走原生 LSP 客户端，调试走原生 DAP 客户端。
 
 ## 现在的扩展
 
@@ -11,9 +11,10 @@ BaoCode **不运行 VS Code 插件的代码**。Node 扩展宿主曾经接入过
 - 只读取 manifest 的 `contributes.themes`、`iconThemes`、`colors`、`icons`
   并应用到工作台（`lib/extensions/theme_extensions.dart`，主题本身在
   `lib/theme/`）。
-- 能力判定（`lib/extensions/capabilities/capability_analysis.dart`）只看主题：
-  只有主题的算"支持"；有主题、也有代码或其他贡献点的算"部分支持"；没有主题的
-  算"不支持"，不能安装。
+- `contributes.baoAgentModes` 可声明额外模式及提示词文件，也接受
+  `contributes.bao.agentModes`。纯模式插件不需要附带虚假主题。
+- 能力判定支持主题和模式；含其他贡献点或代码的包标为「部分支持」，
+  没有受支持贡献的包不允许安装。
 - 扩展视图分两个页签："主题"和"语言服务器"。
 
 | 目录（`lib/extensions/`） | 内容 |
@@ -25,6 +26,16 @@ BaoCode **不运行 VS Code 插件的代码**。Node 扩展宿主曾经接入过
 | `ui/` | 扩展视图、详情页、`.vsix` 拖入 |
 
 测试在 `test/extensions/` 下，目录结构同上。
+
+## Agent 模式示例
+
+见 `examples/extensions/ctf-agent/README.md`：一个包贡献「CTF 助手」和
+「逆向分析」两个模式，分别演示追加和替换提示词。使用 Python 标准库打包，
+再通过现有 `.vsix` 导入入口安装；不需要 Node 扩展宿主。
+
+模式绑定单个会话。切换只改变后续启动配置，工具权限仍由用户选择；
+替换系统提示词不等于清空历史、工作区指令、记忆或 MCP。当前只在
+ClaudeCodeKernel 接入；其他内核和上下文来源隔离属于后续工作。
 
 ## 依赖插件的功能怎么办
 
