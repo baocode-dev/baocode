@@ -487,6 +487,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final backend? when backend.supported && !_ideWindow => ChatTerminals(
       backend,
       rootOf: () => (_agentThread ?? _workspace.current)?.project.path,
+      conversationOf: () => (_agentThread ?? _workspace.current)?.session,
       // A remote project's on its host.
       backendFor: (location) => ProjectHost.of(location).terminals(backend),
       // A workspace's in its first folder (its own is only its settings).
@@ -521,7 +522,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           onSave: () => _workspace.keepSidePanelView(_sidePanel.toJson()),
           settings: widget.settings?.files?.settings,
         )
-        ..pane = (() => _panesSidePanels ? _workspace.current?.session : null)
+        ..pane = (() => (_agentThread ?? _workspace.current)?.session)
         ..addListener(_sidePanelChanged);
 
   /// Whether agents side by side each have a side panel of their own,
@@ -529,7 +530,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// beside them all.
   bool get _panesSidePanels =>
       _agentThread == null && !_replacingChat && _workspace.grid.length > 1;
-  bool _sidePanelShown = false;
+  bool get _sidePanelShown => _sidePanel.isShown;
+  bool _lastSidePanelShown = false;
   late ChatLayout _layout = _sidePanel.layout;
 
   /// The sidebar at the window's right (see [ChatLayout]).
@@ -548,9 +550,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// docked sidebar, it stays and the sidebar gives way (see
   /// [_sidePanelLast]).
   void _sidePanelChanged() {
+    final shownNow = _sidePanel.isShown;
     final asked = _sidePanel.asks != _sidePanelAsks;
-    final gaveWay = _sidePanel.gaveWay();
-    if (_sidePanel.isShown == _sidePanelShown &&
+    final gaveWay = _sidePanel.givenWay;
+    if (shownNow == _lastSidePanelShown &&
         _sidePanel.layout == _layout &&
         !asked) {
       // Each pane's own, shown or hidden, and the window's given way to
@@ -566,11 +569,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (asked) {
       _sidePanelAsks = _sidePanel.asks;
       // Showing already, the sidebar gives way only to a narrower window.
-      final shown = _sidePanelShown && !_sidePanelHidden;
+      final shown = _lastSidePanelShown && !_sidePanelHidden;
       _sidePanelLast = true;
       if (!shown && _sidesClash) _docked = false;
     }
-    _sidePanelShown = _sidePanel.isShown;
+    _lastSidePanelShown = shownNow;
     if (sidebarDocked && !_sidebarDocked) {
       _sidebarGivingWay = true;
       _givingWayTimer?.cancel();
@@ -589,27 +592,23 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ? _sidePanel.hide()
       : _sidePanel.show();
 
-  /// Whether the side panel shows for [thread]: of agents side by side, its
-  /// pane's own; else the window's, the focused agent's.
-  bool _sidePanelShownFor(AgentThread thread) => _panesSidePanels
-      ? _sidePanel.shownIn(thread.session) &&
-            !_sidePanelHidden &&
-            !_sidePanel.gaveWay(thread.session)
-      : _sidePanelShown &&
-            !_sidePanelHidden &&
-            !_sidePanel.gaveWay() &&
-            (_agentThread != null || identical(thread, _workspace.current));
+  /// Whether the side panel shows for [thread]: each conversation's own
+  /// visibility, whether single-pane or side by side.
+  bool _sidePanelShownFor(AgentThread thread) =>
+      _sidePanel.shownIn(thread.session) &&
+      !_sidePanelHidden &&
+      !_sidePanel.gaveWay(thread.session) &&
+      (_panesSidePanels ||
+          _agentThread != null ||
+          identical(thread, _workspace.current));
 
-  /// [thread]'s pane's side panel: hidden where it is its agent's already,
-  /// else shown for it, focused first.
+  /// [thread]'s side panel: hidden where it is shown already, else shown
+  /// for it, focused first.
   void _toggleSidePanelOf(AgentThread thread) {
     if (_agentThread == null && !identical(thread, _workspace.current)) {
       _workspace.select(thread);
     }
-    if (_panesSidePanels) {
-      return _sidePanel.setShownIn(thread.session, !_sidePanelShownFor(thread));
-    }
-    _sidePanelShownFor(thread) ? _sidePanel.hide() : _sidePanel.show();
+    _sidePanel.setShownIn(thread.session, !_sidePanelShownFor(thread));
   }
 
   /// An agent dragged from the sidebar onto the conversations.
@@ -728,7 +727,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     ChannelGate.current?.addListener(_channelGateChanged);
     widget.settings?.files?.changes.addListener(_settingsFilesChanged);
     _settingsFilesChanged();
-    _sidePanelShown = _sidePanel.isShown;
+    _lastSidePanelShown = _sidePanel.isShown;
     _sidePanelAsks = _sidePanel.asks;
     _workspace.addListener(_restoreSidePanel);
     _restoreSidePanel();
@@ -745,6 +744,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       if (was == null || identical(was, thread.session)) continue;
       _chatSessions[thread] = thread.session;
       _sidePanel.carryOver(was, thread.session);
+      _terminals?.carryOver(was, thread.session);
       // A chat of the conversation before is not shown again: built anew.
       _chatKeys[thread] = GlobalKey();
       _ideChatWidgets.remove(thread);
@@ -1208,14 +1208,38 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     }
   }
 
-  /// [thread]'s project's panel: shown, its terminal focused; or hidden,
+  List<Object> _terminalConversationsFor(AgentThread thread) {
+    if (_agentThread != null || _workspace.grid.length <= 1) {
+      return [thread.session];
+    }
+    return [
+      for (final pane in _workspace.grid.panes)
+        if (pane.project.path == thread.project.path) pane.session,
+    ];
+  }
+
+  bool _terminalShownFor(AgentThread thread) {
+    final terminals = _terminals;
+    if (terminals == null) return false;
+    final root = thread.project.path;
+    return _terminalConversationsFor(thread)
+        .any((c) => terminals.shownFor(root, conversation: c));
+  }
+
+  /// [thread]'s panel: shown, its project's terminal focused; or hidden,
   /// the keyboard back in the chat if the terminal had it.
   void _toggleTerminalOf(AgentThread thread) {
     final terminals = _terminals;
     if (terminals == null) return;
     final root = thread.project.path;
-    if (!terminals.shownFor(root)) return terminals.show(root: root);
-    if (terminals.hide(root: root)) _focusCurrentChat();
+    if (!_terminalShownFor(thread)) {
+      return terminals.show(root: root, conversation: thread.session);
+    }
+    var hadFocus = false;
+    for (final c in _terminalConversationsFor(thread)) {
+      if (terminals.hide(root: root, conversation: c)) hadFocus = true;
+    }
+    if (hadFocus) _focusCurrentChat();
   }
 
   /// The focused agent's input, once its chat is built.
@@ -4190,6 +4214,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   Widget _withSidePanel(Widget child, {required bool showToggle}) =>
       AgentSidePanelArea(
         panel: _sidePanel,
+        conversation: (_agentThread ?? _workspace.current)?.session,
         bottom: Islands.belowHeight,
         // Customize, in place of the conversations, isn't one of theirs.
         hidden: _sidePanelHidden || _replacingChat,
@@ -4827,6 +4852,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         final terminals? => ChatTerminalArea(
           terminals: terminals,
           root: thread.project.path,
+          conversation: thread.session,
+          conversations: _terminalConversationsFor(thread),
           tasks: SessionTerminalTasks(thread.session),
           files: _projectFiles(thread).files,
           onOpenLink: _openTerminalLink,
@@ -5228,7 +5255,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 2),
             child: ChatTerminalToggle(
-              shown: terminals.shownFor(thread.project.path),
+              shown: _terminalShownFor(thread),
               onTap: () => _toggleTerminalOf(thread),
               size: 22,
             ),

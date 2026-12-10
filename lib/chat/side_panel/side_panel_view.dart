@@ -269,6 +269,26 @@ class _AgentSidePanelAreaState extends State<AgentSidePanelArea> {
   }
 
   @override
+  void didUpdateWidget(AgentSidePanelArea oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.conversation, widget.conversation)) {
+      if (_gaveWay) {
+        final panel = _panel;
+        final oldConversation = oldWidget.conversation;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          panel.setGaveWay(oldConversation, false);
+        });
+      }
+      _gaveWay = false;
+      _overlay = false;
+      _askedShort = false;
+      _short?.cancel();
+      _short = null;
+      _asksSeen = _asks;
+    }
+  }
+
+  @override
   void dispose() {
     if (_gaveWay) _tellGaveWay();
     _short?.cancel();
