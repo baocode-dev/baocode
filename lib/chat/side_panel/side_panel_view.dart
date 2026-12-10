@@ -539,6 +539,7 @@ class AgentSidePanelView extends StatelessWidget {
     this.workspaceName,
     this.roots = const [],
     this.repositories = const [],
+    this.onRescanRepositories,
     this.worktreesOf,
     this.onAddFolder,
     this.onRemoveFolder,
@@ -576,6 +577,8 @@ class AgentSidePanelView extends StatelessWidget {
   /// Control lists them): the changes page lists them to pick from, [git]
   /// then ignored.
   final List<(String root, IdeGitRepository git)> repositories;
+
+  final Future<void> Function()? onRescanRepositories;
 
   /// For the repository shown: where the agent works, and how to show
   /// another of its worktrees' changes (see [IdeGitWorktreeChoice]).
@@ -905,6 +908,7 @@ class AgentSidePanelView extends StatelessWidget {
         host: host,
         session: panel.scmOf(session, git),
         notifications: notifications,
+        onRescanRepositories: onRescanRepositories,
         background: AppColors.code,
         border: AppColors.partBorder,
         islands: true,
