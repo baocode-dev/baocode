@@ -927,6 +927,7 @@
   "usageContextWindow": "上下文窗口",
   "usageTokensSummary": "{used} / {total} token · {percent}%",
   "usageReservedForCompaction": "为压缩预留",
+  "usageCompactContext": "压缩上下文",
   "usagePromptCache": "提示缓存",
   "usageCacheLast": "最近一次请求：读取 {read} · 写入 {written} · 未缓存 {uncached}",
   "usageCacheOverall": "主对话 {percent}%",

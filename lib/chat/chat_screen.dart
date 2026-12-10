@@ -566,6 +566,9 @@ class _ChatScreenState extends State<ChatScreen>
     if (_contextPanelOpen) unawaited(_session.refreshUsage());
   }
 
+  /// Compacts the conversation: the CLI's `/compact`, sent as a message.
+  void _compact() => _session.send(const ComposerMessage(text: '/compact'));
+
   void _answer(InteractionAnswer answer) {
     _session.answer(answer);
     _composerKey.currentState?.focus();
@@ -1836,6 +1839,7 @@ class _ChatScreenState extends State<ChatScreen>
               usage: usage,
               stats: _session.stats,
               onClose: _toggleContextPanel,
+              onCompact: _session.canSend ? _compact : null,
               onRefreshUsage: () =>
                   unawaited(_session.refreshUsage(force: true)),
             ),
