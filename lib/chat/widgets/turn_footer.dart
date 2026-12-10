@@ -15,6 +15,7 @@ import 'agent_step.dart';
 import 'copy_button.dart';
 import 'hover_builder.dart';
 import 'message_time.dart';
+import 'reply_image.dart';
 import 'rolling_text.dart';
 import '../selection/chat_selection.dart';
 
@@ -120,7 +121,12 @@ class TurnFooter extends StatelessWidget {
               spacing: 2,
               children: [
                 if (answer case final answer?)
-                  CopyButton(text: answer, tooltip: l10n.turnCopy),
+                  CopyButton(
+                    text: answer,
+                    tooltip: l10n.turnCopy,
+                    onCopyAsImage: (buttonContext) =>
+                        copyMarkdownReplyAsImage(buttonContext, answer),
+                  ),
                 if (onRetry != null) _RetryButton(onTap: onRetry),
                 if (onFork != null) _ForkButton(onTap: onFork),
               ],
