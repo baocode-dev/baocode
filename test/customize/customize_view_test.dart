@@ -8,6 +8,7 @@ import 'package:bao_editor/monaco/flutter/editor_surface.dart';
 import 'package:bao_editor/monaco/flutter/editor_surface_controller.dart';
 
 import 'package:baocode/chat/chat_screen.dart';
+import 'package:baocode/chat/chat_width.dart';
 import 'package:baocode/chat/side_panel/side_panel_view.dart';
 import 'package:baocode/customize/customization_store.dart';
 import 'package:baocode/customize/customizations.dart';
@@ -15,7 +16,6 @@ import 'package:baocode/customize/customize_view.dart';
 import 'package:baocode/customize/mcp_probe.dart';
 import 'package:baocode/settings/pages/customize_page.dart';
 import 'package:baocode/ide/ide_code_editor.dart';
-import 'package:baocode/ide/ide_input.dart';
 import 'package:baocode/ide/ide_switch.dart';
 import 'package:baocode/kernel/extension_switches.dart';
 import 'package:baocode/ide/markdown/markdown_preview.dart';
@@ -24,6 +24,7 @@ import 'package:baocode/main.dart';
 import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/workspace/workspace.dart';
+import 'package:baocode/workspace/workspace_page_header.dart';
 
 /// Skills kept in memory, by file.
 class _MemoryStore implements CustomizationStore {
@@ -153,20 +154,30 @@ MarkdownEditor _markdown(WidgetTester tester) =>
     tester.widget<MarkdownEditor>(_inView(find.byType(MarkdownEditor)));
 
 void main() {
-  testWidgets('Customize lists the skills, in place of the chat', (
+  testWidgets('Plugins panel lists runtime plugins and skills in place of the chat', (
     tester,
   ) async {
     final store = _MemoryStore();
     final workspace = await _pumpApp(tester, store);
-    await tester.tap(_inSidebar(find.text('Skills')));
+    await tester.tap(_inSidebar(find.text('Plugins')));
     await tester.pumpAndSettle();
     expect(find.byType(CustomizeView), findsOneWidget);
     expect(find.byType(ChatScreen), findsNothing);
-    expect(_inView(find.text('pdf')), findsOneWidget);
-    expect(_inView(find.text('Reads PDF files')), findsOneWidget);
-    for (final chip in ['Plugins', 'MCPs', 'Skills', 'Subagents', 'Rules']) {
+    expect(_inView(find.text('Installed')), findsNothing);
+    for (final chip in [
+      'Plugins',
+      'Skills',
+      'MCPs',
+      'Subagents',
+      'Rules',
+    ]) {
       expect(_inView(find.text(chip)), findsOneWidget);
     }
+
+    await tester.tap(_inView(find.text('Skills')));
+    await tester.pumpAndSettle();
+    expect(_inView(find.text('pdf')), findsOneWidget);
+    expect(_inView(find.text('Reads PDF files')), findsOneWidget);
 
     // Searching keeps the ones that match.
     await tester.enterText(_inView(find.byType(TextField)), 'docx');
@@ -183,11 +194,11 @@ void main() {
     expect(workspace.selected.title, 'Rate limit per API key');
   }, variant: _mac);
 
-  testWidgets('Customize has no side panel rail, the agent\'s', (tester) async {
+  testWidgets('Plugins panel has no side panel rail, the agent\'s', (tester) async {
     await _pumpApp(tester, _MemoryStore());
     await tester.pumpAndSettle();
     expect(find.byType(SidePanelRail), findsOneWidget);
-    final customize = _inSidebar(find.text('Skills'));
+    final customize = _inSidebar(find.text('Plugins'));
     await tester.tap(customize);
     await tester.pumpAndSettle();
     expect(find.byType(CustomizeView), findsOneWidget);
@@ -214,7 +225,9 @@ void main() {
   ) async {
     final store = _MemoryStore();
     await _pumpApp(tester, store);
-    await tester.tap(_inSidebar(find.text('Skills')));
+    await tester.tap(_inSidebar(find.text('Plugins')));
+    await tester.pumpAndSettle();
+    await tester.tap(_inView(find.text('Skills')));
     await tester.pumpAndSettle();
 
     await tester.tap(_inView(find.text('pdf')));
@@ -223,31 +236,44 @@ void main() {
     final preview = _inView(find.byType(IdeMarkdownPreview));
     expect(preview, findsOneWidget);
     expect(_inView(find.byType(IdeCodeEditor)), findsNothing);
-    // Its actions flush right, not halfway (#149); the preview on the
-    // page's edge, its scroll bar there; Save only once there is something
-    // to save.
-    final edge = tester.getTopRight(find.byType(CustomizeView)).dx;
+    // Header actions respect ChatWidth.current while the preview stays flush
+    // on the page's right edge so its scroll bar stays on the card edge; Save
+    // only once there is something to save.
+    final viewRect = tester.getRect(find.byType(CustomizeView));
+    final edge = viewRect.right;
+    final expectedSide = WorkspacePageMetrics.sideInset(
+      viewRect.width,
+      ChatWidth.current.value,
+    );
     expect(tester.getTopRight(preview).dx, edge);
     expect(
       tester.getTopRight(_inView(find.byIcon(Icons.more_horiz_rounded))).dx,
-      moreOrLessEquals(edge - 24, epsilon: 8),
+      moreOrLessEquals(edge - expectedSide, epsilon: 8),
     );
-    expect(_inView(find.text('Save')), findsNothing);
-    expect(_markdown(tester).controller.text, contains('Body'));
-    // Its front matter a form: a value edited in its field, written back
-    // as Enter ends it.
-    final fields = _inView(find.byType(IdeInputBox));
-    expect(fields, findsNWidgets(2));
-    await tester.enterText(
-      find.descendant(of: fields.at(1), matching: find.byType(TextField)),
-      'Reads PDFs: all of them\n',
-    );
+    // Changing ChatWidth.current widens the detail header live.
+    final previousWidth = ChatWidth.current.value;
+    addTearDown(() => ChatWidth.current.value = previousWidth);
+    ChatWidth.current.value = double.infinity;
     await tester.pump();
     expect(
-      _markdown(tester).controller.text,
-      contains('description: "Reads PDFs: all of them"\n'),
+      tester.getTopRight(_inView(find.byIcon(Icons.more_horiz_rounded))).dx,
+      moreOrLessEquals(edge - WorkspacePageMetrics.minInset, epsilon: 8),
     );
-    expect(_inView(find.text('Unsaved changes')), findsOneWidget);
+    ChatWidth.current.value = previousWidth;
+    await tester.pump();
+    expect(_inView(find.text('Save')), findsNothing);
+    expect(_markdown(tester).controller.text, contains('Body'));
+    // Front matter is hidden in preview mode while remaining intact in source.
+    expect(
+      _inView(
+        find.textContaining('description: Reads PDF files', findRichText: true),
+      ),
+      findsNothing,
+    );
+    expect(
+      _markdown(tester).controller.text,
+      contains('description: Reads PDF files'),
+    );
     // Edited there: unsaved, then saved with ⌘S.
     await tester.tap(_inView(find.byType(MarkdownEditor)));
     await tester.pump();
@@ -263,7 +289,7 @@ void main() {
     expect(store.files['/c/skills/pdf/SKILL.md'], endsWith('\nMore'));
 
     // Its source: the IDE's editor, the same text.
-    await tester.tap(_inView(find.text('Markdown')));
+    await tester.tap(_inView(find.bySemanticsLabel('Markdown')));
     await tester.pumpAndSettle();
     expect(_inView(find.byType(IdeMarkdownPreview)), findsNothing);
     expect(_inView(find.byType(IdeCodeEditor)), findsOneWidget);
@@ -330,7 +356,7 @@ void main() {
       'not there yet is made when saved', (tester) async {
     final store = _MemoryStore();
     await _pumpApp(tester, store);
-    await tester.tap(_inSidebar(find.text('Skills')));
+    await tester.tap(_inSidebar(find.text('Plugins')));
     await tester.pumpAndSettle();
 
     await tester.tap(_inView(find.text('MCPs')));
@@ -339,7 +365,7 @@ void main() {
 
     await tester.tap(_inView(find.text('Plugins')));
     await tester.pumpAndSettle();
-    expect(_inView(find.textContaining('/plugin')), findsOneWidget);
+    expect(_inView(find.textContaining('No runtime plugins')), findsOneWidget);
 
     await tester.tap(_inView(find.text('Hooks')));
     await tester.pumpAndSettle();
@@ -395,7 +421,7 @@ void main() {
             );
     };
     await _pumpApp(tester, store);
-    await tester.tap(_inSidebar(find.text('Skills')));
+    await tester.tap(_inSidebar(find.text('Plugins')));
     await tester.pumpAndSettle();
     await tester.tap(_inView(find.text('MCPs')));
     await tester.pump();
@@ -483,6 +509,10 @@ void main() {
     );
     bool on(String label) => tester.widget<IdeSwitch>(switchOf(label)).value;
 
+    // Switch to Skills to toggle a skill.
+    await tester.tap(find.text('Skills'));
+    await tester.pumpAndSettle();
+
     // All on to start.
     expect(on('pdf'), isTrue);
     await tester.tap(switchOf('pdf'));
@@ -522,6 +552,8 @@ void main() {
     // The same view as Customize beside the chat, its own title bar off.
     expect(find.byType(CustomizeView), findsOneWidget);
     expect(find.text('Close Customize'), findsNothing);
+    await tester.tap(find.text('Skills'));
+    await tester.pumpAndSettle();
     expect(find.text('pdf'), findsOneWidget);
 
     await tester.tap(find.text('pdf'));

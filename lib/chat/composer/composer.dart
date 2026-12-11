@@ -17,6 +17,7 @@ import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
 import '../../remote/remote_location.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/thickness_border.dart';
 import '../../theme/workbench_theme.dart' show WorkbenchColors, themeColors;
 import '../chat_keys.dart';
 import '../chat_models.dart';
@@ -1858,19 +1859,23 @@ class ChatComposerState extends State<ChatComposer>
   }
 
   Widget _buildBox({required bool focused}) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       onTap: _focusNode.requestFocus,
       child: AnimatedContainer(
         key: _boxKey,
         duration: const Duration(milliseconds: 150),
-        decoration: BoxDecoration(
+        decoration: ThicknessBorderDecoration.fromSurface(
           // The agents window's chat input, editing a sent message too:
-          // the color of every bubble, and their line; typed into, the line
-          // turns a little towards the accent.
+          // the color of every bubble, with a 4-stop vertical thickness edge;
+          // typed into, the edge turns a little towards the accent.
           color: AppColors.bubbleFill,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppColors.bubbleBorder(focused: focused)),
+          borderRadius: 12,
+          isDark: isDark,
+          emphasized: focused,
+          tint: focused ? AppColors.accent : null,
+          tintStrength: 0.18,
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,

@@ -1,0 +1,55 @@
+{
+  "id": "antigravity-acp",
+  "name": "Antigravity",
+  "version": "0.1.0",
+  "description": "接入 Antigravity CLI (agy) 智能体内核，支持本地与 SSH 远端工作区。",
+  "icon": "sparkle",
+  "main": "index.ts",
+  "contributes": {
+    "kernels": ["antigravity-acp"]
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "executable": {
+        "type": "string",
+        "title": "CLI 可执行文件",
+        "description": "指定目标主机上的 antigravity / agy 命令名或绝对路径（留空自动探测）。"
+      },
+      "geminiDir": {
+        "type": "string",
+        "title": "状态隔离目录 (--gemini-dir)",
+        "description": "可选的目标主机独立状态目录路径。"
+      },
+      "extraArgs": {
+        "type": "array",
+        "title": "附加启动参数",
+        "items": { "type": "string" },
+        "description": "追加到 acp 子命令后的额外命令行参数（逗号分隔）。"
+      },
+      "disableTelemetry": {
+        "type": "boolean",
+        "title": "禁用遥测上报",
+        "default": true,
+        "description": "启动 Antigravity ACP 时传入 --disable-telemetry。"
+      },
+      "cancelGraceMs": {
+        "type": "number",
+        "title": "中断宽限时间 (ms)",
+        "default": 15000,
+        "description": "发出取消信号后等待进程优雅退出的毫秒数。"
+      },
+      "approvesAll": {
+        "type": "boolean",
+        "title": "自动批准所有权限",
+        "default": false,
+        "description": "跳过弹窗询问，自动放行工具权限与交互请求。"
+      }
+    }
+  },
+  "defaultConfig": {
+    "disableTelemetry": true,
+    "cancelGraceMs": 15000,
+    "approvesAll": false
+  }
+}

@@ -6242,7 +6242,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidebarSearch => '搜索';
 
   @override
-  String get sidebarCustomize => '技能';
+  String get sidebarCustomize => '插件';
 
   @override
   String get sidebarOpenProject => '打开项目';
@@ -6301,13 +6301,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get paletteHintChangeFilter => '切换筛选';
 
   @override
-  String get customizeTitle => '自定义';
+  String get customizeTitle => '插件';
 
   @override
   String get customizeSearchPlaceholder => '搜索插件、技能、MCP…';
 
   @override
-  String get customizeKindPlugins => '插件';
+  String get customizeKindPlugins => '已安装';
 
   @override
   String get customizeKindMcps => 'MCP';
@@ -6340,7 +6340,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get customizeScopeLocal => '本地';
 
   @override
-  String get customizeScopePlugin => '已安装';
+  String get customizeScopePlugin => '核心与运行时';
 
   @override
   String get customizeUserOnly => '仅用户';
@@ -6355,7 +6355,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get customizeNoMatches => '无匹配项';
 
   @override
-  String get customizeUnsupported => '自定义 Claude Code 需要桌面版应用。';
+  String get customizeUnsupported => '插件管理需要桌面版应用。';
 
   @override
   String get customizeSave => '保存';
@@ -6373,7 +6373,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get customizeEdit => '编辑';
 
   @override
-  String get customizeReadOnly => '只读：此文件由 Claude Code 自行维护。';
+  String get customizeReadOnly => '只读：此文件由系统自动维护。';
 
   @override
   String get customizeEnabled => '已启用';
@@ -6383,13 +6383,13 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get customizeLinkUnreachable =>
-      '未加载：这是个系统无法打开的链接。请把技能装成真实文件夹，或重新创建链接。';
+      '未加载：这是个系统无法打开的链接。请把插件装成真实文件夹，或重新创建链接。';
 
   @override
   String get customizeBack => '返回';
 
   @override
-  String get customizeClose => '关闭自定义';
+  String get customizeClose => '关闭插件';
 
   @override
   String customizeDeleteTitle(String name) {
@@ -6450,7 +6450,158 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get customizeEmptyPlugins => '还没有安装插件。在 Claude Code 里用 /plugin 安装。';
+  String get customizeEmptyPlugins => '未检测到运行时插件。桌面版默认内置核心插件，也可从本地文件夹安装。';
+
+  @override
+  String get pluginsTabOfficial => '官方仓库';
+
+  @override
+  String get pluginsHostRunning => '宿主运行中';
+
+  @override
+  String get pluginsHostIdle => '按需休眠';
+
+  @override
+  String get pluginsHostStarting => '正在启动…';
+
+  @override
+  String get pluginsHostReloading => '正在重载…';
+
+  @override
+  String get pluginsHostError => '宿主异常';
+
+  @override
+  String get pluginsReload => '重载';
+
+  @override
+  String get pluginsInstallLocal => '安装本地目录…';
+
+  @override
+  String get pluginsOpenFolder => '打开插件目录';
+
+  @override
+  String get pluginsBadgeBuiltin => 'BaoCode 内置';
+
+  @override
+  String get pluginsBadgeInstalled => '本地安装';
+
+  @override
+  String get pluginsBadgeOverriding => '已覆盖内置';
+
+  @override
+  String get pluginsBadgeKernel => '内核';
+
+  @override
+  String get pluginsBadgeModel => '模型';
+
+  @override
+  String get pluginsBadgeInterceptor => '拦截器';
+
+  @override
+  String get pluginsBadgeSkill => '技能';
+
+  @override
+  String get pluginsConfigure => '配置';
+
+  @override
+  String get pluginsViewManifest => '清单';
+
+  @override
+  String get pluginsTabConfig => '参数配置';
+
+  @override
+  String get pluginsResetDefaults => '恢复默认';
+
+  @override
+  String get pluginsUninstall => '卸载';
+
+  @override
+  String get pluginsRestoreBuiltin => '恢复内置版本';
+
+  @override
+  String pluginsUninstallTitle(String name) {
+    return '卸载 $name？';
+  }
+
+  @override
+  String pluginsUninstallMessage(String path) {
+    return '将从用户插件目录移除 $path。';
+  }
+
+  @override
+  String pluginsRestoreBuiltinMessage(String path) {
+    return '将移除本地覆盖目录 $path，并恢复为程序内置版本。';
+  }
+
+  @override
+  String get pluginsNoConfigFields => '该插件没有可配置的参数。';
+
+  @override
+  String get pluginsConfigModified => '已修改';
+
+  @override
+  String get pluginsConfigApply => '应用';
+
+  @override
+  String get pluginsConfigArrayHint => '多个参数以英文逗号分隔';
+
+  @override
+  String get pluginsInstallInvalidFolder =>
+      '所选目录未找到 plugin.json 或 SKILL.md，请选择单个插件或技能根目录。';
+
+  @override
+  String get pluginsOfficialTitle => 'BaoCode 官方插件仓库';
+
+  @override
+  String get pluginsOfficialPendingBody =>
+      '官方维护的内核、模型与技能插件公开仓库正在建设中。核心智能体内核已随程序内置；现阶段可直接从本地目录安装插件或技能，或在仓库上线后接入索引地址。';
+
+  @override
+  String pluginsOfficialConnectedBody(String source) {
+    return '当前已接入仓库源：$source';
+  }
+
+  @override
+  String get pluginsRegistryConfigure => '配置仓库源…';
+
+  @override
+  String get pluginsRegistryDialogTitle => '官方插件仓库索引源';
+
+  @override
+  String get pluginsRegistryHint => 'https://.../registry.json 或本地仓库目录路径';
+
+  @override
+  String get pluginsRegistryClear => '清空';
+
+  @override
+  String get pluginsOfficialSectionBundled => 'BaoCode 官方';
+
+  @override
+  String get pluginsOfficialSectionCatalog => '官方仓库目录';
+
+  @override
+  String get pluginsStatusBundled => '已内置';
+
+  @override
+  String get pluginsStatusInstalled => '已安装';
+
+  @override
+  String get pluginsActionInstall => '安装';
+
+  @override
+  String get pluginsActionUpdate => '更新';
+
+  @override
+  String get pluginsInstalling => '安装中…';
+
+  @override
+  String get pluginsSectionUserSkills => '用户插件 · 技能';
+
+  @override
+  String get pluginsSectionProjectSkills => '项目插件 · 技能';
+
+  @override
+  String get pluginsSectionSyncedSkills => '同步插件 · 技能';
 
   @override
   String get customizeEmptyMemory =>
@@ -9435,10 +9586,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get builtinCoreCopiedDefault => '已复制';
 
   @override
-  String get settingsSectionCustomize => '自定义';
+  String get settingsSectionCustomize => '插件';
 
   @override
-  String get settingsCustomizeKeywords => '技能 子智能体 规则 命令 记忆 钩子 插件 mcp';
+  String get settingsCustomizeKeywords => '插件 技能 内核 子智能体 规则 命令 记忆 钩子 官方仓库 mcp';
 
   @override
   String get stashTitle => 'Stash';
@@ -14483,4 +14634,30 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get generalSettingsAutoGuessEncodingDescription =>
       '打开非 UTF-8 文件时自动推测其字符集编码（如 GBK、Shift JIS、Big5 等）。';
+
+  @override
+  String get remoteFilterConfig => 'Config';
+
+  @override
+  String remoteGitHostsCollapsed(int count) {
+    return '$count 个 Git 主机已折叠';
+  }
+
+  @override
+  String get remoteSourceConfig => '来自 ~/.ssh/config';
+
+  @override
+  String get remoteSourceWsl => 'WSL 子系统';
+
+  @override
+  String get remoteConfigManagedHint => '连接地址与登录凭据由 ~/.ssh/config 管理。';
+
+  @override
+  String get remoteWslHint => '直接连接本机 WSL 发行版，无需 SSH 凭据。';
+
+  @override
+  String get remoteOpenSshConfig => '打开 ~/.ssh/config';
+
+  @override
+  String get remoteDialogShortcutHint => '↑↓ 切换 · ↵ 连接';
 }

@@ -14,6 +14,7 @@ import '../ide_button.dart';
 import '../ide_dialog.dart';
 import '../ide_hover.dart';
 import '../ide_list.dart';
+import '../ide_modal.dart';
 import '../ide_notifications.dart';
 import 'git_repository.dart';
 
@@ -21,13 +22,10 @@ Future<void> showIdeGitRemotesDialog(
   BuildContext context, {
   required IdeGitRepository git,
   required IdeNotifications notifications,
-}) => showGeneralDialog<void>(
-  context: context,
-  barrierDismissible: true,
-  barrierLabel: context.l10n.commonDismiss,
-  barrierColor: const Color(0x80000000),
-  transitionDuration: Duration.zero,
-  pageBuilder: (context, _, _) =>
+}) => showIdeModal<void>(
+  context,
+  alignment: const Alignment(0, -0.4),
+  builder: (context) =>
       IdeGitRemotesDialog(git: git, notifications: notifications),
 );
 
@@ -144,157 +142,123 @@ class _IdeGitRemotesDialogState extends State<IdeGitRemotesDialog> {
       },
       child: Focus(
         autofocus: true,
-        child: Align(
+        child: IdeModal(
+          width: math.min(620.0, size.width * .9),
+          height: math.min(360.0, size.height * .8),
           alignment: const Alignment(0, -0.4),
-          child: Material(
-            type: MaterialType.transparency,
-            child: Container(
-              width: math.min(620.0, size.width * .9),
-              height: math.min(360.0, size.height * .8),
-              decoration: BoxDecoration(
-                color: colors['editorWidget.background'],
-                border: Border.all(color: border),
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x26000000), blurRadius: 20),
-                ],
-              ),
-              child: DefaultTextStyle(
-                style: TextStyle(
-                  fontSize: 13,
-                  color: colors['editorWidget.foreground'],
-                ),
-                child: FutureBuilder<Map<String, String>>(
-                  future: _remotes,
-                  builder: (context, snapshot) {
-                    final remotes = snapshot.data ?? const {};
-                    final selected = remotes.containsKey(_selected)
-                        ? _selected
-                        : null;
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+          title: l10n.gitRemotesTitle,
+          handleEscape: false,
+          autofocusScope: false,
+          actions: [
+            IdeButton(
+              label: l10n.commonClose,
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+          ],
+          child: DefaultTextStyle(
+            style: TextStyle(
+              fontSize: 13,
+              color: colors['editorWidget.foreground'],
+            ),
+            child: FutureBuilder<Map<String, String>>(
+              future: _remotes,
+              builder: (context, snapshot) {
+                final remotes = snapshot.data ?? const {};
+                final selected = remotes.containsKey(_selected)
+                    ? _selected
+                    : null;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
                       children: [
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  l10n.gitRemotesTitle,
-                                  style: const TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                              IdeActionButton(
-                                icon: Codicons.close,
-                                tooltip: l10n.dialogCloseDialog,
-                                onPressed: () => Navigator.of(context).pop(),
-                              ),
-                            ],
-                          ),
+                        IdeActionButton(
+                          icon: Codicons.add,
+                          tooltip: l10n.gitRemoteAdd,
+                          onPressed: () => unawaited(_add()),
                         ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          child: Row(
-                            children: [
-                              IdeActionButton(
-                                icon: Codicons.add,
-                                tooltip: l10n.gitRemoteAdd,
-                                onPressed: () => unawaited(_add()),
-                              ),
-                              IdeActionButton(
-                                icon: Codicons.edit,
-                                tooltip: l10n.gitRemoteEdit,
-                                onPressed: selected == null
-                                    ? null
-                                    : () => unawaited(
-                                        _edit(selected, remotes[selected]!),
-                                      ),
-                              ),
-                              IdeActionButton(
-                                icon: Codicons.remove,
-                                tooltip: l10n.gitRemoteRemove,
-                                onPressed: selected == null
-                                    ? null
-                                    : () => unawaited(_remove(selected)),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Container(height: 1, color: border),
-                        Expanded(
-                          child: remotes.isEmpty
-                              ? Center(
-                                  child: Text(
-                                    l10n.gitRemotesNone,
-                                    style: TextStyle(
-                                      color: IdeListColors.description,
-                                    ),
-                                  ),
-                                )
-                              : ListView(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 4,
-                                  ),
-                                  children: [
-                                    for (final MapEntry(key: name, value: url)
-                                        in remotes.entries)
-                                      IdeListRow(
-                                        key: ValueKey('remote:$name'),
-                                        selected: name == selected,
-                                        onTap: () =>
-                                            setState(() => _selected = name),
-                                        onDoubleTap: () =>
-                                            unawaited(_edit(name, url)),
-                                        builder: (context, hovered) => Row(
-                                          children: [
-                                            const SizedBox(width: 12),
-                                            SizedBox(
-                                              width: 120,
-                                              child: Text(
-                                                name,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                            ),
-                                            Expanded(
-                                              child: Text(
-                                                url,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  color:
-                                                      IdeListColors.description,
-                                                ),
-                                              ),
-                                            ),
-                                            const SizedBox(width: 12),
-                                          ],
-                                        ),
-                                      ),
-                                  ],
+                        IdeActionButton(
+                          icon: Codicons.edit,
+                          tooltip: l10n.gitRemoteEdit,
+                          onPressed: selected == null
+                              ? null
+                              : () => unawaited(
+                                  _edit(selected, remotes[selected]!),
                                 ),
                         ),
-                        Container(height: 1, color: border),
-                        Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.end,
-                            children: [
-                              IdeButton(
-                                label: l10n.commonClose,
-                                onPressed: () => Navigator.of(context).pop(),
-                              ),
-                            ],
-                          ),
+                        IdeActionButton(
+                          icon: Codicons.remove,
+                          tooltip: l10n.gitRemoteRemove,
+                          onPressed: selected == null
+                              ? null
+                              : () => unawaited(_remove(selected)),
                         ),
                       ],
-                    );
-                  },
-                ),
-              ),
+                    ),
+                    const SizedBox(height: 6),
+                    Expanded(
+                      child: Container(
+                        decoration: BoxDecoration(
+                          border: Border.all(color: border),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: remotes.isEmpty
+                            ? Center(
+                                child: Text(
+                                  l10n.gitRemotesNone,
+                                  style: TextStyle(
+                                    color: IdeListColors.description,
+                                  ),
+                                ),
+                              )
+                            : ListView(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 4,
+                                ),
+                                children: [
+                                  for (final MapEntry(key: name, value: url)
+                                      in remotes.entries)
+                                    IdeListRow(
+                                      key: ValueKey('remote:$name'),
+                                      selected: name == selected,
+                                      onTap: () =>
+                                          setState(() => _selected = name),
+                                      onDoubleTap: () =>
+                                          unawaited(_edit(name, url)),
+                                      builder: (context, hovered) => Row(
+                                        children: [
+                                          const SizedBox(width: 12),
+                                          SizedBox(
+                                            width: 120,
+                                            child: Text(
+                                              name,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                          Expanded(
+                                            child: Text(
+                                              url,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                color:
+                                                    IdeListColors.description,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 12),
+                                        ],
+                                      ),
+                                    ),
+                                ],
+                              ),
+                      ),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
         ),

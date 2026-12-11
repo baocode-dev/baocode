@@ -30,6 +30,7 @@ workspace:
   - packages/bao_iroh
   - packages/bao_link
   - packages/bao_markdown
+  - packages/bao_plugin_host
   - packages/bao_pty
   - packages/bao_remote
   - packages/bao_sampler
@@ -50,6 +51,8 @@ dependencies:
     path: packages/bao_editor
   bao_link:
     path: packages/bao_link
+  bao_plugin_host:
+    path: packages/bao_plugin_host
   bao_pty:
     path: packages/bao_pty
   bao_remote:

@@ -5,10 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../base/smooth_scroll.dart';
+import '../../ide/ide_modal.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
-import '../../theme/workbench_theme.dart' show themeColors;
 import '../side_panel/file_open.dart';
 import 'code_citation.dart' show CodeBlockIconButton;
 
@@ -36,13 +36,9 @@ Future<void> showTextDialog(
   BuildContext context, {
   required String title,
   required String text,
-}) => showGeneralDialog<void>(
-  context: context,
-  barrierDismissible: true,
-  barrierLabel: context.l10n.commonDismiss,
-  barrierColor: const Color(0x80000000),
-  transitionDuration: Duration.zero,
-  pageBuilder: (context, _, _) => TextPreview(title: title, text: text),
+}) => showIdeModal<void>(
+  context,
+  builder: (context) => TextPreview(title: title, text: text),
 );
 
 class TextPreview extends StatefulWidget {
@@ -89,106 +85,54 @@ class _TextPreviewState extends State<TextPreview> {
         .copyWith(color: AppColors.text, height: 1.5);
     final numbers = style.copyWith(color: AppColors.textFaint);
     final gutter = '${_lines.length}'.length * 8.0 + 16;
-    return Center(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: math.min(880, size.width - 80),
-          maxHeight: math.max(160, size.height * 0.8),
-        ),
-        child: Container(
-          decoration: BoxDecoration(
-            color: themeColors['editorWidget.background'],
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: themeColors['editorWidget.border']),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Material(
-            type: MaterialType.transparency,
-            child: Focus(
-              autofocus: true,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+    return IdeModal(
+      maxWidth: math.min(880, size.width - 80),
+      maxHeight: math.max(160, size.height * 0.8),
+      alignment: Alignment.center,
+      title: widget.title,
+      headerTrailing: CodeBlockIconButton(
+        icon: _copied ? Codicons.check : Codicons.copy,
+        tooltip: l10n.commonCopy,
+        onTap: _copy,
+      ),
+      bodyPadding: EdgeInsets.zero,
+      child: SelectionArea(
+        child: Scrollbar(
+          controller: _scroll,
+          child: ListView.builder(
+            controller: _scroll,
+            // As tall as a few lines; more fill the room it
+            // has, built as they scroll into view.
+            shrinkWrap: _lines.length <= 60,
+            padding: const EdgeInsets.fromLTRB(0, 6, 16, 14),
+            itemCount: _lines.length,
+            itemBuilder: (context, i) {
+              final line = _lines[i];
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            widget.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: AppColors.textPrimary,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        CodeBlockIconButton(
-                          icon: _copied ? Codicons.check : Codicons.copy,
-                          tooltip: l10n.commonCopy,
-                          onTap: _copy,
-                        ),
-                        const SizedBox(width: 2),
-                        CodeBlockIconButton(
-                          icon: Codicons.close,
-                          tooltip: l10n.commonClose,
-                          onTap: () => Navigator.of(context).pop(),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Container(
-                    height: 1,
-                    color: themeColors['editorWidget.border'],
-                  ),
-                  Flexible(
-                    child: SelectionArea(
-                      child: Scrollbar(
-                        controller: _scroll,
-                        child: ListView.builder(
-                          controller: _scroll,
-                          // As tall as a few lines; more fill the room it
-                          // has, built as they scroll into view.
-                          shrinkWrap: _lines.length <= 60,
-                          padding: const EdgeInsets.fromLTRB(0, 10, 16, 12),
-                          itemCount: _lines.length,
-                          itemBuilder: (context, i) {
-                            final line = _lines[i];
-                            return Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                SelectionContainer.disabled(
-                                  child: SizedBox(
-                                    width: gutter,
-                                    child: Text(
-                                      '${i + 1}',
-                                      textAlign: TextAlign.right,
-                                      style: numbers,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 14),
-                                Expanded(
-                                  child: Text(
-                                    line.length > _lineLength
-                                        ? '${line.substring(0, _lineLength)}…'
-                                        : line,
-                                    style: style,
-                                  ),
-                                ),
-                              ],
-                            );
-                          },
-                        ),
+                  SelectionContainer.disabled(
+                    child: SizedBox(
+                      width: gutter,
+                      child: Text(
+                        '${i + 1}',
+                        textAlign: TextAlign.right,
+                        style: numbers,
                       ),
                     ),
                   ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Text(
+                      line.length > _lineLength
+                          ? '${line.substring(0, _lineLength)}…'
+                          : line,
+                      style: style,
+                    ),
+                  ),
                 ],
-              ),
-            ),
+              );
+            },
           ),
         ),
       ),

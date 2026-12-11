@@ -15,7 +15,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../../ide/ide_button.dart';
-import '../../ide/ide_hover.dart';
+import '../../ide/ide_modal.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
@@ -62,13 +62,10 @@ Future<InstalledExtension?> showVsixInstallSheet(
   String path, {
   required ExtensionManagementBackend backend,
   String? locale,
-}) => showGeneralDialog<InstalledExtension>(
-  context: context,
-  barrierDismissible: true,
-  barrierLabel: context.l10n.commonDismiss,
-  barrierColor: const Color(0x80000000),
-  transitionDuration: Duration.zero,
-  pageBuilder: (context, _, _) => Align(
+}) => showIdeModal<InstalledExtension>(
+  context,
+  alignment: const Alignment(0, -0.6),
+  builder: (context) => Align(
     alignment: const Alignment(0, -0.6),
     child: VsixInstallSheet(
       path: path,
@@ -151,8 +148,6 @@ class _VsixInstallSheetState extends State<VsixInstallSheet> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final colors = themeColors;
-    final border = colors.get('widget.border');
     final width = math.max(
       480.0,
       math.min(600.0, MediaQuery.sizeOf(context).width * .9),
@@ -164,110 +159,56 @@ class _VsixInstallSheetState extends State<VsixInstallSheet> {
       },
       child: Focus(
         autofocus: true,
-        child: Material(
-          type: MaterialType.transparency,
-          child: Container(
-            width: width,
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: colors['editorWidget.background'],
-              border: border == null ? null : Border.all(color: border),
-              borderRadius: BorderRadius.circular(12),
-              boxShadow: const [
-                BoxShadow(color: Color(0x26000000), blurRadius: 20),
+        child: FutureBuilder<_Preview>(
+          future: _preview,
+          builder: (context, snapshot) {
+            final preview = snapshot.data;
+            return IdeModal(
+              width: width,
+              alignment: const Alignment(0, -0.35),
+              title: l10n.extsVsixTitle,
+              onClose: () => widget.onClose(null),
+              handleEscape: false,
+              autofocusScope: false,
+              actions: [
+                IdeButton(
+                  label: l10n.commonCancel,
+                  secondary: true,
+                  onPressed: () => widget.onClose(null),
+                ),
+                IdeButton(
+                  label: l10n.extInstall,
+                  spinning: _installing,
+                  onPressed:
+                      preview == null ||
+                          _installing ||
+                          !preview.installable(
+                            widget.platform ?? ExtensionTargetPlatform.current,
+                          )
+                      ? null
+                      : () => unawaited(_install(preview)),
+                ),
               ],
-            ),
-            child: FutureBuilder<_Preview>(
-              future: _preview,
-              builder: (context, snapshot) {
-                final preview = snapshot.data;
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    SizedBox(
-                      height: 24,
-                      child: Row(
-                        children: [
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
-                              l10n.extsVsixTitle,
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: colors['editorWidget.foreground'],
-                              ),
-                            ),
-                          ),
-                          IdeActionButton(
-                            icon: Codicons.close,
-                            tooltip: l10n.dialogCloseDialog,
-                            onPressed: () => widget.onClose(null),
-                          ),
-                        ],
+              child: snapshot.hasError
+                  ? _problem(
+                      l10n.extsVsixInvalid(
+                        p.basename(widget.path),
+                        _errorText(snapshot.error!),
                       ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-                      child: snapshot.hasError
-                          ? _problem(
-                              l10n.extsVsixInvalid(
-                                p.basename(widget.path),
-                                _errorText(snapshot.error!),
-                              ),
-                            )
-                          : preview == null
-                          ? const SizedBox(
-                              height: 80,
-                              child: Center(
-                                child: SizedBox.square(
-                                  dimension: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                ),
-                              ),
-                            )
-                          : _content(context, preview),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.only(top: 16),
-                      child: Wrap(
-                        alignment: WrapAlignment.end,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.all(4),
-                            child: IdeButton(
-                              label: l10n.extInstall,
-                              spinning: _installing,
-                              onPressed:
-                                  preview == null ||
-                                      _installing ||
-                                      !preview.installable(
-                                        widget.platform ??
-                                            ExtensionTargetPlatform.current,
-                                      )
-                                  ? null
-                                  : () => unawaited(_install(preview)),
-                            ),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.all(4),
-                            child: IdeButton(
-                              label: l10n.commonCancel,
-                              secondary: true,
-                              onPressed: () => widget.onClose(null),
-                            ),
-                          ),
-                        ],
+                    )
+                  : preview == null
+                  ? const SizedBox(
+                      height: 80,
+                      child: Center(
+                        child: SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
                       ),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ),
+                    )
+                  : _content(context, preview),
+            );
+          },
         ),
       ),
     );

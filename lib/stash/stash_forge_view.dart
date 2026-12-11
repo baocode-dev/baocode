@@ -12,6 +12,7 @@ import '../ide/ide_button.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_input.dart';
 import '../ide/ide_menu.dart';
+import '../ide/ide_modal.dart';
 import '../ide/ide_spinning.dart';
 import '../l10n/l10n.dart';
 import '../settings/pages/model_dialogs.dart'
@@ -791,15 +792,11 @@ Future<bool> showStashWriteDialog(
   bool duplicate = false,
   String draft = '',
 }) async =>
-    await showGeneralDialog<bool>(
-      context: context,
-      // Closed by its buttons, Escape or the close button: a click beside it
-      // would lose what was typed.
+    await showIdeModal<bool>(
+      context,
       barrierDismissible: false,
-      barrierLabel: context.l10n.commonDismiss,
-      barrierColor: const Color(0x80000000),
-      transitionDuration: Duration.zero,
-      pageBuilder: (context, _, _) => StashWriteDialog(
+      alignment: const Alignment(0, -0.5),
+      builder: (context) => StashWriteDialog(
         forge: forge,
         note: note,
         link: link,
@@ -1036,13 +1033,11 @@ Future<List<StashNote>?> showStashImportDialog(
   BuildContext context, {
   required StashForge forge,
   String? project,
-}) => showGeneralDialog<List<StashNote>>(
-  context: context,
+}) => showIdeModal<List<StashNote>>(
+  context,
   barrierDismissible: false,
-  barrierLabel: context.l10n.commonDismiss,
-  barrierColor: const Color(0x80000000),
-  transitionDuration: Duration.zero,
-  pageBuilder: (dialogContext, _, _) => StashImportDialog(
+  alignment: const Alignment(0, -0.5),
+  builder: (dialogContext) => StashImportDialog(
     forge: forge,
     project: project,
     opener: accountsOpener(context),

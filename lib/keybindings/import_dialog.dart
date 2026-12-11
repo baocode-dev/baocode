@@ -24,7 +24,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../ide/ide_button.dart';
-import '../ide/ide_hover.dart';
+import '../ide/ide_modal.dart';
 import '../ide/ide_quick_input.dart' show IdeKeycap;
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
@@ -55,13 +55,10 @@ Future<void> showKeybindingsImportDialog(
   required ImportKeybindings importKeybindings,
   required ImportKeymap importKeymap,
   required SelectKeymap selectKeymap,
-}) => showGeneralDialog<void>(
-  context: context,
-  barrierDismissible: true,
-  barrierLabel: context.l10n.commonDismiss,
-  barrierColor: const Color(0x80000000),
-  transitionDuration: Duration.zero,
-  pageBuilder: (context, _, _) => KeybindingsImportDialog(
+}) => showIdeModal<void>(
+  context,
+  alignment: const Alignment(0, -0.6),
+  builder: (context) => KeybindingsImportDialog(
     detection: detection,
     importKeybindings: importKeybindings,
     importKeymap: importKeymap,
@@ -150,9 +147,6 @@ class _KeybindingsImportDialogState extends State<KeybindingsImportDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final colors = themeColors;
-    final border = colors.get('widget.border');
-    final shadow = colors.get('widget.shadow');
     final size = MediaQuery.sizeOf(context);
     final width = math.max(480.0, math.min(560.0, size.width * .9));
     final outcome = _outcome;
@@ -165,97 +159,40 @@ class _KeybindingsImportDialogState extends State<KeybindingsImportDialog> {
       },
       child: Focus(
         autofocus: true,
-        child: Align(
-          alignment: const Alignment(0, -0.6),
-          child: Material(
-            type: MaterialType.transparency,
-            child: Container(
-              width: width,
-              constraints: BoxConstraints(maxHeight: size.height * .85),
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: colors['editorWidget.background'],
-                border: border == null ? null : Border.all(color: border),
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [
-                  const BoxShadow(color: Color(0x26000000), blurRadius: 20),
-                  if (shadow != null) BoxShadow(color: shadow, blurRadius: 8),
-                ],
+        child: IdeModal(
+          width: width,
+          maxHeight: size.height * .85,
+          alignment: const Alignment(0, -0.4),
+          title: context.l10n.impTitle,
+          handleEscape: false,
+          autofocusScope: false,
+          actions: [
+            if (outcome == null) ...[
+              IdeButton(
+                label: context.l10n.commonCancel,
+                secondary: true,
+                onPressed: () => Navigator.pop(context),
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.only(left: 12, top: 4),
-                          child: _Text(
-                            context.l10n.impTitle,
-                            size: 14,
-                            weight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      IdeActionButton(
-                        icon: Codicons.close,
-                        tooltip: context.l10n.dialogCloseDialog,
-                        onPressed: () => Navigator.pop(context),
-                      ),
-                    ],
-                  ),
-                  Flexible(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: outcome == null
-                            ? _choices()
-                            : _report(outcome),
-                      ),
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.only(top: 16),
-                    child: Wrap(
-                      alignment: WrapAlignment.end,
-                      children: [
-                        if (outcome == null) ...[
-                          _button(
-                            context.l10n.impImport,
-                            _canImport ? _import : null,
-                          ),
-                          _button(
-                            context.l10n.commonCancel,
-                            () => Navigator.pop(context),
-                            secondary: true,
-                          ),
-                        ] else
-                          _button(
-                            context.l10n.commonClose,
-                            () => Navigator.pop(context),
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
+              IdeButton(
+                label: context.l10n.impImport,
+                onPressed: _canImport ? _import : null,
               ),
+            ] else
+              IdeButton(
+                label: context.l10n.commonClose,
+                onPressed: () => Navigator.pop(context),
+              ),
+          ],
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: outcome == null ? _choices() : _report(outcome),
             ),
           ),
         ),
       ),
     );
   }
-
-  Widget _button(
-    String label,
-    VoidCallback? onPressed, {
-    bool secondary = false,
-  }) => Padding(
-    padding: const EdgeInsets.all(4),
-    child: IdeButton(label: label, secondary: secondary, onPressed: onPressed),
-  );
 
   List<Widget> _choices() {
     final sources = widget.detection.sources;
@@ -396,7 +333,6 @@ class _Heading extends StatelessWidget {
 class _Text extends StatelessWidget {
   const _Text(
     this.text, {
-    this.size = 13,
     this.weight,
     this.description = false,
     this.color,
@@ -404,7 +340,6 @@ class _Text extends StatelessWidget {
   });
 
   final String text;
-  final double size;
   final FontWeight? weight;
   final bool description;
   final Color? color;
@@ -413,7 +348,7 @@ class _Text extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final style = TextStyle(
-      fontSize: size,
+      fontSize: 13,
       height: 18 / 13,
       fontWeight: weight,
       color:

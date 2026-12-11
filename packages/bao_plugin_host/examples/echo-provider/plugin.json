@@ -1,0 +1,17 @@
+{
+  "id": "echo-provider",
+  "name": "Echo Model Provider",
+  "version": "0.1.0",
+  "description": "Reference BaoCode model plugin demonstrating Anthropic SSE streaming, listModels, quota, OAuth loopback, and onion request/response interception.",
+  "main": "index.ts",
+  "contributes": {
+    "models": {
+      "providers": ["echo"],
+      "interceptors": ["echo/*"]
+    }
+  },
+  "defaultConfig": {
+    "prefix": "[echo]",
+    "chunkSize": 12
+  }
+}

@@ -4790,7 +4790,7 @@
   "generalSettingsShellCommandUninstall": "Uninstall",
   "menuMore": "More…",
   "sidebarSearch": "Search",
-  "sidebarCustomize": "Skills",
+  "sidebarCustomize": "Plugins",
   "sidebarOpenProject": "Open Project",
   "palettePlaceholder": "Search agents, conversations, files, actions…",
   "paletteFilterAll": "All",
@@ -4816,9 +4816,9 @@
   "paletteHintSelect": "Select",
   "paletteHintOpen": "Open",
   "paletteHintChangeFilter": "Change Filter",
-  "customizeTitle": "Customize",
+  "customizeTitle": "Plugins",
   "customizeSearchPlaceholder": "Search plugins, skills, MCPs…",
-  "customizeKindPlugins": "Plugins",
+  "customizeKindPlugins": "Installed",
   "customizeKindMcps": "MCPs",
   "customizeKindSkills": "Skills",
   "customizeKindSubagents": "Subagents",
@@ -4829,23 +4829,23 @@
   "customizeScopeUser": "User",
   "customizeScopeProject": "Project",
   "customizeScopeLocal": "Local",
-  "customizeScopePlugin": "Installed",
+  "customizeScopePlugin": "Core & Runtime",
   "customizeUserOnly": "User only",
   "customizeNew": "New",
   "customizeEmpty": "Nothing here yet",
   "customizeNoMatches": "No matches",
-  "customizeUnsupported": "Customizing Claude Code needs the desktop app.",
+  "customizeUnsupported": "Managing plugins requires the desktop app.",
   "customizeSave": "Save",
   "customizeRevert": "Revert",
   "customizeSaved": "Saved",
   "customizeUnsaved": "Unsaved changes",
   "customizeEdit": "Edit",
-  "customizeReadOnly": "Read only: Claude Code keeps this file itself.",
+  "customizeReadOnly": "Read only: managed automatically.",
   "customizeEnabled": "Enabled",
   "customizeDisabled": "Disabled",
-  "customizeLinkUnreachable": "Not loaded: this is a link the system cannot follow. Install the skill as a real folder, or link it again.",
+  "customizeLinkUnreachable": "Not loaded: this is a link the system cannot follow. Install the plugin folder directly, or recreate the link.",
   "customizeBack": "Back",
-  "customizeClose": "Close Customize",
+  "customizeClose": "Close Plugins",
   "customizeDeleteTitle": "Delete {name}?",
   "@customizeDeleteTitle": {
     "placeholders": {
@@ -4903,7 +4903,82 @@
       }
     }
   },
-  "customizeEmptyPlugins": "None installed. Install plugins with /plugin in Claude Code.",
+  "customizeEmptyPlugins": "No runtime plugins loaded. Built-in kernel plugins load automatically on desktop, or install one from a local folder.",
+  "pluginsTabOfficial": "Official",
+  "pluginsHostRunning": "Host running",
+  "pluginsHostIdle": "On-demand idle",
+  "pluginsHostStarting": "Starting…",
+  "pluginsHostReloading": "Reloading…",
+  "pluginsHostError": "Host error",
+  "pluginsReload": "Reload",
+  "pluginsInstallLocal": "Install Folder…",
+  "pluginsOpenFolder": "Open Folder",
+  "pluginsBadgeBuiltin": "Built-in",
+  "pluginsBadgeInstalled": "Installed",
+  "pluginsBadgeOverriding": "Overrides built-in",
+  "pluginsBadgeKernel": "Kernel",
+  "pluginsBadgeModel": "Model",
+  "pluginsBadgeInterceptor": "Interceptor",
+  "pluginsBadgeSkill": "Skill",
+  "pluginsConfigure": "Configure",
+  "pluginsViewManifest": "Manifest",
+  "pluginsTabConfig": "Configuration",
+  "pluginsResetDefaults": "Reset Defaults",
+  "pluginsUninstall": "Uninstall",
+  "pluginsRestoreBuiltin": "Restore Built-in",
+  "pluginsUninstallTitle": "Uninstall {name}?",
+  "@pluginsUninstallTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsUninstallMessage": "This removes {path} from your user plugins directory.",
+  "@pluginsUninstallMessage": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsRestoreBuiltinMessage": "This removes your custom override at {path} and restores the bundled built-in plugin.",
+  "@pluginsRestoreBuiltinMessage": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsNoConfigFields": "This plugin has no configurable parameters.",
+  "pluginsConfigModified": "Modified",
+  "pluginsConfigApply": "Apply",
+  "pluginsConfigArrayHint": "Comma-separated values",
+  "pluginsInstallInvalidFolder": "No plugin.json or SKILL.md found in the selected folder. Choose a single plugin or skill root directory.",
+  "pluginsOfficialTitle": "BaoCode Official Plugin Repository",
+  "pluginsOfficialPendingBody": "Official kernel, model, and skill plugins are maintained by BaoCode in a public repository (launching soon). Core agent kernels are already bundled inside the app; you can also install a local plugin/skill folder or connect a custom registry index.",
+  "pluginsOfficialConnectedBody": "Connected to registry source: {source}",
+  "@pluginsOfficialConnectedBody": {
+    "placeholders": {
+      "source": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsRegistryConfigure": "Registry Source…",
+  "pluginsRegistryDialogTitle": "Official Plugin Repository Source",
+  "pluginsRegistryHint": "https://.../registry.json or local folder path",
+  "pluginsRegistryClear": "Reset",
+  "pluginsOfficialSectionBundled": "BaoCode Official",
+  "pluginsOfficialSectionCatalog": "Repository Catalog",
+  "pluginsStatusBundled": "Bundled",
+  "pluginsStatusInstalled": "Installed",
+  "pluginsActionInstall": "Install",
+  "pluginsActionUpdate": "Update",
+  "pluginsInstalling": "Installing…",
+  "pluginsSectionUserSkills": "User Plugins · Skills",
+  "pluginsSectionProjectSkills": "Project Plugins · Skills",
+  "pluginsSectionSyncedSkills": "Synced Plugins · Skills",
   "customizeEmptyMemory": "Nothing remembered yet. Claude Code saves what it learns about you and this project here as it works (its auto memory), and reads it back in later conversations.",
   "customizeEmptyMcpsUser": "None yet. Add one with: claude mcp add --scope user <name> -- <command>",
   "customizeEmptyMcpsLocal": "None yet. Add one with claude mcp add, run in the project.",
@@ -7161,8 +7236,8 @@
   "builtinCoreDefaultPromptDescription": "The built-in core instructions used when no replacement is set, for reference.",
   "builtinCoreCopyDefault": "Copy",
   "builtinCoreCopiedDefault": "Copied",
-  "settingsSectionCustomize": "Customize",
-  "settingsCustomizeKeywords": "skills subagents rules commands agents claude memory hooks mcp plugins",
+  "settingsSectionCustomize": "Plugins",
+  "settingsCustomizeKeywords": "plugins skills kernels subagents rules commands agents claude memory hooks mcp official",
   "stashTitle": "Stash",
   "stashHeading": "Stash",
   "stashNew": "New stash",
@@ -9665,5 +9740,20 @@
     }
   },
   "generalSettingsAutoGuessEncoding": "Auto Guess Encoding",
-  "generalSettingsAutoGuessEncodingDescription": "Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.)."
+  "generalSettingsAutoGuessEncodingDescription": "Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).",
+  "remoteFilterConfig": "Config",
+  "remoteGitHostsCollapsed": "{count, plural, =1{1 Git host hidden} other{{count} Git hosts hidden}}",
+  "@remoteGitHostsCollapsed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "remoteSourceConfig": "From ~/.ssh/config",
+  "remoteSourceWsl": "WSL Distribution",
+  "remoteConfigManagedHint": "Connection address and credentials are managed in ~/.ssh/config.",
+  "remoteWslHint": "Connects directly to this local WSL distribution without SSH credentials.",
+  "remoteOpenSshConfig": "Open ~/.ssh/config",
+  "remoteDialogShortcutHint": "↑↓ Switch · ↵ Connect"
 }

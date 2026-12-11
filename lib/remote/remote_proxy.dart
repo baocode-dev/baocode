@@ -49,6 +49,23 @@ Future<Map<String, String>> remoteProxyEnvironment(
   };
 }
 
+/// Reverse-forwards a local loopback URL (such as BaoCode's local `ModelProxy`
+/// endpoint `http://127.0.0.1:<localPort>`) onto [client]'s remote host using a
+/// cached [RemoteForward] and returns the remote loopback URL
+/// (`http://127.0.0.1:<remotePort>`). Non-loopback URLs or URLs without an
+/// explicit port are returned unchanged.
+Future<String> forwardLoopbackUrlToRemote(
+  RemoteClient client,
+  String localUrl,
+) async {
+  final uri = Uri.tryParse(localUrl);
+  if (uri == null || !_isLoopbackHost(uri.host) || !uri.hasPort) {
+    return localUrl;
+  }
+  final forward = await _forwardFor(client, uri.port);
+  return uri.replace(host: '127.0.0.1', port: forward.remotePort).toString();
+}
+
 Future<String?> _resolveProxyUrl(
   RemoteClient client,
   ProxyServer? server,

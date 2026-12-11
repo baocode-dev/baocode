@@ -5,12 +5,14 @@ import 'package:bao_remote/client.dart';
 import 'package:baocode/ide/ide_button.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/ide/ide_input.dart';
+import 'package:baocode/ide/ide_modal.dart';
 import 'package:baocode/ide/ide_spinning.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/remote/remote_files.dart';
 import 'package:baocode/remote/remote_host_dialog.dart';
 import 'package:baocode/remote/remote_location.dart';
 import 'package:baocode/remote/ssh_host.dart';
+import 'package:baocode/remote/ssh_server_form.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/theme/workbench_theme.dart';
 import 'package:flutter/material.dart';
@@ -53,6 +55,14 @@ void main() {
     required ValueChanged<String> onPick,
     ValueChanged<String?>? onAdd,
     ValueChanged<String>? onEdit,
+    Listenable? refreshListenable,
+    List<RemoteHostEntry> Function()? loadAdded,
+    Future<String?> Function(SshServerFormResult result)? onSaveServer,
+    Future<bool> Function(String host)? onRemove,
+    Future<void> Function(String host)? onDisconnect,
+    VoidCallback? onOpenConfig,
+    SshCore Function(String host)? coreOf,
+    void Function(String host, SshCore core)? onCoreChanged,
   }) => RemoteHostPickRequest(
     title: englishLocalizations.remoteHostDialogTitle,
     subtitle: englishLocalizations.remoteHostDialogSubtitle,
@@ -67,12 +77,37 @@ void main() {
     onPick: onPick,
     onAdd: onAdd,
     onEdit: onEdit,
+    refreshListenable: refreshListenable,
+    loadAdded: loadAdded,
+    onSaveServer: onSaveServer,
+    onRemove: onRemove,
+    onDisconnect: onDisconnect,
+    onOpenConfig: onOpenConfig,
+    coreOf: coreOf,
+    onCoreChanged: onCoreChanged,
   );
 
-  Finder searchInput() => find.byType(IdeInputBox);
+  Finder searchInput() => find.byWidgetPredicate(
+    (w) =>
+        w is IdeInputBox &&
+        w.placeholder == englishLocalizations.remoteHostSearchPlaceholder,
+  );
 
-  testWidgets('renders added, ~/.ssh/config, and WSL sections with '
-      'deduplication and connects on click', (tester) async {
+  Finder topAddButton() => find.byWidgetPredicate(
+    (w) =>
+        w is IdeActionButton &&
+        w.icon == Codicons.add &&
+        w.tooltip == englishLocalizations.sshServerAddTitle,
+  );
+
+  Finder connectButton() => find.byWidgetPredicate(
+    (w) => w is IdeButton && w.label == englishLocalizations.sshSettingsConnect,
+  );
+
+  testWidgets('renders island master-detail with added, ~/.ssh/config, and '
+      'WSL sections, deduplicates, selects on tap, and connects on Connect', (
+    tester,
+  ) async {
     final picked = <String>[];
     final requests = <RemoteHostPickRequest>[];
     final hosts = SshHosts();
@@ -103,13 +138,13 @@ void main() {
 
     await openDialog(tester, requests.single);
 
+    expect(find.byType(IdeModalIslandCard), findsOneWidget);
     expect(find.text('Open Remote Project'), findsOneWidget);
-    expect(find.text('Added'), findsOneWidget);
     expect(find.text('~/.ssh/config'), findsOneWidget);
-    expect(find.text('WSL'), findsOneWidget);
+    expect(find.text('WSL'), findsWidgets);
 
-    expect(find.text('Ubuntu Prod'), findsOneWidget);
-    expect(find.text('me@10.0.0.9:2222'), findsOneWidget);
+    expect(find.text('Ubuntu Prod'), findsWidgets);
+    expect(find.text('me@10.0.0.9:2222'), findsWidgets);
     expect(find.text('🐧'), findsOneWidget);
     // Deduplicated: dev is only in Added, Debian is only in Added.
     expect(find.text('dev'), findsOneWidget);
@@ -117,7 +152,20 @@ void main() {
     expect(find.text('Debian'), findsOneWidget);
     expect(find.text('Ubuntu-24.04'), findsOneWidget);
 
+    // Single tap selects staging into the right island card.
     await tester.tap(find.text('staging'));
+    await tester.pump();
+    expect(picked, isEmpty);
+    expect(
+      find.descendant(
+        of: find.byType(IdeModalIslandCard),
+        matching: find.text('staging'),
+      ),
+      findsWidgets,
+    );
+
+    // Connect button connects to selected host.
+    await tester.tap(connectButton());
     await tester.pumpAndSettle();
 
     expect(picked, ['staging']);
@@ -168,20 +216,25 @@ void main() {
     );
     await tester.pump();
 
+    // First host ('dev') is selected and shows Connected in the detail header,
+    // while 'slow' shows its live spinner in the sidebar.
     expect(
       find.text(englishLocalizations.sidebarHostConnected),
       findsOneWidget,
     );
+    expect(find.byType(IdeSpinning), findsOneWidget);
+
+    // Selecting 'slow' shows Connecting... in the detail header.
+    await tester.tap(find.text('slow'));
+    await tester.pump();
     expect(
       find.text(englishLocalizations.sidebarHostConnecting),
       findsOneWidget,
     );
-    expect(find.byType(IdeSpinning), findsOneWidget);
   });
 
-  testWidgets('filters hosts by label and address and clears search', (
-    tester,
-  ) async {
+  testWidgets('filters hosts by label, address, and source tabs, and folds '
+      'Git hosts by default', (tester) async {
     await openDialog(
       tester,
       makeRequest(
@@ -204,6 +257,29 @@ void main() {
             host: 'prod-eu',
             label: 'prod-eu',
             address: 'prod-eu',
+            isConfig: true,
+          ),
+          RemoteHostEntry(
+            host: 'github.com',
+            label: 'github.com',
+            address: 'github.com',
+            isConfig: true,
+          ),
+          RemoteHostEntry(
+            host: 'gitlab.com',
+            label: 'gitlab.com',
+            address: 'gitlab.com',
+            isConfig: true,
+          ),
+          RemoteHostEntry(
+            host: 'yukework.com',
+            label: 'yukework.com',
+            address: 'git@git.yukework.com',
+            isConfig: true,
+            configInfo: SshConfigHostInfo(
+              hostName: 'git.yukework.com',
+              user: 'git',
+            ),
           ),
         ],
         onPick: (_) {},
@@ -211,10 +287,39 @@ void main() {
       ),
     );
 
+    // Filter tabs stay on a single horizontal row (never stacked vertically).
+    final allY = tester
+        .getTopLeft(find.text(englishLocalizations.paletteFilterAll))
+        .dy;
+    final configY = tester
+        .getTopLeft(find.text(englishLocalizations.remoteFilterConfig))
+        .dy;
+    expect(configY, allY);
+
+    // Git hosts (including git@git.* corporate servers) are hidden by default
+    // with no clutter row.
+    expect(find.text('github.com'), findsNothing);
+    expect(find.text('gitlab.com'), findsNothing);
+    expect(find.text('yukework.com'), findsNothing);
+    expect(
+      find.text(englishLocalizations.remoteGitHostsCollapsed(3)),
+      findsNothing,
+    );
+
+    // Source filter tab switches to Config only.
+    await tester.tap(find.text(englishLocalizations.remoteFilterConfig));
+    await tester.pump();
+    expect(find.text('Alpha Server'), findsNothing);
+    expect(find.text('prod-eu'), findsWidgets);
+
+    // Back to All.
+    await tester.tap(find.text(englishLocalizations.paletteFilterAll));
+    await tester.pump();
+
     // Filter by label.
     await tester.enterText(searchInput(), 'alpha');
     await tester.pump();
-    expect(find.text('Alpha Server'), findsOneWidget);
+    expect(find.text('Alpha Server'), findsWidgets);
     expect(find.text('Beta Worker'), findsNothing);
     expect(find.text('prod-eu'), findsNothing);
 
@@ -222,7 +327,7 @@ void main() {
     await tester.enterText(searchInput(), '192.168.1.9');
     await tester.pump();
     expect(find.text('Alpha Server'), findsNothing);
-    expect(find.text('Beta Worker'), findsOneWidget);
+    expect(find.text('Beta Worker'), findsWidgets);
 
     // Clear search button restores all rows.
     final clearBtn = find.byWidgetPredicate(
@@ -233,9 +338,9 @@ void main() {
     expect(clearBtn, findsOneWidget);
     await tester.tap(clearBtn);
     await tester.pump();
-    expect(find.text('Alpha Server'), findsOneWidget);
-    expect(find.text('Beta Worker'), findsOneWidget);
-    expect(find.text('prod-eu'), findsOneWidget);
+    expect(find.text('Alpha Server'), findsWidgets);
+    expect(find.text('Beta Worker'), findsWidgets);
+    expect(find.text('prod-eu'), findsWidgets);
   });
 
   testWidgets('supports direct user@host[:port] quick connect and shows '
@@ -263,7 +368,7 @@ void main() {
       find.text(englishLocalizations.remoteConnectTo('me@existing:2222')),
       findsNothing,
     );
-    expect(find.text('Existing'), findsOneWidget);
+    expect(find.text('Existing'), findsWidgets);
 
     // Typing an invalid host with no matching entries shows validation feedback
     // and disables Connect.
@@ -271,45 +376,54 @@ void main() {
     await tester.pump();
     expect(
       find.text(englishLocalizations.remoteNoMatchingHosts),
-      findsOneWidget,
+      findsWidgets,
     );
     expect(find.text(englishLocalizations.remoteInvalidHost), findsOneWidget);
-    final connectButton = tester.widget<IdeButton>(
-      find.byWidgetPredicate(
-        (w) =>
-            w is IdeButton &&
-            w.label == englishLocalizations.sshSettingsConnect,
-      ),
-    );
-    expect(connectButton.onPressed, isNull);
+    final btn = tester.widget<IdeButton>(connectButton());
+    expect(btn.onPressed, isNull);
 
-    // Typing a valid unknown target shows direct connect card and connects on tap.
+    // Typing a valid unknown target shows direct connect row and connects on tap.
     await tester.enterText(searchInput(), 'admin@10.2.3.4:2200');
     await tester.pump();
     final directText = englishLocalizations.remoteConnectTo(
       'admin@10.2.3.4:2200',
     );
-    expect(find.text(directText), findsOneWidget);
-    await tester.tap(find.text(directText));
+    expect(find.text(directText), findsWidgets);
+    await tester.tap(find.text(directText).first);
     await tester.pumpAndSettle();
 
     expect(picked, ['admin@10.2.3.4:2200']);
     expect(find.byType(RemoteHostDialog), findsNothing);
   });
 
-  testWidgets('Add SSH Server button passes null or typed search text', (
-    tester,
-  ) async {
+  testWidgets('legacy Add and Edit callbacks work when inline save is not '
+      'wired', (tester) async {
     final addedArgs = <String?>[];
+    final edited = <String>[];
     final req = makeRequest(
-      added: const [RemoteHostEntry(host: 'dev', label: 'dev', address: 'dev')],
+      added: const [
+        RemoteHostEntry(
+          host: 'me@box:2222',
+          label: 'My Server',
+          address: 'me@box:2222',
+          editable: true,
+        ),
+        RemoteHostEntry(
+          host: 'config-in-added',
+          label: 'config-in-added',
+          address: 'config-in-added',
+          editable: false,
+          isConfig: true,
+        ),
+      ],
       onPick: (_) {},
       onAdd: addedArgs.add,
+      onEdit: edited.add,
     );
 
     // Without typed text -> null.
     await openDialog(tester, req);
-    await tester.tap(find.text(englishLocalizations.sshServerAddTitle));
+    await tester.tap(topAddButton());
     await tester.pumpAndSettle();
     expect(addedArgs, [null]);
     expect(find.byType(RemoteHostDialog), findsNothing);
@@ -318,67 +432,166 @@ void main() {
     await openDialog(tester, req);
     await tester.enterText(searchInput(), 'me@new:2222');
     await tester.pump();
-    await tester.tap(find.text(englishLocalizations.sshServerAddTitle));
+    await tester.tap(topAddButton());
     await tester.pumpAndSettle();
     expect(addedArgs, [null, 'me@new:2222']);
-  });
 
-  testWidgets('Edit button appears only for editable hosts and invokes onEdit '
-      'without connecting', (tester) async {
-    final picked = <String>[];
-    final edited = <String>[];
-    await openDialog(
-      tester,
-      makeRequest(
-        added: const [
-          RemoteHostEntry(
-            host: 'me@box:2222',
-            label: 'My Server',
-            address: 'me@box:2222',
-            editable: true,
-          ),
-          RemoteHostEntry(
-            host: 'config-in-added',
-            label: 'config-in-added',
-            address: 'config-in-added',
-            editable: false,
-          ),
-        ],
-        config: const [
-          RemoteHostEntry(
-            host: 'ssh-cfg',
-            label: 'ssh-cfg',
-            address: 'ssh-cfg',
-            editable: false,
-          ),
-        ],
-        wsl: const [
-          RemoteHostEntry(
-            host: 'wsl+Ubuntu',
-            label: 'Ubuntu',
-            address: 'Ubuntu',
-            editable: false,
-          ),
-        ],
-        onPick: picked.add,
-        onEdit: edited.add,
-      ),
-    );
-
-    final editButtons = find.byWidgetPredicate(
+    // Edit button appears for editable host in detail header, not for config host.
+    await openDialog(tester, req);
+    final editBtn = find.byWidgetPredicate(
       (w) =>
           w is IdeActionButton &&
           w.icon == Codicons.edit &&
           w.tooltip == englishLocalizations.remoteEditServer,
     );
-    expect(editButtons, findsOneWidget);
+    expect(editBtn, findsOneWidget);
+    await tester.tap(find.text('config-in-added'));
+    await tester.pump();
+    expect(editBtn, findsNothing);
 
-    await tester.tap(editButtons);
+    await tester.tap(find.text('My Server'));
+    await tester.pump();
+    await tester.tap(editBtn);
+    await tester.pumpAndSettle();
+    expect(edited, ['me@box:2222']);
+  });
+
+  testWidgets('inline management supports adding, editing, saving, removing '
+      'saved servers, and changing ~/.ssh/config core in place', (
+    tester,
+  ) async {
+    final notifier = ChangeNotifier();
+    addTearDown(notifier.dispose);
+    final saved = <String, SshServer>{
+      'root@10.0.0.1': const SshServer(
+        hostName: '10.0.0.1',
+        user: 'root',
+        auth: SshAuth.password,
+      ),
+    };
+    final names = <String, String>{'root@10.0.0.1': 'Prod Box'};
+    final cores = <String, SshCore>{'dev': SshCore.auto};
+    final picked = <String>[];
+    var openedConfig = false;
+
+    List<RemoteHostEntry> loadAdded() => [
+      for (final entry in saved.entries)
+        RemoteHostEntry(
+          host: entry.key,
+          label: names[entry.key] ?? entry.value.address,
+          address: entry.value.address,
+          editable: true,
+          server: entry.value,
+        ),
+    ];
+
+    await openDialog(
+      tester,
+      makeRequest(
+        added: loadAdded(),
+        config: const [
+          RemoteHostEntry(
+            host: 'dev',
+            label: 'dev',
+            address: 'ubuntu@10.0.0.8',
+            isConfig: true,
+            configInfo: SshConfigHostInfo(
+              hostName: '10.0.0.8',
+              user: 'ubuntu',
+              port: '2222',
+            ),
+          ),
+        ],
+        refreshListenable: notifier,
+        loadAdded: loadAdded,
+        onPick: picked.add,
+        onSaveServer: (result) async {
+          saved[result.host] = result.server;
+          if (result.name != null) names[result.host] = result.name!;
+          notifier.notifyListeners();
+          return result.host;
+        },
+        onRemove: (host) async {
+          saved.remove(host);
+          names.remove(host);
+          notifier.notifyListeners();
+          return true;
+        },
+        onOpenConfig: () => openedConfig = true,
+        coreOf: (host) => cores[host] ?? SshCore.auto,
+        onCoreChanged: (host, core) {
+          cores[host] = core;
+          notifier.notifyListeners();
+        },
+      ),
+    );
+
+    // Editable saved server renders embedded SshServerFormFields inline.
+    expect(find.byType(SshServerFormFields), findsOneWidget);
+
+    // Click '+' switches right island card to Add SSH Server inline without closing.
+    await tester.tap(topAddButton());
+    await tester.pump();
+    expect(find.byType(RemoteHostDialog), findsOneWidget);
+    expect(find.text(englishLocalizations.sshServerAddTitle), findsOneWidget);
+
+    // Enter new server host & name, click Save (stays in dialog & lists new host).
+    await tester.enterText(
+      find.byWidgetPredicate(
+        (w) =>
+            w is IdeInputBox &&
+            w.semanticsLabel == englishLocalizations.sshServerHost,
+      ),
+      'ops@10.0.0.2:2200',
+    );
+    await tester.enterText(
+      find.byWidgetPredicate(
+        (w) =>
+            w is IdeInputBox &&
+            w.semanticsLabel == englishLocalizations.sshServerName,
+      ),
+      'Staging Box',
+    );
+    await tester.tap(
+      find.byWidgetPredicate(
+        (w) => w is IdeButton && w.label == englishLocalizations.sshServerSave,
+      ),
+    );
     await tester.pumpAndSettle();
 
-    expect(edited, ['me@box:2222']);
+    expect(find.byType(RemoteHostDialog), findsOneWidget);
+    expect(saved.containsKey('ops@10.0.0.2:2200'), isTrue);
+    expect(find.text('Staging Box'), findsWidgets);
+
+    // Remove the newly added server inline.
+    await tester.tap(
+      find.byWidgetPredicate(
+        (w) =>
+            w is IdeActionButton &&
+            w.icon == Codicons.trash &&
+            w.tooltip == englishLocalizations.sidebarRemove,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(saved.containsKey('ops@10.0.0.2:2200'), isFalse);
+
+    // Select ~/.ssh/config host -> displays parsed details, inline core switch, and Open config.
+    await tester.tap(find.text('dev'));
+    await tester.pump();
+    expect(find.text('10.0.0.8'), findsOneWidget);
+    expect(find.text('2222'), findsOneWidget);
+    await tester.tap(
+      find.text(englishLocalizations.generalSettingsClaudeCoreCli),
+    );
+    await tester.pump();
+    expect(cores['dev'], SshCore.cli);
+
+    await tester.tap(
+      find.text(englishLocalizations.remoteOpenSshConfig).first,
+    );
+    await tester.pump();
+    expect(openedConfig, isTrue);
     expect(picked, isEmpty);
-    expect(find.byType(RemoteHostDialog), findsNothing);
   });
 
   testWidgets('renders empty state with Add SSH Server button when no hosts '
@@ -387,16 +600,9 @@ void main() {
     await openDialog(tester, makeRequest(onPick: (_) {}, onAdd: addedArgs.add));
 
     expect(find.text(englishLocalizations.remoteNoHosts), findsOneWidget);
-    // Exactly one Add SSH Server button (no duplicate in top bar).
     expect(find.text(englishLocalizations.sshServerAddTitle), findsOneWidget);
-    final connectButton = tester.widget<IdeButton>(
-      find.byWidgetPredicate(
-        (w) =>
-            w is IdeButton &&
-            w.label == englishLocalizations.sshSettingsConnect,
-      ),
-    );
-    expect(connectButton.onPressed, isNull);
+    final btn = tester.widget<IdeButton>(connectButton());
+    expect(btn.onPressed, isNull);
 
     await tester.tap(find.text(englishLocalizations.sshServerAddTitle));
     await tester.pumpAndSettle();
@@ -479,7 +685,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(picked, ['me@box:2222', 'wsl+Ubuntu-24.04']);
 
-    // (a3) ArrowDown past matching host reaches direct-connect card below.
+    // (a3) ArrowDown past matching host reaches direct-connect row below.
     await openDialog(tester, req);
     await tester.enterText(searchInput(), 'alpha');
     await tester.pump();
@@ -489,7 +695,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(picked, ['me@box:2222', 'wsl+Ubuntu-24.04', 'alpha']);
 
-    // (b) Typing an edited host's address does not duplicate a direct-connect card.
+    // (b) Typing an edited host's address does not duplicate a direct-connect row.
     await openDialog(tester, req);
     await tester.enterText(searchInput(), 'me@10.0.0.9:2222');
     await tester.pump();
@@ -528,10 +734,12 @@ void main() {
     final req = makeRequest(
       added: const [
         RemoteHostEntry(
-          host: 'verylonguser@super-long-production-cluster-hostname.internal.example.com:22222',
+          host:
+              'verylonguser@super-long-production-cluster-hostname.internal.example.com:22222',
           label:
               'Super Long Production Kubernetes Control Plane Cluster Node 01',
-          address: 'verylonguser@super-long-production-cluster-hostname.internal.example.com:22222',
+          address:
+              'verylonguser@super-long-production-cluster-hostname.internal.example.com:22222',
           editable: true,
         ),
       ],

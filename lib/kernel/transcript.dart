@@ -47,6 +47,10 @@ class Transcript {
   /// Highest event sequence applied.
   int lastSeq = 0;
 
+  /// Sequence offset added to incoming events after a cross-kernel handoff so
+  /// a newly created kernel starting at `seq = 1` continues monotonically.
+  int _epochOffset = 0;
+
   /// Bumped on every change, to cache projections.
   int version = 0;
 
@@ -162,10 +166,29 @@ class Transcript {
     }
   }
 
+  /// Appends a [KernelSwitchItem] divider and advances the event sequence epoch
+  /// so events from the newly attached kernel (whose own `seq` starts at 1)
+  /// continue monotonically on this transcript.
+  void appendKernelSwitch(String id, KernelSwitchItem item) {
+    activeTurn = null;
+    turnStartedAt = null;
+    _activeContinuesTurnId = null;
+    _activeTurnStart = null;
+    activity = null;
+    output = null;
+    _pending.clear();
+    _settleStreaming();
+    lastSeq++;
+    _put(id, item);
+    _epochOffset = lastSeq;
+    version++;
+  }
+
   /// Applies [event]; returns whether anything changed.
   bool apply(KernelEvent event) {
-    if (event.seq <= lastSeq) return false;
-    lastSeq = event.seq;
+    final effectiveSeq = event.seq + _epochOffset;
+    if (effectiveSeq <= lastSeq) return false;
+    lastSeq = effectiveSeq;
     switch (event) {
       case TurnStarted(
         :final turnId,
@@ -204,7 +227,7 @@ class Transcript {
         }
         activity = null;
         output = null;
-        lastTurnEndSeq = event.seq;
+        lastTurnEndSeq = effectiveSeq;
         lastTurnInterrupted = interrupted;
         _pending.clear();
         _settleStreaming();
@@ -240,11 +263,11 @@ class Transcript {
       case InteractionResolved(:final requestId):
         if (_pending.remove(requestId) == null) return false;
       case FileEdited(:final change, :final turnId):
-        edits.add((seq: event.seq, change: change, turnId: turnId));
+        edits.add((seq: effectiveSeq, change: change, turnId: turnId));
       case PlanWritten(:final path):
-        plan = (path: path, seq: event.seq);
+        plan = (path: path, seq: effectiveSeq);
       case ChangesReverted():
-        revertedSeq = event.seq;
+        revertedSeq = effectiveSeq;
       case Rewound(:final index, :final itemId):
         final at = switch (itemId == null ? null : _indexOf[itemId]) {
           final live? => _historyCount + live,
@@ -263,7 +286,7 @@ class Transcript {
       case GoalReported(goal: final reported):
         goal = reported;
       case SwarmReported(swarm: final reported):
-        if (swarm == null && reported != null) swarmSeq = event.seq;
+        if (swarm == null && reported != null) swarmSeq = effectiveSeq;
         swarm = reported;
       case StatsReported(stats: final reported):
         stats = reported;

@@ -1,0 +1,14 @@
+{
+  "name": "@baocode/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./api.ts",
+  "types": "./api.d.ts",
+  "exports": {
+    ".": {
+      "types": "./api.d.ts",
+      "default": "./api.ts"
+    }
+  }
+}

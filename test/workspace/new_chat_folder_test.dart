@@ -336,6 +336,7 @@ void main() {
     expect(find.byType(RemoteBrowserDialog), findsOneWidget);
     expect(picked, isFalse);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(RemoteBrowserDialog), findsNothing);
   }, variant: _mac);

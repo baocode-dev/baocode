@@ -1,0 +1,13 @@
+{
+  "id": "demo-kernel",
+  "name": "Demo Agent Kernel",
+  "version": "0.1.0",
+  "description": "Reference BaoCode agent kernel plugin demonstrating capabilities, cross-kernel handoff, ModelProxy injection, streaming events, session.ask approval suspension, and AbortSignal cancellation.",
+  "main": "index.ts",
+  "contributes": {
+    "kernels": ["demo-agent"]
+  },
+  "defaultConfig": {
+    "agentName": "DemoAgent"
+  }
+}

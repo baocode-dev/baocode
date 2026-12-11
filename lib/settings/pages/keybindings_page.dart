@@ -49,6 +49,7 @@ import '../../ide/ide_hover.dart';
 import '../../ide/ide_input.dart';
 import '../../ide/ide_list.dart';
 import '../../ide/ide_menu.dart';
+import '../../ide/ide_modal.dart';
 import '../../ide/ide_quick_input.dart' show IdeKeycap;
 import '../../chat/widgets/scroll_edge_fade.dart';
 import '../../keybindings/default_keybindings.dart';
@@ -1346,13 +1347,9 @@ Future<KeySequence?> showDefineKeybindingDialog(
   BuildContext context, {
   required KeybindingService keybindings,
   ValueChanged<KeySequence>? onShowExisting,
-}) => showGeneralDialog<KeySequence>(
-  context: context,
-  barrierDismissible: true,
-  barrierLabel: context.l10n.commonDismiss,
-  barrierColor: const Color(0x33000000),
-  transitionDuration: Duration.zero,
-  pageBuilder: (context, _, _) => DefineKeybindingDialog(
+}) => showIdeModal<KeySequence>(
+  context,
+  builder: (context) => DefineKeybindingDialog(
     keybindings: keybindings,
     onShowExisting: onShowExisting,
   ),
@@ -1416,99 +1413,75 @@ class _DefineKeybindingDialogState extends State<DefineKeybindingDialog> {
         ? 0
         : widget.keybindings.resolver().itemsWithKeys(keys).length;
     final foreground = colors['editorWidget.foreground'];
-    return Center(
-      child: Material(
-        type: MaterialType.transparency,
-        child: Focus(
-          focusNode: _focus,
-          autofocus: true,
-          onKeyEvent: _onKey,
-          child: Container(
-            width: 400,
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: colors['editorWidget.background'],
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(
-                color:
-                    colors.get('editorWidget.border') ?? AppColors.partBorder,
+    return Focus(
+      focusNode: _focus,
+      autofocus: true,
+      onKeyEvent: _onKey,
+      child: IdeModal(
+        width: 400,
+        alignment: Alignment.center,
+        title: context.l10n.kbPressKeys,
+        handleEscape: false,
+        autofocusScope: false,
+        bodyPadding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // The input upstream records into.
+            Container(
+              height: 28,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              alignment: Alignment.centerLeft,
+              decoration: BoxDecoration(
+                color: IdeInputColors.background,
+                borderRadius: BorderRadius.circular(IdeModal.buttonRadius),
+                border: Border.all(color: IdeInputColors.focusBorder),
               ),
-              boxShadow: [
-                BoxShadow(
-                  color: colors['widget.shadow'],
-                  blurRadius: 16,
-                  offset: const Offset(0, 4),
+              child: Text(
+                keys?.userSettingsLabel(_platform) ?? '',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: IdeInputColors.foreground,
+                  fontSize: 13,
                 ),
-              ],
+              ),
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  context.l10n.kbPressKeys,
-                  style: TextStyle(color: foreground, fontSize: 13),
-                ),
-                const SizedBox(height: 8),
-                // The input upstream records into.
-                Container(
-                  height: 26,
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  alignment: Alignment.centerLeft,
-                  decoration: BoxDecoration(
-                    color: IdeInputColors.background,
-                    borderRadius: BorderRadius.circular(4),
-                    border: Border.all(color: IdeInputColors.focusBorder),
-                  ),
-                  child: Text(
-                    keys?.userSettingsLabel(_platform) ?? '',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: IdeInputColors.foreground,
-                      fontSize: 13,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                SizedBox(
-                  height: 22,
-                  child: Row(
-                    children: [
-                      for (final (index, chord) in _chords.indexed) ...[
-                        if (index > 0)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 6),
-                            child: Text(
-                              context.l10n.kbChordTo,
-                              style: TextStyle(color: foreground, fontSize: 12),
-                            ),
-                          ),
-                        IdeKeycap(chord.label(_platform)),
-                      ],
-                    ],
-                  ),
-                ),
-                if (existing > 0 && keys != null)
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      child: GestureDetector(
-                        onTap: () => widget.onShowExisting?.call(keys),
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 22,
+              child: Row(
+                children: [
+                  for (final (index, chord) in _chords.indexed) ...[
+                    if (index > 0)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
                         child: Text(
-                          context.l10n.kbExistingCommands(existing),
-                          style: TextStyle(
-                            color: AppColors.accent,
-                            fontSize: 12,
-                          ),
+                          context.l10n.kbChordTo,
+                          style: TextStyle(color: foreground, fontSize: 12),
                         ),
                       ),
+                    IdeKeycap(chord.label(_platform)),
+                  ],
+                ],
+              ),
+            ),
+            if (existing > 0 && keys != null)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    onTap: () => widget.onShowExisting?.call(keys),
+                    child: Text(
+                      context.l10n.kbExistingCommands(existing),
+                      style: TextStyle(color: AppColors.accent, fontSize: 12),
                     ),
                   ),
-              ],
-            ),
-          ),
+                ),
+              ),
+          ],
         ),
       ),
     );

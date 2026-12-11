@@ -10716,7 +10716,7 @@ abstract class AppLocalizations {
   /// No description provided for @sidebarCustomize.
   ///
   /// In en, this message translates to:
-  /// **'Skills'**
+  /// **'Plugins'**
   String get sidebarCustomize;
 
   /// No description provided for @sidebarOpenProject.
@@ -10830,7 +10830,7 @@ abstract class AppLocalizations {
   /// No description provided for @customizeTitle.
   ///
   /// In en, this message translates to:
-  /// **'Customize'**
+  /// **'Plugins'**
   String get customizeTitle;
 
   /// No description provided for @customizeSearchPlaceholder.
@@ -10842,7 +10842,7 @@ abstract class AppLocalizations {
   /// No description provided for @customizeKindPlugins.
   ///
   /// In en, this message translates to:
-  /// **'Plugins'**
+  /// **'Installed'**
   String get customizeKindPlugins;
 
   /// No description provided for @customizeKindMcps.
@@ -10908,7 +10908,7 @@ abstract class AppLocalizations {
   /// No description provided for @customizeScopePlugin.
   ///
   /// In en, this message translates to:
-  /// **'Installed'**
+  /// **'Core & Runtime'**
   String get customizeScopePlugin;
 
   /// No description provided for @customizeUserOnly.
@@ -10938,7 +10938,7 @@ abstract class AppLocalizations {
   /// No description provided for @customizeUnsupported.
   ///
   /// In en, this message translates to:
-  /// **'Customizing Claude Code needs the desktop app.'**
+  /// **'Managing plugins requires the desktop app.'**
   String get customizeUnsupported;
 
   /// No description provided for @customizeSave.
@@ -10974,7 +10974,7 @@ abstract class AppLocalizations {
   /// No description provided for @customizeReadOnly.
   ///
   /// In en, this message translates to:
-  /// **'Read only: Claude Code keeps this file itself.'**
+  /// **'Read only: managed automatically.'**
   String get customizeReadOnly;
 
   /// No description provided for @customizeEnabled.
@@ -10992,7 +10992,7 @@ abstract class AppLocalizations {
   /// No description provided for @customizeLinkUnreachable.
   ///
   /// In en, this message translates to:
-  /// **'Not loaded: this is a link the system cannot follow. Install the skill as a real folder, or link it again.'**
+  /// **'Not loaded: this is a link the system cannot follow. Install the plugin folder directly, or recreate the link.'**
   String get customizeLinkUnreachable;
 
   /// No description provided for @customizeBack.
@@ -11004,7 +11004,7 @@ abstract class AppLocalizations {
   /// No description provided for @customizeClose.
   ///
   /// In en, this message translates to:
-  /// **'Close Customize'**
+  /// **'Close Plugins'**
   String get customizeClose;
 
   /// No description provided for @customizeDeleteTitle.
@@ -11100,8 +11100,290 @@ abstract class AppLocalizations {
   /// No description provided for @customizeEmptyPlugins.
   ///
   /// In en, this message translates to:
-  /// **'None installed. Install plugins with /plugin in Claude Code.'**
+  /// **'No runtime plugins loaded. Built-in kernel plugins load automatically on desktop, or install one from a local folder.'**
   String get customizeEmptyPlugins;
+
+  /// No description provided for @pluginsTabOfficial.
+  ///
+  /// In en, this message translates to:
+  /// **'Official'**
+  String get pluginsTabOfficial;
+
+  /// No description provided for @pluginsHostRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'Host running'**
+  String get pluginsHostRunning;
+
+  /// No description provided for @pluginsHostIdle.
+  ///
+  /// In en, this message translates to:
+  /// **'On-demand idle'**
+  String get pluginsHostIdle;
+
+  /// No description provided for @pluginsHostStarting.
+  ///
+  /// In en, this message translates to:
+  /// **'Starting…'**
+  String get pluginsHostStarting;
+
+  /// No description provided for @pluginsHostReloading.
+  ///
+  /// In en, this message translates to:
+  /// **'Reloading…'**
+  String get pluginsHostReloading;
+
+  /// No description provided for @pluginsHostError.
+  ///
+  /// In en, this message translates to:
+  /// **'Host error'**
+  String get pluginsHostError;
+
+  /// No description provided for @pluginsReload.
+  ///
+  /// In en, this message translates to:
+  /// **'Reload'**
+  String get pluginsReload;
+
+  /// No description provided for @pluginsInstallLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'Install Folder…'**
+  String get pluginsInstallLocal;
+
+  /// No description provided for @pluginsOpenFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Folder'**
+  String get pluginsOpenFolder;
+
+  /// No description provided for @pluginsBadgeBuiltin.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in'**
+  String get pluginsBadgeBuiltin;
+
+  /// No description provided for @pluginsBadgeInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed'**
+  String get pluginsBadgeInstalled;
+
+  /// No description provided for @pluginsBadgeOverriding.
+  ///
+  /// In en, this message translates to:
+  /// **'Overrides built-in'**
+  String get pluginsBadgeOverriding;
+
+  /// No description provided for @pluginsBadgeKernel.
+  ///
+  /// In en, this message translates to:
+  /// **'Kernel'**
+  String get pluginsBadgeKernel;
+
+  /// No description provided for @pluginsBadgeModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Model'**
+  String get pluginsBadgeModel;
+
+  /// No description provided for @pluginsBadgeInterceptor.
+  ///
+  /// In en, this message translates to:
+  /// **'Interceptor'**
+  String get pluginsBadgeInterceptor;
+
+  /// No description provided for @pluginsBadgeSkill.
+  ///
+  /// In en, this message translates to:
+  /// **'Skill'**
+  String get pluginsBadgeSkill;
+
+  /// No description provided for @pluginsConfigure.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure'**
+  String get pluginsConfigure;
+
+  /// No description provided for @pluginsViewManifest.
+  ///
+  /// In en, this message translates to:
+  /// **'Manifest'**
+  String get pluginsViewManifest;
+
+  /// No description provided for @pluginsTabConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'Configuration'**
+  String get pluginsTabConfig;
+
+  /// No description provided for @pluginsResetDefaults.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset Defaults'**
+  String get pluginsResetDefaults;
+
+  /// No description provided for @pluginsUninstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Uninstall'**
+  String get pluginsUninstall;
+
+  /// No description provided for @pluginsRestoreBuiltin.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore Built-in'**
+  String get pluginsRestoreBuiltin;
+
+  /// No description provided for @pluginsUninstallTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Uninstall {name}?'**
+  String pluginsUninstallTitle(String name);
+
+  /// No description provided for @pluginsUninstallMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'This removes {path} from your user plugins directory.'**
+  String pluginsUninstallMessage(String path);
+
+  /// No description provided for @pluginsRestoreBuiltinMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'This removes your custom override at {path} and restores the bundled built-in plugin.'**
+  String pluginsRestoreBuiltinMessage(String path);
+
+  /// No description provided for @pluginsNoConfigFields.
+  ///
+  /// In en, this message translates to:
+  /// **'This plugin has no configurable parameters.'**
+  String get pluginsNoConfigFields;
+
+  /// No description provided for @pluginsConfigModified.
+  ///
+  /// In en, this message translates to:
+  /// **'Modified'**
+  String get pluginsConfigModified;
+
+  /// No description provided for @pluginsConfigApply.
+  ///
+  /// In en, this message translates to:
+  /// **'Apply'**
+  String get pluginsConfigApply;
+
+  /// No description provided for @pluginsConfigArrayHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Comma-separated values'**
+  String get pluginsConfigArrayHint;
+
+  /// No description provided for @pluginsInstallInvalidFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'No plugin.json or SKILL.md found in the selected folder. Choose a single plugin or skill root directory.'**
+  String get pluginsInstallInvalidFolder;
+
+  /// No description provided for @pluginsOfficialTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'BaoCode Official Plugin Repository'**
+  String get pluginsOfficialTitle;
+
+  /// No description provided for @pluginsOfficialPendingBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Official kernel, model, and skill plugins are maintained by BaoCode in a public repository (launching soon). Core agent kernels are already bundled inside the app; you can also install a local plugin/skill folder or connect a custom registry index.'**
+  String get pluginsOfficialPendingBody;
+
+  /// No description provided for @pluginsOfficialConnectedBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected to registry source: {source}'**
+  String pluginsOfficialConnectedBody(String source);
+
+  /// No description provided for @pluginsRegistryConfigure.
+  ///
+  /// In en, this message translates to:
+  /// **'Registry Source…'**
+  String get pluginsRegistryConfigure;
+
+  /// No description provided for @pluginsRegistryDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Official Plugin Repository Source'**
+  String get pluginsRegistryDialogTitle;
+
+  /// No description provided for @pluginsRegistryHint.
+  ///
+  /// In en, this message translates to:
+  /// **'https://.../registry.json or local folder path'**
+  String get pluginsRegistryHint;
+
+  /// No description provided for @pluginsRegistryClear.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset'**
+  String get pluginsRegistryClear;
+
+  /// No description provided for @pluginsOfficialSectionBundled.
+  ///
+  /// In en, this message translates to:
+  /// **'BaoCode Official'**
+  String get pluginsOfficialSectionBundled;
+
+  /// No description provided for @pluginsOfficialSectionCatalog.
+  ///
+  /// In en, this message translates to:
+  /// **'Repository Catalog'**
+  String get pluginsOfficialSectionCatalog;
+
+  /// No description provided for @pluginsStatusBundled.
+  ///
+  /// In en, this message translates to:
+  /// **'Bundled'**
+  String get pluginsStatusBundled;
+
+  /// No description provided for @pluginsStatusInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed'**
+  String get pluginsStatusInstalled;
+
+  /// No description provided for @pluginsActionInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Install'**
+  String get pluginsActionInstall;
+
+  /// No description provided for @pluginsActionUpdate.
+  ///
+  /// In en, this message translates to:
+  /// **'Update'**
+  String get pluginsActionUpdate;
+
+  /// No description provided for @pluginsInstalling.
+  ///
+  /// In en, this message translates to:
+  /// **'Installing…'**
+  String get pluginsInstalling;
+
+  /// No description provided for @pluginsSectionUserSkills.
+  ///
+  /// In en, this message translates to:
+  /// **'User Plugins · Skills'**
+  String get pluginsSectionUserSkills;
+
+  /// No description provided for @pluginsSectionProjectSkills.
+  ///
+  /// In en, this message translates to:
+  /// **'Project Plugins · Skills'**
+  String get pluginsSectionProjectSkills;
+
+  /// No description provided for @pluginsSectionSyncedSkills.
+  ///
+  /// In en, this message translates to:
+  /// **'Synced Plugins · Skills'**
+  String get pluginsSectionSyncedSkills;
 
   /// No description provided for @customizeEmptyMemory.
   ///
@@ -16122,13 +16404,13 @@ abstract class AppLocalizations {
   /// No description provided for @settingsSectionCustomize.
   ///
   /// In en, this message translates to:
-  /// **'Customize'**
+  /// **'Plugins'**
   String get settingsSectionCustomize;
 
   /// No description provided for @settingsCustomizeKeywords.
   ///
   /// In en, this message translates to:
-  /// **'skills subagents rules commands agents claude memory hooks mcp plugins'**
+  /// **'plugins skills kernels subagents rules commands agents claude memory hooks mcp official'**
   String get settingsCustomizeKeywords;
 
   /// No description provided for @stashTitle.
@@ -24834,6 +25116,54 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).'**
   String get generalSettingsAutoGuessEncodingDescription;
+
+  /// No description provided for @remoteFilterConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'Config'**
+  String get remoteFilterConfig;
+
+  /// No description provided for @remoteGitHostsCollapsed.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 Git host hidden} other{{count} Git hosts hidden}}'**
+  String remoteGitHostsCollapsed(int count);
+
+  /// No description provided for @remoteSourceConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'From ~/.ssh/config'**
+  String get remoteSourceConfig;
+
+  /// No description provided for @remoteSourceWsl.
+  ///
+  /// In en, this message translates to:
+  /// **'WSL Distribution'**
+  String get remoteSourceWsl;
+
+  /// No description provided for @remoteConfigManagedHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection address and credentials are managed in ~/.ssh/config.'**
+  String get remoteConfigManagedHint;
+
+  /// No description provided for @remoteWslHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Connects directly to this local WSL distribution without SSH credentials.'**
+  String get remoteWslHint;
+
+  /// No description provided for @remoteOpenSshConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'Open ~/.ssh/config'**
+  String get remoteOpenSshConfig;
+
+  /// No description provided for @remoteDialogShortcutHint.
+  ///
+  /// In en, this message translates to:
+  /// **'↑↓ Switch · ↵ Connect'**
+  String get remoteDialogShortcutHint;
 }
 
 class _AppLocalizationsDelegate

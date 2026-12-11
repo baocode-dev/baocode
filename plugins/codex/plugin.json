@@ -1,0 +1,47 @@
+{
+  "id": "codex",
+  "name": "Codex",
+  "version": "0.1.0",
+  "description": "接入 OpenAI Codex 智能体内核，支持本地与 SSH 远端工作区。",
+  "icon": "bolt",
+  "main": "index.ts",
+  "contributes": {
+    "kernels": ["codex"]
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "executable": {
+        "type": "string",
+        "title": "CLI 可执行文件",
+        "default": "codex",
+        "description": "目标主机上的 Codex CLI 命令名或绝对路径。"
+      },
+      "extraArgs": {
+        "type": "array",
+        "title": "附加启动参数",
+        "items": { "type": "string" },
+        "default": [],
+        "description": "追加在 app-server 之后的命令行参数（逗号分隔）。"
+      },
+      "useProxy": {
+        "type": "boolean",
+        "title": "走宿主模型网关代理",
+        "default": false,
+        "description": "将 BaoCode 的本地/远端转发 ModelProxy 注入 OPENAI_BASE_URL 与 OPENAI_API_KEY。"
+      },
+      "interruptGraceMs": {
+        "type": "number",
+        "title": "中断宽限时间 (ms)",
+        "default": 2000,
+        "description": "发送 turn/interrupt 后等待回合结束通知的毫秒数。"
+      }
+    }
+  },
+  "defaultConfig": {
+    "executable": "codex",
+    "extraArgs": [],
+    "useProxy": false,
+    "interruptGraceMs": 2000
+  }
+}

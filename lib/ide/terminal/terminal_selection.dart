@@ -131,6 +131,10 @@ class TerminalSelection extends Disposable {
   /// cells from the origin of the events' positions.
   Size cellSize = Size.zero;
 
+  /// Sub-line vertical scroll offset within the top viewport row, in logical
+  /// pixels (`[0, cellHeight)`).
+  double scrollPixelOffset = 0;
+
   late final SelectionModel _model;
 
   /// The amount to scroll every drag scroll update (depends on how far the
@@ -431,11 +435,15 @@ class TerminalSelection extends Disposable {
 
   /// Gets the 0-based [x, y] buffer coordinates of the current mouse event.
   List<int>? _getMouseBufferCoords(TerminalMouseEvent event) {
+    final buffer = _bufferService.buffer;
+    final hasExtraRow =
+        scrollPixelOffset > 0 &&
+        buffer.ydisp + _bufferService.rows < buffer.lines.length;
     final coords = getCoords(
       event.position.dx,
-      event.position.dy,
+      event.position.dy + scrollPixelOffset,
       _bufferService.cols,
-      _bufferService.rows,
+      _bufferService.rows + (hasExtraRow ? 1 : 0),
       _hasValidSize,
       cellSize.width,
       cellSize.height,
@@ -450,7 +458,7 @@ class TerminalSelection extends Disposable {
     coords[1]--;
 
     // Convert viewport coords to buffer coords
-    coords[1] += _bufferService.buffer.ydisp;
+    coords[1] += buffer.ydisp;
     return coords;
   }
 

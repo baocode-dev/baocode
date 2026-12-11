@@ -34,7 +34,11 @@ enum ProviderProtocol {
   /// Google's Antigravity CLI (`agy`), which BaoCode installs and drives
   /// over the Agent Client Protocol: its own agent runs the conversation's
   /// turns on its models, signed in as agy is (see AgyTransport).
-  agy('antigravity-cli');
+  agy('antigravity-cli'),
+
+  /// An upstream supplied by a loaded plugin (`bao_plugin_host`): through
+  /// the local proxy, dispatched via `ModelPluginBridge`.
+  plugin('plugin');
 
   const ProviderProtocol(this.id);
 
@@ -50,8 +54,10 @@ enum ProviderProtocol {
 
   /// Whether an upstream may be switched to it: Antigravity no longer, as
   /// Google's terms forbid it outside its own tools; those that speak it
-  /// already keep it. Its CLI ([agy]), Google's own tool, may be.
-  bool get selectable => this != antigravity;
+  /// already keep it. Its CLI ([agy]), Google's own tool, may be. Plugin
+  /// protocols are listed dynamically from loaded plugins instead of as a
+  /// raw enum item.
+  bool get selectable => this != antigravity && this != plugin;
 
   /// Those a model may be spoken to at instead of its upstream's
   /// ([ProviderModel.protocol]): at the same base URL and key, so not
@@ -635,6 +641,7 @@ class ModelProvider {
     required this.id,
     required this.name,
     this.protocol = ProviderProtocol.anthropic,
+    this.pluginProtocol,
     this.baseUrl = '',
     this.modelsUrl,
     this.endpointUrl,
@@ -660,6 +667,11 @@ class ModelProvider {
   final String id;
   final String name;
   final ProviderProtocol protocol;
+
+  /// The plugin provider id (`PluginModelProviderInfo.id`) when [protocol]
+  /// is [ProviderProtocol.plugin]; null for built-in protocols.
+  final String? pluginProtocol;
+
   final String baseUrl;
 
   /// Where its models are listed, in full, when not where [baseUrl] says
@@ -756,9 +768,12 @@ class ModelProvider {
                 .firstOrNull ??
             '';
 
-  /// Whether it has what it is reached with: a base URL, or an account.
+  /// Whether it has what it is reached with: a base URL, an account, or a
+  /// plugin protocol id.
   bool get connected => protocol.usesAccounts
       ? accounts.isNotEmpty
+      : protocol == ProviderProtocol.plugin
+      ? (pluginProtocol?.trim().isNotEmpty ?? false)
       // Antigravity's CLI: reached on this machine, signed in there.
       : protocol == ProviderProtocol.agy || host.isNotEmpty;
 
@@ -859,14 +874,19 @@ class ModelProvider {
           : null);
 
   /// How [model] is spoken to: at its own endpoint, if it has one, else
-  /// as the upstream is. A ChatGPT (Codex) upstream's all go as it does.
+  /// as the upstream is. Account-based and plugin upstreams all go as
+  /// their upstream does.
   ProviderProtocol protocolOf(ProviderModel model) =>
-      protocol.usesAccounts ? protocol : model.protocol ?? protocol;
+      protocol.usesAccounts || protocol == ProviderProtocol.plugin
+      ? protocol
+      : model.protocol ?? protocol;
 
   /// Where [model] is spoken to in full, when not where [baseUrl] says:
   /// its own address, else the upstream's [endpointUrl] if it speaks the
-  /// upstream's protocol. A ChatGPT (Codex) upstream's all go as it does.
-  String? endpointOf(ProviderModel model) => protocol.usesAccounts
+  /// upstream's protocol. Account-based and plugin upstreams all go as
+  /// their upstream does.
+  String? endpointOf(ProviderModel model) =>
+      protocol.usesAccounts || protocol == ProviderProtocol.plugin
       ? null
       : model.endpointUrl ??
             (protocolOf(model) == protocol ? endpointUrl : null);
@@ -917,6 +937,7 @@ class ModelProvider {
   ModelProvider copyWith({
     String? name,
     ProviderProtocol? protocol,
+    String? Function()? pluginProtocol,
     String? baseUrl,
     String? Function()? modelsUrl,
     String? Function()? endpointUrl,
@@ -939,6 +960,9 @@ class ModelProvider {
     id: id,
     name: name ?? this.name,
     protocol: protocol ?? this.protocol,
+    pluginProtocol: pluginProtocol == null
+        ? this.pluginProtocol
+        : _url(pluginProtocol()),
     baseUrl: baseUrl ?? this.baseUrl,
     modelsUrl: modelsUrl == null ? this.modelsUrl : _url(modelsUrl()),
     endpointUrl: endpointUrl == null ? this.endpointUrl : _url(endpointUrl()),
@@ -985,6 +1009,8 @@ class ModelProvider {
     'id': id,
     'name': name,
     'protocol': protocol.id,
+    if (pluginProtocol case final id? when id.trim().isNotEmpty)
+      'pluginProtocol': id.trim(),
     'baseUrl': baseUrl,
     'modelsUrl': ?modelsUrl,
     'endpointUrl': ?endpointUrl,
@@ -1018,6 +1044,7 @@ class ModelProvider {
         _ => id,
       },
       protocol: ProviderProtocol.parse(json['protocol']),
+      pluginProtocol: _url(json['pluginProtocol']),
       baseUrl: json['baseUrl'] is String ? json['baseUrl'] as String : '',
       modelsUrl: _url(json['modelsUrl']),
       endpointUrl: _url(json['endpointUrl']),
@@ -1067,6 +1094,7 @@ class ModelProvider {
   /// session goes on the one it started with until it restarts.
   String get launchFingerprint => [
     protocol.id,
+    if (pluginProtocol case final id? when id.trim().isNotEmpty) id.trim(),
     baseUrl.trim(),
     ?endpointUrl,
     auth.id,

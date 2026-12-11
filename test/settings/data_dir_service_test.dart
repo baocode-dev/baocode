@@ -41,6 +41,11 @@ void main() {
       ('workspaces/w1/web.code-workspace', '{"folders": []}'),
       ('logs/errors.log', '--- BaoCode 1.0.1 ---\n'),
       ('extensions/extensions.json', '[]'),
+      // User-installed BaoCode plugins (see lib/plugins/).
+      ('plugins/demo/plugin.json', '{"id": "demo"}'),
+      // BaoCode-owned conversation ledgers and project registry (see lib/sessions/).
+      ('sessions/index.json', '{"version": 1, "sessions": {}}'),
+      ('projects.json', '{"version": 1, "projects": []}'),
       // The browser plugin's profile (see lib/browser/).
       ('browser/profile/Default/Cookies', 'chromium'),
       // The pictures agents made (see lib/images/).
@@ -197,6 +202,10 @@ void main() {
       'notes.txt',
       'pastes',
       'pastes/0a1b2c.txt',
+      'plugins',
+      'plugins/demo',
+      'plugins/demo/plugin.json',
+      'projects.json',
       'secrets',
       'secrets/provider.abc123',
       'servers',
@@ -204,6 +213,8 @@ void main() {
       'servers/tool-link',
       'servers/tool/bin',
       'servers/tool/bin/tool',
+      'sessions',
+      'sessions/index.json',
       'state',
       'state/state.json',
       'state/storage.json',
@@ -220,8 +231,8 @@ void main() {
       Link(p.join(target, 'servers', 'tool-link')).targetSync(),
       p.join(target, 'servers', 'tool', 'bin', 'tool'),
     );
-    expect(progress.first, (0, 18));
-    expect(progress.last, (18, 18));
+    expect(progress.first, (0, 21));
+    expect(progress.last, (21, 21));
     // The old folder is as it was: the web view's files included.
     expect(File(p.join(current, 'Cookies')).existsSync(), isTrue);
     expect(File(p.join(current, 'state', 'state.json')).existsSync(), isTrue);
@@ -283,7 +294,7 @@ void main() {
       File(p.join(target, 'icons', 'index.json')).readAsStringSync(),
       '[{"id": "a"}]',
     );
-    expect(progress.last, (18, 18));
+    expect(progress.last, (21, 21));
     expect(jsonDecode(pointer().readAsStringSync())['dataDir'], target);
   });
 

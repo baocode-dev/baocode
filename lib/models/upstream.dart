@@ -121,7 +121,10 @@ abstract final class UpstreamUrls {
   /// list's address ([ModelProvider.modelsUrl]) alone, when it has one,
   /// else as its base URL says ([modelsByBase]).
   static List<Uri> models(ModelProvider provider) => switch (provider) {
-    ModelProvider(protocol: ProviderProtocol.codex) => modelsByBase(provider),
+    ModelProvider(
+      protocol: ProviderProtocol.codex || ProviderProtocol.plugin,
+    ) =>
+      modelsByBase(provider),
     ModelProvider(:final modelsUrl?) => [?parse(modelsUrl)],
     _ => modelsByBase(provider),
   };
@@ -140,6 +143,8 @@ abstract final class UpstreamUrls {
         ProviderProtocol.antigravity => const [],
         // Listed by agy itself (AgyRuntime.models).
         ProviderProtocol.agy => const [],
+        // Listed by the plugin provider (ModelPluginBridge.listModels).
+        ProviderProtocol.plugin => const [],
         ProviderProtocol.anthropic => switch (anthropicBase(provider.baseUrl)) {
           final base? => _anthropicModels(Uri.parse(base)),
           null => const [],
@@ -226,9 +231,10 @@ abstract final class UpstreamUrls {
   /// own endpoint ([ModelProvider.endpointUrl]), when it has one.
   static Uri? conversation(ModelProvider provider) =>
       switch (provider.endpointUrl) {
-        final url? when provider.protocol != ProviderProtocol.codex => parse(
-          url,
-        ),
+        final url?
+            when provider.protocol != ProviderProtocol.codex &&
+                provider.protocol != ProviderProtocol.plugin =>
+          parse(url),
         _ => conversationByBase(provider),
       };
 
@@ -245,7 +251,8 @@ abstract final class UpstreamUrls {
             ProviderProtocol.gemini ||
             ProviderProtocol.codex ||
             ProviderProtocol.antigravity ||
-            ProviderProtocol.agy => null,
+            ProviderProtocol.agy ||
+            ProviderProtocol.plugin => null,
           },
           null => null,
         };

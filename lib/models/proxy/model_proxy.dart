@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:bao_plugin_host/bao_plugin_host.dart';
 import 'package:bao_websearch/bao_websearch.dart';
 import 'package:flutter/foundation.dart';
 
@@ -75,6 +76,7 @@ class ModelProxy {
     this._antigravity,
     this._signatures,
     this._usage,
+    this.pluginBridge,
     WebSearch? webSearch,
     NativeSearchSupport? searchSupport,
     @visibleForTesting String? token,
@@ -106,6 +108,10 @@ class ModelProxy {
   /// Where each request to an upstream is kept (see [UsageLedger]); none
   /// kept without it.
   final UsageLedger Function()? _usage;
+
+  /// Active plugin bridge for [ProviderProtocol.plugin] providers and
+  /// `models.intercept` layers; null when no plugins are wired (zero overhead).
+  ModelPluginBridge? pluginBridge;
 
   /// The HTTP proxy to reach the upstreams through, a connection each
   /// (the app's `NetworkProxy`); straight to them without one.
@@ -208,7 +214,7 @@ class ModelProxy {
   /// [upstream] given up on when Claude Code is (its connection to
   /// [response] closed) before it is answered: after, see [_whileClient].
   static void _dropWithClient(
-    HttpResponse response,
+    _ProxyOutput response,
     HttpClientRequest upstream,
   ) {
     void drop([Object? _]) => upstream.abort(const _ClientGone());
@@ -348,27 +354,60 @@ class ModelProxy {
           }
         }
       }
-      if (provider.protocol == ProviderProtocol.anthropic) {
-        return await _passThrough(
+      if (countTokens) {
+        if (provider.protocol == ProviderProtocol.anthropic) {
+          return await _passThrough(
+            provider,
+            body,
+            request,
+            _HttpProxyOutput(response),
+            countTokens: true,
+            meter: meter,
+          );
+        }
+        return await _json(response, 200, {
+          'input_tokens': await _estimate(body),
+        });
+      }
+      if (provider.protocol == ProviderProtocol.plugin) {
+        return await _forwardPlugin(
           provider,
           body,
           request,
           response,
-          countTokens: countTokens,
+          meter: meter,
+        );
+      }
+      final bridge = pluginBridge;
+      if (bridge != null && bridge.hasInterceptorsFor(provider.id, modelName)) {
+        return await _forwardIntercepted(
+          bridge,
+          provider,
+          body,
+          request,
+          response,
+          modelName: modelName,
           meter: meter,
           search: search,
           probe: probe,
         );
       }
-      if (countTokens) {
-        return await _json(response, 200, {
-          'input_tokens': await _estimate(body),
-        });
+      if (provider.protocol == ProviderProtocol.anthropic) {
+        return await _passThrough(
+          provider,
+          body,
+          request,
+          _HttpProxyOutput(response),
+          countTokens: false,
+          meter: meter,
+          search: search,
+          probe: probe,
+        );
       }
       await _forward(
         provider,
         body,
-        response,
+        _HttpProxyOutput(response),
         sessionHeader: request.headers.value(sessionHeaderName),
         meter: meter,
         search: search,
@@ -420,7 +459,11 @@ class ModelProxy {
     return UsageMeter(
       provider: provider.id,
       providerName: provider.name,
-      protocol: provider.protocol.name,
+      protocol: provider.protocol == ProviderProtocol.plugin
+          ? (provider.pluginProtocol?.trim().isNotEmpty == true
+                ? provider.pluginProtocol!.trim()
+                : provider.protocol.id)
+          : provider.protocol.name,
       model: requested.modelName.trim(),
       effort: effort.isEmpty ? null : effort,
       fast: fast,
@@ -436,11 +479,12 @@ class ModelProxy {
   Future<void> _forward(
     ModelProvider provider,
     Map<String, Object?> body,
-    HttpResponse response, {
+    _ProxyOutput response, {
     String? sessionHeader,
     UsageMeter? meter,
     Map<String, Object?>? search,
     _Probe? probe,
+    Map<String, String>? extraHeaders,
   }) async {
     // Claude Code's session id, for the custom headers' variables
     // ({{CLAUDE_SESSION_ID}}): the same its `metadata.user_id` carries.
@@ -468,6 +512,7 @@ class ModelProxy {
         stream: stream,
         sessionHeader: sessionHeader,
         meter: meter,
+        extraHeaders: extraHeaders,
       );
     }
     if (provider.protocol == ProviderProtocol.gemini) {
@@ -482,6 +527,7 @@ class ModelProxy {
         meter: meter,
         search: search,
         probe: probe,
+        extraHeaders: extraHeaders,
       );
     }
     final Map<String, Object?> outgoing;
@@ -534,13 +580,14 @@ class ModelProxy {
         session,
         sessionHeader,
         meter,
+        extraHeaders: extraHeaders,
       );
       if (opened == null) return;
       lines = opened;
     } else {
       final url = UpstreamUrls.conversation(provider);
       if (url == null) {
-        return _fail(response, 400, '${provider.name} has no valid base URL');
+        return _failOut(response, 400, '${provider.name} has no valid base URL');
       }
       final client = await _upstream();
       final upstreamRequest = await client.postUrl(url);
@@ -553,6 +600,7 @@ class ModelProxy {
         session: session,
         model: modelId,
       ).forEach(upstreamRequest.headers.set);
+      _applyExtraHeaders(upstreamRequest.headers, extraHeaders);
       upstreamRequest.headers
         ..contentType = ContentType.json
         ..set(
@@ -581,13 +629,13 @@ class ModelProxy {
         meter?.trace?.upstreamText(text);
         if (search != null) {
           return _searchRefused(provider, probe, answer.statusCode, text, () {
-            return _searchHere(body, search, response, meter: meter);
+            return _searchHereOut(body, search, response, meter: meter);
           });
         }
         final message = upstreamErrorMessage(answer.statusCode, text);
         meter?.fail(message);
         _onError?.call(provider.id, message);
-        return _json(
+        return _jsonOut(
           response,
           answer.statusCode,
           anthropicError(answer.statusCode, message),
@@ -614,9 +662,9 @@ class ModelProxy {
         meter?.upstreamLine(text);
         final message = convertOpenAIResponseToClaudeNonStream(body, text);
         meter?.message(message);
-        return _json(response, 200, message);
+        return _jsonOut(response, 200, message);
       }
-      _startEvents(response);
+      _startEventsOut(response);
       final translator = OpenAIChatResponseTranslator(body);
       var done = false;
       await for (final line in upstreamLines) {
@@ -645,20 +693,20 @@ class ModelProxy {
         final data = line.substring(5).trim();
         if (_responsesFailure(data) case (final status, final message)) {
           meter?.fail(message);
-          return _fail(response, status, message);
+          return _failOut(response, status, message);
         }
         final message = convertResponsesResponseToClaudeNonStream(body, data);
         if (message != null) {
           meter?.message(message);
           if (probe != null &&
               !_searched(provider, probe, jsonEncode(message))) {
-            return _searchHere(body, probe.search, response);
+            return _searchHereOut(body, probe.search, response);
           }
-          return _json(response, 200, message);
+          return _jsonOut(response, 200, message);
         }
       }
       meter?.fail('${provider.name} ended without a reply');
-      return _fail(response, 502, '${provider.name} ended without a reply');
+      return _failOut(response, 502, '${provider.name} ended without a reply');
     }
     final translator = ResponsesResponseTranslator(body);
     if (probe != null) {
@@ -672,13 +720,13 @@ class ModelProxy {
         meter?.events(events);
       }
       if (!_searched(provider, probe, '$held')) {
-        return _searchHere(body, probe.search, response);
+        return _searchHereOut(body, probe.search, response);
       }
-      _startEvents(response);
+      _startEventsOut(response);
       response.write(held);
       return response.close();
     }
-    _startEvents(response);
+    _startEventsOut(response);
     await for (final line in upstreamLines) {
       meter?.upstreamLine(line);
       final events = translator.convert(line);
@@ -700,6 +748,7 @@ class ModelProxy {
       switch (provider.protocol) {
         ProviderProtocol.openaiChat => false,
         ProviderProtocol.antigravity => antigravitySupportsWebSearch(model),
+        ProviderProtocol.plugin => true,
         ProviderProtocol.gemini =>
           antigravitySupportsWebSearch(model)
               ? _searchSupport.lookup(
@@ -754,6 +803,13 @@ class ModelProxy {
     Map<String, Object?> tool,
     HttpResponse response, {
     UsageMeter? meter,
+  }) => _searchHereOut(body, tool, _HttpProxyOutput(response), meter: meter);
+
+  Future<void> _searchHereOut(
+    Map<String, Object?> body,
+    Map<String, Object?> tool,
+    _ProxyOutput response, {
+    UsageMeter? meter,
   }) async {
     final query = webSearchQueryOf(body);
     final model = '${body['model'] ?? ''}';
@@ -772,9 +828,9 @@ class ModelProxy {
         error: 'Web search found nothing: ${error.message}',
       );
     }
-    if (body['stream'] != true) return _json(response, 200, message);
+    if (body['stream'] != true) return _jsonOut(response, 200, message);
     final frames = sseFrames(messageEvents(message));
-    _startEvents(response);
+    _startEventsOut(response);
     response.write(frames);
     meter?.trace?.answerText(frames);
     return response.close();
@@ -809,15 +865,16 @@ class ModelProxy {
     ModelProvider provider,
     Map<String, Object?> body,
     HttpRequest request,
-    HttpResponse response, {
+    _ProxyOutput response, {
     required bool countTokens,
     UsageMeter? meter,
     Map<String, Object?>? search,
     _Probe? probe,
+    Map<String, String>? extraHeaders,
   }) async {
     final messages = UpstreamUrls.messages(provider);
     if (messages == null) {
-      return _fail(response, 400, '${provider.name} has no valid base URL');
+      return _failOut(response, 400, '${provider.name} has no valid base URL');
     }
     final path = countTokens
         ? messages.replace(path: '${messages.path}/count_tokens')
@@ -855,6 +912,7 @@ class ModelProxy {
       ),
       model: '${body['model'] ?? ''}',
     ).forEach(upstreamRequest.headers.set);
+    _applyExtraHeaders(upstreamRequest.headers, extraHeaders);
     upstreamRequest.headers.contentType = ContentType.json;
     final (payload, encoded) = await _encodeJson(outgoing);
     meter?.trace?.sending(
@@ -877,11 +935,13 @@ class ModelProxy {
         ?..upstreamText(text)
         ..passedOn = true;
       if (countTokens) {
-        return _json(response, 200, {'input_tokens': await _estimate(body)});
+        return _jsonOut(response, 200, {
+          'input_tokens': await _estimate(body),
+        });
       }
       if (search != null) {
         return _searchRefused(provider, probe, answer.statusCode, text, () {
-          return _searchHere(body, search, response, meter: meter);
+          return _searchHereOut(body, search, response, meter: meter);
         });
       }
       final message = upstreamErrorMessage(answer.statusCode, text);
@@ -905,7 +965,7 @@ class ModelProxy {
         probe,
         utf8.decode(bytes, allowMalformed: true),
       )) {
-        return _searchHere(body, probe.search, response);
+        return _searchHereOut(body, probe.search, response);
       }
       _answerAs(response, answer);
       response.add(bytes);
@@ -923,12 +983,12 @@ class ModelProxy {
 
   /// [response] with [upstream]'s status and headers, but those
   /// [_notPassed].
-  static void _answerAs(HttpResponse response, HttpClientResponse upstream) {
+  static void _answerAs(_ProxyOutput response, HttpClientResponse upstream) {
     response.statusCode = upstream.statusCode;
     upstream.headers.forEach((name, values) {
       if (_notPassed.contains(name)) return;
       for (final value in values) {
-        response.headers.add(name, value);
+        response.addHeader(name, value);
       }
     });
   }
@@ -942,15 +1002,16 @@ class ModelProxy {
     ModelProvider provider,
     Map<String, Object?> body,
     Map<String, Object?> outgoing,
-    HttpResponse response,
+    _ProxyOutput response,
     String modelId,
     String? session,
     String? sessionHeader,
-    UsageMeter? meter,
-  ) async {
+    UsageMeter? meter, {
+    Map<String, String>? extraHeaders,
+  }) async {
     final codex = _codex;
     if (codex == null) {
-      await _fail(response, 501, 'ChatGPT accounts are not available here');
+      await _failOut(response, 501, 'ChatGPT accounts are not available here');
       return null;
     }
     prepareCodexRequest(outgoing);
@@ -993,10 +1054,14 @@ class ModelProxy {
                       : 'No ChatGPT account of ${provider.name} can be used '
                             'now');
         // Not asked again and again by Claude Code till then, hours on.
-        if (back != null) response.headers.set('x-should-retry', 'false');
+        if (back != null) response.setHeader('x-should-retry', 'false');
         meter?.fail(message);
         _onError?.call(provider.id, message);
-        await _json(response, lastStatus, anthropicError(lastStatus, message));
+        await _jsonOut(
+          response,
+          lastStatus,
+          anthropicError(lastStatus, message),
+        );
         return null;
       }
       String? rejected;
@@ -1022,6 +1087,7 @@ class ModelProxy {
           events: true,
         ).forEach(request.headers.set);
         custom.forEach(request.headers.set);
+        _applyExtraHeaders(request.headers, extraHeaders);
         request.headers.contentType = ContentType.json;
         final (payload, encoded) = await _encodeJson(outgoing);
         meter?.trace?.sending(
@@ -1066,7 +1132,7 @@ class ModelProxy {
           }
           meter?.fail(message);
           _onError?.call(provider.id, message);
-          await _json(response, status, anthropicError(status, message));
+          await _jsonOut(response, status, anthropicError(status, message));
           return null;
         }
         // A limit reached may come as the stream's first event.
@@ -1121,16 +1187,17 @@ class ModelProxy {
   Future<void> _forwardAntigravity(
     ModelProvider provider,
     Map<String, Object?> body,
-    HttpResponse response, {
+    _ProxyOutput response, {
     required String modelId,
     required String effort,
     required bool stream,
     String? sessionHeader,
     UsageMeter? meter,
+    Map<String, String>? extraHeaders,
   }) async {
     final accounts = _antigravity;
     if (accounts == null) {
-      return _fail(
+      return _failOut(
         response,
         501,
         'Antigravity accounts are not available here',
@@ -1180,10 +1247,14 @@ class ModelProxy {
                   (provider.accounts.isEmpty
                       ? '${provider.name} is not signed in to a Google account'
                       : 'No Google account of ${provider.name} can be used now');
-        if (back != null) response.headers.set('x-should-retry', 'false');
+        if (back != null) response.setHeader('x-should-retry', 'false');
         meter?.fail(message);
         _onError?.call(provider.id, message);
-        return _json(response, lastStatus, anthropicError(lastStatus, message));
+        return _jsonOut(
+          response,
+          lastStatus,
+          anthropicError(lastStatus, message),
+        );
       }
       final String project;
       final List<String> ids;
@@ -1233,6 +1304,7 @@ class ModelProxy {
         final upstreamRequest = await client.postUrl(accounts.endpoints.stream);
         accounts.headers(token).forEach(upstreamRequest.headers.set);
         custom.forEach(upstreamRequest.headers.set);
+        _applyExtraHeaders(upstreamRequest.headers, extraHeaders);
         upstreamRequest.headers
           ..contentType = ContentType.json
           ..set(HttpHeaders.acceptHeader, 'text/event-stream');
@@ -1285,7 +1357,7 @@ class ModelProxy {
           }
           meter?.fail(message);
           _onError?.call(provider.id, message);
-          return _json(response, status, anthropicError(status, message));
+          return _jsonOut(response, status, anthropicError(status, message));
         }
         accounts.markError(provider, account, null);
         _onError?.call(provider.id, null);
@@ -1310,16 +1382,16 @@ class ModelProxy {
           final message = antigravityMessage(translator.events);
           if (message == null) {
             meter?.fail('${provider.name} ended without a reply');
-            return _fail(
+            return _failOut(
               response,
               502,
               '${provider.name} ended without a reply',
             );
           }
           meter?.message(message);
-          return _json(response, 200, message);
+          return _jsonOut(response, 200, message);
         }
-        _startEvents(response);
+        _startEventsOut(response);
         await for (final line in lines) {
           trace?.upstreamText('$line\n');
           meter?.upstreamLine(line);
@@ -1346,7 +1418,7 @@ class ModelProxy {
   Future<void> _forwardGemini(
     ModelProvider provider,
     Map<String, Object?> body,
-    HttpResponse response, {
+    _ProxyOutput response, {
     required String modelId,
     required String effort,
     required bool stream,
@@ -1354,6 +1426,7 @@ class ModelProxy {
     UsageMeter? meter,
     Map<String, Object?>? search,
     _Probe? probe,
+    Map<String, String>? extraHeaders,
   }) async {
     final url = UpstreamUrls.geminiEndpoint(
       provider,
@@ -1361,7 +1434,7 @@ class ModelProxy {
       stream: true,
     );
     if (url == null) {
-      return _fail(response, 400, '${provider.name} has no valid base URL');
+      return _failOut(response, 400, '${provider.name} has no valid base URL');
     }
     final outgoing = convertClaudeRequestToGemini(
       body,
@@ -1378,6 +1451,7 @@ class ModelProxy {
       session: session,
       model: modelId,
     ).forEach(upstreamRequest.headers.set);
+    _applyExtraHeaders(upstreamRequest.headers, extraHeaders);
     final expectsSse =
         url.path.endsWith(':streamGenerateContent') &&
         url.queryParameters['alt'] == 'sse';
@@ -1407,13 +1481,13 @@ class ModelProxy {
       meter?.trace?.upstreamText(text);
       if (search != null) {
         return _searchRefused(provider, probe, answer.statusCode, text, () {
-          return _searchHere(body, search, response, meter: meter);
+          return _searchHereOut(body, search, response, meter: meter);
         });
       }
       final message = upstreamErrorMessage(answer.statusCode, text);
       meter?.fail(message);
       _onError?.call(provider.id, message);
-      return _json(
+      return _jsonOut(
         response,
         answer.statusCode,
         anthropicError(answer.statusCode, message),
@@ -1445,25 +1519,29 @@ class ModelProxy {
       if (decoded == null) {
         final message = '${provider.name} returned invalid JSON';
         meter?.fail(message);
-        return _fail(response, 502, message);
+        return _failOut(response, 502, message);
       }
       final frames = '${translator.convertJson(decoded)}${translator.finish()}';
       if (!stream) {
         final message = antigravityMessage(translator.events);
         if (message == null) {
           meter?.fail('${provider.name} ended without a reply');
-          return _fail(response, 502, '${provider.name} ended without a reply');
+          return _failOut(
+            response,
+            502,
+            '${provider.name} ended without a reply',
+          );
         }
         meter?.message(message);
         if (probe != null && !_searched(provider, probe, jsonEncode(message))) {
-          return _searchHere(body, probe.search, response, meter: meter);
+          return _searchHereOut(body, probe.search, response, meter: meter);
         }
-        return _json(response, 200, message);
+        return _jsonOut(response, 200, message);
       }
       if (probe != null && !_searched(provider, probe, frames)) {
-        return _searchHere(body, probe.search, response, meter: meter);
+        return _searchHereOut(body, probe.search, response, meter: meter);
       }
-      _startEvents(response);
+      _startEventsOut(response);
       if (frames.isNotEmpty) {
         response.write(frames);
         meter?.events(frames);
@@ -1515,13 +1593,13 @@ class ModelProxy {
       final message = antigravityMessage(translator.events);
       if (message == null) {
         meter?.fail('${provider.name} ended without a reply');
-        return _fail(response, 502, '${provider.name} ended without a reply');
+        return _failOut(response, 502, '${provider.name} ended without a reply');
       }
       meter?.message(message);
       if (probe != null && !_searched(provider, probe, jsonEncode(message))) {
-        return _searchHere(body, probe.search, response, meter: meter);
+        return _searchHereOut(body, probe.search, response, meter: meter);
       }
-      return _json(response, 200, message);
+      return _jsonOut(response, 200, message);
     }
     if (probe != null) {
       final held = StringBuffer();
@@ -1540,13 +1618,13 @@ class ModelProxy {
         meter?.events(end);
       }
       if (!_searched(provider, probe, '$held')) {
-        return _searchHere(body, probe.search, response, meter: meter);
+        return _searchHereOut(body, probe.search, response, meter: meter);
       }
-      _startEvents(response);
+      _startEventsOut(response);
       response.write(held);
       return response.close();
     }
-    _startEvents(response);
+    _startEventsOut(response);
     await for (final line in lines) {
       trace?.upstreamText('$line\n');
       meter?.upstreamLine(line);
@@ -1563,6 +1641,438 @@ class ModelProxy {
       meter?.events(end);
     }
     return response.close();
+  }
+
+  // --- Plugin model providers & interceptors -------------------------------
+
+  static const _extraHeaderSkip = {
+    ..._notPassed,
+    'content-type',
+    'accept',
+    'x-goog-api-key',
+  };
+
+  static void _applyExtraHeaders(
+    HttpHeaders target,
+    Map<String, String>? extraHeaders,
+  ) {
+    if (extraHeaders == null || extraHeaders.isEmpty) return;
+    extraHeaders.forEach((name, value) {
+      final lower = name.toLowerCase();
+      if (_extraHeaderSkip.contains(lower) ||
+          UsageHeaders.hintsOnly.contains(lower)) {
+        return;
+      }
+      target.set(name, value);
+    });
+  }
+
+  static Map<String, String> _collectRequestHeaders(
+    ModelProvider provider,
+    HttpRequest request, {
+    String? session,
+    String? model,
+  }) {
+    final opencode = isOpenCode(provider);
+    final headers = <String, String>{};
+    request.headers.forEach((name, values) {
+      final lower = name.toLowerCase();
+      if (_extraHeaderSkip.contains(lower) ||
+          UsageHeaders.hintsOnly.contains(lower) ||
+          (opencode && openCodeUntold.contains(lower))) {
+        return;
+      }
+      headers[name] = values.join(', ');
+    });
+    customUpstreamHeaders(
+      provider,
+      session: session,
+      model: model,
+    ).forEach((name, value) => headers[name] = value);
+    return headers;
+  }
+
+  static ({String modelId, String? effort, bool fast}) _parseModelOptions(
+    Map<String, Object?> body,
+  ) {
+    final requested = parseSuffix('${body['model'] ?? ''}');
+    final modelId = requested.modelName.trim();
+    final suffix = requested.hasSuffix ? requested.rawSuffix.trim() : '';
+    final fast = suffix.endsWith(fastModelSuffix);
+    final effort =
+        (fast
+                ? suffix.substring(0, suffix.length - fastModelSuffix.length)
+                : suffix)
+            .trim();
+    return (
+      modelId: modelId,
+      effort: effort.isEmpty ? null : effort,
+      fast: fast,
+    );
+  }
+
+  static String _withModelSuffix(
+    String model, {
+    String? effort,
+    bool fast = false,
+    required bool proxied,
+  }) {
+    if (!proxied || ((effort == null || effort.isEmpty) && !fast)) {
+      return model;
+    }
+    return '$model(${effort ?? ''}${fast ? fastModelSuffix : ''})';
+  }
+
+  static PluginCancellationToken _cancelTokenFor(HttpResponse response) {
+    final token = PluginCancellationToken();
+    void cancel([Object? _]) => token.cancel('client_disconnected');
+    if (_slot?.left ?? false) {
+      cancel();
+    } else {
+      unawaited(_slot?.gone?.then(cancel));
+      unawaited(response.done.then<void>((_) {}, onError: cancel));
+    }
+    return token;
+  }
+
+  /// Forwards a [ProviderProtocol.plugin] request to [pluginBridge]:
+  /// streaming calls `messages(...)` and flushes each Anthropic SSE frame,
+  /// non-streaming calls `messagesJson(...)`.
+  Future<void> _forwardPlugin(
+    ModelProvider provider,
+    Map<String, Object?> body,
+    HttpRequest request,
+    HttpResponse response, {
+    UsageMeter? meter,
+  }) async {
+    final slot = _slot!;
+    final bridge = pluginBridge;
+    if (bridge == null) {
+      const message = 'Plugin host is not running';
+      meter?.fail(message);
+      _onError?.call(provider.id, message);
+      return _fail(response, 503, message);
+    }
+    final pluginProtocol = provider.pluginProtocol?.trim() ?? '';
+    if (pluginProtocol.isEmpty) {
+      final message = '${provider.name} has no plugin protocol configured';
+      meter?.fail(message);
+      _onError?.call(provider.id, message);
+      return _fail(response, 400, message);
+    }
+
+    final sessionHeader = request.headers.value(sessionHeaderName);
+    final session = sessionId(body, header: sessionHeader);
+    final options = _parseModelOptions(body);
+    final stream = body['stream'] == true;
+    final apiKey = await _key(provider.id);
+    final headers = _collectRequestHeaders(
+      provider,
+      request,
+      session: session,
+      model: options.modelId,
+    );
+    final pluginBody = Map<String, Object?>.of(body)..['model'] = options.modelId;
+    final pluginRequest = PluginModelRequest(
+      providerId: pluginProtocol,
+      model: options.modelId,
+      body: pluginBody,
+      headers: headers,
+      stream: stream,
+      effort: options.effort,
+      fast: options.fast,
+      sessionId: session,
+      apiKey: apiKey,
+      baseUrl: provider.baseUrl.trim().isEmpty ? null : provider.baseUrl.trim(),
+    );
+    final cancelToken = _cancelTokenFor(response);
+    if (slot.left) {
+      meter?.cancel();
+      await response.close().catchError((_) {});
+      return;
+    }
+
+    if (!stream) {
+      try {
+        final message = await bridge.messagesJson(
+          pluginRequest,
+          cancelToken: cancelToken,
+        );
+        if (slot.left) {
+          meter?.cancel();
+          await response.close().catchError((_) {});
+          return;
+        }
+        meter?.answered();
+        _onError?.call(provider.id, null);
+        meter?.message(message);
+        return await _json(response, 200, message);
+      } on PluginHostException catch (error) {
+        return _handlePluginError(
+          provider,
+          error,
+          response,
+          slot: slot,
+          started: false,
+          meter: meter,
+        );
+      } finally {
+        if (slot.left) cancelToken.cancel('client_disconnected');
+      }
+    }
+
+    final events = bridge.messages(pluginRequest, cancelToken: cancelToken);
+    await _writePluginStream(
+      provider: provider,
+      events: events,
+      stream: true,
+      response: response,
+      slot: slot,
+      cancelToken: cancelToken,
+      meter: meter,
+    );
+  }
+
+  /// Runs matching `models.intercept` onion layers around a built-in provider's
+  /// `_passThrough` or `_forward` call.
+  Future<void> _forwardIntercepted(
+    ModelPluginBridge bridge,
+    ModelProvider provider,
+    Map<String, Object?> body,
+    HttpRequest request,
+    HttpResponse response, {
+    required String modelName,
+    UsageMeter? meter,
+    Map<String, Object?>? search,
+    _Probe? probe,
+  }) async {
+    final slot = _slot!;
+    final sessionHeader = request.headers.value(sessionHeaderName);
+    final session = sessionId(body, header: sessionHeader);
+    final options = _parseModelOptions(body);
+    final stream = body['stream'] == true;
+    final headers = _collectRequestHeaders(
+      provider,
+      request,
+      session: session,
+      model: modelName,
+    );
+    final initialReq = PluginModelRequest(
+      providerId: provider.id,
+      model: modelName,
+      body: Map<String, Object?>.of(body),
+      headers: headers,
+      stream: stream,
+      effort: options.effort,
+      fast: options.fast,
+      sessionId: session,
+      baseUrl: provider.baseUrl.trim().isEmpty ? null : provider.baseUrl.trim(),
+    );
+    final cancelToken = _cancelTokenFor(response);
+    if (slot.left) {
+      meter?.cancel();
+      await response.close().catchError((_) {});
+      return;
+    }
+
+    final events = bridge.interceptMessages(
+      initialReq,
+      cancelToken: cancelToken,
+      forward: (rewrittenReq, forwardCancel) =>
+          Stream<AnthropicSseEvent>.multi((controller) {
+            final output = _SseCaptureOutput(controller);
+            controller.onCancel = () {
+              forwardCancel.cancel('Interceptor cancelled forward stream');
+            };
+            unawaited(
+              runZoned(
+                () async {
+                  try {
+                    if (forwardCancel.isCancelled) {
+                      output.failWith(
+                        PluginCancelledException(forwardCancel.reason),
+                        cancelled: true,
+                      );
+                      return;
+                    }
+                    final forwardedBody = Map<String, Object?>.of(
+                      rewrittenReq.body,
+                    );
+                    final modelChanged =
+                        rewrittenReq.model != initialReq.model ||
+                        rewrittenReq.effort != initialReq.effort ||
+                        rewrittenReq.fast != initialReq.fast;
+                    if (modelChanged && rewrittenReq.model.isNotEmpty) {
+                      forwardedBody['model'] = _withModelSuffix(
+                        rewrittenReq.model,
+                        effort: rewrittenReq.effort,
+                        fast: rewrittenReq.fast,
+                        proxied: provider.protocol.proxied,
+                      );
+                    }
+                    forwardedBody['stream'] = rewrittenReq.stream;
+                    if (provider.protocol == ProviderProtocol.anthropic) {
+                      await _passThrough(
+                        provider,
+                        forwardedBody,
+                        request,
+                        output,
+                        countTokens: false,
+                        search: search,
+                        probe: probe,
+                        extraHeaders: rewrittenReq.headers,
+                      );
+                    } else {
+                      await _forward(
+                        provider,
+                        forwardedBody,
+                        output,
+                        sessionHeader: sessionHeader,
+                        search: search,
+                        probe: probe,
+                        extraHeaders: rewrittenReq.headers,
+                      );
+                    }
+                    await output.close();
+                  } on Object catch (error) {
+                    output.failWith(error, cancelled: forwardCancel.isCancelled);
+                  }
+                },
+                zoneValues: {_slotKey: _Slot(forwardCancel.onCancel)},
+              ),
+            );
+          }),
+    );
+
+    await _writePluginStream(
+      provider: provider,
+      events: events,
+      stream: stream,
+      response: response,
+      slot: slot,
+      cancelToken: cancelToken,
+      meter: meter,
+    );
+  }
+
+  Future<void> _writePluginStream({
+    required ModelProvider provider,
+    required Stream<AnthropicSseEvent> events,
+    required bool stream,
+    required HttpResponse response,
+    required _Slot slot,
+    required PluginCancellationToken cancelToken,
+    UsageMeter? meter,
+  }) async {
+    var started = false;
+    try {
+      if (!stream) {
+        final assembler = AnthropicSseAssembler();
+        var sawAny = false;
+        await for (final event in events) {
+          if (slot.left) {
+            meter?.cancel();
+            await response.close().catchError((_) {});
+            return;
+          }
+          if (!sawAny) {
+            sawAny = true;
+            meter?.answered();
+          }
+          assembler.add(event);
+        }
+        if (slot.left) {
+          meter?.cancel();
+          await response.close().catchError((_) {});
+          return;
+        }
+        if (!sawAny) meter?.answered();
+        _onError?.call(provider.id, null);
+        final message = assembler.buildMessage();
+        meter?.message(message);
+        return await _json(response, 200, message);
+      }
+
+      await for (final event in events) {
+        if (slot.left) {
+          meter?.cancel();
+          await response.close().catchError((_) {});
+          return;
+        }
+        if (!started) {
+          started = true;
+          meter?.answered();
+          _onError?.call(provider.id, null);
+          _startEvents(response);
+        }
+        final frame = event.toSseFrame();
+        try {
+          response.write(frame);
+          meter?.events(frame);
+          await response.flush();
+        } on Object {
+          cancelToken.cancel('response_write_failed');
+          rethrow;
+        }
+      }
+      if (slot.left) {
+        meter?.cancel();
+        await response.close().catchError((_) {});
+        return;
+      }
+      if (!started) {
+        meter?.answered();
+        _onError?.call(provider.id, null);
+        _startEvents(response);
+      }
+      await response.close();
+    } on PluginHostException catch (error) {
+      await _handlePluginError(
+        provider,
+        error,
+        response,
+        slot: slot,
+        started: started,
+        meter: meter,
+      );
+    } finally {
+      if (slot.left) cancelToken.cancel('client_disconnected');
+    }
+  }
+
+  Future<void> _handlePluginError(
+    ModelProvider provider,
+    PluginHostException error,
+    HttpResponse response, {
+    required _Slot slot,
+    required bool started,
+    UsageMeter? meter,
+  }) async {
+    if (slot.left || error is PluginCancelledException) {
+      meter?.cancel();
+      await response.close().catchError((_) {});
+      return;
+    }
+    final status =
+        error.statusCode != null &&
+            error.statusCode! >= 400 &&
+            error.statusCode! < 600
+        ? error.statusCode!
+        : 502;
+    meter?.fail(error.message);
+    _onError?.call(provider.id, error.message);
+    if (!started) {
+      await _json(response, status, anthropicError(status, error.message));
+      return;
+    }
+    final errFrame = AnthropicSseEvent(
+      event: 'error',
+      data: anthropicError(status, error.message),
+    ).toSseFrame();
+    response.write(errFrame);
+    meter?.events(errFrame);
+    await response.flush().catchError((_) {});
+    await response.close().catchError((_) {});
   }
 
   /// A version 4 UUID.
@@ -1591,16 +2101,15 @@ class ModelProxy {
     }
   }
 
-  static void _startEvents(HttpResponse response) {
+  static void _startEvents(HttpResponse response) =>
+      _startEventsOut(_HttpProxyOutput(response));
+
+  static void _startEventsOut(_ProxyOutput response) {
     response
       ..statusCode = 200
       ..bufferOutput = false
-      ..headers.contentType = ContentType(
-        'text',
-        'event-stream',
-        charset: 'utf-8',
-      )
-      ..headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
+      ..setContentType(ContentType('text', 'event-stream', charset: 'utf-8'))
+      ..setHeader(HttpHeaders.cacheControlHeader, 'no-cache');
   }
 
   /// From this size, a request's JSON is decoded and encoded off the UI
@@ -1661,12 +2170,18 @@ class ModelProxy {
     HttpResponse response,
     int status,
     Object? body,
+  ) => _jsonOut(_HttpProxyOutput(response), status, body);
+
+  static Future<void> _jsonOut(
+    _ProxyOutput response,
+    int status,
+    Object? body,
   ) async {
     final text = jsonEncode(body);
     _trace?.answerText(text);
     response
       ..statusCode = status
-      ..headers.contentType = ContentType.json
+      ..setContentType(ContentType.json)
       ..write(text);
     await response.close();
   }
@@ -1701,14 +2216,509 @@ class ModelProxy {
     HttpResponse response,
     int status,
     String message,
+  ) => _failOut(_HttpProxyOutput(response), status, message);
+
+  static Future<void> _failOut(
+    _ProxyOutput response,
+    int status,
+    String message,
   ) async {
     try {
-      await _json(response, status, anthropicError(status, message));
+      await _jsonOut(response, status, anthropicError(status, message));
     } on Object {
       // Already answered, or the client gone.
       await response.close().catchError((_) {});
     }
   }
+}
+
+/// Sink abstraction allowing built-in protocol handlers to stream either
+/// directly to an [HttpResponse] or into a [StreamController<AnthropicSseEvent>]
+/// when wrapped by a `models.intercept` plugin layer.
+abstract interface class _ProxyOutput {
+  int get statusCode;
+  set statusCode(int code);
+  set bufferOutput(bool value);
+  void setContentType(ContentType type);
+  void setHeader(String name, Object value);
+  void addHeader(String name, Object value);
+  void write(Object? object);
+  void add(List<int> data);
+  Future<void> flush();
+  Future<void> close();
+  Future<void> get done;
+}
+
+class _HttpProxyOutput implements _ProxyOutput {
+  _HttpProxyOutput(this._response);
+
+  final HttpResponse _response;
+
+  @override
+  int get statusCode => _response.statusCode;
+
+  @override
+  set statusCode(int code) => _response.statusCode = code;
+
+  @override
+  set bufferOutput(bool value) => _response.bufferOutput = value;
+
+  @override
+  void setContentType(ContentType type) => _response.headers.contentType = type;
+
+  @override
+  void setHeader(String name, Object value) =>
+      _response.headers.set(name, value);
+
+  @override
+  void addHeader(String name, Object value) =>
+      _response.headers.add(name, value);
+
+  @override
+  void write(Object? object) => _response.write(object);
+
+  @override
+  void add(List<int> data) => _response.add(data);
+
+  @override
+  Future<void> flush() => _response.flush();
+
+  @override
+  Future<void> close() => _response.close();
+
+  @override
+  Future<void> get done => _response.done;
+}
+
+/// Captures Anthropic SSE frames (streamed live) or a non-stream JSON message
+/// from a built-in handler into [AnthropicSseEvent]s for `models.intercept`.
+class _SseCaptureOutput implements _ProxyOutput {
+  _SseCaptureOutput(this._controller);
+
+  final StreamController<AnthropicSseEvent> _controller;
+  final Completer<void> _done = Completer<void>();
+
+  @override
+  int statusCode = 200;
+
+  @override
+  set bufferOutput(bool value) {}
+
+  String? _mimeType;
+  bool? _streamingSse;
+  bool _closed = false;
+
+  final StringBuffer _buffered = StringBuffer();
+  final StringBuffer _linePending = StringBuffer();
+  String? _eventName;
+  final List<String> _dataLines = [];
+  ByteConversionSink? _utf8Sink;
+
+  @override
+  void setContentType(ContentType type) {
+    _mimeType = type.mimeType.toLowerCase();
+  }
+
+  @override
+  void setHeader(String name, Object value) => _recordHeader(name, value);
+
+  @override
+  void addHeader(String name, Object value) => _recordHeader(name, value);
+
+  void _recordHeader(String name, Object value) {
+    if (name.toLowerCase() == HttpHeaders.contentTypeHeader) {
+      _mimeType = '$value'.split(';').first.trim().toLowerCase();
+    }
+  }
+
+  @override
+  void write(Object? object) {
+    if (_closed || object == null) return;
+    _consumeText('$object');
+  }
+
+  @override
+  void add(List<int> data) {
+    if (_closed || data.isEmpty) return;
+    _utf8Sink ??= const Utf8Decoder(
+      allowMalformed: true,
+    ).startChunkedConversion(_CaptureStringSink(_consumeText));
+    _utf8Sink!.add(data);
+  }
+
+  void _consumeText(String text) {
+    if (_closed || text.isEmpty) return;
+    if (statusCode >= 400) {
+      _buffered.write(text);
+      return;
+    }
+    var mode = _streamingSse;
+    if (mode == null) {
+      if (_mimeType == 'text/event-stream') {
+        mode = _streamingSse = true;
+      } else if (_mimeType == 'application/json') {
+        mode = _streamingSse = false;
+      } else {
+        _buffered.write(text);
+        final probe = _buffered.toString().trimLeft();
+        if (probe.isEmpty) return;
+        if (probe.startsWith('{') || probe.startsWith('[')) {
+          _streamingSse = false;
+          return;
+        }
+        if (probe.startsWith('event:') ||
+            probe.startsWith('data:') ||
+            probe.startsWith(':')) {
+          _streamingSse = true;
+          final pending = _buffered.toString();
+          _buffered.clear();
+          _feedSse(pending);
+          return;
+        }
+        return;
+      }
+    }
+    if (mode) {
+      _feedSse(text);
+    } else {
+      _buffered.write(text);
+    }
+  }
+
+  void _feedSse(String text) {
+    _linePending.write(text);
+    final raw = _linePending.toString();
+    final lastNewline = raw.lastIndexOf('\n');
+    if (lastNewline < 0) return;
+    _linePending
+      ..clear()
+      ..write(raw.substring(lastNewline + 1));
+    final complete = raw.substring(0, lastNewline).split('\n');
+    for (final rawLine in complete) {
+      final line = rawLine.endsWith('\r')
+          ? rawLine.substring(0, rawLine.length - 1)
+          : rawLine;
+      _handleSseLine(line);
+    }
+  }
+
+  void _handleSseLine(String line) {
+    if (line.isEmpty) {
+      _flushEvent();
+      return;
+    }
+    if (line.startsWith(':')) return;
+    if (line.startsWith('event:')) {
+      _eventName = line.substring(6).trim();
+    } else if (line.startsWith('data:')) {
+      _dataLines.add(line.substring(5).trimLeft());
+    }
+  }
+
+  void _flushEvent() {
+    if (_dataLines.isEmpty) {
+      _eventName = null;
+      return;
+    }
+    final payload = _dataLines.join('\n').trim();
+    final eventName = _eventName;
+    _eventName = null;
+    _dataLines.clear();
+    if (payload.isEmpty || payload == '[DONE]') return;
+    try {
+      final decoded = jsonDecode(payload);
+      if (decoded is Map) {
+        final data = <String, Object?>{
+          for (final entry in decoded.entries) '${entry.key}': entry.value,
+        };
+        final name = (eventName != null && eventName.isNotEmpty)
+            ? eventName
+            : (data['type'] is String ? data['type'] as String : 'message');
+        if (!_controller.isClosed) {
+          _controller.add(AnthropicSseEvent(event: name, data: data));
+        }
+      }
+    } on FormatException {
+      // Ignore malformed SSE payload fragments.
+    }
+  }
+
+  @override
+  Future<void> flush() async {}
+
+  @override
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    _utf8Sink?.close();
+    _utf8Sink = null;
+    if (statusCode >= 400) {
+      final raw = _buffered.toString();
+      final message = _extractAnthropicError(statusCode, raw);
+      if (!_controller.isClosed) {
+        _controller
+          ..addError(
+            PluginHostException(
+              code: 'UPSTREAM_ERROR',
+              message: message,
+              statusCode: statusCode,
+            ),
+          )
+          ..close();
+      }
+    } else if (_streamingSse == true) {
+      final trailing = _linePending.toString();
+      _linePending.clear();
+      if (trailing.isNotEmpty) {
+        final line = trailing.endsWith('\r')
+            ? trailing.substring(0, trailing.length - 1)
+            : trailing;
+        _handleSseLine(line);
+      }
+      _flushEvent();
+      if (!_controller.isClosed) await _controller.close();
+    } else {
+      final raw = _buffered.toString().trim();
+      _buffered.clear();
+      if (raw.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map) {
+            final msg = <String, Object?>{
+              for (final entry in decoded.entries) '${entry.key}': entry.value,
+            };
+            for (final ev in _messageToSseEvents(msg)) {
+              if (!_controller.isClosed) _controller.add(ev);
+            }
+          }
+        } on FormatException {
+          // If non-JSON text slipped through, attempt SSE parsing as fallback.
+          _feedSse('$raw\n\n');
+          _flushEvent();
+        }
+      }
+      if (!_controller.isClosed) await _controller.close();
+    }
+    if (!_done.isCompleted) _done.complete();
+  }
+
+  void failWith(Object error, {required bool cancelled}) {
+    if (_closed) return;
+    _closed = true;
+    _utf8Sink?.close();
+    _utf8Sink = null;
+    if (!_controller.isClosed) {
+      final reported = cancelled || error is _ClientGone
+          ? const PluginCancelledException('Forward cancelled')
+          : error is PluginHostException
+          ? error
+          : PluginHostException(
+              code: 'UPSTREAM_ERROR',
+              message: '$error',
+              statusCode: 502,
+            );
+      _controller
+        ..addError(reported)
+        ..close();
+    }
+    if (!_done.isCompleted) _done.complete();
+  }
+
+  @override
+  Future<void> get done => _done.future;
+
+  static String _extractAnthropicError(int status, String raw) {
+    final trimmed = raw.trim();
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded case {'error': {'message': final String msg}}
+          when msg.isNotEmpty) {
+        return msg;
+      }
+    } on FormatException {
+      // Fall back to upstreamErrorMessage.
+    }
+    return upstreamErrorMessage(status, trimmed);
+  }
+
+  static List<AnthropicSseEvent> _messageToSseEvents(
+    Map<String, Object?> message,
+  ) {
+    final events = <AnthropicSseEvent>[];
+    final usage = message['usage'] is Map
+        ? <String, Object?>{
+            for (final e in (message['usage'] as Map).entries)
+              '${e.key}': e.value,
+          }
+        : <String, Object?>{'input_tokens': 0, 'output_tokens': 0};
+    final startMsg = <String, Object?>{
+      ...message,
+      'content': const <Object?>[],
+      'stop_reason': null,
+      'stop_sequence': null,
+      'usage': usage,
+    };
+    events.add(
+      AnthropicSseEvent(
+        event: 'message_start',
+        data: {'type': 'message_start', 'message': startMsg},
+      ),
+    );
+    final content = message['content'];
+    if (content is List) {
+      for (var i = 0; i < content.length; i++) {
+        final rawBlock = content[i];
+        if (rawBlock is! Map) continue;
+        final block = <String, Object?>{
+          for (final e in rawBlock.entries) '${e.key}': e.value,
+        };
+        final type = '${block['type'] ?? ''}';
+        if (type == 'text') {
+          final text = '${block['text'] ?? ''}';
+          events.add(
+            AnthropicSseEvent(
+              event: 'content_block_start',
+              data: {
+                'type': 'content_block_start',
+                'index': i,
+                'content_block': {'type': 'text', 'text': ''},
+              },
+            ),
+          );
+          if (text.isNotEmpty) {
+            events.add(
+              AnthropicSseEvent(
+                event: 'content_block_delta',
+                data: {
+                  'type': 'content_block_delta',
+                  'index': i,
+                  'delta': {'type': 'text_delta', 'text': text},
+                },
+              ),
+            );
+          }
+        } else if (type == 'thinking') {
+          final thinking = '${block['thinking'] ?? ''}';
+          final signature = block['signature'] is String
+              ? block['signature'] as String
+              : null;
+          events.add(
+            AnthropicSseEvent(
+              event: 'content_block_start',
+              data: {
+                'type': 'content_block_start',
+                'index': i,
+                'content_block': {'type': 'thinking', 'thinking': ''},
+              },
+            ),
+          );
+          if (thinking.isNotEmpty) {
+            events.add(
+              AnthropicSseEvent(
+                event: 'content_block_delta',
+                data: {
+                  'type': 'content_block_delta',
+                  'index': i,
+                  'delta': {'type': 'thinking_delta', 'thinking': thinking},
+                },
+              ),
+            );
+          }
+          if (signature != null && signature.isNotEmpty) {
+            events.add(
+              AnthropicSseEvent(
+                event: 'content_block_delta',
+                data: {
+                  'type': 'content_block_delta',
+                  'index': i,
+                  'delta': {'type': 'signature_delta', 'signature': signature},
+                },
+              ),
+            );
+          }
+        } else if (type == 'tool_use') {
+          final input = block['input'];
+          events.add(
+            AnthropicSseEvent(
+              event: 'content_block_start',
+              data: {
+                'type': 'content_block_start',
+                'index': i,
+                'content_block': {
+                  ...block,
+                  'input': const <String, Object?>{},
+                },
+              },
+            ),
+          );
+          if (input is Map && input.isNotEmpty) {
+            events.add(
+              AnthropicSseEvent(
+                event: 'content_block_delta',
+                data: {
+                  'type': 'content_block_delta',
+                  'index': i,
+                  'delta': {
+                    'type': 'input_json_delta',
+                    'partial_json': jsonEncode(input),
+                  },
+                },
+              ),
+            );
+          }
+        } else {
+          events.add(
+            AnthropicSseEvent(
+              event: 'content_block_start',
+              data: {
+                'type': 'content_block_start',
+                'index': i,
+                'content_block': block,
+              },
+            ),
+          );
+        }
+        events.add(
+          AnthropicSseEvent(
+            event: 'content_block_stop',
+            data: {'type': 'content_block_stop', 'index': i},
+          ),
+        );
+      }
+    }
+    events.add(
+      AnthropicSseEvent(
+        event: 'message_delta',
+        data: {
+          'type': 'message_delta',
+          'delta': {
+            'stop_reason': message['stop_reason'],
+            'stop_sequence': message['stop_sequence'],
+          },
+          'usage': usage,
+        },
+      ),
+    );
+    events.add(
+      const AnthropicSseEvent(
+        event: 'message_stop',
+        data: {'type': 'message_stop'},
+      ),
+    );
+    return events;
+  }
+}
+
+class _CaptureStringSink implements Sink<String> {
+  _CaptureStringSink(this._onChunk);
+
+  final void Function(String chunk) _onChunk;
+
+  @override
+  void add(String data) => _onChunk(data);
+
+  @override
+  void close() {}
 }
 
 /// A web search tool's request whose model is not known to run the tool

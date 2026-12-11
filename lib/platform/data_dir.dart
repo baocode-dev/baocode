@@ -36,6 +36,9 @@ enum DataDirectorySource {
 /// <path>/pastes/                  pastes too long to send, which agents read
 /// <path>/logs/errors.log          the errors the app did not handle
 /// <path>/extensions/              theme extensions, as VS Code lays them out
+/// <path>/plugins/                 user-installed plugins (models, kernels)
+/// <path>/sessions/                BaoCode-owned conversation ledgers
+/// <path>/projects.json            BaoCode-owned project registry
 /// <path>/browser/                 the browser's bridge: whether one connected
 /// <path>/images/                  the pictures agents made (generate_image)
 /// <path>/secrets/                 providers' keys, where the system has no
@@ -124,6 +127,16 @@ class DataDirectory {
   /// (`publisher.name-version/`, `extensions.json`).
   String get extensionsDir => p.join(path, 'extensions');
 
+  /// User-installed BaoCode plugins (`<id>/plugin.json`, see lib/plugins/).
+  String get pluginsDir => p.join(path, 'plugins');
+
+  /// BaoCode-owned conversation ledgers (`<projectId>/<sessionId>.jsonl` and
+  /// `index.json`, see lib/sessions/).
+  String get sessionsDir => p.join(path, 'sessions');
+
+  /// BaoCode-owned project asset registry (see lib/sessions/).
+  String get projectsFile => p.join(path, 'projects.json');
+
   /// What the browser's bridge keeps (see lib/browser/): `connected`, the
   /// mark that a browser has connected once.
   String get browserDir => p.join(path, 'browser');
@@ -153,6 +166,9 @@ class DataDirectory {
     'workspaces',
     'logs',
     'extensions',
+    'plugins',
+    'sessions',
+    'projects.json',
     'browser',
     'images',
     // Where the providers' keys are kept where the system has no keychain

@@ -278,6 +278,7 @@
 				3A7E5C012F00A0000000000C /* Embed Foundation Extensions */,
 				3399D490228B24CF009A79C7 /* ShellScript */,
 				3A7E5D012F00A00000000001 /* Browser Host */,
+				3A7E5E012F00A00000000001 /* Bundle Plugins */,
 			);
 			buildRules = (
 			);
@@ -395,6 +396,26 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		3A7E5E012F00A00000000001 /* Bundle Plugins */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(PROJECT_DIR)/Runner/bundle_plugins.sh",
+			);
+			name = "Bundle Plugins";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$PROJECT_DIR/Runner/bundle_plugins.sh\"\n";
+		};
 		3A7E5D012F00A00000000001 /* Browser Host */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;

@@ -9,14 +9,13 @@ import 'dart:math' as math;
 
 import 'package:bao_remote/client.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../ide/ide_button.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_input.dart';
 import '../ide/ide_menu.dart';
-import '../ide/ide_motion.dart';
+import '../ide/ide_modal.dart';
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
 import '../theme/workbench_theme.dart' show themeColors;
@@ -47,20 +46,11 @@ Future<SshServerFormResult?> showSshServerForm(
   bool hasPassword = false,
   List<String> jumps = const [],
   String Function(String host)? labelOf,
-}) => showGeneralDialog<SshServerFormResult>(
-  context: context,
-  // Closed by its buttons, Escape or the close button: a click beside it
-  // would lose what was typed.
-  barrierLabel: context.l10n.commonDismiss,
-  // As the app's other dialogs: the window dimmed behind it.
-  barrierColor: const Color(0x80000000),
-  transitionDuration: IdeMotion.livelyOf(context)
-      ? IdeMotion.enterDuration
-      : Duration.zero,
-  transitionBuilder: IdeMotion.livelyOf(context)
-      ? (context, animation, _, child) => IdeMotion.enter(animation, child)
-      : null,
-  pageBuilder: (context, _, _) => SshServerForm(
+}) => showIdeModal<SshServerFormResult>(
+  context,
+  barrierDismissible: false,
+  alignment: const Alignment(0, -0.4),
+  builder: (context) => SshServerForm(
     host: host,
     address: address,
     server: server,
@@ -142,6 +132,110 @@ class SshServerForm extends StatefulWidget {
 }
 
 class _SshServerFormState extends State<SshServerForm> {
+  final _fieldsKey = GlobalKey<SshServerFormFieldsState>();
+
+  void _close([SshServerFormResult? result]) => Navigator.pop(context, result);
+
+  void _save({required bool connect}) {
+    final result = _fieldsKey.currentState?.validateAndBuild(connect: connect);
+    if (result != null) _close(result);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final size = MediaQuery.sizeOf(context);
+    final width = math.min(520.0, size.width - 32);
+    final editing = widget.host != null;
+    return IdeModal(
+      width: width,
+      // A third of the room it leaves is above it: enough for its
+      // top to stay below the header Windows draws (see
+      // WindowControls.headerInset).
+      maxHeight:
+          size.height - math.max(48, (WindowControls.headerInset + 8) / .3),
+      alignment: const Alignment(0, -0.4),
+      title: editing
+          ? l10n.sshServerEditTitle(widget.labelOf(widget.host!))
+          : l10n.sshServerAddTitle,
+      titleSuffix: editing ? (widget.server?.address ?? widget.host!) : null,
+      onClose: _close,
+      bodyPadding: EdgeInsets.zero,
+      actions: [
+        IdeButton(
+          label: l10n.commonCancel,
+          secondary: true,
+          radius: IdeModal.buttonRadius,
+          padding: IdeModal.buttonPadding,
+          onPressed: _close,
+        ),
+        IdeButton(
+          label: l10n.sshServerSave,
+          secondary: true,
+          radius: IdeModal.buttonRadius,
+          padding: IdeModal.buttonPadding,
+          onPressed: () => _save(connect: false),
+        ),
+        IdeButton(
+          label: l10n.sshServerSaveConnect,
+          radius: IdeModal.buttonRadius,
+          padding: IdeModal.buttonPadding,
+          onPressed: () => _save(connect: true),
+        ),
+      ],
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+        child: SshServerFormFields(
+          key: _fieldsKey,
+          host: widget.host,
+          address: widget.address,
+          server: widget.server,
+          name: widget.name,
+          hasPassword: widget.hasPassword,
+          jumps: widget.jumps,
+          labelOf: widget.labelOf,
+          autofocusHost: !editing,
+          onSubmit: () => _save(connect: true),
+        ),
+      ),
+    );
+  }
+}
+
+/// Reusable structured SSH server form fields, shared by the standalone
+/// [SshServerForm] modal and the embedded right-hand editor pane inside
+/// `RemoteHostDialog`.
+class SshServerFormFields extends StatefulWidget {
+  const SshServerFormFields({
+    super.key,
+    this.host,
+    this.address,
+    this.server,
+    this.name,
+    this.hasPassword = false,
+    this.jumps = const [],
+    required this.labelOf,
+    this.autofocusHost = false,
+    this.onSubmit,
+    this.onDirtyChanged,
+  });
+
+  final String? host;
+  final String? address;
+  final SshServer? server;
+  final String? name;
+  final bool hasPassword;
+  final List<String> jumps;
+  final String Function(String host) labelOf;
+  final bool autofocusHost;
+  final VoidCallback? onSubmit;
+  final ValueChanged<bool>? onDirtyChanged;
+
+  @override
+  State<SshServerFormFields> createState() => SshServerFormFieldsState();
+}
+
+class SshServerFormFieldsState extends State<SshServerFormFields> {
   late final _host = TextEditingController();
   late final _port = TextEditingController();
   late final _user = TextEditingController();
@@ -154,6 +248,10 @@ class _SshServerFormState extends State<SshServerForm> {
 
   /// The messages of the fields, once saving was tried.
   final Map<String, String> _errors = {};
+  late _FormSnapshot _baseline;
+  bool _dirty = false;
+
+  bool get isDirty => _dirty;
 
   @override
   void initState() {
@@ -184,14 +282,48 @@ class _SshServerFormState extends State<SshServerForm> {
       _auth = SshAuth.password;
     }
     if (_jump != null && !widget.jumps.contains(_jump)) _jump = null;
+    _baseline = _snapshot();
+    for (final c in [_host, _port, _user, _name, _password, _key]) {
+      c.addListener(_syncDirty);
+    }
   }
 
   @override
   void dispose() {
     for (final controller in [_host, _port, _user, _name, _password, _key]) {
+      controller.removeListener(_syncDirty);
       controller.dispose();
     }
     super.dispose();
+  }
+
+  _FormSnapshot _snapshot() => (
+    host: _host.text.trim(),
+    port: _port.text.trim(),
+    user: _user.text.trim(),
+    name: _name.text.trim(),
+    password: _password.text,
+    key: _key.text.trim(),
+    auth: _auth,
+    jump: _jump,
+    core: _core,
+  );
+
+  void _syncDirty() {
+    final next = _snapshot() != _baseline;
+    if (next == _dirty) return;
+    _dirty = next;
+    widget.onDirtyChanged?.call(_dirty);
+  }
+
+  /// Resets the dirty baseline after an inline save succeeds.
+  void markSaved() {
+    _password.clear();
+    _baseline = _snapshot();
+    if (_dirty) {
+      _dirty = false;
+      widget.onDirtyChanged?.call(false);
+    }
   }
 
   /// A whole address pasted in the host's field: split up into the user's
@@ -205,9 +337,9 @@ class _SshServerFormState extends State<SshServerForm> {
     if (split.port case final port?) _port.text = '$port';
   }
 
-  void _close([SshServerFormResult? result]) => Navigator.pop(context, result);
-
-  void _save({required bool connect}) {
+  /// Validates the fields and returns the built [SshServerFormResult], or
+  /// null when validation errors are shown.
+  SshServerFormResult? validateAndBuild({required bool connect}) {
     final l10n = context.l10n;
     _hostChanged(_host.text);
     final hostName = _host.text.trim();
@@ -234,7 +366,7 @@ class _SshServerFormState extends State<SshServerForm> {
         ..clear()
         ..addAll(errors);
     });
-    if (errors.isNotEmpty) return;
+    if (errors.isNotEmpty) return null;
     final server = SshServer(
       hostName: hostName,
       port: port == null || port == 22 ? null : port,
@@ -245,7 +377,7 @@ class _SshServerFormState extends State<SshServerForm> {
       core: _core,
     );
     final password = _password.text;
-    _close((
+    return (
       host: widget.host ?? server.address,
       server: server,
       name: _name.text.trim().isEmpty ? null : _name.text.trim(),
@@ -253,7 +385,7 @@ class _SshServerFormState extends State<SshServerForm> {
           ? password
           : null,
       connect: connect,
-    ));
+    );
   }
 
   /// [path] with `~` as the home folder.
@@ -320,14 +452,20 @@ class _SshServerFormState extends State<SshServerForm> {
       IdeMenuAction(
         context.l10n.sshServerNoJump,
         checked: _jump == null,
-        onSelected: () => setState(() => _jump = null),
+        onSelected: () {
+          setState(() => _jump = null);
+          _syncDirty();
+        },
       ),
       if (widget.jumps.isNotEmpty) const IdeMenuSeparator(),
       for (final host in widget.jumps)
         IdeMenuAction(
           _jumpLabel(host),
           checked: _jump == host,
-          onSelected: () => setState(() => _jump = host),
+          onSelected: () {
+            setState(() => _jump = host);
+            _syncDirty();
+          },
         ),
     ],
   );
@@ -340,222 +478,125 @@ class _SshServerFormState extends State<SshServerForm> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final colors = themeColors;
-    final border = colors.get('widget.border');
-    final shadow = colors.get('widget.shadow');
-    final foreground = colors['editorWidget.foreground'];
-    final size = MediaQuery.sizeOf(context);
-    final width = math.min(520.0, size.width - 32);
-    final editing = widget.host != null;
-    void submit(String _) => _save(connect: true);
-    return CallbackShortcuts(
-      bindings: {const SingleActivator(LogicalKeyboardKey.escape): _close},
-      child: FocusScope(
-        autofocus: true,
-        child: Align(
-          alignment: const Alignment(0, -0.4),
-          child: Material(
-            type: MaterialType.transparency,
-            child: Container(
-              width: width,
-              // A third of the room it leaves is above it: enough for its
-              // top to stay below the header Windows draws (see
-              // WindowControls.headerInset).
-              constraints: BoxConstraints(
-                maxHeight:
-                    size.height -
-                    math.max(48, (WindowControls.headerInset + 8) / .3),
-              ),
-              clipBehavior: Clip.antiAlias,
-              decoration: BoxDecoration(
-                color: colors['editorWidget.background'],
-                border: border == null ? null : Border.all(color: border),
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [
-                  const BoxShadow(
-                    color: Color(0x40000000),
-                    blurRadius: 32,
-                    offset: Offset(0, 12),
-                  ),
-                  if (shadow != null) BoxShadow(color: shadow, blurRadius: 8),
-                ],
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _Header(
-                    title: editing
-                        ? l10n.sshServerEditTitle(widget.labelOf(widget.host!))
-                        : l10n.sshServerAddTitle,
-                    subtitle: editing
-                        ? widget.server?.address ?? widget.host!
-                        : l10n.sshServerAddSubtitle,
-                    foreground: foreground,
-                    onClose: _close,
-                  ),
-                  Flexible(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(
-                                child: _Field(
-                                  label: l10n.sshServerHost,
-                                  child: IdeInputBox(
-                                    controller: _host,
-                                    autofocus: !editing,
-                                    placeholder: l10n.sshServerHostPlaceholder,
-                                    semanticsLabel: l10n.sshServerHost,
-                                    validation: _error('host'),
-                                    onChanged: _hostChanged,
-                                    onSubmitted: submit,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              SizedBox(
-                                width: 88,
-                                child: _Field(
-                                  label: l10n.sshServerPort,
-                                  child: IdeInputBox(
-                                    controller: _port,
-                                    placeholder: '22',
-                                    semanticsLabel: l10n.sshServerPort,
-                                    validation: _error('port'),
-                                    onSubmitted: submit,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 14),
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(
-                                child: _Field(
-                                  label: l10n.sshServerUser,
-                                  child: IdeInputBox(
-                                    controller: _user,
-                                    placeholder: 'root',
-                                    semanticsLabel: l10n.sshServerUser,
-                                    validation: _error('user'),
-                                    onSubmitted: submit,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: _Field(
-                                  label: l10n.sshServerName,
-                                  child: IdeInputBox(
-                                    controller: _name,
-                                    placeholder: l10n.sshServerNamePlaceholder,
-                                    semanticsLabel: l10n.sshServerName,
-                                    onSubmitted: submit,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 18),
-                          _Field(
-                            label: l10n.sshServerAuth,
-                            trailing: _Segments<SshAuth>(
-                              value: _auth,
-                              options: [
-                                (SshAuth.password, l10n.sshServerAuthPassword),
-                                (SshAuth.key, l10n.sshServerAuthKey),
-                                (SshAuth.auto, l10n.sshServerAuthAuto),
-                              ],
-                              onChanged: (auth) => setState(() => _auth = auth),
-                            ),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: _authFields(l10n),
-                            ),
-                          ),
-                          const SizedBox(height: 18),
-                          _Field(
-                            label: l10n.sshServerJump,
-                            child: _Choice(
-                              label: _jump == null
-                                  ? l10n.sshServerNoJump
-                                  : _jumpLabel(_jump!),
-                              onOpen: _pickJump,
-                            ),
-                          ),
-                          const SizedBox(height: 18),
-                          _Field(
-                            label: l10n.sshServerCore,
-                            trailing: _Segments<SshCore>(
-                              value: _core,
-                              options: [
-                                (SshCore.auto, l10n.sshServerCoreAuto),
-                                (
-                                  SshCore.builtin,
-                                  l10n.generalSettingsClaudeCoreBuiltin,
-                                ),
-                                (
-                                  SshCore.cli,
-                                  l10n.generalSettingsClaudeCoreCli,
-                                ),
-                              ],
-                              onChanged: (core) => setState(() => _core = core),
-                            ),
-                            child: _Hint(switch (_core) {
-                              SshCore.auto => l10n.sshServerCoreAutoHint,
-                              SshCore.builtin => l10n.sshServerCoreBuiltinHint,
-                              SshCore.cli => l10n.sshServerCoreCliHint,
-                            }, top: 0),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
-                    decoration: BoxDecoration(
-                      color: colors.get('sideBar.background'),
-                      border: border == null
-                          ? null
-                          : Border(top: BorderSide(color: border)),
-                    ),
-                    child: Wrap(
-                      alignment: WrapAlignment.end,
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        IdeButton(
-                          label: l10n.commonCancel,
-                          secondary: true,
-                          onPressed: _close,
-                        ),
-                        IdeButton(
-                          label: l10n.sshServerSave,
-                          secondary: true,
-                          onPressed: () => _save(connect: false),
-                        ),
-                        IdeButton(
-                          label: l10n.sshServerSaveConnect,
-                          onPressed: () => _save(connect: true),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+    void submit(String _) => widget.onSubmit?.call();
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: SshServerField(
+                label: l10n.sshServerHost,
+                child: IdeInputBox(
+                  controller: _host,
+                  autofocus: widget.autofocusHost,
+                  placeholder: l10n.sshServerHostPlaceholder,
+                  semanticsLabel: l10n.sshServerHost,
+                  validation: _error('host'),
+                  onChanged: _hostChanged,
+                  onSubmitted: submit,
+                ),
               ),
             ),
+            const SizedBox(width: 12),
+            SizedBox(
+              width: 88,
+              child: SshServerField(
+                label: l10n.sshServerPort,
+                child: IdeInputBox(
+                  controller: _port,
+                  placeholder: '22',
+                  semanticsLabel: l10n.sshServerPort,
+                  validation: _error('port'),
+                  onSubmitted: submit,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: SshServerField(
+                label: l10n.sshServerUser,
+                child: IdeInputBox(
+                  controller: _user,
+                  placeholder: 'root',
+                  semanticsLabel: l10n.sshServerUser,
+                  validation: _error('user'),
+                  onSubmitted: submit,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: SshServerField(
+                label: l10n.sshServerName,
+                child: IdeInputBox(
+                  controller: _name,
+                  placeholder: l10n.sshServerNamePlaceholder,
+                  semanticsLabel: l10n.sshServerName,
+                  onSubmitted: submit,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        SshServerField(
+          label: l10n.sshServerAuth,
+          trailing: SshServerSegments<SshAuth>(
+            value: _auth,
+            options: [
+              (SshAuth.password, l10n.sshServerAuthPassword),
+              (SshAuth.key, l10n.sshServerAuthKey),
+              (SshAuth.auto, l10n.sshServerAuthAuto),
+            ],
+            onChanged: (auth) {
+              setState(() => _auth = auth);
+              _syncDirty();
+            },
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: _authFields(l10n),
           ),
         ),
-      ),
+        const SizedBox(height: 16),
+        SshServerField(
+          label: l10n.sshServerJump,
+          child: _Choice(
+            label: _jump == null ? l10n.sshServerNoJump : _jumpLabel(_jump!),
+            onOpen: _pickJump,
+          ),
+        ),
+        const SizedBox(height: 16),
+        SshServerField(
+          label: l10n.sshServerCore,
+          trailing: SshServerSegments<SshCore>(
+            value: _core,
+            options: [
+              (SshCore.auto, l10n.sshServerCoreAuto),
+              (SshCore.builtin, l10n.generalSettingsClaudeCoreBuiltin),
+              (SshCore.cli, l10n.generalSettingsClaudeCoreCli),
+            ],
+            onChanged: (core) {
+              setState(() => _core = core);
+              _syncDirty();
+            },
+          ),
+          child: SshServerHint(switch (_core) {
+            SshCore.auto => l10n.sshServerCoreAutoHint,
+            SshCore.builtin => l10n.sshServerCoreBuiltinHint,
+            SshCore.cli => l10n.sshServerCoreCliHint,
+          }, top: 0),
+        ),
+      ],
     );
   }
 
@@ -574,9 +615,9 @@ class _SshServerFormState extends State<SshServerForm> {
             ? l10n.sshServerPasswordKept
             : l10n.sshServerAuthPassword,
         semanticsLabel: l10n.sshServerAuthPassword,
-        onSubmitted: (_) => _save(connect: true),
+        onSubmitted: (_) => widget.onSubmit?.call(),
       ),
-      _Hint(l10n.sshServerPasswordHint),
+      SshServerHint(l10n.sshServerPasswordHint),
     ],
     SshAuth.key => [
       Builder(
@@ -585,7 +626,7 @@ class _SshServerFormState extends State<SshServerForm> {
           placeholder: l10n.sshServerKeyPlaceholder,
           semanticsLabel: l10n.sshServerAuthKey,
           validation: _error('key'),
-          onSubmitted: (_) => _save(connect: true),
+          onSubmitted: (_) => widget.onSubmit?.call(),
           togglesInset: 2,
           toggles: [
             IdeActionButton(
@@ -601,89 +642,33 @@ class _SshServerFormState extends State<SshServerForm> {
           ],
         ),
       ),
-      _Hint(l10n.sshServerKeyHint),
+      SshServerHint(l10n.sshServerKeyHint),
     ],
-    SshAuth.auto => [_Hint(l10n.sshServerAuthAutoHint, top: 0)],
+    SshAuth.auto => [SshServerHint(l10n.sshServerAuthAutoHint, top: 0)],
   };
 }
 
-/// The dialog's top: a server's icon, [title] and [subtitle], and its
-/// close button.
-class _Header extends StatelessWidget {
-  const _Header({
-    required this.title,
-    required this.subtitle,
-    required this.foreground,
-    required this.onClose,
-  });
-
-  final String title;
-  final String subtitle;
-  final Color foreground;
-  final VoidCallback onClose;
-
-  @override
-  Widget build(BuildContext context) {
-    final accent = IdeButtonColors.background;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 18, 12, 14),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              color: accent.withValues(alpha: 0.16),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(Codicons.server, size: 18, color: accent),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 15,
-                    height: 18 / 15,
-                    fontWeight: FontWeight.w600,
-                    color: foreground,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    height: 16 / 12,
-                    color: themeColors['descriptionForeground'],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          IdeActionButton(
-            icon: Codicons.close,
-            tooltip: context.l10n.dialogCloseDialog,
-            onPressed: onClose,
-          ),
-        ],
-      ),
-    );
-  }
-}
+typedef _FormSnapshot = ({
+  String host,
+  String port,
+  String user,
+  String name,
+  String password,
+  String key,
+  SshAuth auth,
+  String? jump,
+  SshCore core,
+});
 
 /// A field's label over it; [trailing] at the label's end (a choice that
 /// decides what the field is).
-class _Field extends StatelessWidget {
-  const _Field({required this.label, required this.child, this.trailing});
+class SshServerField extends StatelessWidget {
+  const SshServerField({
+    super.key,
+    required this.label,
+    required this.child,
+    this.trailing,
+  });
 
   final String label;
   final Widget child;
@@ -718,8 +703,8 @@ class _Field extends StatelessWidget {
 }
 
 /// A muted line under a field.
-class _Hint extends StatelessWidget {
-  const _Hint(this.text, {this.top = 5});
+class SshServerHint extends StatelessWidget {
+  const SshServerHint(this.text, {super.key, this.top = 5});
 
   final String text;
   final double top;
@@ -740,8 +725,9 @@ class _Hint extends StatelessWidget {
 
 /// One of a few [options], side by side, as wide as they say, the one
 /// picked filled.
-class _Segments<T> extends StatelessWidget {
-  const _Segments({
+class SshServerSegments<T> extends StatelessWidget {
+  const SshServerSegments({
+    super.key,
     required this.value,
     required this.options,
     required this.onChanged,

@@ -110,6 +110,12 @@ const _required = [
   // downloaded from.
   'Contents/Resources/remote/VERSION',
   'Contents/Resources/remote/servers.json',
+  // Built-in equal-privilege plugins and the Bun plugin host SDK
+  // (macos/Runner/bundle_plugins.sh embeds them during flutter build macos).
+  'Contents/Resources/plugin-sdk/host.ts',
+  'Contents/Resources/plugins/claude-code/plugin.json',
+  'Contents/Resources/plugins/antigravity-acp/plugin.json',
+  'Contents/Resources/plugins/codex/plugin.json',
 ];
 
 Future<void> main(List<String> arguments) async {

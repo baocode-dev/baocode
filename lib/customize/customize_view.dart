@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -12,15 +13,20 @@ import '../ide/ide_switch.dart';
 import '../kernel/extension_switches.dart';
 import '../chat/floating/floating_placement.dart';
 import '../chat/widgets/hover_builder.dart';
+import '../chat/widgets/scroll_edge_fade.dart';
 import '../ide/ide_code_editor.dart';
 import '../ide/file_service.dart' show readFileBytes;
 import '../ide/ide_dialog.dart';
 import '../ide/ide_hover.dart';
-import '../ide/ide_tab_bar.dart' show MarkdownSwitch;
+import '../ide/ide_modal.dart';
 import '../ide/markdown/markdown_preview.dart';
 import '../l10n/l10n.dart';
 import '../platform/app_platform.dart';
+import '../plugins/plugin_catalog.dart';
+import '../plugins/plugin_panel_widgets.dart';
+import '../plugins/plugin_runtime.dart';
 import '../remote/remote_location.dart';
+import '../settings/pages/settings_widgets.dart';
 import '../sidebar/sidebar.dart' show SidebarIconButton;
 import '../sidebar/sidebar_menu.dart';
 import '../theme/app_theme.dart';
@@ -29,14 +35,16 @@ import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart';
 import '../workspace/islands.dart';
 import '../workspace/title_bar_double_click.dart';
+import '../workspace/window_controls.dart';
 import '../workspace/workspace.dart';
+import '../workspace/workspace_page_header.dart';
 import 'customization_store.dart';
 import 'customizations.dart';
 import 'mcp_probe.dart';
 
 extension CustomizationKindLabels on CustomizationKind {
   String label(AppLocalizations l10n) => switch (this) {
-    CustomizationKind.plugins => l10n.customizeKindPlugins,
+    CustomizationKind.plugins => l10n.customizeTitle,
     CustomizationKind.mcps => l10n.customizeKindMcps,
     CustomizationKind.skills => l10n.customizeKindSkills,
     CustomizationKind.subagents => l10n.customizeKindSubagents,
@@ -68,19 +76,19 @@ extension on CustomizationScope {
   };
 }
 
-/// Claude Code's customizations, in place of the chat: a chip for each
-/// kind (skills, subagents, commands, rules, MCP servers, hooks, plugins),
-/// the user's and the project's of each; skills, subagents, commands and
-/// rules made new, edited and deleted here, the others' files edited or
-/// shown.
+/// Unified Plugins panel, shown in place of the chat (or under Settings →
+/// Plugins): built-in and installed Bun runtime plugins, official repository
+/// catalog, skills (`SKILL.md` unified as plugins), MCP servers, subagents,
+/// rules, memory, commands, and hooks.
 class CustomizeView extends StatefulWidget {
   const CustomizeView({
     super.key,
     required this.store,
     required this.projects,
     required this.onClose,
+    this.plugins,
     this.project,
-    this.kind = CustomizationKind.skills,
+    this.kind = CustomizationKind.plugins,
     this.leading,
     this.titleBarInset = 12,
     this.onOpenFile,
@@ -95,6 +103,10 @@ class CustomizeView extends StatefulWidget {
 
   /// The customizations of the machine shown: this one's, or [host]'s.
   final CustomizationStore store;
+
+  /// Runtime plugin controller (built-in & user plugins); defaults to
+  /// [defaultPluginController] or [PluginRuntime.instance].
+  final PluginController? plugins;
 
   /// The remote host whose customizations these are, as the sidebar names
   /// it; null for this machine's.
@@ -134,6 +146,14 @@ class CustomizeView extends StatefulWidget {
   @visibleForTesting
   static McpProber? mcpProber = platformMcpProber;
 
+  /// Default runtime plugin controller override for widget tests.
+  @visibleForTesting
+  static PluginController? defaultPluginController;
+
+  /// Folder picker override for installing local plugin/skill folders in tests.
+  @visibleForTesting
+  static Future<String?> Function()? pickDirectory;
+
   @override
   State<CustomizeView> createState() => CustomizeViewState();
 }
@@ -145,30 +165,87 @@ class CustomizeViewState extends State<CustomizeView> {
   final _scroll = SmoothScrollController();
 
   List<Customization>? _items;
+  List<Customization>? _unifiedSkills;
   Object? _error;
   int _generation = 0;
 
-  /// The one being edited or looked at, in place of the list.
+  List<OfficialCatalogEntry> _catalogEntries = const [];
+  bool _catalogLoading = false;
+  Object? _catalogError;
+  final Set<String> _installingCatalogIds = {};
+  String? _loadedRegistryUrl;
+
+  /// The file customization being edited or looked at, in place of the list.
   Customization? _open;
 
+  /// The runtime plugin (`ManagedPlugin.id`) opened for config/manifest detail.
+  String? _openPluginId;
+  bool _openPluginManifestInitially = false;
+
   CustomizationKind get kind => _kind;
+
+  PluginController get _pluginController =>
+      widget.plugins ??
+      CustomizeView.defaultPluginController ??
+      PluginRuntime.instance;
+
+  late PluginController _subscribedPlugins;
 
   @override
   void initState() {
     super.initState();
     _query.addListener(() => setState(() {}));
     ExtensionSwitches.changes?.addListener(_switchesChanged);
+    _subscribedPlugins = _pluginController;
+    _subscribedPlugins.changes.addListener(_onPluginsChanged);
+    _maybeRefreshPluginsOnInit();
     unawaited(_load());
+    if (_kind == CustomizationKind.plugins) {
+      unawaited(_loadOfficialCatalog());
+    }
+  }
+
+  void _maybeRefreshPluginsOnInit() {
+    final controller = _subscribedPlugins;
+    final explicit =
+        widget.plugins != null || CustomizeView.defaultPluginController != null;
+    if (explicit && controller.managedPlugins.isEmpty) {
+      unawaited(controller.refresh());
+      return;
+    }
+    if (identical(controller, PluginRuntime.instance) &&
+        PluginRuntime.instance.isStarted &&
+        controller.managedPlugins.isEmpty &&
+        !controller.isReloading) {
+      unawaited(controller.refresh());
+    }
+  }
+
+  void _onPluginsChanged() {
+    if (!mounted) return;
+    final nextUrl = _pluginController.registryUrl;
+    if (_kind == CustomizationKind.plugins && nextUrl != _loadedRegistryUrl) {
+      unawaited(_loadOfficialCatalog());
+    }
+    setState(() {});
   }
 
   @override
   void didUpdateWidget(CustomizeView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final nextPlugins = _pluginController;
+    if (!identical(_subscribedPlugins, nextPlugins)) {
+      _subscribedPlugins.changes.removeListener(_onPluginsChanged);
+      _subscribedPlugins = nextPlugins;
+      _subscribedPlugins.changes.addListener(_onPluginsChanged);
+    }
     if (!identical(oldWidget.store, widget.store)) {
       // Another machine's: from its own projects, the list again.
       _project = widget.project;
       _open = null;
+      _openPluginId = null;
       _items = null;
+      _unifiedSkills = null;
       _error = null;
       if (oldWidget.kind != widget.kind) _kind = widget.kind;
       unawaited(_load());
@@ -188,6 +265,7 @@ class CustomizeViewState extends State<CustomizeView> {
 
   @override
   void dispose() {
+    _subscribedPlugins.changes.removeListener(_onPluginsChanged);
     ExtensionSwitches.changes?.removeListener(_switchesChanged);
     _query.dispose();
     _scroll.dispose();
@@ -199,17 +277,63 @@ class CustomizeViewState extends State<CustomizeView> {
     setState(() {
       _kind = kind;
       _open = null;
+      _openPluginId = null;
     });
     unawaited(_load());
+    if (kind == CustomizationKind.plugins) {
+      unawaited(_loadOfficialCatalog());
+    }
+  }
+
+  Future<void> _loadOfficialCatalog({bool force = false}) async {
+    final url = _pluginController.registryUrl;
+    if (url == null || url.isEmpty) {
+      if (!mounted) return;
+      setState(() {
+        _loadedRegistryUrl = null;
+        _catalogEntries = const [];
+        _catalogError = null;
+        _catalogLoading = false;
+      });
+      return;
+    }
+    if (!force && url == _loadedRegistryUrl && !_catalogLoading) return;
+    setState(() {
+      _loadedRegistryUrl = url;
+      _catalogLoading = true;
+      _catalogError = null;
+    });
+    try {
+      final entries = await fetchOfficialCatalog(url);
+      if (!mounted || _pluginController.registryUrl != url) return;
+      setState(() {
+        _catalogEntries = entries;
+        _catalogLoading = false;
+        _catalogError = null;
+      });
+    } on Object catch (error) {
+      if (!mounted || _pluginController.registryUrl != url) return;
+      setState(() {
+        _catalogEntries = const [];
+        _catalogLoading = false;
+        _catalogError = error;
+      });
+    }
   }
 
   Future<void> _load() async {
     final generation = ++_generation;
     try {
-      final items = await widget.store.list(_kind, project: _projectPath);
+      final itemsFuture = widget.store.list(_kind, project: _projectPath);
+      final skillsFuture = _kind == CustomizationKind.plugins
+          ? widget.store.list(CustomizationKind.skills, project: _projectPath)
+          : null;
+      final items = await itemsFuture;
+      final skills = skillsFuture == null ? null : await skillsFuture;
       if (!mounted || generation != _generation) return;
       setState(() {
         _items = items;
+        if (skills != null) _unifiedSkills = skills;
         _error = null;
       });
       _probeNew();
@@ -217,6 +341,7 @@ class CustomizeViewState extends State<CustomizeView> {
       if (!mounted || generation != _generation) return;
       setState(() {
         _items = const [];
+        if (_kind == CustomizationKind.plugins) _unifiedSkills = const [];
         _error = error;
       });
     }
@@ -299,11 +424,6 @@ class CustomizeViewState extends State<CustomizeView> {
 
   ExtensionSwitches get _switches => _switched ?? ExtensionSwitches.current();
 
-  /// Whether [_kind]'s rows have switches: skills and MCP servers, which
-  /// Claude Code is given as flag settings.
-  bool get _switchable =>
-      _kind == CustomizationKind.skills || _kind == CustomizationKind.mcps;
-
   void _switchesChanged() {
     if (mounted) setState(() {});
   }
@@ -333,8 +453,11 @@ class CustomizeViewState extends State<CustomizeView> {
   );
 
   /// [item]'s switch, an MCP server's or a skill's; null for none.
-  Widget? _switchOf(Customization item) {
-    if (!_switchable) return null;
+  Widget? _switchOf(Customization item, {double height = IdeSwitch.defaultHeight}) {
+    if (item.kind != CustomizationKind.skills &&
+        item.kind != CustomizationKind.mcps) {
+      return null;
+    }
     final switches = _switches;
     final l10n = context.l10n;
     final on = item.kind == CustomizationKind.mcps
@@ -342,6 +465,7 @@ class CustomizeViewState extends State<CustomizeView> {
         : switches.skillEnabled(item.name);
     return _RowSwitch(
       value: on,
+      height: height,
       label: item.name,
       tooltip: on ? l10n.mcpDisable : l10n.mcpEnable,
       onChanged: (enabled) => unawaited(
@@ -354,41 +478,232 @@ class CustomizeViewState extends State<CustomizeView> {
     );
   }
 
-  Future<void> _create(CustomizationScope scope) async {
+  Future<void> _create(
+    CustomizationScope initialScope, [
+    CustomizationKind? targetKind,
+  ]) async {
+    final kind = targetKind ?? _kind;
     final l10n = context.l10n;
-    final name = await showDialog<String>(
-      context: context,
-      barrierColor: const Color(0x99000000),
-      builder: (context) => _NameDialog(
-        kind: _kind,
-        title: l10n.customizeNewTitle(_kind.label(l10n)),
-        taken: {
-          for (final item in _items ?? const <Customization>[])
-            if (item.scope == scope && item.removePath != null)
-              p.basenameWithoutExtension(
-                item.kind == CustomizationKind.skills
-                    ? item.removePath!
-                    : item.path,
-              ),
-        },
-      ),
-    );
-    if (name == null || !mounted) return;
+    final existingItems = kind == CustomizationKind.skills &&
+            _kind == CustomizationKind.plugins
+        ? (_unifiedSkills ?? const <Customization>[])
+        : (_items ?? const <Customization>[]);
+    Set<String> takenFor(CustomizationScope scope) => {
+      for (final item in existingItems)
+        if (item.scope == scope && item.removePath != null)
+          p.basenameWithoutExtension(
+            item.kind == CustomizationKind.skills
+                ? item.removePath!
+                : item.path,
+          ),
+    };
+    final result =
+        await showIdeModal<({String name, CustomizationScope scope})>(
+          context,
+          builder: (context) => _NameDialog(
+            kind: kind,
+            title: l10n.customizeNewTitle(kind.label(l10n)),
+            initialScope: initialScope,
+            projectName: _project?.name,
+            takenByScope: {
+              CustomizationScope.user: takenFor(CustomizationScope.user),
+              CustomizationScope.project: takenFor(CustomizationScope.project),
+            },
+          ),
+        );
+    if (result == null || !mounted) return;
     try {
       final path = await widget.store.create(
-        _kind,
-        scope,
-        name,
+        kind,
+        result.scope,
+        result.name,
         project: _projectPath,
       );
       await _load();
       if (!mounted) return;
-      final made = _items?.where((item) => item.path == path).firstOrNull;
+      final pool = kind == CustomizationKind.skills &&
+              _kind == CustomizationKind.plugins
+          ? _unifiedSkills
+          : _items;
+      final made = pool?.where((item) => item.path == path).firstOrNull;
       if (made != null) setState(() => _open = made);
     } on Object catch (error) {
       if (!mounted) return;
       setState(() => _error = error);
     }
+  }
+
+  Future<void> _installLocalFolder() async {
+    final picker =
+        CustomizeView.pickDirectory ??
+        (WindowControls.canPickDirectory ? WindowControls.pickDirectory : null);
+    if (picker == null) return;
+    final folder = await picker();
+    if (folder == null || folder.trim().isEmpty || !mounted) return;
+    final l10n = context.l10n;
+    try {
+      setState(() {
+        _error = null;
+        _catalogError = null;
+      });
+      final kind = await classifyLocalPluginFolder(folder);
+      switch (kind) {
+        case LocalFolderInstallKind.runtimePlugin:
+          await _pluginController.installFromDirectory(folder);
+        case LocalFolderInstallKind.skillPlugin:
+          final skillFile = p.join(folder, 'SKILL.md');
+          final content = await widget.store.read(skillFile);
+          final skillId = p.basename(p.normalize(folder));
+          final config = await widget.store.config();
+          final dest = _paths.join(config, 'skills', skillId, 'SKILL.md');
+          await widget.store.write(dest, content);
+          await _load();
+        case LocalFolderInstallKind.invalid:
+          if (!mounted) return;
+          setState(() {
+            if (_kind == CustomizationKind.plugins) {
+              _catalogError = l10n.pluginsInstallInvalidFolder;
+            } else {
+              _error = l10n.pluginsInstallInvalidFolder;
+            }
+          });
+      }
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() {
+        if (_kind == CustomizationKind.plugins) {
+          _catalogError = error;
+        } else {
+          _error = error;
+        }
+      });
+    }
+  }
+
+  Future<void> _configureRegistrySource() async {
+    final next = await showIdeModal<String>(
+      context,
+      builder: (context) =>
+          RegistrySourceDialog(initialUrl: _pluginController.registryUrl),
+    );
+    if (next == null || !mounted) return;
+    await _pluginController.setRegistryUrl(next.isEmpty ? null : next);
+    await _loadOfficialCatalog(force: true);
+  }
+
+  Future<void> _installOfficialEntry(OfficialCatalogEntry entry) async {
+    final source = _pluginController.registryUrl;
+    if (source == null || source.isEmpty) return;
+    setState(() {
+      _installingCatalogIds.add(entry.id);
+      _catalogError = null;
+    });
+    try {
+      final markdown = await installCatalogEntry(
+        registrySource: source,
+        entry: entry,
+        controller: _pluginController,
+      );
+      if (markdown != null) {
+        final config = await widget.store.config();
+        final dest = _paths.join(config, 'skills', entry.id, 'SKILL.md');
+        await widget.store.write(dest, markdown);
+        await _load();
+      }
+    } on Object catch (error) {
+      if (mounted) setState(() => _catalogError = error);
+    } finally {
+      if (mounted) setState(() => _installingCatalogIds.remove(entry.id));
+    }
+  }
+
+  Future<void> _uninstallManagedPlugin(ManagedPlugin plugin) async {
+    if (!plugin.canUninstall) return;
+    final l10n = context.l10n;
+    final isOverride = plugin.origin == PluginOrigin.overridingBuiltin;
+    final choice = await showIdeDialog(
+      context,
+      message: l10n.pluginsUninstallTitle(plugin.name),
+      detail: isOverride
+          ? l10n.pluginsRestoreBuiltinMessage(plugin.rootDir)
+          : l10n.pluginsUninstallMessage(plugin.rootDir),
+      buttons: [
+        isOverride ? l10n.pluginsRestoreBuiltin : l10n.pluginsUninstall,
+      ],
+    );
+    if (choice != 0 || !mounted) return;
+    try {
+      await _pluginController.uninstallPlugin(plugin.id);
+      if (mounted && _openPluginId == plugin.id && !isOverride) {
+        setState(() => _openPluginId = null);
+      }
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = error);
+    }
+  }
+
+  List<SidebarMenuItem> _pluginMenu(
+    ManagedPlugin plugin, {
+    bool opened = false,
+  }) {
+    final l10n = context.l10n;
+    final local = widget.store.isLocal;
+    return [
+      if (!opened) ...[
+        SidebarMenuItem(
+          l10n.pluginsConfigure,
+          icon: Icons.tune_rounded,
+          onSelected: () => setState(() {
+            _openPluginId = plugin.id;
+            _openPluginManifestInitially = false;
+          }),
+        ),
+        SidebarMenuItem(
+          '${l10n.pluginsViewManifest} (plugin.json)',
+          icon: Codicons.package,
+          onSelected: () => setState(() {
+            _openPluginId = plugin.id;
+            _openPluginManifestInitially = true;
+          }),
+        ),
+      ],
+      if (widget.onOpenFile case final open? when local)
+        SidebarMenuItem(
+          l10n.workspaceOpenIn(Editor.fastIde.localizedPlatformLabel(l10n)),
+          icon: Editor.fastIde.icon,
+          onSelected: () => open(plugin.manifestPath),
+        ),
+      if (local)
+        SidebarMenuItem(
+          l10n.revealInFileManager,
+          icon: Editor.folder.icon,
+          onSelected: () => unawaited(
+            CustomizeView.launch(Editor.folder, plugin.rootDir),
+          ),
+        ),
+      SidebarMenuItem(
+        l10n.workspaceCopyPath,
+        icon: Icons.content_copy_rounded,
+        onSelected: () =>
+            unawaited(Clipboard.setData(ClipboardData(text: plugin.rootDir))),
+      ),
+      if (plugin.hasUserOverrides)
+        SidebarMenuItem(
+          l10n.pluginsResetDefaults,
+          icon: Icons.restart_alt_rounded,
+          onSelected: () =>
+              unawaited(_pluginController.resetPluginConfig(plugin.id)),
+        ),
+      if (plugin.canUninstall)
+        SidebarMenuItem(
+          plugin.origin == PluginOrigin.overridingBuiltin
+              ? l10n.pluginsRestoreBuiltin
+              : l10n.pluginsUninstall,
+          icon: Icons.delete_outline_rounded,
+          destructive: true,
+          onSelected: () => unawaited(_uninstallManagedPlugin(plugin)),
+        ),
+    ];
   }
 
   Future<void> _delete(Customization item) async {
@@ -412,13 +727,34 @@ class CustomizeViewState extends State<CustomizeView> {
   @override
   Widget build(BuildContext context) {
     final open = _open;
+    final openPlugin = _openPluginId == null
+        ? null
+        : _pluginController.managedPlugins
+              .where((item) => item.id == _openPluginId)
+              .firstOrNull;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (widget.showTitleBar) _buildTitleBar(context.l10n),
         Expanded(
           child: _onIsland(
-            open != null
+            openPlugin != null
+                ? ManagedPluginDetailView(
+                    key: ValueKey('plugin:${openPlugin.id}'),
+                    plugin: openPlugin,
+                    controller: _pluginController,
+                    initialShowManifest: _openPluginManifestInitially,
+                    readManifestText: (path) async {
+                      try {
+                        return await widget.store.read(path);
+                      } on Object {
+                        return null;
+                      }
+                    },
+                    onBack: () => setState(() => _openPluginId = null),
+                    menu: () => _pluginMenu(openPlugin, opened: true),
+                  )
+                : open != null
                 ? _CustomizationEditor(
                     key: ObjectKey(open),
                     item: open,
@@ -428,16 +764,9 @@ class CustomizeViewState extends State<CustomizeView> {
                       unawaited(_load());
                     },
                     onOpenFile: widget.store.isLocal ? widget.onOpenFile : null,
+                    headerToggle: _switchOf(open),
                     menu: () => _menu(open, opened: true),
-                    status: switch (_statusOf(open)) {
-                      final status? => _McpStatusPanel(
-                        status: status,
-                        onTest: _probeable(open)
-                            ? () => unawaited(_probe(open))
-                            : null,
-                      ),
-                      null => null,
-                    },
+                    status: _buildOpenMcpPanel(open),
                   )
                 : _buildList(context.l10n),
           ),
@@ -501,16 +830,77 @@ class CustomizeViewState extends State<CustomizeView> {
     );
   }
 
-  List<Customization> get _shown {
+  List<Customization> _filterCustomizations(List<Customization> source) {
     final query = _query.text.trim().toLowerCase();
-    final items = _items ?? const <Customization>[];
-    if (query.isEmpty) return items;
+    if (query.isEmpty) return source;
     return [
-      for (final item in items)
+      for (final item in source)
         if (item.name.toLowerCase().contains(query) ||
             item.description.toLowerCase().contains(query))
           item,
     ];
+  }
+
+  List<Customization> get _shown =>
+      _filterCustomizations(_items ?? const <Customization>[]);
+
+  List<ManagedPlugin> get _shownManagedPlugins {
+    final query = _query.text.trim().toLowerCase();
+    final all = _pluginController.managedPlugins;
+    if (query.isEmpty) return all;
+    return [
+      for (final plugin in all)
+        if (plugin.name.toLowerCase().contains(query) ||
+            plugin.id.toLowerCase().contains(query) ||
+            (plugin.description?.toLowerCase().contains(query) ?? false) ||
+            plugin.kernels.any((k) => k.toLowerCase().contains(query)) ||
+            plugin.modelProviders.any((m) => m.toLowerCase().contains(query)))
+          plugin,
+    ];
+  }
+
+  Widget? _buildOpenMcpPanel(Customization item) {
+    final status = _statusOf(item);
+    final tools = item.kind == CustomizationKind.mcps
+        ? _probes[_probeKey(item)]?.tools
+        : null;
+    if (status == null && (tools == null || tools.isEmpty)) return null;
+    final switches = _switches;
+    final serverOn = switches.serverEnabled(item.name);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (status != null)
+          _McpStatusPanel(
+            status: status,
+            onTest: _probeable(item) ? () => unawaited(_probe(item)) : null,
+          ),
+        if (tools != null && tools.isNotEmpty) ...[
+          if (status != null) const SizedBox(height: 10),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 240),
+            child: SingleChildScrollView(
+              child: SettingsCard(
+                children: [
+                  for (final tool in tools)
+                    SettingsSwitchRow(
+                      label: tool.name,
+                      description: tool.description.isEmpty
+                          ? null
+                          : tool.description,
+                      value: serverOn && switches.toolEnabled(item.name, tool.name),
+                      enabled: serverOn,
+                      onChanged: (enabled) => unawaited(
+                        _switch(switches.withTool(item.name, tool.name, enabled)),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
   }
 
   Widget _buildList(AppLocalizations l10n) {
@@ -522,12 +912,13 @@ class CustomizeViewState extends State<CustomizeView> {
         ),
       );
     }
+    if (_kind == CustomizationKind.plugins) {
+      return _buildPluginsGrid(l10n);
+    }
     final items = _shown;
     final scopes = [
-      if (_kind == CustomizationKind.plugins)
-        CustomizationScope.plugin
       // Claude's memories are a project's alone.
-      else if (_kind == CustomizationKind.memory)
+      if (_kind == CustomizationKind.memory)
         ?(_project == null ? null : CustomizationScope.project)
       else ...[
         CustomizationScope.user,
@@ -543,102 +934,179 @@ class CustomizeViewState extends State<CustomizeView> {
         ],
       ],
     ];
-    return ListView(
-      controller: _scroll,
-      padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
-      children: [
-        _SearchBox(controller: _query),
-        const SizedBox(height: 12),
-        _buildChips(l10n),
-        if (_error case final error?) ...[
-          const SizedBox(height: 12),
-          Text(
-            l10n.customizeLoadFailed('$error'),
-            style: TextStyle(
-              color: themeColors['errorForeground'],
-              fontSize: 12,
+    return WorkspaceWidthBuilder(
+      builder: (context, side, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          WorkspaceSearchHeader(
+            controller: _query,
+            placeholder: l10n.customizeSearchPlaceholder,
+            sideInset: side,
+            filters: _buildChips(l10n),
+            below: [
+              if (_error case final error?) ...[
+                const SizedBox(height: 10),
+                Text(
+                  l10n.customizeLoadFailed('$error'),
+                  style: TextStyle(
+                    color: themeColors['errorForeground'],
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+            ],
+          ),
+          Expanded(
+            child: ScrollEdgeFade(
+              fadeLength: 28,
+              child: ListView(
+                controller: _scroll,
+                padding: EdgeInsets.fromLTRB(side, 0, side, 32),
+                children: [
+                  if (_items != null)
+                    for (var i = 0; i < scopes.length; i++)
+                      ..._buildGroup(
+                        l10n,
+                        scopes[i],
+                        [
+                          for (final item in items)
+                            if (item.scope == scopes[i]) item,
+                        ],
+                        first: i == 0,
+                      ),
+                ],
+              ),
             ),
           ),
         ],
-        if (_items != null)
-          for (final scope in scopes)
-            ..._buildGroup(l10n, scope, [
-              for (final item in items)
-                if (item.scope == scope) item,
-            ]),
-      ],
+      ),
     );
   }
 
-  Widget _buildChips(AppLocalizations l10n) {
-    final project = _project;
-    return Wrap(
-      spacing: 6,
-      runSpacing: 6,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        SidebarMenu(
-          width: 220,
-          placement: (side: FloatingSide.bottom, align: FloatingAlign.start),
-          items: () => [
-            SidebarMenuItem(
-              l10n.customizeUserOnly,
-              icon: Icons.person_outline_rounded,
-              checked: project == null,
-              onSelected: () => _setProject(null),
+  Widget _buildPluginsGrid(AppLocalizations l10n) {
+    final items = _shown;
+    final runtimeErrors = <String>[
+      if (_pluginController.lastError case final err? when err.isNotEmpty) err,
+      for (final entry in _pluginController.manifestErrors.entries)
+        '${p.basename(p.dirname(entry.key))}: ${entry.value}',
+    ];
+    final cards = _catalogLoading
+        ? const <Widget>[]
+        : buildOfficialRegistryCards(
+            context: context,
+            managedPlugins: _shownManagedPlugins,
+            legacyPluginCards: [
+              for (final legacy in items) _buildCustomizationCard(l10n, legacy),
+            ],
+            installedSkillNames: {
+              for (final s in _unifiedSkills ?? const <Customization>[]) s.name,
+            },
+            catalogEntries: _catalogEntries,
+            installingIds: _installingCatalogIds,
+            query: _query.text,
+            onInstallEntry: (entry) => unawaited(_installOfficialEntry(entry)),
+            onOpenPlugin: (plugin) => setState(() {
+              _openPluginId = plugin.id;
+              _openPluginManifestInitially = false;
+            }),
+            onTogglePlugin: (plugin, enabled) => unawaited(
+              _pluginController.setPluginEnabled(plugin.id, enabled),
             ),
-            for (final other in widget.projects)
-              SidebarMenuItem(
-                other.name,
-                icon: Icons.folder_outlined,
-                checked: other.path == project?.path,
-                onSelected: () => _setProject(other),
-              ),
-          ],
-          builder: (context, menu) => _Chip(
-            selected: menu.isOpen,
-            onTap: menu.open,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Codicons.globe, size: 13, color: AppColors.textMuted),
-                const SizedBox(width: 6),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 160),
-                  child: Text(
-                    project == null
-                        ? l10n.customizeUserOnly
-                        : '${l10n.customizeScopeUser} + ${project.name}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+            pluginMenu: _pluginMenu,
+          );
+
+    return WorkspaceWidthBuilder(
+      builder: (context, side, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          WorkspaceSearchHeader(
+            controller: _query,
+            placeholder: l10n.customizeSearchPlaceholder,
+            sideInset: side,
+            filters: _buildChips(l10n),
+            below: [
+              if (_error case final error?) ...[
+                const SizedBox(height: 10),
+                Text(
+                  l10n.customizeLoadFailed('$error'),
+                  style: TextStyle(
+                    color: themeColors['errorForeground'],
+                    fontSize: 12,
                   ),
                 ),
-                const SizedBox(width: 2),
-                Icon(
-                  Icons.keyboard_arrow_down_rounded,
-                  size: 14,
-                  color: AppColors.textFaint,
-                ),
               ],
+              for (final err in runtimeErrors)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: SelectableText(
+                    err,
+                    style: TextStyle(
+                      color: themeColors['errorForeground'],
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          Expanded(
+            child: ScrollEdgeFade(
+              fadeLength: 28,
+              child: CustomScrollView(
+                controller: _scroll,
+                slivers: [
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(side, 0, side, 14),
+                    sliver: SliverToBoxAdapter(
+                      child: OfficialRegistryHeader(
+                        registryUrl: _pluginController.registryUrl,
+                        loading: _catalogLoading,
+                        error: _catalogError,
+                        onInstallLocal: () => unawaited(_installLocalFolder()),
+                        onConfigureSource: () =>
+                            unawaited(_configureRegistrySource()),
+                        onRefreshCatalog: () =>
+                            unawaited(_loadOfficialCatalog(force: true)),
+                      ),
+                    ),
+                  ),
+                  if (!_catalogLoading)
+                    if (cards.isEmpty)
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(side, 0, side, 32),
+                        sliver: SliverToBoxAdapter(
+                          child: _buildEmptyCard(
+                            _query.text.trim().isNotEmpty
+                                ? l10n.customizeNoMatches
+                                : l10n.customizeEmptyPlugins,
+                          ),
+                        ),
+                      )
+                    else
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(side, 0, side, 32),
+                        sliver: SliverGrid(
+                          gridDelegate: kPluginCardGridDelegate,
+                          delegate: SliverChildBuilderDelegate(
+                            (context, index) => cards[index],
+                            childCount: cards.length,
+                          ),
+                        ),
+                      ),
+                ],
+              ),
             ),
           ),
-        ),
-        Container(width: 1, height: 16, color: AppColors.partBorder),
-        for (final kind in CustomizationKind.values)
-          _Chip(
-            selected: kind == _kind,
-            onTap: () => show(kind),
-            child: Text(kind.label(l10n)),
-          ),
-      ],
+        ],
+      ),
     );
   }
 
   List<Widget> _buildGroup(
     AppLocalizations l10n,
     CustomizationScope scope,
-    List<Customization> items,
-  ) {
+    List<Customization> items, {
+    bool first = false,
+  }) {
     final creatable =
         _kind.creatable &&
         (scope == CustomizationScope.user ||
@@ -649,13 +1117,12 @@ class CustomizeViewState extends State<CustomizeView> {
     final shownEmpty =
         creatable ||
         configurable ||
-        _kind == CustomizationKind.plugins ||
         _kind == CustomizationKind.memory ||
         (_kind == CustomizationKind.mcps && scope != CustomizationScope.synced);
     final searching = _query.text.trim().isNotEmpty;
     if (items.isEmpty && (searching || !shownEmpty)) return const [];
     return [
-      const SizedBox(height: 20),
+      SizedBox(height: first ? 10 : 20),
       // As tall as its button, with one or not: the groups line up from
       // kind to kind.
       SizedBox(
@@ -834,6 +1301,162 @@ class CustomizeViewState extends State<CustomizeView> {
     ];
   }
 
+  Widget _buildEmptyCard(String message) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final fg = themeColors['editor.foreground'];
+    final cardBg = fg.withValues(alpha: fg.a * (isDark ? 0.05 : 0.042));
+    final contrastBorder = themeColors.get('contrastBorder');
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(14),
+        border: contrastBorder == null ? null : Border.all(color: contrastBorder),
+      ),
+      child: SelectableText(
+        message,
+        style: TextStyle(
+          color: SettingsColors.textTertiary,
+          fontSize: 12.5,
+          height: 1.5,
+        ),
+      ),
+    );
+  }
+
+  PluginCardCategory _categoryForKind(CustomizationKind kind) => switch (kind) {
+    CustomizationKind.plugins => PluginCardCategory.agent,
+    CustomizationKind.mcps => PluginCardCategory.mcp,
+    CustomizationKind.skills => PluginCardCategory.skill,
+    CustomizationKind.subagents => PluginCardCategory.subagent,
+    CustomizationKind.rules => PluginCardCategory.rule,
+    CustomizationKind.memory => PluginCardCategory.memory,
+    CustomizationKind.commands => PluginCardCategory.command,
+    CustomizationKind.hooks => PluginCardCategory.hook,
+  };
+
+  Widget _buildCustomizationCard(AppLocalizations l10n, Customization item) {
+    final status = _statusOf(item);
+    final tools = item.kind == CustomizationKind.mcps
+        ? _probes[_probeKey(item)]?.tools
+        : null;
+    final on = switch (item.kind) {
+      CustomizationKind.mcps => _switches.serverEnabled(item.name),
+      CustomizationKind.skills => _switches.skillEnabled(item.name),
+      _ => true,
+    };
+    final errorLine = item.unreachable
+        ? l10n.customizeLinkUnreachable
+        : status?.reason(l10n);
+
+    Widget? inlineMeta;
+    if (status != null || (tools != null && tools.isNotEmpty)) {
+      inlineMeta = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (status != null) Flexible(child: _McpStatusBadge(status)),
+          if (status != null && tools != null && tools.isNotEmpty)
+            const SizedBox(width: 6),
+          if (tools != null && tools.isNotEmpty)
+            _Disclosure(
+              expanded: false,
+              label: context.l10n.chatToolCount(tools.length),
+              onTap: () => setState(() => _open = item),
+            ),
+        ],
+      );
+    }
+
+    return PluginSurfaceCard(
+      avatarId: item.name,
+      title: item.name,
+      description: item.description,
+      errorLine: errorLine,
+      inlineMeta: inlineMeta,
+      category: _categoryForKind(item.kind),
+      dimmed: !on,
+      onTap: () => setState(() => _open = item),
+      menu: () => _menu(item),
+      trailing: _switchOf(item, height: 15),
+    );
+  }
+
+  Widget _buildChips(AppLocalizations l10n) {
+    final project = _project;
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        SidebarMenu(
+          width: 220,
+          placement: (side: FloatingSide.bottom, align: FloatingAlign.start),
+          items: () => [
+            SidebarMenuItem(
+              l10n.customizeUserOnly,
+              icon: Icons.person_outline_rounded,
+              checked: project == null,
+              onSelected: () => _setProject(null),
+            ),
+            for (final other in widget.projects)
+              SidebarMenuItem(
+                other.name,
+                icon: Icons.folder_outlined,
+                checked: other.path == project?.path,
+                onSelected: () => _setProject(other),
+              ),
+          ],
+          builder: (context, menu) => _Chip(
+            selected: menu.isOpen,
+            onTap: menu.open,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Codicons.globe, size: 13, color: AppColors.textMuted),
+                const SizedBox(width: 6),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 160),
+                  child: Text(
+                    project == null
+                        ? l10n.customizeUserOnly
+                        : '${l10n.customizeScopeUser} + ${project.name}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 2),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 14,
+                  color: AppColors.textFaint,
+                ),
+              ],
+            ),
+          ),
+        ),
+        Container(width: 1, height: 16, color: AppColors.partBorder),
+        _Chip(
+          selected: _kind == CustomizationKind.plugins,
+          onTap: () => show(CustomizationKind.plugins),
+          child: Text(CustomizationKind.plugins.label(l10n)),
+        ),
+        _Chip(
+          selected: _kind == CustomizationKind.skills,
+          onTap: () => show(CustomizationKind.skills),
+          child: Text(CustomizationKind.skills.label(l10n)),
+        ),
+        for (final kind in CustomizationKind.values)
+          if (kind != CustomizationKind.plugins &&
+              kind != CustomizationKind.skills)
+            _Chip(
+              selected: kind == _kind,
+              onTap: () => show(kind),
+              child: Text(kind.label(l10n)),
+            ),
+      ],
+    );
+  }
+
   /// The name of the file [_kind] is kept in for [scope] (see
   /// [CustomizationKind.configuredIn]).
   String _configName(CustomizationScope scope) => switch ((_kind, scope)) {
@@ -843,20 +1466,23 @@ class CustomizeViewState extends State<CustomizeView> {
   };
 
   /// What a group with none says: where some come from.
-  String _emptyText(AppLocalizations l10n, CustomizationScope scope) =>
-      switch ((_kind, scope)) {
-        (CustomizationKind.plugins, _) => l10n.customizeEmptyPlugins,
-        (CustomizationKind.memory, _) => l10n.customizeEmptyMemory,
-        (CustomizationKind.mcps, CustomizationScope.user) =>
-          l10n.customizeEmptyMcpsUser,
-        (CustomizationKind.mcps, CustomizationScope.local) =>
-          l10n.customizeEmptyMcpsLocal,
-        (CustomizationKind.mcps, _) => l10n.customizeEmptyMcpsProject,
-        (CustomizationKind.hooks, _) => l10n.customizeEmptyHooks(
-          _configName(scope),
-        ),
-        _ => l10n.customizeEmpty,
-      };
+  String _emptyText(
+    AppLocalizations l10n,
+    CustomizationScope scope, [
+    CustomizationKind? kind,
+  ]) => switch ((kind ?? _kind, scope)) {
+    (CustomizationKind.plugins, _) => l10n.customizeEmptyPlugins,
+    (CustomizationKind.memory, _) => l10n.customizeEmptyMemory,
+    (CustomizationKind.mcps, CustomizationScope.user) =>
+      l10n.customizeEmptyMcpsUser,
+    (CustomizationKind.mcps, CustomizationScope.local) =>
+      l10n.customizeEmptyMcpsLocal,
+    (CustomizationKind.mcps, _) => l10n.customizeEmptyMcpsProject,
+    (CustomizationKind.hooks, _) => l10n.customizeEmptyHooks(
+      _configName(scope),
+    ),
+    _ => l10n.customizeEmpty,
+  };
 
   /// Opens the file [_kind] is kept in for [scope], as it is or, not there
   /// yet, as it would start.
@@ -930,51 +1556,6 @@ class CustomizeViewState extends State<CustomizeView> {
           onSelected: () => unawaited(_delete(item)),
         ),
     ];
-  }
-}
-
-class _SearchBox extends StatelessWidget {
-  const _SearchBox({required this.controller});
-
-  final TextEditingController controller;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = themeColors;
-    return SizedBox(
-      height: 34,
-      child: TextField(
-        controller: controller,
-        style: TextStyle(color: colors['input.foreground'], fontSize: 13),
-        cursorColor: AppColors.text,
-        cursorHeight: 15,
-        decoration: InputDecoration(
-          isDense: true,
-          hintText: context.l10n.customizeSearchPlaceholder,
-          hintStyle: TextStyle(
-            color: colors['input.placeholderForeground'],
-            fontSize: 13,
-          ),
-          prefixIcon: Icon(
-            Icons.search_rounded,
-            size: 16,
-            color: AppColors.textFaint,
-          ),
-          prefixIconConstraints: const BoxConstraints(minWidth: 34),
-          contentPadding: const EdgeInsets.symmetric(vertical: 9),
-          filled: true,
-          fillColor: colors['input.background'],
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(17),
-            borderSide: BorderSide(color: AppColors.borderStrong),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(17),
-            borderSide: BorderSide(color: colors['focusBorder']),
-          ),
-        ),
-      ),
-    );
   }
 }
 
@@ -1196,77 +1777,6 @@ class _ItemRow extends StatelessWidget {
   }
 }
 
-/// A row's switch, with what turning it says on hover.
-class _RowSwitch extends StatelessWidget {
-  const _RowSwitch({
-    required this.value,
-    required this.label,
-    required this.tooltip,
-    required this.onChanged,
-    this.enabled = true,
-  });
-
-  final bool value;
-  final String label;
-  final String tooltip;
-  final ValueChanged<bool> onChanged;
-  final bool enabled;
-
-  @override
-  Widget build(BuildContext context) => IdeHover(
-    message: tooltip,
-    child: IdeSwitch(
-      value: value,
-      enabled: enabled,
-      semanticLabel: label,
-      onChanged: onChanged,
-    ),
-  );
-}
-
-/// A chevron, and how many it shows or hides: a row's own button.
-class _Disclosure extends StatelessWidget {
-  const _Disclosure({required this.expanded, this.label, this.onTap});
-
-  final bool expanded;
-  final String? label;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) => HoverBuilder(
-    cursor: SystemMouseCursors.click,
-    builder: (context, hovered) => GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-        decoration: BoxDecoration(
-          color: hovered ? AppColors.hover : Colors.transparent,
-          borderRadius: BorderRadius.circular(4),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (label case final label?) ...[
-              Text(
-                label,
-                style: TextStyle(color: AppColors.textFaint, fontSize: 11.5),
-              ),
-              const SizedBox(width: 2),
-            ],
-            Icon(
-              expanded ? Codicons.chevronDown : Codicons.chevronRight,
-              size: 12,
-              color: hovered ? AppColors.text : AppColors.textFaint,
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
-}
-
-/// One of an MCP server's tools, under it, with its switch.
 class _ToolRow extends StatelessWidget {
   const _ToolRow({
     required this.name,
@@ -1317,6 +1827,79 @@ class _ToolRow extends StatelessWidget {
   );
 }
 
+/// A row's switch, with what turning it says on hover.
+class _RowSwitch extends StatelessWidget {
+  const _RowSwitch({
+    required this.value,
+    required this.label,
+    required this.tooltip,
+    required this.onChanged,
+    this.enabled = true,
+    this.height = IdeSwitch.defaultHeight,
+  });
+
+  final bool value;
+  final String label;
+  final String tooltip;
+  final ValueChanged<bool> onChanged;
+  final bool enabled;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) => IdeHover(
+    message: tooltip,
+    child: IdeSwitch(
+      height: height,
+      value: value,
+      enabled: enabled,
+      semanticLabel: label,
+      onChanged: onChanged,
+    ),
+  );
+}
+
+/// A chevron, and how many it shows or hides: a row's own button.
+class _Disclosure extends StatelessWidget {
+  const _Disclosure({required this.expanded, this.label, this.onTap});
+
+  final bool expanded;
+  final String? label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => HoverBuilder(
+    cursor: SystemMouseCursors.click,
+    builder: (context, hovered) => GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+        decoration: BoxDecoration(
+          color: hovered ? AppColors.hover : Colors.transparent,
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (label case final label?) ...[
+              Text(
+                label,
+                style: TextStyle(color: AppColors.textFaint, fontSize: 11.5),
+              ),
+              const SizedBox(width: 2),
+            ],
+            Icon(
+              expanded ? Codicons.chevronDown : Codicons.chevronRight,
+              size: 12,
+              color: hovered ? AppColors.text : AppColors.textFaint,
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
 /// One customization's file, edited as text (⌘S saves); or, where it is
 /// not to be edited here, what it is.
 class _CustomizationEditor extends StatefulWidget {
@@ -1327,6 +1910,7 @@ class _CustomizationEditor extends StatefulWidget {
     required this.onBack,
     required this.menu,
     this.onOpenFile,
+    this.headerToggle,
     this.status,
   });
 
@@ -1340,7 +1924,10 @@ class _CustomizationEditor extends StatefulWidget {
   /// Opens a file a markdown link goes to.
   final ValueChanged<String>? onOpenFile;
 
-  /// Above its text: an MCP server's status and log.
+  /// Optional master enable/disable toggle in the detail header.
+  final Widget? headerToggle;
+
+  /// Above its text: an MCP server's status, tools, and log.
   final Widget? status;
 
   @override
@@ -1462,7 +2049,7 @@ class _CustomizationEditorState extends State<_CustomizationEditor> {
 
   /// The file as its preview, its text the editor's: what is typed in
   /// either is the other's, saved as one.
-  Widget _preview() {
+  Widget _preview(double side) {
     final local = widget.store.isLocal;
     final open = widget.onOpenFile;
     return IdeMarkdownPreview(
@@ -1476,10 +2063,11 @@ class _CustomizationEditorState extends State<_CustomizationEditor> {
       pathContext: local ? p.context : widget.store.paths,
       // Its source's editor told, which keeps whether it is saved.
       onEdited: _text.syncFromDocument,
-      // On the page, its text under the title's and off its right edge
-      // as the actions are.
+      // Content respects ChatWidth.current while the scroll bar stays flush
+      // on the island card edge.
       background: Colors.transparent,
-      padding: const EdgeInsets.fromLTRB(32, 20, 40, 160),
+      padding: EdgeInsets.fromLTRB(side + 8, 20, side + 8, 160),
+      showFormatBar: false,
       onOpenFile: open == null ? null : (path, _) => open(path),
       onOpenExternal: (uri) => unawaited(openExternal(uri.toString())),
     );
@@ -1493,126 +2081,102 @@ class _CustomizationEditorState extends State<_CustomizationEditor> {
         ? const SingleActivator(LogicalKeyboardKey.keyS, meta: true)
         : const SingleActivator(LogicalKeyboardKey.keyS, control: true);
     // Open on the right and below: the markdown's scroll bar on the page's
-    // edge; all else kept off it.
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 0, 0),
-      child: Column(
+    // edge; all else centered inside ChatWidth.current.
+    return WorkspaceWidthBuilder(
+      builder: (context, side, _) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.only(right: 24),
-            child: Row(
-              children: [
-                SidebarIconButton(
-                  icon: Codicons.arrowLeft,
-                  tooltip: l10n.customizeBack,
-                  onTap: () => unawaited(_back()),
-                ),
-                const SizedBox(width: 8),
-                Icon(_item.kind.icon, size: 15, color: AppColors.textMuted),
-                const SizedBox(width: 8),
-                // The name and its save state take the rest of the row
-                // together, so the actions sit flush right: a loose
-                // Flexible next to a Spacer would leave half the slack
-                // after them.
-                Expanded(
-                  child: Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          _item.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: AppColors.textPrimary,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      if (_item.editable)
-                        Text(
-                          _dirty
-                              ? l10n.customizeUnsaved
-                              : _justSaved
-                              ? l10n.customizeSaved
-                              : '',
-                          style: TextStyle(
-                            color: AppColors.textFaint,
-                            fontSize: 12,
-                          ),
-                        ),
-                    ],
+            padding: EdgeInsets.fromLTRB(
+              math.max(16, side - 4),
+              10,
+              side,
+              6,
+            ),
+            child: SizedBox(
+              height: 30,
+              child: Row(
+                children: [
+                  SidebarIconButton(
+                    icon: Codicons.arrowLeft,
+                    tooltip: l10n.customizeBack,
+                    onTap: () => unawaited(_back()),
                   ),
-                ),
-                // What saves shows while there is something to save,
-                // left of the switch and the menu, which stay put.
-                if (_savable) ...[
-                  if (_dirty) ...[
-                    _Button(label: l10n.customizeRevert, onTap: _revert),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Row(
+                      children: [
+                        Flexible(
+                          child: SelectableText(
+                            _item.path.isNotEmpty ? _item.path : _item.name,
+                            maxLines: 1,
+                            style: TextStyle(
+                              color: AppColors.textMuted,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                        if (_item.editable && (_dirty || _justSaved)) ...[
+                          const SizedBox(width: 10),
+                          Text(
+                            _dirty ? l10n.customizeUnsaved : l10n.customizeSaved,
+                            style: TextStyle(
+                              color: AppColors.textFaint,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  if (_savable) ...[
+                    if (_dirty) ...[
+                      _Button(label: l10n.customizeRevert, onTap: _revert),
+                      const SizedBox(width: 6),
+                    ],
+                    _Button(
+                      label: l10n.customizeSave,
+                      primary: true,
+                      onTap: () => unawaited(_save()),
+                    ),
+                    const SizedBox(width: 10),
+                  ],
+                  if (_markdown) ...[
+                    PluginHeaderSvgButton(
+                      asset: _source
+                          ? 'assets/icons/lucide-eye.svg'
+                          : 'assets/icons/lucide-square-pen.svg',
+                      tooltip: _source
+                          ? l10n.markdownShowPreview
+                          : l10n.markdownShowSource,
+                      onTap: () => setState(() => _source = !_source),
+                    ),
                     const SizedBox(width: 6),
                   ],
-                  _Button(
-                    label: l10n.customizeSave,
-                    primary: true,
-                    onTap: () => unawaited(_save()),
-                  ),
-                  const SizedBox(width: 12),
-                ],
-                if (_markdown) ...[
-                  Container(
-                    padding: const EdgeInsets.all(2),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: AppColors.partBorder),
-                      borderRadius: BorderRadius.circular(6),
+                  if (widget.headerToggle case final toggle?) ...[
+                    toggle,
+                    const SizedBox(width: 8),
+                  ],
+                  SidebarMenu(
+                    items: widget.menu,
+                    placement: (
+                      side: FloatingSide.bottom,
+                      align: FloatingAlign.end,
                     ),
-                    child: MarkdownSwitch(
-                      preview: !_source,
-                      onChanged: (preview) =>
-                          setState(() => _source = !preview),
-                      padding: EdgeInsets.zero,
+                    builder: (context, menu) => SidebarIconButton(
+                      icon: Icons.more_horiz_rounded,
+                      tooltip: l10n.sidebarMoreActions,
+                      onTap: menu.open,
                     ),
                   ),
-                  const SizedBox(width: 6),
                 ],
-                SidebarMenu(
-                  items: widget.menu,
-                  placement: (
-                    side: FloatingSide.bottom,
-                    align: FloatingAlign.end,
-                  ),
-                  builder: (context, menu) => SidebarIconButton(
-                    icon: Icons.more_horiz_rounded,
-                    tooltip: l10n.sidebarMoreActions,
-                    onTap: menu.open,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(
-              left: 32,
-              top: 2,
-              right: 24,
-              bottom: 10,
-            ),
-            child: SelectableText(
-              _item.editable
-                  ? _item.path
-                  : _item.scope != CustomizationScope.synced
-                  ? l10n.customizeReadOnly
-                  : _item.kind == CustomizationKind.mcps
-                  ? l10n.customizeConnectorReadOnly
-                  : l10n.customizeSyncedReadOnly,
-              maxLines: 1,
-              style: TextStyle(color: AppColors.textFaint, fontSize: 11.5),
+              ),
             ),
           ),
           if (_error case final error?)
             Padding(
-              padding: const EdgeInsets.only(left: 32, right: 24, bottom: 8),
+              padding: EdgeInsets.fromLTRB(side + 8, 0, side, 8),
               child: Text(
                 _saved == null
                     ? l10n.customizeLoadFailed('$error')
@@ -1625,30 +2189,31 @@ class _CustomizationEditorState extends State<_CustomizationEditor> {
             ),
           if (widget.status case final status?)
             Padding(
-              padding: const EdgeInsets.only(left: 32, right: 24, bottom: 10),
+              padding: EdgeInsets.fromLTRB(side + 8, 0, side, 10),
               child: status,
             ),
-          Padding(
-            padding: const EdgeInsets.only(right: 24),
-            child: Divider(height: 1, color: AppColors.partBorder),
-          ),
           Expanded(
             child: CallbackShortcuts(
               bindings: {command: () => unawaited(_save())},
-              // On the page, under a rule across it: markdown as it
-              // reads, its text under the title's; other text in the
-              // IDE's editor, its line numbers under the arrow.
               child: _markdown && !_source
-                  ? _preview()
-                  : Padding(
-                      padding: const EdgeInsets.fromLTRB(0, 8, 24, 20),
-                      child: IdeCodeEditor(
-                        controller: _text,
-                        path: _item.path,
-                        focusNode: _focus,
-                        readOnly: !_item.editable,
-                        background: Colors.transparent,
-                        glyphMargin: false,
+                  ? ScrollEdgeFade(fadeLength: 28, child: _preview(side))
+                  : ScrollEdgeFade(
+                      fadeLength: 28,
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          math.max(0, side - 8),
+                          8,
+                          side,
+                          20,
+                        ),
+                        child: IdeCodeEditor(
+                          controller: _text,
+                          path: _item.path,
+                          focusNode: _focus,
+                          readOnly: !_item.editable,
+                          background: Colors.transparent,
+                          glyphMargin: false,
+                        ),
                       ),
                     ),
             ),
@@ -1713,9 +2278,13 @@ class _McpStatusBadge extends StatelessWidget {
           decoration: BoxDecoration(color: color, shape: BoxShape.circle),
         ),
         const SizedBox(width: 5),
-        Text(
-          status.label(l10n),
-          style: TextStyle(color: color, fontSize: 11.5),
+        Flexible(
+          child: Text(
+            status.label(l10n),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: color, fontSize: 11.5),
+          ),
         ),
       ],
     );
@@ -1857,8 +2426,8 @@ class _Button extends StatelessWidget {
         child: Opacity(
           opacity: enabled ? 1 : 0.5,
           child: Container(
-            height: 26,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            height: 24,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
             alignment: Alignment.center,
             decoration: BoxDecoration(
               color:
@@ -1868,7 +2437,7 @@ class _Button extends StatelessWidget {
                     (false, true) => 'button.secondaryHoverBackground',
                     (false, false) => 'button.secondaryBackground',
                   }],
-              borderRadius: BorderRadius.circular(6),
+              borderRadius: BorderRadius.circular(5),
             ),
             child: Text(
               label,
@@ -1877,7 +2446,7 @@ class _Button extends StatelessWidget {
                     colors[primary
                         ? 'button.foreground'
                         : 'button.secondaryForeground'],
-                fontSize: 12.5,
+                fontSize: 12,
               ),
             ),
           ),
@@ -1887,19 +2456,21 @@ class _Button extends StatelessWidget {
   }
 }
 
-/// Asks the name of a new skill, subagent, command or rule.
+/// Asks the name (and user/project scope) of a new skill, subagent, command or rule.
 class _NameDialog extends StatefulWidget {
   const _NameDialog({
     required this.kind,
     required this.title,
-    required this.taken,
+    required this.takenByScope,
+    this.initialScope = CustomizationScope.user,
+    this.projectName,
   });
 
   final CustomizationKind kind;
   final String title;
-
-  /// Names already taken where it is to go.
-  final Set<String> taken;
+  final Map<CustomizationScope, Set<String>> takenByScope;
+  final CustomizationScope initialScope;
+  final String? projectName;
 
   @override
   State<_NameDialog> createState() => _NameDialogState();
@@ -1907,6 +2478,7 @@ class _NameDialog extends StatefulWidget {
 
 class _NameDialogState extends State<_NameDialog> {
   final TextEditingController _name = TextEditingController();
+  late CustomizationScope _scope = widget.initialScope;
 
   @override
   void initState() {
@@ -1924,7 +2496,9 @@ class _NameDialogState extends State<_NameDialog> {
     final name = _name.text.trim();
     if (name.isEmpty) return null;
     if (!isCustomizationName(name)) return l10n.customizeNameInvalid;
-    if (widget.taken.contains(name)) return l10n.customizeNameTaken;
+    if (widget.takenByScope[_scope]?.contains(name) ?? false) {
+      return l10n.customizeNameTaken;
+    }
     return null;
   }
 
@@ -1938,7 +2512,7 @@ class _NameDialogState extends State<_NameDialog> {
   void _submit() {
     final name = _name.text.trim();
     if (name.isEmpty || _problem(context.l10n) != null) return;
-    Navigator.pop(context, name);
+    Navigator.pop(context, (name: name, scope: _scope));
   }
 
   @override
@@ -1947,105 +2521,99 @@ class _NameDialogState extends State<_NameDialog> {
     final colors = themeColors;
     final problem = _problem(l10n);
     final note = problem == null ? _note(l10n) : null;
-    return Dialog(
-      backgroundColor: AppColors.surface,
-      shadowColor: colors['widget.shadow'],
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 380),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 16, 14, 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                widget.title,
-                style: TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _name,
-                autofocus: true,
-                autocorrect: false,
-                onSubmitted: (_) => _submit(),
-                style: TextStyle(
-                  color: colors['input.foreground'],
-                  fontSize: 13,
-                ),
-                cursorColor: AppColors.text,
-                decoration: InputDecoration(
-                  isDense: true,
-                  hintText: l10n.customizeNameHint,
-                  hintStyle: TextStyle(
-                    color: colors['input.placeholderForeground'],
-                    fontSize: 13,
-                  ),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 9,
-                  ),
-                  filled: true,
-                  fillColor: colors['input.background'],
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(6),
-                    borderSide: BorderSide(
-                      color: problem == null
-                          ? AppColors.borderStrong
-                          : colors['inputValidation.errorBorder'],
-                    ),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(6),
-                    borderSide: BorderSide(
-                      color: problem == null
-                          ? colors['focusBorder']
-                          : colors['inputValidation.errorBorder'],
-                    ),
-                  ),
-                ),
-              ),
-              ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 22),
-                child: problem == null && note == null
-                    ? null
-                    : Padding(
-                        padding: const EdgeInsets.only(top: 5),
-                        child: Text(
-                          problem ?? note!,
-                          style: TextStyle(
-                            color: problem != null
-                                ? colors['errorForeground']
-                                : AppColors.textMuted,
-                            fontSize: 11.5,
-                          ),
-                        ),
-                      ),
-              ),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  _Button(
-                    label: l10n.commonCancel,
-                    onTap: () => Navigator.pop(context),
-                  ),
-                  const SizedBox(width: 8),
-                  _Button(
-                    label: l10n.customizeCreate,
-                    primary: true,
-                    onTap: _name.text.trim().isEmpty || problem != null
-                        ? null
-                        : _submit,
-                  ),
-                ],
-              ),
-            ],
-          ),
+    return IdeModal(
+      maxWidth: 400,
+      title: widget.title,
+      actions: [
+        _Button(
+          label: l10n.commonCancel,
+          onTap: () => Navigator.pop(context),
         ),
+        _Button(
+          label: l10n.customizeCreate,
+          primary: true,
+          onTap: _name.text.trim().isEmpty || problem != null ? null : _submit,
+        ),
+      ],
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (widget.projectName case final projectName?) ...[
+            Wrap(
+              spacing: 6,
+              children: [
+                _Chip(
+                  selected: _scope == CustomizationScope.user,
+                  onTap: () =>
+                      setState(() => _scope = CustomizationScope.user),
+                  child: Text(l10n.customizeScopeUser),
+                ),
+                _Chip(
+                  selected: _scope == CustomizationScope.project,
+                  onTap: () =>
+                      setState(() => _scope = CustomizationScope.project),
+                  child: Text('${l10n.customizeScopeProject} · $projectName'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+          ],
+          TextField(
+            controller: _name,
+            autofocus: true,
+            autocorrect: false,
+            onSubmitted: (_) => _submit(),
+            style: TextStyle(
+              color: colors['input.foreground'],
+              fontSize: 13,
+            ),
+            cursorColor: AppColors.text,
+            decoration: InputDecoration(
+              isDense: true,
+              hintText: l10n.customizeNameHint,
+              hintStyle: TextStyle(
+                color: colors['input.placeholderForeground'],
+                fontSize: 13,
+              ),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 9,
+              ),
+              filled: true,
+              fillColor: colors['input.background'],
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(6),
+                borderSide: BorderSide(
+                  color: problem == null
+                      ? AppColors.borderStrong
+                      : colors['inputValidation.errorBorder'],
+                ),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(6),
+                borderSide: BorderSide(
+                  color: problem == null
+                      ? colors['focusBorder']
+                      : colors['inputValidation.errorBorder'],
+                ),
+              ),
+            ),
+          ),
+          if (problem != null || note != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                problem ?? note!,
+                style: TextStyle(
+                  color: problem != null
+                      ? colors['errorForeground']
+                      : AppColors.textMuted,
+                  fontSize: 11.5,
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

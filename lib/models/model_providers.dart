@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:bao_plugin_host/bao_plugin_host.dart';
 import 'package:flutter/foundation.dart';
 
 import '../channel/channel_setup.dart' show ChannelSetup;
@@ -7,6 +8,19 @@ import '../kernel/claude_code/claude_core_setting.dart';
 import '../settings/user_settings.dart';
 import 'model_provider.dart';
 import 'secret_store.dart';
+import 'upstream.dart';
+
+/// Converts a plugin's [PluginModelInfo] into BaoCode's [RemoteModel].
+RemoteModel remoteModelFromPlugin(PluginModelInfo model) => RemoteModel(
+  model.id,
+  label: model.label,
+  contextWindow: model.contextWindow,
+  efforts: model.efforts == null || model.efforts!.isEmpty
+      ? null
+      : model.efforts,
+  images: model.supportsImages,
+  kind: ModelKind.parse(model.kind),
+);
 
 /// The upstreams Settings → Models keeps, read from settings.json and
 /// written back to it; their keys in the keychain ([SecretStore]).
@@ -19,7 +33,9 @@ class ModelProviders extends ChangeNotifier {
     required this._write,
     Listenable? changes,
     this._secrets,
+    ModelPluginBridge? pluginBridge,
   }) : _changes = changes {
+    _pluginBridge = pluginBridge;
     changes?.addListener(_changed);
   }
 
@@ -27,17 +43,20 @@ class ModelProviders extends ChangeNotifier {
   factory ModelProviders.settings(
     UserSettings settings, {
     SecretStore? secrets,
+    ModelPluginBridge? pluginBridge,
   }) => ModelProviders(
     read: (key) => settings[key],
     write: settings.update,
     changes: settings,
     secrets: secrets,
+    pluginBridge: pluginBridge,
   );
 
   /// Kept in memory, e.g. under test.
   factory ModelProviders.memory({
     List<ModelProvider> providers = const [],
     SecretStore? secrets,
+    ModelPluginBridge? pluginBridge,
   }) {
     final values = <String, Object?>{
       providersKey: [for (final provider in providers) provider.toJson()],
@@ -54,12 +73,22 @@ class ModelProviders extends ChangeNotifier {
         store._changed();
       },
       secrets: secrets ?? MemorySecretStore(),
+      pluginBridge: pluginBridge,
     );
     return store;
   }
 
   /// The app's; main() points it at settings.json.
   static ModelProviders current = ModelProviders.memory();
+
+  static ModelPluginBridge? _defaultPluginBridge;
+
+  /// Installs or clears the global fallback [ModelPluginBridge] and syncs it
+  /// to [current]. Passing `null` restores zero-plugin direct mode.
+  static void setDefaultPluginBridge(ModelPluginBridge? bridge) {
+    _defaultPluginBridge = bridge;
+    current.setPluginBridge(bridge);
+  }
 
   static const providersKey = 'models.providers';
   static const providersOrderedKey = 'models.providers.ordered';
@@ -76,8 +105,38 @@ class ModelProviders extends ChangeNotifier {
   final Future<void> Function(String key, Object? value) _write;
   final Listenable? _changes;
   final SecretStore? _secrets;
+  ModelPluginBridge? _pluginBridge;
 
   SecretStore get secrets => _secrets ?? SecretStore.instance;
+
+  /// Active plugin bridge for [ProviderProtocol.plugin] upstreams; null when
+  /// zero plugins are wired.
+  ModelPluginBridge? get pluginBridge => _pluginBridge ?? _defaultPluginBridge;
+
+  /// Updates the instance's [ModelPluginBridge] and notifies listeners so UI
+  /// pages pick up newly registered plugin model providers.
+  void setPluginBridge(ModelPluginBridge? bridge) {
+    final had = _pluginBridge != null;
+    _pluginBridge = bridge;
+    if (had || bridge != null) {
+      notifyListeners();
+    }
+  }
+
+  /// Snapshot of registered plugin model providers; empty with zero plugins.
+  List<PluginModelProviderInfo> get pluginProviders =>
+      pluginBridge?.providers ?? const [];
+
+  /// Metadata for [provider] when it speaks [ProviderProtocol.plugin].
+  PluginModelProviderInfo? pluginProviderInfo(ModelProvider provider) {
+    if (provider.protocol != ProviderProtocol.plugin) return null;
+    final pluginId = provider.pluginProtocol?.trim();
+    if (pluginId == null || pluginId.isEmpty) return null;
+    return pluginBridge?.findProvider(pluginId);
+  }
+
+  /// Keychain reference for a plugin provider's optional OAuth refresh token.
+  static String pluginRefreshRefFor(String id) => 'provider.$id.plugin-refresh';
 
   List<ModelProvider>? _cache;
   bool? _orderedOverride;
@@ -368,8 +427,11 @@ class ModelProviders extends ChangeNotifier {
       await setImageModel(null);
     }
     _errors.remove(id);
+    _pluginQuotas.remove(id);
+    _pluginAuth.remove(id);
     try {
       await secrets.delete(ModelProvider.keyRefFor(id));
+      await secrets.delete(pluginRefreshRefFor(id));
       for (final account in accounts) {
         await secrets.delete(ModelProvider.accountRefFor(id, account.id));
       }
@@ -443,6 +505,114 @@ class ModelProviders extends ChangeNotifier {
       _keys[id] = Future.value(trimmed);
     }
     notifyListeners();
+  }
+
+  // --- Plugin model providers (listModels / quota / auth) -------------------
+
+  final Map<String, PluginQuotaInfo> _pluginQuotas = {};
+  final Map<String, PluginAuthResult> _pluginAuth = {};
+
+  /// Most recently fetched quota snapshot for plugin provider [id], if any.
+  PluginQuotaInfo? pluginQuota(String id) => _pluginQuotas[id];
+
+  /// Most recent auth result for plugin provider [id], if any.
+  PluginAuthResult? pluginAuth(String id) => _pluginAuth[id];
+
+  (ModelPluginBridge, ModelProvider, String) _requirePluginProvider(
+    String providerId,
+  ) {
+    final provider = this.provider(providerId);
+    if (provider == null) {
+      throw StateError('No such provider: $providerId');
+    }
+    if (provider.protocol != ProviderProtocol.plugin) {
+      throw StateError('${provider.name} is not a plugin model provider');
+    }
+    final pluginProtocol = provider.pluginProtocol?.trim() ?? '';
+    if (pluginProtocol.isEmpty) {
+      throw StateError('${provider.name} has no plugin protocol configured');
+    }
+    final bridge = pluginBridge;
+    if (bridge == null) {
+      throw const PluginHostException(
+        code: 'NO_PLUGIN_HOST',
+        message: 'Plugin runtime is not available.',
+      );
+    }
+    return (bridge, provider, pluginProtocol);
+  }
+
+  /// Lists models for a [ProviderProtocol.plugin] provider via
+  /// [ModelPluginBridge.listModels].
+  Future<List<RemoteModel>> listPluginModels(
+    String providerId, {
+    String? accountId,
+    String? apiKey,
+    PluginCancellationToken? cancelToken,
+  }) async {
+    final (bridge, provider, pluginProtocol) = _requirePluginProvider(
+      providerId,
+    );
+    final effectiveKey = apiKey ?? await key(providerId);
+    final listed = await bridge.listModels(
+      pluginProtocol,
+      accountId: accountId,
+      apiKey: effectiveKey,
+      baseUrl: provider.baseUrl.trim().isEmpty ? null : provider.baseUrl.trim(),
+      cancelToken: cancelToken,
+    );
+    return [for (final model in listed) remoteModelFromPlugin(model)];
+  }
+
+  /// Fetches quota for a [ProviderProtocol.plugin] provider via
+  /// [ModelPluginBridge.getQuota] and caches the latest snapshot in memory.
+  Future<PluginQuotaInfo?> getPluginQuota(
+    String providerId, {
+    String? accountId,
+    String? apiKey,
+    PluginCancellationToken? cancelToken,
+  }) async {
+    final (bridge, _, pluginProtocol) = _requirePluginProvider(providerId);
+    final effectiveKey = apiKey ?? await key(providerId);
+    final quota = await bridge.getQuota(
+      pluginProtocol,
+      accountId: accountId,
+      apiKey: effectiveKey,
+      cancelToken: cancelToken,
+    );
+    if (quota != null) {
+      _pluginQuotas[providerId] = quota;
+      notifyListeners();
+    } else if (_pluginQuotas.remove(providerId) != null) {
+      notifyListeners();
+    }
+    return quota;
+  }
+
+  /// Runs plugin authentication via [ModelPluginBridge.authLogin] and persists
+  /// returned credentials (`accessToken` / `refreshToken`) back into
+  /// [SecretStore].
+  Future<PluginAuthResult> authPluginLogin(
+    String providerId, {
+    Map<String, Object?> params = const {},
+    PluginCancellationToken? cancelToken,
+  }) async {
+    final (bridge, _, pluginProtocol) = _requirePluginProvider(providerId);
+    final result = await bridge.authLogin(
+      pluginProtocol,
+      params: params,
+      cancelToken: cancelToken,
+    );
+    if (result.accessToken case final token? when token.trim().isNotEmpty) {
+      await setKey(providerId, token);
+    }
+    if (result.refreshToken case final refresh? when refresh.trim().isNotEmpty) {
+      await secrets.write(pluginRefreshRefFor(providerId), refresh.trim());
+    }
+    _pluginAuth[providerId] = result;
+    _errors.remove(providerId);
+    notifyListeners();
+    return result;
   }
 
   // --- What went wrong ---------------------------------------------------------------

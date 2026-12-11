@@ -6629,7 +6629,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidebarSearch => 'Search';
 
   @override
-  String get sidebarCustomize => 'Skills';
+  String get sidebarCustomize => 'Plugins';
 
   @override
   String get sidebarOpenProject => 'Open Project';
@@ -6689,13 +6689,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get paletteHintChangeFilter => 'Change Filter';
 
   @override
-  String get customizeTitle => 'Customize';
+  String get customizeTitle => 'Plugins';
 
   @override
   String get customizeSearchPlaceholder => 'Search plugins, skills, MCPs…';
 
   @override
-  String get customizeKindPlugins => 'Plugins';
+  String get customizeKindPlugins => 'Installed';
 
   @override
   String get customizeKindMcps => 'MCPs';
@@ -6728,7 +6728,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get customizeScopeLocal => 'Local';
 
   @override
-  String get customizeScopePlugin => 'Installed';
+  String get customizeScopePlugin => 'Core & Runtime';
 
   @override
   String get customizeUserOnly => 'User only';
@@ -6744,7 +6744,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get customizeUnsupported =>
-      'Customizing Claude Code needs the desktop app.';
+      'Managing plugins requires the desktop app.';
 
   @override
   String get customizeSave => 'Save';
@@ -6762,8 +6762,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get customizeEdit => 'Edit';
 
   @override
-  String get customizeReadOnly =>
-      'Read only: Claude Code keeps this file itself.';
+  String get customizeReadOnly => 'Read only: managed automatically.';
 
   @override
   String get customizeEnabled => 'Enabled';
@@ -6773,13 +6772,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get customizeLinkUnreachable =>
-      'Not loaded: this is a link the system cannot follow. Install the skill as a real folder, or link it again.';
+      'Not loaded: this is a link the system cannot follow. Install the plugin folder directly, or recreate the link.';
 
   @override
   String get customizeBack => 'Back';
 
   @override
-  String get customizeClose => 'Close Customize';
+  String get customizeClose => 'Close Plugins';
 
   @override
   String customizeDeleteTitle(String name) {
@@ -6843,7 +6842,160 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get customizeEmptyPlugins =>
-      'None installed. Install plugins with /plugin in Claude Code.';
+      'No runtime plugins loaded. Built-in kernel plugins load automatically on desktop, or install one from a local folder.';
+
+  @override
+  String get pluginsTabOfficial => 'Official';
+
+  @override
+  String get pluginsHostRunning => 'Host running';
+
+  @override
+  String get pluginsHostIdle => 'On-demand idle';
+
+  @override
+  String get pluginsHostStarting => 'Starting…';
+
+  @override
+  String get pluginsHostReloading => 'Reloading…';
+
+  @override
+  String get pluginsHostError => 'Host error';
+
+  @override
+  String get pluginsReload => 'Reload';
+
+  @override
+  String get pluginsInstallLocal => 'Install Folder…';
+
+  @override
+  String get pluginsOpenFolder => 'Open Folder';
+
+  @override
+  String get pluginsBadgeBuiltin => 'Built-in';
+
+  @override
+  String get pluginsBadgeInstalled => 'Installed';
+
+  @override
+  String get pluginsBadgeOverriding => 'Overrides built-in';
+
+  @override
+  String get pluginsBadgeKernel => 'Kernel';
+
+  @override
+  String get pluginsBadgeModel => 'Model';
+
+  @override
+  String get pluginsBadgeInterceptor => 'Interceptor';
+
+  @override
+  String get pluginsBadgeSkill => 'Skill';
+
+  @override
+  String get pluginsConfigure => 'Configure';
+
+  @override
+  String get pluginsViewManifest => 'Manifest';
+
+  @override
+  String get pluginsTabConfig => 'Configuration';
+
+  @override
+  String get pluginsResetDefaults => 'Reset Defaults';
+
+  @override
+  String get pluginsUninstall => 'Uninstall';
+
+  @override
+  String get pluginsRestoreBuiltin => 'Restore Built-in';
+
+  @override
+  String pluginsUninstallTitle(String name) {
+    return 'Uninstall $name?';
+  }
+
+  @override
+  String pluginsUninstallMessage(String path) {
+    return 'This removes $path from your user plugins directory.';
+  }
+
+  @override
+  String pluginsRestoreBuiltinMessage(String path) {
+    return 'This removes your custom override at $path and restores the bundled built-in plugin.';
+  }
+
+  @override
+  String get pluginsNoConfigFields =>
+      'This plugin has no configurable parameters.';
+
+  @override
+  String get pluginsConfigModified => 'Modified';
+
+  @override
+  String get pluginsConfigApply => 'Apply';
+
+  @override
+  String get pluginsConfigArrayHint => 'Comma-separated values';
+
+  @override
+  String get pluginsInstallInvalidFolder =>
+      'No plugin.json or SKILL.md found in the selected folder. Choose a single plugin or skill root directory.';
+
+  @override
+  String get pluginsOfficialTitle => 'BaoCode Official Plugin Repository';
+
+  @override
+  String get pluginsOfficialPendingBody =>
+      'Official kernel, model, and skill plugins are maintained by BaoCode in a public repository (launching soon). Core agent kernels are already bundled inside the app; you can also install a local plugin/skill folder or connect a custom registry index.';
+
+  @override
+  String pluginsOfficialConnectedBody(String source) {
+    return 'Connected to registry source: $source';
+  }
+
+  @override
+  String get pluginsRegistryConfigure => 'Registry Source…';
+
+  @override
+  String get pluginsRegistryDialogTitle => 'Official Plugin Repository Source';
+
+  @override
+  String get pluginsRegistryHint =>
+      'https://.../registry.json or local folder path';
+
+  @override
+  String get pluginsRegistryClear => 'Reset';
+
+  @override
+  String get pluginsOfficialSectionBundled => 'BaoCode Official';
+
+  @override
+  String get pluginsOfficialSectionCatalog => 'Repository Catalog';
+
+  @override
+  String get pluginsStatusBundled => 'Bundled';
+
+  @override
+  String get pluginsStatusInstalled => 'Installed';
+
+  @override
+  String get pluginsActionInstall => 'Install';
+
+  @override
+  String get pluginsActionUpdate => 'Update';
+
+  @override
+  String get pluginsInstalling => 'Installing…';
+
+  @override
+  String get pluginsSectionUserSkills => 'User Plugins · Skills';
+
+  @override
+  String get pluginsSectionProjectSkills => 'Project Plugins · Skills';
+
+  @override
+  String get pluginsSectionSyncedSkills => 'Synced Plugins · Skills';
 
   @override
   String get customizeEmptyMemory =>
@@ -9974,11 +10126,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get builtinCoreCopiedDefault => 'Copied';
 
   @override
-  String get settingsSectionCustomize => 'Customize';
+  String get settingsSectionCustomize => 'Plugins';
 
   @override
   String get settingsCustomizeKeywords =>
-      'skills subagents rules commands agents claude memory hooks mcp plugins';
+      'plugins skills kernels subagents rules commands agents claude memory hooks mcp official';
 
   @override
   String get stashTitle => 'Stash';
@@ -15320,4 +15472,38 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get generalSettingsAutoGuessEncodingDescription =>
       'Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).';
+
+  @override
+  String get remoteFilterConfig => 'Config';
+
+  @override
+  String remoteGitHostsCollapsed(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count Git hosts hidden',
+      one: '1 Git host hidden',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get remoteSourceConfig => 'From ~/.ssh/config';
+
+  @override
+  String get remoteSourceWsl => 'WSL Distribution';
+
+  @override
+  String get remoteConfigManagedHint =>
+      'Connection address and credentials are managed in ~/.ssh/config.';
+
+  @override
+  String get remoteWslHint =>
+      'Connects directly to this local WSL distribution without SSH credentials.';
+
+  @override
+  String get remoteOpenSshConfig => 'Open ~/.ssh/config';
+
+  @override
+  String get remoteDialogShortcutHint => '↑↓ Switch · ↵ Connect';
 }

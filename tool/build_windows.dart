@@ -89,6 +89,10 @@ const _required = [
   r'data\app.so',
   r'data\icudtl.dat',
   r'data\flutter_assets',
+  r'data\plugin-sdk\host.ts',
+  r'data\plugins\claude-code\plugin.json',
+  r'data\plugins\antigravity-acp\plugin.json',
+  r'data\plugins\codex\plugin.json',
 ];
 
 /// The OpenSSH for Windows release the bundle carries (Win32-OpenSSH's

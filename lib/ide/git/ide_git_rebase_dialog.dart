@@ -21,6 +21,7 @@ import '../ide_dates.dart';
 import '../ide_hover.dart';
 import '../ide_input.dart';
 import '../ide_list.dart';
+import '../ide_modal.dart';
 import '../ide_notifications.dart';
 import 'commit_message.dart';
 import 'git_model.dart';
@@ -46,13 +47,10 @@ Future<void> showIdeGitRebaseDialog(
     return;
   }
   if (!context.mounted || commits.isEmpty) return;
-  final steps = await showGeneralDialog<List<IdeGitRebaseStep>>(
-    context: context,
-    barrierDismissible: true,
-    barrierLabel: context.l10n.commonDismiss,
-    barrierColor: const Color(0x80000000),
-    transitionDuration: Duration.zero,
-    pageBuilder: (context, _, _) => IdeGitRebaseDialog(
+  final steps = await showIdeModal<List<IdeGitRebaseStep>>(
+    context,
+    alignment: const Alignment(0, -0.4),
+    builder: (context) => IdeGitRebaseDialog(
       commits: commits,
       notifications: notifications,
       ai: ai,
@@ -369,7 +367,6 @@ class _IdeGitRebaseDialogState extends State<IdeGitRebaseDialog> {
     final l10n = context.l10n;
     final colors = themeColors;
     final foreground = colors['editorWidget.foreground'];
-    final border = colors.get('widget.border') ?? Colors.transparent;
     final size = MediaQuery.sizeOf(context);
     final problem = _problem;
     return CallbackShortcuts(
@@ -379,92 +376,60 @@ class _IdeGitRebaseDialogState extends State<IdeGitRebaseDialog> {
         const SingleActivator(LogicalKeyboardKey.enter, meta: true): _start,
         const SingleActivator(LogicalKeyboardKey.enter, control: true): _start,
       },
-      child: Align(
+      child: IdeModal(
+        width: math.min(900.0, size.width * .9),
+        height: math.min(620.0, size.height * .85),
         alignment: const Alignment(0, -0.4),
-        child: Material(
-          type: MaterialType.transparency,
-          child: Container(
-            width: math.min(900.0, size.width * .9),
-            height: math.min(620.0, size.height * .85),
-            decoration: BoxDecoration(
-              color: colors['editorWidget.background'],
-              border: Border.all(color: border),
-              borderRadius: BorderRadius.circular(12),
-              boxShadow: const [
-                BoxShadow(color: Color(0x26000000), blurRadius: 20),
-              ],
-            ),
-            child: DefaultTextStyle(
-              style: TextStyle(fontSize: 13, color: foreground),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            l10n.gitRebaseTitle(
-                              widget.commits.length,
-                              widget.commits.last.shortId,
-                            ),
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        IdeActionButton(
-                          icon: Codicons.close,
-                          tooltip: l10n.dialogCloseDialog,
-                          onPressed: () => Navigator.of(context).pop(),
-                        ),
-                      ],
-                    ),
-                  ),
-                  _toolbar(context),
-                  Container(height: 1, color: border),
-                  Expanded(flex: 3, child: _list(context)),
-                  Container(height: 1, color: border),
-                  Expanded(
-                    flex: 2,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-                      child: _messageEditor(context),
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            problem ?? '',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: colors['errorForeground'],
-                            ),
-                          ),
-                        ),
-                        IdeButton(
-                          label: l10n.gitRebaseStart,
-                          onPressed: problem == null && _changed
-                              ? _start
-                              : null,
-                        ),
-                        const SizedBox(width: 8),
-                        IdeButton(
-                          label: l10n.commonCancel,
-                          secondary: true,
-                          onPressed: () => Navigator.of(context).pop(),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+        island: true,
+        title: l10n.gitRebaseTitle(
+          widget.commits.length,
+          widget.commits.last.shortId,
+        ),
+        handleEscape: false,
+        autofocusScope: false,
+        bodyPadding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
+        footer: Row(
+          children: [
+            Expanded(
+              child: Text(
+                problem ?? '',
+                style: TextStyle(fontSize: 12, color: colors['errorForeground']),
               ),
             ),
+            IdeButton(
+              label: l10n.commonCancel,
+              secondary: true,
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+            const SizedBox(width: 8),
+            IdeButton(
+              label: l10n.gitRebaseStart,
+              onPressed: problem == null && _changed ? _start : null,
+            ),
+          ],
+        ),
+        child: DefaultTextStyle(
+          style: TextStyle(fontSize: 13, color: foreground),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _toolbar(context),
+              const SizedBox(height: 4),
+              Expanded(
+                flex: 3,
+                child: IdeModalIslandCard(child: _list(context)),
+              ),
+              const SizedBox(height: 8),
+              Expanded(
+                flex: 2,
+                child: IdeModalIslandCard(
+                  child: Padding(
+                    padding: const EdgeInsets.all(10),
+                    child: _messageEditor(context),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),

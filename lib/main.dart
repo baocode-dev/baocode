@@ -101,6 +101,7 @@ import 'platform/error_log.dart';
 import 'platform/event_log.dart';
 import 'platform/open_requests.dart';
 import 'platform/shell_command.dart';
+import 'plugins/plugin_runtime.dart';
 import 'remote/project_host.dart';
 import 'remote/remote_claude.dart';
 import 'remote/remote_location.dart';
@@ -221,6 +222,10 @@ Future<void> main(List<String> arguments) async {
       (key) => files.settings[key],
     ).timeout(const Duration(seconds: 1), onTimeout: () {});
     followSettingsFiles(files);
+    // User-installed plugins under <data>/plugins: zero-overhead directory
+    // probe when none are enabled; boots Bun asynchronously when enabled
+    // plugins exist.
+    startPluginRuntime(settings: files.settings);
     await LinuxCodeFonts.start();
     // The channel build's first start: set up before anything else shows.
     await _beginChannelSetup(files);
@@ -1002,6 +1007,7 @@ class _BaoCodeAppState extends State<BaoCodeApp>
         stopClaudeProcesses(),
         RemoteClaudeTransport.stopAll(),
         stopModelProxy(),
+        stopPluginHost(),
         stopLspProcesses(),
         ?widget.themeExtensions?.dispose(),
         stopPtyProcesses(),

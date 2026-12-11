@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_plugin_host/bao_plugin_host.dart';
 import 'package:bao_websearch/bao_websearch.dart';
 import 'package:path/path.dart' as p;
 
@@ -15,6 +16,7 @@ import 'antigravity/antigravity_accounts_io.dart';
 import 'antigravity/antigravity_signatures_io.dart';
 import 'codex/codex_accounts_io.dart';
 import 'codex/codex_service.dart';
+import 'codex/loopback_login_io.dart';
 import 'image_api.dart';
 import 'image_generation_io.dart';
 import 'launch_environment.dart';
@@ -67,6 +69,48 @@ final ModelProxy _proxy = ModelProxy(
   usage: () => UsageLedger.current,
 );
 
+ModelPluginBridge? _pluginBridge;
+
+ModelPluginBridge? get modelPluginBridge => _pluginBridge;
+
+void setModelPluginBridge(ModelPluginBridge? bridge) {
+  _pluginBridge = bridge;
+  _proxy.pluginBridge = bridge;
+  ModelProviders.setDefaultPluginBridge(bridge);
+}
+
+Future<ProxyEndpoint?> modelProxyEndpoint([String? providerId]) async {
+  final explicit = providerId?.trim();
+  final resolved = (explicit != null && explicit.isNotEmpty)
+      ? explicit
+      : ModelProviders.current.enabled
+                .where(
+                  (provider) =>
+                      provider.connected &&
+                      provider.protocol != ProviderProtocol.antigravity &&
+                      provider.protocol != ProviderProtocol.agy,
+                )
+                .firstOrNull
+                ?.id ??
+            '_';
+  return _proxy.endpoint(resolved);
+}
+
+Future<LoopbackAuthResult> openPluginLoopbackAuth({
+  required String pluginId,
+  required Uri authorizeUrl,
+  String? callbackPath,
+  int? port,
+  Duration? timeout,
+}) => openLoopbackAuth(
+  pluginId: pluginId,
+  authorizeUrl: authorizeUrl,
+  callbackPath: callbackPath,
+  port: port,
+  timeout: timeout,
+  openBrowser: openExternal,
+);
+
 /// The app's image generation, over [ModelProviders.current].
 final ImageGenerator _images = ImageGenerator(
   codex: _codex,
@@ -103,6 +147,30 @@ Future<List<RemoteModel>> listUpstreamModels(
           ),
       ];
     } on AgyUnavailable catch (error) {
+      throw UpstreamException(error.message);
+    }
+  }
+  if (provider.protocol == ProviderProtocol.plugin) {
+    final bridge = _pluginBridge ?? ModelProviders.current.pluginBridge;
+    if (bridge == null) {
+      throw const UpstreamException('Plugin runtime is not available.');
+    }
+    final pluginProtocol = provider.pluginProtocol?.trim() ?? '';
+    if (pluginProtocol.isEmpty) {
+      throw UpstreamException(
+        '${provider.name} has no plugin protocol configured.',
+      );
+    }
+    try {
+      final listed = await bridge.listModels(
+        pluginProtocol,
+        apiKey: key,
+        baseUrl: provider.baseUrl.trim().isEmpty
+            ? null
+            : provider.baseUrl.trim(),
+      );
+      return [for (final model in listed) remoteModelFromPlugin(model)];
+    } on PluginHostException catch (error) {
       throw UpstreamException(error.message);
     }
   }
@@ -272,7 +340,9 @@ Future<Map<String, String>> providerLaunchEnvironment(
   // Its calls kept (Settings → Usage): through the proxy, which keeps
   // them, whatever it speaks.
   final recordUsage = UsageLedger.current.enabled;
-  final proxy = provider.throughProxy || recordUsage
+  final bridge = _pluginBridge ?? ModelProviders.current.pluginBridge;
+  final forceProxy = bridge?.interceptors.isNotEmpty ?? false;
+  final proxy = provider.throughProxy || recordUsage || forceProxy
       ? await _proxy.endpoint(provider.id)
       : null;
   // What the session's own NO_PROXY keeps out of the user's proxy, beside
@@ -285,6 +355,7 @@ Future<Map<String, String>> providerLaunchEnvironment(
     proxy: proxy,
     noProxy: route.direct ? null : route.noProxy,
     recordUsage: recordUsage,
+    forceProxy: forceProxy,
   );
 }
 

@@ -14,9 +14,9 @@ import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../ide_button.dart';
-import '../ide_hover.dart';
 import '../ide_input.dart';
 import '../ide_list.dart';
+import '../ide_modal.dart';
 import '../ide_spinning.dart';
 import 'git_model.dart';
 import 'git_service.dart';
@@ -28,13 +28,11 @@ Future<String?> showIdeGitCloneDialog(
   required String parent,
   Future<String?> Function()? pickDirectory,
   IdeGitRunner? runner,
-}) => showGeneralDialog<String>(
-  context: context,
+}) => showIdeModal<String>(
+  context,
   barrierDismissible: false,
-  barrierLabel: context.l10n.commonDismiss,
-  barrierColor: const Color(0x80000000),
-  transitionDuration: Duration.zero,
-  pageBuilder: (context, _, _) => IdeGitCloneDialog(
+  alignment: const Alignment(0, -0.4),
+  builder: (context) => IdeGitCloneDialog(
     parent: parent,
     pickDirectory: pickDirectory,
     runner: runner,
@@ -135,7 +133,6 @@ class _IdeGitCloneDialogState extends State<IdeGitCloneDialog> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final colors = themeColors;
-    final border = colors.get('widget.border') ?? Colors.transparent;
     final width = math.min(560.0, MediaQuery.sizeOf(context).width * .9);
     final ready =
         !_cloning &&
@@ -151,129 +148,95 @@ class _IdeGitCloneDialogState extends State<IdeGitCloneDialog> {
           if (!_cloning) Navigator.of(context).pop();
         },
       },
-      child: Align(
+      child: IdeModal(
+        width: width,
         alignment: const Alignment(0, -0.4),
-        child: Material(
-          type: MaterialType.transparency,
-          child: Container(
-            width: width,
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-            decoration: BoxDecoration(
-              color: colors['editorWidget.background'],
-              border: Border.all(color: border),
-              borderRadius: BorderRadius.circular(12),
-              boxShadow: const [
-                BoxShadow(color: Color(0x26000000), blurRadius: 20),
-              ],
-            ),
-            child: DefaultTextStyle(
-              style: TextStyle(
-                fontSize: 13,
-                color: colors['editorWidget.foreground'],
-              ),
-              child: Column(
+        title: l10n.gitCloneTitle,
+        closeEnabled: !_cloning,
+        handleEscape: false,
+        footerLeading: _cloning
+            ? Row(
                 mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          l10n.gitCloneTitle,
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      IdeActionButton(
-                        icon: Codicons.close,
-                        tooltip: l10n.dialogCloseDialog,
-                        onPressed: _cloning
-                            ? null
-                            : () => Navigator.of(context).pop(),
-                      ),
-                    ],
-                  ),
-                  label(l10n.gitCloneUrl),
-                  IdeInputBox(
-                    controller: _url,
-                    autofocus: true,
-                    placeholder: 'https://github.com/owner/repository.git',
-                    semanticsLabel: l10n.gitCloneUrl,
-                    onSubmitted: (_) => unawaited(_clone()),
-                  ),
-                  label(l10n.gitCloneDirectory),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: IdeInputBox(
-                          controller: _directory,
-                          semanticsLabel: l10n.gitCloneDirectory,
-                          onSubmitted: (_) => unawaited(_clone()),
-                        ),
-                      ),
-                      if (widget.pickDirectory != null) ...[
-                        const SizedBox(width: 6),
-                        IdeButton(
-                          label: l10n.gitCloneBrowse,
-                          secondary: true,
-                          onPressed: _cloning
-                              ? null
-                              : () => unawaited(_browse()),
-                        ),
-                      ],
-                    ],
-                  ),
-                  if (_error case final error?)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 10),
-                      child: Text(
-                        error,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: colors['errorForeground'],
-                        ),
-                      ),
+                  IdeSpinning(
+                    Icon(
+                      Codicons.loading,
+                      size: 14,
+                      color: IdeListColors.description,
                     ),
-                  const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      if (_cloning) ...[
-                        IdeSpinning(
-                          Icon(
-                            Codicons.loading,
-                            size: 14,
-                            color: IdeListColors.description,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          l10n.gitCloning,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: IdeListColors.description,
-                          ),
-                        ),
-                      ],
-                      const Spacer(),
-                      IdeButton(
-                        label: l10n.gitCloneButton,
-                        onPressed: ready ? () => unawaited(_clone()) : null,
-                      ),
-                      const SizedBox(width: 8),
-                      IdeButton(
-                        label: l10n.commonCancel,
-                        secondary: true,
-                        onPressed: _cloning
-                            ? null
-                            : () => Navigator.of(context).pop(),
-                      ),
-                    ],
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    l10n.gitCloning,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: IdeListColors.description,
+                    ),
                   ),
                 ],
+              )
+            : null,
+        actions: [
+          IdeButton(
+            label: l10n.commonCancel,
+            secondary: true,
+            onPressed: _cloning ? null : () => Navigator.of(context).pop(),
+          ),
+          IdeButton(
+            label: l10n.gitCloneButton,
+            onPressed: ready ? () => unawaited(_clone()) : null,
+          ),
+        ],
+        child: DefaultTextStyle(
+          style: TextStyle(
+            fontSize: 13,
+            color: colors['editorWidget.foreground'],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              label(l10n.gitCloneUrl),
+              IdeInputBox(
+                controller: _url,
+                autofocus: true,
+                placeholder: 'https://github.com/owner/repository.git',
+                semanticsLabel: l10n.gitCloneUrl,
+                onSubmitted: (_) => unawaited(_clone()),
               ),
-            ),
+              label(l10n.gitCloneDirectory),
+              Row(
+                children: [
+                  Expanded(
+                    child: IdeInputBox(
+                      controller: _directory,
+                      semanticsLabel: l10n.gitCloneDirectory,
+                      onSubmitted: (_) => unawaited(_clone()),
+                    ),
+                  ),
+                  if (widget.pickDirectory != null) ...[
+                    const SizedBox(width: 6),
+                    IdeButton(
+                      label: l10n.gitCloneBrowse,
+                      secondary: true,
+                      radius: IdeModal.buttonRadius,
+                      onPressed: _cloning ? null : () => unawaited(_browse()),
+                    ),
+                  ],
+                ],
+              ),
+              if (_error case final error?)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Text(
+                    error,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colors['errorForeground'],
+                    ),
+                  ),
+                ),
+            ],
           ),
         ),
       ),

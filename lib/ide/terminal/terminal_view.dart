@@ -175,6 +175,7 @@ class _TerminalViewState extends State<TerminalView>
     super.initState();
     _attach();
     _render.addListener(_renderChanged);
+    _render.scrollPixelOffsetListenable.addListener(_scrollPixelOffsetChanged);
     HardwareKeyboard.instance.addHandler(_modifiersChanged);
     _findText.addListener(_findTextChanged);
     _findFocus.addListener(_findFocusChanged);
@@ -272,6 +273,7 @@ class _TerminalViewState extends State<TerminalView>
       selection.selectionEnd,
       columnSelectMode: selection.isColumnSelectMode,
     );
+    selection.scrollPixelOffset = _render.scrollPixelOffset;
     if (widget.mirror) return;
     _owning = true;
     selection.currentLinkRange = _linkRange;
@@ -293,6 +295,8 @@ class _TerminalViewState extends State<TerminalView>
     _lookUp++;
     _link = null;
     _hover = null;
+    _lastLinkCell = null;
+    instance.selection.scrollPixelOffset = 0;
     _fileDragOver = false;
     if (!_owning) return;
     _owning = false;
@@ -325,11 +329,29 @@ class _TerminalViewState extends State<TerminalView>
     _subscriptions.dispose();
     _integrationSubscriptions.dispose();
     _gutter.dispose();
+    _render.scrollPixelOffsetListenable.removeListener(
+      _scrollPixelOffsetChanged,
+    );
     _render.removeListener(_renderChanged);
     _render.dispose();
     _findText.dispose();
     _findFocus.dispose();
     super.dispose();
+  }
+
+  (int, int)? _lastLinkCell;
+
+  void _scrollPixelOffsetChanged() {
+    _instance.selection.scrollPixelOffset = _render.scrollPixelOffset;
+    final hover = _hover;
+    if (hover == null) return;
+    final coords = _render.getMouseReportCoords(hover);
+    final cell = coords == null
+        ? null
+        : (coords.col, coords.row + _instance.terminal.buffer.ydisp);
+    if (cell != _lastLinkCell) {
+      unawaited(_lookUpLink(hover));
+    }
   }
 
   void _renderChanged() {
@@ -651,44 +673,59 @@ class _TerminalViewState extends State<TerminalView>
   /// The commands' marks, as VS Code's decoration addon places them: in the
   /// padding left of their command's first line, not on the alternate
   /// screen.
-  Widget _commandMarks(TerminalInstance instance) =>
-      ValueListenableBuilder<int>(
-        valueListenable: _gutter,
-        builder: (context, _, _) {
-          final integration = instance.shellIntegration;
-          if (integration == null ||
-              !_render.hasValidSize ||
-              instance.source.isAlternateBuffer) {
-            return const SizedBox.shrink();
-          }
-          final terminal = instance.terminal;
-          final options = terminal.optionsService.rawOptions;
-          final layout = decorationLayout(
-            fontSize: options.fontSize,
-            defaultFontSize: CodeFont.uiSized(terminalBaseFontSize),
-            lineHeight: options.lineHeight,
-          );
-          final top = terminal.buffer.ydisp;
-          final origin = _render.gridOrigin;
-          final cellHeight = _render.cellSize.height;
-          return Stack(
-            children: [
-              for (final decoration in integration.decorations)
-                if (decoration.isVisible &&
-                    decoration.marker.line - top >= 0 &&
-                    decoration.marker.line - top < terminal.rows)
-                  Positioned(
-                    left: origin.dx + layout.marginLeft,
-                    top:
-                        origin.dy + (decoration.marker.line - top) * cellHeight,
-                    width: layout.width,
-                    height: cellHeight,
-                    child: _commandMark(decoration, layout.fontSize),
-                  ),
-            ],
-          );
-        },
+  Widget _commandMarks(TerminalInstance instance) => ListenableBuilder(
+    listenable: Listenable.merge([_gutter, _render.scrollPixelOffsetListenable]),
+    builder: (context, _) {
+      final integration = instance.shellIntegration;
+      if (integration == null ||
+          !_render.hasValidSize ||
+          instance.source.isAlternateBuffer) {
+        return const SizedBox.shrink();
+      }
+      final terminal = instance.terminal;
+      final options = terminal.optionsService.rawOptions;
+      final layout = decorationLayout(
+        fontSize: options.fontSize,
+        defaultFontSize: CodeFont.uiSized(terminalBaseFontSize),
+        lineHeight: options.lineHeight,
       );
+      final top = terminal.buffer.ydisp;
+      final origin = _render.gridOrigin;
+      final cellHeight = _render.cellSize.height;
+      final subOffset = _render.scrollPixelOffset;
+      final maxRow = subOffset > 0 ? terminal.rows : terminal.rows - 1;
+      final gridHeight = terminal.rows * cellHeight;
+      return Stack(
+        children: [
+          Positioned(
+            left: 0,
+            right: 0,
+            top: origin.dy,
+            height: gridHeight,
+            child: ClipRect(
+              child: Stack(
+                children: [
+                  for (final decoration in integration.decorations)
+                    if (decoration.isVisible &&
+                        decoration.marker.line - top >= 0 &&
+                        decoration.marker.line - top <= maxRow)
+                      Positioned(
+                        left: origin.dx + layout.marginLeft,
+                        top:
+                            (decoration.marker.line - top) * cellHeight -
+                            subOffset,
+                        width: layout.width,
+                        height: cellHeight,
+                        child: _commandMark(decoration, layout.fontSize),
+                      ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
 
   Widget _commandMark(TerminalCommandDecoration decoration, double size) {
     final hover = decoration.hoverMessage;
@@ -821,12 +858,12 @@ class _TerminalViewState extends State<TerminalView>
         ? null
         : _render.getMouseReportCoords(position);
     final instance = _instance;
+    final bufferRow =
+        coords == null ? null : coords.row + instance.terminal.buffer.ydisp;
+    _lastLinkCell = coords == null ? null : (coords.col, bufferRow!);
     final link = coords == null
         ? null
-        : await instance.links.linkAt(
-            coords.col,
-            coords.row + instance.terminal.buffer.ydisp,
-          );
+        : await instance.links.linkAt(coords.col, bufferRow!);
     if (lookUp != _lookUp || !mounted) return;
     _link = link;
     _showLink();

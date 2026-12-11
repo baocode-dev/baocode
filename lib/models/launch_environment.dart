@@ -39,13 +39,14 @@ Map<String, String> launchEnvironment({
   ProxyEndpoint? proxy,
   String? noProxy,
   bool recordUsage = false,
+  bool forceProxy = false,
 }) {
   final String baseUrl;
   final String token;
   var apiKey = '';
-  // Its calls kept: through the proxy, which keeps them, whatever it
-  // speaks.
-  final proxied = provider.throughProxy || recordUsage;
+  // Its calls kept (or intercepted by a model plugin): through the proxy,
+  // whatever it speaks.
+  final proxied = provider.throughProxy || recordUsage || forceProxy;
   if (proxied) {
     if (proxy == null) {
       throw StateError('${provider.name} needs the model proxy');

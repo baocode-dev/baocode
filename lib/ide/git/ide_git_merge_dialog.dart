@@ -29,6 +29,7 @@ import '../../theme/workbench_theme.dart' hide ColorScheme;
 import '../ide_button.dart';
 import '../ide_dialog.dart';
 import '../ide_hover.dart';
+import '../ide_modal.dart';
 import '../ide_notifications.dart';
 import 'commit_message.dart';
 import 'git_merge_model.dart';
@@ -53,13 +54,10 @@ Future<void> showIdeGitMergeDialog(
   required IdeScmHost host,
   required IdeNotifications notifications,
   IdeCommitMessageModel? ai,
-}) => showGeneralDialog<void>(
-  context: context,
+}) => showIdeModal<void>(
+  context,
   barrierDismissible: false,
-  barrierLabel: context.l10n.commonDismiss,
-  barrierColor: const Color(0x80000000),
-  transitionDuration: Duration.zero,
-  pageBuilder: (context, _, _) => IdeGitMergeDialog(
+  builder: (context) => IdeGitMergeDialog(
     git: git,
     resource: resource,
     host: host,
@@ -555,7 +553,6 @@ class IdeGitMergeDialogState extends State<IdeGitMergeDialog> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final colors = themeColors;
-    final border = colors.get('widget.border');
     final size = MediaQuery.sizeOf(context);
     return CallbackShortcuts(
       bindings: {
@@ -571,64 +568,34 @@ class IdeGitMergeDialogState extends State<IdeGitMergeDialog> {
       },
       child: Focus(
         autofocus: true,
-        child: Center(
-          child: Material(
-            type: MaterialType.transparency,
-            child: Container(
-              width: math.max(600, size.width - 48),
-              height: math.max(400, size.height - 48),
-              decoration: BoxDecoration(
-                color: colors['editorWidget.background'],
-                border: border == null ? null : Border.all(color: border),
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x26000000), blurRadius: 20),
-                ],
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: DefaultTextStyle(
-                style: TextStyle(
-                  fontSize: 13,
-                  color: colors['editorWidget.foreground'],
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _titleBar(l10n),
-                    Container(height: 1, color: border ?? Colors.transparent),
-                    if (_merge != null) _toolbar(l10n),
-                    Expanded(child: _body(l10n)),
-                    Container(height: 1, color: border ?? Colors.transparent),
-                    _buttons(l10n),
-                  ],
-                ),
-              ),
+        child: IdeModal(
+          width: math.max(600, size.width - 48),
+          height: math.max(400, size.height - 48),
+          alignment: Alignment.center,
+          island: true,
+          title: l10n.gitMergeTitle(_relative),
+          onClose: () => unawaited(_cancel()),
+          handleEscape: false,
+          autofocusScope: false,
+          bodyPadding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
+          footer: _buttons(l10n),
+          child: DefaultTextStyle(
+            style: TextStyle(
+              fontSize: 13,
+              color: colors['editorWidget.foreground'],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_merge != null) _toolbar(l10n),
+                Expanded(child: IdeModalIslandCard(child: _body(l10n))),
+              ],
             ),
           ),
         ),
       ),
     );
   }
-
-  Widget _titleBar(AppLocalizations l10n) => Padding(
-    padding: const EdgeInsets.fromLTRB(16, 10, 8, 8),
-    child: Row(
-      children: [
-        Expanded(
-          child: Text(
-            l10n.gitMergeTitle(_relative),
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-          ),
-        ),
-        IdeActionButton(
-          icon: Codicons.close,
-          tooltip: l10n.dialogCloseDialog,
-          onPressed: () => unawaited(_cancel()),
-        ),
-      ],
-    ),
-  );
 
   /// Stepping through the conflicts, how many are left, and the model's
   /// merge of them all.
@@ -1013,35 +980,32 @@ class IdeGitMergeDialogState extends State<IdeGitMergeDialog> {
 
   Widget _buttons(AppLocalizations l10n) {
     final ready = _merge != null && !_saving;
-    return Padding(
-      padding: const EdgeInsets.all(12),
-      child: Row(
-        children: [
-          IdeButton(
-            label: l10n.gitMergeAcceptOurs,
-            secondary: true,
-            onPressed: ready ? () => unawaited(_accept(ours: true)) : null,
-          ),
-          const SizedBox(width: 8),
-          IdeButton(
-            label: l10n.gitMergeAcceptTheirs,
-            secondary: true,
-            onPressed: ready ? () => unawaited(_accept(ours: false)) : null,
-          ),
-          const Spacer(),
-          IdeButton(
-            label: l10n.commonCancel,
-            secondary: true,
-            onPressed: () => unawaited(_cancel()),
-          ),
-          const SizedBox(width: 8),
-          IdeButton(
-            label: l10n.gitMergeApply,
-            spinning: _saving,
-            onPressed: ready ? () => unawaited(_save()) : null,
-          ),
-        ],
-      ),
+    return Row(
+      children: [
+        IdeButton(
+          label: l10n.gitMergeAcceptOurs,
+          secondary: true,
+          onPressed: ready ? () => unawaited(_accept(ours: true)) : null,
+        ),
+        const SizedBox(width: 8),
+        IdeButton(
+          label: l10n.gitMergeAcceptTheirs,
+          secondary: true,
+          onPressed: ready ? () => unawaited(_accept(ours: false)) : null,
+        ),
+        const Spacer(),
+        IdeButton(
+          label: l10n.commonCancel,
+          secondary: true,
+          onPressed: () => unawaited(_cancel()),
+        ),
+        const SizedBox(width: 8),
+        IdeButton(
+          label: l10n.gitMergeApply,
+          spinning: _saving,
+          onPressed: ready ? () => unawaited(_save()) : null,
+        ),
+      ],
     );
   }
 }

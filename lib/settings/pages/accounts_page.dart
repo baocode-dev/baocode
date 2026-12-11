@@ -10,6 +10,7 @@ import '../../forge/forge_view.dart';
 import '../../ide/ide_button.dart';
 import '../../ide/ide_dialog.dart';
 import '../../ide/ide_input.dart';
+import '../../ide/ide_modal.dart';
 import '../../ide/ide_spinning.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
@@ -180,17 +181,12 @@ TextStyle _text({Color? color, double size = 13}) => TextStyle(
 TextStyle _muted() =>
     _text(color: themeColors['descriptionForeground'], size: 12);
 
-Future<T?> _show<T>(BuildContext context, Widget dialog) =>
-    showGeneralDialog<T>(
-      context: context,
-      // Closed by its buttons, Escape or the close button: a click beside
-      // it would lose what was typed.
-      barrierDismissible: false,
-      barrierLabel: context.l10n.commonDismiss,
-      barrierColor: const Color(0x80000000),
-      transitionDuration: Duration.zero,
-      pageBuilder: (context, _, _) => dialog,
-    );
+Future<T?> _show<T>(BuildContext context, Widget dialog) => showIdeModal<T>(
+  context,
+  barrierDismissible: false,
+  alignment: const Alignment(0, -0.5),
+  builder: (context) => dialog,
+);
 
 // --- With a token -------------------------------------------------------------
 

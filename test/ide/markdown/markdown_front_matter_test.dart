@@ -102,4 +102,35 @@ void main() {
       expect(find.text('title'), findsNWidgets(2));
     },
   );
+
+  testWidgets(
+    'renders description as a clean lead preview and omits duplicate header title',
+    (tester) async {
+      var tapped = false;
+      final properties = parseFrontMatterProperties(
+        'name: baocode-usage\n'
+        'description: Usage and model prices\n'
+        'tags: [usage, billing]\n',
+      )!;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Material(
+            child: MarkdownFrontMatter(
+              properties: properties,
+              omitTitle: 'baocode-usage',
+              onTap: () => tapped = true,
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Usage and model prices'), findsOneWidget);
+      expect(find.text('baocode-usage'), findsNothing);
+      expect(find.text('description'), findsNothing);
+      expect(find.text('usage'), findsOneWidget);
+      expect(find.text('billing'), findsOneWidget);
+      expect(find.byType(EditableText), findsNothing);
+      await tester.tap(find.text('Usage and model prices'));
+      expect(tapped, isTrue);
+    },
+  );
 }

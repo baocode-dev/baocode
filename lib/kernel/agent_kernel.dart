@@ -58,6 +58,7 @@ class KernelContext {
     this.resume,
     this.settings = const {},
     this.workspace,
+    this.handoffMarkdown,
   });
 
   /// The project directory.
@@ -73,6 +74,28 @@ class KernelContext {
   /// Initial choices by [KernelChoiceKind] name, e.g. the permission mode
   /// new agents start in.
   final Map<String, String> settings;
+
+  /// Prior conversation transcript in Markdown, provided when handing off from
+  /// another kernel into this one.
+  final String? handoffMarkdown;
+
+  KernelContext copyWith({
+    String? cwd,
+    SessionRecord? resume,
+    Map<String, String>? settings,
+    KernelWorkspace? Function()? workspace,
+    String? handoffMarkdown,
+    bool clearResume = false,
+    bool clearHandoff = false,
+  }) => KernelContext(
+    cwd: cwd ?? this.cwd,
+    resume: clearResume ? null : (resume ?? this.resume),
+    settings: settings ?? this.settings,
+    workspace: workspace ?? this.workspace,
+    handoffMarkdown: clearHandoff
+        ? null
+        : (handoffMarkdown ?? this.handoffMarkdown),
+  );
 }
 
 // --- Capabilities -----------------------------------------------------------
@@ -361,6 +384,18 @@ abstract interface class RenamesSession {
 /// Takes pictures with a message ([KernelTurn.images]).
 abstract interface class AcceptsImages {}
 
+/// Consumes [KernelContext.handoffMarkdown] natively during session creation
+/// (e.g. plugin agent kernels), rather than receiving a `<system-reminder>`
+/// note on the next [KernelTurn.notes].
+abstract interface class ConsumesHandoffContext {}
+
+/// Exposes the underlying external CLI session/thread identifier (e.g. Claude
+/// `session_id`, ACP `sessionId`, Codex `threadId`) so BaoCode's session asset
+/// store can record `kernelSessionRefs` for in-place same-kernel resume.
+abstract interface class ReportsExternalSessionId {
+  String? get externalSessionId;
+}
+
 /// Reads the conversation it continues ([KernelContext.resume]) before
 /// showing it.
 abstract interface class LoadsHistory {
@@ -486,6 +521,7 @@ class KernelDescriptor {
     required this.description,
     required this.create,
     this.catalog,
+    this.supportsHandoff = true,
   });
 
   final String id;
@@ -496,6 +532,9 @@ class KernelDescriptor {
 
   /// Its kept sessions, when it keeps any.
   final SessionCatalog? catalog;
+
+  /// Whether an active conversation can hand off into this kernel.
+  final bool supportsHandoff;
 
   KernelOption get option => KernelOption(id, label, icon, description);
 }

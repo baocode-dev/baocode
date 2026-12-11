@@ -19,10 +19,9 @@ import '../ide/ide_dialog.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_input.dart';
 import '../ide/ide_menu.dart';
-import '../ide/ide_motion.dart';
+import '../ide/ide_modal.dart';
 import '../ide/ide_spinning.dart';
 import '../l10n/l10n.dart';
-import '../theme/app_theme.dart' show AppColors;
 import '../theme/codicons.dart';
 import '../theme/finder_icons.dart';
 import '../theme/workbench_theme.dart' show themeColors;
@@ -43,17 +42,10 @@ Future<String?> showRemoteBrowser(
   ValueChanged<List<String>>? onLocations,
   RemoteBrowserView view = const RemoteBrowserView(),
   ValueChanged<RemoteBrowserView>? onView,
-}) => showGeneralDialog<String>(
-  context: context,
-  barrierLabel: context.l10n.commonDismiss,
-  barrierColor: const Color(0x80000000),
-  transitionDuration: IdeMotion.livelyOf(context)
-      ? IdeMotion.enterDuration
-      : Duration.zero,
-  transitionBuilder: IdeMotion.livelyOf(context)
-      ? (context, animation, _, child) => IdeMotion.enter(animation, child)
-      : null,
-  pageBuilder: (context, _, _) => RemoteBrowserDialog(
+}) => showIdeModal<String>(
+  context,
+  barrierDismissible: false,
+  builder: (context) => RemoteBrowserDialog(
     request: request,
     hostLabel: hostLabel,
     locations: locations,
@@ -480,13 +472,18 @@ class _RemoteBrowserDialogState extends State<RemoteBrowserDialog> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final shadow = themeColors.get('widget.shadow');
     final size = MediaQuery.sizeOf(context);
     final width = math.min(880.0, size.width - 48);
     final height = math.min(
       580.0,
       size.height - math.max(48, (WindowControls.headerInset + 8) / .3),
     );
+    final action = _saving
+        ? l10n.remoteBrowserSaveAction
+        : widget.request.files
+        ? l10n.remoteBrowserFileAction
+        : l10n.remoteBrowserFolderAction;
+    final ready = _model.phase == RemoteBrowserPhase.ready;
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): _escape,
@@ -494,77 +491,52 @@ class _RemoteBrowserDialogState extends State<RemoteBrowserDialog> {
       },
       child: FocusScope(
         autofocus: true,
-        child: Align(
-          alignment: const Alignment(0, -0.3),
-          child: Semantics(
-            scopesRoute: true,
-            namesRoute: true,
-            explicitChildNodes: true,
-            label: _saving
-                ? l10n.remoteBrowserSaveTitle(widget.hostLabel)
-                : widget.request.files
-                ? l10n.remoteBrowserFileTitle(widget.hostLabel)
-                : l10n.remoteBrowserFolderTitle(widget.hostLabel),
-            child: Material(
-              type: MaterialType.transparency,
-              child: Container(
-                width: width,
-                height: math.max(320, height),
-                clipBehavior: Clip.antiAlias,
-                // The window's color, the entries on a card of the editor's,
-                // apart by a gap rather than a line: an island's, its
-                // corners round the card's at the gap.
-                decoration: BoxDecoration(
-                  color: AppColors.background,
-                  border: Border.all(color: Islands.border),
-                  borderRadius: BorderRadius.circular(
-                    Islands.radius + Islands.gap,
-                  ),
-                  boxShadow: [
-                    const BoxShadow(
-                      color: Color(0x40000000),
-                      blurRadius: 32,
-                      offset: Offset(0, 12),
-                    ),
-                    if (shadow != null) BoxShadow(color: shadow, blurRadius: 8),
-                  ],
-                ),
-                // The sidebar the window's height, as a Mac's open panel's;
-                // the toolbar, the card and the foot beside it, their edges
-                // in line.
-                child: Padding(
-                  padding: const EdgeInsets.only(right: Islands.gap),
-                  child: Row(
+        child: Semantics(
+          scopesRoute: true,
+          namesRoute: true,
+          explicitChildNodes: true,
+          label: _saving
+              ? l10n.remoteBrowserSaveTitle(widget.hostLabel)
+              : widget.request.files
+              ? l10n.remoteBrowserFileTitle(widget.hostLabel)
+              : l10n.remoteBrowserFolderTitle(widget.hostLabel),
+          child: IdeModal(
+            width: width,
+            height: math.max(320.0, height),
+            alignment: const Alignment(0, -0.3),
+            island: true,
+            title: widget.hostLabel,
+            titleSuffix: action,
+            onClose: _close,
+            handleEscape: false,
+            autofocusScope: false,
+            bodyPadding: EdgeInsets.fromLTRB(ready ? 8 : 14, 2, 14, 0),
+            footer: _footer(l10n),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (ready) _sidebar(l10n),
+                Expanded(
+                  child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      _sidebar(l10n),
+                      if (ready) _toolbar(l10n),
                       Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            _toolbar(l10n),
-                            Expanded(
-                              child: _card(switch (_model.phase) {
-                                RemoteBrowserPhase.connecting => _Status(
-                                  icon: const IdeSpinning(
-                                    Icon(Codicons.loading, size: 20),
-                                  ),
-                                  message: l10n.remoteConnecting(
-                                    widget.hostLabel,
-                                  ),
-                                ),
-                                RemoteBrowserPhase.failed => _failure(l10n),
-                                RemoteBrowserPhase.ready => _list(l10n),
-                              }),
+                        child: _card(switch (_model.phase) {
+                          RemoteBrowserPhase.connecting => _Status(
+                            icon: const IdeSpinning(
+                              Icon(Codicons.loading, size: 20),
                             ),
-                            _footer(l10n),
-                          ],
-                        ),
+                            message: l10n.remoteConnecting(widget.hostLabel),
+                          ),
+                          RemoteBrowserPhase.failed => _failure(l10n),
+                          RemoteBrowserPhase.ready => _list(l10n),
+                        }),
                       ),
                     ],
                   ),
                 ),
-              ),
+              ],
             ),
           ),
         ),
@@ -572,8 +544,8 @@ class _RemoteBrowserDialogState extends State<RemoteBrowserDialog> {
     );
   }
 
-  /// [child] on the card, of the editor's color.
-  Widget _card(Widget child) => Island(color: AppColors.code, child: child);
+  /// [child] on the island card, of the editor's color.
+  Widget _card(Widget child) => IdeModalIslandCard(child: child);
 
   Widget _failure(AppLocalizations l10n) {
     final (message, detail) = sshErrorText(_model.connectError, l10n);
@@ -590,8 +562,8 @@ class _RemoteBrowserDialogState extends State<RemoteBrowserDialog> {
           IdeButton(
             label: l10n.remoteRetry,
             icon: Codicons.refresh,
-            radius: Islands.controlRadius,
-            padding: _buttonPadding,
+            radius: IdeModal.buttonRadius,
+            padding: IdeModal.buttonPadding,
             onPressed: () => unawaited(_model.connect()),
           ),
         for (final action in _model.failureActions)
@@ -599,8 +571,8 @@ class _RemoteBrowserDialogState extends State<RemoteBrowserDialog> {
             label: action.label,
             icon: action.icon,
             secondary: true,
-            radius: Islands.controlRadius,
-            padding: _buttonPadding,
+            radius: IdeModal.buttonRadius,
+            padding: IdeModal.buttonPadding,
             onPressed: () => unawaited(_runFailureAction(action)),
           ),
       ],
@@ -612,159 +584,126 @@ class _RemoteBrowserDialogState extends State<RemoteBrowserDialog> {
     final directory = _model.directory;
     final roots = _model.roots;
     final home = _model.home;
-    final ready = _model.phase == RemoteBrowserPhase.ready;
     // Not again what is a place already: home, a drive.
     final places = {home, for (final root in roots) root.path};
     final recent = _model.locations
         .where((path) => !places.contains(path))
         .take(10)
         .toList();
-    // On the window's color, as the agents' window's sidebar; what it is
-    // for at its top, beside the toolbar, in place of a title bar.
     return SizedBox(
-      width: 200,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      width: 196,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(6, 2, 10, 6),
         children: [
-          _Heading(
-            host: widget.hostLabel,
-            action: _saving
-                ? l10n.remoteBrowserSaveAction
-                : widget.request.files
-                ? l10n.remoteBrowserFileAction
-                : l10n.remoteBrowserFolderAction,
-            height: _toolbarHeight,
-          ),
-          if (ready)
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
-                children: [
-                  _SectionLabel(l10n.remoteBrowserPlaces),
-                  if (home.isNotEmpty)
-                    _Place(
-                      icon: const FinderFolderIcon(size: 18, home: true),
-                      label: l10n.remoteBrowserHome,
-                      tooltip: home,
-                      selected: directory == home,
-                      onTap: () => unawaited(_model.open(home)),
-                    ),
-                  if (_model.isWindows)
-                    _Place(
-                      icon: const FinderComputerIcon(size: 18),
-                      label: l10n.remoteBrowserThisPc,
-                      selected: directory == null,
-                      onTap: () => unawaited(_model.open(null)),
-                    ),
-                  for (final root in roots)
-                    _Place(
-                      icon: FinderDiskIcon(size: 18, kind: root.kind),
-                      label: _rootLabel(root, l10n).name,
-                      suffix: _rootLabel(root, l10n).suffix,
-                      selected: directory == root.path,
-                      onTap: () => unawaited(_model.open(root.path)),
-                    ),
-                  if (recent.isNotEmpty) ...[
-                    const SizedBox(height: 10),
-                    _SectionLabel(l10n.remoteBrowserRecent),
-                    for (final path in recent)
-                      _Place(
-                        icon: const FinderFolderIcon(size: 18),
-                        label: _model.paths.basename(path).isEmpty
-                            ? path
-                            : _model.paths.basename(path),
-                        tooltip: path,
-                        selected: directory == path,
-                        onTap: () => unawaited(_model.goTo(path)),
-                      ),
-                  ],
-                ],
-              ),
+          _SectionLabel(l10n.remoteBrowserPlaces),
+          if (home.isNotEmpty)
+            _Place(
+              icon: const FinderFolderIcon(size: 18, home: true),
+              label: l10n.remoteBrowserHome,
+              tooltip: home,
+              selected: directory == home,
+              onTap: () => unawaited(_model.open(home)),
             ),
+          if (_model.isWindows)
+            _Place(
+              icon: const FinderComputerIcon(size: 18),
+              label: l10n.remoteBrowserThisPc,
+              selected: directory == null,
+              onTap: () => unawaited(_model.open(null)),
+            ),
+          for (final root in roots)
+            _Place(
+              icon: FinderDiskIcon(size: 18, kind: root.kind),
+              label: _rootLabel(root, l10n).name,
+              suffix: _rootLabel(root, l10n).suffix,
+              selected: directory == root.path,
+              onTap: () => unawaited(_model.open(root.path)),
+            ),
+          if (recent.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            _SectionLabel(l10n.remoteBrowserRecent),
+            for (final path in recent)
+              _Place(
+                icon: const FinderFolderIcon(size: 18),
+                label: _model.paths.basename(path).isEmpty
+                    ? path
+                    : _model.paths.basename(path),
+                tooltip: path,
+                selected: directory == path,
+                onTap: () => unawaited(_model.goTo(path)),
+              ),
+          ],
         ],
       ),
     );
   }
 
-  /// Back, forward, up; where it is; refresh, the view, the filter. No
-  /// close: Cancel at the foot, and Esc.
+  /// Back, forward, up; where it is; refresh, the view, the filter.
   Widget _toolbar(AppLocalizations l10n) {
-    // About the card, so over it on the window's color.
+    // Above the island card, on the modal's island canvas.
     return Container(
       height: _toolbarHeight,
-      padding: const EdgeInsets.only(top: 8, bottom: Islands.gap),
+      padding: const EdgeInsets.only(bottom: Islands.gap),
       child: Row(
-        children: _model.phase != RemoteBrowserPhase.ready
-            ? const []
-            : [
-                IdeActionButton(
-                  icon: Codicons.arrowLeft,
-                  tooltip: l10n.remoteBrowserBack,
-                  onPressed: _model.canGoBack
-                      ? () => unawaited(_model.back())
-                      : null,
-                ),
-                IdeActionButton(
-                  icon: Codicons.arrowRight,
-                  tooltip: l10n.remoteBrowserForward,
-                  onPressed: _model.canGoForward
-                      ? () => unawaited(_model.forward())
-                      : null,
-                ),
-                IdeActionButton(
-                  icon: Codicons.arrowUp,
-                  tooltip: l10n.remoteParentFolder,
-                  onPressed: _model.canGoUp
-                      ? () => unawaited(_model.up())
-                      : null,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: _path == null ? _crumbs(l10n) : _pathField(l10n),
-                ),
-                const SizedBox(width: 6),
-                IdeActionButton(
-                  icon: Codicons.refresh,
-                  tooltip: l10n.remoteBrowserRefresh,
-                  onPressed: () => unawaited(_model.refresh()),
-                ),
-                Builder(
-                  builder: (context) => IdeActionButton(
-                    icon: _model.view.hidden
-                        ? Codicons.eye
-                        : Codicons.eyeClosed,
-                    tooltip: l10n.remoteBrowserView,
-                    onPressed: () {
-                      final box = context.findRenderObject();
-                      if (box is! RenderBox) return;
-                      unawaited(
-                        _showViewMenu(
-                          box.localToGlobal(Offset.zero) & box.size,
-                        ),
-                      );
-                    },
-                  ),
-                ),
-                const SizedBox(width: 6),
-                SizedBox(
-                  width: 170,
-                  child: IdeInputBox(
-                    controller: _filter,
-                    focusNode: _filterFocus,
-                    autofocus: !_saving,
-                    placeholder: l10n.remoteBrowserFilter,
-                    semanticsLabel: l10n.remoteBrowserFilter,
-                    radius: Islands.controlRadius,
-                    padding: _controlPadding,
-                    onChanged: (value) {
-                      _model.filter = value;
-                      if (_scroll.hasClients) _scroll.jumpTo(0);
-                    },
-                    onSubmitted: (_) {
-                      _submit();
-                      _filterFocus.requestFocus();
-                    },
-                    shortcuts: _keys,
+        children: [
+          IdeActionButton(
+            icon: Codicons.arrowLeft,
+            tooltip: l10n.remoteBrowserBack,
+            onPressed: _model.canGoBack ? () => unawaited(_model.back()) : null,
+          ),
+          IdeActionButton(
+            icon: Codicons.arrowRight,
+            tooltip: l10n.remoteBrowserForward,
+            onPressed: _model.canGoForward
+                ? () => unawaited(_model.forward())
+                : null,
+          ),
+          IdeActionButton(
+            icon: Codicons.arrowUp,
+            tooltip: l10n.remoteParentFolder,
+            onPressed: _model.canGoUp ? () => unawaited(_model.up()) : null,
+          ),
+          const SizedBox(width: 6),
+          Expanded(child: _path == null ? _crumbs(l10n) : _pathField(l10n)),
+          const SizedBox(width: 6),
+          IdeActionButton(
+            icon: Codicons.refresh,
+            tooltip: l10n.remoteBrowserRefresh,
+            onPressed: () => unawaited(_model.refresh()),
+          ),
+          Builder(
+            builder: (context) => IdeActionButton(
+              icon: _model.view.hidden ? Codicons.eye : Codicons.eyeClosed,
+              tooltip: l10n.remoteBrowserView,
+              onPressed: () {
+                final box = context.findRenderObject();
+                if (box is! RenderBox) return;
+                unawaited(
+                  _showViewMenu(box.localToGlobal(Offset.zero) & box.size),
+                );
+              },
+            ),
+          ),
+          const SizedBox(width: 6),
+          SizedBox(
+            width: 170,
+            child: IdeInputBox(
+              controller: _filter,
+              focusNode: _filterFocus,
+              autofocus: !_saving,
+              placeholder: l10n.remoteBrowserFilter,
+              semanticsLabel: l10n.remoteBrowserFilter,
+              radius: IdeModal.buttonRadius,
+              padding: _controlPadding,
+              onChanged: (value) {
+                _model.filter = value;
+                if (_scroll.hasClients) _scroll.jumpTo(0);
+              },
+              onSubmitted: (_) {
+                _submit();
+                _filterFocus.requestFocus();
+              },
+              shortcuts: _keys,
                   ),
                 ),
               ],
@@ -981,106 +920,99 @@ class _RemoteBrowserDialogState extends State<RemoteBrowserDialog> {
     final colors = themeColors;
     final ready = _model.phase == RemoteBrowserPhase.ready;
     final target = _model.target;
-    // Under the card, on the window's color, its edges the card's.
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: Islands.gap + 2),
-      child: Row(
-        children: [
-          if (!widget.request.files && ready) ...[
-            IdeButton(
-              label: l10n.remoteBrowserNewFolder,
-              leading: Opacity(
-                opacity: _canMakeFolder ? 1 : 0.5,
-                child: const FinderFolderIcon(add: true),
-              ),
-              secondary: true,
-              radius: Islands.controlRadius,
-              padding: _buttonPadding,
-              onPressed: _canMakeFolder ? _startNewFolder : null,
-            ),
-            const SizedBox(width: 14),
-          ],
-          if (_name case final name?) ...[
-            // Saving: the name, Save As: in Finder's save panel.
-            Text(
-              l10n.remoteBrowserSaveName,
-              style: TextStyle(
-                fontSize: 12.5,
-                color: colors['editorWidget.foreground'],
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 320),
-                  child: IdeInputBox(
-                    controller: name,
-                    focusNode: _nameFocus,
-                    autofocus: true,
-                    semanticsLabel: l10n.remoteBrowserSaveName,
-                    radius: Islands.controlRadius,
-                    padding: _controlPadding,
-                    onChanged: (value) => _model.name = value,
-                    onSubmitted: (_) {
-                      _accept();
-                      _nameFocus.requestFocus();
-                    },
-                  ),
-                ),
-              ),
-            ),
-          ] else ...[
-            // What Open takes, by its icon as in the list.
-            if (target != null) ...[
-              if (widget.request.files)
-                FinderFileIcon(target, size: 16)
-              else
-                const FinderFolderIcon(size: 16),
-              const SizedBox(width: 6),
-            ],
-            Expanded(
-              child: _FitText(
-                target ?? '',
-                middle: true,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: colors['descriptionForeground'],
-                ),
-              ),
-            ),
-          ],
-          const SizedBox(width: 12),
+    return Row(
+      children: [
+        if (!widget.request.files && ready) ...[
           IdeButton(
-            label: l10n.commonCancel,
+            label: l10n.remoteBrowserNewFolder,
+            leading: Opacity(
+              opacity: _canMakeFolder ? 1 : 0.5,
+              child: const FinderFolderIcon(add: true),
+            ),
             secondary: true,
-            radius: Islands.controlRadius,
-            padding: _buttonPadding,
-            onPressed: _close,
+            radius: IdeModal.buttonRadius,
+            padding: IdeModal.buttonPadding,
+            onPressed: _canMakeFolder ? _startNewFolder : null,
+          ),
+          const SizedBox(width: 14),
+        ],
+        if (_name case final name?) ...[
+          // Saving: the name, Save As: in Finder's save panel.
+          Text(
+            l10n.remoteBrowserSaveName,
+            style: TextStyle(
+              fontSize: 12.5,
+              color: colors['editorWidget.foreground'],
+            ),
           ),
           const SizedBox(width: 8),
-          IdeButton(
-            label: _saving ? l10n.remoteBrowserSave : l10n.remoteBrowserOpen,
-            radius: Islands.controlRadius,
-            padding: _buttonPadding,
-            onPressed: target == null ? null : _accept,
+          Expanded(
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 320),
+                child: IdeInputBox(
+                  controller: name,
+                  focusNode: _nameFocus,
+                  autofocus: true,
+                  semanticsLabel: l10n.remoteBrowserSaveName,
+                  radius: IdeModal.buttonRadius,
+                  padding: _controlPadding,
+                  onChanged: (value) => _model.name = value,
+                  onSubmitted: (_) {
+                    _accept();
+                    _nameFocus.requestFocus();
+                  },
+                ),
+              ),
+            ),
+          ),
+        ] else ...[
+          // What Open takes, by its icon as in the list.
+          if (target != null) ...[
+            if (widget.request.files)
+              FinderFileIcon(target, size: 16)
+            else
+              const FinderFolderIcon(size: 16),
+            const SizedBox(width: 6),
+          ],
+          Expanded(
+            child: _FitText(
+              target ?? '',
+              middle: true,
+              style: TextStyle(
+                fontSize: 12,
+                color: colors['descriptionForeground'],
+              ),
+            ),
           ),
         ],
-      ),
+        const SizedBox(width: 12),
+        IdeButton(
+          label: l10n.commonCancel,
+          secondary: true,
+          radius: IdeModal.buttonRadius,
+          padding: IdeModal.buttonPadding,
+          onPressed: _close,
+        ),
+        const SizedBox(width: 8),
+        IdeButton(
+          label: _saving ? l10n.remoteBrowserSave : l10n.remoteBrowserOpen,
+          radius: IdeModal.buttonRadius,
+          padding: IdeModal.buttonPadding,
+          onPressed: target == null ? null : _accept,
+        ),
+      ],
     );
   }
 }
 
-/// The toolbar's height, and the sidebar's heading's beside it.
-const _toolbarHeight = 8 + Islands.controlHeight + Islands.gap;
+/// The toolbar's height above the island card.
+const _toolbarHeight = Islands.controlHeight + Islands.gap;
 
 /// An input's padding inside, for [Islands.controlHeight]: its 18 px line
 /// and border in 30.
 const _controlPadding = EdgeInsets.symmetric(horizontal: 8, vertical: 5);
-
-/// A button's, as high: 16 px of label in 30.
-const _buttonPadding = EdgeInsets.symmetric(horizontal: 14, vertical: 7);
 
 /// A drive as Explorer names it (`Windows (C:)`, `Local Disk (D:)`); the
 /// root elsewhere, and a Mac's volumes by their names. Its letter apart
@@ -1197,52 +1129,6 @@ class _FitText extends StatelessWidget {
     }
     return kept(low);
   }
-}
-
-/// What the browser is for, atop its sidebar: the host, and Open Folder
-/// or Open File under it.
-class _Heading extends StatelessWidget {
-  const _Heading({
-    required this.host,
-    required this.action,
-    required this.height,
-  });
-
-  final String host;
-  final String action;
-  final double height;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    height: height,
-    padding: const EdgeInsets.fromLTRB(18, 8, 8, Islands.gap),
-    alignment: Alignment.centerLeft,
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _FitText(
-          host,
-          style: TextStyle(
-            fontSize: 13,
-            height: 16 / 13,
-            fontWeight: FontWeight.w600,
-            color: themeColors['editorWidget.foreground'],
-          ),
-        ),
-        Text(
-          action,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 11,
-            height: 14 / 11,
-            color: themeColors['descriptionForeground'],
-          ),
-        ),
-      ],
-    ),
-  );
 }
 
 /// Something said in the middle (connecting, why not, nothing here), with

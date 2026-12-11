@@ -191,11 +191,15 @@ class BaoWindow: NSWindow {
       return container.isFlipped ? point.y : container.bounds.height - point.y
     }
     if trafficLightsHome == nil {
-      if trafficLightsDrop == 0 { return }
       trafficLightsHome = (container.frame.height, fromTop(close.frame.midY))
     }
     guard let home = trafficLightsHome else { return }
-    let center = home.center + trafficLightsDrop
+    // Align the traffic lights' vertical center with Flutter's title bar
+    // middle (`nativeTitleBarHeight / 2 + drop == titleBarHeight * zoom / 2`)
+    // instead of shifting downward from AppKit's own center, which sits lower
+    // on newer macOS SDKs.
+    let center = 14.0 + trafficLightsDrop
+    if abs(center - home.center) < 0.25 && trafficLightsDrop == 0 { return }
     var bar = container.frame
     bar.size.height = max(home.barHeight, center * 2)
     bar.origin.y = frame.height - bar.size.height

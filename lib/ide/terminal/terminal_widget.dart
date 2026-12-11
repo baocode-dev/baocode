@@ -27,6 +27,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -35,6 +36,8 @@ import 'package:flutter/widgets.dart';
 import '../../chat/widgets/wheel_latch.dart';
 
 import 'package:bao_editor/monaco/flutter/editor_scrollbar.dart';
+import 'package:bao_editor/monaco/flutter/trackpad_fling.dart';
+import 'package:bao_editor/monaco/flutter/wheel_glide.dart';
 
 import 'terminal_render_source.dart';
 import 'terminal_render_theme.dart';
@@ -115,6 +118,27 @@ class TerminalRenderController extends ChangeNotifier {
   /// Shows the cursor and restarts its blinking (on input).
   void restartCursorBlink() => renderer?.restartCursorBlink();
 
+  final ValueNotifier<double> _scrollPixelOffset = ValueNotifier<double>(0);
+
+  /// Sub-line vertical scroll offset within the top viewport row, in logical
+  /// pixels (`[0, cellHeight)`). Zero on the alternate screen.
+  double get scrollPixelOffset => _scrollPixelOffset.value;
+
+  /// Notifies when [scrollPixelOffset] changes without rebuilding the widget.
+  ValueListenable<double> get scrollPixelOffsetListenable => _scrollPixelOffset;
+
+  void _setScrollPixelOffset(double value) {
+    if (_scrollPixelOffset.value != value) {
+      _scrollPixelOffset.value = value;
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollPixelOffset.dispose();
+    super.dispose();
+  }
+
   // --- Geometry ---------------------------------------------------------
 
   _TerminalGeometry? get _geometry => _state?._geometry;
@@ -152,12 +176,13 @@ class TerminalRenderController extends ChangeNotifier {
     final geometry = _geometry;
     if (geometry == null || geometry.cellSize.isEmpty) return null;
     final cell = geometry.cellSize;
+    final subOffset = scrollPixelOffset;
     var col =
         ((gridPosition.dx + (isSelection ? cell.width / 2 : 0)) / cell.width)
             .ceil();
-    var row = (gridPosition.dy / cell.height).ceil();
+    var row = ((gridPosition.dy + subOffset) / cell.height).ceil();
     col = math.min(math.max(col, 1), geometry.cols + (isSelection ? 1 : 0));
-    row = math.min(math.max(row, 1), geometry.rows);
+    row = math.min(math.max(row, 1), geometry.rows + (subOffset > 0 ? 1 : 0));
     return (col: col, row: row);
   }
 
@@ -169,8 +194,11 @@ class TerminalRenderController extends ChangeNotifier {
     final geometry = _geometry;
     if (geometry == null || geometry.cellSize.isEmpty) return null;
     final cell = geometry.cellSize;
+    final subOffset = scrollPixelOffset;
+    final maxHeight =
+        geometry.gridRect.height + (subOffset > 0 ? cell.height : 0);
     final x = gridPosition.dx.clamp(0.0, geometry.gridRect.width - 1);
-    final y = gridPosition.dy.clamp(0.0, geometry.gridRect.height - 1);
+    final y = (gridPosition.dy + subOffset).clamp(0.0, maxHeight - 1);
     return (
       col: (x / cell.width).floor(),
       row: (y / cell.height).floor(),
@@ -329,6 +357,10 @@ class _TerminalWidgetState extends State<TerminalWidget>
   int _lastYdisp = 0;
 
   final Set<int> _panZoomPointers = {};
+  final Set<int> _flingPointers = {};
+  WheelGlider? _wheel;
+  TrackpadFling? _fling;
+  bool _scrolling = false;
 
   TerminalRenderController get _controller =>
       widget.controller ?? (_ownController ??= TerminalRenderController());
@@ -358,6 +390,7 @@ class _TerminalWidgetState extends State<TerminalWidget>
     _controller._state = this;
     _lastYdisp = _source.buffer.ydisp;
     _scrollTop = _lastYdisp * _renderer.dimensions.cellHeight;
+    _setScrollPixelOffset(0);
     final source = _source;
     _subscriptions
       ..add(source.onRender((_) => _handleContentChanged()))
@@ -405,11 +438,13 @@ class _TerminalWidgetState extends State<TerminalWidget>
         _ownController = null;
       }
       _controller._state = this;
+      _controller._setScrollPixelOffset(_renderer.effectiveScrollPixelOffset);
       _renderer
         ..selection = _controller.selection
         ..linkUnderline = _controller.linkUnderline;
     }
     if (oldWidget.source != widget.source) {
+      _stopScrollAnimations();
       _disposeRenderer();
       _createRenderer();
       _renderer.devicePixelRatio = _devicePixelRatio;
@@ -435,6 +470,8 @@ class _TerminalWidgetState extends State<TerminalWidget>
     widget.focusNode?.removeListener(_handleFocusChange);
     _hideTimer?.cancel();
     _fitTimer?.cancel();
+    _wheel?.dispose();
+    _fling?.dispose();
     _fade.dispose();
     _disposeRenderer();
     _subscriptions.dispose();
@@ -464,10 +501,14 @@ class _TerminalWidgetState extends State<TerminalWidget>
   }
 
   void _handleDimensionsChanged() {
+    _stopScrollAnimations();
+    _scrollTop = _source.buffer.ydisp * _cellHeight;
+    _setScrollPixelOffset(0);
     if (mounted) setState(() {});
   }
 
   void _handleResize() {
+    _stopScrollAnimations();
     _syncScrollTop();
     if (mounted) setState(() {});
     _scrollbarRepaint.fire();
@@ -477,8 +518,16 @@ class _TerminalWidgetState extends State<TerminalWidget>
     final ydisp = _source.buffer.ydisp;
     if (ydisp != _lastYdisp) {
       _lastYdisp = ydisp;
-      _syncScrollTop();
+      if (!_scrolling) {
+        _stopScrollAnimations();
+        _scrollTop = ydisp * _cellHeight;
+        _setScrollPixelOffset(0);
+      }
       _reveal();
+    } else if (!_scrolling && _scrollTop > _maxScrollTop) {
+      _stopScrollAnimations();
+      _scrollTop = _maxScrollTop;
+      _setScrollPixelOffset(0);
     }
     _scrollbarRepaint.fire();
   }
@@ -586,28 +635,68 @@ class _TerminalWidgetState extends State<TerminalWidget>
 
   // --- Scrolling (Viewport) ---------------------------------------------
 
+  static const _scrollEpsilon = 1e-9;
+
   double get _cellHeight => _renderer.dimensions.cellHeight;
 
   double get _maxScrollTop => _source.buffer.ybase * _cellHeight;
+
+  void _stopScrollAnimations() {
+    _wheel?.stop();
+    _fling?.stop();
+  }
+
+  void _setScrollPixelOffset(double offset) {
+    _renderer.scrollPixelOffset = offset;
+    _controller._setScrollPixelOffset(_renderer.effectiveScrollPixelOffset);
+    if ((_controller.composition?.isNotEmpty ?? false) && mounted) {
+      setState(() {});
+    }
+  }
 
   /// Upstream `_sync`: the scroll position follows the viewport's line when
   /// something else moved it.
   void _syncScrollTop() {
     if (_source.synchronizedOutput) return;
+    final cellHeight = _cellHeight;
+    if (cellHeight <= 0) return;
     final ydisp = _source.buffer.ydisp;
-    if ((_scrollTop / _cellHeight).round() != ydisp) {
-      _scrollTop = ydisp * _cellHeight;
+    _scrollTop = _scrollTop.clamp(0.0, _maxScrollTop);
+    if (((_scrollTop + _scrollEpsilon) / cellHeight).floor() != ydisp) {
+      _scrollTop = ydisp * cellHeight;
     }
+    _setScrollPixelOffset(math.max(0.0, _scrollTop - ydisp * cellHeight));
   }
 
-  /// Upstream `_handleScroll`: scrolls to [scrollTop] and the viewport to
-  /// its nearest line.
-  void _scrollTo(double scrollTop) {
+  /// Scrolls to [scrollTop] in continuous logical pixels, updating the
+  /// buffer's top line and the renderer's sub-line pixel offset.
+  void _scrollTo(
+    double scrollTop, {
+    bool fromWheel = false,
+    bool fromFling = false,
+  }) {
+    if (!fromWheel) _wheel?.stop();
+    if (!fromFling) _fling?.stop();
+    final cellHeight = _cellHeight;
+    if (cellHeight <= 0) return;
     _scrollTop = scrollTop.clamp(0.0, _maxScrollTop);
-    final newRow = (_scrollTop / _cellHeight).round();
+    final newRow = ((_scrollTop + _scrollEpsilon) / cellHeight)
+        .floor()
+        .clamp(0, _source.buffer.ybase);
     final diff = newRow - _source.buffer.ydisp;
-    if (diff != 0) _source.scrollLines(diff);
+    if (diff != 0) {
+      _scrolling = true;
+      try {
+        _source.scrollLines(diff);
+      } finally {
+        _scrolling = false;
+      }
+    }
+    final ydisp = _source.buffer.ydisp;
+    _lastYdisp = ydisp;
+    _setScrollPixelOffset(math.max(0.0, _scrollTop - ydisp * cellHeight));
     _scrollbarRepaint.fire();
+    _reveal();
   }
 
   void _scrollBy(double pixels) {
@@ -616,12 +705,40 @@ class _TerminalWidgetState extends State<TerminalWidget>
     _scrollTo(_scrollTop + pixels);
   }
 
+  void _glideBy(double pixels) {
+    if (pixels == 0 || !pixels.isFinite) return;
+    _syncScrollTop();
+    _fling?.stop();
+    (_wheel ??= WheelGlider(vsync: this, move: _glide)).add(
+      Offset(0, pixels),
+      at: Offset(0, _scrollTop),
+      max: Offset(0, _maxScrollTop),
+      frame: WheelGlide.frameOf(context),
+    );
+  }
+
+  ({bool x, bool y}) _glide(Offset by) {
+    if (by.dy == 0) return (x: false, y: true);
+    _syncScrollTop();
+    final target = _scrollTop + by.dy;
+    _scrollTo(target, fromWheel: true);
+    return (x: false, y: (_scrollTop - target).abs() <= _scrollEpsilon);
+  }
+
+  ({bool x, bool y}) _flingBy(Offset by) {
+    if (by.dy == 0) return (x: false, y: true);
+    _syncScrollTop();
+    final target = _scrollTop + by.dy;
+    _scrollTo(target, fromFling: true);
+    return (x: false, y: (_scrollTop - target).abs() <= _scrollEpsilon);
+  }
+
   bool _canScroll(double delta) {
     if (widget.capturesWheel?.call() ?? false) return true;
-    final buffer = _source.buffer;
+    _syncScrollTop();
     return delta < 0
-        ? buffer.ydisp > 0
-        : delta > 0 && buffer.ydisp < buffer.ybase;
+        ? _scrollTop > 0
+        : delta > 0 && _scrollTop < _maxScrollTop;
   }
 
   double _defaultScrollDelta(double deltaY) {
@@ -670,7 +787,13 @@ class _TerminalWidgetState extends State<TerminalWidget>
       final pixels = onWheel != null
           ? onWheel(scroll, _controller.toGrid(scroll.localPosition))
           : _defaultScrollDelta(scroll.scrollDelta.dy);
-      _scrollBy(pixels);
+      if (pixels != 0) {
+        if (scroll.kind == PointerDeviceKind.mouse) {
+          _glideBy(pixels);
+        } else {
+          _scrollBy(pixels);
+        }
+      }
       _reveal();
     });
   }
@@ -678,7 +801,24 @@ class _TerminalWidgetState extends State<TerminalWidget>
   bool _acceptsPanZoom(PointerPanZoomStartEvent event) =>
       (widget.capturesWheel?.call() ?? false) || _source.buffer.ybase > 0;
 
-  void _handlePanZoomAccepted(int pointer) => _panZoomPointers.add(pointer);
+  void _handlePanZoomAccepted(PointerPanZoomStartEvent event) {
+    _panZoomPointers.add(event.pointer);
+    if (!(widget.capturesWheel?.call() ?? false) && _source.buffer.ybase > 0) {
+      _wheel?.stop();
+      (_fling ??= TrackpadFling(
+        vsync: this,
+        move: _flingBy,
+      )).start(context, event);
+      _flingPointers.add(event.pointer);
+    }
+  }
+
+  void _handlePanZoomCancel(int pointer) {
+    _panZoomPointers.remove(pointer);
+    if (_flingPointers.remove(pointer)) {
+      _fling?.stop();
+    }
+  }
 
   void _handlePanZoomUpdate(PointerPanZoomUpdateEvent event) {
     if (!_panZoomPointers.contains(event.pointer)) return;
@@ -686,12 +826,36 @@ class _TerminalWidgetState extends State<TerminalWidget>
     final pixels = onPanZoom != null
         ? onPanZoom(event, _controller.toGrid(event.localPosition))
         : _defaultScrollDelta(-event.localPanDelta.dy);
-    _scrollBy(pixels);
+    if (pixels != 0) {
+      _scrollBy(pixels);
+    }
+    if (_flingPointers.contains(event.pointer)) {
+      if (widget.capturesWheel?.call() ?? false) {
+        _flingPointers.remove(event.pointer);
+        _fling?.stop();
+      } else {
+        _fling?.update(event);
+      }
+    }
     _reveal();
   }
 
-  void _handlePanZoomEnd(PointerPanZoomEndEvent event) =>
-      _panZoomPointers.remove(event.pointer);
+  void _handlePanZoomEnd(PointerPanZoomEndEvent event) {
+    _panZoomPointers.remove(event.pointer);
+    if (!_flingPointers.remove(event.pointer)) return;
+    if ((widget.capturesWheel?.call() ?? false) || _source.buffer.ybase <= 0) {
+      return;
+    }
+    final height = _geometry?.gridRect.height ?? 0;
+    if (height <= 0) return;
+    _syncScrollTop();
+    _fling?.end(
+      context,
+      at: Offset(0, _scrollTop),
+      max: Offset(0, _maxScrollTop),
+      viewport: Size(0, height),
+    );
+  }
 
   // --- Scrollbar --------------------------------------------------------
 
@@ -710,7 +874,7 @@ class _TerminalWidgetState extends State<TerminalWidget>
       trackSize: track,
       visibleSize: track,
       scrollSize: _source.buffer.lines.length * _cellHeight,
-      scrollPosition: _source.buffer.ydisp * _cellHeight,
+      scrollPosition: _scrollTop.clamp(0.0, _maxScrollTop),
     );
   }
 
@@ -730,6 +894,7 @@ class _TerminalWidgetState extends State<TerminalWidget>
 
   void _handleScrollbarDown(PointerDownEvent event) {
     if (event.buttons != kPrimaryButton) return;
+    _stopScrollAnimations();
     final slider = _slider();
     if (!slider.needed) return;
     final y = event.localPosition.dy;
@@ -779,6 +944,7 @@ class _TerminalWidgetState extends State<TerminalWidget>
   // --- Grid pointer -----------------------------------------------------
 
   void _handleGridDown(PointerDownEvent event) {
+    _stopScrollAnimations();
     widget.focusNode?.requestFocus();
     // Upstream restarts the blink on any mouse down.
     _renderer.restartCursorBlink();
@@ -850,7 +1016,8 @@ class _TerminalWidgetState extends State<TerminalWidget>
                               () => _TrackpadScrollRecognizer(debugOwner: this),
                               (recognizer) => recognizer
                                 ..accepts = _acceptsPanZoom
-                                ..onAccept = _handlePanZoomAccepted,
+                                ..onAccept = _handlePanZoomAccepted
+                                ..onCancel = _handlePanZoomCancel,
                             ),
                       },
                       child: _TerminalGrid(
@@ -908,7 +1075,8 @@ class _TrackpadScrollRecognizer extends OneSequenceGestureRecognizer {
     : super(supportedDevices: {PointerDeviceKind.trackpad});
 
   bool Function(PointerPanZoomStartEvent event)? accepts;
-  void Function(int pointer)? onAccept;
+  void Function(PointerPanZoomStartEvent event)? onAccept;
+  void Function(int pointer)? onCancel;
 
   @override
   bool isPointerAllowed(PointerDownEvent event) => false;
@@ -922,12 +1090,15 @@ class _TrackpadScrollRecognizer extends OneSequenceGestureRecognizer {
     super.addAllowedPointerPanZoom(event);
     startTrackingPointer(event.pointer, event.transform);
     resolve(GestureDisposition.accepted);
-    onAccept?.call(event.pointer);
+    onAccept?.call(event);
   }
 
   @override
   void handleEvent(PointerEvent event) {
-    if (event is PointerPanZoomEndEvent || event is PointerCancelEvent) {
+    if (event is PointerPanZoomEndEvent) {
+      stopTrackingPointer(event.pointer);
+    } else if (event is PointerCancelEvent) {
+      onCancel?.call(event.pointer);
       stopTrackingPointer(event.pointer);
     }
   }

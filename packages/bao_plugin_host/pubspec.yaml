@@ -1,0 +1,20 @@
+name: bao_plugin_host
+description: >-
+  BaoCode plugin host runtime and @baocode/api TypeScript SDK: single-process
+  Bun host over bidirectional NDJSON stdio with credit backpressure,
+  AbortSignal cancellation propagation, algebraic-effect model interception,
+  and typed Dart bridges for model providers and agent kernels.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.13.4
+
+dependencies:
+  crypto: ^3.0.6
+  meta: ^1.15.0
+  path: ^1.9.1
+
+dev_dependencies:
+  test: ^1.25.0

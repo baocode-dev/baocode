@@ -71,6 +71,7 @@ import 'ide/ide_agent_edits.dart';
 import 'ide/ide_chat_history.dart';
 import 'ide/ide_chat_title.dart';
 import 'ide/ide_color_theme_picker.dart';
+import 'ide/ide_command_center.dart';
 import 'ide/ide_commands.dart';
 import 'ide/ide_dialog.dart';
 import 'ide/ide_hover.dart';
@@ -139,6 +140,7 @@ import 'remote/remote_browser_view.dart';
 import 'remote/remote_customization_disk.dart';
 import 'remote/remote_files.dart';
 import 'remote/remote_host_dialog.dart';
+import 'remote/remote_host_settings.dart';
 import 'remote/remote_location.dart';
 import 'remote/remote_status.dart';
 import 'remote/ssh_host.dart';
@@ -535,14 +537,6 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// The sidebar at the window's right (see [ChatLayout]).
   bool get _sidebarAtRight => _layout.sidebarAtRight;
 
-  /// Whether the side panel shows at the conversations' left: at the
-  /// window's, the sidebar's toggle by the traffic lights is its.
-  bool get _sidePanelAtWindowLeft =>
-      _sidePanelShown &&
-      !_sidePanelHidden &&
-      !_replacingChat &&
-      _layout.panelAtLeft;
-
   /// The title bars' toggles follow it (not its width, as it is dragged).
   /// Asked for where it had given way, or with no room for it and the
   /// docked sidebar, it stays and the sidebar gives way (see
@@ -734,6 +728,123 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _restoreSidePanel();
     _workspace.addListener(_syncWorkspaceFolders);
     _workspace.addListener(_reloadedElsewhere);
+    _workspace.addListener(_syncChatNavigation);
+    _syncChatNavigation();
+  }
+
+  final ValueNotifier<({bool back, bool forward})> _chatNavigation =
+      ValueNotifier((back: false, forward: false));
+
+  void _syncChatNavigation() {
+    _chatNavigation.value = (
+      back: _workspace.canNavigateBack,
+      forward: _workspace.canNavigateForward,
+    );
+  }
+
+  Widget _chatCommandCenter() {
+    final l10n = context.l10n;
+    return IdeCommandCenter(
+      label: l10n.sidebarSearch,
+      tooltip: ChatKeys.titleWithKey(
+        l10n.sidebarSearch,
+        ChatCommandIds.search,
+        ChatKeys.chatLayout,
+      ),
+      shortcutKeys: ideUsesMacKeys ? const ['⌘', 'P'] : const ['Ctrl', 'P'],
+      onSearch: () => unawaited(_openPalette()),
+      navigation: _chatNavigation,
+      onNavigate: (back) => _workspace.navigate(back: back),
+    );
+  }
+
+  /// The single sidebar visibility toggle for the macOS chat title bar,
+  /// matching the IDE's [IdeLayoutToggle.sidebar] size, icon and placement
+  /// right beside the traffic lights (both when docked and when the narrow
+  /// drawer is open).
+  Widget _buildSidebarToggleButton() {
+    final shown = _narrow ? _drawerOpen : _sidebarDocked;
+    final right = _sidebarAtRight;
+    final icon = switch ((right, shown)) {
+      (false, true) => Codicons.layoutSidebarLeft,
+      (false, false) => Codicons.layoutSidebarLeftOff,
+      (true, true) => Codicons.layoutSidebarRight,
+      (true, false) => Codicons.layoutSidebarRightOff,
+    };
+    final label = shown
+        ? context.l10n.windowHideSidebar
+        : context.l10n.windowShowSidebar;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: SidebarIconButton(
+        icon: icon,
+        tooltip: label,
+        command: 'workbench.action.toggleSidebarVisibility',
+        size: 22,
+        iconSize: 16,
+        color: IdeActionButton.foreground,
+        onTap: _toggle,
+      ),
+    );
+  }
+
+  /// Full-width macOS title bar over the chat layout (wide and narrow alike),
+  /// matching the IDE's [TitleBarPart]: one sidebar toggle aligned to the
+  /// traffic lights, the command center centred across the entire header, and
+  /// the window actions on the right.
+  Widget _buildMacChatTitleBar() {
+    final thread = _agentThread ?? _workspace.current;
+    final right = _sidebarAtRight;
+    return TitleBarDoubleClick(
+      windowStart: AppMetrics.trafficLightsWidth + 6,
+      child: SizedBox(
+        height: AppMetrics.titleBarHeight,
+        child: CustomMultiChildLayout(
+          delegate: _CenteredTitleBarDelegate(
+            leftInset: AppMetrics.trafficLightsWidth + 6,
+            rightInset: 8,
+          ),
+          children: [
+            if (!right)
+              LayoutId(
+                id: _CenteredTitleBarSlot.leading,
+                child: TitleBarControls(child: _buildSidebarToggleButton()),
+              ),
+            if (_agentThread == null)
+              LayoutId(
+                id: _CenteredTitleBarSlot.center,
+                child: TitleBarControls(child: _chatCommandCenter()),
+              ),
+            LayoutId(
+              id: _CenteredTitleBarSlot.trailing,
+              child: TitleBarControls(
+                child: KeepPaneFocus(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      PinWindowButton(pinned: _pinned, onChanged: _setPinned),
+                      if (thread != null) ...[
+                        const SizedBox(width: 8),
+                        OpenInEditorButton(
+                          workspace: _workspace,
+                          project: thread.project,
+                          agent: thread,
+                          onOpenIde: _agentWindow ? _showAgentIde : null,
+                        ),
+                      ],
+                      if (right) ...[
+                        const SizedBox(width: 6),
+                        _buildSidebarToggleButton(),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   /// A conversation read anew elsewhere in the workspace (its session
@@ -974,6 +1085,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _workspace.removeListener(_restoreSidePanel);
     _workspace.removeListener(_syncWorkspaceFolders);
     _workspace.removeListener(_reloadedElsewhere);
+    _workspace.removeListener(_syncChatNavigation);
+    _chatNavigation.dispose();
     _givingWayTimer?.cancel();
     _sidePanel
       ..removeListener(_sidePanelChanged)
@@ -1425,7 +1538,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   /// Claude Code's customizations show in place of the chat.
   bool _customizing = false;
-  CustomizationKind _customizeKind = CustomizationKind.skills;
+  CustomizationKind _customizeKind = CustomizationKind.plugins;
   final GlobalKey<CustomizeViewState> _customizeKey = GlobalKey();
 
   /// The customizations of each remote host the sidebar has been on.
@@ -3253,9 +3366,17 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     // there, and the material would show through the seam.
     return ColoredBox(
       color: AppColors.sidebarSurface,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [row, if (_dragging) _resizeCursorLayer],
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!WindowControls.drawsHeader) _buildMacChatTitleBar(),
+          Expanded(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [row, if (_dragging) _resizeCursorLayer],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -3290,14 +3411,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   Widget _buildNarrow({Widget? body}) {
     // The same sidebar and border as when docked, at the same width.
     const handleWidth = _WorkbenchState._handleWidth;
-    return Stack(
+    final stack = Stack(
       fit: StackFit.expand,
       children: [
         Positioned.fill(
-          child: ColoredBox(
-            color: AppColors.sidebarSurface,
-            child: _islandsInset(body ?? _buildPanes(showToggle: true)),
-          ),
+          child: _islandsInset(body ?? _buildPanes(showToggle: true)),
         ),
         // Scrim: a click outside closes the drawer.
         Positioned.fill(
@@ -3370,6 +3488,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         if (_dragging) _resizeCursorLayer,
       ],
     );
+    return ColoredBox(
+      color: AppColors.sidebarSurface,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (!WindowControls.drawsHeader) _buildMacChatTitleBar(),
+          Expanded(child: stack),
+        ],
+      ),
+    );
   }
 
   /// While resizing, the pointer may be far from the border: the resize
@@ -3400,6 +3528,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     return Sidebar(
       surface: onWindow ? Colors.transparent : null,
       atRight: _sidebarAtRight,
+      showTopBar: false,
       workspace: _workspace,
       current: agent,
       onSelect: agent == null ? null : _showInWindow,
@@ -3427,7 +3556,6 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       onOpenSettings: () => unawaited(openSettings()),
       updates: widget.settings?.updates?.service,
       onUpdate: _restartToUpdate,
-      onSearch: () => unawaited(_openPalette()),
       setup: switch (_tips) {
         final tips? when _main => FeatureTipsEntry(controller: tips),
         _ => null,
@@ -3619,6 +3747,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       onToggleSidebar: _toggle,
       ideLayout: ide ? _ideSpace(_ideFolder).layout : null,
       ideNavigation: ide ? _ideSpace(_ideFolder).navigation : null,
+      chatNavigation: !ide && agent == null ? _chatNavigation : null,
+      onChatNavigate: !ide && agent == null
+          ? (back) => _workspace.navigate(back: back)
+          : null,
+      onChatSearch: !ide && agent == null
+          ? () => unawaited(_openPalette())
+          : null,
       pinned: _pinned,
       onTogglePin: _setPinned,
       reloadChat: switch (agent ?? _workspace.current) {
@@ -3770,6 +3905,34 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       addressOf: (host) =>
           _workspace.sshServers[host]?.address ?? RemoteLocation.hostName(host),
       iconOf: _hostIcon,
+      serverOf: (host) => _workspace.sshServers[host],
+      refreshListenable: Listenable.merge([
+        _workspace,
+        RemoteHostSettings.instance,
+      ]),
+      onSaveServer: (result) async {
+        final hadPassword = await SshHosts.instance.passwords
+            .has(SshPasswords.serverId(result.host))
+            .catchError((Object _) => false);
+        return saveSshServerResult(
+          _workspace,
+          result,
+          hadPassword: hadPassword,
+          onWarning: (message) {
+            if (mounted) {
+              _notifications.notify(IdeSeverity.warning, message);
+            }
+          },
+        );
+      },
+      onRemove: _removeSshHost,
+      onDisconnect: _disconnectSshHost,
+      onOpenConfig: _openSshConfigFile,
+      coreOf: RemoteHostSettings.instance.core,
+      onCoreChanged: RemoteHostSettings.instance.setCore,
+      hasPasswordOf: (host) => SshHosts.instance.passwords
+          .has(SshPasswords.serverId(host))
+          .catchError((Object _) => false),
       onAdd: (address) =>
           unawaited(_editSshServer(flow: flow, address: address)),
       onEdit: (host) => unawaited(_editSshServer(flow: flow, host: host)),
@@ -3814,6 +3977,40 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   void _showRemoteHostPicker(RemoteHostPickRequest request) {
     if (!mounted) return;
     unawaited(showRemoteHostDialog(context, request));
+  }
+
+  Future<bool> _removeSshHost(String host) async {
+    if (!mounted) return false;
+    final l10n = context.l10n;
+    final answer = await showIdeDialog(
+      context,
+      message: l10n.sidebarRemoveHostTitle(_workspace.hostLabel(host)),
+      detail: l10n.sidebarRemoveHostMessage,
+      buttons: [l10n.sidebarRemove],
+    );
+    if (answer != 0 || !mounted) return false;
+    _workspace.removeSshHost(host);
+    await SshHosts.instance.passwords
+        .keep(SshPasswords.serverId(host), null)
+        .catchError((Object _) {});
+    return true;
+  }
+
+  Future<void> _disconnectSshHost(String host) async {
+    if (!mounted) return;
+    final l10n = context.l10n;
+    final answer = await showIdeDialog(
+      context,
+      message: l10n.sshSettingsDisconnectTitle(_workspace.hostLabel(host)),
+      detail: l10n.sshSettingsDisconnectDetail,
+      buttons: [l10n.sshSettingsDisconnect],
+    );
+    if (answer == 0) await SshHosts.instance[host].close();
+  }
+
+  void _openSshConfigFile() {
+    final file = sshConfigFilePath();
+    if (file != null) unawaited(openExternal(file));
   }
 
   /// The remote browser for [request]: the host by its name, the folders
@@ -4053,15 +4250,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// side panel at their right.
   Widget _buildPanes({required bool showToggle}) => switch (_workspace.grid) {
     _ when _replacingChat => _buildGrid(showToggle: showToggle),
-    final grid when grid.length > 1 => Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // One row over them all, the window's: not one over each card.
-        if (!WindowControls.drawsHeader) _panesTitleBar(showToggle: showToggle),
-        // Their rows under them on their cards: a gap from the window's
-        // bottom, as from its sides.
-        Expanded(child: _footless(_buildGrid(showToggle: showToggle))),
-      ],
+    final grid when grid.length > 1 => _footless(
+      _buildGrid(showToggle: showToggle),
     ),
     _ => _withSidePanel(
       _buildGrid(showToggle: showToggle),
@@ -4075,59 +4265,6 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// docked there, as far as from anything else.
   double get _titleBarEnd =>
       _sidebarAtRight && _sidebarDocked ? 8 : 8 - Islands.gap;
-
-  /// Over the conversations side by side, along the window's top (macOS's
-  /// title bar): the sidebar's toggle by the traffic lights where it comes
-  /// in from the left, hidden; at the right the pin and Open in Editor, of
-  /// the focused conversation's project, where the IDE's title bar has its
-  /// pin and Back to Chat; the sidebar's toggle after them where it comes
-  /// in from the right.
-  Widget _panesTitleBar({required bool showToggle}) {
-    final thread = _workspace.current;
-    // Under the traffic lights, with no sidebar docked at the left.
-    final inset = showToggle || _sidebarAtRight
-        ? AppMetrics.trafficLightsWidth + 8
-        : 12.0;
-    return TitleBarDoubleClick(
-      windowStart: inset,
-      child: SizedBox(
-        height: AppMetrics.titleBarHeight,
-        child: Padding(
-          padding: EdgeInsets.only(left: inset, right: _titleBarEnd),
-          child: Row(
-            children: [
-              if (showToggle && !_sidebarAtRight)
-                TitleBarControls(child: _showSidebarButton()),
-              const Spacer(),
-              TitleBarControls(
-                child: KeepPaneFocus(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      PinWindowButton(pinned: _pinned, onChanged: _setPinned),
-                      if (thread != null) ...[
-                        const SizedBox(width: 8),
-                        OpenInEditorButton(
-                          workspace: _workspace,
-                          project: thread.project,
-                          agent: thread,
-                          onOpenIde: _agentWindow ? _showAgentIde : null,
-                        ),
-                      ],
-                      if (showToggle && _sidebarAtRight) ...[
-                        const SizedBox(width: 6),
-                        _showSidebarButton(),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 
   void _showSidePanelSection(SidePanelSection section) {
     final thread = _agentThread ?? _workspace.current;
@@ -4209,18 +4346,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         // traffic lights; the sidebar's toggle by them where it is at the
         // left, hidden.
         builder: (context) => switch (_agentThread ?? _workspace.current) {
-          final thread?
-              when (showToggle || _sidebarAtRight) &&
-                  _sidePanel.atLeft &&
-                  !WindowControls.drawsHeader =>
-            _buildSidePanel(
-              thread,
-              titleBarInset: AppMetrics.trafficLightsWidth,
-              leading: showToggle && !_sidebarAtRight
-                  ? _showSidebarButton()
-                  : null,
-            ),
-          final thread? => _buildSidePanel(thread),
+          final thread? => _buildSidePanel(thread, windowTitleBar: false),
           null => const SizedBox.shrink(),
         },
         child: child,
@@ -4876,7 +5002,6 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   /// The stashes, in place of the conversations, as Customize is.
   Widget _buildStash(StashController stash, {required bool showToggle}) {
-    final header = WindowControls.drawsHeader;
     return StashView(
       key: _stashKey,
       controller: stash,
@@ -4884,21 +5009,15 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       onClose: _closeCustomize,
       onOpenAgent: _openAgent,
       onHotkeySettings: () => unawaited(openSettings(SettingsSection.stash)),
+      showTitleBar: false,
       island: AppColors.conversationSurface,
-      leading: !header && showToggle && !_sidebarAtRight
-          ? _showSidebarButton()
-          : null,
-      // Under the traffic lights, with no sidebar docked at the left.
-      titleBarInset: !header && (showToggle || _sidebarAtRight)
-          ? AppMetrics.trafficLightsWidth + 8
-          : 12.0,
+      leading: null,
+      titleBarInset: 12.0,
     );
   }
 
-  /// Customize, in place of the conversations: its title bar as a chat's,
-  /// the sidebar's toggle by the traffic lights while it is hidden.
+  /// Customize, in place of the conversations, under the window's title bar.
   Widget _buildCustomize(CustomizationStore store, {required bool showToggle}) {
-    final header = WindowControls.drawsHeader;
     // The machine the sidebar is on: a remote host's agents read its own.
     final host = _workspace.sidebarHost;
     final projects = _workspace.sidebarProjectsOn(host);
@@ -4917,13 +5036,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           : projects.firstOrNull,
       kind: _customizeKind,
       onClose: _closeCustomize,
-      leading: !header && showToggle && !_sidebarAtRight
-          ? _showSidebarButton()
-          : null,
-      // Under the traffic lights, with no sidebar docked at the left.
-      titleBarInset: !header && (showToggle || _sidebarAtRight)
-          ? AppMetrics.trafficLightsWidth + 8
-          : 12.0,
+      showTitleBar: false,
+      leading: null,
+      titleBarInset: 12.0,
       onOpenFile: (path) => _openIdeFiles([path], local: host == null),
       island: AppColors.conversationSurface,
     );
@@ -5108,68 +5223,26 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     bool layered = true,
   }) {
     final thread = pane ?? _workspace.current;
-    // Windows keeps the toggle and the pin in its header (see
-    // window_header/), and the terminal, side panel and editor buttons too
-    // while there is one conversation: all that is left for its row is the
-    // session's title, which then sits in the middle of it. Elsewhere the
-    // toggle is in the top left pane, by the traffic lights, and the others
-    // in each pane's title bar (the pin, the window's, in the top right one).
-    final header = WindowControls.drawsHeader;
-    // The sidebar not docked: hidden, or a drawer.
-    final sidebarHidden = showToggle;
-    // At the window's top left, under the traffic lights: not beside the
-    // sidebar docked there, nor the side panel there (which has them).
-    final windowTopLeft =
-        place.topLeft &&
-        (embedded || !_sidePanelAtWindowLeft) &&
-        (sidebarHidden || (_sidebarAtRight && !embedded));
-    // The sidebar's toggle where it comes in from: by the traffic lights
-    // where it is at the left, at the right of the top right pane's title
-    // bar where it is at the right.
-    showToggle = sidebarHidden && windowTopLeft && !_sidebarAtRight;
-    final leading = !header && showToggle ? _showSidebarButton() : null;
-    final trailingToggle =
-        !header &&
-        !embedded &&
-        sidebarHidden &&
-        _sidebarAtRight &&
-        place.topRight;
-    final titleBarInset = !header && windowTopLeft
-        ? AppMetrics.trafficLightsWidth + 8
-        : 12.0;
     if (thread == null) {
       return _EmptyWorkspace(
         tips: _main ? _tips : null,
         narrow: _narrow,
         loading: _workspace.loading,
-        leading: leading,
-        titleBarInset: titleBarInset,
+        leading: null,
+        center: null,
+        titleBarInset: 12.0,
         onOpenFolder: WindowControls.canPickDirectory ? _openFolder : null,
         onOpenRemote: WindowControls.canPickDirectory
             ? _openRemoteProject
             : null,
       );
     }
-    // A pane among others: the window has one row over them all, with the
-    // pin and Open in Editor (see [_panesTitleBar]; Windows' header), and
-    // none over its card.
     final inPane = !embedded && !place.alone;
-    final windowTools = !header && !embedded && place.topRight && !inPane;
-    // Each pane's own buttons are its agent's and its project's, not the
-    // focused agent's. A click on any of them leaves the focus where it is,
-    // as closing another pane does. So under Windows' header too, once
-    // there are panes: the header keeps the pin and Open in Editor, the
-    // others leave it for theirs (see [_toolsInPanes]).
-    final paneTools = !embedded && (!header || !place.alone);
     // The terminal's and the side panel's toggles, on the card's row along
     // its top, under Windows' header as well: in the header only where it
     // has the title in place of that row (see [_titleInHeader]).
     final cardTools = !embedded && !(place.alone && _titleInHeader);
     final terminals = _terminals;
-    // The window's along the top, in the order of the IDE's title bar
-    // ([pin][back]): the pin, then the way to the other layout at the end,
-    // so each is where it was after a switch. The terminal and the side
-    // panel, the IDE's [panel][chat], are the conversation's, on its card.
     final under = _workspace.grid.under(thread);
     // A pane's, before its title on its card: closing it, and those it
     // covers.
@@ -5189,25 +5262,6 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           onTap: () => _workspace.closePane(thread),
         ),
         if (under.isNotEmpty) _coveredButton(thread, under),
-      ],
-    ];
-    final tools = [
-      if (paneTools && !inPane) ...[
-        if (windowTools) ...[
-          const SizedBox(width: 2),
-          PinWindowButton(pinned: _pinned, onChanged: _setPinned),
-          const SizedBox(width: 8),
-        ],
-        OpenInEditorButton(
-          workspace: _workspace,
-          project: thread.project,
-          agent: thread,
-          onOpenIde: _agentWindow ? _showAgentIde : null,
-        ),
-      ],
-      if (trailingToggle && !inPane) ...[
-        const SizedBox(width: 6),
-        _showSidebarButton(),
       ],
     ];
     // The conversation's own, on its card along its top, after its title;
@@ -5283,17 +5337,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                 rearrange: true,
               )
             : null,
-        // Beside the sidebar, the traffic lights are over it, not here.
-        titleBarInset: titleBarInset,
+        // The window's title bar now sits above the whole chat layout (both on
+        // Windows and macOS), so each conversation renders its own card header
+        // directly without an extra 30px strip above the card.
+        titleBarInset: 12.0,
         titleBarEnd: _titleBarEnd,
-        leading: inPane ? null : leading,
-        rowOverCard: !inPane,
+        leading: null,
+        titleBarCenter: null,
+        rowOverCard: false,
         footOnCard: inPane,
-        trailing: tools.isEmpty
-            ? null
-            : KeepPaneFocus(
-                child: Row(mainAxisSize: MainAxisSize.min, children: tools),
-              ),
+        trailing: null,
         cardLeading: closing.isEmpty
             ? null
             : KeepPaneFocus(
@@ -5308,8 +5361,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                 ),
               ),
         cardButtonsAtStart: atStart,
-        // A pane's card is under the window's row (see [_panesTitleBar]).
-        windowTitleBar: place.top && !inPane,
+        windowTitleBar: false,
         titleBar: !(place.alone && _titleInHeader),
         focused: place.alone || identical(thread, _workspace.current),
         // On a card of its own, but in the IDE; of several side by side,
@@ -5385,7 +5437,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       thread,
       chat,
       (other) => _buildChat(
-        showToggle: sidebarHidden,
+        showToggle: showToggle,
         embedded: embedded,
         pane: other,
         place: place,
@@ -5397,16 +5449,6 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (place.alone || embedded) return shown;
     return _paneSidePanel(thread, shown);
   }
-
-  /// Show Sidebar, by where it comes in from (see [ChatLayout]).
-  Widget _showSidebarButton() => SidebarIconButton(
-    icon: _sidebarAtRight
-        ? Codicons.layoutSidebarRightOff
-        : Codicons.layoutSidebarLeftOff,
-    tooltip: context.l10n.windowShowSidebar,
-    command: 'workbench.action.toggleSidebarVisibility',
-    onTap: _toggle,
-  );
 
   /// Whether [thread]'s kept session was talked in elsewhere since it was
   /// read here, and can be read anew now (see [Workspace.reload]).
@@ -5956,6 +5998,7 @@ class _EmptyWorkspace extends StatelessWidget {
     required this.loading,
     required this.titleBarInset,
     this.leading,
+    this.center,
     this.onOpenFolder,
     this.onOpenRemote,
   });
@@ -5963,6 +6006,7 @@ class _EmptyWorkspace extends StatelessWidget {
   final bool loading;
   final double titleBarInset;
   final Widget? leading;
+  final Widget? center;
   final VoidCallback? onOpenFolder;
 
   /// The setup checklist, under the buttons.
@@ -5991,13 +6035,27 @@ class _EmptyWorkspace extends StatelessWidget {
       children: [
         // Its card under the title bar's row, as a conversation's; where
         // Windows' header is that row, at the top.
-        if (leading != null || !WindowControls.drawsHeader)
+        if (leading != null || center != null)
           TitleBarDoubleClick(
             child: SizedBox(
               height: AppMetrics.titleBarHeight,
-              child: Padding(
-                padding: EdgeInsets.only(left: titleBarInset),
-                child: Row(children: [?leading]),
+              child: CustomMultiChildLayout(
+                delegate: _CenteredTitleBarDelegate(
+                  leftInset: titleBarInset,
+                  rightInset: 8,
+                ),
+                children: [
+                  if (leading case final leading?)
+                    LayoutId(
+                      id: _CenteredTitleBarSlot.leading,
+                      child: TitleBarControls(child: leading),
+                    ),
+                  if (center case final center?)
+                    LayoutId(
+                      id: _CenteredTitleBarSlot.center,
+                      child: TitleBarControls(child: center),
+                    ),
+                ],
               ),
             ),
           ),
@@ -6218,4 +6276,70 @@ class _RemoteScreenTopBanner extends StatelessWidget {
       },
     );
   }
+}
+
+enum _CenteredTitleBarSlot { leading, center, trailing }
+
+/// Places [leading] at [leftInset], [trailing] at [rightInset], and centres
+/// [center] across the full bar width — only nudging it inside the free span
+/// between [leading] and [trailing] when the window narrows.
+class _CenteredTitleBarDelegate extends MultiChildLayoutDelegate {
+  _CenteredTitleBarDelegate({
+    required this.leftInset,
+    required this.rightInset,
+  });
+
+  final double leftInset;
+  final double rightInset;
+
+  static const _gap = 8.0;
+
+  @override
+  void performLayout(Size size) {
+    var start = leftInset;
+    if (hasChild(_CenteredTitleBarSlot.leading)) {
+      final leading = layoutChild(
+        _CenteredTitleBarSlot.leading,
+        BoxConstraints.loose(size),
+      );
+      positionChild(
+        _CenteredTitleBarSlot.leading,
+        Offset(leftInset, (size.height - leading.height) / 2),
+      );
+      start += leading.width + _gap;
+    }
+    var end = rightInset;
+    if (hasChild(_CenteredTitleBarSlot.trailing)) {
+      final trailing = layoutChild(
+        _CenteredTitleBarSlot.trailing,
+        BoxConstraints.loose(size),
+      );
+      positionChild(
+        _CenteredTitleBarSlot.trailing,
+        Offset(
+          size.width - rightInset - trailing.width,
+          (size.height - trailing.height) / 2,
+        ),
+      );
+      end += trailing.width + _gap;
+    }
+    if (hasChild(_CenteredTitleBarSlot.center)) {
+      final avail = math.max(0.0, size.width - start - end);
+      final center = layoutChild(
+        _CenteredTitleBarSlot.center,
+        BoxConstraints(maxWidth: avail, maxHeight: size.height),
+      );
+      final maxLeft = math.max(start, size.width - end - center.width);
+      final left = ((size.width - center.width) / 2).clamp(start, maxLeft);
+      positionChild(
+        _CenteredTitleBarSlot.center,
+        Offset(left, (size.height - center.height) / 2),
+      );
+    }
+  }
+
+  @override
+  bool shouldRelayout(_CenteredTitleBarDelegate oldDelegate) =>
+      oldDelegate.leftInset != leftInset ||
+      oldDelegate.rightInset != rightInset;
 }

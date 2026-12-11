@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import '../base/give_way_row.dart';
 import '../base/smooth_scroll.dart';
@@ -24,6 +25,7 @@ import '../icons/project_icon_view.dart';
 import '../ide/ide_button.dart' show IdeButtonColors;
 import '../ide/ide_commands.dart' show ideUsesMacKeys;
 import '../ide/ide_hover.dart';
+import '../ide/ide_modal.dart';
 import '../ide/ide_list.dart';
 import '../ide/ide_speed_search.dart';
 import '../ide/ide_spinning.dart';
@@ -39,6 +41,7 @@ import '../remote/remote_status.dart' show sshErrorText;
 import '../remote/ssh_host.dart' show SshHost, SshHostState, SshHosts;
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/thickness_border.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../update/update_service.dart';
 import '../workspace/chat_drag.dart';
@@ -217,6 +220,7 @@ class Sidebar extends StatefulWidget {
     this.setup,
     this.surface,
     this.atRight = false,
+    this.showTopBar = true,
   });
 
   /// Under it: [AppColors.sidebarSurface] by default; none where the
@@ -226,6 +230,11 @@ class Sidebar extends StatefulWidget {
   /// At the window's right (see ChatLayout): its collapse button at its
   /// left, by the conversations.
   final bool atRight;
+
+  /// Whether to draw the top title bar row with its own collapse button
+  /// (disabled when the workbench draws a single shared top title bar above
+  /// the sidebar and conversations).
+  final bool showTopBar;
 
   /// Over the foot's row: the setup checklist folded ("Setup n/m"), which
   /// shows nothing when the checklist does not fold there.
@@ -1115,7 +1124,8 @@ class _SidebarState extends State<Sidebar>
           children: [
             // The toggle lives in the window's header on Windows (see
             // window_header/), which is where this row would have been.
-            if (!WindowControls.drawsHeader) _buildTopBar(),
+            if (!WindowControls.drawsHeader && widget.showTopBar)
+              _buildTopBar(),
             Padding(
               padding: const EdgeInsets.fromLTRB(
                 8,
@@ -1135,18 +1145,6 @@ class _SidebarState extends State<Sidebar>
                 },
               ),
             ),
-            if (switch (_workspace.sidebarHost) {
-                  final host? when widget.onOpenFolderOn != null =>
-                    () => widget.onOpenFolderOn!(host),
-                  null => widget.onOpenFolder,
-                  _ => null,
-                }
-                case final open?)
-              _NavRow(
-                icon: Codicons.folderOpened,
-                label: context.l10n.sidebarOpenProject,
-                onTap: open,
-              ),
             if (widget.onSearch case final search?)
               _NavRow(
                 icon: Codicons.search,
@@ -1198,26 +1196,47 @@ class _SidebarState extends State<Sidebar>
     );
   }
 
-  /// Under the window's traffic lights; the collapse button on the side
-  /// by the conversations.
+  /// Under the window's traffic lights; aligned with the IDE's sidebar toggle
+  /// right next to the traffic lights on the left (both docked and drawer), or
+  /// tucked to the trailing edge when the sidebar is on the right.
   Widget _buildTopBar() {
     final right = widget.atRight;
     return TitleBarDoubleClick(
       child: SizedBox(
         height: AppMetrics.titleBarHeight,
         child: Row(
-          textDirection: right ? TextDirection.rtl : TextDirection.ltr,
           children: [
-            const Spacer(),
-            SidebarIconButton(
-              icon: right
-                  ? Codicons.layoutSidebarRight
-                  : Codicons.layoutSidebarLeft,
-              tooltip: context.l10n.windowHideSidebar,
-              command: 'workbench.action.toggleSidebarVisibility',
-              onTap: widget.onCollapse,
-            ),
-            const SizedBox(width: 6),
+            if (!right) ...[
+              SizedBox(width: AppMetrics.trafficLightsWidth + 6),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: SidebarIconButton(
+                  icon: Codicons.layoutSidebarLeft,
+                  tooltip: context.l10n.windowHideSidebar,
+                  command: 'workbench.action.toggleSidebarVisibility',
+                  size: 22,
+                  iconSize: 16,
+                  color: IdeActionButton.foreground,
+                  onTap: widget.onCollapse,
+                ),
+              ),
+              const Spacer(),
+            ] else ...[
+              const Spacer(),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: SidebarIconButton(
+                  icon: Codicons.layoutSidebarRight,
+                  tooltip: context.l10n.windowHideSidebar,
+                  command: 'workbench.action.toggleSidebarVisibility',
+                  size: 22,
+                  iconSize: 16,
+                  color: IdeActionButton.foreground,
+                  onTap: widget.onCollapse,
+                ),
+              ),
+              const SizedBox(width: 6),
+            ],
           ],
         ),
       ),
@@ -1636,10 +1655,8 @@ class _SidebarState extends State<Sidebar>
   }
 
   Future<void> _confirmRemoveHost(String host) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      // Black, not the theme's: as upstream's dialogs dim the window.
-      barrierColor: const Color(0x99000000),
+    final confirmed = await showIdeModal<bool>(
+      context,
       builder: (context) {
         final l10n = context.l10n;
         return _ConfirmDialog(
@@ -2922,22 +2939,50 @@ class _SelectionSlideDelegate extends FlowDelegate {
       oldDelegate.offsetOf != offsetOf;
 }
 
-class _NewAgentButton extends StatelessWidget {
+/// Iconify `ci:chat` (Coolicons, 24x24).
+const _newChatIconSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+    '<path fill="none" stroke="currentColor" stroke-linecap="round" '
+    'stroke-linejoin="round" stroke-width="2" '
+    'd="m5.6 19.92l1.524-1.219l.01-.008c.318-.255.479-.383.658-.474'
+    'q.241-.123.508-.178C8.499 18 8.706 18 9.122 18h8.681'
+    'c1.118 0 1.678 0 2.105-.218a2 2 0 0 0 .874-.874'
+    'C21 16.48 21 15.92 21 14.804V7.197c0-1.118 0-1.678-.218-2.105'
+    'a2 2 0 0 0-.875-.874C19.48 4 18.92 4 17.8 4H6.2'
+    'c-1.12 0-1.68 0-2.108.218a2 2 0 0 0-.874.874'
+    'C3 5.52 3 6.08 3 7.2v11.471c0 1.066 0 1.599.218 1.872'
+    'a1 1 0 0 0 .783.377c.35 0 .766-.334 1.599-1"/></svg>';
+
+class _NewAgentButton extends StatefulWidget {
   const _NewAgentButton({required this.onTap});
 
   final VoidCallback onTap;
 
   @override
+  State<_NewAgentButton> createState() => _NewAgentButtonState();
+}
+
+class _NewAgentButtonState extends State<_NewAgentButton> {
+  bool _pressed = false;
+
+  @override
   Widget build(BuildContext context) {
-    // The agent sessions window's New Session button, as a little card on
-    // the window's base (the islands' color and outline), hovered as rows
-    // on a card are (the text's color faintly over it): a theme's widget
-    // or toolbar colors are of no part of the window, and can all but
-    // vanish or stand out of place. Its hover with the keys of New Agent,
-    // which does the same (a folder first, without one).
+    // 4-stop vertical gradient border with a top-only outer hairline backing
+    // the top highlight — leaves the sides and bottom completely untouched.
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final foreground = AppColors.text;
-    final card = AppColors.code;
-    final hover = Color.alphaBlend(AppColors.bubbleHover, card);
+    final rail = AppColors.background;
+    final baseCard = ThicknessBorderDecoration.controlSurface(
+      background: rail,
+      isDark: isDark,
+    );
+    final hoverCard = ThicknessBorderDecoration.controlSurface(
+      background: rail,
+      isDark: isDark,
+      hovered: true,
+    );
+
+    const radius = Islands.controlRadius;
     return IdeHover(
       message: ChatKeys.titleWithKey(
         context.l10n.sidebarNewAgent,
@@ -2947,31 +2992,47 @@ class _NewAgentButton extends StatelessWidget {
       excludeFromSemantics: true,
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) => GestureDetector(
-          onTap: onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            height: 30,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            decoration: BoxDecoration(
-              color: hovered ? hover : card,
-              borderRadius: BorderRadius.circular(Islands.controlRadius),
-              border: Border.all(color: Islands.border),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.add_rounded, size: 16, color: foreground),
-                SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    context.l10n.sidebarNewAgent,
-                    style: TextStyle(color: foreground, fontSize: 12.5),
+        builder: (context, hovered) {
+          final surface = hovered ? hoverCard : baseCard;
+          return GestureDetector(
+            onTap: widget.onTap,
+            onTapDown: (_) => setState(() => _pressed = true),
+            onTapUp: (_) => setState(() => _pressed = false),
+            onTapCancel: () => setState(() => _pressed = false),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              transform: Matrix4.translationValues(0, _pressed ? 0.5 : 0, 0),
+              height: 30,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              decoration: ThicknessBorderDecoration.fromSurface(
+                color: surface,
+                borderRadius: radius,
+                isDark: isDark,
+                emphasized: hovered,
+              ),
+              child: Row(
+                children: [
+                  SvgPicture.string(
+                    _newChatIconSvg,
+                    width: 16,
+                    height: 16,
+                    colorFilter: ColorFilter.mode(
+                      foreground,
+                      BlendMode.srcIn,
+                    ),
                   ),
-                ),
-              ],
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      context.l10n.sidebarNewAgent,
+                      style: TextStyle(color: foreground, fontSize: 12.5),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -4568,6 +4629,8 @@ class SidebarIconButton extends StatelessWidget {
     required this.tooltip,
     required this.onTap,
     this.size = 24,
+    this.iconSize,
+    this.color,
     this.command,
     this.keyContext = ChatKeys.chatLayout,
     this.spinning = false,
@@ -4583,6 +4646,13 @@ class SidebarIconButton extends StatelessWidget {
   final VoidCallback onTap;
   final double size;
 
+  /// Explicit glyph size; defaults to `size * 0.65`.
+  final double? iconSize;
+
+  /// Explicit resting/hover glyph color; defaults to [AppColors.textMuted] /
+  /// [AppColors.text].
+  final Color? color;
+
   /// The command it runs, if a keybinding can run it too: its hover adds
   /// the key, as the keybindings have it now (`Hide sidebar (⌘B)`).
   final String? command;
@@ -4593,14 +4663,31 @@ class SidebarIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final resolvedTooltip = switch (command) {
+      final command? => ChatKeys.titleWithKey(tooltip, command, keyContext),
+      null => tooltip,
+    };
+    // When given an explicit resting color (e.g. title-bar layout toggles),
+    // render IdeActionButton directly so Workspace and Fast IDE share the
+    // exact same button widget, render tree, and pixel placement.
+    if (color != null && !spinning && SvgIcons.assetOf(icon) == null) {
+      return Semantics(
+        label: tooltip,
+        child: IdeActionButton(
+          icon: icon,
+          tooltip: resolvedTooltip,
+          size: size,
+          iconSize: iconSize ?? size * 0.65,
+          color: color,
+          onPressed: onTap,
+        ),
+      );
+    }
     // The workbench hover, as the IDE's action buttons have, titled as
     // upstream's action bar items are (actionViewItems.ts `getTooltip`,
     // `titleAndKb`); the label without the key.
     return IdeHover(
-      message: switch (command) {
-        final command? => ChatKeys.titleWithKey(tooltip, command, keyContext),
-        null => tooltip,
-      },
+      message: resolvedTooltip,
       excludeFromSemantics: true,
       child: Semantics(
         button: true,
@@ -4608,10 +4695,12 @@ class SidebarIconButton extends StatelessWidget {
         child: HoverBuilder(
           cursor: SystemMouseCursors.click,
           builder: (context, hovered) => GestureDetector(
+            behavior: HitTestBehavior.opaque,
             onTap: onTap,
             child: Container(
               width: size,
               height: size,
+              alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: hovered
                     ? themeColors['toolbar.hoverBackground']
@@ -4620,8 +4709,8 @@ class SidebarIconButton extends StatelessWidget {
               ),
               child: switch (AppIcon(
                 icon,
-                size: size * 0.65,
-                color: hovered ? AppColors.text : AppColors.textMuted,
+                size: iconSize ?? size * 0.65,
+                color: color ?? (hovered ? AppColors.text : AppColors.textMuted),
               )) {
                 final icon when spinning => IdeSpinning(icon),
                 final icon => icon,
@@ -4704,60 +4793,27 @@ class _ConfirmDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // As upstream's dialog: a widget's colors, bordered in high contrast.
     final colors = themeColors;
-    return Dialog(
-      backgroundColor: AppColors.surface,
-      shadowColor: colors['widget.shadow'],
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: switch (colors.get('contrastBorder')) {
-          final border? => BorderSide(color: border),
-          null => BorderSide.none,
-        },
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 360),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 16, 14, 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                message,
-                style: TextStyle(
-                  color: colors['editorWidget.foreground'],
-                  fontSize: 13,
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  _DialogButton(
-                    label: context.l10n.commonCancel,
-                    onTap: () => Navigator.pop(context, false),
-                  ),
-                  const SizedBox(width: 8),
-                  _DialogButton(
-                    label: action,
-                    destructive: true,
-                    onTap: () => Navigator.pop(context, true),
-                  ),
-                ],
-              ),
-            ],
-          ),
+    return IdeModal(
+      maxWidth: 380,
+      title: title,
+      actions: [
+        _DialogButton(
+          label: context.l10n.commonCancel,
+          onTap: () => Navigator.pop(context, false),
+        ),
+        _DialogButton(
+          label: action,
+          destructive: true,
+          onTap: () => Navigator.pop(context, true),
+        ),
+      ],
+      child: Text(
+        message,
+        style: TextStyle(
+          color: colors['editorWidget.foreground'],
+          fontSize: 13,
+          height: 1.5,
         ),
       ),
     );

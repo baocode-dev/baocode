@@ -1,0 +1,53 @@
+{
+  "id": "claude-code",
+  "name": "Claude Code",
+  "version": "0.1.0",
+  "description": "接入 Anthropic Claude Code 智能体内核，支持本地与 SSH 远端工作区。",
+  "icon": "terminal",
+  "main": "index.ts",
+  "contributes": {
+    "kernels": ["claude-code"]
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "executable": {
+        "type": "string",
+        "title": "CLI 可执行文件",
+        "default": "claude",
+        "description": "目标主机上的 Claude Code 可执行命令名或绝对路径。"
+      },
+      "appendSystemPrompt": {
+        "type": "boolean",
+        "title": "注入宿主系统提示词",
+        "default": true,
+        "description": "向 Claude Code 追加 BaoCode 宿主协同规范提示词。"
+      },
+      "persist": {
+        "type": "boolean",
+        "title": "持久化会话记录",
+        "default": true,
+        "description": "在目标主机磁盘保留 Claude Code 原始会话文件。"
+      },
+      "interruptTimeoutMs": {
+        "type": "number",
+        "title": "中断超时时间 (ms)",
+        "default": 5000,
+        "description": "发出中断请求后等待 CLI 优雅停止的毫秒数。"
+      },
+      "initializeTimeoutMs": {
+        "type": "number",
+        "title": "握手超时时间 (ms)",
+        "default": 30000,
+        "description": "启动初期等待 Claude Code 控制通道就绪的毫秒数。"
+      }
+    }
+  },
+  "defaultConfig": {
+    "executable": "claude",
+    "appendSystemPrompt": true,
+    "persist": true,
+    "interruptTimeoutMs": 5000,
+    "initializeTimeoutMs": 30000
+  }
+}

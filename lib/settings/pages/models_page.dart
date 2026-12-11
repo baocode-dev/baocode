@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_plugin_host/bao_plugin_host.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -129,6 +130,25 @@ class ModelsSettingsPage extends StatefulWidget {
     return id;
   }
 
+  /// Adds an upstream backed by plugin provider [info]: its id.
+  static Future<String> addPluginUpstream(
+    ModelProviders providers,
+    PluginModelProviderInfo info,
+  ) async {
+    final id = providers.newId(info.label);
+    await providers.save(
+      ModelProvider(
+        id: id,
+        name: info.label,
+        protocol: ProviderProtocol.plugin,
+        pluginProtocol: info.id,
+        baseUrl: info.defaultBaseUrl?.trim() ?? '',
+        disableNonessentialTraffic: true,
+      ),
+    );
+    return id;
+  }
+
   /// The protocol's name, as the list and the detail show it.
   static String protocolName(BuildContext context, ProviderProtocol value) {
     final l10n = context.l10n;
@@ -140,7 +160,25 @@ class ModelsSettingsPage extends StatefulWidget {
       ProviderProtocol.codex => 'ChatGPT (Codex)',
       ProviderProtocol.antigravity => 'Antigravity',
       ProviderProtocol.agy => 'Antigravity ACP',
+      ProviderProtocol.plugin => 'Plugin',
     };
+  }
+
+  /// The protocol label shown for [provider], resolving registered plugin
+  /// labels from [bridge] when [provider] speaks [ProviderProtocol.plugin].
+  static String providerProtocolName(
+    BuildContext context,
+    ModelProvider provider, [
+    ModelPluginBridge? bridge,
+  ]) {
+    if (provider.protocol != ProviderProtocol.plugin) {
+      return protocolName(context, provider.protocol);
+    }
+    final pluginId = provider.pluginProtocol?.trim() ?? '';
+    if (pluginId.isEmpty) {
+      return protocolName(context, ProviderProtocol.plugin);
+    }
+    return bridge?.findProvider(pluginId)?.label ?? 'Plugin ($pluginId)';
   }
 
   @override
@@ -231,6 +269,11 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
       _providers,
       context.l10n.modelsNewProviderName,
     );
+    if (mounted) setState(() => _open = id);
+  }
+
+  Future<void> _addPlugin(PluginModelProviderInfo info) async {
+    final id = await ModelsSettingsPage.addPluginUpstream(_providers, info);
     if (mounted) setState(() => _open = id);
   }
 
@@ -479,9 +522,10 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                   name: provider.name,
                   badge: provider.followsMagpie
                       ? l10n.modelsMagpieBadge
-                      : ModelsSettingsPage.protocolName(
+                      : ModelsSettingsPage.providerProtocolName(
                           context,
-                          provider.protocol,
+                          provider,
+                          _providers.pluginBridge,
                         ),
                   detail: [
                     if (provider.followsMagpie)
@@ -492,6 +536,11 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                       l10n.modelsAccountCount(provider.accounts.length)
                     else if (provider.protocol == ProviderProtocol.agy)
                       AgyRuntime.local.signedInAccount ?? 'ACP'
+                    else if (provider.protocol == ProviderProtocol.plugin)
+                      if (provider.host.isNotEmpty)
+                        provider.host
+                      else
+                        provider.pluginProtocol ?? 'Plugin'
                     else if (provider.host.isEmpty)
                       l10n.modelsProviderNoUrl
                     else
@@ -533,6 +582,19 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                       secondary: true,
                       spinning: _joining,
                       onPressed: _joining ? null : () => unawaited(_join()),
+                    ),
+                  if (_providers.pluginProviders case final plugins
+                      when plugins.isNotEmpty)
+                    SettingsDropdown(
+                      current: 'Add plugin',
+                      semanticLabel: 'Add plugin',
+                      entries: () => [
+                        for (final info in plugins)
+                          IdeMenuAction(
+                            info.label,
+                            onSelected: () => unawaited(_addPlugin(info)),
+                          ),
+                      ],
                     ),
                   IdeButton(
                     label: l10n.modelsAddProvider,
@@ -977,6 +1039,11 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
   bool _importingAccounts = false;
   List<CodexImportResult>? _importResults;
   String? _importError;
+  bool _pluginSigningIn = false;
+  String? _pluginAuthError;
+  bool _refreshingPluginQuota = false;
+  String? _pluginQuotaError;
+  final PluginCancellationToken _pluginDisposeToken = PluginCancellationToken();
 
   ModelProviders get _providers => widget.providers;
   ModelProvider get _provider => widget.provider;
@@ -994,12 +1061,17 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
     if (_provider.protocol.usesAccounts && _provider.accounts.isNotEmpty) {
       unawaited(_refreshQuota());
     }
+    if (_provider.protocol == ProviderProtocol.plugin &&
+        (_providers.pluginProviderInfo(_provider)?.supportsQuota ?? false)) {
+      unawaited(_refreshPluginQuota());
+    }
   }
 
   @override
   void dispose() {
     if (ProjectIconPicker.showsFor(_iconOwner)) ProjectIconPicker.close();
     _login?.cancel();
+    _pluginDisposeToken.cancel('Settings page disposed');
     _closed.complete();
     _search.dispose();
     _drag.dispose();
@@ -1168,6 +1240,63 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
     }
   }
 
+  Future<List<RemoteModel>> _listModelsForProvider(
+    ModelProvider provider,
+    String? key,
+  ) async {
+    if (provider.protocol == ProviderProtocol.plugin &&
+        identical(widget.listModels, listUpstreamModels) &&
+        _providers.pluginBridge != null) {
+      try {
+        return await _providers.listPluginModels(provider.id, apiKey: key);
+      } on PluginHostException catch (error) {
+        throw UpstreamException(error.message);
+      }
+    }
+    return widget.listModels(provider, key);
+  }
+
+  Future<void> _pluginLogin() async {
+    if (_pluginSigningIn) return;
+    setState(() {
+      _pluginSigningIn = true;
+      _pluginAuthError = null;
+    });
+    try {
+      await _providers.authPluginLogin(
+        _provider.id,
+        cancelToken: _pluginDisposeToken,
+      );
+      await _readKey();
+    } on PluginCancelledException {
+      // Cancelled by user or page dispose.
+    } on Object catch (error) {
+      if (mounted) setState(() => _pluginAuthError = '$error');
+    } finally {
+      if (mounted) setState(() => _pluginSigningIn = false);
+    }
+  }
+
+  Future<void> _refreshPluginQuota() async {
+    if (_refreshingPluginQuota) return;
+    setState(() {
+      _refreshingPluginQuota = true;
+      _pluginQuotaError = null;
+    });
+    try {
+      await _providers.getPluginQuota(
+        _provider.id,
+        cancelToken: _pluginDisposeToken,
+      );
+    } on PluginCancelledException {
+      // Page disposed while refreshing.
+    } on Object catch (error) {
+      if (mounted) setState(() => _pluginQuotaError = '$error');
+    } finally {
+      if (mounted) setState(() => _refreshingPluginQuota = false);
+    }
+  }
+
   Future<void> _test() async {
     setState(() {
       _testing = true;
@@ -1175,7 +1304,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
     });
     final l10n = context.l10n;
     try {
-      final models = await widget.listModels(
+      final models = await _listModelsForProvider(
         _provider,
         await _providers.key(_provider.id),
       );
@@ -1202,7 +1331,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
       context,
       provider: _provider,
       key: () => _providers.key(_provider.id),
-      list: widget.listModels,
+      list: _listModelsForProvider,
     );
     if (models != null) await _save(_providerNow.copyWith(models: models));
   }
@@ -1486,7 +1615,10 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
   /// Speaks [protocol] from now on: a new provider's name, left as it was
   /// made, becomes ChatGPT's or Antigravity's when it is that.
   Future<void> _setProtocol(ProviderProtocol protocol) {
-    var provider = _providerNow.copyWith(protocol: protocol);
+    var provider = _providerNow.copyWith(
+      protocol: protocol,
+      pluginProtocol: () => null,
+    );
     if (provider.name == context.l10n.modelsNewProviderName) {
       switch (protocol) {
         case ProviderProtocol.codex:
@@ -1496,6 +1628,23 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
         default:
           break;
       }
+    }
+    return _save(provider);
+  }
+
+  Future<void> _setPluginProtocol(PluginModelProviderInfo info) {
+    final current = _providerNow;
+    var provider = current.copyWith(
+      protocol: ProviderProtocol.plugin,
+      pluginProtocol: () => info.id,
+      baseUrl:
+          current.baseUrl.trim().isEmpty &&
+              (info.defaultBaseUrl?.trim().isNotEmpty ?? false)
+          ? info.defaultBaseUrl!.trim()
+          : null,
+    );
+    if (provider.name == context.l10n.modelsNewProviderName) {
+      provider = provider.copyWith(name: info.label);
     }
     return _save(provider);
   }
@@ -1817,30 +1966,117 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
   List<Widget> _reaching(BuildContext context) {
     final l10n = context.l10n;
     final provider = _provider;
-    final protocol = ModelsSettingsPage.protocolName(
+    final isPlugin = provider.protocol == ProviderProtocol.plugin;
+    final pluginProviders = _providers.pluginProviders;
+    final pluginInfo = _providers.pluginProviderInfo(provider);
+    final currentPluginId = isPlugin ? provider.pluginProtocol?.trim() : null;
+    final hasCurrentPlugin =
+        currentPluginId != null &&
+        currentPluginId.isNotEmpty &&
+        pluginProviders.any((info) => info.id == currentPluginId);
+    final protocol = ModelsSettingsPage.providerProtocolName(
       context,
-      provider.protocol,
+      provider,
+      _providers.pluginBridge,
     );
+    final pluginAuth = isPlugin ? _providers.pluginAuth(provider.id) : null;
+    final pluginQuota = isPlugin ? _providers.pluginQuota(provider.id) : null;
     return [
       SettingsRow(
         label: l10n.modelsProtocol,
         description: provider.protocol == ProviderProtocol.agy
             ? l10n.agyProtocolDescription
+            : isPlugin && pluginInfo == null && currentPluginId != null
+            ? 'Plugin "$currentPluginId" is not currently loaded.'
             : l10n.modelsProtocolDescription,
         trailing: SettingsDropdown(
           current: protocol,
           semanticLabel: l10n.modelsChoiceLabel(l10n.modelsProtocol, protocol),
           entries: () => [
             for (final value in ProviderProtocol.values)
+              if (value != ProviderProtocol.plugin)
+                IdeMenuAction(
+                  ModelsSettingsPage.protocolName(context, value),
+                  enabled: value.selectable || value == provider.protocol,
+                  checked: value == provider.protocol,
+                  onSelected: () => unawaited(_setProtocol(value)),
+                ),
+            if (pluginProviders.isNotEmpty ||
+                (currentPluginId != null && currentPluginId.isNotEmpty))
+              const IdeMenuSeparator(),
+            for (final info in pluginProviders)
               IdeMenuAction(
-                ModelsSettingsPage.protocolName(context, value),
-                enabled: value.selectable || value == provider.protocol,
-                checked: value == provider.protocol,
-                onSelected: () => unawaited(_setProtocol(value)),
+                info.label,
+                checked: isPlugin && currentPluginId == info.id,
+                onSelected: () => unawaited(_setPluginProtocol(info)),
+              ),
+            if (currentPluginId != null &&
+                currentPluginId.isNotEmpty &&
+                !hasCurrentPlugin)
+              IdeMenuAction(
+                'Plugin ($currentPluginId)',
+                enabled: false,
+                checked: true,
+                onSelected: () {},
               ),
           ],
         ),
       ),
+      if (isPlugin && (pluginInfo?.supportsAuth ?? false))
+        SettingsRow(
+          label: l10n.modelsAuth,
+          description: switch (pluginAuth) {
+            final auth? => [
+              auth.email ?? auth.accountId,
+              if (auth.plan case final plan? when plan.isNotEmpty) plan,
+            ].join(' · '),
+            null =>
+              pluginInfo?.authKind != null
+                  ? 'Authenticate via ${pluginInfo!.label} (${pluginInfo.authKind}).'
+                  : 'Authenticate via ${pluginInfo!.label}.',
+          },
+          below: [
+            if (_pluginAuthError case final error?)
+              SelectableText(
+                l10n.modelsAccountSignInFailed(error),
+                style: SettingsText.description.copyWith(
+                  color: themeColors['errorForeground'],
+                ),
+              ),
+          ],
+          trailing: IdeButton(
+            label: _pluginSigningIn
+                ? l10n.modelsAccountSigningIn
+                : l10n.modelsAddAccount,
+            icon: Codicons.signIn,
+            secondary: true,
+            spinning: _pluginSigningIn,
+            onPressed: _pluginSigningIn ? null : () => unawaited(_pluginLogin()),
+          ),
+        ),
+      if (isPlugin && (pluginInfo?.supportsQuota ?? false))
+        SettingsRow(
+          label: l10n.modelsRefreshQuota,
+          description: _formatPluginQuota(pluginQuota),
+          below: [
+            if (_pluginQuotaError case final error?)
+              SelectableText(
+                error,
+                style: SettingsText.description.copyWith(
+                  color: themeColors['errorForeground'],
+                ),
+              ),
+          ],
+          trailing: IdeButton(
+            label: l10n.modelsRefreshQuota,
+            icon: Codicons.refresh,
+            secondary: true,
+            spinning: _refreshingPluginQuota,
+            onPressed: _refreshingPluginQuota
+                ? null
+                : () => unawaited(_refreshPluginQuota()),
+          ),
+        ),
       if (!provider.protocol.usesAccounts &&
           provider.protocol != ProviderProtocol.agy) ...[
         SettingsRow(
@@ -1848,6 +2084,10 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           description: switch (provider.protocol) {
             ProviderProtocol.gemini => l10n.modelsBaseUrlGeminiHint,
             ProviderProtocol.anthropic => l10n.modelsBaseUrlAnthropicHint,
+            ProviderProtocol.plugin =>
+              pluginInfo != null
+                  ? 'Optional base URL for ${pluginInfo.label}.'
+                  : l10n.modelsBaseUrlOpenAIHint,
             _ => l10n.modelsBaseUrlOpenAIHint,
           },
           trailing: _Field(
@@ -1857,6 +2097,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
               ProviderProtocol.gemini =>
                 'https://generativelanguage.googleapis.com/v1beta',
               ProviderProtocol.anthropic => 'https://api.anthropic.com',
+              ProviderProtocol.plugin => pluginInfo?.defaultBaseUrl ?? '',
               _ => 'https://api.openai.com/v1',
             },
             onCommit: (url) =>
@@ -1897,7 +2138,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
                 )
               : const SizedBox(width: _Field.width, height: 26),
         ),
-        ..._customUrls(context),
+        if (!isPlugin) ..._customUrls(context),
       ],
       if (provider.protocol != ProviderProtocol.agy)
         SettingsRow(
@@ -1925,6 +2166,19 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           ),
         ),
     ];
+  }
+
+  static String _formatPluginQuota(PluginQuotaInfo? quota) {
+    if (quota == null) return '—';
+    final parts = <String>[
+      if (quota.plan case final plan? when plan.isNotEmpty) plan,
+      if (quota.credits case final credits? when credits.isNotEmpty)
+        'credits $credits',
+      for (final window in quota.windows)
+        '${window.label ?? 'quota'}: ${window.remainingPercent.round()}% left',
+      if (quota.limitReached) 'limit reached',
+    ];
+    return parts.isEmpty ? '—' : parts.join(' · ');
   }
 
   /// magpie's gateway: whether it runs, where, and its models got again.

@@ -11,6 +11,7 @@ import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
 import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/ide/ide_command_center.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/ide/ide_commands.dart' show ideUsesMacKeys;
 import 'package:baocode/ide/ide_list.dart';
@@ -414,7 +415,12 @@ void main() {
       expect(inSidebar(find.text(label)), findsOneWidget);
     }
 
-    await tester.tap(inSidebar(find.text('Search')));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(IdeCommandCenter),
+        matching: find.text('Search'),
+      ),
+    );
     await tester.pumpAndSettle();
     final palette = find.byType(SearchPalette);
     Finder inPalette(Finder finder) =>
@@ -981,7 +987,7 @@ void main() {
   testWidgets('its icon buttons have the workbench hover, with the key that '
       'does the same', (tester) async {
     await pumpApp(tester);
-    final button = inSidebar(find.bySemanticsLabel('Hide sidebar'));
+    final button = find.bySemanticsLabel('Hide sidebar');
     expect(button, findsOneWidget);
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     addTearDown(mouse.removePointer);

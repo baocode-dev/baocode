@@ -10,6 +10,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:bao_editor/monaco/flutter/wheel_glide.dart';
+import 'package:baocode/base/smooth_scroll.dart' show BaoScrollBehavior;
 import 'package:baocode/ide/terminal/terminal_render_adapter.dart';
 import 'package:baocode/ide/terminal/terminal_render_theme.dart';
 import 'package:baocode/ide/terminal/terminal_renderer.dart';
@@ -209,6 +211,7 @@ void main() {
   group('wheel', () {
     late _Terminal t;
     late ScrollController list;
+    late TerminalRenderController renderController;
 
     Future<void> pumpInList(WidgetTester tester) async {
       t = _Terminal(cols: 10, rows: 10);
@@ -216,18 +219,29 @@ void main() {
       for (var i = 0; i < 30; i++) {
         t.write('line $i\r\n');
       }
+      renderController = TerminalRenderController();
+      addTearDown(renderController.dispose);
       list = ScrollController(initialScrollOffset: 100);
       addTearDown(list.dispose);
       await tester.pumpWidget(
         Directionality(
           textDirection: TextDirection.ltr,
-          child: ListView(
-            controller: list,
-            children: [
-              const SizedBox(height: 300),
-              SizedBox(height: 100, child: TerminalWidget(source: t.source)),
-              const SizedBox(height: 1000),
-            ],
+          child: ScrollConfiguration(
+            behavior: const BaoScrollBehavior(),
+            child: ListView(
+              controller: list,
+              children: [
+                const SizedBox(height: 300),
+                SizedBox(
+                  height: 100,
+                  child: TerminalWidget(
+                    source: t.source,
+                    controller: renderController,
+                  ),
+                ),
+                const SizedBox(height: 1000),
+              ],
+            ),
           ),
         ),
       );
@@ -247,16 +261,41 @@ void main() {
       );
       await tester.pump();
       expect(buffer.ydisp, 18);
+      expect(renderController.scrollPixelOffset, 0);
       expect(list.offset, 100);
-      // Fractions of a line add up.
-      await tester.sendEventToBinding(
-        pointer.scroll(const Offset(0, -4), timeStamp: _tick()),
-      );
-      expect(buffer.ydisp, 18);
+      // Fractions of a line scroll immediately via sub-line pixel offset.
       await tester.sendEventToBinding(
         pointer.scroll(const Offset(0, -4), timeStamp: _tick()),
       );
       expect(buffer.ydisp, 17);
+      expect(renderController.scrollPixelOffset, 6);
+      await tester.sendEventToBinding(
+        pointer.scroll(const Offset(0, -4), timeStamp: _tick()),
+      );
+      expect(buffer.ydisp, 17);
+      expect(renderController.scrollPixelOffset, 2);
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('glides discrete mouse wheel notches smoothly', (tester) async {
+      await pumpInList(tester);
+      final buffer = t.terminal.buffer;
+      expect(buffer.ydisp, 21);
+      final pointer = TestPointer(1, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(pointer.hover(over));
+      await tester.sendEventToBinding(
+        pointer.scroll(const Offset(0, -40), timeStamp: _newGesture()),
+      );
+      // A notch (>= 32px) starts a glide rather than jumping all 40px at once.
+      expect(buffer.ydisp, 21);
+      await tester.pump(const Duration(milliseconds: 17));
+      final midTop =
+          buffer.ydisp * 10.0 + renderController.scrollPixelOffset;
+      expect(midTop, lessThan(210));
+      expect(midTop, greaterThan(170));
+      await tester.pump(WheelGlide.duration);
+      expect(buffer.ydisp, 17);
+      expect(renderController.scrollPixelOffset, 0);
       await tester.pumpAndSettle();
     });
 
@@ -268,7 +307,10 @@ void main() {
       await tester.sendEventToBinding(
         pointer.scroll(const Offset(0, -500), timeStamp: _newGesture()),
       );
+      await tester.pump();
+      await tester.pump(WheelGlide.duration);
       expect(buffer.ydisp, 0);
+      expect(renderController.scrollPixelOffset, 0);
       // The same gesture goes on past the top: the list stays.
       await tester.sendEventToBinding(
         pointer.scroll(const Offset(0, -40), timeStamp: _tick()),
@@ -359,6 +401,171 @@ void main() {
       expect(list.offset, 100);
       await tester.pumpAndSettle();
     });
+
+    testWidgets(
+      'flings after a fast trackpad flick and stops on pointer down',
+      (tester) async {
+        await pumpInList(tester);
+        final buffer = t.terminal.buffer;
+        final pointer = TestPointer(3, PointerDeviceKind.trackpad);
+        var time = _newGesture();
+        await tester.sendEventToBinding(
+          pointer.panZoomStart(over, timeStamp: time),
+        );
+        for (var i = 1; i <= 4; i++) {
+          time += const Duration(milliseconds: 16);
+          await tester.sendEventToBinding(
+            pointer.panZoomUpdate(
+              over,
+              pan: Offset(0, i * 12.0),
+              timeStamp: time,
+            ),
+          );
+        }
+        time += const Duration(milliseconds: 16);
+        await tester.sendEventToBinding(pointer.panZoomEnd(timeStamp: time));
+        final atLift =
+            buffer.ydisp * 10.0 + renderController.scrollPixelOffset;
+        expect(atLift, closeTo(210 - 48, 0.1));
+
+        // Momentum carries scrolling further after fingers lift.
+        await tester.pump(const Duration(milliseconds: 16));
+        await tester.pump(const Duration(milliseconds: 32));
+        final duringFling =
+            buffer.ydisp * 10.0 + renderController.scrollPixelOffset;
+        expect(duringFling, lessThan(atLift));
+
+        // Tapping the terminal stops the fling immediately.
+        await tester.tapAt(over);
+        final afterTap =
+            buffer.ydisp * 10.0 + renderController.scrollPixelOffset;
+        await tester.pump(const Duration(milliseconds: 100));
+        final later =
+            buffer.ydisp * 10.0 + renderController.scrollPixelOffset;
+        expect(later, afterTap);
+        await tester.pumpAndSettle();
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    );
+
+    testWidgets(
+      'does not fling when capturesWheel is true (alt screen / mouse mode)',
+      (tester) async {
+        final t = _Terminal(cols: 10, rows: 10);
+        addTearDown(t.dispose);
+        for (var i = 0; i < 30; i++) {
+          t.write('line $i\r\n');
+        }
+        final updates = <double>[];
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: ScrollConfiguration(
+              behavior: const BaoScrollBehavior(),
+              child: Center(
+                child: SizedBox(
+                  width: 110,
+                  height: 100,
+                  child: TerminalWidget(
+                    source: t.source,
+                    capturesWheel: () => true,
+                    onPanZoomUpdate: (event, _) {
+                      updates.add(event.localPanDelta.dy);
+                      return 0;
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        final center = tester.getCenter(find.byType(TerminalWidget));
+        final pointer = TestPointer(4, PointerDeviceKind.trackpad);
+        var time = _newGesture();
+        await tester.sendEventToBinding(
+          pointer.panZoomStart(center, timeStamp: time),
+        );
+        for (var i = 1; i <= 4; i++) {
+          time += const Duration(milliseconds: 16);
+          await tester.sendEventToBinding(
+            pointer.panZoomUpdate(
+              center,
+              pan: Offset(0, i * 15.0),
+              timeStamp: time,
+            ),
+          );
+        }
+        time += const Duration(milliseconds: 16);
+        await tester.sendEventToBinding(pointer.panZoomEnd(timeStamp: time));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(updates.length, 4);
+        expect(t.terminal.buffer.ydisp, 21);
+        await tester.pumpAndSettle();
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    );
+  });
+
+  testWidgets('paints sub-line scroll offset clipped to the grid', (
+    tester,
+  ) async {
+    final t = _Terminal(cols: 10, rows: 4);
+    addTearDown(t.dispose);
+    // 6 lines: lines 0..5 -> ybase = 2, initially showing lines 2..5.
+    t.write('AAAAAAAAAA\r\nBBBBBBBBBB\r\nCCCCCCCCCC\r\nDDDDDDDDDD\r\nEEEEEEEEEE\r\nFFFFFFFFFF');
+    final controller = TerminalRenderController();
+    addTearDown(controller.dispose);
+    final boundary = GlobalKey();
+    await tester.pumpWidget(
+      Center(
+        child: RepaintBoundary(
+          key: boundary,
+          child: SizedBox(
+            width: 110,
+            height: 56,
+            child: TerminalWidget(
+              source: t.source,
+              controller: controller,
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              alignBottom: false,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    // Scroll up 4px from bottom (scrollTop: 20 -> 16, ydisp: 2 -> 1, subOffset: 6).
+    final pointer = TestPointer(5, PointerDeviceKind.trackpad);
+    final center = tester.getCenter(find.byType(TerminalWidget));
+    await tester.sendEventToBinding(pointer.panZoomStart(center));
+    await tester.sendEventToBinding(
+      pointer.panZoomUpdate(center, pan: const Offset(0, 4)),
+    );
+    await tester.sendEventToBinding(pointer.panZoomEnd());
+    await tester.pump();
+
+    expect(t.terminal.buffer.ydisp, 1);
+    expect(controller.scrollPixelOffset, 6);
+    // Hit-testing accounts for the 6px sub-line offset:
+    // dy = 2 is inside row 0 (ydisp=1, visible y=0..4),
+    // dy = 5 is inside row 1 (ydisp+1=2, visible y=4..14).
+    expect(controller.getCoords(const Offset(5, 2)), (col: 1, row: 1));
+    expect(controller.getCoords(const Offset(5, 5)), (col: 1, row: 2));
+    // dy = 38 is inside the partially revealed 5th row (row index 4 -> ydisp+4=5).
+    expect(controller.getMouseReportCoords(const Offset(5, 38))?.row, 4);
+
+    // Top padding (y=0..7) must remain clean background (clipped at gridTop=8).
+    final data = await _capture(tester, boundary);
+    for (var y = 0; y < 8; y++) {
+      expect(_pixel(data, 110, 5, y), _bg, reason: 'top padding y=$y');
+    }
+    // Bottom padding (y=48..55) must remain clean background (clipped at gridBottom=48).
+    for (var y = 48; y < 56; y++) {
+      expect(_pixel(data, 110, 5, y), _bg, reason: 'bottom padding y=$y');
+    }
+    // Row 4 (partially revealed at y=44..47) is drawn inside the grid.
+    expect(_pixel(data, 110, 5, 46), _fg);
+    await tester.pumpAndSettle();
   });
 
   testWidgets('scrolls with the scrollbar', (tester) async {
@@ -386,9 +593,10 @@ void main() {
     // A click on the track centers the slider there.
     expect(buffer.ydisp, 0);
     // Then drags it: 34 pixels of the 68 it moves in are 105 of the 210
-    // pixels there are to scroll, 10.5 lines.
+    // pixels there are to scroll, 10.5 lines (row 10 + 5px sub-line offset).
     await gesture.moveBy(const Offset(0, 34));
-    expect(buffer.ydisp, 11);
+    expect(buffer.ydisp, 10);
+    expect(controller.scrollPixelOffset, 5);
     await gesture.up();
     await tester.pumpAndSettle();
   });

@@ -442,16 +442,16 @@ final List<KeybindingEntry> chatExtraKeybindings = [
       when: _window,
     ),
   // Search: over Go to File and Show All Commands in the chat layout (the
-  // IDE keeps them), ⇧⌘P the one shown.
+  // IDE keeps them), ⌘P / Ctrl+P the one shown (matching the IDE).
   const KeybindingEntry(
-    key: 'ctrl+p',
-    mac: 'cmd+p',
+    key: 'ctrl+shift+p',
+    mac: 'shift+cmd+p',
     command: ChatCommandIds.search,
     when: _window,
   ),
   const KeybindingEntry(
-    key: 'ctrl+shift+p',
-    mac: 'shift+cmd+p',
+    key: 'ctrl+p',
+    mac: 'cmd+p',
     command: ChatCommandIds.search,
     when: _window,
   ),

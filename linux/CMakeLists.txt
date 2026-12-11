@@ -133,3 +133,21 @@ if(NOT CMAKE_BUILD_TYPE MATCHES "Debug")
   install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endif()
+
+# Embed built-in plugins and the Bun plugin host SDK under data/.
+install(CODE "
+  file(REMOVE_RECURSE \"${INSTALL_BUNDLE_DATA_DIR}/plugin-sdk\")
+  file(REMOVE_RECURSE \"${INSTALL_BUNDLE_DATA_DIR}/plugins\")
+  " COMPONENT Runtime)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../packages/bao_plugin_host/sdk/"
+  DESTINATION "${INSTALL_BUNDLE_DATA_DIR}/plugin-sdk"
+  COMPONENT Runtime
+  PATTERN "*.test.ts" EXCLUDE
+  PATTERN "tsconfig.json" EXCLUDE
+  PATTERN "node_modules" EXCLUDE)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/"
+  DESTINATION "${INSTALL_BUNDLE_DATA_DIR}/plugins"
+  COMPONENT Runtime
+  PATTERN "*.test.ts" EXCLUDE
+  PATTERN "tsconfig.json" EXCLUDE
+  PATTERN "node_modules" EXCLUDE)

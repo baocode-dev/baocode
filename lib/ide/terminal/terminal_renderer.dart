@@ -252,7 +252,7 @@ class TerminalRenderer {
     final store = _store;
     store.add(
       source.onRender((e) {
-        markRowsDirty(e.start, e.end);
+        markRowsDirty(e.start, e.end >= _rows - 1 ? _rows : e.end);
       }),
     );
     store.add(source.onScroll((_) => _refreshAll()));
@@ -374,6 +374,28 @@ class TerminalRenderer {
     _requestPaint();
   }
 
+  double _scrollPixelOffset = 0;
+
+  /// Sub-line vertical scroll offset within the top viewport row, in logical
+  /// pixels (`[0, cellHeight)`). Ignored on the alternate screen.
+  double get scrollPixelOffset => _scrollPixelOffset;
+  set scrollPixelOffset(double value) {
+    final next = value > 0 && !source.isAlternateBuffer ? value : 0.0;
+    if (next == _scrollPixelOffset) return;
+    _scrollPixelOffset = next;
+    _requestPaint();
+  }
+
+  /// Device-pixel-snapped [scrollPixelOffset] actually painted this frame.
+  double get effectiveScrollPixelOffset =>
+      _snappedScrollPixelOffset(dimensions);
+
+  double _snappedScrollPixelOffset(TerminalRenderDimensions dims) {
+    if (_scrollPixelOffset <= 0 || source.isAlternateBuffer) return 0;
+    final dpr = dims.devicePixelRatio;
+    return (_scrollPixelOffset * dpr).roundToDouble() / dpr;
+  }
+
   /// Shows the cursor and restarts its blinking, as on input (upstream
   /// `handleCursorMove`, and the mouse down that restarts it).
   void restartCursorBlink() => _cursorBlink?.restartBlinkAnimation();
@@ -462,14 +484,16 @@ class TerminalRenderer {
 
   void _resize(int cols, int rows) {
     // Pictures in use are in the cache, which disposes of them.
+    // Keep one extra slot below the viewport for sub-line smooth scrolling.
+    final slots = rows + 1;
     _cols = cols;
     _rows = rows;
-    _models = List<_RowModel?>.filled(rows, null);
-    _pictures = List<_RowPictures?>.filled(rows, null);
-    _dirty = Uint8List(rows)..fillRange(0, rows, 1);
+    _models = List<_RowModel?>.filled(slots, null);
+    _pictures = List<_RowPictures?>.filled(slots, null);
+    _dirty = Uint8List(slots)..fillRange(0, slots, 1);
     _rowHasBlink
       ..clear()
-      ..addAll(List<bool>.filled(rows, false));
+      ..addAll(List<bool>.filled(slots, false));
     _rowHasBlinkCount = 0;
   }
 
@@ -478,8 +502,9 @@ class TerminalRenderer {
       pictures.dispose();
     }
     _cache.clear();
-    _pictures = List<_RowPictures?>.filled(_rows, null);
-    _models = List<_RowModel?>.filled(_rows, null);
+    final slots = _rows > 0 ? _rows + 1 : 0;
+    _pictures = List<_RowPictures?>.filled(slots, null);
+    _models = List<_RowModel?>.filled(slots, null);
     _dirty.fillRange(0, _dirty.length, 1);
   }
 
@@ -1636,7 +1661,11 @@ class TerminalRenderer {
     _rescaleOverlappingGlyphs = options.rescaleOverlappingGlyphs;
     final decorations = source.decorationService;
     _hasDecorations = decorations != null && decorations.decorations.isNotEmpty;
-    for (var y = math.max(firstVisible, 0); y <= lastVisible && y < rows; y++) {
+    for (
+      var y = math.max(firstVisible, 0);
+      y <= lastVisible && y < _models.length;
+      y++
+    ) {
       if (_dirty[y] == 0) continue;
       _dirty[y] = 0;
       final previous = _models[y];
@@ -1667,17 +1696,31 @@ class TerminalRenderer {
     final cellHeight = dims.cellHeight;
     final clip = canvas.getLocalClipBounds();
     final rows = source.rows;
-    final first = ((clip.top - origin.dy) / cellHeight).floor();
-    final last = ((clip.bottom - origin.dy) / cellHeight).ceil() - 1;
+    final subOffset = _snappedScrollPixelOffset(dims);
+    final gridTop = origin.dy;
+    final gridBottom = origin.dy + rows * cellHeight;
+    final paintOriginY = gridTop - subOffset;
+    final visibleTop = subOffset > 0 ? math.max(clip.top, gridTop) : clip.top;
+    final visibleBottom = subOffset > 0
+        ? math.min(clip.bottom, gridBottom)
+        : clip.bottom;
+    final first = ((visibleTop - paintOriginY) / cellHeight).floor();
+    final last = ((visibleBottom - paintOriginY) / cellHeight).ceil() - 1;
+    final maxRow = subOffset > 0 ? rows : rows - 1;
     final firstVisible = math.max(first, 0);
-    final lastVisible = math.min(last, rows - 1);
+    final lastVisible = math.min(last, maxRow);
     _debugModelRows?.clear();
     _debugPictureRows?.clear();
     _update(firstVisible, lastVisible);
     debugPaints++;
 
     canvas.save();
-    canvas.translate(origin.dx, origin.dy);
+    if (subOffset > 0) {
+      canvas.clipRect(
+        ui.Rect.fromLTRB(clip.left, gridTop, clip.right, gridBottom),
+      );
+    }
+    canvas.translate(origin.dx, paintOriginY);
     for (var y = firstVisible; y <= lastVisible && y < _pictures.length; y++) {
       final picture = _pictures[y]?.background;
       if (picture == null) continue;
@@ -1694,8 +1737,8 @@ class TerminalRenderer {
       canvas.drawPicture(picture);
       canvas.restore();
     }
-    _paintCursor(canvas, dims);
-    _paintLinkUnderline(canvas, dims);
+    _paintCursor(canvas, dims, subOffset: subOffset);
+    _paintLinkUnderline(canvas, dims, subOffset: subOffset);
     canvas.restore();
   }
 
@@ -1704,12 +1747,16 @@ class TerminalRenderer {
   ui.Rect? get cursorRect {
     final buffer = source.buffer;
     final y = buffer.ybase + buffer.y - buffer.ydisp;
-    if (y < 0 || y >= source.rows) return null;
     final dims = dimensions;
+    final subOffset = _snappedScrollPixelOffset(dims);
+    final top = y * dims.cellHeight - subOffset;
+    if (top + dims.cellHeight <= 0 || top >= source.rows * dims.cellHeight) {
+      return null;
+    }
     final x = math.min(buffer.x, source.cols - 1);
     return ui.Rect.fromLTWH(
       x * dims.cellWidth,
-      y * dims.cellHeight,
+      top,
       dims.cellWidth,
       dims.cellHeight,
     );
@@ -1717,13 +1764,18 @@ class TerminalRenderer {
 
   /// Upstream RectangleRenderer's `updateCursor`: the cursor styles other
   /// than the block, which the row models draw.
-  void _paintCursor(ui.Canvas canvas, TerminalRenderDimensions dims) {
+  void _paintCursor(
+    ui.Canvas canvas,
+    TerminalRenderDimensions dims, {
+    double subOffset = 0,
+  }) {
     if (!_cursorVisible) return;
     final style = _cursorStyleNow;
     if (style == null || style == 'block' || style == 'none') return;
     final buffer = source.buffer;
     final y = _cursorRow - buffer.ydisp;
-    if (y < 0 || y >= source.rows) return;
+    final maxRow = subOffset > 0 ? source.rows : source.rows - 1;
+    if (y < 0 || y > maxRow) return;
     final line = buffer.lines.get(_cursorRow);
     final rawWidth = line?.getWidth(_cursorX) ?? 1;
     final width = rawWidth == 0 ? 1 : rawWidth;
@@ -1767,7 +1819,11 @@ class TerminalRenderer {
   }
 
   /// Upstream LinkRenderLayer: a line at the bottom of the link's cells.
-  void _paintLinkUnderline(ui.Canvas canvas, TerminalRenderDimensions dims) {
+  void _paintLinkUnderline(
+    ui.Canvas canvas,
+    TerminalRenderDimensions dims, {
+    double subOffset = 0,
+  }) {
     final e = _linkUnderline;
     if (e == null) return;
     final int argb;
@@ -1780,8 +1836,9 @@ class TerminalRenderer {
     }
     final paint = _paint..color = ui.Color(argb);
     final dpr = dims.devicePixelRatio;
+    final maxRow = subOffset > 0 ? source.rows : source.rows - 1;
     void fill(int x, int y, int width) {
-      if (y < 0 || y >= source.rows || width <= 0) return;
+      if (y < 0 || y > maxRow || width <= 0) return;
       final top = ((y + 1) * dims.deviceCellHeight - dpr - 1) / dpr;
       canvas.drawRect(
         ui.Rect.fromLTWH(x * dims.cellWidth, top, width * dims.cellWidth, 1),
