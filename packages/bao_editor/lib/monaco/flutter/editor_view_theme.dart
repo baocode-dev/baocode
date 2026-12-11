@@ -46,6 +46,7 @@ class EditorViewTheme {
     this.minimapFindMatchHighlight = const Color(0xffd18616),
     this.overflowBackground = const Color(0xff297aa0),
     this.overflowForeground = const Color(0xffffffff),
+    this.rangeHighlightBackground = const Color(0x14ffffff),
   });
 
   /// The view colors a workbench theme gives ([color] looks a color id up:
@@ -167,6 +168,10 @@ class EditorViewTheme {
           color('button.foreground') ??
           color('editor.foreground') ??
           d.overflowForeground,
+      rangeHighlightBackground: c(
+        'editor.rangeHighlightBackground',
+        d.rangeHighlightBackground,
+      ),
     );
   }
 
@@ -232,6 +237,9 @@ class EditorViewTheme {
   final Color overflowBackground;
   final Color overflowForeground;
 
+  /// Background of revealed/highlighted lines (`editor.rangeHighlightBackground`).
+  final Color rangeHighlightBackground;
+
   @override
   bool operator ==(Object other) =>
       other is EditorViewTheme &&
@@ -275,7 +283,8 @@ class EditorViewTheme {
       other.minimapSelectionHighlight == minimapSelectionHighlight &&
       other.minimapFindMatchHighlight == minimapFindMatchHighlight &&
       other.overflowBackground == overflowBackground &&
-      other.overflowForeground == overflowForeground;
+      other.overflowForeground == overflowForeground &&
+      other.rangeHighlightBackground == rangeHighlightBackground;
 
   @override
   int get hashCode => Object.hashAll([
@@ -317,5 +326,6 @@ class EditorViewTheme {
     minimapFindMatchHighlight,
     overflowBackground,
     overflowForeground,
+    rangeHighlightBackground,
   ]);
 }

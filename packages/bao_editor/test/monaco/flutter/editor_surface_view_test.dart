@@ -1296,4 +1296,73 @@ void main() {
     expect(slider.size, ScrollbarSlider.minimumSliderSize);
     expect(slider.position, closeTo(80, 1e-9));
   });
+
+  test('revealPulseIntensity breathes and settles highlighted', () {
+    expect(revealPulseIntensity(0), 0);
+    expect(revealPulseIntensity(1 / 3), closeTo(1.0, 1e-6));
+    expect(revealPulseIntensity(2 / 3), closeTo(0.0, 1e-6));
+    expect(revealPulseIntensity(1), 1);
+  });
+
+  testWidgets(
+    'revealRange with animate and pulse smoothly glides and plays breathing border',
+    (tester) async {
+      final controller = _controller(
+        List.generate(200, (i) => 'line ${i + 1}').join('\n'),
+      );
+      controller.select(0, 0);
+      await _mount(tester, controller);
+      final view =
+          tester.state(find.byType(EditorSurface)) as EditorSurfaceView;
+      final area = view.textArea!;
+      final lineHeight = view.lineHeight;
+      final snapshot = controller.document.snapshot;
+      // Target lines 77..79 (one-based).
+      final start = snapshot.lineStarts[76];
+      final end = snapshot.contentEnds[78];
+
+      view.revealRange(start, end, center: true, animate: true, pulse: true);
+      await tester.pump();
+      expect(view.revealPulseLines, (first: 77, last: 79));
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is CustomPaint && w.painter is EditorRevealPulsePainter,
+        ),
+        findsOneWidget,
+      );
+
+      // Mid-scroll: moved away from top (0) but not yet fully settled.
+      await tester.pump(const Duration(milliseconds: 80));
+      final midScroll = view.scrollOffset.dy;
+      expect(midScroll, greaterThan(0));
+
+      // After scroll finishes (~420ms), target range is centered and still pulsing.
+      await tester.pump(const Duration(milliseconds: 500));
+      final settledScroll = view.scrollOffset.dy;
+      expect(settledScroll, greaterThan(midScroll));
+      final firstTop = view.caretRectAt(start)!.top;
+      final rangeHeight = 3 * lineHeight;
+      expect(
+        firstTop,
+        closeTo(area.top + (area.height - rangeHeight) / 2, 1.5),
+      );
+      expect(view.revealPulseLines, (first: 77, last: 79));
+
+      // After breathing finishes, the highlight stays settled until user interaction.
+      await tester.pumpAndSettle();
+      expect(view.revealPulseLines, (first: 77, last: 79));
+
+      // Clicking or editing immediately dismisses the highlight.
+      await tester.tapAt(tester.getCenter(find.byType(EditorSurface)));
+      await tester.pump();
+      expect(view.revealPulseLines, isNull);
+
+      view.revealRange(start, end, center: true, animate: false, pulse: true);
+      await tester.pump();
+      expect(view.revealPulseLines, (first: 77, last: 79));
+      controller.type('x');
+      await tester.pump();
+      expect(view.revealPulseLines, isNull);
+    },
+  );
 }

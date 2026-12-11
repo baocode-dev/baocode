@@ -145,6 +145,9 @@ class WorkspaceBinding {
           _editors.openLocation(
             location,
             select: true,
+            center: true,
+            animate: true,
+            pulse: true,
             record: false,
             afterReveal: _editors.focus,
           ),
