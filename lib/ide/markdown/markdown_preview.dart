@@ -34,7 +34,6 @@ import '../../platform/app_platform.dart';
 import '../ide_find_widget.dart';
 import 'markdown_find.dart';
 import 'markdown_format_bar.dart';
-import 'markdown_front_matter.dart';
 import 'markdown_links.dart';
 import 'markdown_model_source.dart';
 import 'markdown_paste.dart';
@@ -67,6 +66,7 @@ class IdeMarkdownPreview extends StatefulWidget {
     this.onReveal,
     this.background,
     this.padding,
+    this.showFormatBar = true,
   });
 
   final String path;
@@ -114,6 +114,9 @@ class IdeMarkdownPreview extends StatefulWidget {
   /// customization's, under its title); as wide as a page reads, in the
   /// middle of a wide one, when null.
   final EdgeInsets? padding;
+
+  /// Whether selecting text shows the floating format / polish bar.
+  final bool showFormatBar;
 
   @override
   State<IdeMarkdownPreview> createState() => IdeMarkdownPreviewState();
@@ -573,7 +576,9 @@ class IdeMarkdownPreviewState extends State<IdeMarkdownPreview> {
             readOnly: widget.readOnly,
             // The bar's keys on a selection only: without one, ⌘B is the
             // workbench's (its side bar).
-            onKey: (event) => _controller.selection.isCollapsed
+            onKey: !widget.showFormatBar
+                ? null
+                : (event) => _controller.selection.isCollapsed
                 ? KeyEventResult.ignored
                 : _formatBar.currentState?.handleKey(event) ??
                       KeyEventResult.ignored,
@@ -581,6 +586,8 @@ class IdeMarkdownPreviewState extends State<IdeMarkdownPreview> {
             onClick: _click,
             // A link clicked shows as it did, its bubble over it.
             revealsLinks: false,
+            hideHtmlComments: true,
+            hideFrontMatter: true,
             colorize: colorize,
             keyboardAppearance: themeColors.dark
                 ? Brightness.dark
@@ -593,18 +600,23 @@ class IdeMarkdownPreviewState extends State<IdeMarkdownPreview> {
             },
             // As a stash's: its marks, a link and a model's proofreading
             // over the selection.
-            child: MarkdownFormatBar(
-              key: _formatBar,
-              controller: _controller,
-              focusNode: _focus,
-              editorKey: _editorKey,
-              readOnly: widget.readOnly,
-              onPolish: (text, {cancel}) =>
-                  polishStashText(text, note: _controller.text, cancel: cancel),
-              onOpenLink: _openHref,
-              contextMenu: _contextMenu,
-              child: editor,
-            ),
+            child: widget.showFormatBar
+                ? MarkdownFormatBar(
+                    key: _formatBar,
+                    controller: _controller,
+                    focusNode: _focus,
+                    editorKey: _editorKey,
+                    readOnly: widget.readOnly,
+                    onPolish: (text, {cancel}) => polishStashText(
+                      text,
+                      note: _controller.text,
+                      cancel: cancel,
+                    ),
+                    onOpenLink: _openHref,
+                    contextMenu: _contextMenu,
+                    child: editor,
+                  )
+                : editor,
           );
           // ⌘F (Ctrl+F) finds in it, as in its source, the editor's bar
           // over its top right.
@@ -750,8 +762,7 @@ class _PreviewEmbeds extends MarkdownEmbeds {
   bool showsBlock(MdLineKind kind) =>
       kind == MdLineKind.tableHead ||
       kind == MdLineKind.mathOpen ||
-      kind == MdLineKind.mathLine ||
-      kind == MdLineKind.frontMatter;
+      kind == MdLineKind.mathLine;
 
   @override
   bool showsCode(String? language) =>
@@ -766,22 +777,6 @@ class _PreviewEmbeds extends MarkdownEmbeds {
     if (embed.isTable) return super.block(context, embed, style);
     final Widget shown;
     switch (embed.kind) {
-      case MdLineKind.frontMatter:
-        // Its properties, each value on its line edited in a field (its
-        // source the place for the rest); YAML they do not read as.
-        if (parseFrontMatterProperties(embed.code) case final properties?) {
-          return MdEmbedRegion(
-            child: MarkdownFrontMatter(
-              properties: properties,
-              onChanged: state.widget.readOnly
-                  ? null
-                  : (key, value) => embed.replace(
-                      setFrontMatterValue(embed.source, key, value),
-                    ),
-            ),
-          );
-        }
-        shown = MarkdownCodeBlock(code: embed.code, language: 'yaml');
       case MdLineKind.fenceOpen:
         shown = MermaidCodeBlock(code: embed.code);
       default:

@@ -18,7 +18,7 @@ abstract final class Islands {
   static const gap = 6.0;
 
   /// A card's corners.
-  static const radius = 12.0;
+  static const radius = 16.0;
 
   /// What is on a card from its edges: its toolbar, its input, its
   /// buttons; the composer from the conversation's.

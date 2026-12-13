@@ -18,6 +18,8 @@ import '../workspace/window_header/window_header.dart' show WindowHeader;
 import '../theme/codicons.dart';
 import '../theme/app_theme.dart';
 import '../ide/ide_back_button.dart';
+import '../ide/ide_hover.dart' show IdeActionButton;
+import '../ide/ide_modal.dart';
 import '../ide/ide_modern_ui.dart' show IdeModernUI;
 import '../sidebar/sidebar.dart' show SidebarIconButton;
 import '../theme/workbench_theme.dart' show themeColors;
@@ -111,14 +113,11 @@ Future<void> showSettingsDialog(
   SettingsSection section = SettingsSection.general,
   required SettingsPageBuilder pageBuilder,
   SettingsNoticeBuilder? noticeBuilder,
-}) => showGeneralDialog<void>(
-  context: context,
-  barrierLabel: 'Dismiss',
+}) => showIdeModal<void>(
+  context,
+  barrierDismissible: false,
   barrierColor: const Color(0x00000000),
-  transitionDuration: const Duration(milliseconds: 120),
-  transitionBuilder: (context, animation, _, child) =>
-      FadeTransition(opacity: animation, child: child),
-  pageBuilder: (context, _, _) => SettingsDialog(
+  builder: (context) => SettingsDialog(
     section: section,
     pageBuilder: pageBuilder,
     noticeBuilder: noticeBuilder,
@@ -450,7 +449,9 @@ class SettingsDialogState extends State<SettingsDialog> {
     tooltip: navShown
         ? context.l10n.windowHideSidebar
         : context.l10n.windowShowSidebar,
-    size: WindowHeader.settingsToggleSize,
+    size: WindowControls.drawsHeader ? WindowHeader.settingsToggleSize : 22,
+    iconSize: 16,
+    color: IdeActionButton.foreground,
     command: _toggleCommand,
     onTap: _toggle,
   );
@@ -469,11 +470,14 @@ class SettingsDialogState extends State<SettingsDialog> {
               child: showToggle
                   ? Padding(
                       padding: EdgeInsets.only(
-                        left: AppMetrics.trafficLightsWidth + 8,
+                        left: AppMetrics.trafficLightsWidth + 6,
                       ),
                       child: Align(
                         alignment: Alignment.centerLeft,
-                        child: _listToggle(),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 2),
+                          child: _listToggle(),
+                        ),
                       ),
                     )
                   : null,
@@ -684,6 +688,9 @@ class SettingsDialogState extends State<SettingsDialog> {
     final hide = SidebarIconButton(
       icon: Codicons.layoutSidebarLeft,
       tooltip: l10n.windowHideSidebar,
+      size: 22,
+      iconSize: 16,
+      color: IdeActionButton.foreground,
       command: _toggleCommand,
       onTap: _toggle,
     );

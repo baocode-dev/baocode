@@ -58,6 +58,8 @@ class MarkdownEditor extends StatefulWidget {
     this.colorize,
     this.onClick,
     this.revealsLinks = true,
+    this.hideHtmlComments = false,
+    this.hideFrontMatter = false,
     this.keyboardAppearance = Brightness.light,
     this.textAlign = TextAlign.start,
   });
@@ -112,6 +114,14 @@ class MarkdownEditor extends StatefulWidget {
   /// over it, say), nothing moving as the caret comes in.
   final bool revealsLinks;
 
+  /// Hides block and inline HTML comments (`<!-- … -->`) whenever the caret is
+  /// outside them, without altering the underlying markdown text.
+  final bool hideHtmlComments;
+
+  /// Hides YAML front matter (`--- … ---`) and any immediately following blank
+  /// separator lines in preview mode without altering the underlying text.
+  final bool hideFrontMatter;
+
   final Brightness keyboardAppearance;
 
   /// How its lines' text is aligned (a table's cell's, as its column).
@@ -163,6 +173,7 @@ typedef _RowKey = (
   bool bottom,
   Object? code,
   String? source,
+  bool hidden,
   int definitions,
   int look,
 );
@@ -250,7 +261,9 @@ class MarkdownEditorState extends State<MarkdownEditor>
     if (oldWidget.style != widget.style ||
         oldWidget.embeds != widget.embeds ||
         oldWidget.readOnly != widget.readOnly ||
-        oldWidget.colorize != widget.colorize) {
+        oldWidget.colorize != widget.colorize ||
+        oldWidget.hideHtmlComments != widget.hideHtmlComments ||
+        oldWidget.hideFrontMatter != widget.hideFrontMatter) {
       _paint.style = widget.style;
       _paint.changed();
       _look++;
@@ -504,6 +517,22 @@ class MarkdownEditorState extends State<MarkdownEditor>
     return _startsShownBlock(first, controller.infoOf(first));
   }
 
+  bool _isHiddenComment(int line, MdLineInfo info) =>
+      widget.hideHtmlComments && info.kind == MdLineKind.html && info.comment;
+
+  bool _isHiddenFrontMatter(int line, MdLineInfo info) {
+    if (!widget.hideFrontMatter) return false;
+    if (info.kind == MdLineKind.frontMatter) return true;
+    if (info.kind == MdLineKind.blank && line > 0) {
+      var prev = line - 1;
+      while (prev > 0 && controller.infoOf(prev).kind == MdLineKind.blank) {
+        prev--;
+      }
+      if (controller.infoOf(prev).kind == MdLineKind.frontMatter) return true;
+    }
+    return false;
+  }
+
   _RowKey _keyOf(int index) {
     final lines = controller.lines;
     final info = controller.infoOf(index);
@@ -538,6 +567,9 @@ class MarkdownEditorState extends State<MarkdownEditor>
         controller.lineEnd(last),
       );
     }
+    final hidden =
+        _isHiddenFrontMatter(index, info) ||
+        (!inBlock && _isHiddenComment(index, info));
     return (
       text,
       info,
@@ -547,6 +579,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
       bottom,
       code,
       source,
+      hidden,
       info.hasInline ? controller.blocks.definitionsVersion : 0,
       _look,
     );
@@ -589,6 +622,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
       revealed: _revealed,
       blockRevealed:
           key.$4 || (_isBlockLine(info) && !_inShownBlock(index, info)),
+      hideHtmlComments: widget.hideHtmlComments,
       isAtomic: (run) => widget.embeds.isAtomic(run, content),
       atomic: (run, textStyle) => widget.embeds.inline(
         context,
@@ -626,11 +660,12 @@ class MarkdownEditorState extends State<MarkdownEditor>
     final fontSize = scaler.scale(lineStyle.fontSize ?? 14);
     final lineHeight = fontSize * (lineStyle.height ?? 1.2);
     final inBlock = key.$4;
-    // Shown by its block's first line, or not at all: nothing of its own.
-    if (key.$8 == null &&
-        !inBlock &&
-        (_inShownBlock(index, info) ||
-            info.kind == MdLineKind.setextUnderline)) {
+    // Shown by its block's first line, or hidden/collapsed: nothing of its own.
+    if (key.$9 ||
+        (key.$8 == null &&
+            !inBlock &&
+            (_inShownBlock(index, info) ||
+                info.kind == MdLineKind.setextUnderline))) {
       return (
         KeyedSubtree(key: ValueKey(id), child: const SizedBox.shrink()),
         null,

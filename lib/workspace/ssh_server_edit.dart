@@ -7,6 +7,29 @@ import '../remote/ssh_passwords.dart';
 import '../remote/ssh_server_form.dart';
 import 'workspace.dart';
 
+/// Persists [result] into [workspace] and updates the system keychain
+/// password (clearing it when switching away from password auth).
+Future<String> saveSshServerResult(
+  Workspace workspace,
+  SshServerFormResult result, {
+  bool hadPassword = false,
+  void Function(String message)? onWarning,
+}) async {
+  workspace.saveSshServer(result.host, result.server, name: result.name);
+  final passwords = SshHosts.instance.passwords;
+  final id = SshPasswords.serverId(result.host);
+  try {
+    if (result.password case final password?) {
+      await passwords.keep(id, password);
+    } else if (hadPassword && result.server.auth != SshAuth.password) {
+      await passwords.keep(id, null);
+    }
+  } on SecretStoreException catch (error) {
+    onWarning?.call('$error');
+  }
+  return result.host;
+}
+
 /// Shows the form of a server, adding one (at [address], when typed) or
 /// editing [host], and saves what it was saved with: the server in
 /// [workspace], its password in the keychain (dropped once it signs in
@@ -42,16 +65,11 @@ Future<SshServerFormResult?> editSshServer(
     labelOf: workspace.hostLabel,
   );
   if (result == null) return null;
-  workspace.saveSshServer(result.host, result.server, name: result.name);
-  final id = SshPasswords.serverId(result.host);
-  try {
-    if (result.password case final password?) {
-      await passwords.keep(id, password);
-    } else if (kept && result.server.auth != SshAuth.password) {
-      await passwords.keep(id, null);
-    }
-  } on SecretStoreException catch (error) {
-    onWarning?.call('$error');
-  }
+  await saveSshServerResult(
+    workspace,
+    result,
+    hadPassword: kept,
+    onWarning: onWarning,
+  );
   return result;
 }
