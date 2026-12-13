@@ -87,12 +87,20 @@ bool FlutterWindow::OnCreate() {
   app_windows_->PlaceMain();
 
   // Shown with its first frame — unless the app starts in the IDE's windows
-  // alone (see AppWindows::MainShownAtLaunch), which show themselves.
+  // alone (see AppWindows::MainShownAtLaunch), which show themselves, or
+  // Flutter has already shown or hidden it (for example Focus(0) showing it
+  // maximized before this callback runs — calling ShowWindow(SW_SHOWNORMAL)
+  // then would unmaximize it, possibly re-entrantly inside MoveWindow).
   flutter_controller_->engine()->SetNextFrameCallback([this]() {
+    const HWND hwnd = GetHandle();
+    if (hwnd == nullptr || ::IsWindowVisible(hwnd) ||
+        (app_windows_ != nullptr && app_windows_->MainVisibilityHandled())) {
+      return;
+    }
     if (AppWindows::MainShownAtLaunch()) {
-      ::ShowWindow(GetHandle(), app_windows_ != nullptr
-                                    ? app_windows_->MainShowCommand(SW_SHOWNORMAL)
-                                    : SW_SHOWNORMAL);
+      ::ShowWindow(hwnd, app_windows_ != nullptr
+                             ? app_windows_->MainShowCommand(SW_SHOWNORMAL)
+                             : SW_SHOWNORMAL);
     } else if (app_windows_ != nullptr) {
       app_windows_->HoldMainBack();
     }
