@@ -9665,5 +9665,40 @@
     }
   },
   "generalSettingsAutoGuessEncoding": "Auto Guess Encoding",
-  "generalSettingsAutoGuessEncodingDescription": "Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.)."
+  "generalSettingsAutoGuessEncodingDescription": "Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).",
+  "claudeSettingsGuardTitle": "Claude Code Settings Were Modified",
+  "claudeSettingsGuardLead": "External takeover or override entries were found in your Claude Code settings file. Modifying this file directly (or letting third-party tools take it over) can cause context size, model, or reasoning options to stop working.",
+  "claudeSettingsGuardSourceNote": "Likely written by {source}. Manage upstreams in BaoCode's Settings → Models instead of modifying Claude Code's configuration file.",
+  "@claudeSettingsGuardSourceNote": {
+    "placeholders": {
+      "source": {
+        "type": "String"
+      }
+    }
+  },
+  "claudeSettingsGuardGuidance": "Avoid modifying Claude Code's configuration file directly. Add and switch custom upstreams in BaoCode's Settings → Models instead.",
+  "claudeSettingsGuardBackupNote": "Restoring defaults backs up the current file to settings.json.bak first and removes only the takeover and override entries above, keeping your plugins, permissions, hooks, and other settings intact.",
+  "claudeSettingsGuardKindGateway": "Gateway & auth takeover",
+  "claudeSettingsGuardKindModel": "Model & picker takeover",
+  "claudeSettingsGuardKindBehavior": "Context & reasoning override",
+  "claudeSettingsGuardRestore": "Restore Defaults",
+  "claudeSettingsGuardOpenModels": "Open Model Settings",
+  "claudeSettingsGuardIgnore": "Ignore",
+  "claudeSettingsGuardRestoreFailed": "Could not restore defaults: {error}",
+  "@claudeSettingsGuardRestoreFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "claudeSettingsGuardBanner": "{count, plural, =1{1 external override found in ~/.claude/settings.json, which may interfere with model or context choices.} other{{count} external overrides found in ~/.claude/settings.json, which may interfere with model or context choices.}}",
+  "@claudeSettingsGuardBanner": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "claudeSettingsGuardReview": "Review & Restore"
 }
