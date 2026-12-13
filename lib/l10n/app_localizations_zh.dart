@@ -14534,4 +14534,30 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get claudeSettingsGuardReview => '查看并恢复';
+
+  @override
+  String get remoteFilterConfig => 'Config';
+
+  @override
+  String remoteGitHostsCollapsed(int count) {
+    return '$count 个 Git 主机已折叠';
+  }
+
+  @override
+  String get remoteSourceConfig => '来自 ~/.ssh/config';
+
+  @override
+  String get remoteSourceWsl => 'WSL 子系统';
+
+  @override
+  String get remoteConfigManagedHint => '连接地址与登录凭据由 ~/.ssh/config 管理。';
+
+  @override
+  String get remoteWslHint => '直接连接本机 WSL 发行版，无需 SSH 凭据。';
+
+  @override
+  String get remoteOpenSshConfig => '打开 ~/.ssh/config';
+
+  @override
+  String get remoteDialogShortcutHint => '↑↓ 切换 · ↵ 连接';
 }

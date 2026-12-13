@@ -27,6 +27,7 @@ import '../stash/stash_actions.dart';
 import '../stash/stash_store.dart';
 import '../swarm/swarm_model.dart' show SwarmMemberRole;
 import '../theme/app_theme.dart';
+import '../theme/thickness_border.dart';
 import '../theme/codicons.dart';
 import '../workspace/editor_launcher.dart';
 import '../workspace/agent_title.dart' show askedTitles;
@@ -83,6 +84,7 @@ class ChatScreen extends StatefulWidget {
     this.title = 'Optimize virtual list scrolling',
     this.session,
     this.leading,
+    this.titleBarCenter,
     this.trailing,
     this.cardLeading,
     this.cardTrailing,
@@ -131,6 +133,10 @@ class ChatScreen extends StatefulWidget {
 
   /// Before the title, e.g. a button to show the sidebar.
   final Widget? leading;
+
+  /// Centred in the window title bar when the conversation's own title lives
+  /// inside its card (e.g. the Go Back/Forward + Search command center).
+  final Widget? titleBarCenter;
 
   /// At the right of the title bar, e.g. a button to open the project.
   final Widget? trailing;
@@ -724,18 +730,28 @@ class _ChatScreenState extends State<ChatScreen>
       [final one] => one,
       _ => Row(mainAxisSize: MainAxisSize.min, children: buttons),
     };
+    final centered = !title && widget.titleBarCenter != null;
     final bar = SizedBox(
       height: AppMetrics.titleBarHeight,
       child: CustomMultiChildLayout(
-        delegate: _TitleBarLayout(inset: inset, end: widget.titleBarEnd),
+        delegate: _TitleBarLayout(
+          inset: inset,
+          end: widget.titleBarEnd,
+          centerTitle: centered,
+        ),
         children: [
           if (widget.leading case final leading?)
             LayoutId(id: _TitleBarSlot.leading, child: leading),
           LayoutId(
             id: _TitleBarSlot.title,
             // The title at the bar's start, as the row macOS draws has it
-            // (Windows draws none of it: see window_header/).
-            child: title ? _buildTitle() : const SizedBox.shrink(),
+            // (Windows draws none of it: see window_header/). When the title
+            // lives on the card instead, show the centred command center if any.
+            child: title
+                ? _buildTitle()
+                : centered
+                ? TitleBarControls(child: widget.titleBarCenter!)
+                : const SizedBox.shrink(),
           ),
           if (trailing != null)
             LayoutId(
@@ -1910,12 +1926,20 @@ double _columnWidth(double width, double maxWidth, {required bool minimap}) =>
 /// column; the buttons ([_TitleBarSlot.trailing]) at the bar's right end,
 /// the window's as the IDE's title bar has them, not the column's.
 class _TitleBarLayout extends MultiChildLayoutDelegate {
-  _TitleBarLayout({required this.inset, required this.end});
+  _TitleBarLayout({
+    required this.inset,
+    required this.end,
+    this.centerTitle = false,
+  });
 
   final double inset;
 
   /// From the right side to the buttons.
   final double end;
+
+  /// Centres [_TitleBarSlot.title] across the full bar width while keeping
+  /// clear of the leading and trailing controls when space gets tight.
+  final bool centerTitle;
 
   /// Between the leading and the title.
   static const _gap = 6.0;
@@ -1950,6 +1974,19 @@ class _TitleBarLayout extends MultiChildLayoutDelegate {
       end += trailing.width + _gap;
     }
     final width = math.max(0.0, size.width - start - end);
+    if (centerTitle) {
+      final center = layoutChild(
+        _TitleBarSlot.title,
+        BoxConstraints(maxWidth: width, maxHeight: size.height),
+      );
+      final maxLeft = math.max(start, size.width - end - center.width);
+      final left = ((size.width - center.width) / 2).clamp(start, maxLeft);
+      positionChild(
+        _TitleBarSlot.title,
+        Offset(left, (size.height - center.height) / 2),
+      );
+      return;
+    }
     layoutChild(
       _TitleBarSlot.title,
       BoxConstraints.tightFor(width: width, height: size.height),
@@ -1959,7 +1996,9 @@ class _TitleBarLayout extends MultiChildLayoutDelegate {
 
   @override
   bool shouldRelayout(_TitleBarLayout oldDelegate) =>
-      oldDelegate.inset != inset || oldDelegate.end != end;
+      oldDelegate.inset != inset ||
+      oldDelegate.end != end ||
+      oldDelegate.centerTitle != centerTitle;
 }
 
 /// [child] across the conversation's column (see [_columnWidth]), level
@@ -2450,15 +2489,20 @@ class _SwarmWorkerComposerState extends State<SwarmWorkerComposer> {
     );
     final hintStyle = baseStyle.copyWith(color: AppColors.textFaint);
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       onTap: widget.canSend ? _focus.requestFocus : null,
-      child: Container(
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
         margin: const EdgeInsets.only(top: 6),
-        decoration: BoxDecoration(
+        decoration: ThicknessBorderDecoration.fromSurface(
           color: AppColors.bubbleFill,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppColors.bubbleBorder(focused: _focused)),
+          borderRadius: 12,
+          isDark: isDark,
+          emphasized: _focused,
+          tint: _focused ? AppColors.accent : null,
+          tintStrength: 0.18,
         ),
         padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
         child: Row(

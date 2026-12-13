@@ -24918,6 +24918,54 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Review & Restore'**
   String get claudeSettingsGuardReview;
+
+  /// No description provided for @remoteFilterConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'Config'**
+  String get remoteFilterConfig;
+
+  /// No description provided for @remoteGitHostsCollapsed.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 Git host hidden} other{{count} Git hosts hidden}}'**
+  String remoteGitHostsCollapsed(int count);
+
+  /// No description provided for @remoteSourceConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'From ~/.ssh/config'**
+  String get remoteSourceConfig;
+
+  /// No description provided for @remoteSourceWsl.
+  ///
+  /// In en, this message translates to:
+  /// **'WSL Distribution'**
+  String get remoteSourceWsl;
+
+  /// No description provided for @remoteConfigManagedHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection address and credentials are managed in ~/.ssh/config.'**
+  String get remoteConfigManagedHint;
+
+  /// No description provided for @remoteWslHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Connects directly to this local WSL distribution without SSH credentials.'**
+  String get remoteWslHint;
+
+  /// No description provided for @remoteOpenSshConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'Open ~/.ssh/config'**
+  String get remoteOpenSshConfig;
+
+  /// No description provided for @remoteDialogShortcutHint.
+  ///
+  /// In en, this message translates to:
+  /// **'↑↓ Switch · ↵ Connect'**
+  String get remoteDialogShortcutHint;
 }
 
 class _AppLocalizationsDelegate

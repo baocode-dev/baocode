@@ -9700,5 +9700,20 @@
       }
     }
   },
-  "claudeSettingsGuardReview": "Review & Restore"
+  "claudeSettingsGuardReview": "Review & Restore",
+  "remoteFilterConfig": "Config",
+  "remoteGitHostsCollapsed": "{count, plural, =1{1 Git host hidden} other{{count} Git hosts hidden}}",
+  "@remoteGitHostsCollapsed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "remoteSourceConfig": "From ~/.ssh/config",
+  "remoteSourceWsl": "WSL Distribution",
+  "remoteConfigManagedHint": "Connection address and credentials are managed in ~/.ssh/config.",
+  "remoteWslHint": "Connects directly to this local WSL distribution without SSH credentials.",
+  "remoteOpenSshConfig": "Open ~/.ssh/config",
+  "remoteDialogShortcutHint": "↑↓ Switch · ↵ Connect"
 }

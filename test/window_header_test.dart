@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -102,8 +103,10 @@ void main() {
     await tester.tap(find.byIcon(Codicons.chromeClose));
     expect(commands(), ['minimize', 'maximize', 'close']);
 
-    // Its empty middle: a drag moves the window, a double click maximizes.
-    final empty = Offset(700, AppMetrics.headerHeight / 2);
+    // An empty stretch of the header: a drag moves the window, a double click
+    // maximizes.
+    final center = tester.getRect(find.byType(IdeCommandCenter));
+    final empty = Offset(center.right + 40, AppMetrics.headerHeight / 2);
     final drag = await tester.startGesture(
       empty,
       kind: PointerDeviceKind.mouse,
@@ -271,7 +274,7 @@ void main() {
       of: find.byType(WindowHeader),
       matching: find.byType(IdeCommandCenter),
     );
-    expect(center, findsNothing);
+    expect(center, findsOneWidget);
 
     workspace.layout = WorkspaceLayout.ide;
     await tester.pump();
@@ -302,7 +305,7 @@ void main() {
     );
 
     await tester.tap(
-      find.descendant(of: center, matching: find.byIcon(Codicons.search)),
+      find.descendant(of: center, matching: find.byType(Text)).first,
     );
     await tester.pump();
     await tester.pump();
@@ -836,9 +839,7 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(BaoCodeApp(workspace: Workspace.mock()));
     await tester.pump();
-    Rect rectOf(Type type) => tester.getRect(
-      find.descendant(of: find.byType(ChatScreen), matching: find.byType(type)),
-    );
+    Rect rectOf(Type type) => tester.getRect(find.byType(type).first);
     final sidePanel = rectOf(SidePanelToggle);
     final pin = rectOf(PinWindowButton);
     final open = rectOf(OpenInEditorButton);
@@ -864,6 +865,68 @@ void main() {
       open.right,
       greaterThan(tester.getRect(find.byType(ChatComposer)).right),
     );
+    // Sidebar toggle button and icon match Fast IDE's position pixel-for-pixel,
+    // verified against the real codicon font at non-100% UI scale.
+    await tester.runAsync(() async {
+      final bytes = File('assets/codicons/codicon.ttf').readAsBytesSync();
+      final loader = FontLoader('codicon')
+        ..addFont(Future.value(ByteData.sublistView(bytes)));
+      await loader.load();
+    });
+    CodeFont.uiScale.value = 90;
+    addTearDown(() => CodeFont.uiScale.value = 100);
+    tester.view.physicalSize = const Size(2800, 1800);
+    tester.view.devicePixelRatio = 2.0;
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Codicons.layoutSidebarLeft));
+    await tester.pumpAndSettle();
+
+    Future<List<int>> captureIconRows() async {
+      final boundary =
+          tester.renderObject(find.byType(RepaintBoundary).first)
+              as RenderRepaintBoundary;
+      final rows = await tester.runAsync(() async {
+        final image = await boundary.toImage(pixelRatio: 2.0);
+        final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        final rgba = data!.buffer.asUint8List();
+        final w = image.width;
+        final out = <int>[];
+        for (var y = 0; y < 54; y++) {
+          var rowSum = 0;
+          for (var x = 150; x < 200; x++) {
+            rowSum += rgba[(y * w + x) * 4];
+          }
+          out.add(rowSum);
+        }
+        image.dispose();
+        return out;
+      });
+      return rows!;
+    }
+
+    final wsBtn = tester.getRect(find.byType(IdeActionButton).first);
+    final wsRows = await captureIconRows();
+
+    final ws = tester.widget<BaoCodeApp>(find.byType(BaoCodeApp)).workspace!;
+    ws.layout = WorkspaceLayout.ide;
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(IdeLayoutToggle),
+        matching: find.byIcon(Codicons.layoutSidebarLeft),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final ideBtn = tester.getRect(
+      find.descendant(
+        of: find.byType(IdeLayoutToggle).first,
+        matching: find.byType(IdeActionButton),
+      ),
+    );
+    final ideRows = await captureIconRows();
+    expect(wsBtn, ideBtn);
+    expect(wsRows, ideRows);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
   testWidgets('About shows the app icon and the version this build is', (

@@ -15,7 +15,6 @@ import 'package:baocode/customize/customize_view.dart';
 import 'package:baocode/customize/mcp_probe.dart';
 import 'package:baocode/settings/pages/customize_page.dart';
 import 'package:baocode/ide/ide_code_editor.dart';
-import 'package:baocode/ide/ide_input.dart';
 import 'package:baocode/ide/ide_switch.dart';
 import 'package:baocode/kernel/extension_switches.dart';
 import 'package:baocode/ide/markdown/markdown_preview.dart';
@@ -234,20 +233,17 @@ void main() {
     );
     expect(_inView(find.text('Save')), findsNothing);
     expect(_markdown(tester).controller.text, contains('Body'));
-    // Its front matter a form: a value edited in its field, written back
-    // as Enter ends it.
-    final fields = _inView(find.byType(IdeInputBox));
-    expect(fields, findsNWidgets(2));
-    await tester.enterText(
-      find.descendant(of: fields.at(1), matching: find.byType(TextField)),
-      'Reads PDFs: all of them\n',
+    // Front matter is hidden in preview mode while remaining intact in source.
+    expect(
+      _inView(
+        find.textContaining('description: Reads PDF files', findRichText: true),
+      ),
+      findsNothing,
     );
-    await tester.pump();
     expect(
       _markdown(tester).controller.text,
-      contains('description: "Reads PDFs: all of them"\n'),
+      contains('description: Reads PDF files'),
     );
-    expect(_inView(find.text('Unsaved changes')), findsOneWidget);
     // Edited there: unsaved, then saved with ⌘S.
     await tester.tap(_inView(find.byType(MarkdownEditor)));
     await tester.pump();

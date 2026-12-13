@@ -33,6 +33,7 @@ import '../workspace/islands.dart';
 import '../workspace/title_bar_double_click.dart';
 import '../workspace/window_controls.dart';
 import '../workspace/workspace.dart';
+import '../workspace/workspace_page_header.dart';
 import 'stash_actions.dart';
 import 'stash_ai.dart';
 import 'stash_controller.dart';
@@ -58,6 +59,7 @@ class StashView extends StatefulWidget {
     required this.controller,
     required this.onClose,
     required this.onOpenAgent,
+    this.showTitleBar = true,
     this.leading,
     this.titleBarInset = 12,
     this.initial,
@@ -68,6 +70,10 @@ class StashView extends StatefulWidget {
   /// Given, what is under the title bar is on a card of this color (see
   /// [Island]), the title bar on the window's.
   final Color? island;
+
+  /// Whether to render the top chrome title bar (false when hosted under the
+  /// workbench's unified macOS title bar, matching `CustomizeView`).
+  final bool showTitleBar;
 
   final StashController controller;
   final VoidCallback onClose;
@@ -127,10 +133,6 @@ class StashViewState extends State<StashView>
   /// Which stashes show by their issue: all, those that are one, those
   /// that are not.
   _IssueFilter _issueFilter = _IssueFilter.all;
-
-  /// The sync problems set aside this run ([StashForge.syncFailures], the
-  /// repositories not signed in to), by what they say.
-  final Set<String> _dismissedSync = {};
 
   /// The projects shown, by their paths ('' for none); all when empty.
   final Set<String> _projects = {};
@@ -621,7 +623,7 @@ class StashViewState extends State<StashView>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildTitleBar(l10n),
+        if (widget.showTitleBar) _buildTitleBar(l10n),
         Expanded(
           child: _onIsland(
             LayoutBuilder(
@@ -848,62 +850,7 @@ class StashViewState extends State<StashView>
               '$count',
               style: TextStyle(color: AppColors.textFaint, fontSize: 12),
             ),
-            if (_newsMine case final news when news.isNotEmpty) ...[
-              const SizedBox(width: 10),
-              _NewsPill(
-                count: news.length,
-                on: _issueFilter == _IssueFilter.news,
-                onTap: () => _issueFilter == _IssueFilter.news
-                    ? _filter(() => _issueFilter = _IssueFilter.all)
-                    : _showNews(_IssueFilter.news),
-              ),
-            ],
             const Spacer(),
-            if (widget.onHotkeySettings case final onTap?) ...[
-              IdeHover(
-                message: l10n.stashHotkeyTooltip,
-                child: MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  child: GestureDetector(
-                    onTap: onTap,
-                    child: _hotkeyLabel().isEmpty
-                        ? Padding(
-                            padding: const EdgeInsets.all(5),
-                            child: Icon(
-                              Codicons.keyboard,
-                              size: 16,
-                              color: AppColors.textMuted,
-                            ),
-                          )
-                        : IdeKeycap(_hotkeyLabel()),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-            ],
-            SidebarIconButton(
-              icon: Codicons.add,
-              tooltip: l10n.stashNewTooltip,
-              onTap: () => unawaited(_new()),
-            ),
-            if (_controller.forge case final forge?) ...[
-              SidebarIconButton(
-                icon: Codicons.sync,
-                spinning: forge.syncing,
-                tooltip: _syncTooltip(l10n, forge),
-                onTap: () => unawaited(forge.sync(full: true)),
-              ),
-              SidebarIconButton(
-                icon: Codicons.issues,
-                tooltip: l10n.stashImport,
-                onTap: () => unawaited(_import()),
-              ),
-            ],
-            SidebarIconButton(
-              icon: Codicons.folderOpened,
-              tooltip: l10n.revealInFileManager,
-              onTap: () => unawaited(openExternal(store.root)),
-            ),
             SidebarIconButton(
               icon: Codicons.close,
               tooltip: l10n.stashClose,
@@ -913,6 +860,58 @@ class StashViewState extends State<StashView>
           ],
         ),
       ),
+    );
+  }
+
+  /// Utility icon actions aligned cleanly beside the filter chips.
+  Widget _buildToolbarActions(AppLocalizations l10n) {
+    final store = _controller.store;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (_controller.forge case final forge?) ...[
+          SidebarIconButton(
+            icon: Codicons.sync,
+            spinning: forge.syncing,
+            tooltip: _syncTooltip(l10n, forge),
+            onTap: () => unawaited(forge.sync(full: true)),
+          ),
+          SidebarIconButton(
+            icon: Codicons.issues,
+            tooltip: l10n.stashImport,
+            onTap: () => unawaited(_import()),
+          ),
+        ],
+        SidebarIconButton(
+          icon: Codicons.folderOpened,
+          tooltip: l10n.revealInFileManager,
+          onTap: () => unawaited(openExternal(store.root)),
+        ),
+        if (widget.onHotkeySettings case final onTap?) ...[
+          const SizedBox(width: 2),
+          IdeHover(
+            message: l10n.stashHotkeyTooltip,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: onTap,
+                child: _hotkeyLabel().isEmpty
+                    ? SizedBox.square(
+                        dimension: 24,
+                        child: Center(
+                          child: Icon(
+                            Codicons.keyboard,
+                            size: 15,
+                            color: AppColors.textMuted,
+                          ),
+                        ),
+                      )
+                    : IdeKeycap(_hotkeyLabel()),
+              ),
+            ),
+          ),
+        ],
+      ],
     );
   }
 
@@ -929,17 +928,18 @@ class StashViewState extends State<StashView>
 
   /// Over the list: how the issues' sync goes (where it is, while it
   /// goes), and what stops it (a repository that failed, a forge not
-  /// signed in to), each set aside for this run with its close.
+  /// signed in to), each dismissed permanently via [StashController.dismissSync].
   List<Widget> _syncStatus(AppLocalizations l10n) {
     final forge = _controller.forge;
     if (forge == null) return const [];
     final openSettings = accountsOpener(context);
     final unsigned = forge.unsignedRepos;
-    final unsignedKey = 'unsigned ${unsigned.map((r) => r.host).toSet()}';
+    final unsignedHosts = unsigned.map((r) => r.host).toSet().toList()..sort();
+    final unsignedKey = 'unsigned ${unsignedHosts.join(',')}';
     return [
       for (final MapEntry(key: repo, value: error)
           in forge.syncFailures.entries)
-        if (!_dismissedSync.contains('${repo.path} ${error.message}'))
+        if (!_controller.isSyncDismissed('${repo.path} ${error.message}'))
           StashBanner(
             icon: Codicons.warning,
             iconColor: themeColors['charts.yellow'],
@@ -948,13 +948,11 @@ class StashViewState extends State<StashView>
               (l10n.stashRetry, () => unawaited(forge.sync())),
               (
                 l10n.stashDismiss,
-                () => setState(
-                  () => _dismissedSync.add('${repo.path} ${error.message}'),
-                ),
+                () => _controller.dismissSync('${repo.path} ${error.message}'),
               ),
             ],
           ),
-      if (unsigned.isNotEmpty && !_dismissedSync.contains(unsignedKey))
+      if (unsigned.isNotEmpty && !_controller.isSyncDismissed(unsignedKey))
         StashBanner(
           icon: Codicons.account,
           text: l10n.stashSyncSignIn(
@@ -964,10 +962,7 @@ class StashViewState extends State<StashView>
           ),
           actions: [
             if (openSettings != null) (l10n.stashIssueSignIn, openSettings),
-            (
-              l10n.stashDismiss,
-              () => setState(() => _dismissedSync.add(unsignedKey)),
-            ),
+            (l10n.stashDismiss, () => _controller.dismissSync(unsignedKey)),
           ],
         ),
     ];
@@ -979,43 +974,47 @@ class StashViewState extends State<StashView>
     final merges = _controller.mergeSuggestions;
     // The search and the filters stay; the cards scroll under them, faded
     // in at the edge they go past.
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 6),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: _SearchField(controller: _query, onSubmit: () {}),
-                  ),
-                  if (_searching) ...[
-                    const SizedBox(width: 8),
-                    Builder(
-                      builder: (context) => IdeHover(
-                        message: l10n.stashAiSearchHint,
-                        child: IdeButton(
-                          label: l10n.stashAiSearch,
-                          icon: Codicons.sparkle,
-                          spinning: _aiSearching,
-                          secondary: true,
-                          onPressed: _aiSearching
-                              ? null
-                              : () => _withModel(context, _aiSearch),
-                          onDropdown: (anchor) =>
-                              unawaited(pickActionsModel(context, anchor)),
-                          dropdownTooltip: _modelTooltip(l10n),
-                        ),
-                      ),
+    return WorkspaceWidthBuilder(
+      builder: (context, side, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          WorkspaceSearchHeader(
+            controller: _query,
+            placeholder: l10n.stashSearchPlaceholder,
+            onSubmit: () {},
+            sideInset: side,
+            searchTrailing: [
+              if (_searching) ...[
+                const SizedBox(width: 8),
+                Builder(
+                  builder: (context) => IdeHover(
+                    message: l10n.stashAiSearchHint,
+                    child: IdeButton(
+                      label: l10n.stashAiSearch,
+                      icon: Codicons.sparkle,
+                      spinning: _aiSearching,
+                      secondary: true,
+                      onPressed: _aiSearching
+                          ? null
+                          : () => _withModel(context, _aiSearch),
+                      onDropdown: (anchor) =>
+                          unawaited(pickActionsModel(context, anchor)),
+                      dropdownTooltip: _modelTooltip(l10n),
                     ),
-                  ],
-                ],
+                  ),
+                ),
+              ],
+              const SizedBox(width: 6),
+              SidebarIconButton(
+                icon: Codicons.add,
+                tooltip: l10n.stashNewTooltip,
+                size: 28,
+                onTap: () => unawaited(_new()),
               ),
-              const SizedBox(height: 10),
-              _buildFilters(l10n),
+            ],
+            filters: _buildFilters(l10n),
+            filterTrailing: _buildToolbarActions(l10n),
+            below: [
               if (_picked.length > 1) _buildPickedBar(l10n),
               ..._syncStatus(l10n),
               if (ai)
@@ -1055,68 +1054,71 @@ class StashViewState extends State<StashView>
                 ),
             ],
           ),
-        ),
-        Expanded(
-          child: ScrollEdgeFade(
-            fadeLength: 28,
-            child: CustomScrollView(
-              controller: _scroll,
-              slivers: [
-                if (merges.isNotEmpty)
-                  SliverPadding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
-                    sliver: SliverList.list(
-                      children: [
-                        for (final group in merges)
-                          StashBanner(
-                            icon: Codicons.merge,
-                            text: l10n.stashMergeSuggestion(
-                              group.map((id) => '#$id').join(', '),
-                            ),
-                            actions: [
-                              (l10n.stashMerge, () => unawaited(_merge(group))),
-                              (
-                                l10n.stashDismiss,
-                                () => _controller.dismissMerge(group),
+          Expanded(
+            child: ScrollEdgeFade(
+              fadeLength: 28,
+              child: CustomScrollView(
+                controller: _scroll,
+                slivers: [
+                  if (merges.isNotEmpty)
+                    SliverPadding(
+                      padding: EdgeInsets.symmetric(horizontal: side),
+                      sliver: SliverList.list(
+                        children: [
+                          for (final group in merges)
+                            StashBanner(
+                              icon: Codicons.merge,
+                              text: l10n.stashMergeSuggestion(
+                                group.map((id) => '#$id').join(', '),
                               ),
-                            ],
-                          ),
-                      ],
-                    ),
-                  ),
-                if (notes.isEmpty)
-                  SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: Center(
-                      child: Text(
-                        _controller.store.notes.isEmpty &&
-                                (_controller.forge?.syncing ?? false)
-                            ? l10n.stashSyncingEmpty
-                            : _controller.store.notes.isEmpty
-                            ? switch (_hotkeyLabel()) {
-                                '' => l10n.stashEmptyNoHotkey,
-                                final hotkey => l10n.stashEmpty(hotkey),
-                              }
-                            : l10n.stashNoMatch,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: AppColors.textFaint,
-                          fontSize: 13,
-                        ),
+                              actions: [
+                                (
+                                  l10n.stashMerge,
+                                  () => unawaited(_merge(group)),
+                                ),
+                                (
+                                  l10n.stashDismiss,
+                                  () => _controller.dismissMerge(group),
+                                ),
+                              ],
+                            ),
+                        ],
                       ),
                     ),
-                  )
-                else if (_searching || ai)
-                  ..._section(null, notes)
-                else
-                  for (final (heading, group) in _grouped(notes, l10n))
-                    ..._section(heading, group),
-                const SliverToBoxAdapter(child: SizedBox(height: 32)),
-              ],
+                  if (notes.isEmpty)
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Center(
+                        child: Text(
+                          _controller.store.notes.isEmpty &&
+                                  (_controller.forge?.syncing ?? false)
+                              ? l10n.stashSyncingEmpty
+                              : _controller.store.notes.isEmpty
+                              ? switch (_hotkeyLabel()) {
+                                  '' => l10n.stashEmptyNoHotkey,
+                                  final hotkey => l10n.stashEmpty(hotkey),
+                                }
+                              : l10n.stashNoMatch,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: AppColors.textFaint,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                    )
+                  else if (_searching || ai)
+                    ..._section(null, notes, side: side)
+                  else
+                    for (final (heading, group) in _grouped(notes, l10n))
+                      ..._section(heading, group, side: side),
+                  const SliverToBoxAdapter(child: SizedBox(height: 32)),
+                ],
+              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -1125,10 +1127,14 @@ class StashViewState extends State<StashView>
     mac: AppPlatform.isMacOS,
   );
 
-  List<Widget> _section(String? heading, List<StashNote> notes) => [
+  List<Widget> _section(
+    String? heading,
+    List<StashNote> notes, {
+    required double side,
+  }) => [
     if (heading != null)
       SliverPadding(
-        padding: const EdgeInsets.fromLTRB(24, 18, 20, 8),
+        padding: EdgeInsets.fromLTRB(side + 4, 18, side, 8),
         sliver: SliverToBoxAdapter(
           child: Text(
             heading,
@@ -1143,7 +1149,7 @@ class StashViewState extends State<StashView>
     else
       const SliverToBoxAdapter(child: SizedBox(height: 10)),
     SliverPadding(
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      padding: EdgeInsets.symmetric(horizontal: math.max(0.0, side - 8)),
       sliver: SliverList.separated(
         itemCount: notes.length,
         separatorBuilder: (context, _) => Padding(
@@ -1317,6 +1323,14 @@ class StashViewState extends State<StashView>
                 ],
               ]),
             ),
+          ),
+        if (_newsMine case final news when news.isNotEmpty)
+          _NewsPill(
+            count: news.length,
+            on: _issueFilter == _IssueFilter.news,
+            onTap: () => _issueFilter == _IssueFilter.news
+                ? _filter(() => _issueFilter = _IssueFilter.all)
+                : _showNews(_IssueFilter.news),
           ),
       ],
     );
@@ -2706,53 +2720,6 @@ class _LinkText extends StatelessWidget {
       ),
     ),
   );
-}
-
-class _SearchField extends StatelessWidget {
-  const _SearchField({required this.controller, required this.onSubmit});
-
-  final TextEditingController controller;
-  final VoidCallback onSubmit;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = themeColors;
-    return SizedBox(
-      height: 32,
-      child: TextField(
-        controller: controller,
-        onSubmitted: (_) => onSubmit(),
-        style: TextStyle(color: colors['input.foreground'], fontSize: 13),
-        cursorColor: AppColors.text,
-        cursorHeight: 15,
-        decoration: InputDecoration(
-          isDense: true,
-          hintText: context.l10n.stashSearchPlaceholder,
-          hintStyle: TextStyle(
-            color: colors['input.placeholderForeground'],
-            fontSize: 13,
-          ),
-          prefixIcon: Icon(
-            Codicons.search,
-            size: 14,
-            color: AppColors.textFaint,
-          ),
-          prefixIconConstraints: const BoxConstraints(minWidth: 32),
-          contentPadding: const EdgeInsets.symmetric(vertical: 8),
-          filled: true,
-          fillColor: colors['input.background'],
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(16),
-            borderSide: BorderSide(color: AppColors.borderStrong),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(16),
-            borderSide: BorderSide(color: colors['focusBorder']),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 /// A stash's title, edited in place; its first line shows faint without

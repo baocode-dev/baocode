@@ -4143,5 +4143,13 @@
   "claudeSettingsGuardIgnore": "暂不处理",
   "claudeSettingsGuardRestoreFailed": "无法恢复默认配置：{error}",
   "claudeSettingsGuardBanner": "检测到 ~/.claude/settings.json 中存在 {count} 项外部接管或覆盖配置，可能干扰模型或上下文选择。",
-  "claudeSettingsGuardReview": "查看并恢复"
+  "claudeSettingsGuardReview": "查看并恢复",
+  "remoteFilterConfig": "Config",
+  "remoteGitHostsCollapsed": "{count} 个 Git 主机已折叠",
+  "remoteSourceConfig": "来自 ~/.ssh/config",
+  "remoteSourceWsl": "WSL 子系统",
+  "remoteConfigManagedHint": "连接地址与登录凭据由 ~/.ssh/config 管理。",
+  "remoteWslHint": "直接连接本机 WSL 发行版，无需 SSH 凭据。",
+  "remoteOpenSshConfig": "打开 ~/.ssh/config",
+  "remoteDialogShortcutHint": "↑↓ 切换 · ↵ 连接"
 }

@@ -1,15 +1,16 @@
 import 'package:flutter/material.dart';
 
-import '../ide/ide_button.dart';
+import '../chat/widgets/hover_builder.dart';
 import '../l10n/l10n.dart';
+import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/thickness_border.dart';
 import 'editor_launcher.dart';
 
-/// The title bar's way from the IDE layout back to the chat, filled in the
-/// IDE's button color to stand out there, and 22px high as the header's
-/// other buttons: in the IDE's own title bar (macOS), and in the header
-/// Windows draws.
-class BackToChatButton extends StatelessWidget {
+/// The title bar's way from the IDE layout back to the chat: shares the lifted
+/// surface and 4-stop vertical thickness border of the sidebar's New Chat
+/// button (and [OpenInEditorButton]), 22px high as the header's other buttons.
+class BackToChatButton extends StatefulWidget {
   const BackToChatButton({super.key, required this.onPressed, this.label});
 
   final VoidCallback onPressed;
@@ -18,21 +19,75 @@ class BackToChatButton extends StatelessWidget {
   final String? label;
 
   @override
-  Widget build(BuildContext context) => ConstrainedBox(
-    // Centered in its width, it would take the bar's height too.
-    constraints: BoxConstraints(
-      minWidth: titleBarSwitchWidth(context),
-      minHeight: 22,
-      maxHeight: 22,
-    ),
-    child: IdeButton(
-      icon: Codicons.commentDiscussion,
-      label: label ?? context.l10n.workspaceBackToChat,
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      expand: true,
-      onPressed: onPressed,
-    ),
-  );
+  State<BackToChatButton> createState() => _BackToChatButtonState();
+}
+
+class _BackToChatButtonState extends State<BackToChatButton> {
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final foreground = AppColors.text;
+    final rail = AppColors.background;
+    final labelText = widget.label ?? context.l10n.workspaceBackToChat;
+    return Semantics(
+      button: true,
+      child: HoverBuilder(
+        cursor: SystemMouseCursors.click,
+        builder: (context, hovered) {
+          final surface = ThicknessBorderDecoration.controlSurface(
+            background: rail,
+            isDark: isDark,
+            hovered: hovered,
+          );
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onPressed,
+            onTapDown: (_) => setState(() => _pressed = true),
+            onTapUp: (_) => setState(() => _pressed = false),
+            onTapCancel: () => setState(() => _pressed = false),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              transform: Matrix4.translationValues(0, _pressed ? 0.5 : 0, 0),
+              constraints: BoxConstraints(
+                minWidth: titleBarSwitchWidth(context),
+                minHeight: 22,
+                maxHeight: 22,
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              decoration: ThicknessBorderDecoration.fromSurface(
+                color: surface,
+                borderRadius: 6,
+                isDark: isDark,
+                emphasized: hovered,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Codicons.commentDiscussion,
+                    size: 16,
+                    color: foreground,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    labelText,
+                    style: TextStyle(
+                      color: foreground,
+                      fontSize: 12,
+                      height: 16 / 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
 }
 
 /// The chat's Open in Fast Ide button's chevron, with the line before it:
