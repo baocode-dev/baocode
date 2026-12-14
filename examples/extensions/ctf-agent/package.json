@@ -1,0 +1,31 @@
+{
+  "name": "ctf-agent",
+  "publisher": "baocode-examples",
+  "version": "1.0.0",
+  "displayName": "%displayName%",
+  "description": "%description%",
+  "license": "GPL-3.0-only",
+  "engines": { "vscode": "^1.90.0" },
+  "contributes": {
+    "baoAgentModes": [
+      {
+        "id": "ctf",
+        "label": "%ctf.label%",
+        "description": "%ctf.description%",
+        "icon": "flag",
+        "prompt": "prompts/ctf.md",
+        "promptMode": "append",
+        "kernels": ["claude-code"]
+      },
+      {
+        "id": "reverse",
+        "label": "%reverse.label%",
+        "description": "%reverse.description%",
+        "icon": "debug",
+        "prompt": "prompts/reverse.md",
+        "promptMode": "replace",
+        "kernels": ["claude-code"]
+      }
+    ]
+  }
+}

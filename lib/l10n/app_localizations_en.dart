@@ -9275,14 +9275,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get extsCapabilityFullDetail =>
-      'Its color or file icon themes all apply.';
+      'Its declarative themes and agent modes are supported.';
 
   @override
   String get extsCapabilityPartial => 'Partly supported';
 
   @override
   String get extsCapabilityPartialDetail =>
-      'Its themes apply; the rest of it does nothing in BaoCode.';
+      'Its declarative themes and agent modes apply; unsupported contributions and extension code do not run.';
 
   @override
   String extsEngineIncompatible(String current, String requested) {
@@ -9493,7 +9493,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get extsCapabilityUnsupportedDetail =>
-      'It has no color or file icon theme: BaoCode only uses themes from extensions.';
+      'It has no supported color theme, file icon theme or declarative agent mode.';
 
   @override
   String get extsFindingCode => 'Its code does not run.';

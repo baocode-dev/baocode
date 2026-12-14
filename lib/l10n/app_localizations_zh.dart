@@ -8761,13 +8761,14 @@ class AppLocalizationsZh extends AppLocalizations {
   String get extsCapabilityFull => '完全支持';
 
   @override
-  String get extsCapabilityFullDetail => '它的颜色主题或文件图标主题都能使用。';
+  String get extsCapabilityFullDetail => '它声明的主题和 Agent 模式都能使用。';
 
   @override
   String get extsCapabilityPartial => '部分支持';
 
   @override
-  String get extsCapabilityPartialDetail => '主题可以使用；其余部分在 BaoCode 中不起作用。';
+  String get extsCapabilityPartialDetail =>
+      '声明式主题和 Agent 模式可以使用；未支持的贡献点与扩展代码不运行。';
 
   @override
   String extsEngineIncompatible(String current, String requested) {
@@ -8977,7 +8978,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get extsCapabilityUnsupportedDetail =>
-      '它没有颜色主题或文件图标主题：BaoCode 只使用扩展中的主题。';
+      '它没有受支持的颜色主题、文件图标主题或声明式 Agent 模式。';
 
   @override
   String get extsFindingCode => '它的代码不会运行。';

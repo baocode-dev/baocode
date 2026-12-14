@@ -1,0 +1,8 @@
+{
+  "displayName": "Agent 模式示例：CTF 与逆向分析",
+  "description": "演示追加与替换系统提示词的两个声明式 BaoCode 模式，不运行扩展代码。",
+  "ctf.label": "CTF 助手",
+  "ctf.description": "在原有系统提示词后追加可复现的 CTF 工作流，沿用用户工具权限。",
+  "reverse.label": "逆向分析",
+  "reverse.description": "使用独立的逆向分析系统提示词，沿用用户工具权限。"
+}

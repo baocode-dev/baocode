@@ -1,0 +1,8 @@
+{
+  "displayName": "Agent Modes Example: CTF & Reverse Analysis",
+  "description": "Two declarative BaoCode modes demonstrating appended and replacement system prompts. No executable extension code.",
+  "ctf.label": "CTF Agent",
+  "ctf.description": "Append a reproducible CTF workflow to the existing system prompt; keep the user's tool permissions.",
+  "reverse.label": "Reverse Analysis",
+  "reverse.description": "Use an independent reverse-analysis system prompt; keep the user's tool permissions."
+}

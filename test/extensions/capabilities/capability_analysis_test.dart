@@ -119,4 +119,62 @@ void main() {
       ExtensionCapabilityLevel.unsupported,
     );
   });
+  const mode = {'id': 'ctf', 'label': 'CTF', 'prompt': 'prompts/ctf.md'};
+  test('a pure mode extension is installable without a dummy theme', () {
+    final manifest = fakeManifest(
+      'acme.modes',
+      manifest: {
+        'contributes': {
+          'baoAgentModes': [mode],
+        },
+      },
+    );
+    final report = analyzeExtensionCapabilities(manifest);
+    expect(hasThemes(manifest), isFalse);
+    expect(report.level, ExtensionCapabilityLevel.full);
+    expect(report.installable, isTrue);
+  });
+
+  test(
+    'nested modes are supported, unknown nested keys are still reported',
+    () {
+      final manifest = fakeManifest(
+        'acme.modes',
+        manifest: {
+          'contributes': {
+            'bao': {
+              'agentModes': [mode],
+              'unknown': ['unsupported'],
+            },
+          },
+        },
+      );
+      final report = analyzeExtensionCapabilities(manifest);
+      expect(report.level, ExtensionCapabilityLevel.partial);
+      expect(report.findings, const [
+        CapabilityFinding(CapabilityFindingKind.contribution, 'bao.unknown'),
+      ]);
+    },
+  );
+
+  test(
+    'an empty or invalid mode declaration does not pass the install gate',
+    () {
+      for (final entries in <Object?>[
+        [],
+        'invalid',
+        [
+          {'id': 'no-prompt'},
+        ],
+      ]) {
+        final manifest = fakeManifest(
+          'acme.invalid',
+          manifest: {
+            'contributes': {'baoAgentModes': entries},
+          },
+        );
+        expect(analyzeExtensionCapabilities(manifest).installable, isFalse);
+      }
+    },
+  );
 }

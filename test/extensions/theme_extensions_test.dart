@@ -223,4 +223,30 @@ void main() {
     });
     expect(notifications, afterInvalid + 1);
   });
+  test(
+    'installs pure modes and preserves enable-disable-uninstall behavior',
+    () async {
+      final path = vsix(
+        'modes',
+        contributes: {
+          'baoAgentModes': [
+            {'id': 'ctf', 'label': 'CTF', 'prompt': 'prompts/ctf.md'},
+          ],
+        },
+        files: {'prompts/ctf.md': 'CTF prompt'},
+      );
+      final installed = await extensions.install(path);
+      expect(installed.id, 'acme.modes');
+      expect(
+        File(p.join(installed.location, 'prompts/ctf.md')).readAsStringSync(),
+        'CTF prompt',
+      );
+      await extensions.setEnabled(installed.id, false);
+      expect((await extensions.getInstalled()).single.enabled, isFalse);
+      await extensions.setEnabled(installed.id, true);
+      expect((await extensions.getInstalled()).single.enabled, isTrue);
+      await extensions.uninstall(installed.id);
+      expect(await extensions.getInstalled(), isEmpty);
+    },
+  );
 }

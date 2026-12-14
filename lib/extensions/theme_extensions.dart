@@ -198,9 +198,12 @@ class ThemeExtensions
     final manifest = package.manifest;
     final String folder;
     try {
-      if (!hasThemes(manifest)) {
+      if (!analyzeExtensionCapabilities(
+        manifest,
+        adapters: adapters,
+      ).installable) {
         throw ThemeExtensionException(
-          '${manifest.id} has no color theme or file icon theme',
+          '${manifest.id} has no color theme, file icon theme or agent mode',
         );
       }
       folder = p.join(directory, manifest.installFolderName);
