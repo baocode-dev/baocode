@@ -5048,6 +5048,12 @@ abstract class AppLocalizations {
   /// **'Copy reply'**
   String get turnCopy;
 
+  /// Context menu item on the copy reply button that copies the rendered markdown reply as an image.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy as Image'**
+  String get turnCopyAsImage;
+
   /// Hint of the button at the end of a finished turn that copies the conversation up to there into a new one.
   ///
   /// In en, this message translates to:
@@ -13682,6 +13688,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Show when each message and reply was sent, and date dividers across days. Hover or click a time for the full date and time.'**
   String get appearanceSettingsMessageTimesDescription;
+
+  /// No description provided for @appearanceSettingsReplyImageBranding.
+  ///
+  /// In en, this message translates to:
+  /// **'Reply Image Branding'**
+  String get appearanceSettingsReplyImageBranding;
+
+  /// No description provided for @appearanceSettingsReplyImageBrandingDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Show the BaoCode mark in the bottom-right corner when copying a reply as an image.'**
+  String get appearanceSettingsReplyImageBrandingDescription;
 
   /// A full date with year for a chat date divider: month is 1 to 12.
   ///

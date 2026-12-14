@@ -772,7 +772,7 @@ class _CodeCardState extends State<_CodeCard> with SidewaysWrap {
       MediaQuery.textScalerOf(context),
     );
     final count = (lines.length + _linesPerParagraph - 1) ~/ _linesPerParagraph;
-    final wrap = wrapped;
+    final wrap = effectiveWrapped;
     final numbers = switch (citation) {
       // As the code's paragraphs, so a line's number lies beside it.
       // Wrapped, beside the code where each line starts ([_numbered]).
@@ -1130,6 +1130,19 @@ class _LaidParagraph {
       listEquals(offsets, this.offsets);
 }
 
+/// Marks a markdown subtree being rendered offscreen into a static image:
+/// code blocks and tables wrap instead of scrolling sideways so long lines
+/// are not clipped off the right edge.
+class MarkdownSnapshotScope extends InheritedWidget {
+  const MarkdownSnapshotScope({super.key, required super.child});
+
+  static bool active(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<MarkdownSnapshotScope>() != null;
+
+  @override
+  bool updateShouldNotify(MarkdownSnapshotScope oldWidget) => false;
+}
+
 /// Content that scrolls sideways when wider than there is room for (a code
 /// card's lines, a table), which the reader may wrap to the width there is
 /// instead via the right-click context menu once it overflows ([canWrap]).
@@ -1140,6 +1153,10 @@ mixin SidewaysWrap<T extends StatefulWidget> on State<T> {
 
   /// Wrapped to the width there is, rather than scrolling sideways.
   bool wrapped = false;
+
+  /// Whether content should wrap: toggled on by the user, or forced inside
+  /// a [MarkdownSnapshotScope] so static image exports never clip sideways.
+  bool get effectiveWrapped => wrapped || MarkdownSnapshotScope.active(context);
 
   /// Whether there is anything to wrap, or it is wrapped: when to offer
   /// Word Wrap in the context menu.

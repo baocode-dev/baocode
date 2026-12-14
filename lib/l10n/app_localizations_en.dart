@@ -2883,6 +2883,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get turnCopy => 'Copy reply';
 
   @override
+  String get turnCopyAsImage => 'Copy as Image';
+
+  @override
   String get turnFork => 'Fork from here';
 
   @override
@@ -8447,6 +8450,13 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get appearanceSettingsMessageTimesDescription =>
       'Show when each message and reply was sent, and date dividers across days. Hover or click a time for the full date and time.';
+
+  @override
+  String get appearanceSettingsReplyImageBranding => 'Reply Image Branding';
+
+  @override
+  String get appearanceSettingsReplyImageBrandingDescription =>
+      'Show the BaoCode mark in the bottom-right corner when copying a reply as an image.';
 
   @override
   String chatDateYearMonthDay(int year, String month, int day) {

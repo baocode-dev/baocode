@@ -2800,6 +2800,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get turnCopy => '复制回复';
 
   @override
+  String get turnCopyAsImage => '复制为图片';
+
+  @override
   String get turnFork => '从这里 Fork';
 
   @override
@@ -7981,6 +7984,13 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get appearanceSettingsMessageTimesDescription =>
       '在对话中的用户消息和助手回复旁显示发送时间，并在跨天对话中插入日期分隔线。悬停或点击时间可查看完整日期时间。';
+
+  @override
+  String get appearanceSettingsReplyImageBranding => '复制图片品牌标识';
+
+  @override
+  String get appearanceSettingsReplyImageBrandingDescription =>
+      '将回复复制为图片时，在右下角显示 BaoCode 品牌标识。';
 
   @override
   String chatDateYearMonthDay(int year, String month, int day) {

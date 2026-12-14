@@ -14,6 +14,7 @@ import '../../chat/reply_scroll.dart';
 import '../../chat/user_message_style.dart';
 import '../../chat/widgets/chat_minimap.dart';
 import '../../chat/widgets/pixel_loader.dart';
+import '../../chat/widgets/reply_image.dart' show ReplyImageBranding;
 import '../../ide/editor_minimap_setting.dart';
 import '../../ide/editor_word_wrap.dart';
 import '../../ide/ide_code_editor.dart';
@@ -241,6 +242,11 @@ class AppearanceSettingsPage extends StatelessWidget {
     _keep(MessageTimes.settingKey, MessageTimes.setting(on));
   }
 
+  void _selectReplyImageBranding(bool on) {
+    ReplyImageBranding.shown.value = on;
+    _keep(ReplyImageBranding.settingKey, ReplyImageBranding.setting(on));
+  }
+
   static String elasticityName(
     BuildContext context,
     ChatMinimapElasticity level,
@@ -404,6 +410,7 @@ class AppearanceSettingsPage extends StatelessWidget {
         ChatWidth.current,
         UserMessageStyle.current,
         MessageTimes.shown,
+        ReplyImageBranding.shown,
         EditDetail.current,
         ReplyScroll.current,
         ChatMinimap.enabled,
@@ -599,6 +606,13 @@ class AppearanceSettingsPage extends StatelessWidget {
                   description: l10n.appearanceSettingsMessageTimesDescription,
                   value: MessageTimes.shown.value,
                   onChanged: _selectMessageTimes,
+                ),
+                SettingsSwitchRow(
+                  label: l10n.appearanceSettingsReplyImageBranding,
+                  description:
+                      l10n.appearanceSettingsReplyImageBrandingDescription,
+                  value: ReplyImageBranding.shown.value,
+                  onChanged: _selectReplyImageBranding,
                 ),
                 SettingsRow(
                   label: l10n.appearanceSettingsEditDetail,
