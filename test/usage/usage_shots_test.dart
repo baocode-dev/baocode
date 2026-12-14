@@ -482,14 +482,21 @@ void main() {
     ExtensionSwitches.save = null;
   });
 
-  testWidgets('Claude Plan appends future resets only below peak details', (
+  testWidgets('Claude Plan shows next resets from future reset times', (
     tester,
   ) async {
     final local = DateTime(2099, 12, 8, 9, 30);
     final weekly = local.add(const Duration(days: 6));
-    Future<void> show({required double weekUsage, DateTime? weekReset}) async {
+    Future<void> show({
+      required double weekUsage,
+      DateTime? weekReset,
+      double fiveUsage = .01,
+    }) async {
       final quota = UsageQuota.of([
-        for (final (day, five, week) in [(1, .17, .32), (2, .01, weekUsage)])
+        for (final (day, five, week) in [
+          (1, .17, .32),
+          (2, fiveUsage, weekUsage),
+        ])
           UsageCall(
             at: DateTime(2026, 1, day),
             duration: Duration.zero,
@@ -514,9 +521,16 @@ void main() {
     await show(weekUsage: .33, weekReset: weekly);
     final reset = find.text('Next reset: 12-08 09:30');
     final peak = find.textContaining('Peak 17%');
-    expect(find.textContaining('Next reset:'), findsOneWidget);
+    expect(find.textContaining('Next reset:'), findsNWidgets(2));
     expect(tester.getTopLeft(reset), tester.getBottomLeft(peak));
     expect(tester.widget<Text>(reset).style, tester.widget<Text>(peak).style);
+
+    // No reset in the time shown, so no peak; the latest reading's future
+    // time still says when each window starts over.
+    await show(fiveUsage: .18, weekUsage: .33, weekReset: weekly);
+    expect(find.textContaining('used in this time'), findsNWidgets(2));
+    expect(find.text('Next reset: 12-08 09:30'), findsOneWidget);
+    expect(find.text('Next reset: 12-14 09:30'), findsOneWidget);
 
     await show(weekUsage: .01);
     expect(find.textContaining('Next reset:'), findsOneWidget);

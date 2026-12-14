@@ -106,7 +106,9 @@ class UsageQuotaSection extends StatelessWidget {
       detail: hasReset
           ? l10n.ustatQuotaPeak(UsageFormat.percent(window.peak), window.resets)
           : l10n.ustatQuotaUsed(UsageFormat.percent(window.used)),
-      reset: hasReset ? _reset(context, window) : null,
+      // Not tied to a reset in the time shown: the latest reading's own time
+      // is what says when this window next starts over.
+      reset: _reset(context, window),
     );
   }
 
