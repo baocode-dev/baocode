@@ -23,6 +23,7 @@ import '../forge/forge_view.dart' show ForgeStateIcon;
 import '../ide/ide_dialog.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_menu.dart';
+import '../ide/ide_modal.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
@@ -1974,101 +1975,65 @@ Future<String?> showStashTextDialog(
   int lines = 4,
 }) {
   final controller = TextEditingController(text: text);
-  return showGeneralDialog<String>(
-    context: context,
-    barrierDismissible: true,
-    barrierLabel: context.l10n.commonDismiss,
-    barrierColor: const Color(0x80000000),
-    transitionDuration: Duration.zero,
-    pageBuilder: (context, _, _) {
+  return showIdeModal<String>(
+    context,
+    builder: (context) {
       final l10n = context.l10n;
-      return Center(
-        child: Container(
-          width: 520,
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: themeColors['editorWidget.background'],
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: themeColors['editorWidget.border']),
+      return IdeModal(
+        maxWidth: 520,
+        title: title,
+        actions: [
+          _DialogButton(
+            label: l10n.commonCancel,
+            onTap: () => Navigator.of(context).pop(),
           ),
-          child: Material(
-            type: MaterialType.transparency,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    color: AppColors.textPrimary,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                  ),
+          _DialogButton(
+            label: l10n.commonOk,
+            primary: true,
+            onTap: () => Navigator.of(context).pop(controller.text),
+          ),
+        ],
+        child: Shortcuts(
+          shortcuts: const {
+            SingleActivator(LogicalKeyboardKey.enter, meta: true):
+                _SubmitIntent(),
+            SingleActivator(LogicalKeyboardKey.enter, control: true):
+                _SubmitIntent(),
+          },
+          child: Actions(
+            actions: {
+              _SubmitIntent: CallbackAction<_SubmitIntent>(
+                onInvoke: (_) {
+                  Navigator.of(context).pop(controller.text);
+                  return null;
+                },
+              ),
+            },
+            child: TextField(
+              controller: controller,
+              autofocus: true,
+              minLines: lines,
+              maxLines: lines + 8,
+              cursorColor: AppColors.text,
+              style:
+                  (monospace
+                          ? AppFonts.uiCodeStyle(12.5)
+                          : const TextStyle(fontSize: 13))
+                      .copyWith(color: themeColors['input.foreground']),
+              decoration: InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: themeColors['input.background'],
+                contentPadding: const EdgeInsets.all(10),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(6),
+                  borderSide: BorderSide(color: AppColors.borderStrong),
                 ),
-                const SizedBox(height: 10),
-                Shortcuts(
-                  shortcuts: const {
-                    SingleActivator(LogicalKeyboardKey.enter, meta: true):
-                        _SubmitIntent(),
-                    SingleActivator(LogicalKeyboardKey.enter, control: true):
-                        _SubmitIntent(),
-                  },
-                  child: Actions(
-                    actions: {
-                      _SubmitIntent: CallbackAction<_SubmitIntent>(
-                        onInvoke: (_) {
-                          Navigator.of(context).pop(controller.text);
-                          return null;
-                        },
-                      ),
-                    },
-                    child: TextField(
-                      controller: controller,
-                      autofocus: true,
-                      minLines: lines,
-                      maxLines: lines + 8,
-                      cursorColor: AppColors.text,
-                      style:
-                          (monospace
-                                  ? AppFonts.uiCodeStyle(12.5)
-                                  : const TextStyle(fontSize: 13))
-                              .copyWith(color: themeColors['input.foreground']),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        filled: true,
-                        fillColor: themeColors['input.background'],
-                        contentPadding: const EdgeInsets.all(10),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(6),
-                          borderSide: BorderSide(color: AppColors.borderStrong),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(6),
-                          borderSide: BorderSide(
-                            color: themeColors['focusBorder'],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(6),
+                  borderSide: BorderSide(color: themeColors['focusBorder']),
                 ),
-                const SizedBox(height: 12),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    _DialogButton(
-                      label: l10n.commonCancel,
-                      onTap: () => Navigator.of(context).pop(),
-                    ),
-                    const SizedBox(width: 8),
-                    _DialogButton(
-                      label: l10n.commonOk,
-                      primary: true,
-                      onTap: () => Navigator.of(context).pop(controller.text),
-                    ),
-                  ],
-                ),
-              ],
+              ),
             ),
           ),
         ),

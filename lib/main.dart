@@ -30,6 +30,7 @@ import 'chat/widgets/chat_minimap.dart';
 import 'chat/widgets/pixel_loader.dart';
 import 'chat/resume_after_reset.dart';
 import 'chat/rewind_files_setting.dart';
+import 'chat/widgets/reply_image.dart' show ReplyImageBranding;
 import 'chat/widgets/turn_footer.dart' show LiveTurnStatsSetting;
 import 'customize/customization_store.dart';
 import 'diagnostics/app_event_watch.dart';
@@ -63,6 +64,7 @@ import 'kernel/claude_code/claude_code_kernel.dart';
 import 'kernel/claude_code/claude_core_setting.dart';
 import 'kernel/claude_code/claude_onboarding.dart';
 import 'kernel/claude_code/claude_path_setting.dart';
+import 'kernel/claude_code/claude_settings_guard.dart';
 import 'kernel/claude_code/forked_runs.dart';
 import 'kernel/claude_code/process_transport.dart';
 import 'kernel/claude_code/turn_stats_stub.dart'
@@ -643,6 +645,9 @@ void followSettingsFiles(SettingsFiles files) {
   ClaudeCodeKernel.modelCache = files.storage;
   // Whether the welcome to setting a model up has shown by itself.
   ModelWelcome.storage = files.storage;
+  // Audits `~/.claude/settings.json` for external takeover/override entries;
+  // never modifies it unless the user explicitly chooses to restore defaults.
+  ClaudeSettingsGuard.current = ClaudeSettingsGuard(storage: files.storage);
   // What each turn took and spent, for its footer when the session is
   // opened again: in the data folder, a file per session.
   ClaudeCodeKernel.turnStats = turnStatsIn(
@@ -711,6 +716,11 @@ void followSettingsFiles(SettingsFiles files) {
   MessageTimes.follow(
     files.settings,
     () => files.settings[MessageTimes.settingKey],
+  );
+  // Settings → Appearance: whether copied reply images show the BaoCode mark.
+  ReplyImageBranding.follow(
+    files.settings,
+    () => files.settings[ReplyImageBranding.settingKey],
   );
   // Settings → Browser: whether the agents may use the user's browsers,
   // and which one they use.

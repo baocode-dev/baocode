@@ -2800,6 +2800,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get turnCopy => '复制回复';
 
   @override
+  String get turnCopyAsImage => '复制为图片';
+
+  @override
   String get turnFork => '从这里 Fork';
 
   @override
@@ -3185,6 +3188,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get usageReservedForCompaction => '为压缩预留';
+
+  @override
+  String get usageCompactContext => '压缩上下文';
 
   @override
   String get usagePromptCache => '提示缓存';
@@ -8002,6 +8008,13 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get appearanceSettingsMessageTimesDescription =>
       '在对话中的用户消息和助手回复旁显示发送时间，并在跨天对话中插入日期分隔线。悬停或点击时间可查看完整日期时间。';
+
+  @override
+  String get appearanceSettingsReplyImageBranding => '复制图片品牌标识';
+
+  @override
+  String get appearanceSettingsReplyImageBrandingDescription =>
+      '将回复复制为图片时，在右下角显示 BaoCode 品牌标识。';
 
   @override
   String chatDateYearMonthDay(int year, String month, int day) {
@@ -13762,6 +13775,11 @@ class AppLocalizationsZh extends AppLocalizations {
   String get ustatQuotaDetail => 'Claude Code 自带模型这段时间用掉了多少订阅额度，按每次调用后记下的额度计算。';
 
   @override
+  String ustatNextResetAt(String value) {
+    return '下次重置：$value';
+  }
+
+  @override
   String get ustatQuotaFiveHour => '5 小时额度';
 
   @override
@@ -14504,4 +14522,81 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get generalSettingsAutoGuessEncodingDescription =>
       '打开非 UTF-8 文件时自动推测其字符集编码（如 GBK、Shift JIS、Big5 等）。';
+
+  @override
+  String get claudeSettingsGuardTitle => '检测到 Claude Code 配置被修改';
+
+  @override
+  String get claudeSettingsGuardLead =>
+      '你的 Claude Code 配置文件中存在外部接管或覆盖项。直接修改该文件（或让第三方工具接管）会导致上下文大小、模型、思考强度等选项失效或异常。';
+
+  @override
+  String claudeSettingsGuardSourceNote(String source) {
+    return '疑似由 $source 写入。请通过 BaoCode 的「设置 → 模型」统一管理上游，避免修改 Claude Code 原生配置文件。';
+  }
+
+  @override
+  String get claudeSettingsGuardGuidance =>
+      '建议不要直接修改 Claude Code 配置文件，改在 BaoCode 的「设置 → 模型」中添加和切换自定义上游。';
+
+  @override
+  String get claudeSettingsGuardBackupNote =>
+      '点击「恢复默认」会先将原文件备份为 settings.json.bak，并仅移除上述接管与覆盖项，保留插件、权限、钩子等其他设置。';
+
+  @override
+  String get claudeSettingsGuardKindGateway => '网关与鉴权接管';
+
+  @override
+  String get claudeSettingsGuardKindModel => '模型与选择器接管';
+
+  @override
+  String get claudeSettingsGuardKindBehavior => '上下文与思考覆盖';
+
+  @override
+  String get claudeSettingsGuardRestore => '恢复默认';
+
+  @override
+  String get claudeSettingsGuardOpenModels => '前往模型设置';
+
+  @override
+  String get claudeSettingsGuardIgnore => '暂不处理';
+
+  @override
+  String claudeSettingsGuardRestoreFailed(String error) {
+    return '无法恢复默认配置：$error';
+  }
+
+  @override
+  String claudeSettingsGuardBanner(int count) {
+    return '检测到 ~/.claude/settings.json 中存在 $count 项外部接管或覆盖配置，可能干扰模型或上下文选择。';
+  }
+
+  @override
+  String get claudeSettingsGuardReview => '查看并恢复';
+
+  @override
+  String get remoteFilterConfig => 'Config';
+
+  @override
+  String remoteGitHostsCollapsed(int count) {
+    return '$count 个 Git 主机已折叠';
+  }
+
+  @override
+  String get remoteSourceConfig => '来自 ~/.ssh/config';
+
+  @override
+  String get remoteSourceWsl => 'WSL 子系统';
+
+  @override
+  String get remoteConfigManagedHint => '连接地址与登录凭据由 ~/.ssh/config 管理。';
+
+  @override
+  String get remoteWslHint => '直接连接本机 WSL 发行版，无需 SSH 凭据。';
+
+  @override
+  String get remoteOpenSshConfig => '打开 ~/.ssh/config';
+
+  @override
+  String get remoteDialogShortcutHint => '↑↓ 切换 · ↵ 连接';
 }

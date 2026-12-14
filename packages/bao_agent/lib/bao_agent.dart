@@ -10,6 +10,7 @@ export 'src/api/anthropic_client.dart' show AnthropicClient, ApiConfig;
 export 'src/api/model_catalog.dart' show ModelCatalog, ModelInfo;
 export 'src/api/model_client.dart'
     show ApiError, ModelClient, ModelRequest, RetryInfo, requestHints;
+export 'src/api/sse.dart' show SseDecoder;
 export 'src/cli/agent_cli.dart' show AgentCommandLine, runAgentCommandLine;
 export 'src/config/foreign_brief.dart' show ForeignBrief, foreignAgentBrief;
 export 'src/config/paths.dart' show AgentPaths;

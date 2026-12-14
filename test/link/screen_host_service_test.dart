@@ -1087,6 +1087,67 @@ void main() {
     },
   );
 
+  test('reconcileVirtualDisplayOnStartup disables an orphaned enabled virtual '
+      'display when idle', () async {
+    final host = _FakeBaoScreenHost()
+      ..virtualDisplayStatus = const VirtualDisplayStatus(
+        supported: true,
+        installed: true,
+        serviceRunning: true,
+        enabled: true,
+      );
+    final service = ScreenHostService(host: host);
+    addTearDown(() async {
+      service.dispose();
+      await host.dispose();
+    });
+
+    final status = await service.reconcileVirtualDisplayOnStartup();
+
+    expect(host.virtualDisplayToggleCalls, [false]);
+    expect(status.enabled, isFalse);
+    expect(service.virtualDisplayStatus?.enabled, isFalse);
+  });
+
+  test('reconcileVirtualDisplayOnStartup respects autoVirtualDisplay=false and '
+      'active sessions', () async {
+    final host = _FakeBaoScreenHost()
+      ..virtualDisplayStatus = const VirtualDisplayStatus(
+        supported: true,
+        installed: true,
+        serviceRunning: true,
+        enabled: true,
+      );
+    final service = ScreenHostService(host: host)
+      ..configure(allowView: true, autoVirtualDisplay: false);
+    addTearDown(() async {
+      service.dispose();
+      await host.dispose();
+    });
+
+    final statusDisabled = await service.reconcileVirtualDisplayOnStartup();
+    expect(host.virtualDisplayToggleCalls, isEmpty);
+    expect(statusDisabled.enabled, isTrue);
+
+    service.setAutoVirtualDisplay(true);
+    final (client, server, _, _) = await _peerPair();
+    addTearDown(() async {
+      await client.close();
+      await server.close();
+    });
+    server.onChannel = (method, params, channel) =>
+        service.handleChannel(server, 'iPhone', params, channel);
+
+    final channel = await client.openChannel(LinkMethods.screenStream, {
+      'mode': 'preview',
+    });
+    addTearDown(channel.close);
+
+    final statusActive = await service.reconcileVirtualDisplayOnStartup();
+    expect(host.virtualDisplayToggleCalls, isEmpty);
+    expect(statusActive.enabled, isTrue);
+  });
+
   test('lists and switches physical display resolution, restarting capture and '
       'restoring original resolution when session closes', () async {
     final host = _FakeBaoScreenHost();

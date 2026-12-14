@@ -106,6 +106,7 @@ MdLineDisplay buildLineDisplay(
   TextStyle? lineStyle,
   int? reveal,
   bool blockRevealed = false,
+  bool hideHtmlComments = false,
   bool Function(MdInline run)? isAtomic,
   InlineSpan Function(MdInline run, TextStyle style)? atomic,
   List<InlineSpan>? code,
@@ -120,6 +121,7 @@ MdLineDisplay buildLineDisplay(
     atomic,
     grounds: true,
     revealed: revealed,
+    hideHtmlComments: hideHtmlComments,
   );
   final length = text.length;
   final marks = base.copyWith(color: style.marks);
@@ -193,6 +195,7 @@ TextSpan buildInlineSpan(
   required MarkdownEditorStyle style,
   required TextStyle textStyle,
   Map<String, String> definitions = const {},
+  bool hideHtmlComments = false,
   bool Function(MdInline run)? isAtomic,
   InlineSpan Function(MdInline run, TextStyle style)? atomic,
 }) {
@@ -202,6 +205,7 @@ TextSpan buildInlineSpan(
     null,
     isAtomic ?? (run) => run.atomic,
     atomic,
+    hideHtmlComments: hideHtmlComments,
   );
   builder.runs(
     0,
@@ -222,6 +226,7 @@ class _Builder {
     this.atomic, {
     this.grounds = false,
     this.revealed,
+    this.hideHtmlComments = false,
   });
 
   final String text;
@@ -236,6 +241,9 @@ class _Builder {
 
   /// Whether a run the caret is in shows its marks; every one by default.
   final bool Function(MdInline run)? revealed;
+
+  /// Whether inline HTML comments (`<!-- … -->`) are hidden outside the caret.
+  final bool hideHtmlComments;
 
   /// The ground of the run being shown, with [grounds].
   Color? _ground;
@@ -318,7 +326,11 @@ class _Builder {
     }
 
     if (run.kind == MdInlineKind.rawHtml) {
-      show(run.start, run.end, marks);
+      if (hideHtmlComments && run.tag == '!--' && !revealed) {
+        hide(run.start, run.end, MdPieceKind.closer);
+      } else {
+        show(run.start, run.end, marks);
+      }
       return;
     }
     var inner = _styleOf(run, parent);

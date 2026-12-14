@@ -7,7 +7,8 @@ import 'package:path/path.dart' as p;
 
 import '../chat/widgets/hover_builder.dart';
 import '../ide/ide_fuzzy.dart';
-import '../ide/ide_quick_input.dart' show IdeKeycap, IdeQuickInput;
+import '../ide/ide_modal.dart';
+import '../ide/ide_quick_input.dart' show IdeKeycap;
 import '../ide/ide_quick_open.dart';
 import '../l10n/l10n.dart';
 import '../platform/app_platform.dart';
@@ -75,16 +76,10 @@ Future<void> showSearchPalette(
   SearchFilter filter = SearchFilter.all,
 }) {
   VoidCallback? picked;
-  return showGeneralDialog<void>(
-    context: context,
-    barrierDismissible: true,
-    barrierLabel: 'Dismiss',
-    // Black, not the theme's: as upstream's modal backdrops.
-    barrierColor: const Color(0x33000000),
-    transitionDuration: const Duration(milliseconds: 100),
-    transitionBuilder: (context, animation, _, child) =>
-        FadeTransition(opacity: animation, child: child),
-    pageBuilder: (context, _, _) => SearchPalette(
+  return showIdeModal<void>(
+    context,
+    alignment: Alignment.topCenter,
+    builder: (context) => SearchPalette(
       agents: agents,
       conversations: conversations,
       files: files,
@@ -608,7 +603,6 @@ class _SearchPaletteState extends State<SearchPalette> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final colors = themeColors;
     _sections = _build(l10n);
     _rows = [for (final section in _sections) ...section.entries];
     if (_selected >= _rows.length) _selected = math.max(0, _rows.length - 1);
@@ -632,16 +626,8 @@ class _SearchPaletteState extends State<SearchPalette> {
             ),
             child: Focus(
               onKeyEvent: _onKey,
-              child: Material(
-                color: IdeQuickInput.backgroundOf(context),
-                elevation: 6,
-                shadowColor: colors['widget.shadow'],
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  // The command palette's: seen on every theme's editor.
-                  side: BorderSide(color: IdeQuickInput.border),
-                ),
-                clipBehavior: Clip.antiAlias,
+              child: IdeModalSurface(
+                borderRadius: IdeModal.cornerRadius,
                 child: SizedBox(
                   width: width,
                   child: Column(

@@ -256,7 +256,8 @@ class MarkdownController extends ChangeNotifier {
       _ when info.isFence => other.isFence,
       _ when info.isTable => other.isTable,
       _ when info.isMath => other.isMath,
-      MdLineKind.html => other.kind == MdLineKind.html,
+      MdLineKind.html =>
+        other.kind == MdLineKind.html && other.comment == info.comment,
       MdLineKind.frontMatter => other.kind == MdLineKind.frontMatter,
       MdLineKind.indentedCode => other.kind == MdLineKind.indentedCode,
       _ => false,

@@ -34,7 +34,6 @@ import '../../platform/app_platform.dart';
 import '../ide_find_widget.dart';
 import 'markdown_find.dart';
 import 'markdown_format_bar.dart';
-import 'markdown_front_matter.dart';
 import 'markdown_links.dart';
 import 'markdown_model_source.dart';
 import 'markdown_paste.dart';
@@ -59,6 +58,8 @@ class IdeMarkdownPreview extends StatefulWidget {
     this.pathContext,
     this.readOnly = false,
     this.initialLine,
+    this.initialRange,
+    this.reveal = 0,
     this.onLeave,
     this.onEdited,
     this.onPaste,
@@ -67,6 +68,7 @@ class IdeMarkdownPreview extends StatefulWidget {
     this.onReveal,
     this.background,
     this.padding,
+    this.showFormatBar = true,
   });
 
   final String path;
@@ -84,6 +86,14 @@ class IdeMarkdownPreview extends StatefulWidget {
 
   /// The line (one-based) to show first.
   final int? initialLine;
+
+  /// The line range (one-based, inclusive) explicitly requested by a link:
+  /// smoothly scrolled into view and emphasized with a breathing border.
+  final (int, int)? initialRange;
+
+  /// Incremented when the same markdown file is explicitly requested again at
+  /// [initialRange], re-triggering the smooth scroll and breathing border.
+  final int reveal;
 
   /// Told, as the preview goes, the line (one-based) at its top, to show
   /// first when it comes back.
@@ -114,6 +124,9 @@ class IdeMarkdownPreview extends StatefulWidget {
   /// customization's, under its title); as wide as a page reads, in the
   /// middle of a wide one, when null.
   final EdgeInsets? padding;
+
+  /// Whether selecting text shows the floating format / polish bar.
+  final bool showFormatBar;
 
   @override
   State<IdeMarkdownPreview> createState() => IdeMarkdownPreviewState();
@@ -178,7 +191,17 @@ class IdeMarkdownPreviewState extends State<IdeMarkdownPreview> {
   @override
   void initState() {
     super.initState();
-    if (widget.initialLine case final line?) {
+    if (widget.initialRange case final range?) {
+      final maxLine = _controller.lines.lineCount - 1;
+      final first = (range.$1 - 1).clamp(0, maxLine);
+      final last = (range.$2 - 1).clamp(first, maxLine);
+      _controller.selection = TextSelection.collapsed(
+        offset: _controller.lineStart(first),
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _showRange(first, last, animate: true, pulse: true);
+      });
+    } else if (widget.initialLine case final line?) {
       final index = (line - 1).clamp(0, _controller.lines.lineCount - 1);
       // The caret there too: where the source opens again.
       _controller.selection = TextSelection.collapsed(
@@ -203,11 +226,25 @@ class IdeMarkdownPreviewState extends State<IdeMarkdownPreview> {
       _images.clear();
       _imagesRead.clear();
     }
+    if (widget.initialRange case final range?
+        when widget.reveal != oldWidget.reveal ||
+            widget.initialRange != oldWidget.initialRange ||
+            oldWidget.path != widget.path) {
+      final maxLine = _controller.lines.lineCount - 1;
+      final first = (range.$1 - 1).clamp(0, maxLine);
+      final last = (range.$2 - 1).clamp(first, maxLine);
+      _controller.selection = TextSelection.collapsed(
+        offset: _controller.lineStart(first),
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _showRange(first, last, animate: true, pulse: true);
+      });
+    }
   }
 
   /// The line at the top when the view last came to rest: what is told
   /// as the preview goes (its editor is gone by then).
-  late int? _restedAt = widget.initialLine;
+  late int? _restedAt = widget.initialRange?.$1 ?? widget.initialLine;
   bool _restScheduled = false;
 
   /// [_restedAt] read after the frame (a scroll may end in its layout).
@@ -237,7 +274,7 @@ class IdeMarkdownPreviewState extends State<IdeMarkdownPreview> {
       baseOffset: match.start,
       extentOffset: match.end,
     );
-    _editor?.ensureVisible(match.start);
+    _editor?.ensureVisible(match.start, center: true);
   }
 
   /// The find bar, looking for what is selected (on one line).
@@ -306,6 +343,25 @@ class IdeMarkdownPreviewState extends State<IdeMarkdownPreview> {
     _placed = true;
   }
 
+  /// Shows `[startLine..endLine]` (one-based), gliding smoothly when [animate]
+  /// and playing a breathing border when [pulse].
+  void revealRange(
+    int startLine,
+    int endLine, {
+    bool animate = false,
+    bool pulse = false,
+  }) {
+    final maxLine = _controller.lines.lineCount - 1;
+    final first = (startLine - 1).clamp(0, maxLine);
+    final last = (endLine - 1).clamp(first, maxLine);
+    _controller.selection = TextSelection.collapsed(
+      offset: _controller.lineStart(first),
+    );
+    _showRange(first, last, animate: animate, pulse: pulse);
+    focus();
+    _placed = true;
+  }
+
   /// [line] (from 0) at the top: shown at once where it is laid out, else
   /// once it is.
   void _show(int line) {
@@ -313,6 +369,37 @@ class IdeMarkdownPreviewState extends State<IdeMarkdownPreview> {
     _restedAt = line + 1;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _editor?.revealLine(line);
+    });
+  }
+
+  void _showRange(
+    int first,
+    int last, {
+    bool animate = false,
+    bool pulse = false,
+  }) {
+    _restedAt = first + 1;
+    final editor = _editor;
+    if (editor != null) {
+      editor.revealRange(
+        first,
+        last,
+        alignment: 0.35,
+        animate: animate,
+        pulse: pulse,
+      );
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _editor?.revealRange(
+          first,
+          last,
+          alignment: 0.35,
+          animate: animate,
+          pulse: pulse,
+        );
+      }
     });
   }
 
@@ -573,7 +660,9 @@ class IdeMarkdownPreviewState extends State<IdeMarkdownPreview> {
             readOnly: widget.readOnly,
             // The bar's keys on a selection only: without one, ⌘B is the
             // workbench's (its side bar).
-            onKey: (event) => _controller.selection.isCollapsed
+            onKey: !widget.showFormatBar
+                ? null
+                : (event) => _controller.selection.isCollapsed
                 ? KeyEventResult.ignored
                 : _formatBar.currentState?.handleKey(event) ??
                       KeyEventResult.ignored,
@@ -581,6 +670,8 @@ class IdeMarkdownPreviewState extends State<IdeMarkdownPreview> {
             onClick: _click,
             // A link clicked shows as it did, its bubble over it.
             revealsLinks: false,
+            hideHtmlComments: true,
+            hideFrontMatter: true,
             colorize: colorize,
             keyboardAppearance: themeColors.dark
                 ? Brightness.dark
@@ -593,18 +684,23 @@ class IdeMarkdownPreviewState extends State<IdeMarkdownPreview> {
             },
             // As a stash's: its marks, a link and a model's proofreading
             // over the selection.
-            child: MarkdownFormatBar(
-              key: _formatBar,
-              controller: _controller,
-              focusNode: _focus,
-              editorKey: _editorKey,
-              readOnly: widget.readOnly,
-              onPolish: (text, {cancel}) =>
-                  polishStashText(text, note: _controller.text, cancel: cancel),
-              onOpenLink: _openHref,
-              contextMenu: _contextMenu,
-              child: editor,
-            ),
+            child: widget.showFormatBar
+                ? MarkdownFormatBar(
+                    key: _formatBar,
+                    controller: _controller,
+                    focusNode: _focus,
+                    editorKey: _editorKey,
+                    readOnly: widget.readOnly,
+                    onPolish: (text, {cancel}) => polishStashText(
+                      text,
+                      note: _controller.text,
+                      cancel: cancel,
+                    ),
+                    onOpenLink: _openHref,
+                    contextMenu: _contextMenu,
+                    child: editor,
+                  )
+                : editor,
           );
           // ⌘F (Ctrl+F) finds in it, as in its source, the editor's bar
           // over its top right.
@@ -750,8 +846,7 @@ class _PreviewEmbeds extends MarkdownEmbeds {
   bool showsBlock(MdLineKind kind) =>
       kind == MdLineKind.tableHead ||
       kind == MdLineKind.mathOpen ||
-      kind == MdLineKind.mathLine ||
-      kind == MdLineKind.frontMatter;
+      kind == MdLineKind.mathLine;
 
   @override
   bool showsCode(String? language) =>
@@ -766,22 +861,6 @@ class _PreviewEmbeds extends MarkdownEmbeds {
     if (embed.isTable) return super.block(context, embed, style);
     final Widget shown;
     switch (embed.kind) {
-      case MdLineKind.frontMatter:
-        // Its properties, each value on its line edited in a field (its
-        // source the place for the rest); YAML they do not read as.
-        if (parseFrontMatterProperties(embed.code) case final properties?) {
-          return MdEmbedRegion(
-            child: MarkdownFrontMatter(
-              properties: properties,
-              onChanged: state.widget.readOnly
-                  ? null
-                  : (key, value) => embed.replace(
-                      setFrontMatterValue(embed.source, key, value),
-                    ),
-            ),
-          );
-        }
-        shown = MarkdownCodeBlock(code: embed.code, language: 'yaml');
       case MdLineKind.fenceOpen:
         shown = MermaidCodeBlock(code: embed.code);
       default:
