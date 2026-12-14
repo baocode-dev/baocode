@@ -15,7 +15,8 @@ CodexUsage agyQuotaToCodexUsage(AgyQuota quota) => CodexUsage(
 );
 
 /// The quota windows in [quota] that apply to [model], or all windows when
-/// [model] is null or matches no specific group.
+/// no model is selected. A selected model without a matching group has no
+/// known quota windows.
 List<CodexWindow> agyQuotaWindowsFor(
   AgyQuota quota,
   String? model, {
@@ -25,7 +26,6 @@ List<CodexWindow> agyQuotaWindowsFor(
     return agyQuotaToCodexUsage(quota).windows;
   }
   final matched = _groupsFor(quota.groups, model, models: models);
-  if (matched.isEmpty) return agyQuotaToCodexUsage(quota).windows;
   return [
     for (final group in matched)
       for (final bucket in group.buckets) _toWindow(group, bucket),

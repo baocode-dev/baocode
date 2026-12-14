@@ -300,6 +300,10 @@ void main() {
     expect(((claude['accounts']! as List).single as Map)['windows'], [
       {'minutes': 300, 'name': 'Claude & GPT', 'left': 100},
     ]);
+
+    final unknown = quota.of(_Session(modelRef('agy', 'unknown-model')))!;
+    expect(unknown, isNot(contains('back')));
+    expect(((unknown['accounts']! as List).single as Map)['windows'], isEmpty);
   });
 }
 
