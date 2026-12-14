@@ -18,6 +18,7 @@ import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
 import '../chat/composer/composer_files.dart' show fileReferenceText;
 import '../chat/composer/composer_images.dart' show compactImage;
+import '../chat/composer/composer_polish.dart';
 import '../chat/composer/paste_store.dart';
 import '../chat/composer/remote_drops.dart';
 import '../chat/panels/context_usage_panel.dart' show ContextUsagePanel;
@@ -26,6 +27,7 @@ import '../customize/customization_store.dart';
 import '../customize/customizations.dart';
 import '../ide/file_service.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
+import '../kernel/claude_code/claude_haiku.dart' show ClaudeHaikuCancelled;
 import '../kernel/kernel_types.dart';
 import '../platform/native_path.dart';
 import '../remote/project_host.dart';
@@ -175,6 +177,9 @@ class WorkspaceBridge {
 
   /// Task outputs the phone watches, by session and task.
   final Map<String, OutputWatch> _watches = {};
+
+  /// In-flight prompt polish requests from the phone, keyed by request id.
+  final Map<String, Completer<void>> _polishing = {};
   StreamSubscription<LinkEvent>? _events;
   Timer? _stateTimer;
   Map<String, Object?>? _stateSent;
@@ -217,6 +222,10 @@ class WorkspaceBridge {
       watch.dispose();
     }
     _watches.clear();
+    for (final cancel in _polishing.values) {
+      if (!cancel.isCompleted) cancel.complete();
+    }
+    _polishing.clear();
   }
 
   /// A command task's output as it is now; null when there is none.
@@ -1099,8 +1108,79 @@ class WorkspaceBridge {
           width: width,
           height: height,
         );
+      case LinkMethods.polishPrompt:
+        return _polishPrompt(params);
+      case LinkMethods.cancelPolishPrompt:
+        if (params['id'] case final String id when id.isNotEmpty) {
+          final cancel = _polishing.remove(id);
+          if (cancel != null && !cancel.isCompleted) cancel.complete();
+        }
+        return null;
     }
     throw LinkRemoteException('unknown', 'No such request: $method');
+  }
+
+  Future<Map<String, Object?>> _polishPrompt(
+    Map<String, Object?> params,
+  ) async {
+    final text = params['text'] as String? ?? '';
+    final asked = composerPolishText(text);
+    if (!asked.hasWords) return {'text': text};
+
+    AgentThread? thread;
+    if (params['session'] case final String sessionId
+        when sessionId.isNotEmpty) {
+      for (final candidate in workspace.threads) {
+        if (idOf(candidate) == sessionId) {
+          thread = candidate;
+          break;
+        }
+      }
+    }
+    String? location = thread?.session.kernelContext.cwd;
+    if (location == null) {
+      if (params['project'] case final String projectId
+          when projectId.isNotEmpty) {
+        for (final project in workspace.sidebarProjects) {
+          if (project.path == projectId) {
+            location = project.path;
+            break;
+          }
+        }
+      }
+    }
+
+    final reqId = switch (params['id']) {
+      final String id when id.isNotEmpty => id,
+      _ => null,
+    };
+    final cancel = Completer<void>();
+    if (reqId != null) {
+      final previous = _polishing.remove(reqId);
+      if (previous != null && !previous.isCompleted) previous.complete();
+      _polishing[reqId] = cancel;
+    }
+    try {
+      final polished = await polishComposerText(
+        asked,
+        reply: thread?.session.lastTurnReply,
+        model: thread?.session.selected(KernelChoiceKind.model),
+        location: location,
+        cancel: cancel.future,
+      );
+      return {'text': polished};
+    } on ClaudeHaikuCancelled {
+      throw const LinkRemoteException('cancelled', 'Cancelled');
+    } on ComposerPolishException catch (error) {
+      throw LinkRemoteException(
+        'failed',
+        error.message ?? 'Could not enhance prompt',
+      );
+    } finally {
+      if (reqId != null && identical(_polishing[reqId], cancel)) {
+        _polishing.remove(reqId);
+      }
+    }
   }
 
   static KernelTask? _task(ChatSession session, Object? id) {
