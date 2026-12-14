@@ -215,11 +215,11 @@ void main() {
         expect(replyImagePixelRatio(const Size(776, 1200)), 2.0);
         expect(replyImagePixelRatio(const Size(776, 4000)), 2.0);
 
-        final tall = replyImagePixelRatio(const Size(776, 6000));
+        final tall = replyImagePixelRatio(const Size(776, 6000))!;
         expect(tall, lessThan(2.0));
         expect(6000 * tall, lessThanOrEqualTo(8192.0 + 1e-6));
 
-        final huge = replyImagePixelRatio(const Size(1096, 16000));
+        final huge = replyImagePixelRatio(const Size(1096, 16000))!;
         expect(16000 * huge, lessThanOrEqualTo(8192.0 + 1e-6));
         expect(
           1096 * 16000 * huge * huge,
@@ -228,6 +228,32 @@ void main() {
         expect(huge, greaterThanOrEqualTo(0.25));
       },
     );
+
+    test('fails instead of clamping below the legibility floor past a bound', () {
+      // 32768 * 0.25 == 8192, the largest height that still fits at the floor.
+      final edge = replyImagePixelRatio(const Size(776, 32768))!;
+      expect(edge, 0.25);
+      expect(32768 * edge, lessThanOrEqualTo(8192.0 + 1e-6));
+
+      // One logical pixel more would need a ratio below 0.25, so the old
+      // clamp(0.25, ...) produced 8192+ pixels; it must fail now.
+      expect(replyImagePixelRatio(const Size(776, 32769)), isNull);
+      expect(replyImagePixelRatio(const Size(776, 40000)), isNull);
+
+      // At 0.25, 20000^2 logical pixels exceed the area but fit each side.
+      expect(replyImagePixelRatio(const Size(20000, 20000)), isNull);
+    });
+
+    test('explicit target below the floor still respects the safe bounds', () {
+      expect(replyImagePixelRatio(const Size(776, 1200), target: 0.1), 0.1);
+
+      final tall = replyImagePixelRatio(const Size(776, 32768), target: 0.1)!;
+      expect(tall, 0.1);
+
+      // With target 0.1 the side bound only bites past 81920 logical px.
+      final tiny = replyImagePixelRatio(const Size(776, 90000), target: 0.1);
+      expect(tiny, isNull);
+    });
   });
 
   group('renderMarkdownReplyImage', () {

@@ -89,15 +89,24 @@ double replyImageColumnWidth(BuildContext context) {
 /// Computes a safe rasterization pixel ratio for a snapshot of logical [size],
 /// keeping [target] for ordinary replies and scaling down smoothly for very
 /// long ones so neither [_maxTextureDimension] nor [_maxPixels] is exceeded.
+///
+/// Returns null when fitting inside those ceilings would take the ratio below
+/// [_minPixelRatio]: text rasterized smaller than that is not reliably legible,
+/// so the reply is too tall to copy as a single image and callers should fail
+/// instead of emitting an oversized or unreadable bitmap.
 @visibleForTesting
-double replyImagePixelRatio(Size size, {double target = _targetPixelRatio}) {
+double? replyImagePixelRatio(Size size, {double target = _targetPixelRatio}) {
   if (size.width <= 0 || size.height <= 0) return target;
   final longest = math.max(size.width, size.height);
   final area = size.width * size.height;
   final bySide = _maxTextureDimension / longest;
   final byArea = math.sqrt(_maxPixels / area);
   final ratio = math.min(target, math.min(bySide, byArea));
-  return ratio.clamp(_minPixelRatio, target);
+  // Never clamp back up past the safe ratio: doing so would exceed the GPU
+  // texture or pixel ceiling. An explicit [target] below the floor lowers the
+  // floor instead, because the caller already chose a less legible ratio.
+  final floor = math.min(_minPixelRatio, target);
+  return ratio < floor ? null : ratio;
 }
 
 /// Renders [markdown] offscreen into a PNG matching the live conversation
@@ -375,6 +384,9 @@ Future<ImageAttachment?> renderMarkdownReplyImage(
     if (size.isEmpty) return null;
 
     final ratio = replyImagePixelRatio(size, target: targetRatio);
+    // Too tall to fit a legible single bitmap inside the texture/pixel ceilings:
+    // fail the snapshot rather than handing back a clipped or illegible image.
+    if (ratio == null) return null;
     rendered = await boundary.toImage(pixelRatio: ratio);
     final data = await rendered.toByteData(format: ui.ImageByteFormat.png);
     if (data == null) return null;
