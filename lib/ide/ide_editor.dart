@@ -693,26 +693,55 @@ class IdeEditorState extends State<IdeEditor> {
 
   /// Selects the protocol [range] (or places the caret at its start unless
   /// [select]) in the active document and scrolls it into view, centered
-  /// when it was outside the viewport, or always when [center].
-  void revealRange(LspRange range, {bool select = false, bool center = false}) {
+  /// when it was outside the viewport, or always when [center]. Smoothly
+  /// glides when [animate] is true, and plays a breathing border highlight
+  /// around the target lines when [pulse] is true.
+  void revealRange(
+    LspRange range, {
+    bool select = false,
+    bool center = false,
+    bool animate = false,
+    bool pulse = false,
+  }) {
     final snapshot = widget.active.model.snapshot;
     final (start, end) = lspOffsetsOf(snapshot, range);
     if (widget.nativeEditorEnabled) {
       final controller = _nativeController;
       if (controller == null) return;
       if (select) {
-        controller.select(start, end);
+        controller.select(start, end, reveal: !animate);
       } else {
-        controller.select(start, start);
+        controller.select(start, start, reveal: !animate);
       }
-      controller.revealSelection();
+      if (!animate) controller.revealSelection();
+      final current = _surfaceView;
+      if (animate && current != null && current.textArea != null) {
+        current.revealRange(
+          start,
+          end,
+          center: center,
+          animate: animate,
+          pulse: pulse,
+        );
+        focus();
+        return;
+      }
       WidgetsBinding.instance.addPostFrameCallback((_) {
         final view = _surfaceKey.currentState;
         if (mounted && view is EditorSurfaceView) {
-          (view as EditorSurfaceView).revealRange(start, end, center: center);
+          (view as EditorSurfaceView).revealRange(
+            start,
+            end,
+            center: center,
+            animate: animate,
+            pulse: pulse,
+          );
+          if (animate) focus();
         }
       });
       WidgetsBinding.instance.scheduleFrame();
+      if (!animate) focus();
+      return;
     } else {
       _controller.selection = TextSelection(
         baseOffset: start,

@@ -183,4 +183,12 @@ class _Control implements EditorPaneControl {
   @override
   void revealLine(int line, [int column = 1]) =>
       calls.add('revealLine $line:$column');
+
+  @override
+  void revealRange(
+    int startLine,
+    int endLine, {
+    bool animate = false,
+    bool pulse = false,
+  }) => calls.add('revealRange $startLine-$endLine');
 }

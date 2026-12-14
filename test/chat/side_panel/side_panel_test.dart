@@ -3216,6 +3216,109 @@ void main() {
     await dragFrom(tester.getCenter(find.byType(IslandTab).first));
     expect(drags, 1);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets(
+    'opening a file with line number smoothly scrolls and plays breathing border',
+    (tester) async {
+      const path = '/p/lib/long.dart';
+      final (:panel, :session, files: _) = await _pumpChat(
+        tester,
+        texts: {path: _lines(200, 'code line')},
+      );
+      panel.open(
+        session,
+        const FileOpenRequest(path, range: FileLineRange(80)),
+      );
+      // Let file read + first layout frame complete and start smooth reveal.
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      final editor = find.descendant(
+        of: find.byType(FilePreview),
+        matching: find.byType(IdeCodeEditor),
+      );
+      final view = tester.state<IdeCodeEditorState>(editor).view!;
+      expect(view.revealPulseLines, (first: 80, last: 80));
+
+      // Scroll glides smoothly rather than teleporting instantaneously.
+      await tester.pump(const Duration(milliseconds: 60));
+      final mid = view.scrollOffset.dy;
+      expect(mid, greaterThan(0));
+      await tester.pumpAndSettle();
+      final at80 = view.scrollOffset.dy;
+      expect(at80, greaterThan(mid));
+      // Stays highlighted after breathing settles, until user interacts.
+      expect(view.revealPulseLines, (first: 80, last: 80));
+
+      // Opening another line range in the already-open file smoothly glides & pulses again.
+      panel.open(
+        session,
+        const FileOpenRequest(path, range: FileLineRange(20, 24)),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(view.revealPulseLines, (first: 20, last: 24));
+      await tester.pump(const Duration(milliseconds: 60));
+      final backMid = view.scrollOffset.dy;
+      expect(backMid, lessThan(at80));
+      await tester.pumpAndSettle();
+      expect(view.scrollOffset.dy, lessThan(backMid));
+      expect(view.revealPulseLines, (first: 20, last: 24));
+
+      // Clicking the editor immediately dismisses the highlight.
+      await tester.tapAt(tester.getCenter(editor));
+      await tester.pump();
+      expect(view.revealPulseLines, isNull);
+    },
+  );
+
+  testWidgets(
+    'opening a markdown file with line range smoothly scrolls and pulses target lines',
+    (tester) async {
+      const path = '/p/docs/guide.md';
+      final (:panel, :session, files: _) = await _pumpChat(
+        tester,
+        texts: {path: _lines(120, 'Paragraph line')},
+      );
+      panel.open(
+        session,
+        const FileOpenRequest(path, range: FileLineRange(36, 42)),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      final mdFinder = find.descendant(
+        of: find.byType(FilePreview),
+        matching: find.byType(MarkdownEditor),
+      );
+      final mdEditor = tester.state<MarkdownEditorState>(mdFinder);
+      expect(mdEditor.revealPulseLines, (first: 35, last: 41));
+      await tester.pumpAndSettle();
+      expect(mdEditor.revealPulseLines, (first: 35, last: 41));
+
+      // Jumping to another range in the same markdown preview reuses its state and pulses again.
+      panel.open(
+        session,
+        const FileOpenRequest(path, range: FileLineRange(80, 82)),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(
+        identical(mdEditor, tester.state<MarkdownEditorState>(mdFinder)),
+        isTrue,
+      );
+      expect(mdEditor.revealPulseLines, (first: 79, last: 81));
+      await tester.pumpAndSettle();
+      expect(mdEditor.revealPulseLines, (first: 79, last: 81));
+
+      // Clicking the markdown preview immediately clears the highlight.
+      await tester.tapAt(tester.getCenter(mdFinder));
+      await tester.pump();
+      expect(mdEditor.revealPulseLines, isNull);
+    },
+  );
 }
 
 /// A conversation the kernel has given its id.

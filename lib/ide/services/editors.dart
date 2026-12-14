@@ -265,11 +265,28 @@ class EditorService extends ChangeNotifier
     }
   }
 
-  void revealRange(LspRange range, {bool select = false, bool center = false}) {
+  void revealRange(
+    LspRange range, {
+    bool select = false,
+    bool center = false,
+    bool animate = false,
+    bool pulse = false,
+  }) {
     if (editor case final editor?) {
-      editor.revealRange(range, select: select, center: center);
-    } else {
-      _pane?.revealLine(range.start.line + 1);
+      editor.revealRange(
+        range,
+        select: select,
+        center: center,
+        animate: animate,
+        pulse: pulse,
+      );
+    } else if (_pane case final pane?) {
+      pane.revealRange(
+        range.start.line + 1,
+        range.end.line + 1,
+        animate: animate,
+        pulse: pulse,
+      );
     }
   }
 
@@ -298,6 +315,8 @@ class EditorService extends ChangeNotifier
     LspRange? range,
     bool select = false,
     bool center = false,
+    bool animate = false,
+    bool pulse = false,
     bool focusEditor = false,
     bool local = false,
     VoidCallback? afterReveal,
@@ -312,7 +331,13 @@ class EditorService extends ChangeNotifier
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (host.context == null) return;
       if (range != null) {
-        revealRange(range, select: select, center: center);
+        revealRange(
+          range,
+          select: select,
+          center: center,
+          animate: animate,
+          pulse: pulse,
+        );
         afterReveal?.call();
       } else if (line != null) {
         revealLine(line, column ?? 1);
@@ -328,13 +353,21 @@ class EditorService extends ChangeNotifier
     IdeLocation location, {
     bool select = false,
     bool center = false,
+    bool animate = false,
+    bool pulse = false,
     bool record = true,
     VoidCallback? afterReveal,
   }) async {
     if (record) _history()?.recordHere();
     if (_ws.active?.path == location.path &&
         _ws.active?.virtualDocument == null) {
-      revealRange(location.range, select: select, center: center);
+      revealRange(
+        location.range,
+        select: select,
+        center: center,
+        animate: animate,
+        pulse: pulse,
+      );
       afterReveal?.call();
       notifyListeners();
       return;
@@ -344,6 +377,8 @@ class EditorService extends ChangeNotifier
       range: location.range,
       select: select,
       center: center,
+      animate: animate,
+      pulse: pulse,
       focusEditor: true,
       afterReveal: afterReveal,
     );
