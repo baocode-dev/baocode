@@ -222,9 +222,15 @@ class EditorSurfaceController extends ValueNotifier<TextEditingValue> {
     _setSelections(selections, reveal: selections.last.extentOffset);
   }
 
-  void select(int base, int extent) {
+  void select(int base, int extent, {bool reveal = true}) {
     if (_disposed) return;
-    _setSelections([TextSelection(baseOffset: base, extentOffset: extent)]);
+    final previousSuppress = _suppressReveal;
+    if (!reveal) _suppressReveal = true;
+    try {
+      _setSelections([TextSelection(baseOffset: base, extentOffset: extent)]);
+    } finally {
+      _suppressReveal = previousSuppress;
+    }
   }
 
   void selectAll() => select(0, value.text.length);

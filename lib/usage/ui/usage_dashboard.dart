@@ -15,6 +15,7 @@ import '../../workspace/workspace.dart';
 import '../usage_ledger.dart';
 import '../usage_prices.dart';
 import '../usage_query.dart';
+import '../usage_quota.dart';
 import '../usage_record.dart';
 import 'usage_calls.dart';
 import 'usage_charts.dart';
@@ -113,6 +114,7 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
 
   List<UsageCall> _calls = const [];
   UsageSummary? _summary;
+  UsageQuota? _quota;
   bool _loading = true;
   int _loadedVersion = -1;
   int _settingsVersion = 0;
@@ -121,6 +123,24 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
 
   /// Since when the calls shown are out of date, a reload put off.
   DateTime? _staleSince;
+
+  Timer? _resetTimer;
+
+  void _watchReset() {
+    _resetTimer?.cancel();
+    final now = DateTime.now();
+    final future = [
+      for (final window in _quota?.windows ?? const <UsageQuotaWindow>[])
+        if (window.resetsAt case final at? when at.isAfter(now)) at,
+    ]..sort();
+    if (future.isNotEmpty) {
+      _resetTimer = Timer(future.first.difference(now), () {
+        if (!mounted) return;
+        setState(() {});
+        _watchReset();
+      });
+    }
+  }
 
   @override
   void initState() {
@@ -144,6 +164,7 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
 
   @override
   void dispose() {
+    _resetTimer?.cancel();
     _reload?.cancel();
     _ledger.removeListener(_changed);
     UsagePrices.current.removeListener(_repriced);
@@ -203,10 +224,13 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
 
   void _summarize() {
     final time = _time;
-    _summary = UsageSummary.of(
+    final summary = UsageSummary.of(
       _ledger.shown(_calls),
       _filter.copyWith(from: time.from, until: time.until, clearTime: true),
     );
+    _summary = summary;
+    _quota = UsageQuotaSection.of(summary);
+    _watchReset();
   }
 
   void _setFilter(UsageFilter filter) => setState(() {
@@ -452,8 +476,7 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
     return [
       UsageOverview(summary: summary),
       UsageTimeSection(summary: summary, height: 160, onPickBucket: _pin),
-      if (UsageQuotaSection.of(summary) case final quota?)
-        UsageQuotaSection(quota: quota),
+      if (_quota case final quota?) UsageQuotaSection(quota: quota),
       UsageColumns(
         children: [
           UsageRankCard(

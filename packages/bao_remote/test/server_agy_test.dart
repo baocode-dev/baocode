@@ -78,24 +78,11 @@ class _TestHarness {
 }
 
 void main() {
-  group('Protocol & RpcError', () {
-    test('RemoteProtocol.version is 13 and AgyUnavailable round-trips', () {
-      expect(RemoteProtocol.version, 13);
-      const original = AgyUnavailable(
-        'Sign in required',
-        notInstalled: true,
-        signIn: true,
-        detail: 'No cached token',
-      );
-      final encoded = RpcError.from(original).toJson();
-      final decoded = RpcError.fromJson(encoded).toException();
-      expect(decoded, isA<AgyUnavailable>());
-      final error = decoded as AgyUnavailable;
-      expect(error.message, 'Sign in required');
-      expect(error.notInstalled, isTrue);
-      expect(error.signIn, isTrue);
-      expect(error.detail, 'No cached token');
-    });
+  // The wire's own tests, RpcError round-trips included, are in
+  // rpc_error_test.dart; this pin stays here because raising the version is
+  // what this file cannot see (an older app and a newer server do not talk).
+  test('RemoteProtocol.version is 14', () {
+    expect(RemoteProtocol.version, 14);
   });
 
   group('ServerAgyRuntime environment & proxy helpers', () {
@@ -702,6 +689,88 @@ done
       expect(logoutLog.readAsStringSync().trim(), 'logged-out');
     }, skip: Platform.isWindows ? 'POSIX shell/tar test' : false);
 
+    test('agySignOut blocks credential reimport if ACP logout fails', () async {
+      final managed = harness.managed;
+      final userHome = p.join(workDir.path, 'user-home');
+      final token = File(
+        p.join(managed.home, 'antigravity-cli', 'antigravity-oauth-token'),
+      );
+      final marker = File(
+        p.join(managed.root, ServerAgyRuntime.signedOutMarkerName),
+      );
+      final (archive, build) = _makeTarGzBuild(
+        workDir,
+        version: '1.8.4',
+        target: target,
+        scriptBody:
+            '''#!/bin/sh
+while IFS= read -r line; do
+  case "\$line" in
+    *'"method":"initialize"'*)
+      id=\$(echo "\$line" | sed -n 's/.*"id":\\([0-9]*\\).*/\\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\\n' "\$id"
+      ;;
+    *'"method":"logout"'*)
+      id=\$(echo "\$line" | sed -n 's/.*"id":\\([0-9]*\\).*/\\1/p')
+      /bin/rm "${token.path}"
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"Logout failed"}}\\n' "\$id"
+      ;;
+  esac
+done
+''',
+      );
+      await harness.client.agyUpload(build, archive);
+      token.parent.createSync(recursive: true);
+      token.writeAsStringSync(
+        jsonEncode({
+          'id_token_email': 'alice@example.com',
+          'token': {'refresh_token': 'original'},
+        }),
+      );
+      final runtime = ServerAgyRuntime(
+        managed: managed,
+        platform: harness.client.hello!.platform,
+        baseEnvironment: () async => {
+          'HOME': userHome,
+          'PATH': '/usr/bin:/bin',
+          'SSH_TTY': '/dev/pts/0',
+        },
+      );
+      addTearDown(runtime.stopAll);
+
+      await expectLater(
+        runtime.signOut(),
+        throwsA(
+          isA<AgyUnavailable>().having(
+            (error) => error.message,
+            'message',
+            'Signing out of Antigravity did not finish',
+          ),
+        ),
+      );
+      expect(token.existsSync(), isFalse);
+      expect(jsonDecode(marker.readAsStringSync()), {
+        'account': sha256.convert(utf8.encode('alice@example.com')).toString(),
+      });
+
+      final companion = File(
+        p.join(userHome, '.gemini', 'jetski-standalone-oauth-token'),
+      );
+      companion.parent.createSync(recursive: true);
+      companion
+        ..writeAsStringSync(
+          jsonEncode({
+            'id_token_email': 'ALICE@example.com',
+            'token': {'refresh_token': 'rotated'},
+          }),
+        )
+        ..setLastModifiedSync(
+          marker.lastModifiedSync().add(const Duration(minutes: 1)),
+        );
+      expect((await runtime.syncCredentials()).changed, isFalse);
+      expect(token.existsSync(), isFalse);
+    }, skip: Platform.isWindows ? 'POSIX shell/tar test' : false);
+
     test('agySwarmSnapshot, agySwarmTranscript, and agyDeleteSession', () async {
       const swarmId = '11111111-2222-3333-4444-555555555555';
       const workerConvId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -790,43 +859,40 @@ done
       expect(agyBrain.existsSync(), isFalse);
     });
 
-    test(
-      'claudeDelete deletes session even with invalid UTF-8 and nested agy brain files',
-      () async {
-        const claudeId = 'claude-session-invalid-utf8';
-        const agyId = '33333333-4444-5555-6666-777777777777';
-        final agyBrain = Directory(
-          p.join(harness.managed.brainDir, agyId, 'nested'),
-        )..createSync(recursive: true);
-        File(p.join(agyBrain.path, 'note.txt')).writeAsStringSync('hi');
+    test('claudeDelete deletes session even with invalid UTF-8 and nested agy brain files', () async {
+      const claudeId = 'claude-session-invalid-utf8';
+      const agyId = '33333333-4444-5555-6666-777777777777';
+      final agyBrain = Directory(
+        p.join(harness.managed.brainDir, agyId, 'nested'),
+      )..createSync(recursive: true);
+      File(p.join(agyBrain.path, 'note.txt')).writeAsStringSync('hi');
 
-        final configDir = await ClaudeEnvironment.configDir();
-        final projectDir = Directory(
-          p.join(configDir, 'projects', 'server-agy-test-utf8'),
-        )..createSync(recursive: true);
-        final sessionFile = File(p.join(projectDir.path, '$claudeId.jsonl'))
-          ..writeAsBytesSync([
-            0xff,
-            0xfe,
-            ...utf8.encode(
-              '\n${jsonEncode({'type': AgyTransportCore.syncType, 'agySessionId': agyId})}\n',
-            ),
-          ]);
-        addTearDown(() {
-          if (sessionFile.existsSync()) sessionFile.deleteSync();
-          if (projectDir.existsSync() && projectDir.listSync().isEmpty) {
-            projectDir.deleteSync();
-          }
-        });
+      final configDir = await ClaudeEnvironment.configDir();
+      final projectDir = Directory(
+        p.join(configDir, 'projects', 'server-agy-test-utf8'),
+      )..createSync(recursive: true);
+      final sessionFile = File(p.join(projectDir.path, '$claudeId.jsonl'))
+        ..writeAsBytesSync([
+          0xff,
+          0xfe,
+          ...utf8.encode(
+            '\n${jsonEncode({'type': AgyTransportCore.syncType, 'agySessionId': agyId})}\n',
+          ),
+        ]);
+      addTearDown(() {
+        if (sessionFile.existsSync()) sessionFile.deleteSync();
+        if (projectDir.existsSync() && projectDir.listSync().isEmpty) {
+          projectDir.deleteSync();
+        }
+      });
 
-        await harness.client.claudeDelete(claudeId);
-        expect(sessionFile.existsSync(), isFalse);
-        expect(
-          Directory(p.join(harness.managed.brainDir, agyId)).existsSync(),
-          isFalse,
-        );
-      },
-    );
+      await harness.client.claudeDelete(claudeId);
+      expect(sessionFile.existsSync(), isFalse);
+      expect(
+        Directory(p.join(harness.managed.brainDir, agyId)).existsSync(),
+        isFalse,
+      );
+    });
 
     test(
       'end-to-end baocode_server.dart agy with mock antigravity ACP script',
@@ -1394,14 +1460,17 @@ exit 1
               );
         final dstToken = File(
           p.join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token'),
-        );
+        )..parent.createSync(recursive: true);
+        dstToken.writeAsBytesSync(srcToken.readAsBytesSync());
 
         // Explicit sign-out writes marker and blocks re-importing alice.
         ServerAgyRuntime.markSignedOut(
           environment: env,
           root: root.path,
+          geminiDir: geminiDir,
           isWindows: false,
         );
+        dstToken.deleteSync();
         expect(
           ServerAgyRuntime.syncUserFileTokens(
             environment: env,
@@ -1413,10 +1482,14 @@ exit 1
         );
         expect(dstToken.existsSync(), isFalse);
 
-        // Even if alice's file is touched again, same identity stays blocked.
-        srcToken.setLastModifiedSync(
-          DateTime.now().toUtc().add(const Duration(seconds: 10)),
-        );
+        // Token rotation and casing changes do not make this a new account.
+        srcToken
+          ..writeAsStringSync(
+            tokenJson(email: 'ALICE@example.com', refresh: 'ref-alice-rotated'),
+          )
+          ..setLastModifiedSync(
+            DateTime.now().toUtc().add(const Duration(seconds: 10)),
+          );
         expect(
           ServerAgyRuntime.syncUserFileTokens(
             environment: env,
@@ -1450,6 +1523,246 @@ exit 1
           isFalse,
         );
       });
+
+      test('falls back to jetski-standalone-oauth-token when primary file is missing and respects sign-out', () {
+        final tmp = Directory.systemTemp.createTempSync(
+          'agy-token-companion-fallback-',
+        );
+        addTearDown(() => tmp.deleteSync(recursive: true));
+
+        final userHome = Directory(p.join(tmp.path, 'user-home'))..createSync();
+        final root = Directory(p.join(tmp.path, 'baocode-agy'))..createSync();
+        final geminiDir = p.join(root.path, 'home');
+        final env = {
+          'HOME': userHome.path,
+          'SSH_CONNECTION': '10.0.0.1 55555 10.0.0.2 22',
+        };
+
+        final now = DateTime.now().toUtc();
+        final t1 = now.subtract(const Duration(minutes: 10));
+        final t2 = now.subtract(const Duration(minutes: 5));
+
+        final userCompanion =
+            File(
+                p.join(
+                  userHome.path,
+                  '.gemini',
+                  'jetski-standalone-oauth-token',
+                ),
+              )
+              ..parent.createSync(recursive: true)
+              ..writeAsStringSync(
+                tokenJson(email: 'alice@example.com', refresh: 'ref-alice'),
+              )
+              ..setLastModifiedSync(t1);
+        final localCompanion =
+            File(p.join(geminiDir, 'jetski-standalone-oauth-token'))
+              ..parent.createSync(recursive: true)
+              ..writeAsStringSync(
+                tokenJson(email: 'bob@example.com', refresh: 'ref-bob'),
+              )
+              ..setLastModifiedSync(t2);
+        final dstToken = File(
+          p.join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token'),
+        );
+
+        // 1. Picks newer local companion token without clobbering it with older ~/.gemini companion.
+        final seeded = ServerAgyRuntime.syncUserFileTokens(
+          environment: env,
+          geminiDir: geminiDir,
+          root: root.path,
+          isWindows: false,
+        );
+        expect(seeded.changed, isTrue);
+        expect(seeded.switched, isFalse);
+        expect(seeded.account, 'bob@example.com');
+        expect(dstToken.readAsStringSync(), contains('bob@example.com'));
+        expect(localCompanion.readAsStringSync(), contains('bob@example.com'));
+
+        // 2. Explicit sign-out with geminiDir blocks re-importing bob's companion token.
+        ServerAgyRuntime.markSignedOut(
+          environment: env,
+          root: root.path,
+          geminiDir: geminiDir,
+          isWindows: false,
+        );
+        dstToken.deleteSync();
+        expect(
+          ServerAgyRuntime.syncUserFileTokens(
+            environment: env,
+            geminiDir: geminiDir,
+            root: root.path,
+            isWindows: false,
+          ).changed,
+          isFalse,
+        );
+        expect(dstToken.existsSync(), isFalse);
+
+        // 3. A newer ~/.gemini companion for a different account clears the marker and syncs both files.
+        userCompanion
+          ..writeAsStringSync(
+            tokenJson(email: 'carol@example.com', refresh: 'ref-carol'),
+          )
+          ..setLastModifiedSync(
+            DateTime.now().toUtc().add(const Duration(seconds: 15)),
+          );
+        final resynced = ServerAgyRuntime.syncUserFileTokens(
+          environment: env,
+          geminiDir: geminiDir,
+          root: root.path,
+          isWindows: false,
+        );
+        expect(resynced.changed, isTrue);
+        expect(resynced.account, 'carol@example.com');
+        expect(dstToken.readAsStringSync(), contains('carol@example.com'));
+        expect(
+          localCompanion.readAsStringSync(),
+          contains('carol@example.com'),
+        );
+        if (!Platform.isWindows) {
+          expect(dstToken.statSync().mode & 0x1ff, 0x180); // 0600
+          expect(localCompanion.statSync().mode & 0x1ff, 0x180);
+        }
+
+        // Primary selection must not clobber a newer isolated companion.
+        localCompanion
+          ..writeAsStringSync(
+            tokenJson(email: 'bob@example.com', refresh: 'ref-bob-new'),
+          )
+          ..setLastModifiedSync(
+            DateTime.now().toUtc().add(const Duration(seconds: 25)),
+          );
+        File(
+            p.join(
+              userHome.path,
+              '.gemini',
+              'antigravity-cli',
+              'antigravity-oauth-token',
+            ),
+          )
+          ..parent.createSync(recursive: true)
+          ..writeAsStringSync(
+            tokenJson(email: 'dave@example.com', refresh: 'ref-dave'),
+          )
+          ..setLastModifiedSync(
+            DateTime.now().toUtc().add(const Duration(seconds: 30)),
+          );
+        final primarySwitch = ServerAgyRuntime.syncUserFileTokens(
+          environment: env,
+          geminiDir: geminiDir,
+          root: root.path,
+          isWindows: false,
+        );
+        expect(primarySwitch.changed, isTrue);
+        expect(primarySwitch.switched, isTrue);
+        expect(primarySwitch.account, 'dave@example.com');
+        expect(dstToken.readAsStringSync(), contains('dave@example.com'));
+        expect(localCompanion.readAsStringSync(), contains('ref-bob-new'));
+      });
+
+      test('unknown sign-out account requires explicit sign-in', () {
+        final tmp = Directory.systemTemp.createTempSync('agy-unknown-account-');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+        final env = {'HOME': tmp.path, 'SSH_TTY': '/dev/pts/0'};
+        final root = p.join(tmp.path, 'baocode-agy');
+        final geminiDir = p.join(root, 'home');
+        final companion = File(
+          p.join(tmp.path, '.gemini', 'jetski-standalone-oauth-token'),
+        );
+        ServerAgyRuntime.markSignedOut(
+          environment: env,
+          root: root,
+          geminiDir: geminiDir,
+          isWindows: false,
+        );
+        companion.parent.createSync(recursive: true);
+        companion
+          ..writeAsStringSync(
+            tokenJson(email: 'alice@example.com', refresh: 'ref-alice'),
+          )
+          ..setLastModifiedSync(DateTime.now().add(const Duration(minutes: 1)));
+        AgyCredentialSyncResult sync() => ServerAgyRuntime.syncUserFileTokens(
+          environment: env,
+          geminiDir: geminiDir,
+          root: root,
+          isWindows: false,
+        );
+        expect(sync().changed, isFalse);
+        ServerAgyRuntime.clearSignedOut(root);
+        expect(sync().changed, isTrue);
+      });
+
+      test('reports a primary account switch even if the companion cannot be written', () {
+        final tmp = Directory.systemTemp.createTempSync('agy-companion-fail-');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+        final root = p.join(tmp.path, 'baocode-agy');
+        final geminiDir = p.join(root, 'home');
+        final target = File(
+          p.join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token'),
+        )..parent.createSync(recursive: true);
+        target
+          ..writeAsStringSync(
+            tokenJson(email: 'alice@example.com', refresh: 'alice'),
+          )
+          ..setLastModifiedSync(
+            DateTime.now().subtract(const Duration(minutes: 1)),
+          );
+        final source = File(
+          p.join(tmp.path, '.gemini', 'jetski-standalone-oauth-token'),
+        )..parent.createSync(recursive: true);
+        source.writeAsStringSync(
+          tokenJson(email: 'bob@example.com', refresh: 'bob'),
+        );
+
+        final result = ServerAgyRuntime.syncUserFileTokens(
+          environment: {'HOME': tmp.path, 'SSH_TTY': '/dev/pts/0'},
+          geminiDir: geminiDir,
+          root: root,
+          isWindows: false,
+          restrictFile: (path) =>
+              p.dirname(path) == target.parent.path &&
+              Process.runSync('chmod', ['600', path]).exitCode == 0,
+        );
+        expect(result.changed, isTrue);
+        expect(result.switched, isTrue);
+        expect(result.account, 'bob@example.com');
+        expect(target.readAsStringSync(), source.readAsStringSync());
+        expect(
+          Directory(geminiDir).listSync().map((file) => p.basename(file.path)),
+          unorderedEquals(['antigravity-cli']),
+        );
+      }, skip: Platform.isWindows);
+
+      test('permission failure leaves no credential or temporary file', () {
+        final tmp = Directory.systemTemp.createTempSync('agy-private-file-');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+        final root = p.join(tmp.path, 'baocode-agy');
+        final geminiDir = p.join(root, 'home');
+        final companion = File(
+          p.join(tmp.path, '.gemini', 'jetski-standalone-oauth-token'),
+        )..parent.createSync(recursive: true);
+        companion.writeAsStringSync(
+          tokenJson(email: 'alice@example.com', refresh: 'ref-alice'),
+        );
+        final target = File(
+          p.join(geminiDir, 'antigravity-cli', 'antigravity-oauth-token'),
+        );
+        var attempted = false;
+        final result = ServerAgyRuntime.syncUserFileTokens(
+          environment: {'HOME': tmp.path, 'SSH_TTY': '/dev/pts/0'},
+          geminiDir: geminiDir,
+          root: root,
+          isWindows: false,
+          restrictFile: (_) {
+            attempted = true;
+            return false;
+          },
+        );
+        expect(attempted, isTrue);
+        expect(result.changed, isFalse);
+        expect(target.existsSync(), isFalse);
+        expect(target.parent.listSync(), isEmpty);
+      }, skip: Platform.isWindows);
     });
   });
 }

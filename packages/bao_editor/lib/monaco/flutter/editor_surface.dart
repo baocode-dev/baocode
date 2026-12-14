@@ -403,8 +403,19 @@ abstract interface class EditorSurfaceView {
   int? textOffsetAt(Offset position);
 
   /// Scrolls so that `[start, end)` is visible, centered when it is not,
-  /// or always when [center].
-  void revealRange(int start, int end, {bool center = false});
+  /// or always when [center]. Smoothly glides when [animate] is true, and
+  /// plays a breathing border highlight over the target lines when [pulse]
+  /// is true.
+  void revealRange(
+    int start,
+    int end, {
+    bool center = false,
+    bool animate = false,
+    bool pulse = false,
+  });
+
+  /// The one-based line range currently highlighted by a reveal pulse, if any.
+  ({int first, int last})? get revealPulseLines;
 
   /// Whether the bottom of the last line is in view (within [tolerance]
   /// pixels); false before the first layout.
@@ -535,6 +546,16 @@ class _EditorSurfaceState extends State<EditorSurface>
     duration: const Duration(milliseconds: 800),
   );
   Timer? _scrollbarHideTimer;
+
+  // Smooth reveal scroll and breathing border pulse.
+  AnimationController? _revealScroll;
+  double _revealScrollFrom = 0;
+  double _revealScrollTo = 0;
+  AnimationController? _revealPulse;
+  int? _pulseFirstLine;
+  int? _pulseLastLine;
+  DocumentSnapshot? _pulseSnapshot;
+  static const Duration _revealPulseDuration = Duration(milliseconds: 1800);
   ScrollbarPart _hoveredScrollbar = ScrollbarPart.none;
   bool _pointerInside = false;
   _Part _hover = _Part.none;
@@ -668,6 +689,8 @@ class _EditorSurfaceState extends State<EditorSurface>
       _keepViewState(oldWidget);
       _wheel?.stop();
       _fling?.stop();
+      _stopRevealScroll();
+      _clearRevealPulse();
       oldWidget.controller.removeListener(_onControllerChange);
       widget.controller.addListener(_onControllerChange);
       _foldTimer?.cancel();
@@ -719,7 +742,10 @@ class _EditorSurfaceState extends State<EditorSurface>
   void _onFocusChange() {
     // Focus from a pointer press must not reveal the old caret (e.g. when
     // clicking the minimap or a scrollbar); the press sets its own selection.
-    if (_focusNode.hasFocus && !_focusFromPointer && !_viewRestored) {
+    if (_focusNode.hasFocus &&
+        !_focusFromPointer &&
+        !_viewRestored &&
+        !(_revealScroll?.isAnimating ?? false)) {
       _scrollToCaret = true;
     }
     _focusFromPointer = false;
@@ -774,8 +800,14 @@ class _EditorSurfaceState extends State<EditorSurface>
   }
 
   void _onControllerChange() {
+    if (_pulseSnapshot != null &&
+        (!widget.controller.suppressReveal ||
+            !identical(_pulseSnapshot, widget.controller.document.snapshot))) {
+      _clearRevealPulse();
+    }
     // While drag-selecting or during a silent reload, keep scroll as is.
     if (!_isSelectionDrag && !widget.controller.suppressReveal) {
+      _stopRevealScroll();
       _scrollToCaret = true;
       _centerCaret = widget.controller.revealCentered;
     }
@@ -1239,17 +1271,114 @@ class _EditorSurfaceState extends State<EditorSurface>
   }
 
   @override
-  void revealRange(int start, int end, {bool center = false}) {
+  ({int first, int last})? get revealPulseLines =>
+      _pulseFirstLine != null && _pulseLastLine != null
+      ? (first: _pulseFirstLine!, last: _pulseLastLine!)
+      : null;
+
+  @override
+  void revealRange(
+    int start,
+    int end, {
+    bool center = false,
+    bool animate = false,
+    bool pulse = false,
+  }) {
     final layout = _layout;
     if (layout == null) return;
-    final length = layout.snapshot.text.length;
-    final caret = layout.caretRect(start.clamp(0, length));
+    final snapshot = layout.snapshot;
+    final length = snapshot.text.length;
+    final clampedStart = start.clamp(0, length);
+    final clampedEnd = end.clamp(clampedStart, length);
+    if (pulse) {
+      _startRevealPulse(snapshot, clampedStart, clampedEnd);
+    }
+    final startLine = snapshot.positionAtOffset(clampedStart).lineNumber;
+    final endLine = snapshot.positionAtOffset(clampedEnd).lineNumber;
+    final rangeTop = layout.lineTop(startLine);
+    final rangeBottom =
+        layout.lineTop(endLine) + layout.lineRowsHeight(endLine);
     final h = layout.viewportSize.height;
-    if (!center && caret.top >= 0 && caret.bottom <= h) return;
+    final visibleTop = rangeTop - _scrollTop;
+    final visibleBottom = rangeBottom - _scrollTop;
+    if (!center && visibleTop >= 0 && visibleBottom <= h) return;
     _scrollToCaret = false;
     _centerCaret = false;
     _scrollToBottom = false;
-    _setScroll(top: _scrollTop + caret.top - (h - layout.lineHeight) / 2);
+    final rangeHeight = rangeBottom - rangeTop;
+    final desiredTop = rangeHeight <= h
+        ? rangeTop - (h - rangeHeight) / 2
+        : rangeTop - layout.lineHeight * 2;
+    final targetTop = desiredTop.clamp(0.0, _maxScrollTop(layout));
+    if (!animate ||
+        !_tickersEnabled ||
+        MediaQuery.disableAnimationsOf(context) ||
+        (targetTop - _scrollTop).abs() < 1.0) {
+      _setScroll(top: targetTop);
+      return;
+    }
+    _animateScrollTo(targetTop, h);
+  }
+
+  void _animateScrollTo(double targetTop, double viewportHeight) {
+    _wheel?.stop();
+    _fling?.stop();
+    final delta = targetTop - _scrollTop;
+    final maxGlide = math.max(viewportHeight * 5, 1600.0);
+    final startTop = delta.abs() > maxGlide
+        ? targetTop - delta.sign * maxGlide
+        : _scrollTop;
+    final distance = (targetTop - startTop).abs();
+    final ms = (240 + (distance / 2200 * 180).clamp(0, 180)).round();
+    _revealScrollFrom = startTop;
+    _revealScrollTo = targetTop;
+    final controller = _revealScroll ??= AnimationController(vsync: this)
+      ..addListener(_onRevealScrollTick);
+    controller.duration = Duration(milliseconds: ms);
+    if (startTop != _scrollTop) {
+      _setScroll(top: startTop, revealScroll: true);
+    }
+    controller.forward(from: 0);
+  }
+
+  void _onRevealScrollTick() {
+    final controller = _revealScroll;
+    if (controller == null || !mounted) return;
+    final t = Curves.easeOutCubic.transform(controller.value);
+    final nextTop =
+        _revealScrollFrom + (_revealScrollTo - _revealScrollFrom) * t;
+    _setScroll(top: nextTop, revealScroll: true);
+  }
+
+  void _stopRevealScroll() {
+    _revealScroll?.stop();
+  }
+
+  void _startRevealPulse(DocumentSnapshot snapshot, int start, int end) {
+    final firstLine = snapshot.positionAtOffset(start).lineNumber;
+    final lastLine = snapshot.positionAtOffset(end).lineNumber;
+    _pulseFirstLine = firstLine;
+    _pulseLastLine = lastLine;
+    _pulseSnapshot = snapshot;
+    final controller = _revealPulse ??= AnimationController(
+      vsync: this,
+      duration: _revealPulseDuration,
+    );
+    if (!_tickersEnabled || MediaQuery.disableAnimationsOf(context)) {
+      controller.value = 1;
+    } else {
+      controller.forward(from: 0);
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _clearRevealPulse() {
+    _revealPulse?.stop();
+    if (_pulseFirstLine == null && _pulseLastLine == null) return;
+    _pulseFirstLine = null;
+    _pulseLastLine = null;
+    _pulseSnapshot = null;
+    if (mounted) setState(() {});
   }
 
   double _bottomScrollTop(ViewportLayout layout) =>
@@ -1268,6 +1397,7 @@ class _EditorSurfaceState extends State<EditorSurface>
     _centerCaret = false;
     _wheel?.stop();
     _fling?.stop();
+    _stopRevealScroll();
     final layout = _layout;
     if (layout != null &&
         identical(_layoutSnapshot, widget.controller.document.snapshot)) {
@@ -1318,15 +1448,18 @@ class _EditorSurfaceState extends State<EditorSurface>
       snapToDevicePixel(scrollTop, _layoutDevicePixelRatio);
 
   /// Scrolls the view, stopping a wheel's notches gliding it unless it is
-  /// theirs ([wheel]), and a trackpad's fling unless it is that ([fling]).
+  /// theirs ([wheel]), a trackpad's fling unless it is that ([fling]), and
+  /// a smooth reveal scroll unless it is that ([revealScroll]).
   void _setScroll({
     double? top,
     double? left,
     bool wheel = false,
     bool fling = false,
+    bool revealScroll = false,
   }) {
     if (!wheel) _wheel?.stop();
     if (!fling) _fling?.stop();
+    if (!revealScroll) _stopRevealScroll();
     final layout = _layout;
     if (layout == null) return;
     final nextTop = (top ?? _scrollTop).clamp(0.0, _maxScrollTop(layout));
@@ -1352,6 +1485,7 @@ class _EditorSurfaceState extends State<EditorSurface>
     _scrollToCaret = false;
     _centerCaret = false;
     _scrollToBottom = false;
+    _clearRevealPulse();
     _setScroll(top: _scrollTop + dy, left: _scrollLeft + dx);
   }
 
@@ -1367,6 +1501,8 @@ class _EditorSurfaceState extends State<EditorSurface>
     _centerCaret = false;
     _scrollToBottom = false;
     _fling?.stop();
+    _stopRevealScroll();
+    _clearRevealPulse();
     (_wheel ??= WheelGlider(vsync: this, move: _glide)).add(
       Offset(dx, dy),
       at: Offset(_scrollLeft, _scrollTop),
@@ -1386,6 +1522,7 @@ class _EditorSurfaceState extends State<EditorSurface>
   TrackpadFling? _fling;
 
   ({bool x, bool y}) _flingBy(Offset by) {
+    _clearRevealPulse();
     final left = _scrollLeft + by.dx;
     final top = _scrollTop + by.dy;
     _setScroll(top: top, left: left, fling: true);
@@ -1698,6 +1835,8 @@ class _EditorSurfaceState extends State<EditorSurface>
 
   void _onPointerDown(PointerDownEvent event) {
     _fling?.stop();
+    _stopRevealScroll();
+    _clearRevealPulse();
     if (event.kind == PointerDeviceKind.mouse &&
         event.buttons == kSecondaryMouseButton) {
       _onContextMenuDown(event);
@@ -2868,10 +3007,31 @@ class _EditorSurfaceState extends State<EditorSurface>
                     guideCache: _guideCache,
                     tabSize: controller.tabSize,
                     occurrences: widget.selectionHighlight,
+                    suppressCurrentLine: _pulseFirstLine != null,
                   ),
                 ),
               ),
             ),
+            if (_pulseFirstLine != null &&
+                _pulseLastLine != null &&
+                _revealPulse != null)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: RepaintBoundary(
+                    child: CustomPaint(
+                      painter: EditorRevealPulsePainter(
+                        layout: layout,
+                        contentRect: contentRect,
+                        scrollTop: paintScrollTop,
+                        firstLine: _pulseFirstLine!,
+                        lastLine: _pulseLastLine!,
+                        color: theme.rangeHighlightBackground,
+                        progress: _revealPulse!,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             Positioned.fill(
               child: RepaintBoundary(
                 child: CustomPaint(
@@ -3107,6 +3267,8 @@ class _EditorSurfaceState extends State<EditorSurface>
     _scrollbarHideTimer?.cancel();
     _wheel?.dispose();
     _fling?.dispose();
+    _revealScroll?.dispose();
+    _revealPulse?.dispose();
     _scrollbarFade.dispose();
     _caretVisible.dispose();
     _minimapCache.dispose();

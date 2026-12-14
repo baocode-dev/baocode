@@ -6,6 +6,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/intl.dart' as intl;
 
 import 'app_localizations_en.dart';
+import 'app_localizations_vi.dart';
 import 'app_localizations_zh.dart';
 
 // ignore_for_file: type=lint
@@ -95,6 +96,7 @@ abstract class AppLocalizations {
   /// A list of this localizations delegate's supported locales.
   static const List<Locale> supportedLocales = <Locale>[
     Locale('en'),
+    Locale('vi'),
     Locale('zh'),
   ];
 
@@ -5048,6 +5050,12 @@ abstract class AppLocalizations {
   /// **'Copy reply'**
   String get turnCopy;
 
+  /// Context menu item on the copy reply button that copies the rendered markdown reply as an image.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy as Image'**
+  String get turnCopyAsImage;
+
   /// Hint of the button at the end of a finished turn that copies the conversation up to there into a new one.
   ///
   /// In en, this message translates to:
@@ -5659,6 +5667,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Reserved for compaction'**
   String get usageReservedForCompaction;
+
+  /// No description provided for @usageCompactContext.
+  ///
+  /// In en, this message translates to:
+  /// **'Compact context'**
+  String get usageCompactContext;
 
   /// No description provided for @usagePromptCache.
   ///
@@ -7411,6 +7425,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Initialize Repository'**
   String get scmInitializeRepository;
+
+  /// No description provided for @scmRefusedOwnership.
+  ///
+  /// In en, this message translates to:
+  /// **'The folder currently open has a Git repository that Git refuses to read: its .git folder is owned by another user. This happens after reinstalling the system, switching accounts, or restoring from a backup. Git refuses such repositories for security (CVE-2022-24765).'**
+  String get scmRefusedOwnership;
+
+  /// No description provided for @scmMarkSafe.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark Repository as Safe'**
+  String get scmMarkSafe;
+
+  /// No description provided for @scmMarkSafeConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark this repository as safe?'**
+  String get scmMarkSafeConfirmTitle;
+
+  /// No description provided for @scmMarkSafeConfirmAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark as Safe'**
+  String get scmMarkSafeConfirmAction;
+
+  /// No description provided for @scmMarkSafeConfirmDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Git will add this exact folder to its safe.directory list:\n\n{path}\n\nGit will then trust this repository\'s configuration and hooks. Only mark a folder you trust.'**
+  String scmMarkSafeConfirmDetail(String path);
+
+  /// No description provided for @scmGitUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Source Control needs Git, and Git could not be run.'**
+  String get scmGitUnavailable;
 
   /// No description provided for @scmChanges.
   ///
@@ -13682,6 +13732,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Show when each message and reply was sent, and date dividers across days. Hover or click a time for the full date and time.'**
   String get appearanceSettingsMessageTimesDescription;
+
+  /// No description provided for @appearanceSettingsReplyImageBranding.
+  ///
+  /// In en, this message translates to:
+  /// **'Reply Image Branding'**
+  String get appearanceSettingsReplyImageBranding;
+
+  /// No description provided for @appearanceSettingsReplyImageBrandingDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Show the BaoCode mark in the bottom-right corner when copying a reply as an image.'**
+  String get appearanceSettingsReplyImageBrandingDescription;
 
   /// A full date with year for a chat date divider: month is 1 to 12.
   ///
@@ -23575,6 +23637,12 @@ abstract class AppLocalizations {
   /// **'How much of the plan\'s limits Claude Code\'s own models took in this time, from the limits as they stood after each call.'**
   String get ustatQuotaDetail;
 
+  /// No description provided for @ustatNextResetAt.
+  ///
+  /// In en, this message translates to:
+  /// **'Next reset: {value}'**
+  String ustatNextResetAt(String value);
+
   /// No description provided for @ustatQuotaFiveHour.
   ///
   /// In en, this message translates to:
@@ -24967,7 +25035,7 @@ class _AppLocalizationsDelegate
 
   @override
   bool isSupported(Locale locale) =>
-      <String>['en', 'zh'].contains(locale.languageCode);
+      <String>['en', 'vi', 'zh'].contains(locale.languageCode);
 
   @override
   bool shouldReload(_AppLocalizationsDelegate old) => false;
@@ -24978,6 +25046,8 @@ AppLocalizations lookupAppLocalizations(Locale locale) {
   switch (locale.languageCode) {
     case 'en':
       return AppLocalizationsEn();
+    case 'vi':
+      return AppLocalizationsVi();
     case 'zh':
       return AppLocalizationsZh();
   }

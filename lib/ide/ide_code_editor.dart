@@ -384,12 +384,36 @@ class IdeCodeEditorState extends State<IdeCodeEditor> {
   }
 
   /// Scrolls the text from [start] to [end] into view, centered where it
-  /// was out of it; once laid out.
-  void revealRange(int start, int end) {
+  /// was out of it (or always when [center]), gliding when [animate] and
+  /// highlighting the target lines with a breathing border when [pulse].
+  void revealRange(
+    int start,
+    int end, {
+    bool center = false,
+    bool animate = false,
+    bool pulse = false,
+  }) {
+    final current = view;
+    if (current != null && current.textArea != null) {
+      current.revealRange(
+        start,
+        end,
+        center: center,
+        animate: animate,
+        pulse: pulse,
+      );
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final view = _surfaceKey.currentState;
-      if (mounted && view is EditorSurfaceView) {
-        (view as EditorSurfaceView).revealRange(start, end);
+      final surface = view;
+      if (mounted && surface != null) {
+        surface.revealRange(
+          start,
+          end,
+          center: center,
+          animate: animate,
+          pulse: pulse,
+        );
       }
     });
     WidgetsBinding.instance.scheduleFrame();

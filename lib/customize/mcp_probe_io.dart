@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:bao_agent/bao_agent.dart' show SseDecoder;
+
 import '../kernel/claude_code/claude_environment.dart';
 import 'mcp_probe.dart';
 
@@ -109,15 +111,17 @@ Future<McpProbeResult> _probeCommand(
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
         .listen((line) {
-          if (!answered.isCompleted) {
-            if (_answer(line) case final result?) answered.complete(result);
-            return;
-          }
           if (listed.isCompleted) return;
           final Object? message;
           try {
             message = jsonDecode(line);
           } on FormatException {
+            return;
+          }
+          if (!answered.isCompleted) {
+            if (message is Map<String, Object?> && message['id'] == 1) {
+              answered.complete(_answer(message));
+            }
             return;
           }
           if (mcpToolsOf(message, id: _toolsId) case final tools?) {
@@ -212,15 +216,8 @@ final StreamTransformer<List<int>, String> _consoleText =
       if (line.isNotEmpty) yield text(line.takeBytes());
     });
 
-/// What a line of a server's says of `initialize`, if it is the answer.
-McpProbeResult? _answer(String line) {
-  final Object? message;
-  try {
-    message = jsonDecode(line);
-  } on FormatException {
-    return null;
-  }
-  if (message is! Map<String, Object?> || message['id'] != 1) return null;
+/// What the server says in its answer to `initialize`.
+McpProbeResult _answer(Map<String, Object?> message) {
   if (message['error'] case final Map<String, Object?> error) {
     return McpProbeResult(
       McpProbeStatus.failed,
@@ -270,9 +267,8 @@ Future<McpProbeResult> _probeRemote(
   }
   // Through the app's proxy (see network_proxy_io.dart).
   final client = HttpClient()..connectionTimeout = timeout;
-  try {
-    final request = await (sse ? client.getUrl(url) : client.postUrl(url))
-        .timeout(timeout);
+  Future<HttpClientResponse> send(String message) async {
+    final request = await (sse ? client.getUrl(url) : client.postUrl(url));
     headers.forEach(request.headers.set);
     request.headers.set(
       HttpHeaders.acceptHeader,
@@ -282,9 +278,15 @@ Future<McpProbeResult> _probeRemote(
       // `application/json` alone, as Claude Code sends it: some servers
       // refuse it with a charset (HTTP 415).
       request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
-      request.add(utf8.encode(_initialize));
+      final bytes = utf8.encode(message);
+      request.contentLength = bytes.length;
+      request.add(bytes);
     }
-    final response = await request.close().timeout(timeout);
+    return request.close();
+  }
+
+  try {
+    final response = await send(_initialize).timeout(timeout);
     final status = response.statusCode;
     if (status == HttpStatus.unauthorized || status == HttpStatus.forbidden) {
       return McpProbeResult(
@@ -292,33 +294,44 @@ Future<McpProbeResult> _probeRemote(
         message: 'HTTP $status ${response.reasonPhrase}'.trim(),
       );
     }
-    final body = await _start(response);
     if (status >= 300) {
       return McpProbeResult(
         McpProbeStatus.failed,
         message: 'HTTP $status ${response.reasonPhrase}'.trim(),
-        log: body,
+        log: await _errorBody(response),
       );
     }
     if (sse) return const McpProbeResult(McpProbeStatus.connected);
-    // The answer, as JSON or an event's data.
-    var result = const McpProbeResult(McpProbeStatus.connected);
-    for (final data in _dataLines(body)) {
-      if (_answer(data) case final answer?) {
-        result = answer;
-        break;
-      }
-    }
+    final init = await _reply(response, 1).timeout(timeout);
+    final result = _answer(init);
     if (result.status != McpProbeStatus.connected) return result;
-    return result.withTools(
-      await _remoteTools(
-        client,
-        url,
-        headers: {
-          ...headers,
-          'mcp-session-id': ?response.headers.value('mcp-session-id'),
-        },
-      ).timeout(_toolsTimeout, onTimeout: () => null),
+    final info = init['result'];
+    if (info is! Map<String, Object?>) throw const FormatException();
+    final caps = info['capabilities'];
+    if (caps is Map && caps.isNotEmpty && !caps.containsKey('tools')) {
+      return result;
+    }
+    headers = {
+      ...headers,
+      'mcp-session-id': ?response.headers.value('mcp-session-id'),
+      if (info['protocolVersion'] case final String version)
+        'mcp-protocol-version': version,
+    };
+    return await _remoteTools(
+      send,
+      result,
+      advertised: caps is Map && caps.containsKey('tools'),
+    ).timeout(
+      _toolsTimeout,
+      onTimeout: () => const McpProbeResult(
+        McpProbeStatus.failed,
+        message: 'tools/list timed out',
+      ),
+    );
+  } on FormatException {
+    return const McpProbeResult(
+      McpProbeStatus.failed,
+      message: 'Invalid initialize response',
     );
   } on Object catch (error) {
     return McpProbeResult(
@@ -331,60 +344,72 @@ Future<McpProbeResult> _probeRemote(
   }
 }
 
-/// Each JSON message of a body: its lines, an event's `data:` unwrapped.
-Iterable<String> _dataLines(String body) => [
-  for (final line in body.split('\n'))
-    line.startsWith('data:') ? line.substring(5).trim() : line,
-];
-
-/// A remote server's tools, once it is greeted: `initialized` told it,
-/// then `tools/list` asked, in the session it opened. Null where it does
-/// not say.
-Future<List<McpProbeTool>?> _remoteTools(
-  HttpClient client,
-  Uri url, {
-  required Map<String, String> headers,
-}) async {
-  Future<String?> post(String message) async {
-    final request = await client.postUrl(url);
-    headers.forEach(request.headers.set);
-    request.headers
-      ..set(HttpHeaders.acceptHeader, 'application/json, text/event-stream')
-      ..set(HttpHeaders.contentTypeHeader, 'application/json');
-    request.add(utf8.encode(message));
-    final response = await request.close();
-    if (response.statusCode >= 300) {
-      await response.drain<void>().catchError((Object _) {});
-      return null;
+/// HTTP chunks can split a JSON object anywhere. An SSE stream, in turn,
+/// can stay open after the complete event carrying the answer.
+Future<Map<String, Object?>> _reply(HttpClientResponse response, int id) async {
+  final text = response.transform(utf8.decoder);
+  if (response.headers.contentType?.mimeType == 'text/event-stream') {
+    await for (final event in text.transform(const SseDecoder())) {
+      final message = event.json;
+      if (message != null && message['id'] == id) return message;
     }
-    return _start(response, until: '"id":$_toolsId');
-  }
-
-  try {
-    await post(_initialized);
-    final body = await post(_listTools);
-    if (body == null) return null;
-    for (final data in _dataLines(body)) {
-      try {
-        if (mcpToolsOf(jsonDecode(data), id: _toolsId) case final tools?) {
-          return tools;
-        }
-      } on FormatException {
-        continue;
+  } else {
+    final body = jsonDecode(await text.join());
+    for (final message in body is List ? body : [body]) {
+      if (message is Map<String, Object?> && message['id'] == id) {
+        return message;
       }
     }
-  } on Object {
-    // Not listed: the switches of its tools are not shown.
   }
-  return null;
+  throw const FormatException('Missing JSON-RPC response');
 }
 
-/// The start of [response]'s body: an event stream may never end.
-Future<String> _start(
-  HttpClientResponse response, {
-  String until = '"id":1',
-  int most = 16000,
+/// Asks for the tools in the session the server opened. Some servers list
+/// tools without advertising them; for those, method not found is fine too.
+Future<McpProbeResult> _remoteTools(
+  Future<HttpClientResponse> Function(String) post,
+  McpProbeResult result, {
+  required bool advertised,
 }) async {
+  McpProbeResult failure(String method, int status) => McpProbeResult(
+    status == HttpStatus.unauthorized || status == HttpStatus.forbidden
+        ? McpProbeStatus.needsAuth
+        : McpProbeStatus.failed,
+    message: '$method: HTTP $status',
+  );
+
+  final notified = await post(_initialized);
+  if (notified.statusCode >= 300) {
+    return failure('notifications/initialized', notified.statusCode);
+  }
+  await notified.drain<void>();
+  final response = await post(_listTools);
+  if (response.statusCode >= 300) {
+    return failure('tools/list', response.statusCode);
+  }
+  try {
+    final reply = await _reply(response, _toolsId);
+    if (reply['error'] case {'code': final int code}) {
+      if (code == -32601 && !advertised) return result;
+      return McpProbeResult(
+        McpProbeStatus.failed,
+        message: 'tools/list failed (code $code)',
+      );
+    }
+    if (reply['result'] case {'tools': List()}) {
+      return result.withTools(mcpToolsOf(reply, id: _toolsId));
+    }
+    throw const FormatException();
+  } on FormatException {
+    return const McpProbeResult(
+      McpProbeStatus.failed,
+      message: 'tools/list: invalid response',
+    );
+  }
+}
+
+/// Only an HTTP error log may be truncated, not a JSON-RPC response.
+Future<String> _errorBody(HttpClientResponse response) async {
   final body = StringBuffer();
   try {
     await for (final chunk
@@ -392,7 +417,7 @@ Future<String> _start(
             .transform(const Utf8Decoder(allowMalformed: true))
             .timeout(const Duration(seconds: 5))) {
       body.write(chunk);
-      if (body.length > most || chunk.contains(until)) break;
+      if (body.length >= 16000) break;
     }
   } on TimeoutException {
     // What came is enough.
