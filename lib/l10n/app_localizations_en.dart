@@ -4496,6 +4496,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get scmMarkSafe => 'Mark Repository as Safe';
 
   @override
+  String get scmMarkSafeConfirmTitle => 'Mark this repository as safe?';
+
+  @override
+  String get scmMarkSafeConfirmAction => 'Mark as Safe';
+
+  @override
+  String scmMarkSafeConfirmDetail(String path) {
+    return 'Git will add this exact folder to its safe.directory list:\n\n$path\n\nGit will then trust this repository\'s configuration and hooks. Only mark a folder you trust.';
+  }
+
+  @override
   String get scmGitUnavailable =>
       'Source Control needs Git, and Git could not be run.';
 

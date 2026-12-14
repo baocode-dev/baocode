@@ -118,8 +118,8 @@ void main() {
     expect(find.text('Local Changes (3)'), findsOneWidget);
   });
 
-  testWidgets('a repository Git refuses to read says why, and Mark Repository '
-      'as Safe opens it', (tester) async {
+  testWidgets('a repository Git refuses to read says why, confirms the exact '
+      'path, then Mark Repository as Safe opens it', (tester) async {
     git.refusedOwnership = true;
     await pumpScm(tester);
     // Not the welcome of a folder without one: the reason, and the way to
@@ -128,9 +128,31 @@ void main() {
     expect(find.text('Initialize Repository'), findsNothing);
     await tester.tap(find.text('Mark Repository as Safe'));
     await tester.pumpAndSettle();
+    // Nothing is written before the user confirms, and the folder Git named
+    // is shown as it is.
+    expect(git.safeDirectories, isEmpty);
+    expect(find.text('Mark this repository as safe?'), findsOneWidget);
+    expect(find.textContaining(p.normalize(git.root)), findsOneWidget);
+    await tester.tap(find.text('Mark as Safe'));
+    await tester.pumpAndSettle();
     expect(git.callsTo('init'), isEmpty);
     expect(git.safeDirectories, [p.normalize(git.root)]);
     expect(find.text('Local Changes (3)'), findsOneWidget);
+  });
+
+  testWidgets('cancelling Mark Repository as Safe writes nothing', (
+    tester,
+  ) async {
+    git.refusedOwnership = true;
+    await pumpScm(tester);
+    await tester.tap(find.text('Mark Repository as Safe'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(git.safeDirectories, isEmpty);
+    expect(find.text('Mark this repository as safe?'), findsNothing);
+    // Still the welcome: nothing changed.
+    expect(find.textContaining('refuses to read'), findsOneWidget);
   });
 
   /// Clicks a row's check box.

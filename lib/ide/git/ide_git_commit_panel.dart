@@ -1700,7 +1700,7 @@ class IdeGitCommitPanelState extends State<IdeGitCommitPanel>
       return _Welcome(
         l10n.scmRefusedOwnership,
         button: l10n.scmMarkSafe,
-        onPressed: () => unawaited(_run(() => git.markSafe(refusal))),
+        onPressed: () => unawaited(_confirmMarkSafe(git, refusal)),
       );
     }
     return _Welcome(
@@ -1708,6 +1708,24 @@ class IdeGitCommitPanelState extends State<IdeGitCommitPanel>
       button: l10n.scmInitializeRepository,
       onPressed: () => unawaited(_run(git.initialize)),
     );
+  }
+
+  /// Marking safe writes the exact folder to the user's Git configuration,
+  /// where Git then trusts the repository's configuration and hooks: confirm
+  /// it, and show the folder as Git named it.
+  Future<void> _confirmMarkSafe(
+    IdeGitRepository git,
+    IdeGitDubiousOwnershipException refusal,
+  ) async {
+    final l10n = context.l10n;
+    final choice = await showIdeDialog(
+      context,
+      message: l10n.scmMarkSafeConfirmTitle,
+      detail: l10n.scmMarkSafeConfirmDetail(refusal.root),
+      buttons: [l10n.scmMarkSafeConfirmAction],
+    );
+    if (choice != 0) return;
+    await _run(() => git.markSafe(refusal));
   }
 
   Widget _empty(BuildContext context) => Center(

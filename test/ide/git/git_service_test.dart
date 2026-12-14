@@ -396,9 +396,30 @@ void main() {
         'D:/project',
       ]);
       expect(entries, ['D:/someone/else', 'D:/project']);
+      // Never a wholesale replacement of the user's entries.
+      expect(calls.where((call) => call.contains('--replace-all')), isEmpty);
       // Already there: nothing added again.
       await service.markSafe('D:/project');
       expect(calls.where((call) => call.contains('--add')), hasLength(1));
+    },
+  );
+
+  test(
+    "the wildcard is never persisted: it would trust every repository",
+    () async {
+      final calls = <List<String>>[];
+      final service = IdeGitService(
+        root,
+        runner: answering(calls, (_) => const IdeGitOutput(0, '')),
+      );
+      for (final path in ['*', '']) {
+        await expectLater(
+          service.markSafe(path),
+          throwsA(isA<IdeGitException>()),
+          reason: path,
+        );
+      }
+      expect(calls, isEmpty);
     },
   );
 

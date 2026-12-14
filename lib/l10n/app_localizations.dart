@@ -7424,6 +7424,24 @@ abstract class AppLocalizations {
   /// **'Mark Repository as Safe'**
   String get scmMarkSafe;
 
+  /// No description provided for @scmMarkSafeConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark this repository as safe?'**
+  String get scmMarkSafeConfirmTitle;
+
+  /// No description provided for @scmMarkSafeConfirmAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark as Safe'**
+  String get scmMarkSafeConfirmAction;
+
+  /// No description provided for @scmMarkSafeConfirmDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Git will add this exact folder to its safe.directory list:\n\n{path}\n\nGit will then trust this repository\'s configuration and hooks. Only mark a folder you trust.'**
+  String scmMarkSafeConfirmDetail(String path);
+
   /// No description provided for @scmGitUnavailable.
   ///
   /// In en, this message translates to:

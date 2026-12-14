@@ -4245,6 +4245,17 @@ class AppLocalizationsZh extends AppLocalizations {
   String get scmMarkSafe => '标记为安全并打开';
 
   @override
+  String get scmMarkSafeConfirmTitle => '将这个仓库标记为安全？';
+
+  @override
+  String get scmMarkSafeConfirmAction => '确认标记为安全';
+
+  @override
+  String scmMarkSafeConfirmDetail(String path) {
+    return 'Git 会把这个文件夹原样加入 safe.directory：\n\n$path\n\n之后 Git 会信任该仓库的配置和钩子。只标记你信任的文件夹。';
+  }
+
+  @override
   String get scmGitUnavailable => '源代码管理需要 Git，但 Git 无法运行。';
 
   @override

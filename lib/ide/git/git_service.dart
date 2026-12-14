@@ -247,6 +247,11 @@ class IdeGitService {
   /// edits the global file from any folder, the refused one included: the
   /// command is the one Git's own message gives.
   Future<void> markSafe(String path) async {
+    // Only the top level Git named, never Git's own wildcard: `*` would
+    // trust every repository, not the one the user confirmed.
+    if (path.isEmpty || path == '*') {
+      throw IdeGitException('Not a repository folder to mark safe: $path');
+    }
     const key = 'safe.directory';
     final already = await _git(['config', '--global', '--get-all', key]);
     final entries = already.exitCode == 0
