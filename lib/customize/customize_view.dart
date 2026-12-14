@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:path/path.dart' as p;
 
 import 'package:bao_editor/monaco/flutter/editor_surface_controller.dart';
@@ -12,11 +15,13 @@ import '../ide/ide_switch.dart';
 import '../kernel/extension_switches.dart';
 import '../chat/floating/floating_placement.dart';
 import '../chat/widgets/hover_builder.dart';
+import '../chat/widgets/scroll_edge_fade.dart';
 import '../ide/ide_code_editor.dart';
 import '../ide/file_service.dart' show readFileBytes;
 import '../ide/ide_dialog.dart';
 import '../ide/ide_hover.dart';
-import '../ide/ide_tab_bar.dart' show MarkdownSwitch;
+import '../ide/ide_modal.dart';
+import '../ide/ide_modern_ui.dart' show IdeModernUI;
 import '../ide/markdown/markdown_preview.dart';
 import '../l10n/l10n.dart';
 import '../platform/app_platform.dart';
@@ -30,6 +35,7 @@ import '../workspace/editor_launcher.dart';
 import '../workspace/islands.dart';
 import '../workspace/title_bar_double_click.dart';
 import '../workspace/workspace.dart';
+import '../workspace/workspace_page_header.dart';
 import 'customization_store.dart';
 import 'customizations.dart';
 import 'mcp_probe.dart';
@@ -148,10 +154,23 @@ class CustomizeViewState extends State<CustomizeView> {
   Object? _error;
   int _generation = 0;
 
-  /// The one being edited or looked at, in place of the list.
+  /// The one currently shown in the detail pane.
   Customization? _open;
+  final GlobalKey _listKey = GlobalKey();
+  GlobalKey<_CustomizationEditorState> _editorKey = GlobalKey();
+
+  /// Width of the right detail pane when split, as dragged; null for default.
+  double? _detailWidth;
+  ({double x, double width})? _dragStart;
+  bool _wide = true;
 
   CustomizationKind get kind => _kind;
+
+  String _itemIdentity(Customization item) =>
+      '${item.kind.name}\u0000${item.scope.name}\u0000${item.path}\u0000${item.name}';
+
+  bool _sameItem(Customization a, Customization b) =>
+      _itemIdentity(a) == _itemIdentity(b);
 
   @override
   void initState() {
@@ -196,14 +215,68 @@ class CustomizeViewState extends State<CustomizeView> {
 
   /// Shows [kind]'s list.
   void show(CustomizationKind kind) {
+    if (kind == _kind) return;
+    unawaited(_switchKind(kind));
+  }
+
+  Future<void> _switchKind(CustomizationKind kind) async {
+    if (!await _confirmLeaveOpen()) return;
+    if (!mounted) return;
     setState(() {
       _kind = kind;
       _open = null;
+      _editorKey = GlobalKey();
     });
-    unawaited(_load());
+    await _load();
   }
 
-  Future<void> _load() async {
+  Future<bool> _confirmLeaveOpen() async {
+    final editor = _editorKey.currentState;
+    if (editor == null) return true;
+    return editor.confirmLeave();
+  }
+
+  Future<void> _selectItem(Customization item) async {
+    if (_open case final current? when _sameItem(current, item)) return;
+    if (!await _confirmLeaveOpen()) return;
+    if (!mounted) return;
+    setState(() {
+      _open = item;
+      _editorKey = GlobalKey();
+    });
+  }
+
+  List<CustomizationScope> _scopesFor(CustomizationKind kind) => [
+    if (kind == CustomizationKind.plugins)
+      CustomizationScope.plugin
+    // Claude's memories are a project's alone.
+    else if (kind == CustomizationKind.memory)
+      ?(_project == null ? null : CustomizationScope.project)
+    else ...[
+      CustomizationScope.user,
+      if (kind == CustomizationKind.skills || kind == CustomizationKind.mcps)
+        CustomizationScope.synced,
+      if (_project != null) ...[
+        CustomizationScope.project,
+        if (kind == CustomizationKind.rules ||
+            kind == CustomizationKind.mcps ||
+            kind == CustomizationKind.hooks)
+          CustomizationScope.local,
+      ],
+    ],
+  ];
+
+  Customization? _firstVisibleItem(List<Customization> items) {
+    final scopes = _scopesFor(_kind);
+    for (final scope in scopes) {
+      for (final item in items) {
+        if (item.scope == scope) return item;
+      }
+    }
+    return items.firstOrNull;
+  }
+
+  Future<void> _load({bool autoSelect = true}) async {
     final generation = ++_generation;
     try {
       final items = await widget.store.list(_kind, project: _projectPath);
@@ -211,6 +284,20 @@ class CustomizeViewState extends State<CustomizeView> {
       setState(() {
         _items = items;
         _error = null;
+        if (_open case final current?) {
+          final match = items
+              .where((item) => _sameItem(item, current))
+              .firstOrNull;
+          if (match != null) {
+            _open = match;
+          } else if (current.kind != _kind) {
+            _open = autoSelect && _wide ? _firstVisibleItem(_shown) : null;
+          }
+          // Keep synthetic config files (e.g. "Edit settings.json") open even
+          // when they are not listed as individual items.
+        } else if (autoSelect && _wide) {
+          _open = _firstVisibleItem(_shown);
+        }
       });
       _probeNew();
     } on Object catch (error) {
@@ -356,9 +443,8 @@ class CustomizeViewState extends State<CustomizeView> {
 
   Future<void> _create(CustomizationScope scope) async {
     final l10n = context.l10n;
-    final name = await showDialog<String>(
-      context: context,
-      barrierColor: const Color(0x99000000),
+    final name = await showIdeModal<String>(
+      context,
       builder: (context) => _NameDialog(
         kind: _kind,
         title: l10n.customizeNewTitle(_kind.label(l10n)),
@@ -384,7 +470,7 @@ class CustomizeViewState extends State<CustomizeView> {
       await _load();
       if (!mounted) return;
       final made = _items?.where((item) => item.path == path).firstOrNull;
-      if (made != null) setState(() => _open = made);
+      if (made != null) await _selectItem(made);
     } on Object catch (error) {
       if (!mounted) return;
       setState(() => _error = error);
@@ -405,46 +491,184 @@ class CustomizeViewState extends State<CustomizeView> {
     } on Object catch (error) {
       if (mounted) setState(() => _error = error);
     }
-    if (mounted && identical(_open, item)) setState(() => _open = null);
+    if (mounted && _open != null && _sameItem(_open!, item)) {
+      setState(() {
+        _open = null;
+        _editorKey = GlobalKey();
+      });
+    }
     await _load();
   }
 
+  static const _minList = 300.0;
+  static const _minDetail = 380.0;
+  static const _sashWidth = 5.0;
+
+  double _widthOfDetail(double room) {
+    final most = math.max(_minDetail, room - _minList - _sashWidth);
+    final width = _detailWidth ?? (room * .60).clamp(_minDetail, 840.0);
+    return width.clamp(_minDetail, most);
+  }
+
+  void _endDrag() {
+    if (!mounted || _dragStart == null) return;
+    setState(() => _dragStart = null);
+  }
+
+  Widget _sash(double room, {required bool dragging}) => MouseRegion(
+    cursor: SystemMouseCursors.resizeColumn,
+    child: GestureDetector(
+      key: const ValueKey('customize-sash'),
+      behavior: HitTestBehavior.opaque,
+      dragStartBehavior: DragStartBehavior.down,
+      onHorizontalDragStart: (details) => setState(
+        () => _dragStart = (
+          x: details.globalPosition.dx,
+          width: _widthOfDetail(room),
+        ),
+      ),
+      onHorizontalDragUpdate: (details) {
+        final start = _dragStart;
+        if (start == null) return;
+        setState(
+          () => _detailWidth = math.max(
+            _minDetail,
+            start.width - (details.globalPosition.dx - start.x),
+          ),
+        );
+      },
+      onHorizontalDragEnd: (_) => _endDrag(),
+      onHorizontalDragCancel: _endDrag,
+      onDoubleTap: () => setState(() => _detailWidth = null),
+      child: Container(
+        width: _sashWidth,
+        alignment: Alignment.centerLeft,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 100),
+          width: dragging ? IdeModernUI.gap : 1,
+          color: dragging ? IdeModernUI.sashHover : AppColors.partBorder,
+        ),
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
-    final open = _open;
+    final l10n = context.l10n;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (widget.showTitleBar) _buildTitleBar(context.l10n),
+        if (widget.showTitleBar) _buildTitleBar(l10n),
         Expanded(
           child: _onIsland(
-            open != null
-                ? _CustomizationEditor(
-                    key: ObjectKey(open),
-                    item: open,
-                    store: widget.store,
-                    onBack: () {
-                      setState(() => _open = null);
-                      unawaited(_load());
-                    },
-                    onOpenFile: widget.store.isLocal ? widget.onOpenFile : null,
-                    menu: () => _menu(open, opened: true),
-                    status: switch (_statusOf(open)) {
-                      final status? => _McpStatusPanel(
-                        status: status,
-                        onTest: _probeable(open)
-                            ? () => unawaited(_probe(open))
-                            : null,
+            !widget.store.supported
+                ? Center(
+                    child: Text(
+                      l10n.customizeUnsupported,
+                      style: TextStyle(
+                        color: AppColors.textFaint,
+                        fontSize: 13,
                       ),
-                      null => null,
-                    },
+                    ),
                   )
-                : _buildList(context.l10n),
+                : LayoutBuilder(
+                    builder: (context, constraints) {
+                      final room = constraints.maxWidth;
+                      final wide = room >= 700;
+                      _wide = wide;
+                      final open = _open;
+                      final list = KeyedSubtree(
+                        key: _listKey,
+                        child: _buildList(l10n, split: wide),
+                      );
+                      if (!wide) {
+                        if (open == null) return list;
+                        return _buildDetail(open, split: false);
+                      }
+                      final width = _widthOfDetail(room);
+                      final dragging = _dragStart != null;
+                      final rightPane = open != null
+                          ? _buildDetail(open, split: true)
+                          : _buildEmptyDetail(l10n);
+                      return Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Expanded(child: list),
+                              _sash(room, dragging: dragging),
+                              SizedBox(width: width, child: rightPane),
+                            ],
+                          ),
+                          if (dragging)
+                            Positioned.fill(
+                              child: Listener(
+                                behavior: HitTestBehavior.translucent,
+                                onPointerDown: (_) => _endDrag(),
+                                child: const MouseRegion(
+                                  cursor: SystemMouseCursors.resizeColumn,
+                                ),
+                              ),
+                            ),
+                        ],
+                      );
+                    },
+                  ),
           ),
         ),
       ],
     );
   }
+
+  Widget _buildDetail(Customization open, {required bool split}) =>
+      _CustomizationEditor(
+        key: _editorKey,
+        item: open,
+        store: widget.store,
+        split: split,
+        onBack: () {
+          setState(() {
+            _open = null;
+            _editorKey = GlobalKey();
+          });
+          unawaited(_load(autoSelect: false));
+        },
+        onSaved: () => unawaited(_load(autoSelect: false)),
+        onOpenFile: widget.store.isLocal ? widget.onOpenFile : null,
+        headerToggle: _switchOf(open),
+        menu: () => _menu(open, opened: true),
+        status: switch (_statusOf(open)) {
+          final status? => _McpStatusPanel(
+            status: status,
+            onTest: _probeable(open) ? () => unawaited(_probe(open)) : null,
+          ),
+          null => null,
+        },
+      );
+
+  Widget _buildEmptyDetail(AppLocalizations l10n) => Center(
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 32),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(_kind.icon, size: 28, color: AppColors.textFaint),
+          const SizedBox(height: 10),
+          Text(
+            _query.text.trim().isNotEmpty
+                ? l10n.customizeNoMatches
+                : _emptyText(
+                    l10n,
+                    _scopesFor(_kind).firstOrNull ?? CustomizationScope.user,
+                  ),
+            textAlign: TextAlign.center,
+            style: TextStyle(color: AppColors.textFaint, fontSize: 13),
+          ),
+        ],
+      ),
+    ),
+  );
 
   /// [child] on its card, where it has one ([CustomizeView.island]).
   Widget _onIsland(Widget child) => switch (widget.island) {
@@ -513,60 +737,52 @@ class CustomizeViewState extends State<CustomizeView> {
     ];
   }
 
-  Widget _buildList(AppLocalizations l10n) {
-    if (!widget.store.supported) {
-      return Center(
-        child: Text(
-          l10n.customizeUnsupported,
-          style: TextStyle(color: AppColors.textFaint, fontSize: 13),
-        ),
-      );
-    }
+  Widget _buildList(AppLocalizations l10n, {required bool split}) {
     final items = _shown;
-    final scopes = [
-      if (_kind == CustomizationKind.plugins)
-        CustomizationScope.plugin
-      // Claude's memories are a project's alone.
-      else if (_kind == CustomizationKind.memory)
-        ?(_project == null ? null : CustomizationScope.project)
-      else ...[
-        CustomizationScope.user,
-        if (_kind == CustomizationKind.skills ||
-            _kind == CustomizationKind.mcps)
-          CustomizationScope.synced,
-        if (_project != null) ...[
-          CustomizationScope.project,
-          if (_kind == CustomizationKind.rules ||
-              _kind == CustomizationKind.mcps ||
-              _kind == CustomizationKind.hooks)
-            CustomizationScope.local,
-        ],
-      ],
-    ];
-    return ListView(
-      controller: _scroll,
-      padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
+    final scopes = _scopesFor(_kind);
+    Widget buildColumn(double side) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _SearchBox(controller: _query),
-        const SizedBox(height: 12),
-        _buildChips(l10n),
-        if (_error case final error?) ...[
-          const SizedBox(height: 12),
-          Text(
-            l10n.customizeLoadFailed('$error'),
-            style: TextStyle(
-              color: themeColors['errorForeground'],
-              fontSize: 12,
+        WorkspaceSearchHeader(
+          controller: _query,
+          placeholder: l10n.customizeSearchPlaceholder,
+          sideInset: side,
+          filters: _buildChips(l10n),
+          below: [
+            if (_error case final error?) ...[
+              const SizedBox(height: 10),
+              Text(
+                l10n.customizeLoadFailed('$error'),
+                style: TextStyle(
+                  color: themeColors['errorForeground'],
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ],
+        ),
+        Expanded(
+          child: ScrollEdgeFade(
+            fadeLength: 28,
+            child: ListView(
+              controller: _scroll,
+              padding: EdgeInsets.fromLTRB(side, 0, side, 32),
+              children: [
+                if (_items != null)
+                  for (var i = 0; i < scopes.length; i++)
+                    ..._buildGroup(l10n, scopes[i], [
+                      for (final item in items)
+                        if (item.scope == scopes[i]) item,
+                    ], first: i == 0),
+              ],
             ),
           ),
-        ],
-        if (_items != null)
-          for (final scope in scopes)
-            ..._buildGroup(l10n, scope, [
-              for (final item in items)
-                if (item.scope == scope) item,
-            ]),
+        ),
       ],
+    );
+    if (split) return buildColumn(16);
+    return WorkspaceWidthBuilder(
+      builder: (context, side, _) => buildColumn(side),
     );
   }
 
@@ -637,8 +853,9 @@ class CustomizeViewState extends State<CustomizeView> {
   List<Widget> _buildGroup(
     AppLocalizations l10n,
     CustomizationScope scope,
-    List<Customization> items,
-  ) {
+    List<Customization> items, {
+    bool first = false,
+  }) {
     final creatable =
         _kind.creatable &&
         (scope == CustomizationScope.user ||
@@ -655,7 +872,7 @@ class CustomizeViewState extends State<CustomizeView> {
     final searching = _query.text.trim().isNotEmpty;
     if (items.isEmpty && (searching || !shownEmpty)) return const [];
     return [
-      const SizedBox(height: 20),
+      SizedBox(height: first ? 10 : 20),
       // As tall as its button, with one or not: the groups line up from
       // kind to kind.
       SizedBox(
@@ -665,12 +882,16 @@ class CustomizeViewState extends State<CustomizeView> {
             Expanded(
               child: Row(
                 children: [
-                  Text(
-                    scope.label(l10n),
-                    style: TextStyle(
-                      color: AppColors.text,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
+                  Flexible(
+                    child: Text(
+                      scope.label(l10n),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: AppColors.text,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -696,6 +917,7 @@ class CustomizeViewState extends State<CustomizeView> {
                 ],
               ),
             ),
+            const SizedBox(width: 6),
             if (creatable)
               _Chip(
                 outlined: true,
@@ -792,8 +1014,9 @@ class CustomizeViewState extends State<CustomizeView> {
     };
     return _ItemRow(
       item: item,
+      selected: _open != null && _sameItem(_open!, item),
       status: _statusOf(item),
-      onOpen: () => setState(() => _open = item),
+      onOpen: () => unawaited(_selectItem(item)),
       menu: () => _menu(item),
       toggle: _switchOf(item),
       dimmed: !on,
@@ -864,8 +1087,8 @@ class CustomizeViewState extends State<CustomizeView> {
     final project = _projectPath;
     final path = await widget.store.configFile(_kind, scope, project: project);
     if (path == null || !mounted) return;
-    setState(
-      () => _open = Customization(
+    await _selectItem(
+      Customization(
         kind: _kind,
         scope: scope,
         name: project == null || scope == CustomizationScope.user
@@ -933,49 +1156,53 @@ class CustomizeViewState extends State<CustomizeView> {
   }
 }
 
-class _SearchBox extends StatelessWidget {
-  const _SearchBox({required this.controller});
+class _HeaderSvgButton extends StatelessWidget {
+  const _HeaderSvgButton({
+    required this.asset,
+    required this.tooltip,
+    required this.onTap,
+  });
 
-  final TextEditingController controller;
+  final String asset;
+  final String tooltip;
+  final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) {
-    final colors = themeColors;
-    return SizedBox(
-      height: 34,
-      child: TextField(
-        controller: controller,
-        style: TextStyle(color: colors['input.foreground'], fontSize: 13),
-        cursorColor: AppColors.text,
-        cursorHeight: 15,
-        decoration: InputDecoration(
-          isDense: true,
-          hintText: context.l10n.customizeSearchPlaceholder,
-          hintStyle: TextStyle(
-            color: colors['input.placeholderForeground'],
-            fontSize: 13,
-          ),
-          prefixIcon: Icon(
-            Icons.search_rounded,
-            size: 16,
-            color: AppColors.textFaint,
-          ),
-          prefixIconConstraints: const BoxConstraints(minWidth: 34),
-          contentPadding: const EdgeInsets.symmetric(vertical: 9),
-          filled: true,
-          fillColor: colors['input.background'],
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(17),
-            borderSide: BorderSide(color: AppColors.borderStrong),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(17),
-            borderSide: BorderSide(color: colors['focusBorder']),
+  Widget build(BuildContext context) => IdeHover(
+    message: tooltip,
+    excludeFromSemantics: true,
+    child: Semantics(
+      button: true,
+      label: tooltip,
+      child: HoverBuilder(
+        cursor: SystemMouseCursors.click,
+        builder: (context, hovered) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: Container(
+            width: 24,
+            height: 24,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: hovered
+                  ? themeColors['toolbar.hoverBackground']
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: SvgPicture.asset(
+              asset,
+              width: 15,
+              height: 15,
+              colorFilter: ColorFilter.mode(
+                hovered ? AppColors.text : AppColors.textMuted,
+                BlendMode.srcIn,
+              ),
+            ),
           ),
         ),
       ),
-    );
-  }
+    ),
+  );
 }
 
 class _Chip extends StatelessWidget {
@@ -1032,6 +1259,7 @@ class _ItemRow extends StatelessWidget {
     required this.item,
     required this.onOpen,
     required this.menu,
+    this.selected = false,
     this.status,
     this.toggle,
     this.dimmed = false,
@@ -1043,6 +1271,7 @@ class _ItemRow extends StatelessWidget {
   final Customization item;
   final VoidCallback onOpen;
   final List<SidebarMenuItem> Function() menu;
+  final bool selected;
 
   /// An MCP server's: whether it answers.
   final McpProbeResult? status;
@@ -1077,7 +1306,9 @@ class _ItemRow extends StatelessWidget {
           onTap: onOpen,
           onSecondaryTapUp: (details) => menuState.open(details.globalPosition),
           child: Container(
-            color: hovered || menuState.isOpen
+            color: selected
+                ? themeColors['list.inactiveSelectionBackground']
+                : hovered || menuState.isOpen
                 ? AppColors.hover
                 : Colors.transparent,
             padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
@@ -1326,19 +1557,27 @@ class _CustomizationEditor extends StatefulWidget {
     required this.store,
     required this.onBack,
     required this.menu,
+    this.split = false,
+    this.onSaved,
     this.onOpenFile,
+    this.headerToggle,
     this.status,
   });
 
   final Customization item;
   final CustomizationStore store;
   final VoidCallback onBack;
+  final bool split;
+  final VoidCallback? onSaved;
 
   /// Its actions, under ⋯ (opened in the IDE, shown in the file manager…).
   final List<SidebarMenuItem> Function() menu;
 
   /// Opens a file a markdown link goes to.
   final ValueChanged<String>? onOpenFile;
+
+  /// Optional master enable/disable toggle in the detail header.
+  final Widget? headerToggle;
 
   /// Above its text: an MCP server's status and log.
   final Widget? status;
@@ -1433,6 +1672,7 @@ class _CustomizationEditorState extends State<_CustomizationEditor> {
         _error = null;
         _justSaved = true;
       });
+      widget.onSaved?.call();
     } on Object catch (error) {
       if (mounted) setState(() => _error = error);
     }
@@ -1442,27 +1682,31 @@ class _CustomizationEditorState extends State<_CustomizationEditor> {
     if (_saved case final saved?) _load(saved);
   }
 
-  Future<void> _back() async {
-    if (_dirty) {
-      final l10n = context.l10n;
-      final choice = await showIdeDialog(
-        context,
-        message: l10n.wbConfirmSave(p.basename(_item.path)),
-        detail: l10n.explorerChangesLost,
-        buttons: [l10n.commonSave, l10n.commonDontSave],
-      );
-      if (choice == null || choice > 1 || !mounted) return;
-      if (choice == 0) {
-        await _save();
-        if (_dirty) return;
-      }
+  Future<bool> confirmLeave() async {
+    if (!_dirty) return true;
+    final l10n = context.l10n;
+    final choice = await showIdeDialog(
+      context,
+      message: l10n.wbConfirmSave(p.basename(_item.path)),
+      detail: l10n.explorerChangesLost,
+      buttons: [l10n.commonSave, l10n.commonDontSave],
+    );
+    if (choice == null || choice > 1 || !mounted) return false;
+    if (choice == 0) {
+      await _save();
+      if (_dirty) return false;
     }
-    widget.onBack();
+    return true;
+  }
+
+  Future<void> _back() async {
+    if (!await confirmLeave()) return;
+    if (mounted) widget.onBack();
   }
 
   /// The file as its preview, its text the editor's: what is typed in
   /// either is the other's, saved as one.
-  Widget _preview() {
+  Widget _preview(double side) {
     final local = widget.store.isLocal;
     final open = widget.onOpenFile;
     return IdeMarkdownPreview(
@@ -1476,10 +1720,11 @@ class _CustomizationEditorState extends State<_CustomizationEditor> {
       pathContext: local ? p.context : widget.store.paths,
       // Its source's editor told, which keeps whether it is saved.
       onEdited: _text.syncFromDocument,
-      // On the page, its text under the title's and off its right edge
-      // as the actions are.
+      // Content respects ChatWidth.current while the scroll bar stays flush
+      // on the island card edge.
       background: Colors.transparent,
-      padding: const EdgeInsets.fromLTRB(32, 20, 40, 160),
+      padding: EdgeInsets.fromLTRB(side + 8, 20, side + 8, 160),
+      showFormatBar: false,
       onOpenFile: open == null ? null : (path, _) => open(path),
       onOpenExternal: (uri) => unawaited(openExternal(uri.toString())),
     );
@@ -1493,61 +1738,56 @@ class _CustomizationEditorState extends State<_CustomizationEditor> {
         ? const SingleActivator(LogicalKeyboardKey.keyS, meta: true)
         : const SingleActivator(LogicalKeyboardKey.keyS, control: true);
     // Open on the right and below: the markdown's scroll bar on the page's
-    // edge; all else kept off it.
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 0, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(right: 24),
+    // edge; all else centered inside ChatWidth.current.
+    Widget buildBody(double side) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+            widget.split ? side : math.max(16, side - 4),
+            10,
+            side,
+            6,
+          ),
+          child: SizedBox(
+            height: 30,
             child: Row(
               children: [
-                SidebarIconButton(
-                  icon: Codicons.arrowLeft,
-                  tooltip: l10n.customizeBack,
-                  onTap: () => unawaited(_back()),
-                ),
-                const SizedBox(width: 8),
-                Icon(_item.kind.icon, size: 15, color: AppColors.textMuted),
-                const SizedBox(width: 8),
-                // The name and its save state take the rest of the row
-                // together, so the actions sit flush right: a loose
-                // Flexible next to a Spacer would leave half the slack
-                // after them.
+                if (!widget.split) ...[
+                  SidebarIconButton(
+                    icon: Codicons.arrowLeft,
+                    tooltip: l10n.customizeBack,
+                    onTap: () => unawaited(_back()),
+                  ),
+                  const SizedBox(width: 8),
+                ],
                 Expanded(
                   child: Row(
                     children: [
                       Flexible(
-                        child: Text(
-                          _item.name,
+                        child: SelectableText(
+                          _item.path.isNotEmpty ? _item.path : _item.name,
                           maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: AppColors.textPrimary,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
+                            color: AppColors.textMuted,
+                            fontSize: 12,
                           ),
                         ),
                       ),
-                      const SizedBox(width: 12),
-                      if (_item.editable)
+                      if (_item.editable && (_dirty || _justSaved)) ...[
+                        const SizedBox(width: 10),
                         Text(
-                          _dirty
-                              ? l10n.customizeUnsaved
-                              : _justSaved
-                              ? l10n.customizeSaved
-                              : '',
+                          _dirty ? l10n.customizeUnsaved : l10n.customizeSaved,
                           style: TextStyle(
                             color: AppColors.textFaint,
                             fontSize: 12,
                           ),
                         ),
+                      ],
                     ],
                   ),
                 ),
-                // What saves shows while there is something to save,
-                // left of the switch and the menu, which stay put.
+                const SizedBox(width: 10),
                 if (_savable) ...[
                   if (_dirty) ...[
                     _Button(label: l10n.customizeRevert, onTap: _revert),
@@ -1558,23 +1798,23 @@ class _CustomizationEditorState extends State<_CustomizationEditor> {
                     primary: true,
                     onTap: () => unawaited(_save()),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 10),
                 ],
                 if (_markdown) ...[
-                  Container(
-                    padding: const EdgeInsets.all(2),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: AppColors.partBorder),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: MarkdownSwitch(
-                      preview: !_source,
-                      onChanged: (preview) =>
-                          setState(() => _source = !preview),
-                      padding: EdgeInsets.zero,
-                    ),
+                  _HeaderSvgButton(
+                    asset: _source
+                        ? 'assets/icons/lucide-eye.svg'
+                        : 'assets/icons/lucide-square-pen.svg',
+                    tooltip: _source
+                        ? l10n.markdownShowPreview
+                        : l10n.markdownShowSource,
+                    onTap: () => setState(() => _source = !_source),
                   ),
                   const SizedBox(width: 6),
+                ],
+                if (widget.headerToggle case final toggle?) ...[
+                  toggle,
+                  const SizedBox(width: 8),
                 ],
                 SidebarMenu(
                   items: widget.menu,
@@ -1591,57 +1831,51 @@ class _CustomizationEditorState extends State<_CustomizationEditor> {
               ],
             ),
           ),
+        ),
+        if (_error case final error?)
           Padding(
-            padding: const EdgeInsets.only(
-              left: 32,
-              top: 2,
-              right: 24,
-              bottom: 10,
+            padding: EdgeInsets.fromLTRB(
+              widget.split ? side : side + 8,
+              0,
+              side,
+              8,
             ),
-            child: SelectableText(
-              _item.editable
-                  ? _item.path
-                  : _item.scope != CustomizationScope.synced
-                  ? l10n.customizeReadOnly
-                  : _item.kind == CustomizationKind.mcps
-                  ? l10n.customizeConnectorReadOnly
-                  : l10n.customizeSyncedReadOnly,
-              maxLines: 1,
-              style: TextStyle(color: AppColors.textFaint, fontSize: 11.5),
+            child: Text(
+              _saved == null
+                  ? l10n.customizeLoadFailed('$error')
+                  : l10n.customizeSaveFailed('$error'),
+              style: TextStyle(color: colors['errorForeground'], fontSize: 12),
             ),
           ),
-          if (_error case final error?)
-            Padding(
-              padding: const EdgeInsets.only(left: 32, right: 24, bottom: 8),
-              child: Text(
-                _saved == null
-                    ? l10n.customizeLoadFailed('$error')
-                    : l10n.customizeSaveFailed('$error'),
-                style: TextStyle(
-                  color: colors['errorForeground'],
-                  fontSize: 12,
-                ),
-              ),
-            ),
-          if (widget.status case final status?)
-            Padding(
-              padding: const EdgeInsets.only(left: 32, right: 24, bottom: 10),
-              child: status,
-            ),
+        if (widget.status case final status?)
           Padding(
-            padding: const EdgeInsets.only(right: 24),
-            child: Divider(height: 1, color: AppColors.partBorder),
+            padding: EdgeInsets.fromLTRB(
+              widget.split ? side : side + 8,
+              0,
+              side,
+              10,
+            ),
+            child: status,
           ),
-          Expanded(
-            child: CallbackShortcuts(
-              bindings: {command: () => unawaited(_save())},
-              // On the page, under a rule across it: markdown as it
-              // reads, its text under the title's; other text in the
-              // IDE's editor, its line numbers under the arrow.
-              child: _markdown && !_source
-                  ? _preview()
-                  : Padding(
-                      padding: const EdgeInsets.fromLTRB(0, 8, 24, 20),
+        Expanded(
+          child: CallbackShortcuts(
+            bindings: {command: () => unawaited(_save())},
+            child: _markdown && !_source
+                ? ScrollEdgeFade(
+                    fadeLength: 28,
+                    child: _preview(widget.split ? side - 8 : side),
+                  )
+                : ScrollEdgeFade(
+                    fadeLength: 28,
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        widget.split
+                            ? math.max(0, side - 12)
+                            : math.max(0, side - 8),
+                        8,
+                        side,
+                        20,
+                      ),
                       child: IdeCodeEditor(
                         controller: _text,
                         path: _item.path,
@@ -1651,10 +1885,14 @@ class _CustomizationEditorState extends State<_CustomizationEditor> {
                         glyphMargin: false,
                       ),
                     ),
-            ),
+                  ),
           ),
-        ],
-      ),
+        ),
+      ],
+    );
+    if (widget.split) return buildBody(20);
+    return WorkspaceWidthBuilder(
+      builder: (context, side, _) => buildBody(side),
     );
   }
 }
@@ -1713,9 +1951,13 @@ class _McpStatusBadge extends StatelessWidget {
           decoration: BoxDecoration(color: color, shape: BoxShape.circle),
         ),
         const SizedBox(width: 5),
-        Text(
-          status.label(l10n),
-          style: TextStyle(color: color, fontSize: 11.5),
+        Flexible(
+          child: Text(
+            status.label(l10n),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: color, fontSize: 11.5),
+          ),
         ),
       ],
     );
@@ -1857,8 +2099,8 @@ class _Button extends StatelessWidget {
         child: Opacity(
           opacity: enabled ? 1 : 0.5,
           child: Container(
-            height: 26,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            height: 24,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
             alignment: Alignment.center,
             decoration: BoxDecoration(
               color:
@@ -1868,7 +2110,7 @@ class _Button extends StatelessWidget {
                     (false, true) => 'button.secondaryHoverBackground',
                     (false, false) => 'button.secondaryBackground',
                   }],
-              borderRadius: BorderRadius.circular(6),
+              borderRadius: BorderRadius.circular(5),
             ),
             child: Text(
               label,
@@ -1877,7 +2119,7 @@ class _Button extends StatelessWidget {
                     colors[primary
                         ? 'button.foreground'
                         : 'button.secondaryForeground'],
-                fontSize: 12.5,
+                fontSize: 12,
               ),
             ),
           ),
@@ -1947,105 +2189,73 @@ class _NameDialogState extends State<_NameDialog> {
     final colors = themeColors;
     final problem = _problem(l10n);
     final note = problem == null ? _note(l10n) : null;
-    return Dialog(
-      backgroundColor: AppColors.surface,
-      shadowColor: colors['widget.shadow'],
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 380),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 16, 14, 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                widget.title,
-                style: TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _name,
-                autofocus: true,
-                autocorrect: false,
-                onSubmitted: (_) => _submit(),
-                style: TextStyle(
-                  color: colors['input.foreground'],
-                  fontSize: 13,
-                ),
-                cursorColor: AppColors.text,
-                decoration: InputDecoration(
-                  isDense: true,
-                  hintText: l10n.customizeNameHint,
-                  hintStyle: TextStyle(
-                    color: colors['input.placeholderForeground'],
-                    fontSize: 13,
-                  ),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 9,
-                  ),
-                  filled: true,
-                  fillColor: colors['input.background'],
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(6),
-                    borderSide: BorderSide(
-                      color: problem == null
-                          ? AppColors.borderStrong
-                          : colors['inputValidation.errorBorder'],
-                    ),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(6),
-                    borderSide: BorderSide(
-                      color: problem == null
-                          ? colors['focusBorder']
-                          : colors['inputValidation.errorBorder'],
-                    ),
-                  ),
-                ),
-              ),
-              ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 22),
-                child: problem == null && note == null
-                    ? null
-                    : Padding(
-                        padding: const EdgeInsets.only(top: 5),
-                        child: Text(
-                          problem ?? note!,
-                          style: TextStyle(
-                            color: problem != null
-                                ? colors['errorForeground']
-                                : AppColors.textMuted,
-                            fontSize: 11.5,
-                          ),
-                        ),
-                      ),
-              ),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  _Button(
-                    label: l10n.commonCancel,
-                    onTap: () => Navigator.pop(context),
-                  ),
-                  const SizedBox(width: 8),
-                  _Button(
-                    label: l10n.customizeCreate,
-                    primary: true,
-                    onTap: _name.text.trim().isEmpty || problem != null
-                        ? null
-                        : _submit,
-                  ),
-                ],
-              ),
-            ],
-          ),
+    return IdeModal(
+      maxWidth: 400,
+      title: widget.title,
+      actions: [
+        _Button(label: l10n.commonCancel, onTap: () => Navigator.pop(context)),
+        _Button(
+          label: l10n.customizeCreate,
+          primary: true,
+          onTap: _name.text.trim().isEmpty || problem != null ? null : _submit,
         ),
+      ],
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: _name,
+            autofocus: true,
+            autocorrect: false,
+            onSubmitted: (_) => _submit(),
+            style: TextStyle(color: colors['input.foreground'], fontSize: 13),
+            cursorColor: AppColors.text,
+            decoration: InputDecoration(
+              isDense: true,
+              hintText: l10n.customizeNameHint,
+              hintStyle: TextStyle(
+                color: colors['input.placeholderForeground'],
+                fontSize: 13,
+              ),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 9,
+              ),
+              filled: true,
+              fillColor: colors['input.background'],
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(6),
+                borderSide: BorderSide(
+                  color: problem == null
+                      ? AppColors.borderStrong
+                      : colors['inputValidation.errorBorder'],
+                ),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(6),
+                borderSide: BorderSide(
+                  color: problem == null
+                      ? colors['focusBorder']
+                      : colors['inputValidation.errorBorder'],
+                ),
+              ),
+            ),
+          ),
+          if (problem != null || note != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                problem ?? note!,
+                style: TextStyle(
+                  color: problem != null
+                      ? colors['errorForeground']
+                      : AppColors.textMuted,
+                  fontSize: 11.5,
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

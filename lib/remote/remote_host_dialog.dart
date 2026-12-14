@@ -366,8 +366,7 @@ class _RemoteHostDialogState extends State<RemoteHostDialog> {
     final showDirectConnect = searching && !isKnown && validTyped;
     final hasMatches =
         added.isNotEmpty || visibleConfig.isNotEmpty || wsl.isNotEmpty;
-    final showInvalidHost =
-        searching && !isKnown && !validTyped && !hasMatches;
+    final showInvalidHost = searching && !isKnown && !validTyped && !hasMatches;
 
     final items = <_SelectableHost>[
       for (final entry in added)
@@ -861,10 +860,7 @@ class _RemoteHostDialogState extends State<RemoteHostDialog> {
         ),
         if (widget.request.onOpenConfig case final onOpenConfig?) ...[
           const SizedBox(height: 6),
-          _OpenConfigLink(
-            label: l10n.remoteOpenSshConfig,
-            onTap: onOpenConfig,
-          ),
+          _OpenConfigLink(label: l10n.remoteOpenSshConfig, onTap: onOpenConfig),
         ],
       ],
     );
@@ -1087,7 +1083,10 @@ class _RemoteHostDialogState extends State<RemoteHostDialog> {
             l10n.sshServerAddSubtitle,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 11.5, color: SettingsColors.textTertiary),
+            style: TextStyle(
+              fontSize: 11.5,
+              color: SettingsColors.textTertiary,
+            ),
           ),
           actions: [
             IdeButton(
@@ -1095,13 +1094,17 @@ class _RemoteHostDialogState extends State<RemoteHostDialog> {
               secondary: true,
               radius: IdeModal.buttonRadius,
               padding: IdeModal.buttonPadding,
-              onPressed: _saving ? null : () => unawaited(_saveForm(connect: false)),
+              onPressed: _saving
+                  ? null
+                  : () => unawaited(_saveForm(connect: false)),
             ),
             IdeButton(
               label: l10n.sshServerSaveConnect,
               radius: IdeModal.buttonRadius,
               padding: IdeModal.buttonPadding,
-              onPressed: _saving ? null : () => unawaited(_saveForm(connect: true)),
+              onPressed: _saving
+                  ? null
+                  : () => unawaited(_saveForm(connect: true)),
             ),
           ],
         ),
@@ -1190,7 +1193,10 @@ class _RemoteHostDialogState extends State<RemoteHostDialog> {
             l10n.remoteDialogShortcutHint,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 11.5, color: SettingsColors.textTertiary),
+            style: TextStyle(
+              fontSize: 11.5,
+              color: SettingsColors.textTertiary,
+            ),
           ),
           actions: [
             IdeButton(
@@ -1237,9 +1243,7 @@ class _RemoteHostDialogState extends State<RemoteHostDialog> {
     final info = entry.configInfo;
     final coreOf = widget.request.coreOf;
     final onCoreChanged = widget.request.onCoreChanged;
-    final currentCore = (!isWsl && coreOf != null)
-        ? coreOf(entry.host)
-        : null;
+    final currentCore = (!isWsl && coreOf != null) ? coreOf(entry.host) : null;
 
     final sourceLabel = isWsl
         ? l10n.remoteSourceWsl
@@ -1362,7 +1366,10 @@ class _RemoteHostDialogState extends State<RemoteHostDialog> {
             l10n.remoteDialogShortcutHint,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 11.5, color: SettingsColors.textTertiary),
+            style: TextStyle(
+              fontSize: 11.5,
+              color: SettingsColors.textTertiary,
+            ),
           ),
           actions: [
             IdeButton(
@@ -1428,7 +1435,10 @@ class _RemoteHostDialogState extends State<RemoteHostDialog> {
             l10n.remoteDialogShortcutHint,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 11.5, color: SettingsColors.textTertiary),
+            style: TextStyle(
+              fontSize: 11.5,
+              color: SettingsColors.textTertiary,
+            ),
           ),
           actions: [
             if (_canAdd)
@@ -1497,10 +1507,7 @@ class _RemoteHostDialogState extends State<RemoteHostDialog> {
                       color: SettingsColors.textSecondary,
                     ),
                   ),
-                  if (action != null) ...[
-                    const SizedBox(height: 14),
-                    action,
-                  ],
+                  if (action != null) ...[const SizedBox(height: 14), action],
                 ],
               ),
             ),
@@ -1948,38 +1955,46 @@ class _DetailHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
     height: 42,
-    padding: const EdgeInsets.fromLTRB(16, 0, 10, 0),
+    padding: const EdgeInsets.fromLTRB(16, 0, 14, 0),
     decoration: BoxDecoration(
       border: Border(bottom: BorderSide(color: IdeModal.dividerColor)),
     ),
     child: Row(
       children: [
         if (leading case final leading?) ...[leading, const SizedBox(width: 8)],
-        Flexible(
-          child: Text(
-            title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: SettingsColors.textPrimary,
-            ),
+        Expanded(
+          child: Row(
+            children: [
+              Flexible(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: SettingsColors.textPrimary,
+                  ),
+                ),
+              ),
+              if (statusText case final status? when status.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    status,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: SettingsColors.textTertiary,
+                    ),
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
-        if (statusText case final status? when status.isNotEmpty) ...[
-          const SizedBox(width: 8),
-          Text(
-            status,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 11.5,
-              color: SettingsColors.textTertiary,
-            ),
-          ),
-        ],
-        const Spacer(),
+        if (trailing.isNotEmpty) const SizedBox(width: 8),
         for (final (i, widget) in trailing.indexed) ...[
           if (i > 0) const SizedBox(width: 4),
           widget,
