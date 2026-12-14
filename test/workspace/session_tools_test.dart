@@ -436,6 +436,131 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(fromAgents(boss), isEmpty);
   });
+
+  test('session_rename updates another conversation without waking or interrupting it', () async {
+    final boss = await lead();
+    final worker = started(
+      await call('session_new', {
+        'title': 'Initial Name',
+        'text': 'long running task',
+      }, from: boss.id),
+    );
+    await until(
+      () => worker.session.sessionId != null && worker.session.isStreaming,
+    );
+    final workerId = SessionTools.idOf(worker);
+    final launchesBefore = launches.length;
+
+    // Rename while running: does not stop or queue a message.
+    final renamed = await call('session_rename', {
+      'session': workerId,
+      'title': '  Auth Refactor  ',
+    }, from: boss.id);
+    expect(
+      renamed,
+      'Renamed $workerId from "Initial Name" to "Auth Refactor".',
+    );
+    expect(worker.title, 'Auth Refactor');
+    expect(worker.session.isStreaming, isTrue);
+    expect(worker.session.queued, isEmpty);
+    expect(launches, hasLength(launchesBefore));
+
+    // Reflected in session_list right away.
+    final listed = await call('session_list', const {}, from: boss.id);
+    expect(listed, contains('$workerId | app | Auth Refactor | running'));
+
+    // Same name again is a clean no-op.
+    expect(
+      await call('session_rename', {
+        'session': workerId,
+        'title': 'Auth Refactor',
+      }, from: boss.id),
+      'Already named "Auth Refactor".',
+    );
+
+    // Idle conversation can be renamed without waking it.
+    await settle(worker);
+    final afterSettle = launches.length;
+    expect(
+      await call('session_rename', {
+        'session': workerId,
+        'title': 'Auth Refactor Done',
+      }, from: boss.id),
+      'Renamed $workerId from "Auth Refactor" to "Auth Refactor Done".',
+    );
+    expect(worker.title, 'Auth Refactor Done');
+    expect(launches, hasLength(afterSettle));
+
+    // Empty title and self-rename are rejected.
+    expect(
+      await call('session_rename', {
+        'session': workerId,
+        'title': '   ',
+      }, from: boss.id),
+      contains('title is empty'),
+    );
+    expect(
+      await call('session_rename', {
+        'session': SessionTools.idOf(boss),
+        'title': 'Nope',
+      }, from: boss.id),
+      contains('That is this conversation.'),
+    );
+  });
+
+  test(
+    'session_new nests child under caller (same or cross-project, one level '
+    'deep) and persists once its id arrives',
+    () async {
+      final otherRoot = Directory.systemTemp
+          .createTempSync('session-tools-other')
+          .resolveSymbolicLinksSync();
+      addTearDown(() => Directory(otherRoot).deleteSync(recursive: true));
+      final otherDir = p.join(otherRoot, 'other');
+      Directory(otherDir).createSync();
+      await workspace.openFolder(otherDir);
+      final other = workspace.projectAt(otherDir);
+
+      final boss = await lead();
+      final childAnswer = await call('session_new', {
+        'text': 'child task (quick)',
+        'title': 'Child',
+      }, from: boss.id);
+      final child = started(childAnswer);
+      // Nested immediately, even before its session id is assigned.
+      expect(workspace.parentOf(child), same(boss));
+      expect(workspace.asidesOf(boss), contains(same(child)));
+      expect(workspace.asidesAt(boss), isEmpty);
+
+      await until(() => child.id != null);
+      expect(workspace.parentOf(child), same(boss));
+      expect(workspace.asidesByParent[boss], contains(same(child)));
+
+      // Cross-project child also nests under the same parent.
+      final crossAnswer = await call('session_new', {
+        'text': 'cross project task (quick)',
+        'project': 'other',
+        'title': 'Cross',
+      }, from: boss.id);
+      final cross = started(crossAnswer);
+      expect(cross.project, other);
+      expect(workspace.parentOf(cross), same(boss));
+
+      // Child started by a child stays one level deep under the root parent.
+      final grandAnswer = await call('session_new', {
+        'text': 'grandchild task (quick)',
+        'title': 'Grand',
+      }, from: child.id);
+      final grand = started(grandAnswer);
+      expect(workspace.parentOf(grand), same(boss));
+      expect(workspace.asidesOf(boss), [same(child), same(cross), same(grand)]);
+
+      // Detaching promotes it back to a top-level conversation.
+      workspace.detach(cross);
+      expect(workspace.parentOf(cross), isNull);
+      expect(workspace.asidesOf(boss), [same(child), same(grand)]);
+    },
+  );
 }
 
 /// The mock's, each launch under a session id of its own. A message with

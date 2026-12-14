@@ -35,7 +35,7 @@ Pas d'Electron, pas de reflow du DOM. BaoCode est une application native qui des
 | Lancement | ≈ 0,18 s | ≈ 2–3 s | ≈ 2–3 s |
 | Mémoire, une fenêtre au repos | ≈ 120 Mo | ≈ 970 Mo | ≈ 1,9 Go |
 | Processus, une fenêtre | 2 | 8 | 13 |
-| Taille du téléchargement, Windows | ≈ 16 Mo | ≈ 244 Mo | ≈ 214 Mo |
+| Taille du téléchargement, Windows | ≈ 26 Mo | ≈ 244 Mo | ≈ 214 Mo |
 
 ### Claude Code via SSH, sur n'importe quelle machine
 
@@ -126,7 +126,7 @@ Les versions sont compilées et publiées par la CI lorsqu'un tag `v*` est pouss
 
 ## Retours
 
-Les issues et les pull requests sont les bienvenues. Discutez d'une modification dans une issue avant de l'écrire ; les grosses pull requests, et celles qui portent sur des changements non discutés au préalable, ne sont pas acceptées. Voir [CONTRIBUTING.md](CONTRIBUTING.md).
+Les [issues](https://github.com/baocode-dev/baocode/issues) sont les bienvenues. L'efficacité de production du code ayant explosé, ce dont nous avons le plus besoin, ce sont vos idées et vos résultats de vérification : les pull requests publiques sont donc fermées et nous n'acceptons plus de contributions de code externes.
 
 ## Licence
 

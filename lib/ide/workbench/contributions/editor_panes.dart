@@ -21,9 +21,9 @@ class EditorPanesContribution extends WorkbenchRegistrations {
     final host = services.get<WorkbenchHost>();
     IdeWorkspace workspace() => services.get<IdeWorkspace>();
 
-    /// Whether the project's files are this machine's (not a remote
-    /// host's): only then are they opened in other apps.
-    bool local() => workspace().files is! IdeHostFiles;
+    /// Whether [doc] lives on this machine (not a remote host's): only then
+    /// can it be opened in other apps or read directly from local disk.
+    bool localDoc(IdeDocument doc) => workspace().isLocalDocument(doc);
     add(panes.register(fileViewPane(), priority: EditorPanePriority.fileView));
     add(
       panes.register(
@@ -38,11 +38,14 @@ class EditorPanesContribution extends WorkbenchRegistrations {
               doc,
               (kept) => kept.copyWith(image: transform),
             ),
-            read: switch (workspace().files) {
-              final IdeHostFiles files => files.readBytes,
-              _ => null,
-            },
-            onOpenInDefaultApp: local() && WindowControls.canOpenInDefaultApp
+            read: localDoc(doc)
+                ? null
+                : switch (workspace().files) {
+                    final IdeHostFiles files => files.readBytes,
+                    _ => null,
+                  },
+            onOpenInDefaultApp:
+                localDoc(doc) && WindowControls.canOpenInDefaultApp
                 ? () => unawaited(host.openInDefaultApp(doc.path))
                 : null,
           ),
@@ -62,7 +65,7 @@ class EditorPanesContribution extends WorkbenchRegistrations {
             onOpenAnyway: () => unawaited(workspace().reopen(doc, force: true)),
             onRetry: () => unawaited(workspace().reopen(doc)),
             onOpenInDefaultApp:
-                local() &&
+                localDoc(doc) &&
                     WindowControls.canOpenInDefaultApp &&
                     doc.readRevision == null
                 ? () => unawaited(host.openInDefaultApp(doc.path))

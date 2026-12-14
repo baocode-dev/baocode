@@ -41,10 +41,10 @@ import '../theme/app_theme.dart' show AppColors;
 import '../theme/icon_registry.dart';
 import '../theme/workbench_theme.dart'
     show ThemeTypeSelector, getThemeTypeSelector, themeColors;
-import '../workspace/islands.dart' show Islands;
 import 'ide_fuzzy.dart';
 import 'ide_hover.dart' show IdeActionButton;
 import 'ide_input.dart';
+import 'ide_modal.dart' show IdeModalSurface;
 
 /// Where [IdeQuickInputState.focus] moves the active item (upstream
 /// `QuickPickFocus`, less the separators').
@@ -326,13 +326,16 @@ class IdeQuickInput extends StatefulWidget {
   /// `cornerRadius.xLarge`.
   static const cornerRadius = 12.0;
 
-  /// On islands the cards' color (`editor.background`) rather than
-  /// `quickInput.background`: a card over them. The palettes like it too.
-  /// Where the parts are not islands (the IDE's, see [IslandStyle]), the
-  /// theme's, as before them.
-  static Color backgroundOf(BuildContext context) => Islands.on(context)
-      ? AppColors.code
-      : themeColors['quickInput.background'];
+  /// Floating panel fill shared by Quick Open, [SearchPalette], and modals:
+  /// subtly lifted above the editor surface in dark themes, clean editor
+  /// surface in light themes.
+  static Color backgroundOf(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final base = AppColors.code;
+    return isDark
+        ? Color.alphaBlend(Colors.white.withValues(alpha: 0.04), base)
+        : base;
+  }
 
   /// The input's and the rows': `cornerRadius.medium` (upstream's rows are
   /// 3px; a deviation, so both follow the widget's corners 6px in).
@@ -872,26 +875,11 @@ class IdeQuickInputState extends State<IdeQuickInput> {
                 top: 6,
                 left: (constraints.maxWidth - width) / 2,
                 width: width,
-                // `.quick-input-widget`: `quickInput.*`, `widget.border`
-                // (quickInputController.ts), `cornerRadius.xLarge` and
-                // `--vscode-shadow-xl` (quickInput.css, style.css).
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(
-                      IdeQuickInput.cornerRadius,
-                    ),
-                    boxShadow: IdeQuickInput.shadows,
-                  ),
-                  child: Material(
-                    color: IdeQuickInput.backgroundOf(context),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(
-                        IdeQuickInput.cornerRadius,
-                      ),
-                      side: BorderSide(color: IdeQuickInput.border),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: Column(
+                // `.quick-input-widget`: shares [IdeModalSurface]'s lifted
+                // background, glass thickness border, and soft dual shadow.
+                child: IdeModalSurface(
+                  borderRadius: IdeQuickInput.cornerRadius,
+                  child: Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -961,7 +949,6 @@ class IdeQuickInputState extends State<IdeQuickInput> {
                     ),
                   ),
                 ),
-              ),
             ],
           );
         },

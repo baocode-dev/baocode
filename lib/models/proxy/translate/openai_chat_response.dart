@@ -132,7 +132,7 @@ class OpenAIChatResponseTranslator {
           sseEvent('message_start', {
             'type': 'message_start',
             'message': {
-              'id': messageId,
+              'id': claudeMessageId(messageId),
               'type': 'message',
               'role': 'assistant',
               'model': model,
@@ -623,7 +623,7 @@ Map<String, Object?> convertOpenAIResponseToClaudeNonStream(
 }
 
 Map<String, Object?> _emptyMessage(JsonValue root) => {
-  'id': root.get('id').string,
+  'id': claudeMessageId(root.get('id').string),
   'type': 'message',
   'role': 'assistant',
   'model': root.get('model').string,

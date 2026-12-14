@@ -11,6 +11,7 @@ import '../../models/model_runtime.dart' show codexService;
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import 'interaction_panel.dart';
+import 'panel_card.dart' show DockRadius;
 
 /// A day of [resetCreditPlan]: how many credits to use then, and by when
 /// the last of them has to be.
@@ -130,10 +131,10 @@ class ResetCreditsHint extends StatelessWidget {
         return Padding(
           padding: const EdgeInsets.only(bottom: 8),
           child: Container(
-            padding: const EdgeInsets.fromLTRB(12, 9, 10, 9),
+            padding: const EdgeInsets.fromLTRB(14, 10, 12, 10),
             decoration: BoxDecoration(
               color: accent.withValues(alpha: .08),
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(DockRadius.interactive),
               border: Border.all(color: accent.withValues(alpha: .35)),
             ),
             child: Row(

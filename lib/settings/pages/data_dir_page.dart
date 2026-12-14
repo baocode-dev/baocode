@@ -62,7 +62,8 @@ class DataDirectoryPage extends StatefulWidget {
     // Windows opens the folder itself, rather than selecting it in its
     // parent's.
     if (AppPlatform.isMacOS) {
-      return WindowControls.revealInFileManager(path);
+      await WindowControls.revealInFileManager(path);
+      return;
     }
     await WindowControls.openExternal(path);
   }

@@ -2,7 +2,7 @@ import 'dart:typed_data';
 
 import 'file_service.dart';
 
-class LocalIdeFileService implements IdeFileService {
+class LocalIdeFileService implements IdeEncodedFiles {
   LocalIdeFileService(this.root);
 
   final String root;
@@ -15,7 +15,26 @@ class LocalIdeFileService implements IdeFileService {
       Future.error(UnsupportedError('Local editing requires the desktop app'));
 
   @override
+  Future<DecodedFileText> readEncoded(
+    String path, {
+    bool force = false,
+    String? encoding,
+    String defaultEncoding = TextEncodings.utf8Id,
+    bool autoGuess = true,
+  }) =>
+      Future.error(UnsupportedError('Local editing requires the desktop app'));
+
+  @override
   Future<void> write(String path, String text, {String? expectedText}) =>
+      Future.error(UnsupportedError('Local editing requires the desktop app'));
+
+  @override
+  Future<void> writeEncoded(
+    String path,
+    String text, {
+    String? expectedText,
+    String? encoding,
+  }) =>
       Future.error(UnsupportedError('Local editing requires the desktop app'));
 
   @override
@@ -43,6 +62,16 @@ Future<Uint8List> readFileBytes(String path) =>
     Future.error(UnsupportedError('Local editing requires the desktop app'));
 
 Future<int> fileByteSize(String path) =>
+    Future.error(UnsupportedError('Local editing requires the desktop app'));
+
+Future<Object?> fileStamp(String path) async => null;
+
+Future<({int size, Stream<Uint8List> bytes})> readFilePieces(
+  String path,
+  int length,
+) => Future.error(UnsupportedError('Local editing requires the desktop app'));
+
+Future<void> writeFilePieces(String path, Stream<Uint8List> bytes) =>
     Future.error(UnsupportedError('Local editing requires the desktop app'));
 
 Future<void> uploadTo(

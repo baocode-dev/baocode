@@ -8,11 +8,19 @@ import '../../theme/codicons.dart';
 import '../../theme/ui_zoom.dart';
 import '../chat_models.dart';
 import '../widgets/hover_builder.dart';
+import 'panel_card.dart' show DockRadius;
+
+/// Remembers which queued messages were expanded in each conversation across
+/// switches.
+final Expando<Set<String>> _rememberedQueueExpanded = Expando(
+  'queue panel expanded',
+);
 
 /// The messages sent while the agent works, docked above the composer
-/// until their turn: each to be dragged into another place, taken back to
-/// edit, sent at once (the turn running stopped for it), or taken back.
-class QueuePanel extends StatelessWidget {
+/// until their turn: each to be clicked to preview in full, dragged into
+/// another place, taken back to edit, sent at once (the turn running stopped
+/// for it), or taken back.
+class QueuePanel extends StatefulWidget {
   const QueuePanel({
     super.key,
     required this.messages,
@@ -20,6 +28,7 @@ class QueuePanel extends StatelessWidget {
     required this.onEdit,
     required this.onSendNow,
     required this.onRemove,
+    this.stateKey,
   });
 
   /// With their ids, the next first.
@@ -31,98 +40,167 @@ class QueuePanel extends StatelessWidget {
   final ValueChanged<String> onSendNow;
   final ValueChanged<String> onRemove;
 
+  /// Conversation object used to remember expanded items across switches.
+  final Object? stateKey;
+
+  @override
+  State<QueuePanel> createState() => _QueuePanelState();
+}
+
+class _QueuePanelState extends State<QueuePanel> {
+  final Set<String> _expanded = {};
+
+  void _restoreExpanded() {
+    _expanded.clear();
+    if (widget.stateKey case final key?) {
+      final saved = _rememberedQueueExpanded[key];
+      if (saved != null && saved.isNotEmpty) {
+        final ids = {for (final (id, _) in widget.messages) id};
+        _expanded.addAll(saved.where(ids.contains));
+      }
+    }
+  }
+
+  void _saveExpanded() {
+    if (widget.stateKey case final key?) {
+      _rememberedQueueExpanded[key] = _expanded.isEmpty
+          ? null
+          : Set<String>.of(_expanded);
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _restoreExpanded();
+  }
+
+  @override
+  void didUpdateWidget(QueuePanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.stateKey, widget.stateKey)) {
+      _restoreExpanded();
+      return;
+    }
+    if (_expanded.isNotEmpty) {
+      final ids = {for (final (id, _) in widget.messages) id};
+      _expanded.removeWhere((id) => !ids.contains(id));
+      _saveExpanded();
+    }
+  }
+
+  void _toggle(String id) {
+    setState(() {
+      if (!_expanded.remove(id)) _expanded.add(id);
+      _saveExpanded();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final messages = widget.messages;
     // UiZoom.zoomed multiplies the media ratio by the window's UI scale.
     final viewRatio = View.of(context).devicePixelRatio;
     final zoom = MediaQuery.devicePixelRatioOf(context) / viewRatio;
+    final borderRadius = BorderRadius.circular(DockRadius.card);
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
         color: AppColors.bubbleFill,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: borderRadius,
         border: Border.all(color: AppColors.bubbleBorder()),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 6, 10, 2),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.schedule_rounded,
-                  size: 13,
-                  color: AppColors.textMuted,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  l10n.queuedMessages(messages.length),
-                  style: TextStyle(
+      child: ClipRRect(
+        borderRadius: borderRadius,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 7, 12, 3),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.schedule_rounded,
+                    size: 13,
                     color: AppColors.textMuted,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
                   ),
-                ),
-              ],
-            ),
-          ),
-          _QueueViewport(
-            zoom: zoom,
-            child: ReorderableListView(
-              shrinkWrap: true,
-              padding: const EdgeInsets.fromLTRB(4, 0, 4, 4) * zoom,
-              buildDefaultDragHandles: false,
-              proxyDecorator: (child, index, animation) {
-                final proxy = Material(
-                  color: AppColors.surface,
-                  elevation: 3,
-                  borderRadius: BorderRadius.circular(5 * zoom),
-                  child: child,
-                );
-                return zoom == 1
-                    ? proxy
-                    : ExcludeSemantics(
-                        child: _QueueDragProxy(zoom: zoom, child: proxy),
-                      );
-              },
-              // The index given is where it goes, the one it came from
-              // already taken out.
-              onReorderItem: (oldIndex, newIndex) =>
-                  onMove(messages[oldIndex].$1, newIndex),
-              children: [
-                for (var i = 0; i < messages.length; i++)
-                  _QueuedRow(
-                    key: ValueKey(messages[i].$1),
-                    index: i,
-                    zoom: zoom,
-                    message: messages[i].$2,
-                    onEdit: () => onEdit(messages[i].$1),
-                    onSendNow: () => onSendNow(messages[i].$1),
-                    onRemove: () => onRemove(messages[i].$1),
+                  const SizedBox(width: 6),
+                  Text(
+                    l10n.queuedMessages(messages.length),
+                    style: TextStyle(
+                      color: AppColors.textMuted,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
+            _QueueViewport(
+              zoom: zoom,
+              maxHeight: _expanded.isEmpty ? 150 : 280,
+              child: ReorderableListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(5, 0, 5, 5) * zoom,
+                buildDefaultDragHandles: false,
+                proxyDecorator: (child, index, animation) {
+                  final proxy = Material(
+                    color: AppColors.surface,
+                    elevation: 3,
+                    borderRadius: BorderRadius.circular(8 * zoom),
+                    child: child,
+                  );
+                  return zoom == 1
+                      ? proxy
+                      : ExcludeSemantics(
+                          child: _QueueDragProxy(zoom: zoom, child: proxy),
+                        );
+                },
+                // The index given is where it goes, the one it came from
+                // already taken out.
+                onReorderItem: (oldIndex, newIndex) =>
+                    widget.onMove(messages[oldIndex].$1, newIndex),
+                children: [
+                  for (var i = 0; i < messages.length; i++)
+                    _QueuedRow(
+                      key: ValueKey(messages[i].$1),
+                      index: i,
+                      zoom: zoom,
+                      message: messages[i].$2,
+                      expanded: _expanded.contains(messages[i].$1),
+                      onToggle: () => _toggle(messages[i].$1),
+                      onEdit: () => widget.onEdit(messages[i].$1),
+                      onSendNow: () => widget.onSendNow(messages[i].$1),
+                      onRemove: () => widget.onRemove(messages[i].$1),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
 }
 
 class _QueueViewport extends StatelessWidget {
-  const _QueueViewport({required this.zoom, required this.child});
+  const _QueueViewport({
+    required this.zoom,
+    required this.maxHeight,
+    required this.child,
+  });
 
   final double zoom;
+  final double maxHeight;
   final Widget child;
 
   // Flutter compares window pointer positions with the rows' local sizes.
   // Lay out the list in window units, but draw its rows at the UI zoom.
   @override
   Widget build(BuildContext context) => ConstrainedBox(
-    constraints: const BoxConstraints(maxHeight: 150),
+    constraints: BoxConstraints(maxHeight: maxHeight),
     child: UiZoom(scale: 1 / zoom, child: child),
   );
 }
@@ -179,6 +257,8 @@ class _QueuedRow extends StatelessWidget {
     required this.index,
     required this.zoom,
     required this.message,
+    required this.expanded,
+    required this.onToggle,
     required this.onEdit,
     required this.onSendNow,
     required this.onRemove,
@@ -188,6 +268,8 @@ class _QueuedRow extends StatelessWidget {
   final int index;
   final double zoom;
   final UserMessageItem message;
+  final bool expanded;
+  final VoidCallback onToggle;
   final VoidCallback onEdit;
   final VoidCallback onSendNow;
   final VoidCallback onRemove;
@@ -195,48 +277,95 @@ class _QueuedRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final text = message.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final fullText = message.text.trim();
+    final summary = fullText.replaceAll(RegExp(r'\s+'), ' ');
+    final imagesLabel = message.images.isNotEmpty
+        ? l10n.queuedImages(message.images.length)
+        : null;
+    final collapsedLabel = [
+      if (summary.isNotEmpty) summary,
+      ?imagesLabel,
+    ].join(' · ');
     final row = HoverBuilder(
       builder: (context, hovered) => _draggable(
         context,
         Container(
           padding: const EdgeInsets.fromLTRB(4, 3, 4, 3),
           decoration: BoxDecoration(
-            color: hovered ? AppColors.bubbleHover : null,
-            borderRadius: BorderRadius.circular(5),
+            color: hovered || expanded ? AppColors.bubbleHover : null,
+            borderRadius: BorderRadius.circular(8),
           ),
           child: Row(
+            crossAxisAlignment: expanded
+                ? CrossAxisAlignment.start
+                : CrossAxisAlignment.center,
             children: [
               // The handle says the row drags; the whole row does.
-              MouseRegion(
-                cursor: SystemMouseCursors.grab,
-                child: Opacity(
-                  opacity: hovered ? 0.9 : 0.45,
-                  child: Icon(
-                    Codicons.gripper,
-                    size: 13,
-                    color: AppColors.textMuted,
+              Padding(
+                padding: EdgeInsets.only(top: expanded ? 3 : 0),
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.grab,
+                  child: Opacity(
+                    opacity: hovered ? 0.9 : 0.45,
+                    child: Icon(
+                      Codicons.gripper,
+                      size: 13,
+                      color: AppColors.textMuted,
+                    ),
                   ),
                 ),
               ),
               const SizedBox(width: 4),
               Expanded(
-                // A click takes it back to edit, as the pencil does.
+                // A click previews the full message in place; editing is via
+                // the pencil button so tapping never pulls it out of order.
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
-                  onTap: onEdit,
+                  onTap: onToggle,
                   child: MouseRegion(
                     cursor: SystemMouseCursors.click,
-                    child: Text(
-                      [
-                        if (text.isNotEmpty) text,
-                        if (message.images.isNotEmpty)
-                          l10n.queuedImages(message.images.length),
-                      ].join(' · '),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: AppColors.text, fontSize: 12.5),
-                    ),
+                    child: expanded
+                        ? ConstrainedBox(
+                            constraints: const BoxConstraints(maxHeight: 160),
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.symmetric(vertical: 2),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (fullText.isNotEmpty)
+                                    Text(
+                                      fullText,
+                                      style: TextStyle(
+                                        color: AppColors.text,
+                                        fontSize: 12.5,
+                                        height: 1.4,
+                                      ),
+                                    ),
+                                  if (imagesLabel != null) ...[
+                                    if (fullText.isNotEmpty)
+                                      const SizedBox(height: 4),
+                                    Text(
+                                      imagesLabel,
+                                      style: TextStyle(
+                                        color: AppColors.textMuted,
+                                        fontSize: 11.5,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          )
+                        : Text(
+                            collapsedLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: AppColors.text,
+                              fontSize: 12.5,
+                            ),
+                          ),
                   ),
                 ),
               ),

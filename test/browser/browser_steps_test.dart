@@ -1,12 +1,16 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:baocode/browser/browser_steps.dart';
+import 'package:baocode/browser/browser_tools.dart';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 // A 1×1 PNG.
 const _png =
@@ -41,6 +45,7 @@ void main() {
             run: (input, call) async => '',
             kind: ToolKind.browser,
             summary: (input, output) => browserStepSummary(name, input, output),
+            files: savedBrowserScreenshots,
           ),
         );
       }
@@ -122,6 +127,41 @@ void main() {
       final step = transcript.itemAt(0) as ToolCallItem;
       expect(step.images.single.bytes, base64Decode(_png));
       expect(step.images.single.mediaType, 'image/png');
+    });
+
+    test('extracts saved screenshot path into imageFiles', () {
+      call('s1', 'mcp__baocode__browser_screenshot', {'tabId': 3});
+      answer('s1', [
+        {
+          'type': 'image',
+          'source': {'type': 'base64', 'data': _png, 'media_type': 'image/png'},
+        },
+        {
+          'type': 'text',
+          'text':
+              'Saved: /tmp/baocode-screenshots/screenshot-20261203-120000-t3.png '
+              '(1280×800, image/png, 2026-12-03T12:00:00.000Z; '
+              'attached here, no need to Read)',
+        },
+        {'type': 'text', 'text': '[Image: source: /u/tool-results/cli.png]'},
+      ]);
+      final step = transcript.itemAt(0) as ToolCallItem;
+      expect(step.imageFiles, [
+        '/tmp/baocode-screenshots/screenshot-20261203-120000-t3.png',
+      ]);
+    });
+
+    test('falls back to CLI imageFiles when output has no Saved line', () {
+      call('s1', 'mcp__baocode__browser_screenshot', {'tabId': 3});
+      answer('s1', [
+        {
+          'type': 'image',
+          'source': {'type': 'base64', 'data': _png, 'media_type': 'image/png'},
+        },
+        {'type': 'text', 'text': '[Image: source: /u/tool-results/cli.png]'},
+      ]);
+      final step = transcript.itemAt(0) as ToolCallItem;
+      expect(step.imageFiles, ['/u/tool-results/cli.png']);
     });
 
     test('of another MCP server stays an MCP step', () {
@@ -320,6 +360,100 @@ void main() {
         ),
       );
       expect(find.byType(Image), findsOneWidget);
+    });
+  });
+
+  group('saved browser screenshots', () {
+    test(
+      'writes exact bytes, avoids collisions, and parses metadata',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('bao-shot-test-');
+        addTearDown(() => dir.delete(recursive: true));
+        final bytes = Uint8List.fromList(base64Decode(_png));
+        final at = DateTime.utc(2026, 12, 3, 12, 30, 45);
+        final shot = BrowserScreenshot(
+          bytes: bytes,
+          mimeType: 'image/png',
+          takenAt: at,
+          width: 1280,
+          height: 800,
+        );
+
+        final first = await BrowserTools.saveScreenshot(
+          shot,
+          tabId: 7,
+          folderOverride: dir.path,
+          now: at,
+          prune: false,
+        );
+        final second = await BrowserTools.saveScreenshot(
+          shot,
+          tabId: 7,
+          folderOverride: dir.path,
+          now: at,
+          prune: false,
+        );
+
+        expect(
+          first.path,
+          p.join(dir.path, 'screenshot-20261203-123045-t7.png'),
+        );
+        expect(
+          second.path,
+          p.join(dir.path, 'screenshot-20261203-123045-t7-2.png'),
+        );
+        expect(await File(first.path!).readAsBytes(), bytes);
+        expect(await File(second.path!).readAsBytes(), bytes);
+
+        final description = first.describe()!;
+        expect(description, contains('1280×800'));
+        expect(description, contains('image/png'));
+        expect(description, contains('2026-12-03T12:30:45.000Z'));
+        expect(savedBrowserScreenshots(description), [first.path!]);
+      },
+    );
+
+    test('parses paths containing spaces and parentheses', () {
+      const weirdPath =
+          r'C:\Users\My User (1)\Temp\baocode-screenshots\screenshot-1.jpg';
+      final output = [
+        'Clicked button "Go".',
+        'Saved: $weirdPath (390×844, image/jpeg, 2026-12-03T12:30:45.000Z; '
+            'attached here, no need to Read)',
+      ].join('\n');
+      expect(savedBrowserScreenshots(output), [weirdPath]);
+    });
+
+    test('prunes screenshots older than retention window', () async {
+      final dir = await Directory.systemTemp.createTemp('bao-shot-prune-');
+      addTearDown(() => dir.delete(recursive: true));
+      final now = DateTime.now();
+      final stale = File(p.join(dir.path, 'screenshot-old.jpg'));
+      final fresh = File(p.join(dir.path, 'screenshot-fresh.jpg'));
+      final other = File(p.join(dir.path, 'keep.txt'));
+      await stale.writeAsBytes([1, 2, 3]);
+      await fresh.writeAsBytes([4, 5, 6]);
+      await other.writeAsString('keep');
+      await stale.setLastModified(now.subtract(const Duration(days: 10)));
+      await other.setLastModified(now.subtract(const Duration(days: 10)));
+
+      final shot = BrowserScreenshot(
+        bytes: Uint8List.fromList([7, 8, 9]),
+        mimeType: 'image/jpeg',
+        takenAt: now,
+      );
+      await BrowserTools.saveScreenshot(
+        shot,
+        tabId: 1,
+        folderOverride: dir.path,
+        now: now,
+      );
+      // Allow background prune to complete.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(stale.existsSync(), isFalse);
+      expect(fresh.existsSync(), isTrue);
+      expect(other.existsSync(), isTrue);
     });
   });
 }

@@ -35,7 +35,7 @@ Sin Electron, sin reflujo del DOM. BaoCode es una aplicación nativa que dibuja 
 | Arranque | ≈ 0,18 s | ≈ 2–3 s | ≈ 2–3 s |
 | Memoria, una ventana en reposo | ≈ 120 MB | ≈ 970 MB | ≈ 1,9 GB |
 | Procesos, una ventana | 2 | 8 | 13 |
-| Tamaño de descarga, Windows | ≈ 16 MB | ≈ 244 MB | ≈ 214 MB |
+| Tamaño de descarga, Windows | ≈ 26 MB | ≈ 244 MB | ≈ 214 MB |
 
 ### Claude Code por SSH, en cualquier máquina
 
@@ -126,7 +126,7 @@ La CI compila y publica las versiones cuando se sube una etiqueta `v*`; las vers
 
 ## Comentarios
 
-Las issues y las pull requests son bienvenidas. Comenta un cambio en una issue antes de escribirlo; no se aceptan pull requests grandes ni pull requests de cambios que no se hayan comentado antes. Consulta [CONTRIBUTING.md](CONTRIBUTING.md).
+Las [issues](https://github.com/baocode-dev/baocode/issues) son bienvenidas. Dado que la eficiencia en la producción de código se ha disparado, lo que más necesitamos son tus ideas y resultados de verificación; por ello, las pull requests públicas están cerradas y ya no aceptamos contribuciones de código externas.
 
 ## Licencia
 

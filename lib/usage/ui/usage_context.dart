@@ -196,6 +196,7 @@ class _UsageContextSectionState extends State<UsageContextSection> {
             previous: picked > 0 ? requests[picked - 1] : null,
             index: picked,
             count: requests.length,
+            cacheReported: widget.summary.reportsCache(call),
             onStep: (step) => setState(
               () => _picked = (picked + step).clamp(0, requests.length - 1),
             ),
@@ -222,6 +223,7 @@ class UsageContextBreakdown extends StatefulWidget {
     this.previous,
     this.index,
     this.count,
+    this.cacheReported,
     this.onStep,
   });
 
@@ -234,6 +236,10 @@ class UsageContextBreakdown extends StatefulWidget {
   /// through (−1, 1).
   final int? index;
   final int? count;
+
+  /// Whether [call]'s upstream and model are known to report cache counts;
+  /// null falls back to whether [call] itself has any cache read or write.
+  final bool? cacheReported;
   final ValueChanged<int>? onStep;
 
   @override
@@ -287,7 +293,11 @@ class _UsageContextBreakdownState extends State<UsageContextBreakdown>
                 UsagePrices.money(price.cost(call), price.currency),
               l10n.ustatCacheHitShort(
                 UsageFormat.percent(
-                  call.prompt == 0 ? 0 : call.cacheRead / call.prompt,
+                  call.prompt == 0 ||
+                          !(widget.cacheReported ??
+                              (call.cacheRead > 0 || call.cacheWrite > 0))
+                      ? null
+                      : call.cacheRead / call.prompt,
                 ),
               ),
             ].join('  ·  '),

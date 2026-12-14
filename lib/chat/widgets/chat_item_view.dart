@@ -11,6 +11,7 @@ import 'agent_message_card.dart';
 import 'agent_step.dart';
 import 'assistant_text.dart';
 import 'command_step.dart';
+import 'kernel_switch_block.dart';
 import 'notice_row.dart';
 import 'plan_card.dart';
 import 'session_step.dart';
@@ -28,6 +29,8 @@ class ChatItemView extends StatelessWidget {
     super.key,
     required this.item,
     this.expanded = false,
+    this.historicalTodo = false,
+    this.liveTodo = false,
     this.onToggle,
     this.onEdit,
     this.onMoveToBackground,
@@ -38,6 +41,14 @@ class ChatItemView extends StatelessWidget {
 
   final ChatItem item;
   final bool expanded;
+
+  /// Whether this item is an earlier todo-list snapshot superseded by a newer
+  /// one in the same turn (rendered as an ultra-light milestone row without
+  /// the `Todos x/y` prefix).
+  final bool historicalTodo;
+
+  /// Whether this item is the active todo-list call of a live turn.
+  final bool liveTodo;
   final VoidCallback? onToggle;
 
   /// Starts editing a user message.
@@ -69,8 +80,15 @@ class ChatItemView extends StatelessWidget {
         :final text,
         fromAgent: final agent?,
         :final fromSession,
+        :final sentAt,
       ) =>
-        AgentMessageCard(agent: agent, text: text, session: fromSession),
+        AgentMessageCard(
+          agent: agent,
+          text: text,
+          session: fromSession,
+          sentAt: sentAt,
+          onOpen: onOpen,
+        ),
       UserMessageItem(:final text, :final images) => UserMessageBubble(
         text: text,
         images: images,
@@ -126,6 +144,8 @@ class ChatItemView extends StatelessWidget {
           images: images,
           imageFiles: imageFiles,
           expanded: expanded,
+          historicalTodo: historicalTodo,
+          liveTodo: liveTodo,
           onToggle: onToggle,
           onSetGoal: onSetGoal,
         ),
@@ -136,6 +156,7 @@ class ChatItemView extends StatelessWidget {
         onMoveToBackground: onMoveToBackground,
       ),
       final NoticeItem notice => NoticeRow(item: notice),
+      final KernelSwitchItem switched => KernelSwitchBlock.fromItem(switched),
       final PlanItem plan => PlanCard(item: plan),
       TerminalItem(
         :final command,
@@ -241,14 +262,29 @@ String chatItemPlainText(
           (:final verb, :final object, detail: final todoDetail)
               when label == null =>
             StepHeader.text(verb, object, todoDetail ?? detail),
-          _ => StepHeader.text(
-            label ??
-                (kind == ToolKind.browser
-                    ? browserVerb(tool, input, status: status, l10n: strings)
-                    : toolVerb(kind, status: status, l10n: strings)),
-            target,
-            detail,
-          ),
+          _ => switch (label == null
+              ? localizedToolStep(
+                  tool,
+                  input,
+                  target,
+                  status: status,
+                  l10n: strings,
+                )
+              : null) {
+            (:final verb, :final object) => StepHeader.text(
+              verb,
+              object,
+              detail,
+            ),
+            null => StepHeader.text(
+              label ??
+                  (kind == ToolKind.browser
+                      ? browserVerb(tool, input, status: status, l10n: strings)
+                      : toolVerb(kind, status: status, l10n: strings)),
+              target,
+              detail,
+            ),
+          },
         },
         if (expanded)
           if (results.isNotEmpty)
@@ -259,6 +295,10 @@ String chatItemPlainText(
       ].join('\n'),
     final AgentItem agent => AgentStep.plainText(agent, l10n: strings),
     NoticeItem(:final text) => text,
+    final KernelSwitchItem switched => KernelSwitchBlock.plainText(
+      switched,
+      l10n: strings,
+    ),
     final PlanItem plan => PlanCard.plainText(plan, l10n: strings),
     TerminalItem(
       :final command,

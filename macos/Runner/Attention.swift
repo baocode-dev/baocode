@@ -63,6 +63,8 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate, NSSoundDelega
     case "setTray":
       setTray(arguments)
       result(nil)
+    case "ensureTray":
+      result(statusItem != nil)
     case "pickSound":
       pickSound(result: result)
     case "quit":
@@ -81,7 +83,7 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate, NSSoundDelega
       let content = UNMutableNotificationContent()
       content.title = title
       content.body = body
-      content.threadIdentifier = id
+      content.threadIdentifier = "baocode.agent-activity"
       content.userInfo = ["thread": id]
       // Silent: the app plays the sound the user picked itself.
       content.sound = nil

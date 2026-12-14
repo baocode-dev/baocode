@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:baocode/chat/chat_find.dart' show ChatFindMarks;
 import 'package:baocode/chat/widgets/code_citation.dart';
 import 'package:baocode/chat/widgets/table_selection.dart';
 import 'package:baocode/chat/widgets/markdown_view.dart';
@@ -375,7 +376,9 @@ void main() {}
       expect(find.byIcon(Codicons.copy), findsOneWidget);
     });
 
-    testWidgets('a quote is a card that copies its text', (tester) async {
+    testWidgets('a quote is a card that copies its markdown source', (
+      tester,
+    ) async {
       String? copied;
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         SystemChannels.platform,
@@ -394,9 +397,121 @@ void main() {}
       );
       await pumpMarkdown(tester, '> A **demo** plan.\n>\n> Not run.');
       expect(find.byType(MarkdownQuoteBlock), findsOneWidget);
+      final quoteContainer = tester.widget<Container>(
+        find
+            .descendant(
+              of: find.byType(MarkdownQuoteBlock),
+              matching: find.byWidgetPredicate(
+                (w) => w is Container && w.decoration is BoxDecoration,
+              ),
+            )
+            .first,
+      );
+      final decoration = quoteContainer.decoration! as BoxDecoration;
+      expect(decoration.color, isNull);
+      expect(decoration.border, isNotNull);
       await tester.tap(find.byIcon(Codicons.copy));
       await tester.pump();
-      expect(copied, 'A demo plan.\n\nNot run.');
+      expect(copied, 'A **demo** plan.\n\nNot run.');
+      await tester.pump(const Duration(seconds: 2));
+    });
+
+    testWidgets(
+      'quote copy preserves ordered lists, line breaks, and inline markdown',
+      (tester) async {
+        String? copied;
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          (call) async {
+            if (call.method == 'Clipboard.setData') {
+              copied = (call.arguments as Map)['text'] as String;
+            }
+            return null;
+          },
+        );
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            SystemChannels.platform,
+            null,
+          ),
+        );
+        const raw =
+            '> /goal 完成一次本地功能验收。\n'
+            '>\n'
+            '> 1. **准备环境。** 核对 `dev` 基线。\n'
+            '>\n'
+            '> 2. **运行测试。** 用 `Edge` 验证页面。\n'
+            '>\n'
+            '> 3. **记录结果。** 保留日志并清理临时资源。';
+        await pumpMarkdown(tester, raw);
+        await tester.tap(find.byIcon(Codicons.copy));
+        await tester.pump();
+        expect(
+          copied,
+          '/goal 完成一次本地功能验收。\n'
+          '\n'
+          '1. **准备环境。** 核对 `dev` 基线。\n'
+          '\n'
+          '2. **运行测试。** 用 `Edge` 验证页面。\n'
+          '\n'
+          '3. **记录结果。** 保留日志并清理临时资源。',
+        );
+        // Plain-text extraction for selection fallback remains intact.
+        expect(
+          MarkdownView.copyText(raw),
+          '/goal 完成一次本地功能验收。\n'
+          '1. 准备环境。 核对  dev  基线。\n'
+          '2. 运行测试。 用  Edge  验证页面。\n'
+          '3. 记录结果。 保留日志并清理临时资源。',
+        );
+        await tester.pump(const Duration(seconds: 2));
+      },
+    );
+
+    testWidgets('nested quotes each copy their own unquoted markdown source', (
+      tester,
+    ) async {
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = (call.arguments as Map)['text'] as String;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      await pumpMarkdown(
+        tester,
+        '>\n> Outer **text**\n>\n> > Inner `code`\n> > - item 1\n> > - item 2\n>',
+      );
+      final quotes = tester
+          .widgetList<MarkdownQuoteBlock>(find.byType(MarkdownQuoteBlock))
+          .toList();
+      expect(quotes, hasLength(2));
+      expect(
+        quotes[0].text,
+        'Outer **text**\n\n> Inner `code`\n> - item 1\n> - item 2',
+      );
+      expect(quotes[1].text, 'Inner `code`\n- item 1\n- item 2');
+      // Tap the outer quote's copy button (the second copy icon in paint order
+      // belongs to the outer stack, which is placed after its child subtree).
+      final outerCopy = find.descendant(
+        of: find.byWidget(quotes[0]),
+        matching: find.byIcon(Codicons.copy),
+      );
+      await tester.tap(outerCopy.last);
+      await tester.pump();
+      expect(
+        copied,
+        'Outer **text**\n\n> Inner `code`\n> - item 1\n> - item 2',
+      );
       await tester.pump(const Duration(seconds: 2));
     });
 
@@ -671,6 +786,391 @@ void main() {}
       );
       await tester.pump();
       expect(asked, isFalse);
+    });
+  });
+
+  group('wider than there is room for', () {
+    /// The sideways scroll view in [of].
+    ScrollPosition sideways(WidgetTester tester, Finder of) => tester
+        .stateList<ScrollableState>(
+          find.descendant(of: of, matching: find.byType(Scrollable)),
+        )
+        .singleWhere((scroll) => scroll.position.axis == Axis.horizontal)
+        .position;
+
+    /// Near [over]'s top left: its center may be off the screen.
+    Future<void> hover(WidgetTester tester, Finder over) async {
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(
+        location: tester.getTopLeft(over) + const Offset(20, 10),
+      );
+      addTearDown(mouse.removePointer);
+      await tester.pump();
+    }
+
+    /// Right-clicks near [over]'s top left: its center may be off the screen.
+    Future<void> rightClick(WidgetTester tester, Finder over) async {
+      await tester.tapAt(
+        tester.getTopLeft(over) + const Offset(20, 10),
+        buttons: kSecondaryMouseButton,
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> toggleWrap(WidgetTester tester, Finder over) async {
+      await rightClick(tester, over);
+      await tester.tap(find.text('Word Wrap'));
+      await tester.pumpAndSettle();
+    }
+
+    final wrapIcon = find.byIcon(Codicons.wordWrap);
+    final wrapMenu = find.text('Word Wrap');
+    final long = List.filled(60, 'word').join(' ');
+
+    testWidgets('no word-wrap icon button is shown on code blocks or tables', (
+      tester,
+    ) async {
+      await pumpMarkdownInPage(
+        tester,
+        '```sh\necho $long\n```\n\n```\n$long\n```\n\n'
+        '```1:1:a.txt\n$long\n```\n\n'
+        '| a | b |\n| --- | --- |\n| $long | $long |\n',
+      );
+      await tester.pump();
+      expect(wrapIcon, findsNothing);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer();
+      addTearDown(mouse.removePointer);
+      for (final target in [
+        find.byType(MarkdownCodeBlock).first,
+        find.byType(MarkdownCodeBlock).last,
+        find.byType(CodeCitationCard),
+        find.byType(Table),
+      ]) {
+        await mouse.moveTo(tester.getTopLeft(target) + const Offset(20, 10));
+        await tester.pump();
+        expect(wrapIcon, findsNothing);
+      }
+    });
+
+    testWidgets('a code block offers Word Wrap in its right-click menu, and '
+        'wraps', (tester) async {
+      await pumpMarkdownInPage(tester, '```sh\necho $long\nshort\n```');
+      await tester.pump();
+      final card = find.byType(MarkdownCodeBlock);
+      expect(wrapIcon, findsNothing);
+      expect(sideways(tester, card).maxScrollExtent, greaterThan(0));
+      final height = tester.getSize(card).height;
+
+      await rightClick(tester, card);
+      expect(wrapMenu, findsOneWidget);
+      expect(find.byIcon(Codicons.menuSelection), findsNothing);
+      await tester.tap(wrapMenu);
+      await tester.pumpAndSettle();
+      expect(sideways(tester, card).maxScrollExtent, 0);
+      expect(tester.getSize(card).height, greaterThan(height));
+
+      // Still offered and checked, to scroll sideways again.
+      await rightClick(tester, card);
+      expect(wrapMenu, findsOneWidget);
+      expect(find.byIcon(Codicons.menuSelection), findsOneWidget);
+      await tester.tap(wrapMenu);
+      await tester.pumpAndSettle();
+      expect(sideways(tester, card).maxScrollExtent, greaterThan(0));
+      expect(tester.getSize(card).height, height);
+    });
+
+    testWidgets('one that fits does not offer Word Wrap', (tester) async {
+      await pumpMarkdownInPage(tester, '```sh\necho hi\n```');
+      await tester.pump();
+      final card = find.byType(MarkdownCodeBlock);
+      await rightClick(tester, card);
+      expect(wrapMenu, findsNothing);
+    });
+
+    testWidgets('a collapsed code block does not offer Word Wrap', (
+      tester,
+    ) async {
+      await pumpMarkdownInPage(tester, '```sh\necho $long\n```');
+      await tester.pump();
+      final card = find.byType(MarkdownCodeBlock);
+      await tester.tap(find.byIcon(Codicons.chevronDown));
+      await tester.pump();
+      await rightClick(tester, card);
+      expect(wrapMenu, findsNothing);
+      // Unfolded again, it offers Word Wrap.
+      await tester.tap(find.byIcon(Codicons.chevronRight));
+      await tester.pump();
+      await rightClick(tester, card);
+      expect(wrapMenu, findsOneWidget);
+    });
+
+    testWidgets('plain text offers Word Wrap in its right-click menu', (
+      tester,
+    ) async {
+      await pumpMarkdownInPage(tester, '```\n$long\n```');
+      await tester.pump();
+      final card = find.byType(MarkdownCodeBlock);
+      expect(wrapIcon, findsNothing);
+      await toggleWrap(tester, card);
+      expect(sideways(tester, card).maxScrollExtent, 0);
+    });
+
+    /// The code's paragraphs, as find marks them: its line numbers left out.
+    List<RenderParagraph> codeParagraphs(WidgetTester tester) => tester
+        .renderObjectList<RenderParagraph>(
+          find.descendant(
+            of: find.byType(ChatFindMarks),
+            matching: find.byType(RichText),
+          ),
+        )
+        .toList();
+
+    testWidgets('a citation wrapped keeps each number beside its line', (
+      tester,
+    ) async {
+      // Numbers of more than one digit, each on one row.
+      final code = '$long\nb\nc';
+      await pumpMarkdownInPage(tester, '```98:100:a.txt\n$code\n```');
+      await tester.pump();
+      final card = find.byType(CodeCitationCard);
+      await toggleWrap(tester, card);
+      expect(sideways(tester, card).maxScrollExtent, 0);
+      final paragraph = codeParagraphs(tester).single;
+      // Where line [offset] starts, on the screen.
+      double top(int offset) => paragraph
+          .localToGlobal(
+            paragraph.getOffsetForCaret(
+              TextPosition(offset: offset),
+              Rect.zero,
+            ),
+          )
+          .dy;
+      final row = tester.getSize(find.text('98')).height;
+      for (final (number, line) in [('98', 0), ('99', 1), ('100', 2)]) {
+        final start = code.split('\n').take(line).join('\n').length;
+        expect(
+          tester.getTopLeft(find.text(number)).dy,
+          moreOrLessEquals(top(line == 0 ? 0 : start + 1)),
+        );
+        expect(tester.getSize(find.text(number)).height, row);
+      }
+      // The wrapped first line pushes the second down past one row.
+      expect(
+        tester.getTopLeft(find.text('99')).dy -
+            tester.getTopLeft(find.text('98')).dy,
+        greaterThan(row * 1.5),
+      );
+    });
+
+    // Find, copy and the selection all go by the code's paragraphs: wrapped,
+    // they are the very ones, their text whole, only laid out narrower.
+    testWidgets('a citation wrapped keeps its paragraphs as they were', (
+      tester,
+    ) async {
+      final lines = [long, '', for (var i = 0; i < 45; i++) 'line_$i'];
+      await pumpMarkdownInPage(
+        tester,
+        '```1:${lines.length}:a.txt\n${lines.join('\n')}\n```',
+      );
+      await tester.pump();
+      final before = codeParagraphs(tester);
+      expect(before, hasLength(2));
+      String text(List<RenderParagraph> shown) =>
+          shown.map((paragraph) => paragraph.text.toPlainText()).join('\n');
+      expect(text(before), lines.join('\n'));
+
+      final card = find.byType(CodeCitationCard);
+      for (final wrapped in [true, false]) {
+        await toggleWrap(tester, card);
+        // It did wrap, and back: a number of its own beside each line.
+        expect(find.text('3'), wrapped ? findsOneWidget : findsNothing);
+        expect(
+          sideways(tester, card).maxScrollExtent,
+          wrapped ? 0 : greaterThan(0),
+        );
+        final after = codeParagraphs(tester);
+        expect(after, hasLength(2));
+        for (var j = 0; j < 2; j++) {
+          expect(after[j], same(before[j]));
+        }
+        expect(text(after), lines.join('\n'));
+        // A search across lines still finds them in one paragraph.
+        expect(
+          RegExp(r'line_0\s+line_1').hasMatch(after[0].text.toPlainText()),
+          isTrue,
+        );
+        if (!wrapped) continue;
+        // The second paragraph's numbers beside their lines too.
+        final second = after[1];
+        for (final (number, offset) in [
+          ('41', 0),
+          ('42', lines[40].length + 1),
+        ]) {
+          expect(
+            tester.getTopLeft(find.text(number)).dy,
+            moreOrLessEquals(
+              second
+                  .localToGlobal(
+                    second.getOffsetForCaret(
+                      TextPosition(offset: offset),
+                      Rect.zero,
+                    ),
+                  )
+                  .dy,
+            ),
+          );
+        }
+      }
+    });
+
+    testWidgets('a citation wrapped, written on, builds only its new numbers', (
+      tester,
+    ) async {
+      final lines = [long, for (var i = 0; i < 50; i++) 'line_$i'];
+      Future<void> pump() => pumpMarkdownInPage(
+        tester,
+        '```1:${lines.length}:a.txt\n${lines.join('\n')}',
+      );
+      await pump();
+      await tester.pump();
+      await toggleWrap(tester, find.byType(CodeCitationCard));
+      Widget number(String text) => tester.widget<Text>(find.text(text));
+      final before = [
+        for (final n in ['1', '41', '51']) number(n),
+      ];
+
+      lines.add('line_50');
+      await pump();
+      final after = [
+        for (final n in ['1', '41', '51']) number(n),
+      ];
+      for (var i = 0; i < before.length; i++) {
+        expect(after[i], same(before[i]));
+      }
+      expect(find.text('52'), findsOneWidget);
+    });
+
+    testWidgets('a citation wrapped copies its blank lines', (tester) async {
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = (call.arguments as Map)['text'] as String;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      final code = '$long\nfirst\n\nlast';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Shortcuts(
+              shortcuts: const {
+                SingleActivator(LogicalKeyboardKey.keyC, control: true):
+                    CopySelectionTextIntent.copy,
+              },
+              child: SelectionArea(
+                child: CodeCitationScope(
+                  root: '/p',
+                  child: SingleChildScrollView(
+                    child: MarkdownView('```1:4:a.txt\n$code\n```'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await toggleWrap(tester, find.byType(CodeCitationCard));
+      final paragraph = codeParagraphs(tester).single;
+      Offset at(int offset) => paragraph.localToGlobal(
+        paragraph.getOffsetForCaret(TextPosition(offset: offset), Rect.zero),
+      );
+      final from = code.indexOf('first');
+      final mouse = await tester.startGesture(
+        at(from) + const Offset(0.5, 4),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pump();
+      await mouse.moveTo(at(code.length) + const Offset(-0.5, 4));
+      await tester.pump();
+      await mouse.up();
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(copied, 'first\n\nlast');
+    });
+
+    testWidgets('a table offers Word Wrap in its right-click menu, and fits '
+        'the width', (tester) async {
+      await pumpMarkdownInPage(
+        tester,
+        '| a | b |\n| --- | --- |\n| $long | $long |\n',
+      );
+      await tester.pump();
+      final table = find.byType(Table);
+      await hover(tester, table);
+      expect(wrapIcon, findsNothing);
+
+      await rightClick(tester, table);
+      expect(wrapMenu, findsOneWidget);
+      expect(find.byIcon(Codicons.menuSelection), findsNothing);
+      await tester.tap(wrapMenu);
+      await tester.pumpAndSettle();
+      expect(sideways(tester, find.byType(MarkdownView)).maxScrollExtent, 0);
+      expect(
+        tester.getSize(table).width,
+        lessThanOrEqualTo(tester.getSize(find.byType(MarkdownView)).width),
+      );
+
+      // Still offered and checked, to unwrap back to sideways scroll.
+      await rightClick(tester, table);
+      expect(wrapMenu, findsOneWidget);
+      expect(find.byIcon(Codicons.menuSelection), findsOneWidget);
+      await tester.tap(wrapMenu);
+      await tester.pumpAndSettle();
+      expect(
+        sideways(tester, find.byType(MarkdownView)).maxScrollExtent,
+        greaterThan(0),
+      );
+    });
+
+    testWidgets('a wrapped table with a long unbreakable token keeps all '
+        'columns within the width', (tester) async {
+      final token = 'a' * 160;
+      await pumpMarkdownInPage(
+        tester,
+        '| path | note |\n| --- | --- |\n| $token | tail |\n',
+      );
+      await tester.pump();
+      final table = find.byType(Table);
+      await toggleWrap(tester, table);
+      final viewRect = tester.getRect(find.byType(MarkdownView));
+      expect(sideways(tester, find.byType(MarkdownView)).maxScrollExtent, 0);
+      expect(tester.getSize(table).width, lessThanOrEqualTo(viewRect.width));
+      expect(
+        tester.getRect(find.text('tail')).right,
+        lessThanOrEqualTo(viewRect.right),
+      );
+    });
+
+    testWidgets('a table that fits does not offer Word Wrap', (tester) async {
+      await pumpMarkdownInPage(tester, '| a | b |\n| --- | --- |\n| 1 | 2 |\n');
+      await tester.pump();
+      await rightClick(tester, find.byType(Table));
+      expect(wrapMenu, findsNothing);
     });
   });
 }

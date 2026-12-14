@@ -3,6 +3,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/base/smooth_scroll.dart';
+import 'package:baocode/theme/pixel_snapped_text_scaler.dart';
 
 const _frame = Duration(microseconds: 16667);
 
@@ -202,4 +203,43 @@ void main() {
     await show('a');
     expect(shown.offset, 300);
   });
+
+  testWidgets(
+    'snaps wheel glide frames to whole device pixels under Windows zoom '
+    'without drifting total distance',
+    (tester) async {
+      const dpr = 0.9;
+      late ScrollController controller;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(800, 600),
+              devicePixelRatio: dpr,
+              textScaler: PixelSnappedTextScaler(TextScaler.noScaling, dpr),
+            ),
+            child: SmoothScrolling(
+              builder: (context, shown) => ListView.builder(
+                controller: controller = shown,
+                itemCount: 100,
+                itemExtent: 40,
+                itemBuilder: (context, index) => Text('Row $index'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final at = tester.getCenter(find.byType(ListView));
+      await _wheel(tester, at, 120);
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(_frame);
+        final physical = controller.offset * dpr;
+        expect(physical, closeTo(physical.roundToDouble(), 1e-6));
+      }
+      await tester.pump(WheelGlide.duration);
+      expect(controller.offset, closeTo(120, 1e-6));
+      expect(controller.position.isScrollingNotifier.value, isFalse);
+    },
+  );
 }

@@ -127,6 +127,30 @@ class StashController extends ChangeNotifier {
     );
   }
 
+  static const dismissedSyncKey = 'stash.dismissedSync';
+
+  Set<String>? _dismissedSync;
+
+  Set<String> get _dismissedSyncSet => _dismissedSync ??= {
+    if (storage?.get<List<Object?>>(dismissedSyncKey) case final list?)
+      for (final item in list)
+        if (item is String) item,
+  };
+
+  /// Whether a sync / sign-in banner with [key] was dismissed by the user.
+  bool isSyncDismissed(String key) => _dismissedSyncSet.contains(key);
+
+  /// Permanently dismisses a sync / sign-in banner with [key].
+  void dismissSync(String key) {
+    if (!_dismissedSyncSet.add(key)) return;
+    unawaited(
+      storage
+          ?.set(dismissedSyncKey, [..._dismissedSyncSet])
+          .catchError((Object error) => debugPrint('$error')),
+    );
+    notifyListeners();
+  }
+
   StashSettings get settings => StashSettings.parse(_settings());
 
   bool _started = false;

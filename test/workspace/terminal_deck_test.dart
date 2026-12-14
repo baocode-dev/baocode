@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_models.dart' show CommandStatus;
 import 'package:baocode/ide/file_service.dart';
+import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/ide/terminal/terminal_hosts.dart';
 import 'package:baocode/ide/terminal/terminal_panel.dart';
 import 'package:baocode/ide/terminal/terminal_service.dart';
@@ -16,6 +17,7 @@ import 'package:baocode/ide/terminal/terminal_view.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/l10n/app_localizations.dart';
 import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/workspace/terminal_deck.dart';
 
 import '../ide/terminal/fake_pty.dart';
@@ -328,10 +330,10 @@ void main() {
     await rightClick(tester, find.byKey(ObjectKey(shell)).first);
     await tester.tap(find.text('New Terminal'));
     await tester.pumpAndSettle();
-    expect([for (final each in terminals.instances) each.cwd], [
-      '/w/api',
-      '/w/api',
-    ]);
+    expect(
+      [for (final each in terminals.instances) each.cwd],
+      ['/w/api', '/w/api'],
+    );
 
     // One folder: made at once, nothing said in the tabs.
     await tester.pumpWidget(deck(['/w/app']));
@@ -430,5 +432,76 @@ void main() {
     await tester.tap(find.text('Clear All Ended Tasks'));
     await tester.pumpAndSettle();
     expect([for (final task in tasks.tasks) task.id], ['build']);
+  });
+
+  testWidgets('non-stoppable background commands omit stop controls', (
+    tester,
+  ) async {
+    final started = <FakePty>[];
+    final terminals = TerminalService(
+      root: '/p',
+      backend: fakeTerminalBackend(started),
+    );
+    addTearDown(terminals.dispose);
+    final hosts = TerminalHosts();
+    addTearDown(hosts.dispose);
+    final tasks = _Tasks([
+      KernelTask(
+        id: 'daemon-1',
+        description: 'Daemon 1',
+        kind: KernelTaskKind.command,
+        status: CommandStatus.running,
+        startedAt: DateTime(2026),
+        stoppable: false,
+        outputFile: '/tmp/daemon-1.output',
+      ),
+      KernelTask(
+        id: 'daemon-2',
+        description: 'Daemon 2',
+        kind: KernelTaskKind.command,
+        status: CommandStatus.running,
+        startedAt: DateTime(2026),
+        stoppable: false,
+        outputFile: '/tmp/daemon-2.output',
+      ),
+    ]);
+    Object? shown;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        home: Material(
+          child: StatefulBuilder(
+            builder: (context, setState) => TerminalDeck(
+              place: 'panel',
+              hosts: hosts,
+              terminals: terminals,
+              shown: shown,
+              onShow: (id) => setState(() => shown = id),
+              onNew: ({cwd}) => terminals.create(cwd: cwd),
+              tasks: tasks,
+              files: _Output(),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    // Header stop button is disabled with an explanatory tooltip.
+    final stopButton = tester.widget<IdeActionButton>(
+      find.ancestor(
+        of: find.byIcon(Codicons.debugStop),
+        matching: find.byType(IdeActionButton),
+      ),
+    );
+    expect(stopButton.onPressed, isNull);
+    expect(
+      stopButton.tooltip,
+      'Cannot stop directly; ask the agent to stop it',
+    );
+    // Context menu omits Stop and Stop All Running Tasks when none are stoppable.
+    await rightClick(tester, find.text('Daemon 2'));
+    expect(find.text('Stop'), findsNothing);
+    expect(find.text('Stop All Running Tasks'), findsNothing);
   });
 }

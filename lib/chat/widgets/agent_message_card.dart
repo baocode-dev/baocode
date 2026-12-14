@@ -3,10 +3,12 @@ import 'package:flutter/material.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../message_times.dart';
 import '../panels/interaction_panel.dart' show PanelButton;
 import '../session_links.dart';
 import 'assistant_text.dart';
 import 'hover_builder.dart';
+import 'message_time.dart';
 
 /// A message another agent sent the agent, not the user's bubble: a
 /// subagent's (SendMessage), under its name (what it was given to do), or
@@ -20,6 +22,8 @@ class AgentMessageCard extends StatefulWidget {
     required this.agent,
     required this.text,
     this.session,
+    this.sentAt,
+    this.onOpen,
   });
 
   /// The subagent: what it was given to do, else its id; or the
@@ -29,6 +33,13 @@ class AgentMessageCard extends StatefulWidget {
 
   /// The conversation's id ([SessionLinkHost]), for one that sent it.
   final String? session;
+
+  /// When this message was sent, shown when [MessageTimes.shown] is on.
+  final DateTime? sentAt;
+
+  /// Opens the subagent's own view (e.g. a swarm worker's [SubagentFeed]) when
+  /// clicked, where [session] is null.
+  final VoidCallback? onOpen;
 
   /// Past this many lines or characters, it folds.
   static const foldLines = 8;
@@ -54,7 +65,10 @@ class _AgentMessageCardState extends State<AgentMessageCard> {
     final links = SessionLinks.of(context);
     final session = widget.session;
     final opens = links != null && session != null;
-    final folds = session != null && _long;
+    final VoidCallback? openName = opens
+        ? () => links.open(session)
+        : widget.onOpen;
+    final folds = _long;
     Widget name = Text(
       widget.agent,
       maxLines: 1,
@@ -65,14 +79,14 @@ class _AgentMessageCardState extends State<AgentMessageCard> {
         fontWeight: FontWeight.w500,
       ),
     );
-    if (opens) {
+    if (openName != null) {
       name = Semantics(
         button: true,
-        hint: l10n.sessionOpen,
+        hint: opens ? l10n.sessionOpen : l10n.chatOpensItsConversation,
         child: HoverBuilder(
           cursor: SystemMouseCursors.click,
           builder: (context, hovered) => GestureDetector(
-            onTap: () => links.open(session),
+            onTap: openName,
             child: Text(
               widget.agent,
               maxLines: 1,
@@ -168,6 +182,19 @@ class _AgentMessageCardState extends State<AgentMessageCard> {
                     ],
                   ),
                 ),
+                if (widget.sentAt case final sentAt?)
+                  ListenableBuilder(
+                    listenable: MessageTimes.shown,
+                    builder: (context, _) => MessageTimes.shown.value
+                        ? Padding(
+                            padding: EdgeInsets.only(
+                              left: 8,
+                              right: opens ? 8 : 0,
+                            ),
+                            child: MessageTimeLabel(at: sentAt),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
                 if (opens) _AnswerButton(links: links, session: session),
               ],
             ),

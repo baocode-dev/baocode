@@ -24,3 +24,11 @@ Future<ClaudeTimedAnswer> timeClaudeAnswer(
 }) async => throw const ClaudeHaikuException(
   'This needs Claude Code, which the web cannot run.',
 );
+
+Future<ClaudeTimedAnswer> timeAgyAnswer(
+  String system,
+  String prompt, {
+  required String model,
+  Future<void>? cancel,
+}) async =>
+    throw const ClaudeHaikuException('Antigravity runs on the desktop only.');

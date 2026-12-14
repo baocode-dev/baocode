@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import 'panel_card.dart' show DockBar, DockRadius;
 
 /// The agent stopped at the account's usage limit, to go on by itself once
 /// it resets, first above the composer: when. Turned off in the model
@@ -57,11 +58,13 @@ class _LimitResetPanelState extends State<LimitResetPanel> {
     if (_past) return const SizedBox.shrink();
     final l10n = context.l10n;
     return Container(
+      height: DockBar.height,
       margin: const EdgeInsets.symmetric(horizontal: 10),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 13),
+      alignment: Alignment.centerLeft,
       decoration: BoxDecoration(
         color: AppColors.bubbleFill,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(DockRadius.pill),
         border: Border.all(color: AppColors.bubbleBorder()),
       ),
       child: Row(
@@ -75,7 +78,12 @@ class _LimitResetPanelState extends State<LimitResetPanel> {
           Expanded(
             child: Text(
               l10n.usageLimitScheduled(resetTime(widget.resetsAt, l10n)),
-              style: TextStyle(color: AppColors.textMuted, fontSize: 12),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: AppColors.textMuted,
+                fontSize: DockBar.fontSize,
+              ),
             ),
           ),
         ],

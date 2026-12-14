@@ -23,6 +23,7 @@ class AgyUsageMeter extends ClaudeUsageMeter {
   DateTime? _asked;
   DateTime? _first;
   String? _model;
+  final Set<String> _seenSubagentSteps = {};
 
   @override
   void requested() {
@@ -35,12 +36,73 @@ class AgyUsageMeter extends ClaudeUsageMeter {
     switch (message) {
       case {'type': 'system', 'subtype': 'init', 'model': final String model}:
         _model = model;
+      case {'type': 'system', 'subtype': 'agy_subagent_usage'}:
+        _subagentStep(message);
       case {'type': 'stream_event', 'event': {'type': 'content_block_delta'}}
           when _first == null:
         _first = _now();
       case {'type': 'result'}:
         _turnEnded(message);
     }
+  }
+
+  void _subagentStep(Map<String, Object?> message) {
+    int count(String key) => (message[key] as num?)?.toInt() ?? 0;
+    final input = count('input_tokens');
+    final cacheRead = count('cache_read_tokens');
+    final cacheWrite = count('cache_write_tokens');
+    final output = count('output_tokens');
+    final reasoning = count('reasoning_tokens');
+    if (input == 0 && output == 0 && cacheRead == 0 && cacheWrite == 0) return;
+
+    final convId = '${message['conv_id'] ?? ''}';
+    final stepIndex = (message['step_index'] as num?)?.toInt();
+    if (convId.isNotEmpty && stepIndex != null) {
+      if (!_seenSubagentSteps.add('$convId:$stepIndex')) return;
+    }
+
+    final rawAt = message['at'] as String?;
+    final at = (rawAt != null ? DateTime.tryParse(rawAt)?.toLocal() : null) ??
+        _now();
+    final rawModel = message['model'] as String?;
+    final model = (rawModel != null && rawModel.isNotEmpty)
+        ? rawModel
+        : (_model ?? 'antigravity');
+    final agentId = switch (message['agent_id']) {
+      final String s when s.isNotEmpty => s,
+      _ => convId.isNotEmpty ? convId : null,
+    };
+    final agentType = switch (message['agent_type']) {
+      final String s when s.isNotEmpty => s,
+      _ => null,
+    };
+    final task = switch (message['task']) {
+      final String s when s.isNotEmpty => s,
+      _ => null,
+    };
+
+    record(
+      UsageCall(
+        at: at,
+        duration: Duration.zero,
+        status: 200,
+        provider: provider,
+        providerName: providerName,
+        protocol: 'agy',
+        model: model,
+        session: session(),
+        requestClass: UsageClass.subagent,
+        agentId: agentId,
+        agentType: agentType,
+        task: task,
+        stopReason: 'end_turn',
+        input: input,
+        output: output,
+        cacheRead: cacheRead,
+        cacheWrite: cacheWrite,
+        reasoning: reasoning,
+      ),
+    );
   }
 
   void _turnEnded(Map<String, Object?> result) {

@@ -19,11 +19,16 @@ String? writeShown(List<int> bytes, String name) {
   final hash = sha256.convert(bytes).toString().substring(0, 16);
   final file = File(p.join(root, hash, name));
   try {
-    if (!file.existsSync() || file.lengthSync() != bytes.length) {
+    final stat = file.statSync();
+    if (stat.type != FileSystemEntityType.file || stat.size != bytes.length) {
       file.parent.createSync(recursive: true);
-      file.writeAsBytesSync(bytes, flush: true);
+      file.writeAsBytesSync(bytes);
     } else {
-      file.setLastModifiedSync(DateTime.now());
+      unawaited(
+        file
+            .setLastModified(DateTime.now())
+            .then<void>((_) {}, onError: (_) {}),
+      );
     }
     return file.path;
   } on FileSystemException {

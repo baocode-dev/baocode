@@ -8,6 +8,7 @@
 //   (settings or commands of an icon theme that generates its own).
 // - Not supported: no theme: it cannot be installed.
 
+import '../adapters/theme_extension_adapter.dart';
 import '../vsix/extension_manifest.dart';
 import '../vsix/vsix_reader.dart';
 
@@ -80,13 +81,22 @@ bool hasThemes(ExtensionManifestInfo manifest) =>
     };
 
 /// Classifies the extension whose manifest is [manifest].
-CapabilityReport analyzeExtensionCapabilities(ExtensionManifestInfo manifest) {
+CapabilityReport analyzeExtensionCapabilities(
+  ExtensionManifestInfo manifest, {
+  ThemeExtensionAdapterRegistry? adapters,
+}) {
+  final adapter = (adapters ?? ThemeExtensionAdapterRegistry.instance)
+      .adapterFor(manifest.id);
+  final handledContributions = adapter?.handledContributions ?? const {};
+  final handlesCode = adapter?.handlesCode ?? false;
   final findings = <CapabilityFinding>[
-    if (manifest.hasCode) const CapabilityFinding(CapabilityFindingKind.code),
+    if (manifest.hasCode && !handlesCode)
+      const CapabilityFinding(CapabilityFindingKind.code),
     if (manifest.manifest['contributes'] case final Map<Object?, Object?> c)
       for (final MapEntry(:key, :value) in c.entries)
         if (key is String &&
             !_usedContributions.contains(key) &&
+            !handledContributions.contains(key) &&
             _present(value))
           CapabilityFinding(CapabilityFindingKind.contribution, key),
   ];
@@ -101,8 +111,10 @@ CapabilityReport analyzeExtensionCapabilities(ExtensionManifestInfo manifest) {
 }
 
 /// [analyzeExtensionCapabilities] of an open package.
-CapabilityReport analyzeExtensionPackage(ExtensionPackage package) =>
-    analyzeExtensionCapabilities(package.manifest);
+CapabilityReport analyzeExtensionPackage(
+  ExtensionPackage package, {
+  ThemeExtensionAdapterRegistry? adapters,
+}) => analyzeExtensionCapabilities(package.manifest, adapters: adapters);
 
 bool _present(Object? value) => switch (value) {
   null => false,

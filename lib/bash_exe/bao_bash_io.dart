@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart' show Shell;
@@ -94,16 +95,13 @@ class IoBaoBashHost implements BaoBashHost {
     void Function(double done) progress,
   ) async {
     final gzipped = await _download(release, progress);
-    if (gzipped.length != release.size ||
-        '${crypto.sha256.convert(gzipped)}' != release.sha256) {
-      throw StateError(
-        'What was downloaded is not the build named (${release.url})',
-      );
-    }
-    final exe = gzip.decode(gzipped);
-    if (release.unpacked case final unpacked? when exe.length != unpacked) {
-      throw StateError('The build downloaded does not unpack whole');
-    }
+    final exe = await _verifyAndUnpackBashAside(
+      gzipped,
+      expectedSize: release.size,
+      expectedSha256: release.sha256,
+      url: '${release.url}',
+      expectedUnpacked: release.unpacked,
+    );
     final executable = _executable(release.version);
     final file = File(executable);
     await file.parent.create(recursive: true);
@@ -190,4 +188,38 @@ class IoBaoBashHost implements BaoBashHost {
       }
     }
   }
+}
+
+Future<List<int>> _verifyAndUnpackBashAside(
+  List<int> gzipped, {
+  required int expectedSize,
+  required String expectedSha256,
+  required String url,
+  required int? expectedUnpacked,
+}) => Isolate.run(
+  () => _verifyAndUnpackBash(
+    gzipped,
+    expectedSize: expectedSize,
+    expectedSha256: expectedSha256,
+    url: url,
+    expectedUnpacked: expectedUnpacked,
+  ),
+);
+
+List<int> _verifyAndUnpackBash(
+  List<int> gzipped, {
+  required int expectedSize,
+  required String expectedSha256,
+  required String url,
+  required int? expectedUnpacked,
+}) {
+  if (gzipped.length != expectedSize ||
+      '${crypto.sha256.convert(gzipped)}' != expectedSha256) {
+    throw StateError('What was downloaded is not the build named ($url)');
+  }
+  final exe = gzip.decode(gzipped);
+  if (expectedUnpacked != null && exe.length != expectedUnpacked) {
+    throw StateError('The build downloaded does not unpack whole');
+  }
+  return exe;
 }

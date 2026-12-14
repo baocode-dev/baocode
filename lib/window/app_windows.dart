@@ -15,6 +15,7 @@ import '../ide/ide_dialog.dart';
 import '../ide/ide_quick_input.dart';
 import '../ide/ide_workspace.dart';
 import '../l10n/l10n.dart';
+import '../platform/event_log.dart';
 import '../platform/local_paths.dart'
     if (dart.library.io) '../platform/local_paths_io.dart'
     as local;
@@ -217,6 +218,7 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
     Future<String?> Function(String path)? takeFile,
     Future<bool> Function(String path)? exists,
     bool Function()? hasTray,
+    Future<bool> Function()? ensureTray,
     Future<AppExitResponse> Function()? quit,
     Future<void> Function()? nextFrame,
     bool? quitsWithLastWindow,
@@ -226,6 +228,7 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
        _takeFile = takeFile ?? local.takeFile,
        _exists = exists ?? local.exists,
        _hasTray = hasTray ?? (() => false),
+       _ensureTrayOverride = ensureTray,
        _quitOverride = quit,
        _nextFrame = nextFrame ?? (() => WidgetsBinding.instance.endOfFrame),
        _quitsWithLastWindow =
@@ -266,7 +269,11 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
   final Future<String?> Function(String path) _takeFile;
   final Future<bool> Function(String path) _exists;
   final bool Function() _hasTray;
+  final Future<bool> Function()? _ensureTrayOverride;
   final Future<AppExitResponse> Function()? _quitOverride;
+
+  Future<bool> _ensureTray() =>
+      _ensureTrayOverride?.call() ?? Future.value(_hasTray());
 
   Future<AppExitResponse> _quit() => (_quitOverride ?? _exit)();
 
@@ -767,9 +774,35 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
       return;
     }
     final folders = <CodeTarget>[], files = <CodeTarget>[];
+    var rejectedRemote = false;
     for (final path in args.paths) {
       final target = await _located(path);
-      (await _isDirectory(target.path) ? folders : files).add(target);
+      if (RemoteLocation.isRemote(target.path)) {
+        // A local launcher may reopen a remote project only when BaoCode has
+        // already saved it. Never let an arbitrary request start an SSH
+        // connection to a host or folder the user did not choose in BaoCode.
+        if (workspace.isSavedVisibleRemoteProject(target.path)) {
+          folders.add(target);
+        } else if (workspace.isSavedVisibleRemoteFile(target.path)) {
+          files.add(target);
+        } else {
+          rejectedRemote = true;
+        }
+        continue;
+      }
+      if (await _isDirectory(target.path)) {
+        folders.add(target);
+      } else {
+        files.add(target.asLocal());
+      }
+    }
+    // Do not turn a rejected remote request into an empty IDE window. Local
+    // targets in a mixed request still open normally. If the app was started
+    // solely for this request and no window is shown yet, show the chat window
+    // instead of leaving the app windowless.
+    if (rejectedRemote && folders.isEmpty && files.isEmpty) {
+      if (_started && !_mru.any((window) => window.shown)) showChat();
+      return;
     }
     await _openCode(args, folders, files);
   }
@@ -1042,7 +1075,7 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
       }
       await openFiles([
         for (final file in files)
-          if (!file.directory) CodeTarget(file.path),
+          if (!file.directory) CodeTarget(file.path, local: true),
       ], from: window != null && window.isIde ? window : null);
     }());
     return true;
@@ -1162,6 +1195,18 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
   }
 
   Future<void> _hideChat() async {
+    final hasOtherShown = _mru.any((w) => !w.isChat && w.shown);
+    var trayChecked = false;
+    if (!hasOtherShown && _quitsWithLastWindow && _hasTray()) {
+      trayChecked = true;
+      if (!await _ensureTray()) {
+        // Hidden only with a tray icon up to bring it back (#1107).
+        appEvent('tray', 'close without tray icon: minimizing');
+        await host.leaveFullScreen(chat.viewId);
+        await host.minimize(chat.viewId);
+        return;
+      }
+    }
     chat._shown = false;
     _mru
       ..remove(chat)
@@ -1175,14 +1220,25 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
       WindowControls.activeViewId = front.viewId;
       if (!front.isChat) unawaited(host.focus(front.viewId));
     }
-    await _quitIfNoneShows();
+    await _quitIfNoneShows(trayChecked: trayChecked);
   }
 
   /// On Windows, the app goes with its last window, unless the tray keeps
   /// it; quitting cancelled, the chat's window shows again.
-  Future<void> _quitIfNoneShows() async {
-    if (!_quitsWithLastWindow || _hasTray()) return;
+  Future<void> _quitIfNoneShows({bool trayChecked = false}) async {
+    if (!_quitsWithLastWindow) return;
     if (_mru.any((w) => w.shown)) return;
+    if (_hasTray()) {
+      if (trayChecked || await _ensureTray()) return;
+      // The tray icon is not up: leave the chat window on the taskbar
+      // instead of hiding the app with no way back (#1107).
+      appEvent('tray', 'last window closed without tray icon: minimizing chat');
+      chat._shown = true;
+      _changed();
+      await host.minimize(chat.viewId);
+      _save();
+      return;
+    }
     if (await _quit() == AppExitResponse.cancel) showChat();
   }
 

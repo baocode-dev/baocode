@@ -90,11 +90,17 @@ void main() {
         'json',
         'ignore',
       ]);
+      const installed = {'toml', 'vue'};
       final extensions = [
         for (final language in manifest.languages.skip(1))
-          if (language.extension != 'vue') language.extension!,
+          if (!installed.contains(language.extension)) language.extension!,
       ];
-      expect(manifest.languages.last.extension, 'vue');
+      expect(
+        manifest.languages
+            .skip(manifest.languages.length - 2)
+            .map((l) => l.extension),
+        ['toml', 'vue'],
+      );
       for (var i = 1; i < extensions.length; i++) {
         expect(
           extensions[i - 1].compareTo(extensions[i]),
@@ -132,8 +138,17 @@ void main() {
       expect(manifest.maxTokenizationLineLengthOf('csharp'), 2500);
       expect(manifest.maxTokenizationLineLengthOf('typescript'), isNull);
 
-      // Vue's extension: its own language only, not its configurations
-      // for html, markdown and jade.
+      // Installed extensions: Even Better TOML and Vue - Official (their
+      // own languages only, not Vue's configurations for html, markdown and
+      // jade).
+      final toml = manifest.languageById('toml')!;
+      expect(toml.extensions, ['.toml']);
+      expect(toml.filenames, ['Cargo.lock', 'uv.lock']);
+      expect(toml.configuration, 'grammars/toml/language-configuration.json');
+      expect(
+        manifest.languages.where((l) => l.extension == 'toml').map((l) => l.id),
+        ['toml'],
+      );
       final vue = manifest.languageById('vue')!;
       expect(vue.extensions, ['.vue']);
       expect(
@@ -163,8 +178,14 @@ void main() {
         manifest.grammarForScope('text.html.derivative')!.language,
         'html',
       );
-      // Vue's injections reach Vue files alone, not VS Code's HTML,
-      // Markdown or Pug.
+      // Installed extensions' injections reach their own languages alone,
+      // not VS Code's HTML, Markdown or Pug.
+      expect(manifest.grammarForLanguage('toml')!.scopeName, 'source.toml');
+      expect(manifest.grammarForScope('markdown.toml.codeblock'), isNull);
+      expect(
+        manifest.grammarForScope('markdown.toml.frontmatter.codeblock'),
+        isNull,
+      );
       expect(manifest.grammarForLanguage('vue')!.scopeName, 'text.html.vue');
       expect(manifest.grammarForScope('vue.directives')!.injectTo, [
         'text.html.vue',
@@ -182,8 +203,8 @@ void main() {
     test('themes', () {
       // VS Code's but Light (Visual Studio), Light+, Dark (Visual Studio),
       // Dark 2026, Light 2026, Monokai, Abyss and Quiet Light, which the
-      // assets leave out, and BaoCode's own Bao Dark and Bao Light.
-      expect(manifest.themes, hasLength(13));
+      // assets leave out, and BaoCode's own Bao Dark, Bao Light and Obsidian Indigo.
+      expect(manifest.themes, hasLength(14));
       final baoDark = manifest.themeById('Bao Dark')!;
       expect(baoDark.uiTheme, 'vs-dark');
       expect(
@@ -195,6 +216,12 @@ void main() {
       expect(
         baoLight.assetPath,
         'themes/theme-bao/themes/bao-light-color-theme.json',
+      );
+      final obsidianIndigo = manifest.themeById('Obsidian Indigo')!;
+      expect(obsidianIndigo.uiTheme, 'vs-dark');
+      expect(
+        obsidianIndigo.assetPath,
+        'themes/theme-bao/themes/obsidian-indigo-color-theme.json',
       );
       expect(manifest.themeById('Visual Studio Light'), isNull);
       expect(manifest.themeById('Light+'), isNull);

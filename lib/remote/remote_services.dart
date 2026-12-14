@@ -105,7 +105,8 @@ void _awaitClient(
 }
 
 /// The files of the project at [root] on [host].
-class RemoteIdeFileService implements IdeHostFiles, IdeRangeFiles {
+class RemoteIdeFileService
+    implements IdeHostFiles, IdeRangeFiles, IdeEncodedFiles {
   RemoteIdeFileService(this.host, this.root);
 
   final SshHost host;
@@ -122,8 +123,38 @@ class RemoteIdeFileService implements IdeHostFiles, IdeRangeFiles {
       (await _client).read(root, path, force: force);
 
   @override
+  Future<DecodedFileText> readEncoded(
+    String path, {
+    bool force = false,
+    String? encoding,
+    String defaultEncoding = TextEncodings.utf8Id,
+    bool autoGuess = true,
+  }) async => (await _client).readEncoded(
+    root,
+    path,
+    force: force,
+    encoding: encoding,
+    defaultEncoding: defaultEncoding,
+    autoGuess: autoGuess,
+  );
+
+  @override
   Future<void> write(String path, String text, {String? expectedText}) async =>
       (await _client).write(root, path, text, expectedText: expectedText);
+
+  @override
+  Future<void> writeEncoded(
+    String path,
+    String text, {
+    String? expectedText,
+    String? encoding,
+  }) async => (await _client).writeEncoded(
+    root,
+    path,
+    text,
+    expectedText: expectedText,
+    encoding: encoding,
+  );
 
   @override
   Future<void> create(String path, {bool directory = false}) async =>

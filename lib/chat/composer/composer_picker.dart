@@ -51,6 +51,7 @@ class ComposerPicker extends StatefulWidget {
     this.focusNode,
     this.searchPlaceholder,
     this.footers = const [],
+    this.alwaysShowGroups = false,
   }) : assert(settingsOf == null || submenuOf == null);
 
   final List<KernelOption> options;
@@ -111,6 +112,10 @@ class ComposerPicker extends StatefulWidget {
 
   /// Actions under the options (Create Branch…, New Worktree…).
   final List<ComposerPickerFooter> footers;
+
+  /// Shows group headings even when all options share a single group (so a
+  /// lone custom upstream such as Antigravity is still named above its models).
+  final bool alwaysShowGroups;
 
   /// Options from which the search shows.
   static const searchFrom = 10;
@@ -181,15 +186,21 @@ class ComposerPickerState extends State<ComposerPicker> {
       if (!_collapsedAt(i)) i,
   ];
 
-  /// Headings only when there is more than one group to tell apart.
-  bool get _grouped =>
+  /// Whether there is more than one group to tell apart (and collapse).
+  bool get _hasMultipleGroups =>
       {for (final option in widget.options) option.group?.id}.length > 1;
+
+  /// Headings when there is more than one group, or when [ComposerPicker.alwaysShowGroups]
+  /// keeps a lone named group visible.
+  bool get _grouped =>
+      _hasMultipleGroups ||
+      (widget.alwaysShowGroups && widget.options.any((o) => o.group != null));
 
   /// The groups collapsed under their headings, by id: open again as the
   /// menu is, until the picker goes.
   final Set<String> _collapsed = {};
 
-  bool get _collapses => _query.trim().isEmpty && _grouped;
+  bool get _collapses => _query.trim().isEmpty && _hasMultipleGroups;
 
   bool _collapsedAt(int index) =>
       _collapses && _collapsed.contains(widget.options[index].group?.id);

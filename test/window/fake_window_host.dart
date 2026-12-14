@@ -105,6 +105,9 @@ class FakeWindowHost extends WindowHost {
   Future<void> hide(int viewId) async => log.add('hide $viewId');
 
   @override
+  Future<void> minimize(int viewId) async => log.add('minimize $viewId');
+
+  @override
   Future<void> setMainShownAtLaunch(bool shown) async =>
       mainShownAtLaunch = shown;
 

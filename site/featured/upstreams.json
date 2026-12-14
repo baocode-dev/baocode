@@ -65,6 +65,45 @@
       "hosts": [
         "www.mxouai.com"
       ]
+    },
+    {
+      "id": "novapi",
+      "name": "NovAPI",
+      "url": "https://novapi.xyz/register?aff=79MXQMMTJ2B7",
+      "logo": "novapi.svg",
+      "description": {
+        "en": "No token inflation or fake cache; tested routes, transparent billing",
+        "zh": "不玩翻倍 Token 和假缓存，线路实测、扣费透明"
+      },
+      "hosts": [
+        "novapi.xyz"
+      ]
+    },
+    {
+      "id": "subapis",
+      "name": "SubAPIs",
+      "url": "https://subapis.com",
+      "logo": "subapis.png",
+      "description": {
+        "en": "Claude, GPT & DeepSeek verification · Independently managed account pool · Enterprise-grade security · Limited-time free Claude access for paying customers on the 1st of every month.",
+        "zh": "支持模型验证(Claude、Gpt、DeepSeek) ，独立运营号池，企业级数据安全，每月1号限时开放claude模型免费活动回馈消费用户"
+      },
+      "hosts": [
+        "api.subapis.com"
+      ]
+    },
+    {
+      "id": "bbchat",
+      "name": "Bbchat api",
+      "url": "https://bbchat.vip",
+      "logo": "bbchat.png",
+      "description": {
+        "en": "Claude, GPT, Grok and CN models — one-stop easy access",
+        "zh": "Claude、GPT、Grok、国产模型，一站式轻松接入"
+      },
+      "hosts": [
+        "bbchat.vip"
+      ]
     }
   ]
 }

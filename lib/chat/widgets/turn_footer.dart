@@ -10,9 +10,12 @@ import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../usage/usage_prices.dart';
 import '../chat_models.dart';
+import '../message_times.dart';
 import 'agent_step.dart';
 import 'copy_button.dart';
 import 'hover_builder.dart';
+import 'message_time.dart';
+import 'reply_image.dart';
 import 'rolling_text.dart';
 import '../selection/chat_selection.dart';
 
@@ -57,6 +60,7 @@ class TurnFooter extends StatelessWidget {
     this.answer,
     this.onRetry,
     this.onFork,
+    this.at,
     this.worked,
     this.usage,
     this.cost,
@@ -74,6 +78,9 @@ class TurnFooter extends StatelessWidget {
   /// Copies the conversation up to the end of this turn into a new one;
   /// no button when null.
   final VoidCallback? onFork;
+
+  /// When this turn's reply finished, shown when [MessageTimes.shown] is on.
+  final DateTime? at;
   final Duration? worked;
   final TurnUsage? usage;
 
@@ -105,21 +112,36 @@ class TurnFooter extends StatelessWidget {
     if (live == null) {
       final onRetry = this.onRetry;
       final onFork = this.onFork;
-      return _padded(
-        _line([
+      final at = this.at;
+      Widget buildFinished(bool showTime) {
+        final items = [
           if (answer != null || onRetry != null || onFork != null)
             Row(
               mainAxisSize: MainAxisSize.min,
               spacing: 2,
               children: [
                 if (answer case final answer?)
-                  CopyButton(text: answer, tooltip: l10n.turnCopy),
+                  CopyButton(
+                    text: answer,
+                    tooltip: l10n.turnCopy,
+                    onCopyAsImage: (buttonContext) =>
+                        copyMarkdownReplyAsImage(buttonContext, answer),
+                  ),
                 if (onRetry != null) _RetryButton(onTap: onRetry),
                 if (onFork != null) _ForkButton(onTap: onFork),
               ],
             ),
+          if (showTime && at != null) MessageTimeLabel(at: at, fontSize: 12),
           ..._stats(l10n),
-        ]),
+        ];
+        if (items.isEmpty) return const SizedBox.shrink();
+        return _padded(_line(items));
+      }
+
+      if (at == null) return buildFinished(false);
+      return ListenableBuilder(
+        listenable: MessageTimes.shown,
+        builder: (context, _) => buildFinished(MessageTimes.shown.value),
       );
     }
     // Turned off in settings: no line at all.
@@ -241,6 +263,7 @@ class _LiveStatsState extends State<_LiveStats> {
     final l10n = context.l10n;
     final output = widget.output;
     final speed = output.tokensPerSecond;
+    final estimated = speed == null ? output.estimatedTokensPerSecond : null;
     final since = widget.since;
     final tokens = output.tokens;
     return TurnFooter._line([
@@ -259,6 +282,13 @@ class _LiveStatsState extends State<_LiveStats> {
           icon: _zapIcon,
           text: l10n.turnSpeed(speed.toStringAsFixed(2)),
           hint: l10n.turnSpeedLiveHint,
+          live: true,
+        )
+      else if (estimated != null)
+        _Stat(
+          icon: _zapIcon,
+          text: l10n.turnSpeed('~${estimated.toStringAsFixed(1)}'),
+          hint: l10n.turnSpeedEstimatedHint,
           live: true,
         ),
       if (tokens > 0)

@@ -38,7 +38,10 @@ class _FakeHost implements AttentionHost {
   Future<void> setBadge(int count) async {}
 
   @override
-  Future<void> setTray(TrayState? state) async {}
+  Future<bool> setTray(TrayState? state) async => true;
+
+  @override
+  Future<bool> ensureTray() async => true;
 
   @override
   set onOpen(void Function(String? id)? handler) {}

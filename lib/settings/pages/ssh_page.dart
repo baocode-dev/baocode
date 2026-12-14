@@ -7,16 +7,20 @@ import 'package:path/path.dart' as p;
 
 import '../../ide/ide_button.dart';
 import '../../ide/ide_dialog.dart';
+import '../../ide/ide_menu.dart';
 import '../../l10n/l10n.dart';
 import '../../remote/remote_files.dart' show defaultRemoteConfigHosts;
 import '../../remote/remote_host_settings.dart';
 import '../../remote/remote_location.dart';
+import '../../remote/remote_skills.dart';
 import '../../remote/remote_status.dart' show sshErrorText;
 import '../../remote/ssh_host.dart';
 import '../../remote/ssh_passwords.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
 import '../../workspace/ssh_server_edit.dart';
 import '../../workspace/workspace.dart';
+import '../user_settings.dart';
+import 'settings_dropdown.dart';
 import 'settings_widgets.dart';
 
 /// Settings → SSH Servers: the servers remote projects connect to, added,
@@ -25,10 +29,19 @@ import 'settings_widgets.dart';
 /// are there; and whether each one's agents may act on this machine
 /// ([RemoteHostSettings.localAccess]).
 class SshSettingsPage extends StatefulWidget {
-  const SshSettingsPage({super.key, this.workspace, this.configHosts});
+  const SshSettingsPage({
+    super.key,
+    this.workspace,
+    this.settings,
+    this.configHosts,
+  });
 
   /// The window's; none under test.
   final Workspace? workspace;
+
+  /// `settings.json`, for remote-wide options (sharing local user skills);
+  /// none under test where not given.
+  final UserSettings? settings;
 
   /// The hosts of `~/.ssh/config`; [defaultRemoteConfigHosts] when not
   /// given.
@@ -116,6 +129,7 @@ class _SshSettingsPageState extends State<SshSettingsPage> {
         workspace,
         SshHosts.instance,
         RemoteHostSettings.instance,
+        ?widget.settings,
       ]),
       builder: (context, _) {
         // Those the app's form edits: not ~/.ssh/config's, nor WSL's.
@@ -168,6 +182,13 @@ class _SshSettingsPageState extends State<SshSettingsPage> {
                       host: host,
                       label: host,
                       details: const [],
+                      core: workspace.sshServers.containsKey(host)
+                          ? null
+                          : RemoteHostSettings.instance.core(host),
+                      onCoreChanged: workspace.sshServers.containsKey(host)
+                          ? null
+                          : (core) =>
+                                RemoteHostSettings.instance.setCore(host, core),
                       onDisconnect: () =>
                           unawaited(_disconnect(workspace, host)),
                     ),
@@ -180,6 +201,32 @@ class _SshSettingsPageState extends State<SshSettingsPage> {
                         onPressed: () => unawaited(openExternal(configFile)),
                       ),
                     ),
+                ],
+              ),
+            if (widget.settings case final settings?)
+              SettingsGroup(
+                title: l10n.remoteShareUserSkillsGroup,
+                children: [
+                  SettingsSwitchRow(
+                    label: l10n.remoteShareUserSkills,
+                    description: l10n.remoteShareUserSkillsDetail,
+                    value: RemoteSkillsSetting.enabled(
+                      settings[RemoteSkillsSetting.settingKey],
+                    ),
+                    onChanged: (on) => unawaited(
+                      settings
+                          .update(
+                            RemoteSkillsSetting.settingKey,
+                            on ? null : RemoteSkillsSetting.off,
+                          )
+                          .catchError((Object error) {
+                            debugPrint(
+                              '${RemoteSkillsSetting.settingKey} not kept: '
+                              '$error',
+                            );
+                          }),
+                    ),
+                  ),
                 ],
               ),
             if ([
@@ -258,24 +305,29 @@ class _SshSettingsPageState extends State<SshSettingsPage> {
       },
       if (server.jump case final jump?)
         l10n.sshSettingsVia(workspace.hostLabel(jump)),
-      l10n.sshSettingsCore(switch (server.core) {
-        SshCore.auto => l10n.sshServerCoreAuto,
-        SshCore.builtin => l10n.generalSettingsClaudeCoreBuiltin,
-        SshCore.cli => l10n.generalSettingsClaudeCoreCli,
-      }),
+      l10n.sshSettingsCore(_coreLabel(l10n, server.core)),
     ];
   }
 }
 
+String _coreLabel(AppLocalizations l10n, SshCore core) => switch (core) {
+  SshCore.auto => l10n.sshServerCoreAuto,
+  SshCore.builtin => l10n.generalSettingsClaudeCoreBuiltin,
+  SshCore.cli => l10n.generalSettingsClaudeCoreCli,
+};
+
 /// A host: its name, what it is and how its connection is; edited
-/// ([onEdit], none for ~/.ssh/config's), connected to or disconnected
-/// from, and removed ([onRemove]).
+/// ([onEdit], none for ~/.ssh/config's), its core picked ([core], for
+/// ~/.ssh/config's), connected to or disconnected from, and removed
+/// ([onRemove]).
 class _HostRow extends StatelessWidget {
   const _HostRow({
     required this.host,
     required this.label,
     required this.details,
     required this.onDisconnect,
+    this.core,
+    this.onCoreChanged,
     this.onEdit,
     this.onRemove,
   });
@@ -284,6 +336,8 @@ class _HostRow extends StatelessWidget {
   final String label;
   final List<String> details;
   final VoidCallback onDisconnect;
+  final SshCore? core;
+  final ValueChanged<SshCore>? onCoreChanged;
   final VoidCallback? onEdit;
   final VoidCallback? onRemove;
 
@@ -312,6 +366,23 @@ class _HostRow extends StatelessWidget {
           description: [status, ...details].join(' · '),
           trailing: SettingsButtons(
             children: [
+              if ((core, onCoreChanged) case (
+                final core?,
+                final onCoreChanged?,
+              ))
+                SettingsDropdown(
+                  current: l10n.sshSettingsCore(_coreLabel(l10n, core)),
+                  semanticLabel:
+                      '$label, ${l10n.sshSettingsCore(_coreLabel(l10n, core))}',
+                  entries: () => [
+                    for (final choice in SshCore.values)
+                      IdeMenuAction(
+                        _coreLabel(l10n, choice),
+                        checked: choice == core,
+                        onSelected: () => onCoreChanged(choice),
+                      ),
+                  ],
+                ),
               if (onEdit case final onEdit?)
                 IdeButton(
                   label: l10n.sshSettingsEdit,

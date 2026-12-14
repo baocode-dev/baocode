@@ -215,7 +215,10 @@ class BrowserWatching extends ChangeNotifier {
     await Future<void>.delayed(after);
     if (ended) return;
     try {
-      step.screenshot = await BrowserTools.screenshot(tab.browser, tab.tabId);
+      step.screenshot = await BrowserTools.captureScreenshot(
+        tab.browser,
+        tab.tabId,
+      );
     } on Object {
       // Between pages: none.
     }
@@ -223,7 +226,7 @@ class BrowserWatching extends ChangeNotifier {
 
   /// What the agent is told: the steps, what went wrong after each, and
   /// pictures of what some led to.
-  Future<List<Object?>> report({required bool finished}) async {
+  Future<List<Object?>> report({required bool finished, String? cwd}) async {
     final records = BrowserRecords.instance;
     final start = started;
     const calls = {'XHR', 'Fetch', 'WebSocket', 'EventSource', 'Document'};
@@ -320,15 +323,33 @@ class BrowserWatching extends ChangeNotifier {
     shot.sort();
     final blocks = <Object?>[claudeSdkText(lines.join('\n'))];
     for (final i in shot.take(3)) {
+      var captured = _steps[i].screenshot!;
+      try {
+        captured = await BrowserTools.saveScreenshot(
+          captured,
+          tabId: tab.tabId,
+          cwd: cwd,
+        );
+      } on Object {
+        // Keep the inline screenshot even if saving fails.
+      }
       blocks
-        ..add(claudeSdkText('After step ${i + 1}:'))
-        ..add(_steps[i].screenshot!);
+        ..add(
+          claudeSdkText(
+            ['After step ${i + 1}:', ?captured.describe()].join('\n'),
+          ),
+        )
+        ..add(captured.block);
     }
     try {
-      final now = await BrowserTools.screenshot(tab.browser, tab.tabId);
+      final now = await BrowserTools.captureAndSave(
+        tab.browser,
+        tab.tabId,
+        cwd: cwd,
+      );
       blocks
-        ..add(claudeSdkText('The page now:'))
-        ..add(now);
+        ..add(claudeSdkText(['The page now:', ?now.describe()].join('\n')))
+        ..add(now.block);
     } on Object {
       // Closed: no page now.
     }
@@ -543,8 +564,8 @@ class WatchedStep {
   final String? role;
   final String? label;
 
-  /// What the page showed after it (an MCP image), if taken.
-  Map<String, Object?>? screenshot;
+  /// What the page showed after it, if taken.
+  BrowserScreenshot? screenshot;
 
   /// The step as the agent reads it.
   String describe() {
@@ -595,6 +616,7 @@ final _watchTool = ClaudeSdkTool(
     },
     'required': ['tabId', 'task'],
   },
+  files: savedBrowserScreenshots,
   run: (input, call) async {
     final browser = BrowserTools._browser();
     final tab = BrowserTab(browser, input['tabId'] as int);
@@ -610,6 +632,6 @@ final _watchTool = ClaudeSdkTool(
       return 'The user is still at it (${watching.steps.length} steps so far): '
           'call browser_watch again with tab ${tab.tabId} to keep waiting.';
     }
-    return watching.report(finished: done);
+    return watching.report(finished: done, cwd: call.cwd);
   },
 );

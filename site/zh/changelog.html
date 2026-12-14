@@ -18,6 +18,11 @@
   <!-- Lucide (ISC), https://lucide.dev -->
   <symbol id="ic-github" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5c.08-1.25-.27-2.48-1-3.5c.28-1.15.28-2.35 0-3.5c0 0-1 0-3 1.5c-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.4 5.4 0 0 0 4 9c0 3.5 3 5.5 6 5.5c-.39.49-.68 1.05-.85 1.65S8.93 17.38 9 18v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></g></symbol>
 </svg>
+<a class="top-banner" href="/zh/sponsor">
+  <span class="top-banner-tag">独家赞助招募</span>
+  <span class="top-banner-text">正在寻找公益中继服务器赞助商 —— 一旦接受将标记独家赞助，并在官网与全端所有位置曝光</span>
+  <span class="top-banner-cta">了解详情 →</span>
+</a>
 <header class="top">
   <a class="brand" href="/zh/"><img src="/icon.png" alt="">BaoCode</a>
   <a href="/zh/download">下载</a>
@@ -30,6 +35,147 @@
 <main class="page changelog">
   <h1>更新日志</h1>
   <p class="subtitle">BaoCode 每个版本的变化。</p>
+
+  <section class="release" id="v2.0.13">
+    <h2 class="plain"><a href="#v2.0.13">2.0.13</a></h2>
+    <p>这一版带来了输入框顶部实时待办进度条、统一规范且切对话不丢状态的顶部面板体系、文件变更「始终接受」设置、CLI 重新打开已保存 SSH 项目，以及多项 Windows、编辑器、Git 与对话稳定性修复。</p>
+    <p>新功能</p>
+    <ul>
+    <li>实时待办与进度卡片：在输入框上方停靠轻量待办进度条（默认折叠），带旋转进度环、步骤完成动效及跳过/失败状态；对话流中最新待办以展开卡片呈现，较早的待办收敛为里程碑。</li>
+    <li>顶部面板统一与切对话记忆：统一输入框顶部两类面板规格（32px 胶囊状态条与 44px 圆角交互卡），切换对话时在内存中保留各面板的展开/折叠态与问答草稿。</li>
+    <li>文件变更与 CLI：文件变更条新增右键菜单与「始终接受」开关；支持通过 CLI 直接重新打开已保存的 SSH 远程项目。</li>
+    <li>Antigravity SSH：SSH 切换账号时展示带图标的脱敏切换分隔线，并同步远程会话的 ~/.gemini OAuth 令牌文件。</li>
+    </ul>
+    <p>改进</p>
+    <ul>
+    <li>对话与模型上游：内核切换提示改版为单色内联胶囊，后台任务续跑回复折叠归并为单条回复；精选上游新增 SubAPIs。</li>
+    </ul>
+    <p>修复</p>
+    <ul>
+    <li>Windows 与编辑器：修复 Win32 修饰键卡住与输入法组合异常，编辑器与对话行高和滚动偏移对齐物理像素，保存文件时保留手动切换的行尾符，并统一 LSP 文本编辑的行尾符。</li>
+    <li>对话、侧边栏与稳定性：修复切换主题时重复行键导致窗口变灰的问题，删除最后一个会话后保留侧边栏项目，引用块复制按钮改为复制原始 Markdown，支持加载系统临时目录中的内联图片，保留 Claude Code 的 [1m] 模型配置与上下文，并修复 BaoLink 历史加载死循环。</li>
+    <li>Git 与远程 SSH：默认关闭 Git 自动拉取以避免弹出意外鉴权提示，选择 Git 仓库时跳过非仓库工作区目录，并收窄 Claude SSH 登录提示范围、按需触发远端 Antigravity 登录。</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.12">
+    <h2 class="plain"><a href="#v2.0.12">2.0.12</a></h2>
+    <p>这一版带来了 VS Code 兼容的多编码文件支持、SSH 窗口拖入本地文件打开本地标签页、<code>~/.ssh/config</code> 主机独立内核选择、Antigravity 模型配额展示、可自定义的对话发送快捷键，以及多项 SSH、Antigravity、Windows 与模型代理稳定性修复。</p>
+    <p>新功能</p>
+    <ul>
+    <li>IDE 与文件：新增 VS Code 兼容的多字符编码文件支持（自动检测、切换编码重新打开与保存）；在 SSH 远程窗口中拖入本地文件时可直接以本地标签页打开。</li>
+    <li>远程 SSH：在「设置 → SSH 服务器」中支持为 <code>~/.ssh/config</code> 里的主机单独指定运行内核（自动 / 内置 / Claude Code CLI）。</li>
+    <li>Antigravity ACP：在上下文面板与设置页展示 <code>/usage</code> 模型配额，持久化账号与模型列表缓存，并支持手动刷新。</li>
+    <li>对话与侧边栏：新增发送快捷键设置（macOS 支持 Cmd+Enter）；侧边栏「最近关注」弹层综合运行中、置顶与最近对话排序展示。</li>
+    </ul>
+    <p>改进</p>
+    <ul>
+    <li>提示词润色：取消润色长度拦截，保持润色结果精炼并明确跟随原消息语言。</li>
+    <li>Antigravity 与模型上游：优先保留辅助模型生成的会话标题，不被自动标题覆盖；精选上游新增 NovAPI。</li>
+    </ul>
+    <p>修复</p>
+    <ul>
+    <li>远程 SSH：启动时延后连接未选中的主机，修复认证顺序、启动 2FA 竞态、重连密码缓存、无效 OTP 重拨与 SOCKS5 套接字报错，隔离远程 SSH 的 Claude Code 模型选择与 CLI 查找，并恢复 Windows SSH 的 PowerShell 探测。</li>
+    <li>Antigravity 与 Windows：禁用 Windows 上 <code>agy</code> 自动更新引发的终端窗口闪烁，修复 ACP 和计划文件打开时 Windows 盘符前多余斜杠的问题，修复无头 Linux 上隔离 <code>gemini-dir</code> 的模型与 <code>/usage</code> 令牌读取，并将 Windows 浏览器桥接端口文件定位改到 <code>LocalAppData</code>。</li>
+    <li>对话与代理：为重复返回相同消息 ID 的上游隔离流式块与回复 ID，并恢复无用户触发的后续回复底部的复制、分支按钮和轮次统计。</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.11">
+    <h2 class="plain"><a href="#v2.0.11">2.0.11</a></h2>
+    <p>这一版带来了手机远程桌面分辨率切换与 Windows 无头虚拟显示器支持、对话消息时间戳与日期分割线、文件树紧凑单目录折叠、搜索结果树形视图、Git 日志多分支筛选、Antigravity ACP 已登录账号展示，以及多项 Windows 与远程 SSH 稳定性修复。</p>
+    <p>新功能</p>
+    <ul>
+    <li>远程桌面与 Windows 虚拟显示器：支持从手机端查看并切换电脑显示器分辨率，新增 Windows 无头/断开远程桌面时的虚拟显示器按需自动开关，并在 Windows 画面中合成 DXGI 硬件鼠标光标。</li>
+    <li>对话与输入：对话消息新增时间戳与日期分割线；输入 <code>@</code> 补全长文件路径时自动加宽候选菜单。</li>
+    <li>IDE 与 Git：文件树支持类似 VS Code 的单子目录紧凑折叠；搜索结果支持树形/列表视图切换；Git 日志支持同时勾选多个分支筛选。</li>
+    <li>设置与手机互联：Antigravity ACP 设置页显示当前已登录的 Google 账号；模型上游页的复制与删除按钮移至顶部页头；手机互联支持关闭 UPnP 端口映射，并可手动配置公网地址或 DDNS。</li>
+    </ul>
+    <p>改进</p>
+    <ul>
+    <li>远程 SSH：降低空闲保活频率、静默后台 2FA 弹窗，并在 Windows 上改用 <code>ssh -D</code> 端口转发，提升长连接稳定性。</li>
+    <li>用量统计：计算缓存命中率时自动排除不上报缓存数据的上游与模型。</li>
+    </ul>
+    <p>修复</p>
+    <ul>
+    <li>Windows：修复退出时远程屏幕模块偶发崩溃的问题，修复系统托盘图标注册与多窗口关闭异常，修复带 <code>#</code> 号路径的文件链接打开与资源管理器定位，修复无头或断开 RDP 后的黑屏问题，并消除本地输入让权的误触发。</li>
+    <li>对话与远程：修复队友后续消息排队时把已完成汇总回复折叠的问题，过滤正文中孤立出现的回复建议标记，修复远程项目跨符号链接匹配历史会话与远程会话分页字节上限传递问题。</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.10">
+    <h2 class="plain"><a href="#v2.0.10">2.0.10</a></h2>
+    <p>这一版带来了端到端加密的远程桌面实时预览与操控、侧边栏「最近关注」面板、Antigravity ACP 全场景升级（原生计划模式、远程 SSH、Bot/群聊、自动记忆、Swarm 与网页搜索来源图标），以及 Gemini 兼容协议、插件扩展槽、终端与远程 SSH 体验的全面增强，并大幅优化了界面流畅度。</p>
+    <p>新功能</p>
+    <ul>
+    <li>手机远程桌面：手机端可端到端加密实时预览电脑画面并远程操控鼠标，支持 Windows 本地操作优先让权与 Linux X11 光标合成。</li>
+    <li>侧边栏「最近关注」：顶部新增铃铛按钮，跨本地与远程主机汇总待审批、待回答、计划待确认、未读回复与最近完成的对话，支持一键全部标为已读并点击跳转。</li>
+    <li>Antigravity ACP 全场景升级：支持原生计划模式（Plan）、远程 SSH 机器直接运行、Bot 与群聊接入、Claude 自动记忆、后台任务与子代理接入活动条、网页搜索结果与来源网站图标展示，以及跨内核无损交接。</li>
+    <li>手机互联升级：对话中排队的 AI 消息与编辑/取消控制实时同步到手机；中继连接消除 3 秒启动延迟并支持故障自愈。</li>
+    <li>模型与 Git：新增 Gemini 兼容协议（支持 <code>/v1beta</code> 接口），支持在设置中自定义 Git 提交信息生成规则，新增定时自动 <code>fetch</code> 检测远端更新与推送被拒时一键先拉后推。</li>
+    <li>对话与编辑器：编辑器新增实时追踪模式（<code>tail -f</code>）；对话新增内核切换分隔标识、会话索引搜索、子对话嵌套折叠、代码块与表格右键切换自动换行，以及输入区上方的插件 UI 扩展槽。</li>
+    <li>终端与远程 SSH：终端支持「选中即复制」、<code>Shift+Insert</code> 粘贴及拖放文件/文件夹自动转义路径；远程连接换用全新主机选择弹窗，并自动将本地技能（skills）映射到远程 SSH 内核；新增 <code>session_rename</code> 工具用于给其他对话改名。</li>
+    </ul>
+    <p>改进</p>
+    <ul>
+    <li>界面流畅度大幅提升：将会话切换、日志监听、压缩归档与 Windows Shell 操作等阻塞 I/O 与布局移出主线程。</li>
+    <li>对话体验打磨：完整预览排队消息并在编辑时保持顺序，复制输入区或历史消息时保留图片与富文本标签，支持取消提示词润色，改进 <code>@</code> 补全目录浏览与远程 <code>~/</code> 解析，折叠步骤前置展示任务首字徽标。</li>
+    <li>远程 SSH 稳定性增强：复用多级跳板主机、改进 OTP 超时与重连体验、过期弹窗自动关闭、会话失联原地重建，并异步清理旧版 <code>baocode-server</code> 构建。</li>
+    <li>平台细节：Linux 窗口支持系统圆角；编辑器控制字符以符号显示不再撑裂行高；终端支持 Unicode 15 字素宽度。</li>
+    </ul>
+    <p>修复</p>
+    <ul>
+    <li>修复切换模型或上下文长度后上下文窗口显示未同步、冷启动 <code>/compact</code> 用量异常，以及列表上方行变化时的布局偏移问题。</li>
+    <li>修复 Antigravity ACP 并发子代理工具调用切分主回复或泄漏到主时间线、Swarm 回放顺序异常，以及前台工具运行期间插话抢跑的问题。</li>
+    <li>修复远程 SSH 大流量通道溢出（新增字节级 ACK 与流控）、历史会话扫描遗漏带标题或代理消息会话，以及 Windows 提示音阻塞主线程和打开设置未关闭模型欢迎弹窗的问题。</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.9">
+    <h2 class="plain"><a href="#v2.0.9">2.0.9</a></h2>
+    <p>这一版 Linux 改由应用自己绘制标题栏，Antigravity 可以向你提问、长时间运行的命令不再被误判为卡住，写在一行里的 <code>&lt;details&gt;</code> 也能折叠了。</p>
+    <p>新功能</p>
+    <ul>
+    <li>Linux：窗口顶部改为应用自己绘制的标题栏，和 Windows 一样；拖动空白处移动窗口，双击按系统设置最大化或最小化。</li>
+    <li>Antigravity：它提出的问题会以问答卡片的形式交给你回答，子代理的提问也一样。</li>
+    <li>Antigravity：它的步骤清单显示为任务列表；对话进行中发送的消息会立即交给它，不再等这一轮结束。</li>
+    </ul>
+    <p>改进</p>
+    <ul>
+    <li>Antigravity：调用 BaoCode 自带的 MCP 工具（浏览器、会话等）时显示返回结果，不再是「(no output)」；通过 <code>call_mcp_tool</code> 调用的 MCP 工具按 MCP 工具显示和审批，不再当作 Bash 命令。</li>
+    <li>写在一行里的 <code>&lt;details&gt;&lt;summary&gt;…&lt;/summary&gt;</code> 也能折叠，整段写在一行、连 <code>&lt;/details&gt;</code> 都在同一行的也可以；长回复分段时不会从这样的折叠块中间切开。</li>
+    </ul>
+    <p>修复</p>
+    <ul>
+    <li>Antigravity：运行很久的命令或 MCP 调用不再被当作卡住而重启；它没有响应停止时，15 秒后直接结束进程，停止按钮仍然有效。</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.8">
+    <h2 class="plain"><a href="#v2.0.8">2.0.8</a></h2>
+    <p>这一版给第一次打开的用户准备了一段演示对话，上游和模型可以拖动排序，删除改为可以撤销，和手机之间传文件不再限制大小。</p>
+    <p>新功能</p>
+    <ul>
+    <li>第一次打开、还没有项目时，自动建好 ~/BaoCode 项目，并播放一段演示对话：网页搜索、子代理、改代码、跑测试、生成图片都在里面，但什么都不会真的执行。Ctrl+P 里的「查看演示对话」可以再看一遍。</li>
+    <li>设置 → 模型里，上游和上游里的模型都可以拖动排序，模型选择器和各处的下拉都跟着这个顺序。</li>
+    <li>删除对话、从列表移除项目、删除工作区不再弹确认框：立即隐藏，左下角 5 秒内可以撤销。</li>
+    <li>和手机之间传文件改成分块传输，不再有 8 MB 的上限。</li>
+    <li>自带内核支持 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE，可以让自动压缩提前触发。</li>
+    </ul>
+    <p>改进</p>
+    <ul>
+    <li>文件改动默认折叠成一行，点开查看 diff；设置 → 外观里可以改回卡片。</li>
+    <li>对话栏默认宽度改为 1040，最窄仍可调到 720。</li>
+    <li>后台任务超过三个时不再默认折叠。</li>
+    <li>没有配置模型时不再自动弹出模型欢迎窗口，改由对话下方的提示条和按钮打开。</li>
+    <li>关掉生图模型后，历史对话里生成的图片照常显示。</li>
+    <li>多文件夹工作区里，提交面板只列出 Git 日志里选中的那个仓库。</li>
+    </ul>
+    <p>修复</p>
+    <ul>
+    <li>Antigravity：会话信息更新时不再覆盖已有的标题。</li>
+    </ul>
+  </section>
 
   <section class="release" id="v2.0.7">
     <h2 class="plain"><a href="#v2.0.7">2.0.7</a></h2>

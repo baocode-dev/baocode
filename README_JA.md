@@ -35,7 +35,7 @@ Electron も DOM のリフローもありません。BaoCode は GPU に直接�
 | 起動 | 約 0.18 秒 | 約 2〜3 秒 | 約 2〜3 秒 |
 | メモリ（ウィンドウ 1 つ、アイドル時） | 約 120 MB | 約 970 MB | 約 1.9 GB |
 | プロセス数（ウィンドウ 1 つ） | 2 | 8 | 13 |
-| ダウンロードサイズ（Windows） | 約 16 MB | 約 244 MB | 約 214 MB |
+| ダウンロードサイズ（Windows） | 約 26 MB | 約 244 MB | 約 214 MB |
 
 ### どのマシンでも、SSH 越しの Claude Code
 
@@ -126,7 +126,7 @@ dart run tool/build_remote_server.dart    # SSH リモートサーバー（Linux
 
 ## フィードバック
 
-Issue と Pull Request を歓迎します。変更を書く前に Issue で相談してください。大きな Pull Request や、事前に相談のない変更の Pull Request は受け付けません。詳しくは [CONTRIBUTING.md](CONTRIBUTING.md) を参照してください。
+[Issue](https://github.com/baocode-dev/baocode/issues) を歓迎します。現在、コード生産の効率が爆発的に高まっているため、私たちが最も必要としているのは皆さまのアイデアや検証結果です。そのため公開 Pull Request は閉鎖しており、外部からのコードコントリビューションは受け付けていません。
 
 ## ライセンス
 

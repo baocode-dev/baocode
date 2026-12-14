@@ -3,6 +3,7 @@
 
 #include <windows.h>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -201,8 +202,13 @@ class Win32Window {
 
   // Moves the content to |rect|: how long that took, in milliseconds — as
   // long as the engine waits, or longer, when it gave up waiting for a frame
-  // of the new size.
-  long long MoveContent(const RECT& rect);
+  // of the new size — and whether another MoveContent re-entered while the
+  // engine pumped tasks waiting for that frame.
+  struct MoveResult {
+    long long waited_ms = 0;
+    bool reentered = false;
+  };
+  MoveResult MoveContent(const RECT& rect);
 
   // ResyncContent in |milliseconds|.
   void ScheduleResync(UINT milliseconds);
@@ -217,6 +223,12 @@ class Win32Window {
   // SizeContent), and how many times ResyncContent tried in vain since.
   bool resync_pending_ = false;
   int resync_attempts_ = 0;
+
+  // Nesting depth and monotonic counter of MoveContent calls, to detect
+  // re-entrant resizes triggered while the engine pumps its task runner
+  // during OnWindowSizeChanged (PollOnce).
+  int content_move_depth_ = 0;
+  uint64_t content_move_gen_ = 0;
 
   // Whether the user is moving or sizing the window: a resync waits for the
   // end.

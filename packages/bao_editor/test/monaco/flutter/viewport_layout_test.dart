@@ -276,6 +276,42 @@ void main() {
     );
   });
 
+  test('control characters and unusual line terminators stay on one row', () {
+    // The paragraph would break at these (a vertical tab, form feed, NEL,
+    // line and paragraph separators), the model does not: like Monaco, they
+    // show as symbols, one code unit each.
+    const text = 'a\x0Bb\x0Cc\u0085d\u2028e\u2029f\x01g\x7Fh\uFEFFi';
+    final plain = layout('x');
+    final geometry = layout(text);
+    final styled = layout(
+      text,
+      styledLines: {
+        1: const [
+          TextSpan(
+            text: 'a\x0Bb\x0Cc\u0085',
+            style: TextStyle(color: Color(0xffff0000)),
+          ),
+          TextSpan(text: 'd\u2028e\u2029f\x01g\x7Fh\uFEFFi'),
+        ],
+      },
+    );
+    addTearDown(() {
+      plain.dispose();
+      geometry.dispose();
+      styled.dispose();
+    });
+    for (final shaped in [geometry, styled]) {
+      expect(shaped.rows.single.height, plain.rows.single.height);
+      expect(shaped.contentHeight, plain.contentHeight);
+      final y = shaped.caretRect(0).top;
+      for (var offset = 1; offset <= text.length; offset++) {
+        final caret = shaped.caretRect(offset);
+        expect(caret.top, y);
+        expect(caret.left, greaterThan(shaped.caretRect(offset - 1).left));
+      }
+    }
+  });
+
   test('text scaling changes measured advances, heights and wrapping', () {
     final plain = layout('WW WW WW', viewport: const Size(80, 180), wrap: true);
     final scaled = layout(
@@ -836,6 +872,34 @@ void main() {
       addTearDown(zoned.dispose);
       expect(zoned.zoneTop(0), h);
       expect(zoned.lineTop(4), 2 * h);
+    });
+  });
+
+  group('device pixel snapping', () {
+    test('snaps line height and every line top onto whole device pixels', () {
+      for (final dpr in [0.9, 1.125, 1.25, 1.5]) {
+        final snapped = ViewportLayout(
+          snapshot: DocumentSnapshot(
+            List.generate(40, (i) => 'line $i').join('\n'),
+          ),
+          style: const TextStyle(fontSize: 12, height: 1.4),
+          viewportSize: const Size(300, 400),
+          devicePixelRatio: dpr,
+        );
+        addTearDown(snapped.dispose);
+        final physicalLine = snapped.lineHeight * dpr;
+        expect(physicalLine, closeTo(physicalLine.roundToDouble(), 1e-6));
+        for (var line = 1; line <= 40; line++) {
+          final physicalTop = snapped.lineTop(line) * dpr;
+          expect(physicalTop, closeTo(physicalTop.roundToDouble(), 1e-5));
+        }
+      }
+    });
+
+    test('snapToDevicePixel rounds to nearest physical pixel when active', () {
+      expect(snapToDevicePixel(10.4, 0.9) * 0.9, closeTo(9, 1e-9));
+      expect(snapToDevicePixel(10.4, null), 10.4);
+      expect(snapToDevicePixel(10.4, 0), 10.4);
     });
   });
 }

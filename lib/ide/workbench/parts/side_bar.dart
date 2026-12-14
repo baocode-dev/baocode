@@ -112,6 +112,7 @@ class SideBarPart extends StatelessWidget {
         key: search.viewKey,
         session: search.session,
         root: workspace.root,
+        roots: workspace.roots,
         // The workspace's own: replacing writes into its documents.
         replaceBackend: workspace,
         onOpen: (path, range, {required focusEditor}) => editors.open(
@@ -176,15 +177,6 @@ class SideBarPart extends StatelessWidget {
           hunks: scm.hunks,
           changelists: scm.changelists,
           onShowDiff: (files, index) => scm.session.log.showDiff(files, index),
-          onOpenAt: (path, line) {
-            scm.leaveGitLog();
-            return editors.open(
-              path,
-              line: line,
-              center: true,
-              focusEditor: true,
-            );
-          },
         ),
       ),
       IdeSideView.debug => switch (debugView.service) {

@@ -332,6 +332,17 @@ void main() {
       expect(await zip.readText('A/B.TXT', ignoreCase: true), 'hello');
       expect(await zip.readText('missing'), isNull);
     });
+
+    test('inflates large deflated entries (>= 64 KiB) via isolate', () async {
+      final large = utf8.encode('0123456789abcdef' * 5000); // 80 KiB
+      final zipBytes = buildZip({'big.txt': large}, deflate: true);
+      final zip = await ZipReader.fromBytes(zipBytes);
+      final entry = zip.entry('big.txt')!;
+      expect(entry.method, 8);
+      expect(entry.size, large.length);
+      expect(await zip.read(entry), large);
+      expect(await zip.read(entry, maxBytes: 32), large.sublist(0, 32));
+    });
   });
 
   group('engine versions (upstream extensionValidator.test.ts)', () {

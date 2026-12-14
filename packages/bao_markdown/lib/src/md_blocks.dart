@@ -55,6 +55,7 @@ class MdLineInfo {
     required this.contentEnd,
     this.language,
     this.setext = false,
+    this.comment = false,
   });
 
   final MdLineKind kind;
@@ -85,6 +86,9 @@ class MdLineInfo {
 
   /// A heading made by the line under it.
   final bool setext;
+
+  /// An HTML block that is a comment (`<!-- … -->`).
+  final bool comment;
 
   bool get isFence =>
       kind == MdLineKind.fenceOpen ||
@@ -132,7 +136,8 @@ class MdLineInfo {
       other.contentStart == contentStart &&
       other.contentEnd == contentEnd &&
       other.language == language &&
-      other.setext == setext;
+      other.setext == setext &&
+      other.comment == comment;
 
   @override
   int get hashCode => Object.hash(
@@ -149,6 +154,7 @@ class MdLineInfo {
     contentEnd,
     language,
     setext,
+    comment,
   );
 
   @override
@@ -348,14 +354,19 @@ class MdBlocks {
   (MdLineInfo, _State) _parse(int index, _State state) {
     final text = _lines.content(index);
     final length = text.length;
-    MdLineInfo whole(MdLineKind kind, {String? language, int level = 0}) =>
-        MdLineInfo(
-          kind,
-          contentStart: 0,
-          contentEnd: length,
-          language: language,
-          level: level,
-        );
+    MdLineInfo whole(
+      MdLineKind kind, {
+      String? language,
+      int level = 0,
+      bool comment = false,
+    }) => MdLineInfo(
+      kind,
+      contentStart: 0,
+      contentEnd: length,
+      language: language,
+      level: level,
+      comment: comment,
+    );
     if (plain) return (whole(MdLineKind.paragraph), _State.empty);
     final lists = state.lists;
 
@@ -399,7 +410,10 @@ class MdBlocks {
           _State(lists: lists),
         );
       }
-      return (whole(MdLineKind.html), ended ? _State(lists: lists) : state);
+      return (
+        whole(MdLineKind.html, comment: state.html == 2),
+        ended ? _State(lists: lists) : state,
+      );
     }
 
     // Quotes, then what is quoted.
@@ -521,7 +535,7 @@ class MdBlocks {
           _ => false,
         };
         return (
-          whole(MdLineKind.html),
+          whole(MdLineKind.html, comment: html == 2),
           ended ? _State(lists: lists) : _State(html: html, lists: lists),
         );
       }

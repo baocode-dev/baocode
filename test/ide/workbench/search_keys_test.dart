@@ -355,4 +355,45 @@ void main() {
     expect(copied, [inRoot('lib/a.dart')]);
     debugDefaultTargetPlatformOverride = null;
   });
+
+  testWidgets('tree view keyboard navigation: folder focus, expand/collapse, '
+      'parent jump, and Delete', (tester) async {
+    final state = await pumpSearch(tester);
+    await press(tester, LogicalKeyboardKey.keyF, control: true, shift: true);
+    await type(tester, 'Search', 'foo');
+
+    expect(state.keyContext('inTreeView'), isFalse);
+    await tester.tap(find.byTooltip('View as Tree'));
+    await tester.pumpAndSettle();
+    expect(state.keyContext('inTreeView'), isTrue);
+
+    // Ctrl+Down focuses the first row: folder `lib`.
+    await press(tester, LogicalKeyboardKey.arrowDown, control: true);
+    expect(state.keyContext('folderMatchFocus'), isTrue);
+    expect(state.keyContext('fileMatchOrFolderMatchFocus'), isTrue);
+    expect(state.keyContext('fileMatchFocus'), isFalse);
+    expect(state.keyContext('treeElementCanCollapse'), isTrue);
+
+    // Left collapses the folder; Right expands it; Right again focuses `a.dart`.
+    await press(tester, LogicalKeyboardKey.arrowLeft);
+    expect(label('a.dart'), findsNothing);
+    expect(state.keyContext('treeElementCanExpand'), isTrue);
+    await press(tester, LogicalKeyboardKey.arrowRight);
+    expect(label('a.dart'), findsOneWidget);
+    await press(tester, LogicalKeyboardKey.arrowRight);
+    expect(state.keyContext('fileMatchFocus'), isTrue);
+
+    // Left collapses `a.dart`; Left again jumps to parent folder `lib`.
+    await press(tester, LogicalKeyboardKey.arrowLeft);
+    expect(find.text('foo one'), findsNothing);
+    expect(state.keyContext('treeElementHasParent'), isTrue);
+    await press(tester, LogicalKeyboardKey.arrowLeft);
+    expect(state.keyContext('folderMatchFocus'), isTrue);
+
+    // Delete on the folder dismisses all files under it.
+    await press(tester, LogicalKeyboardKey.delete);
+    expect(label('a.dart'), findsNothing);
+    expect(label('b.dart'), findsNothing);
+    expect(state.keyContext('hasSearchResult'), isFalse);
+  });
 }

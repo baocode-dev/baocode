@@ -209,4 +209,25 @@ void main() {
     File(p.join(remote, 'VERSION')).writeAsStringSync('1.0.0.1-other\n');
     expect(DownloadedServerBinaries.at(remote, cacheDir: cache), isNull);
   });
+
+  test('readGzipped returns verified gzip bytes without decoding', () async {
+    installer();
+    final binaries = found()! as DownloadedServerBinaries;
+    final gz = await binaries.readGzipped('linux-x64');
+    expect(gz, isNotNull);
+    expect(gzip.decode(gz!), build);
+    expect(requested, hasLength(1));
+
+    // Subsequent read uses the cached .gz and decodes asynchronously.
+    expect(await binaries.read('linux-x64'), build);
+    expect(requested, hasLength(1));
+
+    // matchesAsync rejects wrong length and wrong digest.
+    final download = binaries.downloads['linux-x64']!;
+    expect(await download.matchesAsync(gz), isTrue);
+    expect(await download.matchesAsync([...gz, 0]), isFalse);
+    final tampered = List<int>.from(gz);
+    tampered[0] ^= 0xff;
+    expect(await download.matchesAsync(tampered), isFalse);
+  });
 }

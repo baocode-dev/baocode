@@ -252,7 +252,7 @@ class TerminalRenderer {
     final store = _store;
     store.add(
       source.onRender((e) {
-        markRowsDirty(e.start, e.end);
+        markRowsDirty(e.start, e.end >= _rows - 1 ? _rows : e.end);
       }),
     );
     store.add(source.onScroll((_) => _refreshAll()));
@@ -374,6 +374,28 @@ class TerminalRenderer {
     _requestPaint();
   }
 
+  double _scrollPixelOffset = 0;
+
+  /// Sub-line vertical scroll offset within the top viewport row, in logical
+  /// pixels (`[0, cellHeight)`). Ignored on the alternate screen.
+  double get scrollPixelOffset => _scrollPixelOffset;
+  set scrollPixelOffset(double value) {
+    final next = value > 0 && !source.isAlternateBuffer ? value : 0.0;
+    if (next == _scrollPixelOffset) return;
+    _scrollPixelOffset = next;
+    _requestPaint();
+  }
+
+  /// Device-pixel-snapped [scrollPixelOffset] actually painted this frame.
+  double get effectiveScrollPixelOffset =>
+      _snappedScrollPixelOffset(dimensions);
+
+  double _snappedScrollPixelOffset(TerminalRenderDimensions dims) {
+    if (_scrollPixelOffset <= 0 || source.isAlternateBuffer) return 0;
+    final dpr = dims.devicePixelRatio;
+    return (_scrollPixelOffset * dpr).roundToDouble() / dpr;
+  }
+
   /// Shows the cursor and restarts its blinking, as on input (upstream
   /// `handleCursorMove`, and the mouse down that restarts it).
   void restartCursorBlink() => _cursorBlink?.restartBlinkAnimation();
@@ -462,14 +484,16 @@ class TerminalRenderer {
 
   void _resize(int cols, int rows) {
     // Pictures in use are in the cache, which disposes of them.
+    // Keep one extra slot below the viewport for sub-line smooth scrolling.
+    final slots = rows + 1;
     _cols = cols;
     _rows = rows;
-    _models = List<_RowModel?>.filled(rows, null);
-    _pictures = List<_RowPictures?>.filled(rows, null);
-    _dirty = Uint8List(rows)..fillRange(0, rows, 1);
+    _models = List<_RowModel?>.filled(slots, null);
+    _pictures = List<_RowPictures?>.filled(slots, null);
+    _dirty = Uint8List(slots)..fillRange(0, slots, 1);
     _rowHasBlink
       ..clear()
-      ..addAll(List<bool>.filled(rows, false));
+      ..addAll(List<bool>.filled(slots, false));
     _rowHasBlinkCount = 0;
   }
 
@@ -478,8 +502,9 @@ class TerminalRenderer {
       pictures.dispose();
     }
     _cache.clear();
-    _pictures = List<_RowPictures?>.filled(_rows, null);
-    _models = List<_RowModel?>.filled(_rows, null);
+    final slots = _rows > 0 ? _rows + 1 : 0;
+    _pictures = List<_RowPictures?>.filled(slots, null);
+    _models = List<_RowModel?>.filled(slots, null);
     _dirty.fillRange(0, _dirty.length, 1);
   }
 
@@ -985,7 +1010,9 @@ class TerminalRenderer {
 
       // Override colors for cursor cell
       if (cursorBlock) {
-        if (x == _cursorX) lastCursorX = _cursorX + width - 1;
+        if (x == _cursorX) {
+          lastCursorX = _cursorX + (width == 0 ? 1 : width) - 1;
+        }
         if (x >= _cursorX && x <= lastCursorX) {
           _resultFg =
               Attributes.cmRgb |
@@ -1023,7 +1050,7 @@ class TerminalRenderer {
         if ((fg & FgFlags.bold) != 0) flags |= _fBold;
         if ((bg & BgFlags.italic) != 0) flags |= _fItalic;
         if (isCombined) {
-          flags |= _fCombined | _fGlyph;
+          flags |= _fCombined;
           codeOut = strings.length;
           strings.add(cell.combinedData);
         } else {
@@ -1208,7 +1235,9 @@ class TerminalRenderer {
     for (var x = 0; x < cols; x++) {
       final flags = data[x * _stride + _iFlags];
       if (flags & _fGlyph != 0) lastGlyph = x;
-      if (flags & (_fCustom | _fRescale | _fDecorations) != 0) others = true;
+      if (flags & (_fCustom | _fRescale | _fCombined | _fDecorations) != 0) {
+        others = true;
+      }
     }
     if (lastGlyph < 0 && !others) return null;
     final recorder = ui.PictureRecorder();
@@ -1260,12 +1289,9 @@ class TerminalRenderer {
         final italic = variant & _fItalic != 0;
         final argb = data[base + _iFg];
         final code = data[base + _iCode];
-        final combined = flags & _fCombined != 0;
         final spacing =
             width * cellWidth -
-            (combined
-                ? metrics.width(model.strings[code], bold: bold, italic: italic)
-                : metrics.widthOfCodePoint(code, bold: bold, italic: italic));
+            metrics.widthOfCodePoint(code, bold: bold, italic: italic);
         if (text.isNotEmpty &&
             (spacing != runSpacing ||
                 runHasGlyph && (argb != runArgb || variant != runVariant) ||
@@ -1278,11 +1304,7 @@ class TerminalRenderer {
         }
         runSpacing = spacing;
         runHasGlyph = true;
-        if (combined) {
-          text.write(model.strings[code]);
-        } else {
-          text.writeCharCode(code);
-        }
+        text.writeCharCode(code);
       } else {
         // A space holds the cell: in the run's style when its advance fits.
         final spacing =
@@ -1334,7 +1356,9 @@ class TerminalRenderer {
     for (var x = 0; x < cols; x++) {
       final base = x * _stride;
       final flags = data[base + _iFlags];
-      if (flags & (_fCustom | _fRescale | _fDecorations) == 0) continue;
+      if (flags & (_fCustom | _fRescale | _fCombined | _fDecorations) == 0) {
+        continue;
+      }
       final width = data[base + _iWidth];
       final argb = data[base + _iFg];
       if (flags & _fCustom != 0) {
@@ -1353,6 +1377,16 @@ class TerminalRenderer {
               : null,
         );
       }
+      if (flags & _fCombined != 0) {
+        _drawCombined(
+          canvas,
+          x,
+          model.strings[data[base + _iCode]],
+          flags,
+          argb,
+          dims,
+        );
+      }
       if (flags & _fRescale != 0) {
         _drawRescaled(canvas, x, data[base + _iCode], flags, argb, dims);
       }
@@ -1368,6 +1402,33 @@ class TerminalRenderer {
         );
       }
     }
+  }
+
+  /// A combined grapheme cell (ZWJ emoji, VS16 emoji, flags, combining marks)
+  /// drawn at its cell's origin with zero letter spacing, so multi-codepoint
+  /// clusters neither break shaping nor multiply letter spacing across the row.
+  void _drawCombined(
+    ui.Canvas canvas,
+    int x,
+    String text,
+    int flags,
+    int argb,
+    TerminalRenderDimensions dims,
+  ) {
+    final metrics = this.metrics;
+    final builder = ui.ParagraphBuilder(metrics.paragraphStyle)
+      ..pushStyle(_style(argb, flags & (_fBold | _fItalic), 0))
+      ..addText(text);
+    final paragraph = builder.build()
+      ..layout(const ui.ParagraphConstraints(width: double.infinity));
+    canvas.drawParagraph(
+      paragraph,
+      ui.Offset(
+        x * dims.cellWidth + dims.charLeft,
+        dims.charTop + dims.charHeight - metrics.charHeight,
+      ),
+    );
+    paragraph.dispose();
   }
 
   /// A one cell glyph wider than a cell and a half, squeezed to the cell
@@ -1600,7 +1661,11 @@ class TerminalRenderer {
     _rescaleOverlappingGlyphs = options.rescaleOverlappingGlyphs;
     final decorations = source.decorationService;
     _hasDecorations = decorations != null && decorations.decorations.isNotEmpty;
-    for (var y = math.max(firstVisible, 0); y <= lastVisible && y < rows; y++) {
+    for (
+      var y = math.max(firstVisible, 0);
+      y <= lastVisible && y < _models.length;
+      y++
+    ) {
       if (_dirty[y] == 0) continue;
       _dirty[y] = 0;
       final previous = _models[y];
@@ -1631,17 +1696,31 @@ class TerminalRenderer {
     final cellHeight = dims.cellHeight;
     final clip = canvas.getLocalClipBounds();
     final rows = source.rows;
-    final first = ((clip.top - origin.dy) / cellHeight).floor();
-    final last = ((clip.bottom - origin.dy) / cellHeight).ceil() - 1;
+    final subOffset = _snappedScrollPixelOffset(dims);
+    final gridTop = origin.dy;
+    final gridBottom = origin.dy + rows * cellHeight;
+    final paintOriginY = gridTop - subOffset;
+    final visibleTop = subOffset > 0 ? math.max(clip.top, gridTop) : clip.top;
+    final visibleBottom = subOffset > 0
+        ? math.min(clip.bottom, gridBottom)
+        : clip.bottom;
+    final first = ((visibleTop - paintOriginY) / cellHeight).floor();
+    final last = ((visibleBottom - paintOriginY) / cellHeight).ceil() - 1;
+    final maxRow = subOffset > 0 ? rows : rows - 1;
     final firstVisible = math.max(first, 0);
-    final lastVisible = math.min(last, rows - 1);
+    final lastVisible = math.min(last, maxRow);
     _debugModelRows?.clear();
     _debugPictureRows?.clear();
     _update(firstVisible, lastVisible);
     debugPaints++;
 
     canvas.save();
-    canvas.translate(origin.dx, origin.dy);
+    if (subOffset > 0) {
+      canvas.clipRect(
+        ui.Rect.fromLTRB(clip.left, gridTop, clip.right, gridBottom),
+      );
+    }
+    canvas.translate(origin.dx, paintOriginY);
     for (var y = firstVisible; y <= lastVisible && y < _pictures.length; y++) {
       final picture = _pictures[y]?.background;
       if (picture == null) continue;
@@ -1658,8 +1737,8 @@ class TerminalRenderer {
       canvas.drawPicture(picture);
       canvas.restore();
     }
-    _paintCursor(canvas, dims);
-    _paintLinkUnderline(canvas, dims);
+    _paintCursor(canvas, dims, subOffset: subOffset);
+    _paintLinkUnderline(canvas, dims, subOffset: subOffset);
     canvas.restore();
   }
 
@@ -1668,12 +1747,16 @@ class TerminalRenderer {
   ui.Rect? get cursorRect {
     final buffer = source.buffer;
     final y = buffer.ybase + buffer.y - buffer.ydisp;
-    if (y < 0 || y >= source.rows) return null;
     final dims = dimensions;
+    final subOffset = _snappedScrollPixelOffset(dims);
+    final top = y * dims.cellHeight - subOffset;
+    if (top + dims.cellHeight <= 0 || top >= source.rows * dims.cellHeight) {
+      return null;
+    }
     final x = math.min(buffer.x, source.cols - 1);
     return ui.Rect.fromLTWH(
       x * dims.cellWidth,
-      y * dims.cellHeight,
+      top,
       dims.cellWidth,
       dims.cellHeight,
     );
@@ -1681,15 +1764,21 @@ class TerminalRenderer {
 
   /// Upstream RectangleRenderer's `updateCursor`: the cursor styles other
   /// than the block, which the row models draw.
-  void _paintCursor(ui.Canvas canvas, TerminalRenderDimensions dims) {
+  void _paintCursor(
+    ui.Canvas canvas,
+    TerminalRenderDimensions dims, {
+    double subOffset = 0,
+  }) {
     if (!_cursorVisible) return;
     final style = _cursorStyleNow;
     if (style == null || style == 'block' || style == 'none') return;
     final buffer = source.buffer;
     final y = _cursorRow - buffer.ydisp;
-    if (y < 0 || y >= source.rows) return;
+    final maxRow = subOffset > 0 ? source.rows : source.rows - 1;
+    if (y < 0 || y > maxRow) return;
     final line = buffer.lines.get(_cursorRow);
-    final width = line?.getWidth(_cursorX) ?? 1;
+    final rawWidth = line?.getWidth(_cursorX) ?? 1;
+    final width = rawWidth == 0 ? 1 : rawWidth;
     final cellWidth = dims.cellWidth;
     final cellHeight = dims.cellHeight;
     final left = _cursorX * cellWidth;
@@ -1730,7 +1819,11 @@ class TerminalRenderer {
   }
 
   /// Upstream LinkRenderLayer: a line at the bottom of the link's cells.
-  void _paintLinkUnderline(ui.Canvas canvas, TerminalRenderDimensions dims) {
+  void _paintLinkUnderline(
+    ui.Canvas canvas,
+    TerminalRenderDimensions dims, {
+    double subOffset = 0,
+  }) {
     final e = _linkUnderline;
     if (e == null) return;
     final int argb;
@@ -1743,8 +1836,9 @@ class TerminalRenderer {
     }
     final paint = _paint..color = ui.Color(argb);
     final dpr = dims.devicePixelRatio;
+    final maxRow = subOffset > 0 ? source.rows : source.rows - 1;
     void fill(int x, int y, int width) {
-      if (y < 0 || y >= source.rows || width <= 0) return;
+      if (y < 0 || y > maxRow || width <= 0) return;
       final top = ((y + 1) * dims.deviceCellHeight - dpr - 1) / dpr;
       canvas.drawRect(
         ui.Rect.fromLTWH(x * dims.cellWidth, top, width * dims.cellWidth, 1),
@@ -1831,7 +1925,7 @@ class TerminalRenderer {
       if (width == 0) continue;
       final flags = model.data[base + _iFlags];
       text.write(
-        flags & (_fGlyph | _fCustom | _fRescale) != 0
+        flags & (_fGlyph | _fCustom | _fRescale | _fCombined) != 0
             ? _charsOf(model, base)
             : ' ',
       );

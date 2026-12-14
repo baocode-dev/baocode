@@ -866,6 +866,14 @@
   "@agentImageUntitled": {
     "description": "The title of an agent first asked something with images alone, none from a file (pasted)."
   },
+  "welcomeDemoTitle": "Demo: a rate limiter, compared and rewritten",
+  "@welcomeDemoTitle": {
+    "description": "The title of the demo conversation a new user first sees: nothing in it ran; what they send starts a conversation of their own."
+  },
+  "welcomeDemoNoModel": "This is a demo. To start a real conversation, set up a model of your own.",
+  "@welcomeDemoNoModel": {
+    "description": "Above the composer of the demo conversation, beside the Set Up a Model button, while no model is set up."
+  },
   "chatTitleSummarize": "Summarize into a new title",
   "@chatTitleSummarize": {
     "description": "In the list under a chat's title being renamed: has a model title the conversation from what the user asked."
@@ -977,6 +985,18 @@
   "sidebarAgents": "Agents",
   "sidebarCollapseAll": "Collapse All",
   "sidebarExpandAll": "Expand All",
+  "sidebarAttentionTitle": "Recent attention",
+  "@sidebarAttentionTitle": {
+    "description": "Tooltip and header for the sidebar megaphone popover showing conversations needing attention or recently completed."
+  },
+  "sidebarAttentionNeedsYou": "Needs attention",
+  "sidebarAttentionRecentCompleted": "Recently completed",
+  "sidebarAttentionMarkAllRead": "Mark all read",
+  "sidebarAttentionEmpty": "No conversations need attention",
+  "sidebarAttentionApproval": "Needs approval",
+  "sidebarAttentionQuestion": "Needs answer",
+  "sidebarAttentionPlan": "Plan ready",
+  "sidebarAttentionNewReply": "New reply",
   "sidebarNoMatchingAgents": "No matching agents",
   "sidebarNoAgentsYet": "No agents yet",
   "sidebarHideArchived": "Hide archived",
@@ -1103,13 +1123,13 @@
   "@forkUnavailable": {
     "description": "Shown when /fork is sent in a conversation that cannot be copied (nothing sent yet, or its kernel cannot fork)."
   },
-  "sidebarFoldAsides": "Hide /btw Conversations",
+  "sidebarFoldAsides": "Hide Sub-conversations",
   "@sidebarFoldAsides": {
-    "description": "The arrow on a sidebar row with conversations asked beside it (/btw) listed under it: no longer lists them."
+    "description": "The arrow on a sidebar row with sub-conversations listed under it: no longer lists them."
   },
-  "sidebarUnfoldAsides": "{count, plural, =1{Show its /btw conversation} other{Show its {count} /btw conversations}}",
+  "sidebarUnfoldAsides": "{count, plural, =1{Show its sub-conversation} other{Show its {count} sub-conversations}}",
   "@sidebarUnfoldAsides": {
-    "description": "The arrow, or the tag, on a sidebar row whose conversations asked beside it (/btw) are hidden: lists them under it again.",
+    "description": "The arrow, or the tag, on a sidebar row whose sub-conversations are hidden: lists them under it again.",
     "placeholders": {
       "count": {
         "type": "int"
@@ -1389,6 +1409,12 @@
   "toolSearched": "Searched",
   "toolEditing": "Editing",
   "toolEdited": "Edited",
+  "toolEditFailed": "Edit failed",
+  "toolEditDenied": "Edit denied",
+  "toolWriting": "Writing",
+  "toolWrote": "Wrote",
+  "toolWriteFailed": "Write failed",
+  "toolWriteDenied": "Write denied",
   "toolRunning": "Running",
   "toolRan": "Ran",
   "toolFetching": "Fetching",
@@ -1408,6 +1434,8 @@
     }
   },
   "todoAllDone": "All done",
+  "todoBoardExpand": "Show the plan",
+  "todoBoardCollapse": "Hide the plan",
   "todoNone": "List empty",
   "todoAdded": "Added todo",
   "todoStarted": "Started todo",
@@ -1437,6 +1465,47 @@
   "imageCopyPrompt": "Copy prompt",
   "toolProposingGoal": "Proposing a goal",
   "toolProposedGoal": "Proposed a goal",
+  "toolReadingOutput": "Reading output",
+  "toolReadOutput": "Read output",
+  "toolStopping": "Stopping",
+  "toolStopped": "Stopped",
+  "toolListingTasks": "Listing background tasks",
+  "toolListedTasks": "Listed background tasks",
+  "toolSendingTaskInput": "Sending input to task",
+  "toolSentTaskInput": "Sent input to task",
+  "toolManagingTask": "Managing task",
+  "toolManagedTask": "Managed task",
+  "toolSchedulingCron": "Scheduling cron",
+  "toolScheduledCron": "Scheduled cron",
+  "toolSettingTimer": "Setting timer",
+  "toolSetTimer": "Set timer",
+  "toolScheduling": "Scheduling",
+  "toolScheduled": "Scheduled",
+  "toolScheduleDaemon": "daemon",
+  "toolListingSubagents": "Listing subagents",
+  "toolListedSubagents": "Listed subagents",
+  "toolStoppingSubagent": "Stopping subagent",
+  "toolStoppedSubagent": "Stopped subagent",
+  "toolStoppingAllSubagents": "Stopping all subagents",
+  "toolStoppedAllSubagents": "Stopped all subagents",
+  "toolManagingSubagents": "Managing subagents",
+  "toolManagedSubagents": "Managed subagents",
+  "toolSubagentCount": "{count} subagents",
+  "@toolSubagentCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "toolDefiningSubagent": "Defining subagent",
+  "toolDefinedSubagent": "Defined subagent",
+  "toolReadingMcpResource": "Reading MCP resource",
+  "toolReadMcpResource": "Read MCP resource",
+  "toolListingMcpResources": "Listing MCP resources",
+  "toolListedMcpResources": "Listed MCP resources",
+  "toolAccessingMcpResource": "Accessing MCP resource",
+  "toolAccessedMcpResource": "Accessed MCP resource",
   "goalAdopt": "Set as goal",
   "@goalAdopt": {
     "description": "Button on a goal the agent proposed: sets it as the session's goal."
@@ -1613,6 +1682,10 @@
   "@turnCopy": {
     "description": "Hint of the button at the end of a finished turn that copies its answer."
   },
+  "turnCopyAsImage": "Copy as Image",
+  "@turnCopyAsImage": {
+    "description": "Context menu item on the copy reply button that copies the rendered markdown reply as an image."
+  },
   "turnFork": "Fork from here",
   "turnRetry": "Run this turn again",
   "@turnFork": {
@@ -1651,6 +1724,7 @@
   "turnSpeedHint": "Average output speed",
   "turnOutputTokensHint": "Written so far this turn",
   "turnSpeedLiveHint": "Output speed, sampled over the last 2 seconds",
+  "turnSpeedEstimatedHint": "Estimated output speed",
   "turnDurationHint": "Time this turn took",
   "turnCostHint": "Cost of this turn",
   "turnWorked": "Worked for {duration}",
@@ -1745,6 +1819,39 @@
   "@noticeCompactedTokens": {"placeholders": {"tokens": {"type": "String"}}},
   "noticeCompactedFromTo": "{before} → {after} tokens",
   "@noticeCompactedFromTo": {"placeholders": {"before": {"type": "String"}, "after": {"type": "String"}}},
+  "noticeKernelSwitch": "Context moved losslessly from {from} to {to}",
+  "@noticeKernelSwitch": {
+    "description": "Shown on the inline pill when a conversation switches between kernels (e.g. Claude Code to Antigravity ACP or back).",
+    "placeholders": {
+      "from": {
+        "type": "String"
+      },
+      "to": {
+        "type": "String"
+      }
+    }
+  },
+  "noticeAccountSwitch": "{target} account switched to {account}",
+  "@noticeAccountSwitch": {
+    "description": "Shown on the inline divider when a runtime switches accounts mid-conversation (e.g. remote SSH Antigravity account switch), with a masked email.",
+    "placeholders": {
+      "target": {
+        "type": "String"
+      },
+      "account": {
+        "type": "String"
+      }
+    }
+  },
+  "noticeAccountSwitchUnknown": "{target} account switched",
+  "@noticeAccountSwitchUnknown": {
+    "description": "Shown on the inline divider when a runtime switches accounts mid-conversation without a known email.",
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
   "activityPlanning": "Planning next move",
   "activityMusings": "Pondering\nNoodling\nPercolating\nCogitating\nSimmering\nMarinating\nTinkering\nGrokking\nMulling it over\nConnecting the dots\nChasing a hunch\nBrewing a plan\nHatching a plan\nWeighing the options\nUntangling threads\nHerding tokens\nSummoning context\nAsking the rubber duck\nReading the tea leaves\nSketching on a napkin\nDoodling in the margins\nSquinting at the diff\nCounting parentheses\nBefriending the compiler\nNegotiating with types\nWrangling edge cases\nTracing the stack\nFlipping through the docs\nSpelunking the codebase\nLining up the ducks\nShaking the magic 8-ball\nWarming up the neurons\nFolding thoughts\nBinding the monad\nAsking the oracle\nStirring the pot\nPolishing the plan",
   "@activityMusings": {
@@ -1924,6 +2031,10 @@
   },
   "stripUndoAll": "Undo all",
   "stripKeepAll": "Keep all",
+  "stripAlwaysAccept": "Always accept",
+  "@stripAlwaysAccept": {
+    "description": "Context menu item on the changed files header and the IDE agent edits menu: keeps all current changes and enables automatic acceptance for future agent edits."
+  },
   "stripKeep": "Keep",
   "stripUndo": "Undo",
   "agentKeepFile": "Keep file",
@@ -1967,6 +2078,7 @@
     }
   },
   "usageReservedForCompaction": "Reserved for compaction",
+  "usageCompactContext": "Compact context",
   "usagePromptCache": "Prompt cache",
   "usageCacheLast": "Last request: {read} read · {written} written · {uncached} uncached",
   "@usageCacheLast": {
@@ -2727,6 +2839,17 @@
       }
     }
   },
+  "revealInFileManagerFailed": "Unable to show '{name}' in {manager}.",
+  "@revealInFileManagerFailed": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "manager": {
+        "type": "String"
+      }
+    }
+  },
   "placeholderTryAgain": "Try Again",
   "fileErrorConflict": "The file changed on disk. Reopen it before saving: {path}",
   "@fileErrorConflict": {
@@ -2785,6 +2908,10 @@
   "themeAuto": "Auto",
   "themeFollowSystem": "Follow system",
   "themeSelectPlaceholder": "Select Color Theme",
+  "themeObsidianIndigo": "Obsidian Indigo (Alpha)",
+  "@themeObsidianIndigo": {
+    "description": "Display name of the built-in Obsidian Indigo dark theme."
+  },
   "dateNow": "now",
   "@dateNow": {
     "description": "A time within half a minute of now."
@@ -3610,6 +3737,13 @@
       }
     }
   },
+  "langSourceReadFailed": "Cannot read library source '{name}'.",
+  "@langSourceReadFailed": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
+  "langSourceUnavailable": "No source or decompiled content is available.",
   "langNavigationUnavailable": "No language server is available for code navigation in this file.",
   "langNavigationInstall": "Install the '{id}' language server to enable code navigation in this file.",
   "@langNavigationInstall": {
@@ -3721,6 +3855,7 @@
   "termKillOtherTerminals": "Kill Other Terminals",
   "termKillAllTerminals": "Kill All Terminals",
   "termStopAllTasks": "Stop All Running Tasks",
+  "termStopTaskUnsupported": "Cannot stop directly; ask the agent to stop it",
   "termRunInNewTerminal": "Run in New Terminal",
   "termNoTerminals": "No terminals",
   "termNewTerminal": "New Terminal",
@@ -4523,6 +4658,32 @@
   "explorerExcludeSetting": "Hidden files and folders",
   "explorerExcludeSettingDescription": "Files and folders the explorer does not show, comma separated: a name (`node_modules`, `*.log`) matches anywhere, a path (`build/**`, `src/generated`) matches within the folder.",
   "explorerExcludeSettingPlaceholder": "e.g. .git, node_modules, *.log",
+  "explorerCompactFoldersSetting": "Compact folders",
+  "explorerCompactFoldersSettingDescription": "Render folders in a compact form, combining single child folders into one row (e.g. java/com/example). (explorer.compactFolders)",
+  "gitAutoFetchSetting": "Git auto-fetch",
+  "gitAutoFetchSettingDescription": "Periodically fetch the current branch's remote in the background so incoming commits appear without a manual Fetch. (git.autofetchInterval)",
+  "gitAutoFetchOff": "Off",
+  "gitAutoFetchMinutes": "{minutes, plural, =1{Every 1 minute} other{Every {minutes} minutes}}",
+  "@gitAutoFetchMinutes": {
+    "placeholders": {
+      "minutes": {
+        "type": "int"
+      }
+    }
+  },
+  "gitAutoFetchSeconds": "Every {seconds} seconds",
+  "@gitAutoFetchSeconds": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "gitCommitMessagePromptSetting": "Git commit message rules",
+  "gitCommitMessagePromptSettingDescription": "Custom rules for Generate Commit Message. Leave empty to use the built-in rules. (git.commitMessagePrompt)",
+  "gitCommitMessagePromptPlaceholder": "e.g. Write in Chinese using Conventional Commits with an emoji prefix (✨ feat:, 🐛 fix:), under 100 characters.",
+  "gitCommitMessagePromptReset": "Reset",
+  "settingsGeneralKeywords": "git commit message prompt rules attribution window ide claude compact folders explorer",
   "claudePathSetting": "Path",
   "claudePathSettingDescription": "Empty: the newest Claude Code on this machine, downloaded if there is none. A path: always that one, e.g. one you built. (claudeCode.path)",
   "claudePathSettingHint": "Automatic",
@@ -4790,6 +4951,7 @@
       }
     }
   },
+  "modelsDragToReorder": "Drag to reorder",
   "modelsFeaturedWhy": "Why am I seeing this?",
   "modelsFeaturedNote": "These sites are officially listed by BaoCode",
   "modelsFeaturedNoteHow": "Add the one-click import to be listed too, for free",
@@ -5078,16 +5240,18 @@
   "modelsAccountCallback": "Address after sign-in",
   "modelsAccountCallbackDetail": "If the browser does not come back by itself, paste the address it ended on.",
   "modelsProtocolAnthropic": "Anthropic-compatible",
+  "modelsProtocolGemini": "Gemini-compatible",
   "modelsConnection": "Connection",
   "modelsName": "Name",
   "modelsIcon": "Icon",
   "modelsIconDescription": "Heads its models in the model picker: a maker's logo, the site's icon or a picture of your own. Unset, the maker's logo its base URL names.",
   "modelsIconChange": "Change Icon",
   "modelsProtocol": "Protocol",
-  "modelsProtocolDescription": "OpenAI's APIs go through the local proxy, which translates Claude Code's requests and the answers.",
+  "modelsProtocolDescription": "OpenAI and Gemini APIs go through the local proxy, which translates Claude Code's requests and the answers.",
   "modelsBaseUrl": "Base URL",
   "modelsBaseUrlAnthropicHint": "Without /v1, as ANTHROPIC_BASE_URL: Claude Code adds /v1/messages.",
   "modelsBaseUrlOpenAIHint": "As the upstream documents it; without a version in its path (…/v1), /v1 is added.",
+  "modelsBaseUrlGeminiHint": "As the upstream documents it (usually ending in /v1beta); a bare host gets /v1beta.",
   "modelsCustomUrls": "Custom URLs",
   "modelsCustomUrlsDescription": "Where models are listed and conversations go is made from the Base URL. When the upstream has them elsewhere, give them in full here.",
   "modelsModelsUrl": "Models URL",
@@ -5124,9 +5288,56 @@
   "agySignIn": "Sign In",
   "agySignOut": "Sign Out",
   "agySigningIn": "Waiting for the browser…",
+  "agyCheckingAccount": "Checking account…",
   "agySignedIn": "Signed in: {count} models",
   "@agySignedIn": {"placeholders": {"count": {"type": "int"}}},
+  "agySignedInAs": "Signed in as {account} · {count} models",
+  "@agySignedInAs": {
+    "placeholders": {
+      "account": {"type": "String"},
+      "count": {"type": "int"}
+    }
+  },
   "agyNotSignedIn": "Not signed in",
+  "agyQuotaTitle": "Plan usage",
+  "agyQuotaHowWeCheck": "How do we check usage?",
+  "agyQuotaHowWeCheckDetail": "BaoCode runs the official unmodified Antigravity CLI command to fetch your quota. It executes the CLI's built-in local /usage command with zero model calls or token cost, never reads your keychain or extracts OAuth tokens, and never calls undocumented internal APIs. Results are cached locally and refreshed only on demand when you click Refresh or open the context panel—no background polling.",
+  "agyQuotaNotChecked": "Quota has not been checked yet. Click Refresh to fetch.",
+  "agyQuotaChecking": "Checking quota…",
+  "agyRemoteInstallTitle": "Install Antigravity CLI on {host}",
+  "@agyRemoteInstallTitle": {"placeholders": {"host": {"type": "String"}}},
+  "agyRemoteInstallHint": "Antigravity CLI was not found on {host} (~103 MB). It tries a direct download on the host first, and falls back to downloading here (cached per platform) and uploading if unreachable.",
+  "@agyRemoteInstallHint": {"placeholders": {"host": {"type": "String"}}},
+  "agyRemoteInstallingTitle": "Installing Antigravity CLI on {host}",
+  "@agyRemoteInstallingTitle": {"placeholders": {"host": {"type": "String"}}},
+  "agyRemoteInstallProbing": "Checking direct connection from {host}…",
+  "@agyRemoteInstallProbing": {"placeholders": {"host": {"type": "String"}}},
+  "agyRemoteInstallDirect": "Downloading directly on {host}…",
+  "@agyRemoteInstallDirect": {"placeholders": {"host": {"type": "String"}}},
+  "agyRemoteInstallDirectProgress": "Downloading directly on {host}… {percent}%",
+  "@agyRemoteInstallDirectProgress": {"placeholders": {"host": {"type": "String"}, "percent": {"type": "int"}}},
+  "agyRemoteInstallLocal": "{host} could not reach Google directly. Downloading on this machine…",
+  "@agyRemoteInstallLocal": {"placeholders": {"host": {"type": "String"}}},
+  "agyRemoteInstallLocalProgress": "{host} could not reach Google directly. Downloading on this machine… {percent}%",
+  "@agyRemoteInstallLocalProgress": {"placeholders": {"host": {"type": "String"}, "percent": {"type": "int"}}},
+  "agyRemoteInstallUploading": "Transferring Antigravity CLI to {host}… {percent}%",
+  "@agyRemoteInstallUploading": {"placeholders": {"host": {"type": "String"}, "percent": {"type": "int"}}},
+  "agyRemoteSignInTitle": "Sign in to Antigravity on {host}",
+  "@agyRemoteSignInTitle": {"placeholders": {"host": {"type": "String"}}},
+  "agyRemoteSignInPrompt": "Antigravity CLI on {host} is not signed in yet. Open Google sign-in in your browser to continue.",
+  "@agyRemoteSignInPrompt": {"placeholders": {"host": {"type": "String"}}},
+  "agyRemoteSignInPreparing": "Preparing Google sign-in link…",
+  "agyRemoteSignInWaitingBrowser": "Google sign-in has been opened in your browser. Waiting for authorization to finish…",
+  "agyRemoteSignInPasteHint": "Google sign-in has been opened in your browser. Complete authorization, then paste the authorization code or full callback URL below.",
+  "agyRemoteSignInStart": "Sign In in Browser",
+  "agyRemoteOpenLink": "Open Link",
+  "agyRemoteCopyLink": "Copy Link",
+  "agyRemoteLinkCopied": "Copied",
+  "agyRemoteCodePlaceholder": "Paste authorization code or callback URL",
+  "agyRemoteCodeSubmit": "Finish Sign In",
+  "agyRemoteErrorTitle": "Antigravity on {host} is unavailable",
+  "@agyRemoteErrorTitle": {"placeholders": {"host": {"type": "String"}}},
+  "agyRemoteRetry": "Retry",
   "modelsTest": "Test Connection",
   "modelsTesting": "Connecting…",
   "modelsTestOk": "Connected: the upstream lists {count} models.",
@@ -5344,7 +5555,7 @@
       }
     }
   },
-  "modelsEndpointDescription": "Which API this model's requests go to, at the upstream's base URL and with its key: on a relay that serves several, its Claude models at the Anthropic one and its GPT at Responses, say.",
+  "modelsEndpointDescription": "Which API this model's requests go to, at the upstream's base URL and with its key: on a relay that serves several, its Claude models at the Anthropic one, its GPT at Responses and its Gemini at Gemini-compatible, say.",
   "modelsModelEndpointUrlDescription": "Where this model's requests go, in full. Apart from the endpoint type: that says how a request is made, this only where it goes. Empty, the one in grey is used.",
   "modelsImageBadge": "Image",
   "modelsImage": "Image model",
@@ -5610,6 +5821,26 @@
       }
     }
   },
+  "appearanceSettingsPreferredLightTheme": "Preferred Light Theme",
+  "appearanceSettingsPreferredLightThemeDescription": "Used in Auto mode when your system is in light appearance.",
+  "appearanceSettingsPreferredLightThemeLabel": "Preferred light theme: {theme}",
+  "@appearanceSettingsPreferredLightThemeLabel": {
+    "placeholders": {
+      "theme": {
+        "type": "String"
+      }
+    }
+  },
+  "appearanceSettingsPreferredDarkTheme": "Preferred Dark Theme",
+  "appearanceSettingsPreferredDarkThemeDescription": "Used in Auto mode when your system is in dark appearance.",
+  "appearanceSettingsPreferredDarkThemeLabel": "Preferred dark theme: {theme}",
+  "@appearanceSettingsPreferredDarkThemeLabel": {
+    "placeholders": {
+      "theme": {
+        "type": "String"
+      }
+    }
+  },
   "appearanceSettingsChatWidth": "Conversation Width",
   "appearanceSettingsChatWidthDescription": "How wide the conversation, the message box and the settings grow in a wide window.",
   "appearanceSettingsChatWidthDefault": "Default",
@@ -5710,6 +5941,25 @@
   "appearanceSettingsWindowBlurDescription": "The system's blur under the windows (macOS's sidebar material, Windows 11's acrylic): what is behind them shows through the sidebar and the conversation. Off: the windows are opaque.",
   "appearanceSettingsSidebarTimes": "Times in the Sidebar",
   "appearanceSettingsSidebarTimesDescription": "Each agent in the sidebar ends with when it last did something. Off: only its hover tells it.",
+  "appearanceSettingsMessageTimes": "Message Times",
+  "appearanceSettingsMessageTimesDescription": "Show when each message and reply was sent, and date dividers across days. Hover or click a time for the full date and time.",
+  "appearanceSettingsReplyImageBranding": "Reply Image Branding",
+  "appearanceSettingsReplyImageBrandingDescription": "Show the BaoCode mark in the bottom-right corner when copying a reply as an image.",
+  "chatDateYearMonthDay": "{month, select, 1{Jan {day}, {year}} 2{Feb {day}, {year}} 3{Mar {day}, {year}} 4{Apr {day}, {year}} 5{May {day}, {year}} 6{Jun {day}, {year}} 7{Jul {day}, {year}} 8{Aug {day}, {year}} 9{Sep {day}, {year}} 10{Oct {day}, {year}} 11{Nov {day}, {year}} 12{Dec {day}, {year}} other{{year}-{month}-{day}}}",
+  "@chatDateYearMonthDay": {
+    "description": "A full date with year for a chat date divider: month is 1 to 12.",
+    "placeholders": {
+      "year": {
+        "type": "int"
+      },
+      "month": {
+        "type": "String"
+      },
+      "day": {
+        "type": "int"
+      }
+    }
+  },
   "appearanceSettingsMinimapGlass": "Glass Opacity",
   "appearanceSettingsMinimapGlassDescription": "How much the liquid glass over where you are in the minimap shows: its tint, shadow and light. At 0% only the part in view stands out.",
   "appearanceSettingsMinimapGlassLabel": "Minimap glass opacity: {opacity}",
@@ -6027,6 +6277,66 @@
   "remoteUploadingClaude": "Sending Claude Code to {host}… {percent}%",
   "@remoteUploadingClaude": {
     "description": "The host cannot download Claude Code itself: this machine downloaded it and sends it over the SSH connection.",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "remoteStatusInstallingAgy": "{kind}: {host} (installing Antigravity CLI {percent}%)",
+  "@remoteStatusInstallingAgy": {
+    "placeholders": {
+      "kind": {
+        "type": "String",
+        "description": "How the host is reached: SSH, or WSL for a WSL distribution."
+      },
+      "host": {
+        "type": "String"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "remoteStatusInstallingAgyUnsized": "{kind}: {host} (installing Antigravity CLI...)",
+  "@remoteStatusInstallingAgyUnsized": {
+    "description": "The status bar while Antigravity CLI is installed on a host, its size not known yet (no percentage).",
+    "placeholders": {
+      "kind": {
+        "type": "String",
+        "description": "How the host is reached: SSH, or WSL for a WSL distribution."
+      },
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteInstallingAgy": "Installing Antigravity CLI on {host}…",
+  "@remoteInstallingAgy": {
+    "description": "Shown while Antigravity CLI is installed on a remote host, size not known yet.",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "remoteInstallingAgyProgress": "Installing Antigravity CLI on {host}… {percent}%",
+  "@remoteInstallingAgyProgress": {
+    "placeholders": {
+      "host": {
+        "type": "String"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "remoteUploadingAgy": "Sending Antigravity CLI to {host}… {percent}%",
+  "@remoteUploadingAgy": {
+    "description": "The host cannot download Antigravity CLI itself: this machine downloaded it and sends it over the SSH connection.",
     "placeholders": {
       "host": {
         "type": "String"
@@ -6814,6 +7124,11 @@
   "mobileDirectAddress": "Direct Address",
   "mobileDirectAddressDescription": "It goes in the pairing code and in every connection after.",
   "mobileDirectAddressNone": "No public address yet: check again once this computer is online, or forward the port to it if it is behind a router.",
+  "mobilePortmap": "Automatic Port Mapping",
+  "mobilePortmapDescription": "Ask the router to map a port over UPnP, NAT-PMP, or PCP. Turn off if you already configured static port forwarding.",
+  "mobilePublicAddress": "Public Address or DDNS",
+  "mobilePublicAddressDescription": "Optional public IP or domain name (e.g. home.example.com or 203.0.113.7:47100). If the port is omitted, the direct port is used.",
+  "mobilePublicAddressInvalid": "Enter an IPv4, [IPv6], or domain name, with an optional port (1–65535).",
   "mobileStatusDirect": "On, direct only",
   "mobilePathLan": "Same network",
   "mobilePathDirect": "Direct",
@@ -6922,9 +7237,11 @@
   "stashFormatClear": "Clear formatting",
   "stashPolish": "Polish",
   "stashPolishing": "Polishing…",
+  "stashCancelPolish": "Stop polishing",
   "stashPolishHint": "Has AI make the selection clearer, in your words, without adding structure",
   "composerPolish": "Enhance prompt",
   "composerPolishing": "Enhancing…",
+  "composerCancelPolish": "Stop enhancing",
   "composerPolishHint": "Enhance prompt: the auxiliary model makes the message a clearer, more specific prompt for the agent, filling in what you left vague; pictures, files, code and links stay as they are; Undo takes it back",
   "composerPolishFailed": "Could not enhance the prompt: {error}",
   "@composerPolishFailed": {
@@ -6934,6 +7251,11 @@
       }
     }
   },
+  "generalSettingsComposerSendShortcut": "Send message",
+  "generalSettingsComposerSendShortcutDescription": "Choose which key sends a message in the chat input.",
+  "generalSettingsComposerSendEnter": "Enter",
+  "generalSettingsComposerSendCtrlEnter": "Ctrl+Enter",
+  "generalSettingsComposerSendCmdEnter": "⌘Enter",
   "generalSettingsComposerPolish": "Enhance Prompt button",
   "generalSettingsComposerPolishDescription": "A button in the message box that has the auxiliary model make what you wrote a clearer, more specific prompt before you send it",
   "generalSettingsLiveTurnStats": "Live Speed and Time",
@@ -7628,6 +7950,7 @@
   "cmdBrowserWelcome": "Connect Your Browser...",
   "cmdStashWelcome": "Meet Stash...",
   "cmdModelWelcome": "Set Up a Model...",
+  "cmdWelcomeDemo": "Show the Demo Conversation",
   "modelWelcomeTitle": "Pick a Model to Start",
   "modelWelcomeLead": "BaoCode runs your agents on a model of your choosing. Add an upstream, a service with an API key, and its models are ready to use.",
   "modelWelcomeAnyTitle": "Any upstream",
@@ -7655,7 +7978,7 @@
   "remoteAddServer": "Add SSH Server...",
   "remoteEditServer": "Edit",
   "settingsSectionSsh": "SSH Servers",
-  "settingsSshKeywords": "ssh remote server host jump bastion key password core",
+  "settingsSshKeywords": "ssh remote server host jump bastion key password core skills",
   "sshSettingsDescription": "The servers remote projects connect to: their address, how they sign in, a jump host, and the core each runs.",
   "sshSettingsServers": "Servers",
   "sshSettingsServersDescription": "Those added in the app, and the hosts the sidebar has.",
@@ -7673,7 +7996,7 @@
   "@sshSettingsVia": {"placeholders": {"host": {"type": "String"}}},
   "sshSettingsTyped": "As typed",
   "sshSettingsConfigHosts": "Hosts of ~/.ssh/config",
-  "sshSettingsConfigHostsDescription": "Changed in that file; their core is Automatic.",
+  "sshSettingsConfigHostsDescription": "Changed in that file; pick the core each runs here.",
   "sshSettingsOpenConfig": "Open File",
   "sshServerAddTitle": "Add SSH Server",
   "sshServerAddSubtitle": "Saved to the remote list: connect to it in one click.",
@@ -7730,6 +8053,7 @@
   "remoteFailNoSsh": "There is no ssh on this computer: install the OpenSSH client.",
   "remoteFailAuth": "The server refused to sign in: check the user, password or key.",
   "remoteFailCancelled": "Signing in was cancelled.",
+  "remoteFailSignInRequired": "Sign-in is required to reconnect (such as a verification code or password). Click Retry when ready.",
   "remoteFailHostKey": "The server's key is not known, and your ssh config says not to accept new ones (StrictHostKeyChecking).",
   "remoteFailHostKeyChanged": "The server's key changed since the last connection: it was reinstalled, or someone is in between.",
   "remoteFailUnreachable": "The server could not be reached: check the address, port and network.",
@@ -8352,6 +8676,8 @@
   "@gitLogCurrentFolder": {"placeholders": {"path": {"type": "String"}}},
   "gitLogPathCount": "{count} paths",
   "@gitLogPathCount": {"placeholders": {"count": {"type": "int"}}},
+  "gitLogBranchCount": "{count} branches",
+  "@gitLogBranchCount": {"placeholders": {"count": {"type": "int"}}},
   "gitLogLinesOf": "{file}: lines {start}–{end}",
   "@gitLogLinesOf": {"placeholders": {"file": {"type": "String"}, "start": {"type": "int"}, "end": {"type": "int"}}},
   "gitShowHistory": "Show History",
@@ -8389,6 +8715,8 @@
   "gitBranchFavorite": "Add to Favorites",
   "gitBranchUnfavorite": "Remove from Favorites",
   "gitBranchShowOnly": "Show Only This in the Log",
+  "gitBranchAddToLog": "Add to Log Filter",
+  "gitBranchRemoveFromLog": "Remove from Log Filter",
   "gitBranchDelete": "Delete",
   "gitTagDelete": "Delete Tag",
   "gitBranchDeleteButton": "Delete",
@@ -8572,17 +8900,6 @@
   "gitCloneButton": "Clone",
   "gitCloning": "Cloning…",
   "gitCloneCommand": "Clone Repository…",
-  "gitReviewWithAi": "Review Changes with AI",
-  "gitReviewStop": "Stop the Review",
-  "gitReviewBeforeCommit": "Review with AI Before Committing",
-  "gitReviewRunning": "Reviewing the changes…",
-  "gitReviewClean": "No problems found",
-  "gitReviewFound": "{count, plural, =1{1 problem found} other{{count} problems found}}",
-  "@gitReviewFound": {"placeholders": {"count": {"type": "int"}}},
-  "gitReviewCommitAnyway": "Commit Anyway",
-  "gitReviewCommitAndPushAnyway": "Commit and Push Anyway",
-  "gitReviewFailed": "Could not review the changes: {error}",
-  "@gitReviewFailed": {"placeholders": {"error": {"type": "String"}}},
   "gitAskAiCommit": "Ask AI About This Commit",
   "gitAskAiCommitPrompt": "Explain commit {id} (\u201c{subject}\u201d): what it changes and why, and anything in it that looks risky. Read it with `git show {id}`.",
   "@gitAskAiCommitPrompt": {"placeholders": {"id": {"type": "String"}, "subject": {"type": "String"}}},
@@ -8683,6 +9000,7 @@
   "ustatCacheHit": "Cache hit rate",
   "ustatCacheDetail": "{read} read · {written} written",
   "@ustatCacheDetail": {"placeholders": {"read": {"type": "String"}, "written": {"type": "String"}}},
+  "ustatCacheUnreported": "Not reported",
   "ustatFirstToken": "Time to first token",
   "ustatDurationDetail": "{duration} per call on average",
   "@ustatDurationDetail": {"placeholders": {"duration": {"type": "String"}}},
@@ -8937,6 +9255,8 @@
   "modelsAutoResetCreditsAnyDescription": "An account out of any window, five hours too, uses a reset credit at once and goes on. Credits go faster.",
   "ustatQuota": "Claude Plan",
   "ustatQuotaDetail": "How much of the plan's limits Claude Code's own models took in this time, from the limits as they stood after each call.",
+  "ustatNextResetAt": "Next reset: {value}",
+  "@ustatNextResetAt": {"placeholders": {"value": {"type": "String"}}},
   "ustatQuotaFiveHour": "5-hour limit",
   "ustatQuotaWeek": "Weekly limit",
   "ustatQuotaWeekOf": "Weekly {model} limit",
@@ -9002,6 +9322,9 @@
   "remoteLocalAccessDetail": "Agents on these hosts may run commands on this computer (asking you each time), copy files both ways and forward ports.",
   "remoteLocalAccessNoAsking": "Runs commands without asking",
   "remoteLocalAccessAskAgain": "Ask Each Time",
+  "remoteShareUserSkillsGroup": "Skills",
+  "remoteShareUserSkills": "Share Local User Skills",
+  "remoteShareUserSkillsDetail": "Project this computer’s user skills (~/.claude/skills) into a temporary directory for remote agents without changing files on the remote host. Remote skills with the same name take precedence.",
   "sidePanelPorts": "Ports",
   "portsEmpty": "No ports are forwarded. A server on {host} that prints its http://localhost address is forwarded here on its own.",
   "@portsEmpty": {
@@ -9070,6 +9393,8 @@
   "generalSettingsRewindAsk": "Ask Each Time",
   "generalSettingsRewindRevert": "Undo the Changes",
   "generalSettingsRewindKeep": "Keep the Changes",
+  "generalSettingsAutoKeepChanges": "Always Accept File Changes",
+  "generalSettingsAutoKeepChangesDescription": "Accept the agent's file changes automatically without showing the pending changes bar or review actions. Editing an earlier message can still undo files.",
   "settingsTransferTitle": "Move to Another Computer",
   "settingsTransferDescription": "Your settings, keybindings and upstreams with their models, in one file to import on the other computer.",
   "settingsTransferLabel": "Settings file",
@@ -9208,5 +9533,196 @@
   "remoteBrowserSaveName": "Save As:",
   "remoteBrowserSave": "Save",
   "remoteBrowserReplace": "“{name}” already exists. Replace it?",
-  "@remoteBrowserReplace": {"placeholders": {"name": {"type": "String"}}}
+  "@remoteBrowserReplace": {"placeholders": {"name": {"type": "String"}}},
+  "tailStart": "Tail File (Follow Changes)",
+  "@tailStart": {
+    "description": "Tooltip for the eye icon button that starts Notepad++-style tailing on the active file."
+  },
+  "tailStop": "Stop Tailing",
+  "@tailStop": {
+    "description": "Tooltip for the eye icon button when tailing is active."
+  },
+  "tailSaveFirst": "Save changes to start tailing",
+  "@tailSaveFirst": {
+    "description": "Tooltip for the disabled tail button when the file has unsaved changes."
+  },
+  "tailResume": "Scroll to Bottom & Resume Tail",
+  "@tailResume": {
+    "description": "Tooltip for the floating button shown when tailing is paused by scrolling up."
+  },
+  "cmdToggleTail": "Toggle Tail (Follow File)",
+  "@cmdToggleTail": {
+    "description": "Command palette title for toggling tail mode on the active file."
+  },
+  "tailReadOnlyHint": "Read-only while tailing (tail -f). Stop tailing to edit.",
+  "@tailReadOnlyHint": {
+    "description": "Inline tooltip shown at the caret when trying to edit a file while tail mode is active."
+  },
+  "mobileRemoteScreen": "Remote Screen & Control",
+  "mobileRemoteScreenDescription": "View and control this computer's screen from paired phones over an end-to-end encrypted channel.",
+  "mobileScreenAllowView": "Allow Screen Viewing",
+  "mobileScreenAllowViewDescription": "Paired phones can view this computer's screen in real time. A status bar appears while viewing is active.",
+  "mobileScreenAllowControl": "Allow Remote Mouse & Keyboard",
+  "mobileScreenAllowControlDescription": "Paired phones can move the cursor, click, scroll, and type on this computer.",
+  "mobileScreenPermissionScreen": "Screen Recording Permission",
+  "mobileScreenPermissionScreenMissing": "Required by macOS to capture and stream your screen.",
+  "mobileScreenPermissionInput": "Accessibility Permission",
+  "mobileScreenPermissionInputMissing": "Required by macOS to control the mouse and keyboard remotely.",
+  "mobileScreenPermissionGranted": "Granted",
+  "mobileScreenVirtualDisplay": "Headless Virtual Display",
+  "mobileScreenVirtualDisplayDescription": "Automatically enables a virtual monitor when this Windows PC has no physical display connected, and disables it once remote viewing ends.",
+  "mobileScreenVirtualDisplayInstall": "Install",
+  "mobileScreenVirtualDisplayInstalling": "Installing...",
+  "mobileScreenVirtualDisplayRepair": "Reinstall Service",
+  "mobileScreenVirtualDisplayUninstall": "Uninstall",
+  "mobileScreenVirtualDisplayUninstalling": "Uninstalling...",
+  "mobileScreenVirtualDisplayActive": "Active",
+  "mobileScreenVirtualDisplayStandby": "Standby",
+  "mobileScreenVirtualDisplayError": "Virtual display action failed: {error}",
+  "@mobileScreenVirtualDisplayError": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "mobileScreenOpenSettings": "Open System Settings",
+  "mobileScreenRefreshPermissions": "Refresh Permissions",
+  "mobileScreenBannerViewing": "{device} is viewing your screen",
+  "@mobileScreenBannerViewing": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "mobileScreenBannerViewingDisplay": "{device} is viewing {display}",
+  "@mobileScreenBannerViewingDisplay": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      },
+      "display": {
+        "type": "String"
+      }
+    }
+  },
+  "mobileScreenBannerControlling": "{device} is controlling this computer",
+  "@mobileScreenBannerControlling": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "mobileScreenBannerControllingDisplay": "{device} is controlling {display}",
+  "@mobileScreenBannerControllingDisplay": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      },
+      "display": {
+        "type": "String"
+      }
+    }
+  },
+  "mobileScreenBannerStop": "Stop",
+  "mobileScreenBannerStopTooltip": "Stop remote screen session",
+  "mobileScreenDefaultDevice": "Phone",
+  "remoteHostDialogTitle": "Open Remote Project",
+  "remoteHostDialogSubtitle": "Choose a saved server or add a new SSH connection",
+  "remoteFileHostDialogTitle": "Open Remote File",
+  "remoteFileHostDialogSubtitle": "Choose a host to browse its files",
+  "remoteHostSearchPlaceholder": "Filter hosts or enter user@host[:port]",
+  "remoteNoMatchingHosts": "No matching hosts",
+  "remoteDirectConnectSubtitle": "Connect directly via SSH",
+  "remoteClearSearch": "Clear",
+  "terminalCopyOnSelectionSetting": "Terminal: Copy on Selection",
+  "@terminalCopyOnSelectionSetting": {
+    "description": "Settings label for terminal.integrated.copyOnSelection."
+  },
+  "terminalCopyOnSelectionSettingDescription": "Copy text selected in the terminal to the clipboard automatically.",
+  "@terminalCopyOnSelectionSettingDescription": {
+    "description": "Settings description for terminal.integrated.copyOnSelection."
+  },
+  "termCopyOnSelection": "Copy on Selection",
+  "@termCopyOnSelection": {
+    "description": "Terminal context menu toggle for copying selected text automatically."
+  },
+  "wbSelectEncoding": "Select Encoding",
+  "cmdChangeEncoding": "Change File Encoding",
+  "encodingSelectAction": "Select Action",
+  "encodingReopenWith": "Reopen with Encoding",
+  "encodingReopenWithDescription": "Reopen active file with a specific encoding",
+  "encodingSaveWith": "Save with Encoding",
+  "encodingSaveWithDescription": "Save active file with a specific encoding",
+  "encodingSelectToReopen": "Select file encoding to reopen the file",
+  "encodingSelectToSave": "Select file encoding to save the file",
+  "encodingAutoDetect": "Auto Detect",
+  "encodingGuessed": "Guessed from content",
+  "encodingDirtyReopenTitle": "Reopen with Encoding",
+  "encodingDirtyReopenMessage": "This file has unsaved changes. Reopening with a different encoding will discard those changes.",
+  "encodingDiscardAndReopen": "Discard & Reopen",
+  "generalSettingsFileEncoding": "Default File Encoding",
+  "generalSettingsFileEncodingDescription": "Default character set encoding used when reading and writing files (files.encoding).",
+  "generalSettingsFileEncodingLabel": "Default File Encoding: {encoding}",
+  "@generalSettingsFileEncodingLabel": {
+    "placeholders": {
+      "encoding": {
+        "type": "String"
+      }
+    }
+  },
+  "generalSettingsAutoGuessEncoding": "Auto Guess Encoding",
+  "generalSettingsAutoGuessEncodingDescription": "Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).",
+  "claudeSettingsGuardTitle": "Claude Code Settings Were Modified",
+  "claudeSettingsGuardLead": "External takeover or override entries were found in your Claude Code settings file. Modifying this file directly (or letting third-party tools take it over) can cause context size, model, or reasoning options to stop working.",
+  "claudeSettingsGuardSourceNote": "Likely written by {source}. Manage upstreams in BaoCode's Settings → Models instead of modifying Claude Code's configuration file.",
+  "@claudeSettingsGuardSourceNote": {
+    "placeholders": {
+      "source": {
+        "type": "String"
+      }
+    }
+  },
+  "claudeSettingsGuardGuidance": "Avoid modifying Claude Code's configuration file directly. Add and switch custom upstreams in BaoCode's Settings → Models instead.",
+  "claudeSettingsGuardBackupNote": "Restoring defaults backs up the current file to settings.json.bak first and removes only the takeover and override entries above, keeping your plugins, permissions, hooks, and other settings intact.",
+  "claudeSettingsGuardKindGateway": "Gateway & auth takeover",
+  "claudeSettingsGuardKindModel": "Model & picker takeover",
+  "claudeSettingsGuardKindBehavior": "Context & reasoning override",
+  "claudeSettingsGuardRestore": "Restore Defaults",
+  "claudeSettingsGuardOpenModels": "Open Model Settings",
+  "claudeSettingsGuardIgnore": "Ignore",
+  "claudeSettingsGuardRestoreFailed": "Could not restore defaults: {error}",
+  "@claudeSettingsGuardRestoreFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "claudeSettingsGuardBanner": "{count, plural, =1{1 external override found in ~/.claude/settings.json, which may interfere with model or context choices.} other{{count} external overrides found in ~/.claude/settings.json, which may interfere with model or context choices.}}",
+  "@claudeSettingsGuardBanner": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "claudeSettingsGuardReview": "Review & Restore",
+  "remoteFilterConfig": "Config",
+  "remoteGitHostsCollapsed": "{count, plural, =1{1 Git host hidden} other{{count} Git hosts hidden}}",
+  "@remoteGitHostsCollapsed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "remoteSourceConfig": "From ~/.ssh/config",
+  "remoteSourceWsl": "WSL Distribution",
+  "remoteConfigManagedHint": "Connection address and credentials are managed in ~/.ssh/config.",
+  "remoteWslHint": "Connects directly to this local WSL distribution without SSH credentials.",
+  "remoteOpenSshConfig": "Open ~/.ssh/config",
+  "remoteDialogShortcutHint": "↑↓ Switch · ↵ Connect"
 }

@@ -47,6 +47,7 @@ class LoopResult {
     required this.usage,
     required this.apiDuration,
     this.error,
+    this.stopReason,
   });
 
   /// `end_turn`, `interrupted`, `error`, `max_turns`, `stopped`.
@@ -58,6 +59,7 @@ class LoopResult {
   final Map<String, Object?> usage;
   final Duration apiDuration;
   final String? error;
+  final String? stopReason;
 
   bool get ok => reason == 'end_turn';
 }
@@ -77,11 +79,21 @@ class _Call {
 
 /// What a request to the model came to.
 class _Answer {
-  _Answer(this.blocks, this.stopReason, this.usage);
+  _Answer(
+    this.blocks,
+    this.stopReason,
+    this.usage, {
+    this.stopDetails,
+    this.requestId,
+    this.messageId,
+  });
 
   final List<Map<String, Object?>> blocks;
   final String? stopReason;
+  final Map<String, Object?>? stopDetails;
   final Map<String, Object?> usage;
+  final String? requestId;
+  final String? messageId;
 }
 
 /// An agent at work: the model asked, its tool calls weighed, run and
@@ -209,6 +221,21 @@ class AgentLoop {
         return _failed(MissingCredentials.message);
       }
       compactedForLength = false;
+      if (answer.stopReason == 'refusal') {
+        return _failed(
+          _describeRefusal(answer),
+          stopReason: 'refusal',
+          stopDetails: answer.stopDetails,
+          requestId: answer.requestId,
+        );
+      }
+      if (answer.stopReason == 'model_context_window_exceeded') {
+        return _failed(
+          _describeContextWindowExceeded(answer),
+          stopReason: 'model_context_window_exceeded',
+          requestId: answer.requestId,
+        );
+      }
       final calls = [
         for (final block in answer.blocks)
           if (block['type'] == 'tool_use')
@@ -221,7 +248,6 @@ class AgentLoop {
             'content': 'The answer was cut off at the model\'s output limit.',
           });
         }
-        if (answer.stopReason == 'refusal') return _result('end_turn');
         final stop = await _stopHooks(stopHookActive, cancel);
         if (stop == null) return _interrupted(during: false);
         if (stop.stop) return _result('stopped');
@@ -693,7 +719,14 @@ class AgentLoop {
         if (text.isNotEmpty) _lastText = text;
       }
     }
-    return _Answer(blocks, accumulator.stopReason, accumulator.usage);
+    return _Answer(
+      blocks,
+      accumulator.stopReason,
+      accumulator.usage,
+      stopDetails: accumulator.stopDetails,
+      requestId: accumulator.requestId,
+      messageId: accumulator.id,
+    );
   }
 
   void _countUsage(MessageAccumulator accumulator, DateTime started) {
@@ -759,7 +792,12 @@ class AgentLoop {
   }
 
   /// Ends the turn with what went wrong said, as the model would say it.
-  LoopResult _failed(String error) {
+  LoopResult _failed(
+    String error, {
+    String? stopReason,
+    Map<String, Object?>? stopDetails,
+    String? requestId,
+  }) {
     if (isMain) {
       session.hooks.notify(HookEvent.stopFailure, {
         ..._who,
@@ -775,14 +813,16 @@ class AgentLoop {
       'content': [
         {'type': 'text', 'text': error},
       ],
-      'stop_reason': 'stop_sequence',
+      'stop_reason': stopReason ?? 'stop_sequence',
       'stop_sequence': '',
+      'stop_details': ?stopDetails,
       'usage': const {'input_tokens': 0, 'output_tokens': 0},
     };
     final entry = store.append({
       'type': 'assistant',
       'message': message,
       'isApiErrorMessage': true,
+      'requestId': ?requestId,
       if (!isMain) ...{'agentId': run.agentId, 'isSidechain': true},
     });
     // The main agent's error is the result's to tell.
@@ -795,7 +835,7 @@ class AgentLoop {
         'error': 'api_error',
       });
     }
-    return _result('error', error: error);
+    return _result('error', error: error, stopReason: stopReason);
   }
 
   static String _describe(ApiError error) {
@@ -808,14 +848,55 @@ class AgentLoop {
     return error.toString();
   }
 
-  LoopResult _result(String reason, {String? error}) => LoopResult(
-    reason: reason,
-    lastText: _lastText,
-    requests: _requests,
-    usage: {..._usage},
-    apiDuration: _apiTime,
-    error: error,
-  );
+  static String _describeRefusal(_Answer answer) {
+    final category = '${answer.stopDetails?['category'] ?? ''}'.trim();
+    final explanation = '${answer.stopDetails?['explanation'] ?? ''}'.trim();
+    final String text;
+    if (explanation.isNotEmpty) {
+      text =
+          category.isNotEmpty &&
+              !explanation.toLowerCase().contains(category.toLowerCase())
+          ? 'The model declined to answer ($category): $explanation'
+          : 'The model declined to answer: $explanation';
+    } else if (category.isNotEmpty) {
+      text =
+          'The model declined to answer because its safety filters flagged '
+          'this request (category: $category). Try rephrasing your message, '
+          'switching models, or starting a new session.';
+    } else {
+      text =
+          'The model declined to answer this request because of its safety '
+          'filters. Try rephrasing your message, switching models, or '
+          'starting a new session.';
+    }
+    return _withAnswerIds(text, answer);
+  }
+
+  static String _describeContextWindowExceeded(_Answer answer) =>
+      _withAnswerIds(
+        'The model stopped because the conversation reached its context window '
+        'limit. Use /compact or start a new session to continue.',
+        answer,
+      );
+
+  static String _withAnswerIds(String text, _Answer answer) {
+    final ids = [
+      if (answer.requestId case final id? when id.isNotEmpty) 'Request ID: $id',
+      if (answer.messageId case final id? when id.isNotEmpty) 'Message ID: $id',
+    ];
+    return ids.isEmpty ? text : '$text\n${ids.join(' · ')}';
+  }
+
+  LoopResult _result(String reason, {String? error, String? stopReason}) =>
+      LoopResult(
+        reason: reason,
+        lastText: _lastText,
+        requests: _requests,
+        usage: {..._usage},
+        apiDuration: _apiTime,
+        error: error,
+        stopReason: stopReason,
+      );
 
   /// The turn was stopped: the calls left unanswered are answered as
   /// stopped, and the model told.

@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:bao_remote/client.dart';
 import 'package:baocode/ide/ide_input.dart';
 import 'package:baocode/models/secret_store.dart';
+import 'package:baocode/remote/ssh_host.dart';
 import 'package:baocode/remote/ssh_password_dialog.dart';
 import 'package:baocode/remote/ssh_passwords.dart';
 import 'package:flutter/material.dart';
@@ -102,6 +105,20 @@ void main() {
     test('a one-time code is asked each time, never kept', () async {
       final code = SshPrompt(host, 'Verification code: ');
       expect(SshPasswords.keepable(code), isFalse);
+      expect(
+        SshPasswords.keepable(SshPrompt(host, 'Dynamic password: ')),
+        isFalse,
+      );
+      expect(SshPasswords.keepable(SshPrompt(host, 'MFA password: ')), isFalse);
+      expect(SshPasswords.keepable(SshPrompt(host, '请输入动态密码: ')), isFalse);
+      expect(
+        SshPasswords.keepable(SshPrompt(host, '一次性口令 password: ')),
+        isFalse,
+      );
+      expect(
+        SshPasswords.keepable(SshPrompt(host, 'Password (令牌): ')),
+        isFalse,
+      );
       expect(SshPasswords.keepable(SshPrompt(host, 'Password: ')), isTrue);
       expect(
         SshPasswords.keepable(
@@ -135,6 +152,243 @@ void main() {
         ),
       );
       expect(SshPasswords.idOf(password()), startsWith('ssh:dev:'));
+    });
+
+    test('jump-host prompts naming user@host are shared across targets, while '
+        'bare Password: prompts stay per-target', () async {
+      final jumpPromptA = SshPrompt(
+        SshTarget.parse('bw25'),
+        '(jump@198.51.100.241) Password: ',
+      );
+      final jumpPromptB = SshPrompt(
+        SshTarget.parse('bw25-docker'),
+        '(jump@198.51.100.241) Password: ',
+      );
+      expect(SshPasswords.sharedIdOf(jumpPromptA), isNotNull);
+      expect(
+        SshPasswords.sharedIdOf(jumpPromptA),
+        SshPasswords.sharedIdOf(jumpPromptB),
+      );
+      expect(
+        SshPasswords.sharedIdOf(SshPrompt(SshTarget.parse('a'), 'Password: ')),
+        isNull,
+      );
+      expect(
+        SshPasswords.sharedIdOf(
+          SshPrompt(
+            SshTarget.parse('bw25'),
+            '(jump@198.51.100.241) Verification code: ',
+          ),
+        ),
+        isNull,
+      );
+
+      final first = passwords();
+      answers = [(answer: 'jump-pw', remember: true)];
+      expect(await first.answer(jumpPromptA), 'jump-pw');
+      await first.signedIn('bw25');
+      // Same run, another target sharing the same jump host: no second prompt.
+      expect(await first.answer(jumpPromptB), 'jump-pw');
+      expect(asked, hasLength(1));
+
+      // Fresh run (from keychain): still shared across targets.
+      final fresh = passwords();
+      expect(await fresh.answer(jumpPromptB), 'jump-pw');
+      expect(asked, hasLength(1));
+
+      // Bare `Password:` prompt is never shared between different targets.
+      answers = [
+        (answer: 'pw-a', remember: true),
+        (answer: 'pw-b', remember: true),
+      ];
+      final bareA = SshPrompt(SshTarget.parse('host-a'), 'Password: ');
+      final bareB = SshPrompt(SshTarget.parse('host-b'), 'Password: ');
+      expect(await fresh.answer(bareA), 'pw-a');
+      await fresh.signedIn('host-a');
+      expect(await fresh.answer(bareB), 'pw-b');
+      expect(asked, hasLength(3));
+
+      // Refused shared password is forgotten so the user is re-prompted.
+      await fresh.failed('bw25-docker', SshFailure.authentication);
+      answers = [(answer: 'new-jump-pw', remember: true)];
+      expect(await passwords().answer(jumpPromptB), 'new-jump-pw');
+      expect(asked, hasLength(4));
+    });
+
+    test('non-interactive prompts reuse cached/saved passwords silently but never '
+        'open a dialog for OTP or unstored credentials', () async {
+      final store = passwords();
+      answers = [(answer: 'pw-1', remember: true)];
+      final jumpPrompt = SshPrompt(
+        SshTarget.parse('target-a'),
+        '(jump@10.0.0.1) Password:',
+      );
+      expect(await store.answer(jumpPrompt), 'pw-1');
+      await store.signedIn('target-a');
+      expect(asked.length, 1);
+
+      // Silent prompt for the same remembered password succeeds with no dialog.
+      final silentJump = SshPrompt(
+        SshTarget.parse('target-b'),
+        '(jump@10.0.0.1) Password:',
+        interactive: false,
+      );
+      expect(await store.answer(silentJump), 'pw-1');
+      expect(asked.length, 1);
+
+      // Silent prompt for a one-time verification code returns null, no dialog.
+      final silentOtp = SshPrompt(
+        SshTarget.parse('target-a'),
+        '(jump@10.0.0.1) Verification code:',
+        interactive: false,
+      );
+      expect(await store.answer(silentOtp), isNull);
+      expect(asked.length, 1);
+
+      // Silent prompt for an unstored password or rejected retry returns null.
+      final silentUnknown = SshPrompt(
+        SshTarget.parse('target-c'),
+        "other@10.0.0.2's password:",
+        interactive: false,
+      );
+      expect(await store.answer(silentUnknown), isNull);
+      final silentRetry = SshPrompt(
+        SshTarget.parse('target-a'),
+        '(jump@10.0.0.1) Password:',
+        retry: true,
+        interactive: false,
+      );
+      expect(await store.answer(silentRetry), isNull);
+      expect(asked.length, 1);
+    });
+
+    test(
+      'SshHost does not auto-retry or re-prompt after a prompted failure',
+      () async {
+        var attempts = 0;
+        final sshHost = SshHost(
+          'otp-box',
+          connect: (target, {onProgress}) async {
+            attempts++;
+            throw const SshConnectException(
+              SshFailure.unreachable,
+              'Connection closed',
+              prompted: true,
+            );
+          },
+        );
+        addTearDown(sshHost.dispose);
+        await expectLater(sshHost.ready, throwsA(isA<SshConnectException>()));
+        expect(attempts, 1);
+        expect(sshHost.state, SshHostState.failed);
+        // Subsequent ready callers get the cached failure instead of re-prompting.
+        await expectLater(sshHost.ready, throwsA(isA<SshConnectException>()));
+        expect(attempts, 1);
+        // Explicit user reconnect tries again once.
+        await expectLater(
+          sshHost.reconnect(),
+          throwsA(isA<SshConnectException>()),
+        );
+        expect(attempts, 2);
+      },
+    );
+
+    test('silent needsInteraction failure (null failure) preserves remembered '
+        'passwords while real authentication failure forgets rejected ones', () async {
+      final store = passwords();
+      final jumpPrompt = SshPrompt(
+        SshTarget.parse('target-a'),
+        '(jump@10.0.0.1) Password:',
+      );
+      final targetPrompt = SshPrompt(
+        SshTarget.parse('target-a'),
+        "me@target-a's password:",
+      );
+
+      // Initial sign-in remembers the target password.
+      answers = [(answer: 'good-target-pw', remember: true)];
+      expect(await store.answer(targetPrompt), 'good-target-pw');
+      await store.signedIn('target-a');
+
+      // During a silent redial that reuses the cached password and then defers
+      // on OTP (needsInteraction -> failed(host, null)), keep the cached pw.
+      expect(
+        await store.answer(
+          SshPrompt(
+            SshTarget.parse('target-a'),
+            "me@target-a's password:",
+            interactive: false,
+          ),
+        ),
+        'good-target-pw',
+      );
+      await store.failed('target-a', null);
+      expect(
+        await store.answer(
+          SshPrompt(
+            SshTarget.parse('target-a'),
+            "me@target-a's password:",
+            interactive: false,
+          ),
+        ),
+        'good-target-pw',
+      );
+
+      // During a redial where the user enters a wrong password and ssh rejects
+      // it, failed(host, SshFailure.authentication) clears the bad cached
+      // answer so the next retry asks the user instead of replaying it.
+      answers = [(answer: 'wrong-jump-pw', remember: true)];
+      expect(await store.answer(jumpPrompt), 'wrong-jump-pw');
+      await store.failed('target-a', SshFailure.authentication);
+
+      answers = [(answer: 'right-jump-pw', remember: true)];
+      expect(await store.answer(jumpPrompt), 'right-jump-pw');
+      expect(asked.length, 3);
+      await store.signedIn('target-a');
+      expect(
+        await secrets.read(SshPasswords.idOf(jumpPrompt)),
+        'right-jump-pw',
+      );
+    });
+
+    test('SshHost respects activeHost for initial interactive mode', () async {
+      String? active = 'box-a';
+      final seen = <String, bool>{};
+      SshHost make(String host) => SshHost(
+        host,
+        connect: (target, {onProgress}) async => throw UnimplementedError(),
+        connectWithMode: (target, {onProgress, required interactive}) async {
+          seen[target.text] = interactive;
+          throw const SshConnectException(
+            SshFailure.authentication,
+            'interaction required',
+            prompted: true,
+            needsInteraction: true,
+          );
+        },
+        interactiveByDefault: () => active == host,
+      );
+
+      final hostA = make('box-a');
+      final hostB = make('box-b');
+      addTearDown(() {
+        hostA.dispose();
+        hostB.dispose();
+      });
+
+      await expectLater(hostA.ready, throwsA(isA<SshConnectException>()));
+      await expectLater(hostB.ready, throwsA(isA<SshConnectException>()));
+      expect(seen, {'box-a': true, 'box-b': false});
+
+      // When a local project is active (active == null), even box-a starts
+      // silently unless the user explicitly clicks reconnect().
+      active = null;
+      final hostC = make('box-c');
+      addTearDown(hostC.dispose);
+      await expectLater(hostC.ready, throwsA(isA<SshConnectException>()));
+      expect(seen['box-c'], isFalse);
+      await expectLater(hostC.reconnect(), throwsA(isA<SshConnectException>()));
+      expect(seen['box-c'], isTrue);
     });
   });
 
@@ -206,6 +460,59 @@ void main() {
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
       expect(await answer, isNull);
+    });
+
+    testWidgets('auto-dismisses when prompt.expired completes without closing '
+        'other dialogs on top', (tester) async {
+      late BuildContext context;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (c) {
+              context = c;
+              return const SizedBox(key: Key('home'));
+            },
+          ),
+        ),
+      );
+
+      // Single expired dialog dismisses itself cleanly.
+      final expired1 = Completer<void>();
+      final first = showSshPasswordDialog(
+        context,
+        SshPrompt(host, 'Verification code: ', expired: expired1.future),
+        keepable: false,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Verification code:'), findsOneWidget);
+      expired1.complete();
+      await tester.pumpAndSettle();
+      expect(await first, isNull);
+      expect(find.text('Verification code:'), findsNothing);
+
+      // An expired underlying dialog removes only its own route, leaving a
+      // newer dialog on top intact.
+      final expired2 = Completer<void>();
+      final oldDialog = showSshPasswordDialog(
+        context,
+        SshPrompt(host, 'Old code: ', expired: expired2.future),
+        keepable: false,
+      );
+      await tester.pumpAndSettle();
+      final newDialog = showSshPasswordDialog(
+        context,
+        SshPrompt(host, 'New code: '),
+        keepable: false,
+      );
+      await tester.pumpAndSettle();
+      expired2.complete();
+      await tester.pumpAndSettle();
+      expect(await oldDialog, isNull);
+      expect(find.text('Old code:'), findsNothing);
+      expect(find.text('New code:'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(await newDialog, isNull);
     });
   });
 }

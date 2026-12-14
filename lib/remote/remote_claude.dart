@@ -22,8 +22,13 @@ import '../kernel/antigravity/agy_transport.dart';
 import '../kernel/claude_code/dart_core_transport.dart';
 import '../kernel/claude_code/process_transport.dart';
 import '../models/launch_environment.dart';
+import '../models/model_providers.dart';
+import 'remote_agy.dart';
 import 'remote_claude_install.dart';
+import 'remote_host_settings.dart';
 import 'remote_location.dart';
+import 'remote_proxy.dart';
+import 'remote_skills.dart';
 import 'ssh_host.dart';
 import 'port_forwards.dart';
 
@@ -31,6 +36,13 @@ import 'port_forwards.dart';
 /// installed there for them, as its install guidance says.
 const remoteClaudeInstallCommand =
     'curl -fsSL https://claude.ai/install.sh | bash';
+
+/// Why a remote session without an upstream model cannot fall back to
+/// BaoCode's own core on [host].
+String remoteClaudeNoModel(String host) =>
+    'No model to run on ${RemoteLocation.hostName(host)}: BaoCode\'s own core '
+    'runs on the upstreams of Settings → Models. Add one there, or switch '
+    'this server\'s core to the Claude Code CLI in Settings → SSH.';
 
 /// Claude Code where [launch]'s project is: on its host for a remote one.
 /// BaoCode's own core only on an upstream's model ([ClaudeLaunch.env]):
@@ -50,20 +62,16 @@ Future<ClaudeCodeTransport> startClaude(ClaudeLaunch launch) async {
       ClaudeCore.cli => startClaudeProcess(launch),
     };
   }
-  if (launch.agy) {
-    throw const ClaudeUnavailable(
-      'Antigravity runs on this machine’s projects only',
-      detail: 'Pick another model for a project over SSH.',
-    );
-  }
   return RemoteClaudeTransport.start(SshHosts.instance[host], launch);
 }
 
-/// What runs Claude Code on [host]: as its server saved in the app says;
-/// as ssh reaches it otherwise (one of ~/.ssh/config, one typed), the CLI
-/// where it has one, else BaoCode's own core: the CLI never installed.
+/// What runs Claude Code on [host]: as its server saved in the app says,
+/// else as kept for the host ([RemoteHostSettings.core], e.g. one of
+/// `~/.ssh/config`), defaulting to [SshCore.auto] (the CLI where it has
+/// one, else BaoCode's own core: the CLI never installed).
 SshCore remoteCoreOf(String host) =>
-    SshHosts.instance.savedServers()[host]?.core ?? SshCore.auto;
+    SshHosts.instance.savedServers()[host]?.core ??
+    RemoteHostSettings.instance.core(host);
 
 /// Starts Claude Code on [host] with [start], given the core to run
 /// ([RemoteClient.startClaude]'s `core`: `builtin`, or null for the CLI; a
@@ -79,6 +87,7 @@ Future<RemoteProcess> startRemoteCore(
   required bool model,
   bool builtin = false,
   bool install = true,
+  bool hasUpstreams = false,
   required Future<RemoteProcess> Function(String? core) start,
 }) async {
   if (builtin && model) return start('builtin');
@@ -94,7 +103,7 @@ Future<RemoteProcess> startRemoteCore(
 
   switch (remoteCoreOf(host.host)) {
     case SshCore.builtin:
-      if (!model) throw const ClaudeNoModel(ClaudeCore.noModel);
+      if (!model) throw ClaudeNoModel(remoteClaudeNoModel(host.host));
       return start('builtin');
     case SshCore.cli:
       return cli();
@@ -102,7 +111,10 @@ Future<RemoteProcess> startRemoteCore(
       try {
         return await start(null);
       } on ClaudeNotInstalled {
-        if (!model) throw const ClaudeNoModel(ClaudeCore.noModel);
+        if (!model) {
+          if (hasUpstreams) rethrow;
+          throw ClaudeNoModel(remoteClaudeNoModel(host.host));
+        }
         return start('builtin');
       }
   }
@@ -133,14 +145,39 @@ Future<ClaudeHistoryPage> readClaudeHistoryPage(
   SessionRecord session, {
   required int turns,
   String? before,
+  String? until,
 }) async {
   final host = RemoteLocation.hostOf(session.cwd);
   final path = session.path;
   if (host == null || path == null) {
-    return ClaudeStorage.readPage(session, turns: turns, before: before);
+    return ClaudeStorage.readPage(
+      session,
+      turns: turns,
+      before: before,
+      until: until,
+    );
   }
   final client = await SshHosts.instance[host].ready;
   return client.claudeHistoryPage(path, turns: turns, before: before);
+}
+
+/// Searches unloaded earlier turns of [session] before [before] using the
+/// persisted turn index (local sessions).
+Future<List<IndexedTurnHit>> searchClaudeEarlierHistory(
+  SessionRecord session,
+  String patternSource, {
+  required bool caseSensitive,
+  String? before,
+}) async {
+  final host = RemoteLocation.hostOf(session.cwd);
+  final path = session.path;
+  if (host != null || path == null) return const [];
+  return ClaudeStorage.searchEarlier(
+    session,
+    patternSource,
+    caseSensitive: caseSensitive,
+    before: before,
+  );
 }
 
 /// What the session [id], run in [cwd], kept of its goal, read where it
@@ -166,7 +203,14 @@ Future<String> forkClaudeSession(
     return const ClaudeStorage().fork(id, into, before: before, title: title);
   }
   final client = await SshHosts.instance[host].ready;
-  return client.claudeFork(id, into, before: before, title: title);
+  final forked = await client.claudeFork(
+    id,
+    into,
+    before: before,
+    title: title,
+  );
+  ClaudeCatalog._hostOf[into] = host;
+  return forked;
 }
 
 /// The setting that keeps Claude Code from asking for the plan usage, as
@@ -184,7 +228,8 @@ Future<String?> claudeUsageOffByAt(String? cwd) async {
 
 /// Claude Code's sessions: this machine's, and those of a remote project's
 /// host, listed as that project's (their folders as locations).
-class ClaudeCatalog implements SessionCatalog, MovesSessions {
+class ClaudeCatalog
+    implements SessionCatalog, MovesSessions, DeletesSessionIn {
   const ClaudeCatalog({this.local = const ClaudeStorage()});
 
   final ClaudeStorage local;
@@ -210,26 +255,44 @@ class ClaudeCatalog implements SessionCatalog, MovesSessions {
     if (host == null) return local.sessionsIn(cwd);
     final client = await SshHosts.instance[host].ready;
     final path = RemoteLocation.pathOf(cwd);
-    for (final project in await client.claudeProjects()) {
-      if (project.path != path) continue;
-      final record = ClaudeStorage.projectRecord(
-        project,
-        location: (path) => RemoteLocation.of(host, path),
-      );
-      for (final session in record.sessions) {
-        _hostOf[session.id] = host;
-      }
-      return record.sessions;
+    final realFuture = _remoteRealPath(client, path);
+    final projects = await client.claudeProjects();
+    final sessions = ClaudeStorage.sessionsFor(
+      projects,
+      path: path,
+      realPath: await realFuture,
+      cwd: RemoteLocation.of(host, path),
+      paths: RemoteLocation.pathsOf(cwd),
+    );
+    for (final session in sessions) {
+      _hostOf[session.id] = host;
     }
-    return const [];
+    return sessions;
+  }
+
+  static Future<String?> _remoteRealPath(
+    RemoteClient client,
+    String path,
+  ) async {
+    try {
+      return await client.realPath(path);
+    } on Object {
+      return null;
+    }
   }
 
   @override
-  Future<void> delete(String id) async {
-    final host = _hostOf[id];
+  Future<void> delete(String id) => _delete(id, host: _hostOf[id]);
+
+  @override
+  Future<void> deleteIn(String id, String cwd) =>
+      _delete(id, host: RemoteLocation.hostOf(cwd) ?? _hostOf[id]);
+
+  Future<void> _delete(String id, {String? host}) async {
     if (host == null) return local.delete(id);
     final client = await SshHosts.instance[host].ready;
     await client.claudeDelete(id);
+    _hostOf.remove(id);
   }
 }
 
@@ -301,7 +364,10 @@ Future<String> askRemoteHaiku(
       start: (core) => client.startClaude(
         cwd: client.hello?.home ?? '/',
         arguments: claudeHaikuArguments(system, model: model),
-        settings: remoteEnv == null ? null : {'env': remoteEnv},
+        settings: {
+          'attribution': const {'commit': '', 'pr': ''},
+          'env': ?remoteEnv,
+        },
         cleared: [if (remoteEnv != null) ...ClaudeModelVariables.inherited],
         core: core,
       ),
@@ -387,14 +453,72 @@ class RemoteClaudeTransport implements ClaudeCodeTransport {
   ) async {
     final client = await _clientOf(host);
     final cwd = RemoteLocation.pathOf(launch.cwd);
+    if (launch.agy) {
+      final skillsRoot = await RemoteSkills.stageFor(client);
+      final started = launch.copyWith(cwd: cwd, skillsDirectory: skillsRoot);
+      Map<String, String> proxyEnv;
+      try {
+        proxyEnv = await remoteProxyEnvironment(client);
+      } on Object {
+        proxyEnv = const {};
+      }
+      final forwarded = await PortForwards.instance.remoteEnvironment(
+        host.host,
+      );
+      final agyEnv = {...ClaudeLaunch.environment, ...proxyEnv, ...forwarded};
+      try {
+        final process = await client.startClaude(
+          cwd: cwd,
+          arguments: started.hasSecrets
+              ? started.argumentsWithoutSettings
+              : started.arguments,
+          settings: started.hasSecrets ? started.settings : null,
+          environment: agyEnv,
+          core: 'agy',
+        );
+        return RemoteClaudeTransport._(process);
+      } on AgyUnavailable catch (error) {
+        final hostName = RemoteLocation.hostName(host.host);
+        if (error.notInstalled) {
+          RemoteAgySetups.instance.of(host.host).markNeedsInstall();
+          throw ClaudeUnavailable(
+            'Antigravity is not installed on $hostName',
+            detail: 'Confirm installation in the card above the input box.',
+          );
+        }
+        if (error.signIn) {
+          RemoteAgySetups.instance.of(host.host).markNeedsSignIn();
+          throw ClaudeUnavailable(
+            'Sign in to Antigravity on $hostName',
+            detail: 'Complete sign-in in the card above the input box.',
+          );
+        }
+        throw ClaudeUnavailable(
+          '${error.message} (on $hostName)',
+          detail: error.detail,
+        );
+      } on IdeFileNotFoundException {
+        throw ClaudeFolderGone(cwd);
+      } on RpcClosed {
+        throw ClaudeUnavailable(
+          'The connection to ${RemoteLocation.hostName(host.host)} was lost',
+        );
+      }
+    }
     final env = await remoteModelEnvironment(client, launch.env);
-    final started = launch.copyWith(cwd: cwd, env: env);
+    final skillsRoot = await RemoteSkills.stageFor(client);
+    final started = launch.copyWith(
+      cwd: cwd,
+      env: env,
+      skillsDirectory: skillsRoot,
+    );
     final forwarded = await PortForwards.instance.remoteEnvironment(host.host);
     try {
       final process = await startRemoteCore(
         host,
         model: env != null,
         builtin: launch.builtinCore,
+        hasUpstreams: ModelProviders.current.enabled.isNotEmpty,
         start: (core) => client.startClaude(
           cwd: cwd,
           // A key in its flag settings: written to a file there instead.
@@ -429,7 +553,9 @@ class RemoteClaudeTransport implements ClaudeCodeTransport {
         'Claude Code is not installed on ${RemoteLocation.hostName(host.host)}',
         detail:
             '${error.detail ?? error.message}\n\nInstall it there, in a '
-            'terminal of the project:\n$remoteClaudeInstallCommand',
+            'terminal of the project:\n$remoteClaudeInstallCommand\n\n'
+            'Or switch this server\'s core to Claude Code CLI in '
+            'Settings → SSH to have BaoCode install it automatically.',
       );
     } on ClaudeUnavailable catch (error) {
       throw ClaudeUnavailable(

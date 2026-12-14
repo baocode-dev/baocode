@@ -114,11 +114,13 @@ class EditorPart extends StatelessWidget {
                     : null,
                 onMarkdownPreview: (preview) =>
                     unawaited(markdown.setPreview(preview)),
+                onToggleTail: workspace.toggleTailing,
                 page: page == null
                     ? null
                     : ExtensionPageTab(service: extensions),
                 actions: switch (options.agentEdits) {
-                  final edits? when !pageShown && active != null =>
+                  final edits?
+                      when !pageShown && active != null && !active.readOnly =>
                     ListenableBuilder(
                       listenable: edits,
                       builder: (context, _) => switch (edits.of(active.path)) {
@@ -135,15 +137,20 @@ class EditorPart extends StatelessWidget {
               ),
               // On the card, under the tabs.
               if (dockedToolbar) DebugToolbar(service: debug),
-              if (!pageShown && active != null && !active.isUntitled)
+              if (!pageShown &&
+                  active != null &&
+                  !active.isUntitled &&
+                  active.virtualDocument == null)
                 ListenableBuilder(
                   listenable: Listenable.merge([editors.caret, language]),
                   builder: (context, _) => IdeBreadcrumbs(
-                    root: workspace.root,
+                    root: active.isLocal ? '' : workspace.root,
                     path: active.path,
-                    onReveal: services.get<ExplorerService>().reveal,
-                    symbols: language.symbolPath,
-                    onSymbol: language.revealSymbol,
+                    onReveal: active.isLocal
+                        ? (_) {}
+                        : services.get<ExplorerService>().reveal,
+                    symbols: active.isLocal ? const [] : language.symbolPath,
+                    onSymbol: active.isLocal ? null : language.revealSymbol,
                   ),
                 ),
             ],

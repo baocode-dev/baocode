@@ -69,7 +69,6 @@ import '../save_copy.dart';
 import 'commit_message.dart';
 import 'git_graph_painter.dart';
 import 'git_model.dart';
-import 'git_review.dart';
 import 'git_repository.dart';
 import 'git_service.dart';
 import 'git_branch_tree.dart' show IdeGitFavoriteBranches;
@@ -161,20 +160,6 @@ class IdeScmSession {
   /// Whether the commit panel lists the ignored files.
   bool showIgnored = false;
 
-  /// `baocode.git.aiReview`: the model reviews a commit before it is made.
-  bool get aiReview => _choice('baocode.git.aiReview', false);
-  set aiReview(bool value) => _choose('baocode.git.aiReview', value);
-
-  /// What the last review found; null when there is none to show.
-  List<IdeGitReviewProblem>? review;
-
-  /// Completes to stop the review under way; null when none is.
-  Completer<void>? reviewing;
-
-  /// The commit the review holds back (with Push, or not), done when
-  /// committed anyway; null when none waits.
-  bool? reviewHeldPush;
-
   /// The list's focused row, selection and anchor, kept while the view is
   /// away (the Git log left for the editor) to be where they were.
   String? listSelected;
@@ -221,7 +206,6 @@ class IdeScmSession {
 
   void dispose() {
     generating?.complete();
-    reviewing?.complete();
     message.dispose();
     graph.dispose();
     log.dispose();
@@ -811,7 +795,28 @@ class IdeScmViewState extends State<IdeScmView>
   }
 
   void _report(Object error) {
-    if (mounted) widget.notifications.notify(IdeSeverity.error, '$error');
+    if (!mounted) return;
+    final git = _git;
+    // A push refused because the remote moved on: offer the pull-then-push
+    // [IdeGitRepository.sync] here, so the user need not hunt through the
+    // menus for Fetch/Pull and retry. Only when the branch has an upstream,
+    // since [IdeGitRepository.sync] is a no-op without one.
+    if (git != null &&
+        git.state?.head.upstream != null &&
+        isGitPushRejected(error)) {
+      widget.notifications.notify(
+        IdeSeverity.error,
+        '$error',
+        primary: [
+          IdeNotificationAction(
+            context.l10n.scmSyncChanges,
+            () => unawaited(_run(git.sync)),
+          ),
+        ],
+      );
+      return;
+    }
+    widget.notifications.notify(IdeSeverity.error, '$error');
   }
 
   Future<void> _run(Future<void> Function() operation) async {
@@ -917,18 +922,8 @@ class IdeScmViewState extends State<IdeScmView>
                 IdeMenuButton(
                   icon: Codicons.gitBranch,
                   tooltip: l10n.scmGraphBranches,
-                  entries: () => [
-                    IdeMenuAction(
-                      l10n.scmGraphCurrentBranch,
-                      checked: git.graphBranch == ideGraphCurrentBranch,
-                      onSelected: () => git.graphBranch = ideGraphCurrentBranch,
-                    ),
-                    IdeMenuAction(
-                      l10n.scmGraphAllBranches,
-                      checked: git.graphBranch == null,
-                      onSelected: () => git.graphBranch = null,
-                    ),
-                  ],
+                  entries: () =>
+                      ideGitGraphBranchEntries(context, git, onError: _report),
                 ),
                 IdePaneAction(
                   icon: Codicons.refresh,

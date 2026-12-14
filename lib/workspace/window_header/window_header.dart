@@ -10,6 +10,7 @@ import '../../icons/project_icon_view.dart';
 import '../../ide/editor_minimap_setting.dart';
 import '../../ide/editor_word_wrap.dart';
 import '../../ide/ide_command_center.dart';
+import '../../ide/ide_commands.dart' show ideUsesMacKeys;
 import '../../ide/ide_hover.dart';
 import '../../ide/ide_layout.dart';
 import '../../ide/ide_modern_ui.dart';
@@ -26,6 +27,7 @@ import '../chat_terminal.dart';
 import '../islands.dart';
 import '../open_in_editor_button.dart';
 import '../pin_window_button.dart';
+import '../title_bar_double_click.dart';
 import '../window_controls.dart';
 import '../workspace.dart';
 import 'about_dialog.dart';
@@ -33,16 +35,18 @@ import 'header_menu.dart';
 import 'header_menu_bar.dart';
 import 'window_buttons.dart';
 
-/// The bar the Windows app draws itself, over everything: the menu bar, the
-/// sidebar toggle, the session's tools and the window buttons (see
-/// [WindowControls.drawsHeader]). Over the IDE it is the IDE's title bar, as
-/// the IDE draws its own on macOS: the side bar's toggle after the menus,
-/// and the panel's and the chat's, the pin and the way back to the chat on
-/// the right.
+/// The bar the app draws itself on Windows and Linux, over everything: the
+/// menu bar, the sidebar toggle, the session's tools and the window buttons
+/// (see [WindowControls.drawsHeader]). Over the IDE it is the IDE's title
+/// bar, as the IDE draws its own on macOS: the side bar's toggle after the
+/// menus, and the panel's and the chat's, the pin and the way back to the
+/// chat on the right.
 ///
-/// It tells the window where its controls are; the window leaves those pixels
-/// to Flutter, drags itself by the rest of the strip, and runs the three
-/// window buttons (see [WindowControls.setHitTestAreas]).
+/// On Windows it tells the window where its controls are; the window leaves
+/// those pixels to Flutter, drags itself by the rest of the strip, and runs
+/// the three window buttons (see [WindowControls.setHitTestAreas]). On Linux
+/// the app does all that itself ([WindowControls.movesByHeader]): the rest
+/// of the strip moves the window, a double click there maximizes it.
 class WindowHeader extends StatefulWidget {
   const WindowHeader({
     super.key,
@@ -67,6 +71,9 @@ class WindowHeader extends StatefulWidget {
     this.project,
     this.ideLayout,
     this.ideNavigation,
+    this.chatNavigation,
+    this.onChatNavigate,
+    this.onChatSearch,
     this.ide,
     this.hasFolder,
     this.onBack,
@@ -103,6 +110,13 @@ class WindowHeader extends StatefulWidget {
   /// of the strip as on its own title bar (#539). They run through
   /// [onFileCommand].
   final ValueListenable<({bool back, bool forward})>? ideNavigation;
+
+  /// Over the chat, whether Go Back and Go Forward have an agent to jump to,
+  /// paired with [onChatNavigate] and [onChatSearch] for the centred command
+  /// center.
+  final ValueListenable<({bool back, bool forward})>? chatNavigation;
+  final ValueChanged<bool>? onChatNavigate;
+  final VoidCallback? onChatSearch;
 
   /// Whether it is over the IDE; by default, whether the workspace shows
   /// it ([Workspace.layout]). An IDE window's always is.
@@ -274,7 +288,7 @@ class _WindowHeaderState extends State<WindowHeader> {
         final layout? => IdeLayoutToggle.sidebar(layout),
         null => switch (widget.onToggleSidebar) {
           null => const SizedBox.shrink(),
-          // The IDE's layout icons: the icon shows whether it is open.
+          // Matches Fast IDE's IdeLayoutToggle.sidebar size, glyph, and color.
           final toggle => SidebarIconButton(
             icon: switch ((widget.sidebarShown, widget.sidebarAtRight)) {
               (true, false) => Codicons.layoutSidebarLeft,
@@ -286,6 +300,9 @@ class _WindowHeaderState extends State<WindowHeader> {
                 ? context.l10n.windowHideSidebar
                 : context.l10n.windowShowSidebar,
             command: _toggleSidebarCommand,
+            size: 22,
+            iconSize: 16,
+            color: IdeActionButton.foreground,
             onTap: toggle,
           ),
         },
@@ -299,88 +316,113 @@ class _WindowHeaderState extends State<WindowHeader> {
           : AppColors.sidebarSurface,
       // No line under it: in the IDE its tabs' strip is under it, and the
       // conversations' cards are on the window's color, as on macOS.
-      child: SizedBox(
-        height: AppMetrics.headerHeight,
-        child: Row(
-          children: [
-            const SizedBox(width: WindowHeader.settingsToggleLeft),
-            // Room for the settings' toggle, the window's to leave to
-            // Flutter as the sidebar toggle's.
-            if (settings)
-              KeyedSubtree(
-                key: _toggle,
-                child: const SizedBox.square(
-                  dimension: WindowHeader.settingsToggleSize,
-                ),
-              )
-            // Folded, the menus' button comes after the toggle, which is
-            // first as by macOS's traffic lights; else the menu bar is.
-            else if (widget.compact) ...[
-              toggle,
-              const SizedBox(width: 2),
-              menus,
-            ] else ...[
-              menus,
-              const SizedBox(width: 4),
-              toggle,
-            ],
-            if (title != null)
-              // Its own pixels drag the window, as the rest of the strip.
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.only(left: 8, right: 12),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(
-                        maxWidth: _maxTitleWidth,
-                      ),
-                      child: Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        // As the chat's own title row.
-                        style: TextStyle(
-                          color: AppColors.textMuted,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w500,
+      child: TitleBarDoubleClick(
+        header: true,
+        child: SizedBox(
+          height: AppMetrics.headerHeight,
+          child: Row(
+            children: [
+              const SizedBox(width: WindowHeader.settingsToggleLeft),
+              // Room for the settings' toggle, the window's to leave to
+              // Flutter as the sidebar toggle's.
+              if (settings)
+                KeyedSubtree(
+                  key: _toggle,
+                  child: const SizedBox.square(
+                    dimension: WindowHeader.settingsToggleSize,
+                  ),
+                )
+              // Folded, the menus' button comes after the toggle, which is
+              // first as by macOS's traffic lights; else the menu bar is.
+              else if (widget.compact) ...[
+                toggle,
+                const SizedBox(width: 2),
+                menus,
+              ] else ...[
+                menus,
+                const SizedBox(width: 4),
+                toggle,
+              ],
+              if (title != null)
+                // Its own pixels drag the window, as the rest of the strip.
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 8, right: 12),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          maxWidth: _maxTitleWidth,
+                        ),
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          // As the chat's own title row.
+                          style: TextStyle(
+                            color: AppColors.textMuted,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-              )
-            else if (_commandCenter(ide && !settings) case final center?)
-              Expanded(
-                child: Center(
-                  child: KeyedSubtree(key: _center, child: center),
-                ),
-              )
-            else
-              const Spacer(),
-            // Under the settings, whose barrier takes their clicks, the
-            // window's buttons alone (#312), as macOS's settings cover the
-            // title bar's.
-            if (!settings) ..._tools(layout, ide),
-            const SizedBox(width: 10),
-            WindowButtons(
-              minimizeKey: _minimize,
-              maximizeKey: _maximize,
-              closeKey: _close,
-            ),
-          ],
+                )
+              else if (_commandCenter(ide: ide, shown: !settings)
+                  case final center?)
+                Expanded(
+                  child: Center(
+                    child: KeyedSubtree(key: _center, child: center),
+                  ),
+                )
+              else
+                const Spacer(),
+              // Under the settings, whose barrier takes their clicks, the
+              // window's buttons alone (#312), as macOS's settings cover the
+              // title bar's.
+              if (!settings) ..._tools(layout, ide),
+              const SizedBox(width: 10),
+              WindowButtons(
+                minimizeKey: _minimize,
+                maximizeKey: _maximize,
+                closeKey: _close,
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  /// Over the IDE, its command center: Go Back, Go Forward and the search
-  /// box, run as the IDE's commands.
-  Widget? _commandCenter(bool shown) {
+  /// Over the IDE or chat, the centred command center: Go Back, Go Forward
+  /// and the search box.
+  Widget? _commandCenter({required bool ide, required bool shown}) {
+    if (!shown) return null;
+    final l10n = context.l10n;
+    if (!ide) {
+      final navigation = widget.chatNavigation;
+      final onNavigate = widget.onChatNavigate;
+      final onSearch = widget.onChatSearch;
+      if (navigation == null || onNavigate == null || onSearch == null) {
+        return null;
+      }
+      return IdeCommandCenter(
+        label: l10n.sidebarSearch,
+        tooltip: ChatKeys.titleWithKey(
+          l10n.sidebarSearch,
+          ChatCommandIds.search,
+          ChatKeys.chatLayout,
+        ),
+        shortcutKeys: ideUsesMacKeys ? const ['⌘', 'P'] : const ['Ctrl', 'P'],
+        onSearch: onSearch,
+        navigation: navigation,
+        onNavigate: onNavigate,
+      );
+    }
     final navigation = widget.ideNavigation;
     final run = widget.onFileCommand;
-    if (!shown || navigation == null || run == null) return null;
-    final l10n = context.l10n;
+    if (navigation == null || run == null) return null;
     final hasFolder = widget.hasFolder ?? widget.workspace.ideFolder != null;
     final project = hasFolder ? widget.project : null;
     return IdeCommandCenter(
@@ -392,6 +434,7 @@ class _WindowHeaderState extends State<WindowHeader> {
         _quickOpenCommand,
         ChatKeys.ideLayout,
       ),
+      shortcutKeys: ideUsesMacKeys ? const ['⌘', 'P'] : const ['Ctrl', 'P'],
       onSearch: () => run(_quickOpenCommand),
       navigation: navigation,
       onNavigate: (back) => run(

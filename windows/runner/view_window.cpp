@@ -3,8 +3,10 @@
 #include <windows.h>
 #include <windowsx.h>
 
+#include <cstdio>
 #include <initializer_list>
 #include <optional>
+#include <string>
 #include <utility>
 
 namespace {
@@ -85,46 +87,164 @@ std::optional<WPARAM> CommandForButton(HWND window, LRESULT part) {
   }
 }
 
-// Tells the engine behind |view| of the Alt and Windows keys let go while
-// another window had the keyboard. The engine brings Shift and Control in
-// line with every pointer event, but these only with the next key: the Alt
-// of an Alt+Tab, released in the window switched to, would stay pressed for
-// Flutter — in every window, they share the one engine — and each click in
-// the editor would add a cursor (an Alt+click) and select nothing. The
-// release is told as the key's own would be, as the engine does for a
-// Control it forges (see its KeyboardManager); one of a key it does not hold
-// is let go of there. An Alt's own is a WM_SYSKEYUP, and it must be: the
-// engine hands a WM_KEYUP the framework leaves alone back to the view, whose
-// default procedure takes a lone Alt let go for the window menu's — the
-// window would sit in menu mode, its next key lost and its frames stalled
-// until a click. A WM_SYSKEYUP the engine neither hands back nor lets reach
-// the default procedure.
-void ReleaseModifiersLetGoElsewhere(HWND view) {
-  for (const int key : {VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN}) {
-    if (::GetAsyncKeyState(key) & 0x8000) {
-      continue;
+// Tells the engine behind |view| of modifier keys let go while another window
+// had the keyboard. The engine brings Shift and Control in line with every
+// pointer event, but Alt and Win only with the next key — and its
+// KeyboardKeyEmbedderHandler::SynchronizeCriticalPressedStates reads the
+// thread's cached GetKeyState() table, NOT GetAsyncKeyState(). If a modifier
+// (commonly VK_LWIN after Win+V / Win+Shift+S / Win+Space) stayed marked
+// pressed in the thread's keyboard state table, a synthetic WM_KEYUP alone
+// would not clear GetKeyState(), so the very next key event (even the next
+// synthetic WM_KEYUP in this loop) would make the engine re-synthesize a key
+// down for it (R5EXWM9N). Clear the stale high bit in GetKeyboardState()
+// first, then tell the engine the keys are up.
+//
+// An Alt's own is a WM_SYSKEYUP, and it must be: the engine hands a WM_KEYUP
+// the framework leaves alone back to the view, whose default procedure takes
+// a lone Alt let go for the window menu's — the window would sit in menu
+// mode, its next key lost and its frames stalled until a click. A
+// WM_SYSKEYUP the engine neither hands back nor lets reach the default
+// procedure.
+struct StaleWinKeyDiag {
+  const char* source = nullptr;
+  UINT message = 0;
+  WPARAM wparam = 0;
+  uint16_t lwin_pre = 0;
+  uint16_t lwin_post = 0;
+  uint16_t rwin_pre = 0;
+  uint16_t rwin_post = 0;
+  bool set_called = false;
+  bool set_ok = false;
+  DWORD set_err = 0;
+  uint32_t hits = 0;
+};
+
+StaleWinKeyDiag g_last_stale_win_diag = {};
+
+uint16_t KeyStateBits(SHORT value) {
+  return static_cast<uint16_t>(value);
+}
+
+// Checks both bit 15 (MSDN high-order bit) and bit 7 (Flutter's
+// KeyboardKeyEmbedderHandler::kStateMaskPressed) on GetKeyState().
+bool IsKeyStateDown(int key) {
+  return (::GetKeyState(key) & 0x8080) != 0;
+}
+
+void RecordStaleWinAttempt(const char* source, UINT message, WPARAM wparam,
+                           uint16_t lwin_pre, uint16_t rwin_pre,
+                           bool set_called, bool set_ok, DWORD set_err) {
+  g_last_stale_win_diag.source = source;
+  g_last_stale_win_diag.message = message;
+  g_last_stale_win_diag.wparam = wparam;
+  g_last_stale_win_diag.lwin_pre = lwin_pre;
+  g_last_stale_win_diag.lwin_post = KeyStateBits(::GetKeyState(VK_LWIN));
+  g_last_stale_win_diag.rwin_pre = rwin_pre;
+  g_last_stale_win_diag.rwin_post = KeyStateBits(::GetKeyState(VK_RWIN));
+  g_last_stale_win_diag.set_called = set_called;
+  g_last_stale_win_diag.set_ok = set_ok;
+  g_last_stale_win_diag.set_err = set_err;
+  g_last_stale_win_diag.hits += 1;
+}
+
+void SyncThreadModifierKeyboardState() {
+  const uint16_t lwin_async = KeyStateBits(::GetAsyncKeyState(VK_LWIN));
+  const uint16_t lwin_pre = KeyStateBits(::GetKeyState(VK_LWIN));
+  const uint16_t rwin_async = KeyStateBits(::GetAsyncKeyState(VK_RWIN));
+  const uint16_t rwin_pre = KeyStateBits(::GetKeyState(VK_RWIN));
+  const bool win_stale =
+      ((lwin_async & 0x8000) == 0 && (lwin_pre & 0x8080) != 0) ||
+      ((rwin_async & 0x8000) == 0 && (rwin_pre & 0x8080) != 0);
+
+  BYTE state[256] = {};
+  if (!::GetKeyboardState(state)) {
+    if (win_stale) {
+      RecordStaleWinAttempt("sync", 0, 0, lwin_pre, rwin_pre, false, false,
+                            ::GetLastError());
     }
-    // 0xE0 in the high byte for the extended keys (the right Alt, the
-    // Windows keys), which is how the engine tells the sides apart.
-    const UINT scancode =
-        ::MapVirtualKeyW(static_cast<UINT>(key), MAPVK_VK_TO_VSC_EX);
-    if ((scancode & 0xFF) == 0) {
-      continue;
-    }
-    const bool extended = (scancode & 0xFF00) == 0xE000;
-    const LPARAM lparam = static_cast<LPARAM>(
-        1 /* repeat count */ | ((scancode & 0xFF) << 16) |
-        (extended ? 1u << 24 : 0u) | (1u << 30) /* was down */ |
-        (1u << 31) /* going up */);
-    const bool alt = key == VK_LMENU || key == VK_RMENU;
-    ::SendMessageW(view, alt ? WM_SYSKEYUP : WM_KEYUP,
-                   static_cast<WPARAM>(alt ? VK_MENU : key), lparam);
+    return;
   }
+  bool changed = false;
+  const auto clear_if_up = [&](int key) {
+    if ((::GetAsyncKeyState(key) & 0x8000) == 0 && (state[key] & 0x80) != 0) {
+      state[key] &= static_cast<BYTE>(~0x80);
+      changed = true;
+    }
+  };
+  for (const int key : {VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL,
+                        VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN}) {
+    clear_if_up(key);
+  }
+  const auto sync_generic = [&](int generic_key, int left, int right) {
+    const bool down =
+        ((::GetAsyncKeyState(left) | ::GetAsyncKeyState(right)) & 0x8000) != 0;
+    if (!down && (state[generic_key] & 0x80) != 0) {
+      state[generic_key] &= static_cast<BYTE>(~0x80);
+      changed = true;
+    }
+  };
+  sync_generic(VK_SHIFT, VK_LSHIFT, VK_RSHIFT);
+  sync_generic(VK_CONTROL, VK_LCONTROL, VK_RCONTROL);
+  sync_generic(VK_MENU, VK_LMENU, VK_RMENU);
+  if (changed) {
+    const BOOL ok = ::SetKeyboardState(state);
+    const DWORD err = ok ? 0 : ::GetLastError();
+    if (win_stale) {
+      RecordStaleWinAttempt("sync", 0, 0, lwin_pre, rwin_pre, true, ok != FALSE,
+                            err);
+    }
+  } else if (win_stale) {
+    RecordStaleWinAttempt("sync", 0, 0, lwin_pre, rwin_pre, false, false, 0);
+  }
+}
+
+// Fast path before any non-Win key or char message reaches Flutter's
+// KeyboardKeyEmbedderHandler: if GetKeyState() still has VK_LWIN/VK_RWIN stuck
+// pressed while the hardware key is up, clear it right before the engine's
+// SynchronizeCriticalPressedStates runs so the very first Backspace/Ctrl+V
+// succeeds (#1444, R5EXWM9N). Shift and Control are left untouched here so
+// SendInput paste bursts (Win+V, Ditto) keep their queued modifier state
+// intact.
+void ClearStaleWinKeyState(UINT message, WPARAM wparam) {
+  const uint16_t lwin_async = KeyStateBits(::GetAsyncKeyState(VK_LWIN));
+  const uint16_t lwin_pre = KeyStateBits(::GetKeyState(VK_LWIN));
+  const uint16_t rwin_async = KeyStateBits(::GetAsyncKeyState(VK_RWIN));
+  const uint16_t rwin_pre = KeyStateBits(::GetKeyState(VK_RWIN));
+  const bool left_stale =
+      (lwin_async & 0x8000) == 0 && (lwin_pre & 0x8080) != 0;
+  const bool right_stale =
+      (rwin_async & 0x8000) == 0 && (rwin_pre & 0x8080) != 0;
+  if (!left_stale && !right_stale) {
+    return;
+  }
+  BYTE state[256] = {};
+  if (!::GetKeyboardState(state)) {
+    RecordStaleWinAttempt("view", message, wparam, lwin_pre, rwin_pre, false,
+                          false, ::GetLastError());
+    return;
+  }
+  if (left_stale) {
+    state[VK_LWIN] &= static_cast<BYTE>(~0x80);
+  }
+  if (right_stale) {
+    state[VK_RWIN] &= static_cast<BYTE>(~0x80);
+  }
+  const BOOL ok = ::SetKeyboardState(state);
+  const DWORD err = ok ? 0 : ::GetLastError();
+  RecordStaleWinAttempt("view", message, wparam, lwin_pre, rwin_pre, true,
+                        ok != FALSE, err);
 }
 
 // The bits of a key or character message's lparam that name the key: its
 // scancode (16-23) and whether it is an extended one (24).
 constexpr LPARAM kScancodeBits = 0x01FF0000;
+
+// Canonical extended scancode bits for the left and right Windows keys
+// (PS/2 Set 1: 0xE05B / 0xE05C). Hardcoded alongside MapVirtualKeyW so a
+// missing extended flag in injected messages (or in MapVirtualKeyW) never
+// produces Windows-plane physical keys 0x160000005b / 0x160000005c (#1444).
+constexpr LPARAM kLeftWinScancodeBits = (0x5Bu << 16) | (1u << 24);
+constexpr LPARAM kRightWinScancodeBits = (0x5Cu << 16) | (1u << 24);
 
 bool IsKeyMessage(UINT message) {
   return message == WM_KEYDOWN || message == WM_SYSKEYDOWN ||
@@ -156,6 +276,83 @@ constexpr UINT kFrameSettleMilliseconds = 300;
 
 }  // namespace
 
+void ReleaseModifiersLetGoElsewhere(HWND view) {
+  SyncThreadModifierKeyboardState();
+  if (view == nullptr) {
+    return;
+  }
+  for (const int key : {VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL,
+                        VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN}) {
+    // Only synthesize WM_KEYUP when both the hardware state and thread
+    // GetKeyState() agree the key is up; if GetKeyState() is still stuck down
+    // despite SyncThreadModifierKeyboardState(), sending WM_KEYUP for one key
+    // followed by another would make Flutter's SynchronizeCriticalPressedStates
+    // immediately re-synthesize a KeyDown for the stuck key (#1444).
+    if ((::GetAsyncKeyState(key) & 0x8000) != 0 || IsKeyStateDown(key)) {
+      continue;
+    }
+    // 0xE0 in the high byte for the extended keys (the right Control, right
+    // Alt, and Windows keys), which is how the engine tells the sides apart.
+    const UINT scancode =
+        ::MapVirtualKeyW(static_cast<UINT>(key), MAPVK_VK_TO_VSC_EX);
+    if ((scancode & 0xFF) == 0) {
+      continue;
+    }
+    const bool extended = (scancode & 0xFF00) == 0xE000 ||
+                          key == VK_RCONTROL || key == VK_RMENU ||
+                          key == VK_LWIN || key == VK_RWIN;
+    const LPARAM lparam = static_cast<LPARAM>(
+        1 /* repeat count */ | ((scancode & 0xFF) << 16) |
+        (extended ? 1u << 24 : 0u) | (1u << 30) /* was down */ |
+        (1u << 31) /* going up */);
+    const bool alt = key == VK_LMENU || key == VK_RMENU;
+    WPARAM wparam = static_cast<WPARAM>(key);
+    if (key == VK_LSHIFT || key == VK_RSHIFT) {
+      wparam = VK_SHIFT;
+    } else if (key == VK_LCONTROL || key == VK_RCONTROL) {
+      wparam = VK_CONTROL;
+    } else if (alt) {
+      wparam = VK_MENU;
+    }
+    ::SendMessageW(view, alt ? WM_SYSKEYUP : WM_KEYUP, wparam, lparam);
+  }
+}
+
+std::string ModifierKeyDiagnostics() {
+  const uint16_t lwin_async = KeyStateBits(::GetAsyncKeyState(VK_LWIN));
+  const uint16_t lwin_key = KeyStateBits(::GetKeyState(VK_LWIN));
+  const uint16_t rwin_async = KeyStateBits(::GetAsyncKeyState(VK_RWIN));
+  const uint16_t rwin_key = KeyStateBits(::GetKeyState(VK_RWIN));
+
+  char buf[256] = {};
+  int written = std::snprintf(
+      buf, sizeof(buf), "lwin(a=0x%x,k=0x%x) rwin(a=0x%x,k=0x%x)",
+      static_cast<unsigned>(lwin_async), static_cast<unsigned>(lwin_key),
+      static_cast<unsigned>(rwin_async), static_cast<unsigned>(rwin_key));
+  if (written < 0) {
+    return {};
+  }
+  if (g_last_stale_win_diag.hits > 0 &&
+      static_cast<size_t>(written) < sizeof(buf)) {
+    const StaleWinKeyDiag& d = g_last_stale_win_diag;
+    std::snprintf(
+        buf + written, sizeof(buf) - static_cast<size_t>(written),
+        " last(%s msg=0x%x vk=0x%x lwin=%x->%x rwin=%x->%x set=%d/%d err=%lu "
+        "n=%u)",
+        d.source != nullptr ? d.source : "?",
+        static_cast<unsigned>(d.message),
+        static_cast<unsigned>(d.wparam),
+        static_cast<unsigned>(d.lwin_pre),
+        static_cast<unsigned>(d.lwin_post),
+        static_cast<unsigned>(d.rwin_pre),
+        static_cast<unsigned>(d.rwin_post),
+        d.set_called ? 1 : 0, d.set_ok ? 1 : 0,
+        static_cast<unsigned long>(d.set_err),
+        static_cast<unsigned>(d.hits));
+  }
+  return std::string(buf);
+}
+
 ViewWindow::ViewWindow() {}
 
 ViewWindow::~ViewWindow() {}
@@ -168,8 +365,6 @@ void ViewWindow::SetObserver(WindowObserver* observer, int64_t view_id) {
 void ViewWindow::HostView(flutter::BinaryMessenger* messenger, HWND view,
                           const std::string& window_channel,
                           const std::string& drop_channel) {
-  SetChildContent(view);
-
   // The view covers the whole client area, and the cursor's hit test goes to
   // the window under it — the view, which would answer "the client" for every
   // pixel of the window. Its own procedure is what hands up the parts that
@@ -179,6 +374,7 @@ void ViewWindow::HostView(flutter::BinaryMessenger* messenger, HWND view,
       ::SetWindowLongPtrW(view_, GWLP_WNDPROC,
                           reinterpret_cast<LONG_PTR>(&ViewWindow::ViewProc)));
 
+  // Register channels before SetChildContent (MoveWindow can pump Dart tasks).
   // Window controls the Flutter side asks for (see window_controls.dart).
   window_channel_ =
       std::make_unique<WindowChannel>(messenger, GetHandle(), view,
@@ -187,6 +383,8 @@ void ViewWindow::HostView(flutter::BinaryMessenger* messenger, HWND view,
   // Files dragged onto the view from other apps (see file_drop.dart).
   drop_target_ = new DropTarget(messenger, view_, drop_channel);
   ::RegisterDragDrop(view_, drop_target_);
+
+  SetChildContent(view);
 }
 
 void ViewWindow::ReleaseView() {
@@ -303,8 +501,23 @@ LRESULT CALLBACK ViewWindow::ViewProc(HWND hwnd, UINT const message,
   // down. VK_PACKET (text sent as such) has none, and the engine leaves it
   // to the character it comes with.
   LPARAM key_lparam = lparam;
+  if (that != nullptr &&
+      ((IsKeyMessage(message) && wparam != VK_LWIN && wparam != VK_RWIN) ||
+       IsCharMessage(message))) {
+    ClearStaleWinKeyState(message, wparam);
+  }
   if (that != nullptr && IsKeyMessage(message) &&
-      (lparam & kScancodeBits) == 0 && wparam != VK_PACKET) {
+      (wparam == VK_LWIN || wparam == VK_RWIN)) {
+    // Normalize VK_LWIN/VK_RWIN to canonical extended scancodes (0xE05B /
+    // 0xE05C). Injected messages omitting the extended bit resolve to
+    // Windows-plane physical keys (0x160000005b / 0x160000005c) which neither
+    // the engine's SynchronizeCriticalPressedStates nor RawKeyboard's
+    // _synchronizeModifiers can release (#1444, cf. flutter/flutter#181907).
+    const LPARAM canonical =
+        wparam == VK_LWIN ? kLeftWinScancodeBits : kRightWinScancodeBits;
+    key_lparam = (lparam & ~kScancodeBits) | canonical;
+  } else if (that != nullptr && IsKeyMessage(message) &&
+             (lparam & kScancodeBits) == 0 && wparam != VK_PACKET) {
     key_lparam = lparam | ScancodeBitsOf(wparam);
   }
   if (that != nullptr &&
@@ -327,6 +540,12 @@ LRESULT
 ViewWindow::MessageHandler(HWND hwnd, UINT const message,
                            WPARAM const wparam,
                            LPARAM const lparam) noexcept {
+  // Work the window channel did in the background, to finish on this thread.
+  if (message == WindowChannel::kRunMessage) {
+    WindowChannel::Run(lparam, window_channel_.get());
+    return 0;
+  }
+
   // What each part of the window is, and what it is around what the app
   // paints, are this window's own answers (the header is Flutter's; see
   // lib/workspace/window_header/), and they come before the engine, which

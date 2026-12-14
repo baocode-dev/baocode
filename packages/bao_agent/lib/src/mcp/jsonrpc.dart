@@ -18,6 +18,12 @@ class JsonRpcError implements Exception {
   String toString() => code == null ? message : '$message (code $code)';
 }
 
+/// The peer did not answer in time, as distinct from an error it sent.
+class JsonRpcTimeout extends JsonRpcError {
+  JsonRpcTimeout(String method, Duration timeout)
+    : super('Request $method timed out after ${timeout.inSeconds}s');
+}
+
 /// Answers a request the other side sends: its result, or a
 /// [JsonRpcError].
 typedef JsonRpcHandler = Future<Object?> Function(
@@ -81,9 +87,7 @@ class JsonRpcPeer {
               'reason': 'timeout',
             }).catchError((_) {}),
           );
-          throw JsonRpcError(
-            'Request $method timed out after ${timeout.inSeconds}s',
-          );
+          throw JsonRpcTimeout(method, timeout);
         },
       );
     }

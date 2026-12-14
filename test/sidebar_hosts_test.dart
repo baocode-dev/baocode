@@ -59,18 +59,14 @@ void main() {
     expect(inSidebar(find.text('This Computer')), findsNothing);
   });
 
-  testWidgets('a project is opened from under New Chat, on this machine or '
-      'the host listed', (tester) async {
+  testWidgets('Open Project row is not shown in the sidebar', (tester) async {
     final workspace = await pumpLoaded(tester);
-    double top(String label) =>
-        tester.getTopLeft(inSidebar(find.text(label)).first).dy;
-    expect(top('Open Project'), greaterThan(top('New Chat')));
-    expect(top('Open Project'), lessThan(top('Search')));
+    expect(inSidebar(find.text('Open Project')), findsNothing);
 
     workspace.addSshHost('box');
     workspace.sidebarHost = 'box';
     await tester.pump();
-    expect(inSidebar(find.text('Open Project')), findsOneWidget);
+    expect(inSidebar(find.text('Open Project')), findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
   testWidgets('a folder opened on a host: the sidebar lists that host, and '

@@ -37,27 +37,33 @@ Future<void> _pump(
   String language = 'mermaid',
   double width = 600,
   bool closed = true,
-}) => tester.pumpWidget(
-  MaterialApp(
-    theme: ThemeData(fontFamily: _fontPath == null ? null : 'MermaidSnapshot'),
-    home: Scaffold(
-      body: SelectionArea(
-        // As the chat's list scrolls: diagrams show whole, however tall.
-        child: SingleChildScrollView(
-          child: Align(
-            alignment: Alignment.topLeft,
-            child: SizedBox(
-              width: width,
-              child: MarkdownView(
-                '```$language\n$code${closed ? '\n```' : ''}',
+  bool settle = true,
+}) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: ThemeData(
+        fontFamily: _fontPath == null ? null : 'MermaidSnapshot',
+      ),
+      home: Scaffold(
+        body: SelectionArea(
+          // As the chat's list scrolls: diagrams show whole, however tall.
+          child: SingleChildScrollView(
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: width,
+                child: MarkdownView(
+                  '```$language\n$code${closed ? '\n```' : ''}',
+                ),
               ),
             ),
           ),
         ),
       ),
     ),
-  ),
-);
+  );
+  if (closed && settle) await tester.pump();
+}
 
 /// A mouse over the diagram, which shows its toolbar.
 Future<TestGesture> _hover(WidgetTester tester) async {
@@ -143,6 +149,7 @@ void main() {
         ),
       ),
     );
+    await tester.pump();
     expect(_paint, findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -280,6 +287,7 @@ void main() {
           '${[for (var i = 0; i < 10; i++) 'N$i[Node $i]'].join(' --> ')}';
       await _pump(tester, code, width: 220);
       await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump();
       expect(_paint, findsOneWidget);
       expect(
         find.descendant(
@@ -364,9 +372,16 @@ void main() {
       '---\nconfig:\n  packet:\n    bitsPerRow: 0.1\n---\npacket-beta\n0-7: "x"',
       'graph TD; ${List.filled(1900, 'A').join(' & ')} --> '
           '${List.filled(1900, 'A').join(' & ')}',
+      'flowchart-elk TD\n${[for (var i = 0; i < 35; i++) 'N$i --> N${i + 1}'].join('\n')}',
+      '%%{init: {"layout": "elk"}}%%\nflowchart TD\n'
+          '${[for (var i = 0; i < 35; i++) 'N$i --> N${i + 1}'].join('\n')}',
+      'stateDiagram-v2\n${[for (var i = 0; i < 45; i++) 'S$i --> S${i + 1}'].join('\n')}',
+      'classDiagram\n${[for (var i = 0; i < 65; i++) 'class C$i'].join('\n')}',
+      'erDiagram\n${[for (var i = 0; i < 65; i++) 'E$i ||--o{ E${i + 1} : rel'].join('\n')}',
     ]) {
       await _pump(tester, code);
       await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump();
       expect(
         _paint,
         findsNothing,
@@ -402,6 +417,7 @@ void main() {
     await _pump(tester, 'graph LR; A --> C', closed: false);
     expect(placeholder(), findsOneWidget);
     await tester.pump(MermaidCodeBlock.quietFor);
+    await tester.pump();
     expect(placeholder(), findsNothing);
     expect(_paint, findsOneWidget);
     await tester.pumpWidget(const SizedBox());
@@ -422,10 +438,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(_paint, findsNothing);
     await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
     expect(_paint, findsOneWidget);
     expect(identical(_scene(tester), first), isFalse);
     await _pump(tester, 'not mermaid');
     await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump();
     expect(_paint, findsNothing);
     await _pump(tester, 'graph TD; A');
     await tester.pumpWidget(const SizedBox());
@@ -536,5 +554,75 @@ void main() {
     expect(_scene(tester).background, isNull);
     expect(tester.takeException(), isNull);
     await _snapshot(tester, 'flow_light');
+  });
+
+  testWidgets(
+    'multiple uncached blocks lay out one per frame, cached ones immediately',
+    (tester) async {
+      MermaidCodeBlock.clearCache();
+      const diagrams = [
+        'graph LR; Q1 --> Q2',
+        'graph LR; Q3 --> Q4',
+        'graph LR; Q5 --> Q6',
+      ];
+      Widget buildAll() => MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final code in diagrams) MermaidCodeBlock(code: code),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      // Frame 1: all 3 are uncached -> none laid out synchronously during build.
+      await tester.pumpWidget(buildAll());
+      expect(_paint, findsNothing);
+      expect(find.byType(ContentImagePlaceholder), findsNWidgets(3));
+
+      // Each subsequent frame resolves one queued block.
+      await tester.pump();
+      expect(_paint, findsNWidgets(1));
+      expect(find.byType(ContentImagePlaceholder), findsNWidgets(2));
+
+      await tester.pump();
+      expect(_paint, findsNWidgets(2));
+      expect(find.byType(ContentImagePlaceholder), findsNWidgets(1));
+
+      await tester.pump();
+      expect(_paint, findsNWidgets(3));
+      expect(find.byType(ContentImagePlaceholder), findsNothing);
+
+      // Unmount and remount: cache hits render immediately with zero flash.
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(buildAll());
+      expect(_paint, findsNWidgets(3));
+      expect(find.byType(ContentImagePlaceholder), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('unmounting queued uncached blocks cancels cleanly', (
+    tester,
+  ) async {
+    MermaidCodeBlock.clearCache();
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              MermaidCodeBlock(code: 'graph LR; D1 --> D2'),
+              MermaidCodeBlock(code: 'graph LR; D3 --> D4'),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
   });
 }

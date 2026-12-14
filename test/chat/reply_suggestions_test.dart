@@ -12,11 +12,319 @@ import 'package:flutter_test/flutter_test.dart';
 import '../kernel_test.dart' show FakeCli;
 
 const _t = ReplySuggestions.tag;
+const _b = ReplySuggestions.buttonTag;
 
 String _said(String text) => '<$_t>$text</$_t>';
+String _btn(String text) => '[$_b:$text]';
 
 void main() {
-  group('in the text', () {
+  group('in the text (next-button)', () {
+    test('space-separated buttons on the last line are extracted', () {
+      final raw = '改好了，测试都过了。\n\n${_btn('帮我看看xxx')} ${_btn('创建一个xxx')}\n';
+      expect(ReplySuggestions.strip(raw), '改好了，测试都过了。');
+      expect(ReplySuggestions.of(raw), ['帮我看看xxx', '创建一个xxx']);
+      final item = AssistantTextItem(raw);
+      expect(item.raw, raw);
+      expect(item.text, '改好了，测试都过了。');
+      expect(item.suggestions, ['帮我看看xxx', '创建一个xxx']);
+    });
+
+    test('one still being written is hidden, its bracket prefix too', () {
+      for (final tail in [
+        '[',
+        '[n',
+        '[next-',
+        '[$_b',
+        '[$_b:',
+        '[$_b:提交',
+        '[$_b:Run tests',
+      ]) {
+        expect(ReplySuggestions.strip('好了\n${_btn('a')} $tail'), '好了');
+        expect(ReplySuggestions.strip('好了\n$tail'), '好了');
+      }
+      expect(ReplySuggestions.of('好了\n${_btn('a')} [$_b:提交'), ['a']);
+    });
+
+    test('ordinary brackets, code and mid-text buttons stay', () {
+      final middle = '写 ${_btn('x')} 就行，然后接着说。';
+      expect(ReplySuggestions.strip(middle), middle);
+      expect(ReplySuggestions.of(middle), isEmpty);
+      const code = '格式是 `[$_b:跑测试]`';
+      expect(ReplySuggestions.strip(code), code);
+      const openCode = '格式是 `[$_b:跑测试';
+      expect(ReplySuggestions.strip(openCode), openCode);
+      const array = 'arr[';
+      expect(ReplySuggestions.strip(array), array);
+      const other = 'a [b';
+      expect(ReplySuggestions.strip(other), other);
+      const spaced = '好了\n[n ';
+      expect(ReplySuggestions.strip(spaced), spaced);
+      expect(
+        ReplySuggestions.strip('好了\n${_btn('a')} 后面还有字'),
+        '好了\n${_btn('a')} 后面还有字',
+      );
+      expect(ReplySuggestions.of('好了\n${_btn('a')} 后面还有字'), isEmpty);
+    });
+
+    test(
+      'multiline, list markers, code, and full-width colon are tolerated',
+      () {
+        final raw = [
+          '改好了。',
+          '',
+          '- ${_btn('跑 `npm test`')}',
+          '2. [$_b：查看 diff]',
+          '* ${_btn('先别动（等我看看）')}',
+        ].join('\n');
+        expect(ReplySuggestions.strip(raw), '改好了。');
+        expect(ReplySuggestions.of(raw), [
+          '跑 `npm test`',
+          '查看 diff',
+          '先别动（等我看看）',
+        ]);
+      },
+    );
+
+    test('at most four, none empty or too long', () {
+      final raw = [
+        'ok',
+        '${_btn('a')} ${_btn('')} ${_btn('x' * (ReplySuggestions.maxLength + 1))} '
+            '${_btn('b')} ${_btn('c')} ${_btn('d')} ${_btn('e')}',
+      ].join('\n');
+      expect(ReplySuggestions.strip(raw), 'ok');
+      expect(ReplySuggestions.of(raw), ['a', 'b', 'c', 'd']);
+    });
+
+    test('write produces button format and empty list leaves text as is', () {
+      expect(ReplySuggestions.write('ok', const []), 'ok');
+      final written = ReplySuggestions.write('ok', ['跑测试', '提交吧']);
+      expect(written, 'ok\n[$_b:跑测试] [$_b:提交吧]');
+      expect(ReplySuggestions.strip(written), 'ok');
+      expect(ReplySuggestions.of(written), ['跑测试', '提交吧']);
+    });
+
+    test('a phone is sent the text without them, and they apart', () {
+      final raw = 'ok\n${_btn('a')} ${_btn('b')}';
+      final json = ChatCodec.encode(AssistantTextItem(raw));
+      expect(json['text'], 'ok');
+      expect(json['suggest'], ['a', 'b']);
+      final back = ChatCodec.decode(json) as AssistantTextItem;
+      expect(back.text, 'ok');
+      expect(back.suggestions, ['a', 'b']);
+    });
+
+    test('cached parse returns identical results for long text with markers and repeated reads', () {
+      final body = '${'这是一段很长的回复内容，中间有 [1] 和 a < b。\n' * 300}结束。';
+      final raw = '$body\n\n12. ${_btn('继续优化')} ${_btn('查看 diff')}';
+      final item = AssistantTextItem(raw);
+
+      expect(item.text, body);
+      expect(item.suggestions, ['继续优化', '查看 diff']);
+      // Repeated reads hit the cache and return identical instances.
+      expect(identical(item.text, ReplySuggestions.strip(raw)), isTrue);
+      expect(identical(item.suggestions, ReplySuggestions.of(raw)), isTrue);
+    });
+
+    test('standalone button line in the middle is stripped and extracted', () {
+      final raw =
+          '要不要我现在顺手装一版最新的手机端到「小米19」上试试？\n\n'
+          '${_btn('装新版手机端到小米19')} '
+          '${_btn('在 192.168.2.14 上也顺手重编含 DXGI 光标的桌面包')} '
+          '${_btn('先这样')}\n\n'
+          '`mobile` 的 `main` 也已同步至 `23f5352` 。';
+      expect(
+        ReplySuggestions.strip(raw),
+        '要不要我现在顺手装一版最新的手机端到「小米19」上试试？\n\n'
+        '`mobile` 的 `main` 也已同步至 `23f5352` 。',
+      );
+      expect(ReplySuggestions.of(raw), [
+        '装新版手机端到小米19',
+        '在 192.168.2.14 上也顺手重编含 DXGI 光标的桌面包',
+        '先这样',
+      ]);
+    });
+
+    test('mid-text standalone button seams preserve surrounding newlines', () {
+      // Tight single-newline seam.
+      expect(
+        ReplySuggestions.strip('前文\n${_btn('a')} ${_btn('b')}\n后文'),
+        '前文\n后文',
+      );
+      expect(ReplySuggestions.of('前文\n${_btn('a')} ${_btn('b')}\n后文'), [
+        'a',
+        'b',
+      ]);
+
+      // Blank line on only one side keeps a single paragraph break.
+      expect(ReplySuggestions.strip('前文\n\n${_btn('a')}\n后文'), '前文\n\n后文');
+      expect(ReplySuggestions.strip('前文\n${_btn('a')}\n\n后文'), '前文\n\n后文');
+
+      // At the very start drops leading blank lines.
+      expect(ReplySuggestions.strip('${_btn('a')}\n\n后文'), '后文');
+      expect(ReplySuggestions.of('${_btn('a')}\n\n后文'), ['a']);
+
+      // CRLF line endings stay intact.
+      expect(
+        ReplySuggestions.strip('前文\r\n\r\n${_btn('a')}\r\n\r\n后文'),
+        '前文\r\n\r\n后文',
+      );
+    });
+
+    test('consecutive mid-text button lines group together and tail wins if both exist', () {
+      final multi = [
+        '前文。',
+        '',
+        '- ${_btn('第一项')}',
+        '2. [$_b：第二项]',
+        '',
+        _btn('第三项'),
+        '',
+        '补充说明。',
+      ].join('\n');
+      expect(ReplySuggestions.strip(multi), '前文。\n\n补充说明。');
+      expect(ReplySuggestions.of(multi), ['第一项', '第二项', '第三项']);
+
+      final both = [
+        '前文。',
+        '',
+        '${_btn('旧建议1')} ${_btn('旧建议2')}',
+        '',
+        '补充说明。',
+        '',
+        '${_btn('新建议1')} ${_btn('新建议2')}',
+      ].join('\n');
+      expect(ReplySuggestions.strip(both), '前文。\n\n补充说明。');
+      expect(ReplySuggestions.of(both), ['新建议1', '新建议2']);
+
+      // Streaming a new tail after a mid-text button line hides both cleanly.
+      final streamingTail = [
+        '前文。',
+        '',
+        _btn('旧建议1'),
+        '',
+        '补充说明。',
+        '',
+        '[$_b:新建议',
+      ].join('\n');
+      expect(ReplySuggestions.strip(streamingTail), '前文。\n\n补充说明。');
+      expect(ReplySuggestions.of(streamingTail), ['旧建议1']);
+    });
+
+    test('buttons inside fenced code blocks stay untouched', () {
+      final closedFence = [
+        '示例：',
+        '```text',
+        '${_btn('跑测试')} ${_btn('提交')}',
+        '```',
+        '上面只是例子。',
+      ].join('\n');
+      expect(ReplySuggestions.strip(closedFence), closedFence);
+      expect(ReplySuggestions.of(closedFence), isEmpty);
+
+      final tildeFence = ['~~~', _btn('跑测试'), '~~~'].join('\n');
+      expect(ReplySuggestions.strip(tildeFence), tildeFence);
+      expect(ReplySuggestions.of(tildeFence), isEmpty);
+
+      final openFenceStreaming = '示例：\n```\n${_btn('跑测试')}';
+      expect(ReplySuggestions.strip(openFenceStreaming), openFenceStreaming);
+      expect(ReplySuggestions.of(openFenceStreaming), isEmpty);
+
+      // Buttons after a closed fence are still parsed normally.
+      final afterClosedFence = [
+        '```dart',
+        'print(1);',
+        '```',
+        '',
+        _btn('继续'),
+      ].join('\n');
+      expect(
+        ReplySuggestions.strip(afterClosedFence),
+        '```dart\nprint(1);\n```',
+      );
+      expect(ReplySuggestions.of(afterClosedFence), ['继续']);
+    });
+
+    test('nested square brackets inside buttons are parsed', () {
+      final raw =
+          '（刚建好的发布单还没部署的话，可以一起推上去再发。）\n\n'
+          '${_btn('前后端一起修，补单测，bw-go准备重新发一版')} '
+          '${_btn('只修 bw-go 的 dependence.go 先让线上联动生效')} '
+          '${_btn('检查全空间还有多少报表用裸 [dependence] 联动')}';
+      expect(ReplySuggestions.strip(raw), '（刚建好的发布单还没部署的话，可以一起推上去再发。）');
+      expect(ReplySuggestions.of(raw), [
+        '前后端一起修，补单测，bw-go准备重新发一版',
+        '只修 bw-go 的 dependence.go 先让线上联动生效',
+        '检查全空间还有多少报表用裸 [dependence] 联动',
+      ]);
+
+      final deeper =
+          '好了\n'
+          '${_btn('把 [foo] 和 [bar] 都改了')} '
+          '${_btn('检查 a[b[0]] 越界')}';
+      expect(ReplySuggestions.strip(deeper), '好了');
+      expect(ReplySuggestions.of(deeper), [
+        '把 [foo] 和 [bar] 都改了',
+        '检查 a[b[0]] 越界',
+      ]);
+
+      // Standalone mid-text button line with nested brackets.
+      final mid =
+          '前文\n\n'
+          '${_btn('方案一')} ${_btn('检查裸 [dependence] 联动')}\n\n'
+          '补充说明。';
+      expect(ReplySuggestions.strip(mid), '前文\n\n补充说明。');
+      expect(ReplySuggestions.of(mid), ['方案一', '检查裸 [dependence] 联动']);
+    });
+
+    test(
+      'unmatched brackets inside inline code spans in a button stay intact',
+      () {
+        final raw =
+            '好了\n'
+            '${_btn('把 `[` 改成 `(`')} '
+            '${_btn('处理孤立的 `]` 符号')} '
+            '${_btn('查一下 ``a]b`` 的解析')} '
+            '${_btn('去掉多余的 ` 字符')}';
+        expect(ReplySuggestions.strip(raw), '好了');
+        expect(ReplySuggestions.of(raw), [
+          '把 `[` 改成 `(`',
+          '处理孤立的 `]` 符号',
+          '查一下 ``a]b`` 的解析',
+          '去掉多余的 ` 字符',
+        ]);
+      },
+    );
+
+    test(
+      'streaming button with nested brackets stays hidden until outer closes',
+      () {
+        for (final tail in [
+          '[$_b:检查裸 [dependence',
+          '[$_b:检查裸 [dependence]',
+          '[$_b:检查裸 [dependence] 联动',
+          '[$_b:处理 `]`',
+          '[$_b:处理 `]` 符号',
+        ]) {
+          final raw = '好了\n${_btn('先这样')} $tail';
+          expect(ReplySuggestions.strip(raw), '好了');
+          expect(ReplySuggestions.of(raw), ['先这样']);
+        }
+      },
+    );
+
+    test('earlier inline-code or prose mentions do not block tail buttons', () {
+      final raw =
+          '格式是 `${_btn('例子')}`，正文里也可以写 ${_btn('占位')} 接着说。\n\n'
+          '${_btn('继续')} ${_btn('检查 [dependence] 联动')}';
+      expect(
+        ReplySuggestions.strip(raw),
+        '格式是 `${_btn('例子')}`，正文里也可以写 ${_btn('占位')} 接着说。',
+      );
+      expect(ReplySuggestions.of(raw), ['继续', '检查 [dependence] 联动']);
+    });
+  });
+
+  group('in the text (legacy XML tag compatibility)', () {
     test('those at the end are taken out of what it said', () {
       final raw = '改好了，测试都过了。\n\n${_said('提交吧')}\n${_said('再跑一遍')}\n';
       expect(ReplySuggestions.strip(raw), '改好了，测试都过了。');
@@ -271,6 +579,50 @@ void main() {
       await pumpEventQueue();
       expect(launches, hasLength(1));
       expect(cli.closed, isFalse);
+    });
+
+    test('trailing postscript item in the same turn still exposes earlier suggestions', () async {
+      final cli = FakeCli();
+      final (:session, launches: _) = start(cli);
+      session.send(const ComposerMessage(text: 'hi'), from: UserPlace.computer);
+      await pumpEventQueue();
+      cli
+        ..push({
+          'type': 'assistant',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'msg-1',
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'text',
+                'text': '装一版试试？\n\n${_btn('装到手机')} ${_btn('先这样')}',
+              },
+            ],
+          },
+        })
+        ..push({
+          'type': 'assistant',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'msg-2',
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': '`mobile` 的 `main` 也已同步。'},
+            ],
+          },
+        })
+        ..push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+      expect(session.replySuggestions, ['装到手机', '先这样']);
+      expect(
+        (session.itemAt(session.itemCount - 2) as AssistantTextItem).text,
+        '装一版试试？',
+      );
+      expect(
+        (session.itemAt(session.itemCount - 1) as AssistantTextItem).text,
+        '`mobile` 的 `main` 也已同步。',
+      );
     });
   });
 

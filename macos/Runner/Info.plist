@@ -79,6 +79,8 @@
 	     entry under Privacy & Security → Automation. -->
 	<key>NSAppleEventsUsageDescription</key>
 	<string>A program run in BaoCode wants to control another app.</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>BaoCode shares your screen with paired mobile devices when remote screen viewing is enabled.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>$(PRODUCT_COPYRIGHT)</string>
 	<key>NSMainNibFile</key>

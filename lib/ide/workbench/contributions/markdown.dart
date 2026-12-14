@@ -70,4 +70,12 @@ class _PreviewControl implements EditorPaneControl {
   @override
   void revealLine(int line, [int column = 1]) =>
       preview.revealLine(line, column);
+
+  @override
+  void revealRange(
+    int startLine,
+    int endLine, {
+    bool animate = false,
+    bool pulse = false,
+  }) => preview.revealRange(startLine, endLine, animate: animate, pulse: pulse);
 }

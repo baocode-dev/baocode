@@ -198,7 +198,7 @@ class IdeCodeFind extends ChangeNotifier {
     final snapshot = _model.snapshot;
     _controller
       ..select(snapshot.offsetAtPosition(start), snapshot.offsetAtPosition(end))
-      ..revealSelection();
+      ..revealSelection(center: true);
   }
 
   ReplacePattern get _replacePattern => _regex

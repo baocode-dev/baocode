@@ -377,6 +377,61 @@ class HiddenLineRanges {
 /// placeholder in the paragraph, as wide as its box, so it takes room and
 /// wraps with the text, while offsets the layout takes and gives stay
 /// document offsets (`translateToInputOffset`/`translateToOutputPosition`).
+/// Rounds [value] to the nearest whole device pixel at [devicePixelRatio].
+///
+/// Leaves [value] unchanged when [devicePixelRatio] is null or non-positive.
+double snapToDevicePixel(double value, double? devicePixelRatio) {
+  if (devicePixelRatio == null ||
+      devicePixelRatio <= 0 ||
+      !devicePixelRatio.isFinite ||
+      !value.isFinite) {
+    return value;
+  }
+  return (value * devicePixelRatio).roundToDouble() / devicePixelRatio;
+}
+
+/// Builds a forced-height [StrutStyle] for [style] whose line height lands on
+/// a whole device pixel when [devicePixelRatio] is given.
+///
+/// On Windows, fractional line heights drift across physical pixel rows line
+/// by line and jitter during scrolling. Snapping the strut keeps every line
+/// on the pixel grid while preserving its natural vertical rhythm.
+({StrutStyle strut, double lineHeight}) snappedEditorStrut(
+  TextStyle style,
+  TextScaler textScaler, {
+  double? devicePixelRatio,
+}) {
+  final base = StrutStyle.fromTextStyle(style, forceStrutHeight: true);
+  final probe = TextPainter(
+    text: TextSpan(text: '0', style: style),
+    textDirection: TextDirection.ltr,
+    textScaler: textScaler,
+    strutStyle: base,
+  )..layout();
+  final raw = probe.preferredLineHeight;
+  probe.dispose();
+  final snapped = snapToDevicePixel(raw, devicePixelRatio);
+  if (snapped == raw || snapped <= 0) {
+    return (strut: base, lineHeight: raw);
+  }
+  final fontSize = style.fontSize ?? 14.0;
+  final scaledFontSize = textScaler.scale(fontSize);
+  if (scaledFontSize <= 0 || !scaledFontSize.isFinite) {
+    return (strut: base, lineHeight: raw);
+  }
+  final strut = StrutStyle(
+    fontFamily: style.fontFamily,
+    fontFamilyFallback: style.fontFamilyFallback,
+    fontSize: fontSize,
+    height: snapped / scaledFontSize,
+    leading: 0,
+    fontWeight: style.fontWeight,
+    fontStyle: style.fontStyle,
+    forceStrutHeight: true,
+  );
+  return (strut: strut, lineHeight: snapped);
+}
+
 class ViewportLayout {
   ViewportLayout({
     required this.snapshot,
@@ -385,6 +440,7 @@ class ViewportLayout {
     this.wrap = false,
     this.textDirection = TextDirection.ltr,
     this.textScaler = TextScaler.noScaling,
+    this.devicePixelRatio,
     this.styledLines,
     this.tabSize,
     this.stopRenderingLineAfter = defaultStopRenderingLineAfter,
@@ -415,6 +471,7 @@ class ViewportLayout {
           textDirection,
           textScaler,
           tabSize,
+          devicePixelRatio,
         )) {
       _cache = previous._cache;
     } else {
@@ -424,6 +481,7 @@ class ViewportLayout {
         textDirection,
         textScaler,
         tabSize,
+        devicePixelRatio,
       );
     }
     _cache.layouts++;
@@ -459,6 +517,11 @@ class ViewportLayout {
   final bool wrap;
   final TextDirection textDirection;
   final TextScaler textScaler;
+
+  /// Effective device pixel ratio used to snap line heights and vertical paint
+  /// offsets to physical pixels on platforms that grid-fit glyphs (Windows);
+  /// null disables snapping.
+  final double? devicePixelRatio;
 
   /// Model lines hidden from the view, clamped to [snapshot].
   final HiddenLineRanges hiddenLines;
@@ -1243,13 +1306,14 @@ class ViewportLayout {
   }) {
     canvas.save();
     canvas.clipRect(origin & viewportSize);
+    final scrollY = snapToDevicePixel(verticalScrollOffset, devicePixelRatio);
     for (final lineNumber in visibleLineNumbers) {
       final shape = _shapeForLine(lineNumber - 1);
       final at =
           origin +
           Offset(
             -horizontalScrollOffset,
-            lineTop(lineNumber) - verticalScrollOffset,
+            snapToDevicePixel(lineTop(lineNumber) - scrollY, devicePixelRatio),
           );
       shape.painter.paint(canvas, at);
       if (shape.injections.isNotEmpty) shape.paintInjections(canvas, at);
@@ -1327,7 +1391,14 @@ class _ShapeCache {
     this.textDirection,
     this.textScaler,
     this.tabSize,
-  ) : strut = StrutStyle.fromTextStyle(style, forceStrutHeight: true) {
+    this.devicePixelRatio,
+  ) {
+    final resolved = snappedEditorStrut(
+      style,
+      textScaler,
+      devicePixelRatio: devicePixelRatio,
+    );
+    strut = resolved.strut;
     final template = TextPainter(
       text: TextSpan(text: 'abcdefghijklmnopqrstuvwxyz    ', style: style),
       textDirection: TextDirection.ltr,
@@ -1335,7 +1406,9 @@ class _ShapeCache {
       strutStyle: strut,
     )..layout();
     try {
-      lineHeight = template.preferredLineHeight;
+      lineHeight = devicePixelRatio != null
+          ? resolved.lineHeight
+          : template.preferredLineHeight;
       averageCharWidth =
           template
               .getOffsetForCaret(const TextPosition(offset: 26), Rect.zero)
@@ -1372,7 +1445,8 @@ class _ShapeCache {
   final TextDirection textDirection;
   final TextScaler textScaler;
   final int? tabSize;
-  final StrutStyle strut;
+  final double? devicePixelRatio;
+  late final StrutStyle strut;
   late final double lineHeight;
   late final double averageCharWidth;
   late final double spaceWidth;
@@ -1389,8 +1463,10 @@ class _ShapeCache {
     TextDirection textDirection,
     TextScaler textScaler,
     int? tabSize,
+    double? devicePixelRatio,
   ) =>
       this.tabSize == tabSize &&
+      this.devicePixelRatio == devicePixelRatio &&
       this.style == style &&
       this.wrapWidth == wrapWidth &&
       this.textDirection == textDirection &&
@@ -1481,6 +1557,39 @@ List<int> tabAdvances(String content, int tabSize) {
   return result;
 }
 
+/// Whether [content] has a character [displayText] shows as another.
+bool _hasControl(String content) {
+  for (var i = 0; i < content.length; i++) {
+    if (_displayUnit(content.codeUnitAt(i)) != null) return true;
+  }
+  return false;
+}
+
+/// What renderLine shows for [unit] in its place, or null for itself:
+/// control characters (bar the tab) as their Control Pictures, the
+/// unusual line terminators and the BOM as U+FFFD. The paragraph would
+/// break at a vertical tab, form feed or separator the model keeps in the
+/// line, and draw it over the lines below.
+int? _displayUnit(int unit) {
+  if (unit < 0x20) return unit == 0x09 ? null : 0x2400 + unit;
+  if (unit == 0x7F) return 0x2421;
+  if (unit == 0x85 || unit == 0x2028 || unit == 0x2029 || unit == 0xFEFF) {
+    return 0xFFFD;
+  }
+  return null;
+}
+
+/// [content] as the editor shows it ([_displayUnit]), one code unit for
+/// each: offsets stay the model's.
+String displayText(String content) {
+  if (!_hasControl(content)) return content;
+  final units = List<int>.of(content.codeUnits);
+  for (var i = 0; i < units.length; i++) {
+    units[i] = _displayUnit(units[i]) ?? units[i];
+  }
+  return String.fromCharCodes(units);
+}
+
 /// Measured, document-position-independent paragraph geometry. Only identical
 /// text, styled spans and injections can share it.
 ///
@@ -1556,6 +1665,14 @@ class _LineShape {
     child: SizedBox.shrink(),
   );
 
+  static TextSpan _displaySpan(TextSpan span) => TextSpan(
+    text: span.text == null ? null : displayText(span.text!),
+    style: span.style,
+    children: span.children
+        ?.map((child) => child is TextSpan ? _displaySpan(child) : child)
+        .toList(),
+  );
+
   static PlaceholderDimensions _dimensions(double width) =>
       PlaceholderDimensions(
         size: Size(width, 0),
@@ -1579,10 +1696,15 @@ class _LineShape {
     List<PlaceholderDimensions> dimensions,
   ) {
     final tabs = tabSize != null && content.contains('\t');
+    // As shown ([displayText]): the same length, so offsets hold.
+    final shown = displayText(content);
+    final shownSpans = spans == null || identical(shown, content)
+        ? spans
+        : [for (final span in spans!) _displaySpan(span)];
     if (!tabs && injections.isEmpty && overflow == 0) {
-      return spans == null
-          ? TextSpan(text: content, style: style)
-          : TextSpan(style: style, children: spans);
+      return shownSpans == null
+          ? TextSpan(text: shown, style: style)
+          : TextSpan(style: style, children: shownSpans);
     }
     final tabColumns = tabs ? tabAdvances(content, tabSize) : const <int>[];
     final runs = <(String, TextStyle?)>[];
@@ -1597,12 +1719,12 @@ class _LineShape {
       }
     }
 
-    if (spans case final spans?) {
+    if (shownSpans case final spans?) {
       for (final span in spans) {
         flatten(span, null);
       }
-    } else if (content.isNotEmpty) {
-      runs.add((content, null));
+    } else if (shown.isNotEmpty) {
+      runs.add((shown, null));
     }
     final kinds = <int>[];
     final children = <InlineSpan>[];

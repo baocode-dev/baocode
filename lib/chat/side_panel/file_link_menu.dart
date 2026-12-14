@@ -8,7 +8,9 @@ import 'package:path/path.dart' as p;
 
 import '../../ide/file_views.dart';
 import '../../ide/ide_menu.dart';
+import '../../ide/ide_notifications.dart';
 import '../../l10n/l10n.dart';
+import '../../platform/native_path.dart';
 import '../../workspace/editor_launcher.dart';
 import '../../workspace/window_controls.dart';
 
@@ -68,7 +70,29 @@ class FileLinkMenu implements ChatItemMenu {
   @override
   Future<void> show(BuildContext context, Offset position) {
     final l10n = context.l10n;
+    final notifications = IdeNotificationsScope.maybeOf(context);
     final paths = this.paths ?? p.context;
+    final normalized = normalizeLocalShellPath(path, paths: paths);
+    final displayPath = normalized.isEmpty ? path : normalized;
+    final normalizedRoot = normalizeLocalShellPath(root, paths: paths);
+    final baseRoot = normalizedRoot.isEmpty ? root : normalizedRoot;
+
+    Future<void> reveal() async {
+      if (await WindowControls.revealInFileManager(displayPath)) return;
+      notifications?.notify(
+        IdeSeverity.error,
+        l10n.revealFailed(paths.basename(displayPath)),
+      );
+    }
+
+    Future<void> openDefault() async {
+      if (await openExternal(displayPath)) return;
+      notifications?.notify(
+        IdeSeverity.error,
+        l10n.openInDefaultAppFailed(paths.basename(displayPath)),
+      );
+    }
+
     return showIdeMenu(
       context,
       position: position,
@@ -79,7 +103,7 @@ class FileLinkMenu implements ChatItemMenu {
           if (opener case final opener? when local)
             IdeMenuAction(
               opener.label(context),
-              onSelected: () => unawaited(opener.open(path)),
+              onSelected: () => unawaited(opener.open(displayPath)),
             ),
           if (onOpen case final open?)
             IdeMenuAction(
@@ -94,15 +118,16 @@ class FileLinkMenu implements ChatItemMenu {
             IdeMenuAction(l10n.imageCopy, onSelected: copy),
           IdeMenuAction(
             l10n.tabCopyPath,
-            onSelected: () => Clipboard.setData(ClipboardData(text: path)),
+            onSelected: () =>
+                Clipboard.setData(ClipboardData(text: displayPath)),
           ),
           IdeMenuAction(
             l10n.tabCopyRelativePath,
             onSelected: () => Clipboard.setData(
               ClipboardData(
-                text: paths.isWithin(root, path)
-                    ? paths.relative(path, from: root)
-                    : path,
+                text: paths.isWithin(baseRoot, displayPath)
+                    ? paths.relative(displayPath, from: baseRoot)
+                    : displayPath,
               ),
             ),
           ),
@@ -112,13 +137,12 @@ class FileLinkMenu implements ChatItemMenu {
             if (WindowControls.canRevealInFileManager)
               IdeMenuAction(
                 l10n.revealInFileManager,
-                onSelected: () =>
-                    unawaited(WindowControls.revealInFileManager(path)),
+                onSelected: () => unawaited(reveal()),
               ),
             if (WindowControls.canOpenInDefaultApp)
               IdeMenuAction(
                 l10n.openInDefaultApp,
-                onSelected: () => unawaited(openExternal(path)),
+                onSelected: () => unawaited(openDefault()),
               ),
           ],
       ]),
@@ -155,18 +179,49 @@ class FileLinkMenuRegion extends StatelessWidget {
         );
 }
 
-/// The menu of the file link at [position] (global) in [context]'s view:
-/// a link's text, its icon, a step naming a file, or an image; null where
-/// there is none. For a selection's right click, which takes it over its
-/// own.
-ChatItemMenu? fileLinkMenuAt(BuildContext context, Offset position) {
+/// Extra actions added as their own group to the chat's selection right-click
+/// menu (rather than replacing it, as [ChatItemMenu] does): e.g. Word Wrap on
+/// an overflowing code block or table.
+class ChatMenuActionsRegion extends StatelessWidget {
+  const ChatMenuActionsRegion({
+    super.key,
+    required this.actions,
+    required this.child,
+  });
+
+  final List<IdeMenuEntry> Function(BuildContext context) actions;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => MetaData(
+    metaData: _ChatMenuActions(actions),
+    behavior: HitTestBehavior.translucent,
+    child: child,
+  );
+}
+
+class _ChatMenuActions {
+  const _ChatMenuActions(this.build);
+
+  final List<IdeMenuEntry> Function(BuildContext context) build;
+}
+
+HitTestResult _hitTestAt(BuildContext context, Offset position) {
   final result = HitTestResult();
   WidgetsBinding.instance.hitTestInView(
     result,
     position,
     View.of(context).viewId,
   );
-  for (final entry in result.path) {
+  return result;
+}
+
+/// The menu of the file link at [position] (global) in [context]'s view:
+/// a link's text, its icon, a step naming a file, or an image; null where
+/// there is none. For a selection's right click, which takes it over its
+/// own.
+ChatItemMenu? fileLinkMenuAt(BuildContext context, Offset position) {
+  for (final entry in _hitTestAt(context, position).path) {
     switch (entry.target) {
       case TextSpan(recognizer: FileLinkRecognizer(:final menu)):
         return menu;
@@ -175,4 +230,22 @@ ChatItemMenu? fileLinkMenuAt(BuildContext context, Offset position) {
     }
   }
   return null;
+}
+
+/// Extra menu action groups at [position] (global) in [context]'s view,
+/// innermost first (see [ChatMenuActionsRegion]).
+List<List<IdeMenuEntry>> chatMenuActionsAt(
+  BuildContext context,
+  Offset position,
+) {
+  final groups = <List<IdeMenuEntry>>[];
+  for (final entry in _hitTestAt(context, position).path) {
+    if (entry.target case RenderMetaData(
+      metaData: final _ChatMenuActions menu,
+    )) {
+      final group = menu.build(context);
+      if (group.isNotEmpty) groups.add(group);
+    }
+  }
+  return groups;
 }

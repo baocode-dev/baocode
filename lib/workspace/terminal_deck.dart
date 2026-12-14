@@ -480,7 +480,7 @@ class _TerminalDeckState extends State<TerminalDeck> {
           task: task,
           command: source.commandOf(task),
           files: widget.files!,
-          onStop: () => source.stop(task),
+          onStop: task.stoppable ? () => source.stop(task) : null,
           root: source.root,
           linkStat: terminals?.backend.linkStat,
           skipShell: widget.skipShell,
@@ -626,7 +626,10 @@ class _TasksTab extends StatelessWidget {
   /// or all those ended.
   List<List<IdeMenuEntry>> _actions(AppLocalizations l10n, KernelTask task) {
     bool runs(KernelTask task) => task.status == CommandStatus.running;
-    final running = list.where(runs).toList();
+    final stoppable = [
+      for (final task in list)
+        if (runs(task) && task.stoppable) task,
+    ];
     final ended = [
       for (final task in list)
         if (!runs(task)) task,
@@ -637,12 +640,12 @@ class _TasksTab extends StatelessWidget {
         unawaited(Clipboard.setData(ClipboardData(text: text)));
     return [
       [
-        if (runs(task))
+        if (runs(task) && task.stoppable)
           IdeMenuAction(l10n.chatStop, onSelected: () => tasks.stop(task)),
-        if (running.length > 1)
+        if (stoppable.length > 1)
           IdeMenuAction(
             l10n.termStopAllTasks,
-            onSelected: () => running.forEach(tasks.stop),
+            onSelected: () => stoppable.forEach(tasks.stop),
           ),
       ],
       [

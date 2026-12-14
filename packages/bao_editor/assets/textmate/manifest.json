@@ -3,6 +3,12 @@
   "attribution": "Copyright (c) Microsoft Corporation and others. See LICENSE.txt in this directory.",
   "installedExtensions": [
     {
+      "extension": "toml",
+      "repository": "tamasfe/taplo",
+      "revision": "08f343be02ce1b20296470396a42f0fa47820449",
+      "folder": "editors/vscode"
+    },
+    {
       "extension": "vue",
       "repository": "vuejs/language-tools",
       "revision": "85f665e9397b028c48d3ddd6ecd9a46e3fadeb94",
@@ -797,6 +803,12 @@
         "storage.type.tag.shorthand.yaml",
         "keyword.control.flow"
       ]
+    },
+    {
+      "extension": "toml",
+      "language": "toml",
+      "scopeName": "source.toml",
+      "path": "grammars/toml/toml.tmLanguage.json"
     },
     {
       "extension": "vue",
@@ -2280,6 +2292,21 @@
       "configuration": "grammars/yaml/language-configuration.json"
     },
     {
+      "extension": "toml",
+      "id": "toml",
+      "aliases": [
+        "TOML"
+      ],
+      "extensions": [
+        ".toml"
+      ],
+      "filenames": [
+        "Cargo.lock",
+        "uv.lock"
+      ],
+      "configuration": "grammars/toml/language-configuration.json"
+    },
+    {
       "extension": "vue",
       "id": "vue",
       "extensions": [
@@ -2387,6 +2414,13 @@
       "label": "Bao Light",
       "uiTheme": "vs",
       "path": "themes/theme-bao/themes/bao-light-color-theme.json"
+    },
+    {
+      "extension": "theme-bao",
+      "id": "Obsidian Indigo",
+      "label": "Obsidian Indigo",
+      "uiTheme": "vs-dark",
+      "path": "themes/theme-bao/themes/obsidian-indigo-color-theme.json"
     }
   ]
 }

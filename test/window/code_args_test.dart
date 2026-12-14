@@ -15,6 +15,24 @@ void main() {
       expect(args.goto, isFalse);
     });
 
+    test('saved SSH locations are not made relative to the local cwd', () {
+      final args = CodeArgs.parse([
+        'ssh://dev:2222/srv/my app#1+',
+        'ssh://win/C:/Users/me/app',
+      ], cwd: '/work');
+      expect(args.paths, const [
+        CodeTarget('ssh://dev:2222/srv/my app#1+'),
+        CodeTarget('ssh://win/C:/Users/me/app'),
+      ]);
+
+      // `-g` must not split a trailing `:digits` off a remote directory name.
+      final goto = CodeArgs.parse([
+        '-g',
+        'ssh://dev:2222/srv/app:2',
+      ], cwd: '/work');
+      expect(goto.paths, const [CodeTarget('ssh://dev:2222/srv/app:2')]);
+    });
+
     test('-n, -r and their long names; -n wins over -r', () {
       expect(CodeArgs.parse(['-n'], cwd: '/w').newWindow, isTrue);
       expect(CodeArgs.parse(['--new-window'], cwd: '/w').newWindow, isTrue);

@@ -17,8 +17,63 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
+import '../../settings/user_settings.dart';
 import 'git_model.dart';
 import 'git_service.dart';
+
+/// Whether a push failed because the remote has commits the local branch
+/// does not: Git refuses the push as non-fast-forward. The exact phrase
+/// varies with Git's version and locale, but these are the ones it prints
+/// on the stderr BaoCode keeps in [IdeGitException.message].
+bool isGitPushRejected(Object error) {
+  final message = '$error'.toLowerCase();
+  return message.contains('fetch first') ||
+      message.contains('non-fast-forward') ||
+      message.contains('updates were rejected') ||
+      message.contains('先获取') ||
+      message.contains('非快进') ||
+      message.contains('更新被拒绝');
+}
+
+/// `git.autofetchInterval`: seconds between background fetches of the current
+/// branch's remote, so incoming commits appear without a manual Fetch.
+/// Defaults to off (0, matching VS Code's `git.autofetch: false`) so opening
+/// repositories never triggers unexpected credential or keychain prompts.
+abstract final class GitAutoFetchSetting {
+  static const settingKey = 'git.autofetchInterval';
+  static const defaultInterval = Duration.zero;
+
+  /// The interval currently in force.
+  static final ValueNotifier<Duration> interval = ValueNotifier(Duration.zero);
+
+  static UserSettings? _settings;
+  static VoidCallback? _listener;
+
+  /// Parses [setting] as settings.json keeps it: unset, 0, negative, `false`,
+  /// or unrecognized falls back to [defaultInterval] (off).
+  static Duration parse(Object? setting) => switch (setting) {
+    final int seconds when seconds > 0 => Duration(seconds: seconds),
+    _ => defaultInterval,
+  };
+
+  /// Value to store in settings.json; null removes the key for the default.
+  static int? setting(Duration duration) {
+    if (duration <= Duration.zero) return null;
+    return duration.inSeconds;
+  }
+
+  /// Sets [interval] from [settings] now and whenever it changes.
+  static void follow(UserSettings settings) {
+    if (_listener case final previous?) {
+      _settings?.removeListener(previous);
+    }
+    _settings = settings;
+    void update() => interval.value = parse(settings[settingKey]);
+    _listener = update;
+    update();
+    settings.addListener(update);
+  }
+}
 
 /// [IdeGitRepository.graphBranch] for the current branch and its upstream.
 const ideGraphCurrentBranch = 'HEAD';
@@ -44,6 +99,8 @@ class IdeGitRepository extends ChangeNotifier {
     this.refreshDelay = const Duration(milliseconds: 500),
   }) {
     unawaited(refresh());
+    _armAutoFetch();
+    GitAutoFetchSetting.interval.addListener(_onAutoFetchSettingChanged);
   }
 
   final IdeGitService service;
@@ -56,6 +113,8 @@ class IdeGitRepository extends ChangeNotifier {
   bool _loaded = false;
   bool _disposed = false;
   Timer? _refreshTimer;
+  Timer? _autoFetchTimer;
+  bool _autoFetching = false;
   StreamSubscription<void>? _watcher;
   Future<void> _queue = Future.value();
   Future<void>? _pendingRefresh;
@@ -136,6 +195,55 @@ class IdeGitRepository extends ChangeNotifier {
   void scheduleRefresh() {
     if (_disposed || (_refreshTimer?.isActive ?? false)) return;
     _refreshTimer = Timer(refreshDelay, () => unawaited(refresh()));
+  }
+
+  void _onAutoFetchSettingChanged() {
+    if (!_autoFetching) _armAutoFetch();
+  }
+
+  /// Arms the next one-shot background fetch when the user enabled a positive
+  /// interval. Re-armed only after each fetch finishes so slow networks cannot
+  /// queue up overlapping fetches.
+  void _armAutoFetch() {
+    _autoFetchTimer?.cancel();
+    _autoFetchTimer = null;
+    final interval = GitAutoFetchSetting.interval.value;
+    if (_disposed || _autoFetching || interval <= Duration.zero) return;
+    _autoFetchTimer = Timer(interval, () => unawaited(_runAutoFetch()));
+  }
+
+  /// Fetches the current branch's upstream remote in the background without
+  /// flipping [busy], overwriting [error], or throwing unhandled errors when
+  /// offline.
+  Future<void> _runAutoFetch() async {
+    if (_disposed || _autoFetching) return;
+    _autoFetching = true;
+    try {
+      if (_state?.head.upstream == null) return;
+      var fetched = false;
+      await _enqueue(background: true, () async {
+        if (_disposed) return;
+        final upstream = _state?.head.upstream;
+        if (upstream == null) return;
+        try {
+          final (remote, _) = splitUpstream(upstream, await service.remotes());
+          if (_disposed) return;
+          await service.fetch(
+            remote: remote,
+            tags: false,
+            nonInteractive: true,
+          );
+          fetched = true;
+        } catch (_) {
+          // Offline, auth failure, or unreachable remote: stay quiet and try
+          // again on the next interval.
+        }
+      });
+      if (fetched && !_disposed) await refresh(force: true);
+    } finally {
+      _autoFetching = false;
+      if (!_disposed) _armAutoFetch();
+    }
   }
 
   void _watch(String root) {
@@ -724,16 +832,37 @@ class IdeGitRepository extends ChangeNotifier {
   /// Whether older commits can be loaded ([loadMoreGraph]).
   bool get graphHasMore => _graphHasMore;
 
-  /// Whose commits the graph has: every branch's, local and remote (null);
+  /// Whose commits the graph has: every branch's, local and remote (empty);
   /// the current branch's and its upstream's ([ideGraphCurrentBranch]);
-  /// one branch's, by its ref (`refs/heads/main`); or those one has that
-  /// another has not ([ideGraphRange]).
-  String? get graphBranch => _graphBranch;
-  String? _graphBranch;
-  set graphBranch(String? value) {
-    if (value == _graphBranch) return;
-    _graphBranch = value;
+  /// one or more refs (`refs/heads/main`, `refs/remotes/...`, `refs/tags/...`);
+  /// or those one has that another has not ([ideGraphRange]).
+  List<String> get graphBranches => _graphBranches;
+  List<String> _graphBranches = const [];
+  set graphBranches(Iterable<String> value) {
+    final next = List<String>.unmodifiable({...value});
+    if (listEquals(next, _graphBranches)) return;
+    _graphBranches = next;
     _reloadGraphFor();
+  }
+
+  /// The sole branch or range shown, or null when showing all or several.
+  String? get graphBranch =>
+      _graphBranches.length == 1 ? _graphBranches.single : null;
+  set graphBranch(String? value) =>
+      graphBranches = value == null ? const [] : [value];
+
+  /// Adds or removes [ref] in [graphBranches]; leaves the Current Branch
+  /// preset ([ideGraphCurrentBranch]) or a range comparison ([ideGraphRange])
+  /// for [ref] alone.
+  void toggleGraphBranch(String ref) {
+    if (graphBranch == ideGraphCurrentBranch ||
+        ideGraphRangeOf(graphBranch) != null) {
+      graphBranches = [ref];
+      return;
+    }
+    final next = [..._graphBranches];
+    if (!next.remove(ref)) next.add(ref);
+    graphBranches = next;
   }
 
   /// Which of their commits it has.
@@ -769,6 +898,22 @@ class IdeGitRepository extends ChangeNotifier {
     return _graphLoad ?? _reloadGraph();
   }
 
+  List<String> _graphLogRefs(String? remoteRef) {
+    if (_graphBranches.isEmpty) {
+      return const ['HEAD', '--branches', '--remotes'];
+    }
+    final refs = <String>{};
+    for (final branch in _graphBranches) {
+      if (branch == ideGraphCurrentBranch) {
+        refs.add('HEAD');
+        if (remoteRef != null) refs.add(remoteRef);
+      } else {
+        refs.add(branch);
+      }
+    }
+    return refs.toList();
+  }
+
   Future<void> _reloadGraph() {
     // A refresh from now on needs another load.
     _graphStale = false;
@@ -796,11 +941,7 @@ class IdeGitRepository extends ChangeNotifier {
           ? await service.mergeBase(headRevision, remoteRevision)
           : null;
       final commits = await service.log(
-        refs: switch (_graphBranch) {
-          null => const ['HEAD', '--branches', '--remotes'],
-          ideGraphCurrentBranch => ['HEAD', ?remoteRef],
-          final ref => [ref],
-        },
+        refs: _graphLogRefs(remoteRef),
         limit: _graphLimit + 1,
         filter: _graphFilter,
         dateOrder: _graphDateOrder,
@@ -908,6 +1049,8 @@ class IdeGitRepository extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _refreshTimer?.cancel();
+    _autoFetchTimer?.cancel();
+    GitAutoFetchSetting.interval.removeListener(_onAutoFetchSettingChanged);
     unawaited(_watcher?.cancel());
     super.dispose();
   }

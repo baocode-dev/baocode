@@ -5,6 +5,8 @@ import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:bao_agent/encoding.dart';
+
 import '../files/git_ignore.dart';
 import 'text_query.dart';
 
@@ -275,10 +277,11 @@ class _Reader {
       end += _readInto(file, buffer, end, length);
       final nul = _indexOfNul(buffer, head, end);
       if (nul >= 0) end = nul;
-      return utf8.decode(
-        Uint8List.sublistView(buffer, 0, end),
-        allowMalformed: true,
-      );
+      final view = Uint8List.sublistView(buffer, 0, end);
+      if (checkUtf8(view).valid) {
+        return utf8.decode(view, allowMalformed: true);
+      }
+      return decodeTextBytes(view).text;
     } on FileSystemException {
       return null;
     } finally {

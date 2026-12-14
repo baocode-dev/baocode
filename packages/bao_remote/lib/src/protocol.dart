@@ -15,7 +15,7 @@ import 'search/text_query.dart';
 abstract final class RemoteProtocol {
   /// Raise it whenever a method or a shape changes: an app and a server of
   /// another version do not talk, and the app puts its own server in place.
-  static const version = 11;
+  static const version = 13;
 
   static const initialize = 'initialize';
   static const shutdown = 'shutdown';
@@ -30,6 +30,8 @@ abstract final class RemoteProtocol {
   static const fsList = 'fs/list';
   static const fsRead = 'fs/read';
   static const fsWrite = 'fs/write';
+  static const fsReadEncoded = 'fs/readEncoded';
+  static const fsWriteEncoded = 'fs/writeEncoded';
   static const fsCreate = 'fs/create';
   static const fsRename = 'fs/rename';
   static const fsCopy = 'fs/copy';
@@ -87,6 +89,20 @@ abstract final class RemoteProtocol {
   static const claudeUsageOffBy = 'claude/usageOffBy';
   static const claudeInstall = 'claude/install';
   static const claudeUpload = 'claude/upload';
+  static const claudeStageSkills = 'claude/stageSkills';
+
+  // Antigravity ACP.
+  static const agyVersion = 'agy/version';
+  static const agyLatestVersion = 'agy/latestVersion';
+  static const agyModels = 'agy/models';
+  static const agyInstall = 'agy/install';
+  static const agyUpload = 'agy/upload';
+  static const agySignIn = 'agy/signIn';
+  static const agyAuthCode = 'agy/authCode';
+  static const agySignOut = 'agy/signOut';
+  static const agyDeleteSession = 'agy/deleteSession';
+  static const agySwarmSnapshot = 'agy/swarmSnapshot';
+  static const agySwarmTranscript = 'agy/swarmTranscript';
 
   // Review snapshots.
   static const reviewOpen = 'review/open';

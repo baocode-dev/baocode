@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 
 import '../keybindings/keybinding_service.dart';
 import '../l10n/l10n.dart';
+import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/thickness_border.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_hover.dart';
 
@@ -18,15 +20,20 @@ class IdeCommandCenter extends StatelessWidget {
     required this.onSearch,
     required this.navigation,
     required this.onNavigate,
+    this.shortcutKeys,
   });
 
-  /// What the search box reads: the project's name.
+  /// What the search box reads: the project's name or search prompt.
   final String label;
 
   /// `Search baocode (⌘P)`: upstream's `CommandCenterCenterViewItem
   /// .getTooltip` (commandCenterControl.ts), but the window title after it.
   final String tooltip;
   final VoidCallback onSearch;
+
+  /// When set (e.g. `['⌘', 'K']` or `['Ctrl', 'K']`), renders the Solid Glass
+  /// layout: left-aligned label with no search icon and trailing keycap badges.
+  final List<String>? shortcutKeys;
 
   /// Whether Go Back and Go Forward have somewhere to go.
   final ValueListenable<({bool back, bool forward})> navigation;
@@ -68,7 +75,12 @@ class IdeCommandCenter extends StatelessWidget {
         ),
         const SizedBox(width: 6),
         Flexible(
-          child: _SearchBox(label: label, tooltip: tooltip, onTap: onSearch),
+          child: _SearchBox(
+            label: label,
+            tooltip: tooltip,
+            onTap: onSearch,
+            shortcutKeys: shortcutKeys,
+          ),
         ),
       ],
     );
@@ -81,11 +93,13 @@ class _SearchBox extends StatefulWidget {
     required this.label,
     required this.tooltip,
     required this.onTap,
+    this.shortcutKeys,
   });
 
   final String label;
   final String tooltip;
   final VoidCallback onTap;
+  final List<String>? shortcutKeys;
 
   @override
   State<_SearchBox> createState() => _SearchBoxState();
@@ -96,11 +110,28 @@ class _SearchBoxState extends State<_SearchBox> {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final colors = themeColors;
     final foreground =
         colors[_hover
             ? 'commandCenter.activeForeground'
             : 'commandCenter.foreground'];
+    final baseBg = AppColors.background;
+    final rawBg =
+        colors[_hover
+            ? 'commandCenter.activeBackground'
+            : 'commandCenter.background'];
+    var surface = Color.alphaBlend(rawBg, baseBg);
+    // Keep the face subtly lifted from the title bar when the theme leaves
+    // commandCenter.background transparent or identical to the rail.
+    if (surface == baseBg) {
+      surface = Color.alphaBlend(
+        isDark
+            ? Colors.white.withValues(alpha: _hover ? 0.10 : 0.06)
+            : Colors.black.withValues(alpha: _hover ? 0.06 : 0.035),
+        baseBg,
+      );
+    }
     return IdeHover(
       message: widget.tooltip,
       child: MouseRegion(
@@ -110,42 +141,110 @@ class _SearchBoxState extends State<_SearchBox> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 380, minWidth: 160),
-            height: 22,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            // `.command-center-center` (titlebarpart.css).
-            decoration: BoxDecoration(
-              color:
-                  colors[_hover
-                      ? 'commandCenter.activeBackground'
-                      : 'commandCenter.background'],
-              borderRadius: BorderRadius.circular(5),
-              border: Border.all(
-                color:
-                    colors[_hover
-                        ? 'commandCenter.activeBorder'
-                        : 'commandCenter.border'],
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            width: double.infinity,
+            constraints: const BoxConstraints(maxWidth: 380),
+            height: widget.shortcutKeys != null ? 24 : 22,
+            padding: widget.shortcutKeys != null
+                ? const EdgeInsets.only(left: 10, right: 4)
+                : const EdgeInsets.symmetric(horizontal: 8),
+            // `.command-center-center` (titlebarpart.css), with our 4-stop
+            // vertical gradient thickness border.
+            decoration: ThicknessBorderDecoration.fromSurface(
+              color: surface,
+              borderRadius: widget.shortcutKeys != null ? 7 : 6,
+              isDark: isDark,
+              emphasized: _hover,
+            ),
+            child: switch (widget.shortcutKeys) {
+              final keys? when keys.isNotEmpty => LayoutBuilder(
+                builder: (context, constraints) {
+                  final showKeys = constraints.maxWidth >= 110;
+                  return Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          widget.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: foreground),
+                        ),
+                      ),
+                      if (showKeys) ...[
+                        const SizedBox(width: 8),
+                        for (var i = 0; i < keys.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 3),
+                          _Keycap(
+                            label: keys[i],
+                            isDark: isDark,
+                            foreground: foreground,
+                          ),
+                        ],
+                      ],
+                    ],
+                  );
+                },
               ),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Codicons.search, size: 14, color: foreground),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    widget.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: foreground),
+              _ => Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Codicons.search, size: 14, color: foreground),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      widget.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: foreground),
+                    ),
                   ),
-                ),
-              ],
-            ),
+                ],
+              ),
+            },
           ),
         ),
       ),
     );
   }
+}
+
+class _Keycap extends StatelessWidget {
+  const _Keycap({
+    required this.label,
+    required this.isDark,
+    required this.foreground,
+  });
+
+  final String label;
+  final bool isDark;
+  final Color foreground;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    height: 17,
+    constraints: const BoxConstraints(minWidth: 18),
+    padding: const EdgeInsets.symmetric(horizontal: 5),
+    alignment: Alignment.center,
+    decoration: BoxDecoration(
+      color: isDark
+          ? Colors.white.withValues(alpha: 0.07)
+          : Colors.black.withValues(alpha: 0.055),
+      borderRadius: BorderRadius.circular(5),
+      border: Border.all(
+        color: isDark
+            ? Colors.white.withValues(alpha: 0.09)
+            : Colors.black.withValues(alpha: 0.10),
+      ),
+    ),
+    child: Text(
+      label,
+      style: TextStyle(
+        fontSize: 10.5,
+        height: 1.0,
+        fontWeight: FontWeight.w500,
+        color: foreground,
+      ),
+    ),
+  );
 }

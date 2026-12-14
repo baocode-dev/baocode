@@ -52,7 +52,7 @@ class _FakeIdeFileService with ReadWriteOnlyFiles implements IdeFileService {
 }
 
 void main() {
-  final root = p.join(p.separator, 'virtual-project');
+  final root = p.absolute(p.join(p.separator, 'virtual-project'));
   final first = p.join(root, 'first.txt');
   final second = p.join(root, 'second.txt');
 
@@ -442,9 +442,9 @@ void main() {
       expect(doc.readOnly, isFalse);
       expect(doc.isFile, isTrue);
 
-      workspace.edit(notes.path, '# notes\nmore\n');
+      workspace.edit(notes.path, '# notes\r\nmore\r\n');
       await workspace.save(doc);
-      // Its line endings kept, as for the project's files.
+      // Its line endings written verbatim, as for the project's files.
       expect(notes.readAsStringSync(), '# notes\r\nmore\r\n');
       expect(doc.dirty, isFalse);
 

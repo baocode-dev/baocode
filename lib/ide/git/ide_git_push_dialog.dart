@@ -21,6 +21,7 @@ import '../ide_hover.dart';
 import '../ide_input.dart';
 import '../ide_list.dart';
 import '../ide_menu.dart';
+import '../ide_modal.dart';
 import '../ide_notifications.dart';
 import 'git_model.dart';
 import 'git_repository.dart';
@@ -35,13 +36,10 @@ Future<void> showIdeGitPushDialog(
   required List<(String name, IdeGitRepository git)> repositories,
   required IdeGitRepository current,
   required IdeNotifications notifications,
-}) => showGeneralDialog<void>(
-  context: context,
-  barrierDismissible: true,
-  barrierLabel: context.l10n.commonDismiss,
-  barrierColor: const Color(0x80000000),
-  transitionDuration: Duration.zero,
-  pageBuilder: (context, _, _) => IdeGitPushDialog(
+}) => showIdeModal<void>(
+  context,
+  alignment: const Alignment(0, -0.4),
+  builder: (context) => IdeGitPushDialog(
     repositories: [
       for (final (name, git) in repositories)
         if (git.state?.head.branch != null) (name, git),
@@ -124,18 +122,19 @@ class _IdeGitPushDialogState extends State<IdeGitPushDialog> {
 
   Future<void> _push({bool force = false}) async {
     final l10n = context.l10n;
+    final notifications = widget.notifications;
+    final tags = _tags;
     final pushes = [
       for (final push in _pushes)
-        if (push.included && push.target.text.trim().isNotEmpty) push,
+        if (push.included && push.target.text.trim().isNotEmpty)
+          (git: push.git, remote: push.remote, target: push.target.text.trim()),
     ];
     if (pushes.isEmpty) return;
     if (force) {
       final answer = await showIdeDialog(
         context,
         message: l10n.gitPushForceConfirm(
-          pushes
-              .map((push) => '${push.remote}/${push.target.text.trim()}')
-              .join(', '),
+          pushes.map((push) => '${push.remote}/${push.target}').join(', '),
         ),
         detail: l10n.gitPushForceDetail,
         buttons: [l10n.gitPushForce],
@@ -143,16 +142,43 @@ class _IdeGitPushDialogState extends State<IdeGitPushDialog> {
       if (answer != 0 || !mounted) return;
     }
     Navigator.of(context).pop();
+    Future<void> runSync(IdeGitRepository git) async {
+      try {
+        await git.sync();
+      } catch (error) {
+        notifications.notify(IdeSeverity.error, '$error');
+      }
+    }
+
     for (final push in pushes) {
       try {
         await push.git.pushTo(
           push.remote,
-          push.target.text.trim(),
+          push.target,
           force: force,
-          tags: _tags,
+          tags: tags,
         );
       } catch (error) {
-        widget.notifications.notify(IdeSeverity.error, '$error');
+        // Refused because the remote moved on: offer pull-then-push when
+        // pushing directly to the branch's upstream (same as SCM's Push).
+        final upstream = push.git.state?.head.upstream;
+        if (!force &&
+            !tags &&
+            upstream == '${push.remote}/${push.target}' &&
+            isGitPushRejected(error)) {
+          notifications.notify(
+            IdeSeverity.error,
+            '$error',
+            primary: [
+              IdeNotificationAction(
+                l10n.scmSyncChanges,
+                () => unawaited(runSync(push.git)),
+              ),
+            ],
+          );
+        } else {
+          notifications.notify(IdeSeverity.error, '$error');
+        }
       }
     }
   }
@@ -162,7 +188,6 @@ class _IdeGitPushDialogState extends State<IdeGitPushDialog> {
     final l10n = context.l10n;
     final colors = themeColors;
     final foreground = colors['editorWidget.foreground'];
-    final border = colors.get('widget.border');
     final size = MediaQuery.sizeOf(context);
     final width = math.min(860.0, size.width * .9);
     final height = math.min(520.0, size.height * .8);
@@ -177,108 +202,61 @@ class _IdeGitPushDialogState extends State<IdeGitPushDialog> {
       },
       child: Focus(
         autofocus: true,
-        child: Align(
+        child: IdeModal(
+          width: width,
+          height: height,
           alignment: const Alignment(0, -0.4),
-          child: Material(
-            type: MaterialType.transparency,
-            child: Container(
-              width: width,
-              height: height,
-              decoration: BoxDecoration(
-                color: colors['editorWidget.background'],
-                border: border == null ? null : Border.all(color: border),
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x26000000), blurRadius: 20),
-                ],
-              ),
-              child: DefaultTextStyle(
-                style: TextStyle(fontSize: 13, color: foreground),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
-                      child: Row(
-                        children: [
-                          Text(
-                            l10n.gitPushTitle,
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const Spacer(),
-                          IdeActionButton(
-                            icon: Codicons.close,
-                            tooltip: l10n.dialogCloseDialog,
-                            onPressed: () => Navigator.of(context).pop(),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Container(height: 1, color: border ?? Colors.transparent),
-                    Expanded(
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Expanded(flex: 3, child: _commitList()),
-                          Container(
-                            width: 1,
-                            color: border ?? Colors.transparent,
-                          ),
-                          Expanded(flex: 2, child: _fileList()),
-                        ],
-                      ),
-                    ),
-                    Container(height: 1, color: border ?? Colors.transparent),
-                    Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Align(
-                              alignment: Alignment.centerLeft,
-                              child: IntrinsicWidth(
-                                child: IdeCheckbox(
-                                  label: l10n.gitPushTags,
-                                  checked: _tags,
-                                  onChanged: () =>
-                                      setState(() => _tags = !_tags),
-                                ),
-                              ),
-                            ),
-                          ),
-                          IdeButton(
-                            label: l10n.scmPush,
-                            onPressed: () => unawaited(_push()),
-                            dropdownTooltip: l10n.gitPushForce,
-                            onDropdown: (rect) => unawaited(
-                              showIdeMenu(
-                                context,
-                                anchor: rect,
-                                entries: [
-                                  IdeMenuAction(
-                                    l10n.gitPushForce,
-                                    onSelected: () =>
-                                        unawaited(_push(force: true)),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          IdeButton(
-                            label: l10n.commonCancel,
-                            secondary: true,
-                            onPressed: () => Navigator.of(context).pop(),
-                          ),
-                        ],
-                      ),
+          island: true,
+          title: l10n.gitPushTitle,
+          handleEscape: false,
+          autofocusScope: false,
+          bodyPadding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+          footerLeading: IntrinsicWidth(
+            child: IdeCheckbox(
+              label: l10n.gitPushTags,
+              checked: _tags,
+              onChanged: () => setState(() => _tags = !_tags),
+            ),
+          ),
+          actions: [
+            IdeButton(
+              label: l10n.commonCancel,
+              secondary: true,
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+            IdeButton(
+              label: l10n.scmPush,
+              onPressed: () => unawaited(_push()),
+              dropdownTooltip: l10n.gitPushForce,
+              onDropdown: (rect) => unawaited(
+                showIdeMenu(
+                  context,
+                  anchor: rect,
+                  entries: [
+                    IdeMenuAction(
+                      l10n.gitPushForce,
+                      onSelected: () => unawaited(_push(force: true)),
                     ),
                   ],
                 ),
               ),
+            ),
+          ],
+          child: DefaultTextStyle(
+            style: TextStyle(fontSize: 13, color: foreground),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  flex: 3,
+                  child: IdeModalIslandCard(child: _commitList()),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  flex: 2,
+                  child: IdeModalIslandCard(child: _fileList()),
+                ),
+              ],
             ),
           ),
         ),

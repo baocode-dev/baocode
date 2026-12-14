@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart' hide ColorScheme;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:baocode/extensions/adapters/theme_extension_adapter.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/workbench_theme.dart';
 import 'package:baocode/workspace/preference_store.dart';
@@ -333,6 +334,57 @@ void main() {
     font.value++;
     await tester.pump();
     expect(builds, greaterThan(before));
+  });
+
+  test('refreshCustomizations publishes a new ColorThemeData snapshot on '
+      'changes and is a no-op when unchanged', () async {
+    final themes = WorkbenchThemeService()..restore(setting: 'Bao Dark');
+    await themes.initialize();
+    addTearDown(themes.dispose);
+
+    final baseBg = themes.colors['editor.background'];
+    final baseTheme = themes.colorTheme;
+    var notifications = 0;
+    themes.addListener(() => notifications++);
+
+    var overrides = ThemeCustomizations.empty;
+    themes.customizationsResolver = (_) => overrides;
+
+    // Unchanged (empty -> empty): no notification, same objects.
+    final cachedColors = themes.colors;
+    themes.refreshCustomizations();
+    expect(notifications, 0);
+    expect(identical(themes.colorTheme, baseTheme), isTrue);
+    expect(identical(themes.colors, cachedColors), isTrue);
+
+    // Changing overrides produces a distinct ColorThemeData snapshot.
+    overrides = const ThemeCustomizations(
+      colors: {'editor.background': '#102030', 'focusBorder': 'invalid-hex'},
+    );
+    themes.refreshCustomizations();
+    expect(notifications, 1);
+    final customizedTheme = themes.colorTheme;
+    expect(identical(customizedTheme, baseTheme), isFalse);
+    expect(themes.colors['editor.background'], const Color(0xFF102030));
+    expect(themes.colors['focusBorder'], isNot(const Color(0xFFFF0000)));
+
+    // Calling refresh with equal overrides (different instances) is a no-op.
+    overrides = ThemeCustomizations(
+      colors: {'focusBorder': 'invalid-hex', 'editor.background': '#102030'},
+    );
+    final customColors = themes.colors;
+    themes.refreshCustomizations();
+    expect(notifications, 1);
+    expect(identical(themes.colorTheme, customizedTheme), isTrue);
+    expect(identical(themes.colors, customColors), isTrue);
+
+    // Clearing overrides restores the base theme (distinct from snapshot).
+    overrides = ThemeCustomizations.empty;
+    themes.refreshCustomizations();
+    expect(notifications, 2);
+    expect(identical(themes.colorTheme, customizedTheme), isFalse);
+    expect(identical(themes.colorTheme, baseTheme), isTrue);
+    expect(themes.colors['editor.background'], baseBg);
   });
 }
 

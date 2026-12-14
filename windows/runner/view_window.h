@@ -13,6 +13,15 @@
 #include "win32_window.h"
 #include "window_channel.h"
 
+// Brings the thread's keyboard state table and Flutter's engine in line with
+// the hardware state for modifier keys let go outside this window (see
+// view_window.cpp).
+void ReleaseModifiersLetGoElsewhere(HWND view);
+
+// Compact diagnostic snapshot of Win32 VK_LWIN/VK_RWIN GetAsyncKeyState and
+// GetKeyState values plus the most recent stale-state clear attempt (#1444).
+std::string ModifierKeyDiagnostics();
+
 // What the app's windows tell the one that keeps them (see app_windows.h).
 class WindowObserver {
  public:

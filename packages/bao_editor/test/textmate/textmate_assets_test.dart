@@ -98,7 +98,7 @@ void main() {
       final grammar = parseRawGrammar(read(path), path);
       expect(grammar.scopeName, isNotEmpty, reason: path);
     }
-    expect(paths, hasLength(89));
+    expect(paths, hasLength(90));
   });
 
   final configurations = {
@@ -112,7 +112,7 @@ void main() {
       expect(errors, isEmpty, reason: path);
       expect(json.getNodeType(value), 'object', reason: path);
     }
-    expect(configurations, hasLength(57));
+    expect(configurations, hasLength(58));
   });
 
   test('the editor configuration loader takes every language '

@@ -16,11 +16,21 @@ abstract final class SvgIcons {
   static const quote = IconData(0xe002, fontFamily: fontFamily);
   static const aside = IconData(0xe003, fontFamily: fontFamily);
 
+  /// Sidebar attention popover button (Lucide's bell).
+  static const bell = IconData(0xe004, fontFamily: fontFamily);
+
+  /// Sidebar collapse / expand all projects (Lucide's copy-minus / copy-plus).
+  static const collapseAll = IconData(0xe005, fontFamily: fontFamily);
+  static const expandAll = IconData(0xe006, fontFamily: fontFamily);
+
   static const _assets = {
     0xe000: 'assets/icons/lucide-chart-pie.svg',
     0xe001: 'assets/icons/file-copy-line.svg',
     0xe002: 'assets/icons/double-quotes-l.svg',
     0xe003: 'assets/icons/chat-3-line.svg',
+    0xe004: 'assets/icons/lucide-bell.svg',
+    0xe005: 'assets/icons/lucide-copy-minus.svg',
+    0xe006: 'assets/icons/lucide-copy-plus.svg',
   };
 
   /// [icon]'s SVG, where it is one of these.

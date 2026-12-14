@@ -13,11 +13,12 @@
 // `migrateThemeSettingsId`). The themes are the ones bundled under
 // packages/bao_editor/assets/textmate (textmate_manifest.dart).
 //
-// Deviations: settings and storage are two preference entries the app keeps
+// Deviations: settings and storage are preference entries the app keeps
 // (`ColorThemeStorage`), read once at startup; no customizations, transient
 // colors, theme watching, telemetry, or file or product icon themes.
-// Auto (`window.autoDetectColorScheme`) is Bao Light or Bao Dark by the
-// system's appearance; no preferred light or dark theme settings.
+// Auto (`window.autoDetectColorScheme`) resolves to
+// `workbench.preferredLightColorTheme` or `workbench.preferredDarkColorTheme`
+// (falling back to Bao Light and Bao Dark) by the system's appearance.
 // Widgets read colors through [WorkbenchThemeService.colors] and are all
 // rebuilt when the theme changes ([WorkbenchThemeScope]), as a theme change
 // restyles the whole workbench upstream.
@@ -43,6 +44,8 @@ import 'package:bao_editor/textmate/textmate_syntax.dart'
 import 'package:bao_editor/textmate/textmate_worker.dart'
     show decodeTextMateResource;
 
+import '../extensions/adapters/theme_extension_adapter.dart'
+    show ThemeCustomizations;
 import '../ide/ide_color_theme_picker.dart';
 import '../platform/event_log.dart';
 import 'workbench_theme_initial_colors.dart';
@@ -60,6 +63,7 @@ export 'package:bao_editor/monaco/vs/platform/theme/common/theme.dart'
 abstract final class ThemeSettingDefaults {
   static const colorThemeDark = 'Bao Dark';
   static const colorThemeLight = 'Bao Light';
+  static const colorThemeObsidianIndigo = 'Obsidian Indigo';
   static const colorThemeHcDark = 'Default High Contrast';
   static const colorThemeHcLight = 'Default High Contrast Light';
 }
@@ -95,15 +99,34 @@ abstract interface class ColorThemeStorage {
   /// Whether the theme follows the system's appearance (Auto).
   bool get autoDetectColorScheme;
 
-  /// Keeps [setting], whether it follows the system, and [data] (the
-  /// colors' cache); [cacheOnly], the cache alone. Throws where it could
-  /// not.
+  /// Preferred light theme when [autoDetectColorScheme] is enabled
+  /// (`workbench.preferredLightColorTheme`).
+  String? get preferredLightColorTheme;
+
+  /// Preferred dark theme when [autoDetectColorScheme] is enabled
+  /// (`workbench.preferredDarkColorTheme`).
+  String? get preferredDarkColorTheme;
+
+  /// Keeps [setting], whether it follows the system, optional preferred
+  /// light/dark themes, and [data] (the colors' cache); [cacheOnly], the
+  /// cache alone. Throws where it could not.
   Future<void> storeColorTheme({
     required String setting,
     String? data,
     bool autoDetectColorScheme = false,
+    String? preferredLightColorTheme,
+    String? preferredDarkColorTheme,
     bool cacheOnly = false,
   });
+}
+
+/// Optional interface for configuring preferred light and dark themes used
+/// when Auto follows the system appearance.
+abstract interface class AutoColorThemePreferences {
+  String get preferredLightColorTheme;
+  String get preferredDarkColorTheme;
+  Future<void> setPreferredLightColorTheme(String settingsId);
+  Future<void> setPreferredDarkColorTheme(String settingsId);
 }
 
 /// A color theme's colors as widgets read them: what the theme sets, else
@@ -151,14 +174,24 @@ WorkbenchColors get themeColors => WorkbenchThemeService.instance.colors;
 /// color themes only). One per app: [instance]. Preferences: Color Theme
 /// picks from it ([IdeColorThemeController]).
 class WorkbenchThemeService extends ChangeNotifier
-    implements IdeColorThemeController, TextMateThemeSource {
-  WorkbenchThemeService({this.bundle, ColorThemeData? initial})
-    : _current =
-          initial ??
-          ColorThemeData.createUnloadedThemeForThemeType(
-            ColorScheme.dark,
-            colorThemeDarkInitialColors,
-          );
+    implements
+        IdeColorThemeController,
+        AutoColorThemePreferences,
+        TextMateThemeSource {
+  WorkbenchThemeService({AssetBundle? bundle, ColorThemeData? initial})
+    : this._(
+        bundle: bundle,
+        initial:
+            initial ??
+            ColorThemeData.createUnloadedThemeForThemeType(
+              ColorScheme.dark,
+              colorThemeDarkInitialColors,
+            ),
+      );
+
+  WorkbenchThemeService._({this.bundle, required ColorThemeData initial})
+    : _baseTheme = initial,
+      _current = initial;
 
   /// The app's service; tests replace it.
   static WorkbenchThemeService instance = WorkbenchThemeService();
@@ -167,7 +200,9 @@ class WorkbenchThemeService extends ChangeNotifier
   final AssetBundle? bundle;
   AssetBundle get _assets => bundle ?? rootBundle;
 
+  ColorThemeData _baseTheme;
   ColorThemeData _current;
+  ThemeCustomizations _appliedCustomizations = ThemeCustomizations.empty;
   WorkbenchColors? _colors;
 
   /// Where the choice is kept; none under test.
@@ -177,6 +212,8 @@ class WorkbenchThemeService extends ChangeNotifier
   /// shows.
   String _setting = ThemeSettingDefaults.colorThemeDark;
   bool _automatic = false;
+  String _preferredLight = ThemeSettingDefaults.colorThemeLight;
+  String _preferredDark = ThemeSettingDefaults.colorThemeDark;
   ColorScheme _committedType = ColorScheme.dark;
   String? _preview;
   ui.Brightness _brightness = ui.PlatformDispatcher.instance.platformBrightness;
@@ -189,13 +226,17 @@ class WorkbenchThemeService extends ChangeNotifier
   /// Whether Auto is kept; a preview does not change it.
   bool get autoDetectColorScheme => _automatic;
 
+  @override
+  String get preferredLightColorTheme => _preferredLight;
+
+  @override
+  String get preferredDarkColorTheme => _preferredDark;
+
   bool get _followsSystem =>
       _preview == IdeColorThemeController.autoId ||
       (_preview == null && _automatic);
   String get _resolvedSetting => _followsSystem
-      ? (_brightness == ui.Brightness.light
-            ? ThemeSettingDefaults.colorThemeLight
-            : ThemeSettingDefaults.colorThemeDark)
+      ? (_brightness == ui.Brightness.light ? _preferredLight : _preferredDark)
       : _preview ?? _setting;
 
   /// Shows a change of theme to [colors]: [apply] once, unless another
@@ -318,6 +359,7 @@ class WorkbenchThemeService extends ChangeNotifier
       }
     }
     // Colors are read again, through the registry's new defaults.
+    _baseTheme.clearCaches();
     _current.clearCaches();
     _colors = null;
     notifyListeners();
@@ -380,9 +422,13 @@ class WorkbenchThemeService extends ChangeNotifier
     notifyListeners();
   });
 
-  String get _defaultSetting => _committedType == ColorScheme.light
-      ? ThemeSettingDefaults.colorThemeLight
-      : ThemeSettingDefaults.colorThemeDark;
+  String get _defaultSetting => _followsSystem
+      ? (_brightness == ui.Brightness.light
+            ? ThemeSettingDefaults.colorThemeLight
+            : ThemeSettingDefaults.colorThemeDark)
+      : (_committedType == ColorScheme.light
+            ? ThemeSettingDefaults.colorThemeLight
+            : ThemeSettingDefaults.colorThemeDark);
 
   ColorThemeData _themeData(TextMateThemeContribution theme) =>
       _themes[theme.id] ??= ColorThemeData.fromExtensionTheme(
@@ -395,16 +441,29 @@ class WorkbenchThemeService extends ChangeNotifier
 
   /// The constructor's restore: the kept theme, painted from storage when it
   /// is still the setting's, until [initialize] loads it.
+  static String _normalizePreferred(String? id, String fallback) =>
+      id != null && id.isNotEmpty ? migrateThemeSettingsId(id) : fallback;
+
   void restore({
     String? setting,
     String? data,
     bool autoDetectColorScheme = false,
+    String? preferredLightColorTheme,
+    String? preferredDarkColorTheme,
     ui.Brightness? brightness,
   }) {
     _request++;
     _preferenceRevision++;
     _preview = null;
     _automatic = autoDetectColorScheme;
+    _preferredLight = _normalizePreferred(
+      preferredLightColorTheme,
+      ThemeSettingDefaults.colorThemeLight,
+    );
+    _preferredDark = _normalizePreferred(
+      preferredDarkColorTheme,
+      ThemeSettingDefaults.colorThemeDark,
+    );
     _brightness =
         brightness ?? ui.PlatformDispatcher.instance.platformBrightness;
     if (setting != null && setting.isNotEmpty) {
@@ -463,7 +522,7 @@ class WorkbenchThemeService extends ChangeNotifier
         if (request != _request) return;
       }
     }
-    if (force || !identical(data, _current)) {
+    if (force || !identical(data, _baseTheme)) {
       _apply(data, preview: _preview != null, fallback: fallback);
     }
     if (_preview == null) await _remember(data);
@@ -525,11 +584,25 @@ class WorkbenchThemeService extends ChangeNotifier
   Future<void> applyColorThemeSettings({
     required String setting,
     required bool autoDetectColorScheme,
+    String? preferredLightColorTheme,
+    String? preferredDarkColorTheme,
   }) {
     final request = ++_request;
     final revision = ++_preferenceRevision;
     final id = _setting = migrateThemeSettingsId(setting);
     _automatic = autoDetectColorScheme;
+    if (preferredLightColorTheme != null) {
+      _preferredLight = _normalizePreferred(
+        preferredLightColorTheme,
+        ThemeSettingDefaults.colorThemeLight,
+      );
+    }
+    if (preferredDarkColorTheme != null) {
+      _preferredDark = _normalizePreferred(
+        preferredDarkColorTheme,
+        ThemeSettingDefaults.colorThemeDark,
+      );
+    }
     _preview = null;
     return _queue(() async {
       final manifest = await _loadManifest();
@@ -540,6 +613,61 @@ class WorkbenchThemeService extends ChangeNotifier
         if (data != null) _committedType = data.type;
       }
       await _loadCurrent(request, force: true);
+      if (request == _request) notifyListeners();
+    });
+  }
+
+  /// Sets the preferred light theme used by Auto when the system is light.
+  @override
+  Future<void> setPreferredLightColorTheme(String settingsId) =>
+      _setPreferredTheme(settingsId, dark: false);
+
+  /// Sets the preferred dark theme used by Auto when the system is dark.
+  @override
+  Future<void> setPreferredDarkColorTheme(String settingsId) =>
+      _setPreferredTheme(settingsId, dark: true);
+
+  Future<void> _setPreferredTheme(String settingsId, {required bool dark}) {
+    final request = ++_request;
+    return _queue(() async {
+      if (request != _request) return;
+      final id = migrateThemeSettingsId(settingsId);
+      final data = await _loadTheme(id);
+      if (request != _request) return;
+      if (data == null) {
+        throw StateError('Color theme no longer available: $id');
+      }
+      final revision = _preferenceRevision;
+      final store = storage;
+      final appliesNow =
+          _followsSystem &&
+          (_brightness == ui.Brightness.dark) == dark &&
+          _preview == null;
+      await store?.storeColorTheme(
+        setting: _setting,
+        data: appliesNow ? data.toStorage() : _current.toStorage(),
+        autoDetectColorScheme: _automatic,
+        preferredLightColorTheme: dark ? null : id,
+        preferredDarkColorTheme: dark ? id : null,
+      );
+      if (revision == _preferenceRevision) {
+        final kept = dark
+            ? store?.preferredDarkColorTheme
+            : store?.preferredLightColorTheme;
+        final resolved = _normalizePreferred(kept, id);
+        if (dark) {
+          _preferredDark = resolved;
+        } else {
+          _preferredLight = resolved;
+        }
+        _preferenceRevision++;
+      }
+      if (request != _request) return;
+      if (appliesNow) {
+        _apply(data, preview: false);
+      } else {
+        notifyListeners();
+      }
     });
   }
 
@@ -574,11 +702,21 @@ class WorkbenchThemeService extends ChangeNotifier
     final automatic = settingsId == IdeColorThemeController.autoId;
     final id = automatic
         ? (_brightness == ui.Brightness.light
-              ? ThemeSettingDefaults.colorThemeLight
-              : ThemeSettingDefaults.colorThemeDark)
+              ? _preferredLight
+              : _preferredDark)
         : settingsId;
     try {
-      final data = await _loadTheme(id);
+      var data = await _loadTheme(id);
+      var fellBack = false;
+      if (data == null && automatic) {
+        final fallbackId = _brightness == ui.Brightness.light
+            ? ThemeSettingDefaults.colorThemeLight
+            : ThemeSettingDefaults.colorThemeDark;
+        if (fallbackId != id) {
+          data = await _loadTheme(fallbackId);
+          fellBack = data != null;
+        }
+      }
       if (request != _request) return;
       if (data == null) {
         throw StateError('Color theme no longer available: $id');
@@ -594,10 +732,10 @@ class WorkbenchThemeService extends ChangeNotifier
         if (request != _request) return;
         _preview = null;
       }
-      if (data.settingsId != _resolvedSetting) {
+      if (!fellBack && data.settingsId != _resolvedSetting) {
         await _loadCurrent(request, force: true);
       } else {
-        _apply(data, preview: preview);
+        _apply(data, preview: preview, fallback: fellBack);
       }
     } catch (_) {
       if (request == _request) {
@@ -608,6 +746,36 @@ class WorkbenchThemeService extends ChangeNotifier
       }
       rethrow;
     }
+  }
+
+  /// Resolves active color/token overrides (from extension adapters and
+  /// `workbench.colorCustomizations` / `editor.tokenColorCustomizations`) for a
+  /// theme before it is applied.
+  ThemeCustomizations Function(ColorThemeData theme)? customizationsResolver;
+
+  ThemeCustomizations _resolveCustomizations(ColorThemeData theme) =>
+      customizationsResolver?.call(theme) ?? ThemeCustomizations.empty;
+
+  ColorThemeData _withCustomizations(
+    ColorThemeData base,
+    ThemeCustomizations overrides,
+  ) => overrides.isEmpty
+      ? base
+      : base.withCustomizations(
+          colors: overrides.colors,
+          tokenColors: overrides.tokenColors,
+          semanticTokenColors: overrides.semanticTokenColors,
+        );
+
+  /// Re-evaluates [customizationsResolver] for the current theme and repaints
+  /// only when the resolved overrides actually changed.
+  void refreshCustomizations() {
+    final next = _resolveCustomizations(_baseTheme);
+    if (next == _appliedCustomizations) return;
+    _appliedCustomizations = next;
+    _current = _withCustomizations(_baseTheme, next);
+    _colors = null;
+    notifyListeners();
   }
 
   void _apply(
@@ -623,7 +791,10 @@ class WorkbenchThemeService extends ChangeNotifier
         return;
       }
       _current.clearCaches();
-      _current = theme;
+      _baseTheme = theme;
+      final overrides = _resolveCustomizations(theme);
+      _appliedCustomizations = overrides;
+      _current = _withCustomizations(theme, overrides);
       if (silent || !preview) _committedType = theme.type;
       _colors = null;
       appEvent(
@@ -645,7 +816,11 @@ class WorkbenchThemeService extends ChangeNotifier
         animate != null &&
         _current.isLoaded &&
         theme.isLoaded) {
-      animate(WorkbenchColors(theme), apply);
+      final previewTheme = _withCustomizations(
+        theme,
+        _resolveCustomizations(theme),
+      );
+      animate(WorkbenchColors(previewTheme), apply);
     } else {
       apply();
     }
@@ -680,6 +855,7 @@ class WorkbenchThemeService extends ChangeNotifier
   void dispose() {
     _request++;
     transition = null;
+    customizationsResolver = null;
     super.dispose();
   }
 }

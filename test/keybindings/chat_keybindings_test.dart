@@ -72,8 +72,8 @@ void main() {
     expect(windows('${ChatCommandIds.focusPane}2'), 'Ctrl+2');
     expect(mac(ChatCommandIds.focusNextPane), isNull);
     // Search: ⇧⌘P shown, ⌘P too.
-    expect(mac(ChatCommandIds.search), '⇧⌘P');
-    expect(windows(ChatCommandIds.search), 'Ctrl+Shift+P');
+    expect(mac(ChatCommandIds.search), '⌘P');
+    expect(windows(ChatCommandIds.search), 'Ctrl+P');
     expect(mac(ChatCommandIds.searchAgents), '⇧⌘F');
     expect(linux(ChatCommandIds.searchAgents), 'Ctrl+Shift+F');
     expect(mac(ChatCommandIds.openIde), '⌃⌘I');
@@ -92,6 +92,11 @@ void main() {
 
     expect(mac(ChatCommandIds.submit), 'Enter');
     expect(windows(ChatCommandIds.submit), 'Enter');
+    service.composerSendShortcut = ComposerSendShortcut.ctrlEnter;
+    expect(mac(ChatCommandIds.submit), '⌘Enter');
+    expect(windows(ChatCommandIds.submit), 'Ctrl+Enter');
+    expect(linux(ChatCommandIds.submit), 'Ctrl+Enter');
+    service.composerSendShortcut = ComposerSendShortcut.enter;
     expect(mac(ChatCommandIds.cancelEdit), 'Escape');
     expect(mac(ChatCommandIds.showPreviousPrompt), '↑');
     expect(linux(ChatCommandIds.showNextPrompt), 'DownArrow');

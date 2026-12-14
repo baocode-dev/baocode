@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:bao_link/bao_link.dart';
+import 'package:bao_screen/bao_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -11,6 +12,8 @@ import '../../l10n/l10n.dart';
 import '../../link/link_host.dart';
 import '../../link/phone_downloads.dart';
 import '../../link/qr_view.dart';
+import '../../platform/app_platform.dart';
+import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
 import 'settings_dropdown.dart';
@@ -28,7 +31,8 @@ class MobileSettingsPage extends StatefulWidget {
   State<MobileSettingsPage> createState() => _MobileSettingsPageState();
 }
 
-class _MobileSettingsPageState extends State<MobileSettingsPage> {
+class _MobileSettingsPageState extends State<MobileSettingsPage>
+    with WidgetsBindingObserver {
   bool _copied = false;
   Timer? _copiedTimer;
 
@@ -43,6 +47,9 @@ class _MobileSettingsPageState extends State<MobileSettingsPage> {
   /// What is wrong with the direct port typed.
   String? _portError;
 
+  /// What is wrong with the public address / DDNS typed.
+  String? _publicAddressError;
+
   /// Ticks while a code shows, for it to say when it expired, and while
   /// phones are connected, for their round trips.
   Timer? _ticker;
@@ -52,8 +59,15 @@ class _MobileSettingsPageState extends State<MobileSettingsPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _host.addListener(_changed);
     unawaited(_host.refresh());
+    if (AppPlatform.isMacOS) {
+      unawaited(_host.screenHost.refreshPermissions());
+    }
+    if (AppPlatform.isWindows) {
+      unawaited(_host.screenHost.refreshVirtualDisplayStatus());
+    }
     _ticker = Timer.periodic(const Duration(seconds: 15), (_) {
       if (_host.offer != null || _host.phones.any(_connected)) setState(() {});
     });
@@ -62,7 +76,18 @@ class _MobileSettingsPageState extends State<MobileSettingsPage> {
   bool _connected(PairedPhone phone) => _host.isConnected(phone.id);
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && AppPlatform.isMacOS) {
+      unawaited(_host.screenHost.refreshPermissions());
+    }
+    if (state == AppLifecycleState.resumed && AppPlatform.isWindows) {
+      unawaited(_host.screenHost.refreshVirtualDisplayStatus());
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _host.removeListener(_changed);
     _copiedTimer?.cancel();
     _ticker?.cancel();
@@ -171,9 +196,18 @@ class _MobileSettingsPageState extends State<MobileSettingsPage> {
             ],
             if (host.relayMode == LinkRelayMode.direct) ...[
               _directPort(l10n),
+              _publicAddressRow(l10n),
               _directAddress(l10n),
+            ] else if (!host.portmap || host.publicAddress != null) ...[
+              _publicAddressRow(l10n),
             ],
+            _portmapRow(l10n),
           ],
+        ),
+        SettingsGroup(
+          title: l10n.mobileRemoteScreen,
+          description: l10n.mobileRemoteScreenDescription,
+          children: _remoteScreenRows(l10n),
         ),
         SettingsGroup(title: l10n.mobilePair, children: [_pairing(context)]),
         SettingsGroup(
@@ -417,11 +451,34 @@ class _MobileSettingsPageState extends State<MobileSettingsPage> {
     ),
   );
 
+  Widget _portmapRow(AppLocalizations l10n) => SettingsSwitchRow(
+    label: l10n.mobilePortmap,
+    description: l10n.mobilePortmapDescription,
+    value: _host.portmap,
+    onChanged: (value) => unawaited(_host.setPortmap(value)),
+  );
+
+  Widget _publicAddressRow(AppLocalizations l10n) => SettingsRow(
+    label: l10n.mobilePublicAddress,
+    description: _publicAddressError ?? l10n.mobilePublicAddressDescription,
+    trailing: SettingsTextField(
+      value: _host.publicAddress ?? '',
+      hint: 'home.example.com:${_host.linkPort}',
+      semanticLabel: l10n.mobilePublicAddress,
+      width: 240,
+      onSubmitted: (text) {
+        if (text.isNotEmpty && PublicAddress.parse(text) == null) {
+          setState(() => _publicAddressError = l10n.mobilePublicAddressInvalid);
+          return;
+        }
+        setState(() => _publicAddressError = null);
+        unawaited(_host.setPublicAddress(text));
+      },
+    ),
+  );
+
   Widget _directAddress(AppLocalizations l10n) {
-    final addrs = [
-      for (final addr in _host.info?.addrs ?? const <String>[])
-        if (!isLanAddress(addr)) addr,
-    ];
+    final addrs = _host.directAddresses;
     return SettingsRow(
       label: l10n.mobileDirectAddress,
       description: addrs.isEmpty
@@ -562,6 +619,183 @@ class _MobileSettingsPageState extends State<MobileSettingsPage> {
         label: l10n.mobilePairShow,
         icon: Codicons.deviceMobile,
         onPressed: host.supported ? () => unawaited(host.beginPairing()) : null,
+      ),
+    );
+  }
+
+  List<Widget> _remoteScreenRows(AppLocalizations l10n) {
+    final host = _host;
+    final perms = host.screenHost.permissions;
+    return [
+      SettingsSwitchRow(
+        label: l10n.mobileScreenAllowView,
+        description: l10n.mobileScreenAllowViewDescription,
+        value: host.allowScreenView,
+        onChanged: host.setAllowScreenView,
+      ),
+      SettingsSwitchRow(
+        label: l10n.mobileScreenAllowControl,
+        description: l10n.mobileScreenAllowControlDescription,
+        value: host.allowScreenControl,
+        enabled: host.allowScreenView,
+        onChanged: host.setAllowScreenControl,
+      ),
+      if (AppPlatform.isMacOS) ...[
+        _permissionRow(
+          l10n: l10n,
+          label: l10n.mobileScreenPermissionScreen,
+          missingDescription: l10n.mobileScreenPermissionScreenMissing,
+          granted: perms?.screen == true,
+          kind: ScreenPermissionKind.screen,
+        ),
+        _permissionRow(
+          l10n: l10n,
+          label: l10n.mobileScreenPermissionInput,
+          missingDescription: l10n.mobileScreenPermissionInputMissing,
+          granted: perms?.input == true,
+          kind: ScreenPermissionKind.input,
+        ),
+      ],
+      if (AppPlatform.isWindows) ..._windowsVirtualDisplayRows(l10n),
+    ];
+  }
+
+  List<Widget> _windowsVirtualDisplayRows(AppLocalizations l10n) {
+    final host = _host;
+    final screenHost = host.screenHost;
+    final status = screenHost.virtualDisplayStatus;
+    final busy = screenHost.virtualDisplayBusy;
+    final err = screenHost.virtualDisplayError;
+    final ready = status?.readyForAutoToggle ?? false;
+    final installedOnly = (status?.installed ?? false) && !ready;
+
+    if (!ready) {
+      final desc = err != null && err.isNotEmpty
+          ? l10n.mobileScreenVirtualDisplayError(err)
+          : l10n.mobileScreenVirtualDisplayDescription;
+      return [
+        SettingsRow(
+          label: l10n.mobileScreenVirtualDisplay,
+          description: desc,
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IdeButton(
+                label: busy
+                    ? l10n.mobileScreenVirtualDisplayInstalling
+                    : (installedOnly
+                          ? l10n.mobileScreenVirtualDisplayRepair
+                          : l10n.mobileScreenVirtualDisplayInstall),
+                icon: Codicons.vm,
+                secondary: !installedOnly,
+                onPressed: busy
+                    ? null
+                    : () => unawaited(screenHost.installVirtualDisplay()),
+              ),
+              if (installedOnly) ...[
+                const SizedBox(width: 6),
+                IdeButton(
+                  label: l10n.mobileScreenVirtualDisplayUninstall,
+                  secondary: true,
+                  onPressed: busy
+                      ? null
+                      : () => unawaited(screenHost.uninstallVirtualDisplay()),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ];
+    }
+
+    final enabledNow = status?.enabled ?? false;
+    final statusLabel = enabledNow
+        ? l10n.mobileScreenVirtualDisplayActive
+        : l10n.mobileScreenVirtualDisplayStandby;
+    final desc = err != null && err.isNotEmpty
+        ? l10n.mobileScreenVirtualDisplayError(err)
+        : '${l10n.mobileScreenVirtualDisplayDescription} ($statusLabel)';
+
+    return [
+      SettingsSwitchRow(
+        label: l10n.mobileScreenVirtualDisplay,
+        description: desc,
+        value: host.autoVirtualDisplay,
+        enabled: host.allowScreenView && !busy,
+        onChanged: host.setAutoVirtualDisplay,
+      ),
+      SettingsRow(
+        label: l10n.mobileScreenVirtualDisplay,
+        description: statusLabel,
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IdeButton(
+              label: busy
+                  ? l10n.mobileScreenVirtualDisplayUninstalling
+                  : l10n.mobileScreenVirtualDisplayUninstall,
+              secondary: true,
+              onPressed: busy
+                  ? null
+                  : () => unawaited(screenHost.uninstallVirtualDisplay()),
+            ),
+            const SizedBox(width: 6),
+            IdeActionButton(
+              icon: Codicons.refresh,
+              tooltip: l10n.mobileScreenRefreshPermissions,
+              onPressed: busy
+                  ? null
+                  : () => unawaited(screenHost.refreshVirtualDisplayStatus()),
+            ),
+          ],
+        ),
+      ),
+    ];
+  }
+
+  Widget _permissionRow({
+    required AppLocalizations l10n,
+    required String label,
+    required String missingDescription,
+    required bool granted,
+    required ScreenPermissionKind kind,
+  }) {
+    return SettingsRow(
+      label: label,
+      description: granted ? null : missingDescription,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (granted)
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Codicons.check, size: 15, color: AppColors.added),
+                const SizedBox(width: 4),
+                Text(
+                  l10n.mobileScreenPermissionGranted,
+                  style: SettingsText.description.copyWith(
+                    color: AppColors.added,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            )
+          else
+            IdeButton(
+              label: l10n.mobileScreenOpenSettings,
+              icon: Codicons.linkExternal,
+              secondary: true,
+              onPressed: () =>
+                  unawaited(_host.screenHost.openPermissionSettings(kind)),
+            ),
+          const SizedBox(width: 6),
+          IdeActionButton(
+            icon: Codicons.refresh,
+            tooltip: l10n.mobileScreenRefreshPermissions,
+            onPressed: () => unawaited(_host.screenHost.refreshPermissions()),
+          ),
+        ],
       ),
     );
   }

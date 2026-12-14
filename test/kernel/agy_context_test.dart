@@ -106,5 +106,8 @@ void main() {
   test('Han counts about one token each, ASCII about four characters', () {
     expect(agyTokens('abcdefgh'), 2);
     expect(agyTokens('你好'), 2);
+    // Surrogate pairs (emoji) count as one rune, matching String.runes.
+    expect(agyTokens('😀😁'), 2);
+    expect(agyTokens('abcd你好😀'), 4);
   });
 }

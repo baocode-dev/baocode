@@ -15,7 +15,6 @@ import 'package:baocode/customize/customize_view.dart';
 import 'package:baocode/customize/mcp_probe.dart';
 import 'package:baocode/settings/pages/customize_page.dart';
 import 'package:baocode/ide/ide_code_editor.dart';
-import 'package:baocode/ide/ide_input.dart';
 import 'package:baocode/ide/ide_switch.dart';
 import 'package:baocode/kernel/extension_switches.dart';
 import 'package:baocode/ide/markdown/markdown_preview.dart';
@@ -49,6 +48,9 @@ class _MemoryStore implements CustomizationStore {
 
   @override
   Future<String> config() async => '/c';
+
+  @override
+  Future<String?> home() async => homeDir;
 
   /// The MCP servers listed.
   List<Customization> servers = const [];
@@ -220,31 +222,39 @@ void main() {
     final preview = _inView(find.byType(IdeMarkdownPreview));
     expect(preview, findsOneWidget);
     expect(_inView(find.byType(IdeCodeEditor)), findsNothing);
-    // Its actions flush right, not halfway (#149); the preview on the
-    // page's edge, its scroll bar there; Save only once there is something
-    // to save.
-    final edge = tester.getTopRight(find.byType(CustomizeView)).dx;
+    // Always-open split layout: list on the left, detail preview on the right
+    // with no Back button; actions flush right and scroll bar on card edge.
+    expect(find.byKey(const ValueKey('customize-sash')), findsOneWidget);
+    expect(
+      _inView(
+        find.byWidgetPredicate(
+          (widget) => widget is SidebarIconButton && widget.tooltip == 'Back',
+        ),
+      ),
+      findsNothing,
+    );
+    final viewRect = tester.getRect(find.byType(CustomizeView));
+    final edge = viewRect.right;
     expect(tester.getTopRight(preview).dx, edge);
     expect(
-      tester.getTopRight(_inView(find.byIcon(Icons.more_horiz_rounded))).dx,
-      moreOrLessEquals(edge - 24, epsilon: 8),
+      tester
+          .getTopRight(_inView(find.byIcon(Icons.more_horiz_rounded)).last)
+          .dx,
+      moreOrLessEquals(edge - 20, epsilon: 8),
     );
     expect(_inView(find.text('Save')), findsNothing);
     expect(_markdown(tester).controller.text, contains('Body'));
-    // Its front matter a form: a value edited in its field, written back
-    // as Enter ends it.
-    final fields = _inView(find.byType(IdeInputBox));
-    expect(fields, findsNWidgets(2));
-    await tester.enterText(
-      find.descendant(of: fields.at(1), matching: find.byType(TextField)),
-      'Reads PDFs: all of them\n',
+    // Front matter is hidden in preview mode while remaining intact in source.
+    expect(
+      _inView(
+        find.textContaining('description: Reads PDF files', findRichText: true),
+      ),
+      findsNothing,
     );
-    await tester.pump();
     expect(
       _markdown(tester).controller.text,
-      contains('description: "Reads PDFs: all of them"\n'),
+      contains('description: Reads PDF files'),
     );
-    expect(_inView(find.text('Unsaved changes')), findsOneWidget);
     // Edited there: unsaved, then saved with ⌘S.
     await tester.tap(_inView(find.byType(MarkdownEditor)));
     await tester.pump();
@@ -260,7 +270,7 @@ void main() {
     expect(store.files['/c/skills/pdf/SKILL.md'], endsWith('\nMore'));
 
     // Its source: the IDE's editor, the same text.
-    await tester.tap(_inView(find.text('Markdown')));
+    await tester.tap(_inView(find.bySemanticsLabel('Markdown')));
     await tester.pumpAndSettle();
     expect(_inView(find.byType(IdeMarkdownPreview)), findsNothing);
     expect(_inView(find.byType(IdeCodeEditor)), findsOneWidget);
@@ -280,15 +290,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(store.files['/c/skills/pdf/SKILL.md'], contains('fills PDFs'));
     expect(_inView(find.text('Saved')), findsOneWidget);
-
-    await tester.tap(
-      _inView(
-        find.byWidgetPredicate(
-          (widget) => widget is SidebarIconButton && widget.tooltip == 'Back',
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
+    // The left list refreshes in place without needing a Back navigation.
     expect(_inView(find.text('Reads and fills PDFs')), findsOneWidget);
 
     // New, under the user's: named, then open to edit.
@@ -336,7 +338,7 @@ void main() {
 
     await tester.tap(_inView(find.text('Plugins')));
     await tester.pumpAndSettle();
-    expect(_inView(find.textContaining('/plugin')), findsOneWidget);
+    expect(_inView(find.textContaining('/plugin')), findsWidgets);
 
     await tester.tap(_inView(find.text('Hooks')));
     await tester.pumpAndSettle();
@@ -398,12 +400,13 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    // Asked at once, those turned off not at all.
+    // Asked at once, those turned off not at all (list rows + auto-selected
+    // first server's detail panel on the right).
     expect(asked, ['ok', 'broken']);
-    expect(_inView(find.text('Connecting…')), findsNWidgets(2));
+    expect(_inView(find.text('Connecting…')), findsNWidgets(3));
     expect(_inView(find.text('Disabled')), findsOneWidget);
     await tester.pump(const Duration(seconds: 1));
-    expect(_inView(find.text('Connected')), findsOneWidget);
+    expect(_inView(find.text('Connected')), findsNWidgets(2));
     expect(_inView(find.text('Failed')), findsOneWidget);
     expect(
       _inView(find.text('Exited with code 1 · Error: Cannot find module x')),
@@ -434,9 +437,9 @@ void main() {
     await tester.tap(_inView(find.text('Test connection')));
     await tester.pump();
     expect(asked, ['ok', 'broken', 'broken']);
-    expect(_inView(find.text('Connecting…')), findsOneWidget);
+    expect(_inView(find.text('Connecting…')), findsNWidgets(2));
     await tester.pump(const Duration(seconds: 1));
-    expect(_inView(find.text('Failed')), findsOneWidget);
+    expect(_inView(find.text('Failed')), findsNWidgets(2));
   }, variant: _mac);
 
   testWidgets('switches: a skill, an MCP server and one of its tools, kept '
@@ -478,11 +481,12 @@ void main() {
     Finder switchOf(String label) => find.byWidgetPredicate(
       (widget) => widget is IdeSwitch && widget.semanticLabel == label,
     );
-    bool on(String label) => tester.widget<IdeSwitch>(switchOf(label)).value;
+    bool on(String label) =>
+        tester.widget<IdeSwitch>(switchOf(label).first).value;
 
     // All on to start.
     expect(on('pdf'), isTrue);
-    await tester.tap(switchOf('pdf'));
+    await tester.tap(switchOf('pdf').first);
     await tester.pumpAndSettle();
     expect(kept.disabledSkills, {'pdf'});
     expect(on('pdf'), isFalse);
@@ -494,17 +498,17 @@ void main() {
     await tester.tap(find.text('2 tools'));
     await tester.pumpAndSettle();
     expect(find.text('Shows the status'), findsOneWidget);
-    await tester.tap(switchOf('push'));
+    await tester.tap(switchOf('push').first);
     await tester.pumpAndSettle();
     expect(kept.disabledTools, {
       'git': {'push'},
     });
     // The server off: its tools shown off, not to be turned.
-    await tester.tap(switchOf('git'));
+    await tester.tap(switchOf('git').first);
     await tester.pumpAndSettle();
     expect(kept.disabledServers, {'git'});
     expect(on('status'), isFalse);
-    expect(tester.widget<IdeSwitch>(switchOf('status')).enabled, isFalse);
+    expect(tester.widget<IdeSwitch>(switchOf('status').first).enabled, isFalse);
   });
 
   testWidgets('Settings → Customize edits a skill in place, without a title '

@@ -38,6 +38,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../chat/composer/composer_files.dart';
+import '../../chat/composer/file_drop.dart';
 import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/code_font.dart';
@@ -51,6 +53,8 @@ import 'shell_integration/decoration_addon.dart';
 import 'shell_integration/decoration_styles.dart';
 import 'shell_integration/shell_integration.dart';
 import 'terminal_clipboard.dart';
+import 'terminal_colors.dart';
+import 'terminal_file_drop.dart';
 import 'terminal_find.dart';
 import 'terminal_instance.dart';
 import 'terminal_keyboard.dart';
@@ -123,7 +127,9 @@ class TerminalView extends StatefulWidget {
   State<TerminalView> createState() => _TerminalViewState();
 }
 
-class _TerminalViewState extends State<TerminalView> with TextInputClient {
+class _TerminalViewState extends State<TerminalView>
+    with TextInputClient
+    implements FileDropDelegate {
   final _render = TerminalRenderController();
   final _subscriptions = DisposableStore();
   final _findText = TextEditingController();
@@ -157,6 +163,8 @@ class _TerminalViewState extends State<TerminalView> with TextInputClient {
   // mirror), and whether it is to focus it once it does (pressed).
   bool _owning = false;
   bool _focusOnOwning = false;
+  bool _exited = false;
+  bool _fileDragOver = false;
 
   IBufferRange? _linkRange() => _link?.range;
 
@@ -167,6 +175,7 @@ class _TerminalViewState extends State<TerminalView> with TextInputClient {
     super.initState();
     _attach();
     _render.addListener(_renderChanged);
+    _render.scrollPixelOffsetListenable.addListener(_scrollPixelOffsetChanged);
     HardwareKeyboard.instance.addHandler(_modifiersChanged);
     _findText.addListener(_findTextChanged);
     _findFocus.addListener(_findFocusChanged);
@@ -251,6 +260,7 @@ class _TerminalViewState extends State<TerminalView> with TextInputClient {
     _subscriptions.add(
       instance.terminal.buffers.onBufferActivate((_) => _gutterChanged()),
     );
+    _exited = instance.exited;
     instance.addListener(_instanceChanged);
     _attachShellIntegration();
     _subscriptions.add(
@@ -263,6 +273,7 @@ class _TerminalViewState extends State<TerminalView> with TextInputClient {
       selection.selectionEnd,
       columnSelectMode: selection.isColumnSelectMode,
     );
+    selection.scrollPixelOffset = _render.scrollPixelOffset;
     if (widget.mirror) return;
     _owning = true;
     selection.currentLinkRange = _linkRange;
@@ -284,6 +295,9 @@ class _TerminalViewState extends State<TerminalView> with TextInputClient {
     _lookUp++;
     _link = null;
     _hover = null;
+    _lastLinkCell = null;
+    instance.selection.scrollPixelOffset = 0;
+    _fileDragOver = false;
     if (!_owning) return;
     _owning = false;
     instance.focusNode.removeListener(_focusChanged);
@@ -315,11 +329,29 @@ class _TerminalViewState extends State<TerminalView> with TextInputClient {
     _subscriptions.dispose();
     _integrationSubscriptions.dispose();
     _gutter.dispose();
+    _render.scrollPixelOffsetListenable.removeListener(
+      _scrollPixelOffsetChanged,
+    );
     _render.removeListener(_renderChanged);
     _render.dispose();
     _findText.dispose();
     _findFocus.dispose();
     super.dispose();
+  }
+
+  (int, int)? _lastLinkCell;
+
+  void _scrollPixelOffsetChanged() {
+    _instance.selection.scrollPixelOffset = _render.scrollPixelOffset;
+    final hover = _hover;
+    if (hover == null) return;
+    final coords = _render.getMouseReportCoords(hover);
+    final cell = coords == null
+        ? null
+        : (coords.col, coords.row + _instance.terminal.buffer.ydisp);
+    if (cell != _lastLinkCell) {
+      unawaited(_lookUpLink(hover));
+    }
   }
 
   void _renderChanged() {
@@ -619,6 +651,11 @@ class _TerminalViewState extends State<TerminalView> with TextInputClient {
   /// The shell integration comes with the launch.
   void _instanceChanged() {
     if (_instance.shellIntegration != _integration) _attachShellIntegration();
+    if (_instance.exited != _exited) {
+      _exited = _instance.exited;
+      if (_exited) _fileDragOver = false;
+      if (mounted) setState(() {});
+    }
   }
 
   void _attachShellIntegration() {
@@ -636,44 +673,59 @@ class _TerminalViewState extends State<TerminalView> with TextInputClient {
   /// The commands' marks, as VS Code's decoration addon places them: in the
   /// padding left of their command's first line, not on the alternate
   /// screen.
-  Widget _commandMarks(TerminalInstance instance) =>
-      ValueListenableBuilder<int>(
-        valueListenable: _gutter,
-        builder: (context, _, _) {
-          final integration = instance.shellIntegration;
-          if (integration == null ||
-              !_render.hasValidSize ||
-              instance.source.isAlternateBuffer) {
-            return const SizedBox.shrink();
-          }
-          final terminal = instance.terminal;
-          final options = terminal.optionsService.rawOptions;
-          final layout = decorationLayout(
-            fontSize: options.fontSize,
-            defaultFontSize: CodeFont.uiSized(terminalBaseFontSize),
-            lineHeight: options.lineHeight,
-          );
-          final top = terminal.buffer.ydisp;
-          final origin = _render.gridOrigin;
-          final cellHeight = _render.cellSize.height;
-          return Stack(
-            children: [
-              for (final decoration in integration.decorations)
-                if (decoration.isVisible &&
-                    decoration.marker.line - top >= 0 &&
-                    decoration.marker.line - top < terminal.rows)
-                  Positioned(
-                    left: origin.dx + layout.marginLeft,
-                    top:
-                        origin.dy + (decoration.marker.line - top) * cellHeight,
-                    width: layout.width,
-                    height: cellHeight,
-                    child: _commandMark(decoration, layout.fontSize),
-                  ),
-            ],
-          );
-        },
+  Widget _commandMarks(TerminalInstance instance) => ListenableBuilder(
+    listenable: Listenable.merge([_gutter, _render.scrollPixelOffsetListenable]),
+    builder: (context, _) {
+      final integration = instance.shellIntegration;
+      if (integration == null ||
+          !_render.hasValidSize ||
+          instance.source.isAlternateBuffer) {
+        return const SizedBox.shrink();
+      }
+      final terminal = instance.terminal;
+      final options = terminal.optionsService.rawOptions;
+      final layout = decorationLayout(
+        fontSize: options.fontSize,
+        defaultFontSize: CodeFont.uiSized(terminalBaseFontSize),
+        lineHeight: options.lineHeight,
       );
+      final top = terminal.buffer.ydisp;
+      final origin = _render.gridOrigin;
+      final cellHeight = _render.cellSize.height;
+      final subOffset = _render.scrollPixelOffset;
+      final maxRow = subOffset > 0 ? terminal.rows : terminal.rows - 1;
+      final gridHeight = terminal.rows * cellHeight;
+      return Stack(
+        children: [
+          Positioned(
+            left: 0,
+            right: 0,
+            top: origin.dy,
+            height: gridHeight,
+            child: ClipRect(
+              child: Stack(
+                children: [
+                  for (final decoration in integration.decorations)
+                    if (decoration.isVisible &&
+                        decoration.marker.line - top >= 0 &&
+                        decoration.marker.line - top <= maxRow)
+                      Positioned(
+                        left: origin.dx + layout.marginLeft,
+                        top:
+                            (decoration.marker.line - top) * cellHeight -
+                            subOffset,
+                        width: layout.width,
+                        height: cellHeight,
+                        child: _commandMark(decoration, layout.fontSize),
+                      ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
 
   Widget _commandMark(TerminalCommandDecoration decoration, double size) {
     final hover = decoration.hoverMessage;
@@ -806,12 +858,12 @@ class _TerminalViewState extends State<TerminalView> with TextInputClient {
         ? null
         : _render.getMouseReportCoords(position);
     final instance = _instance;
+    final bufferRow =
+        coords == null ? null : coords.row + instance.terminal.buffer.ydisp;
+    _lastLinkCell = coords == null ? null : (coords.col, bufferRow!);
     final link = coords == null
         ? null
-        : await instance.links.linkAt(
-            coords.col,
-            coords.row + instance.terminal.buffer.ydisp,
-          );
+        : await instance.links.linkAt(coords.col, bufferRow!);
     if (lookUp != _lookUp || !mounted) return;
     _link = link;
     _showLink();
@@ -890,6 +942,11 @@ class _TerminalViewState extends State<TerminalView> with TextInputClient {
             keybinding: keys('selectAll', mac ? '⌘A' : null),
             onSelected: instance.selection.selectAll,
           ),
+          IdeMenuAction(
+            context.l10n.termCopyOnSelection,
+            checked: TerminalCopyOnSelection.on.value,
+            onSelected: TerminalCopyOnSelection.toggle,
+          ),
         ],
         [
           IdeMenuAction(
@@ -933,20 +990,72 @@ class _TerminalViewState extends State<TerminalView> with TextInputClient {
     );
   }
 
+  void _dropFiles(List<ComposerFile> files) {
+    if (widget.mirror || _instance.exited) return;
+    final text = terminalFileDropText(
+      files.map((file) => file.path),
+      shell: _instance.launch?.executable ?? '',
+    );
+    if (text == null) return;
+    _instance.sendText(text, bracketedPasteMode: true);
+    _instance.focus();
+  }
+
+  void _setFileDragOver(bool value) {
+    if (_fileDragOver == value) return;
+    if (mounted) setState(() => _fileDragOver = value);
+  }
+
+  @override
+  void fileDragOver(Offset position, List<ComposerFile> files) {
+    if (widget.mirror || _instance.exited) return;
+    _setFileDragOver(true);
+  }
+
+  @override
+  void fileDragLeave() => _setFileDragOver(false);
+
+  @override
+  void fileDrop(Offset position, List<ComposerFile> files) {
+    _setFileDragOver(false);
+    _dropFiles(files);
+  }
+
   @override
   Widget build(BuildContext context) {
     final instance = _instance;
     final mirror = widget.mirror;
-    return CallbackShortcuts(
+    Widget buildContent({required bool dropHighlight}) => CallbackShortcuts(
       bindings: mirror ? const {} : _findKeys,
       child: LayoutBuilder(
         builder: (context, constraints) => Stack(
           children: [
             Positioned.fill(child: _terminal(instance)),
             Positioned.fill(child: _commandMarks(instance)),
+            if (dropHighlight)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: ColoredBox(
+                    color:
+                        terminalColorTheme.value.dropBackground ??
+                        TerminalColors.dropBackground,
+                  ),
+                ),
+              ),
             if (!mirror && instance.find.isVisible) _findWidget(constraints),
           ],
         ),
+      ),
+    );
+    if (mirror || instance.exited) return buildContent(dropHighlight: false);
+    return FileDropRegion(
+      delegate: this,
+      child: DragTarget<FileDragData>(
+        onWillAcceptWithDetails: (details) =>
+            !instance.exited && details.data.files.isNotEmpty,
+        onAcceptWithDetails: (details) => _dropFiles(details.data.files),
+        builder: (context, candidates, rejected) =>
+            buildContent(dropHighlight: _fileDragOver || candidates.isNotEmpty),
       ),
     );
   }

@@ -1,5 +1,7 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -85,6 +87,56 @@ void main() {
     );
     expect(button.project, other.project);
   }, variant: _windows);
+
+  testWidgets('on Linux the header is drawn too, and the app moves the '
+      'window by it and runs its buttons itself', (tester) async {
+    final (_, calls) = await pumpWindowsApp(tester);
+    expect(find.byType(WindowHeader), findsOneWidget);
+    // No caption of the system's to hit-test.
+    expect(calls.where((call) => call.method == 'setHitTestAreas'), isEmpty);
+    List<Object?> commands() => [
+      for (final call in calls)
+        if (call.method == 'windowCommand') call.arguments,
+    ];
+    await tester.tap(find.byIcon(Codicons.chromeMinimize));
+    await tester.tap(find.byIcon(Codicons.chromeMaximize));
+    await tester.tap(find.byIcon(Codicons.chromeClose));
+    expect(commands(), ['minimize', 'maximize', 'close']);
+
+    // An empty stretch of the header: a drag moves the window, a double click
+    // maximizes.
+    final center = tester.getRect(find.byType(IdeCommandCenter));
+    final empty = Offset(center.right + 40, AppMetrics.headerHeight / 2);
+    final drag = await tester.startGesture(
+      empty,
+      kind: PointerDeviceKind.mouse,
+    );
+    await drag.moveBy(const Offset(10, 0));
+    await drag.moveBy(const Offset(50, 20));
+    await drag.up();
+    await tester.pump(kDoubleTapTimeout + const Duration(milliseconds: 50));
+    final drags = calls.where((call) => call.method == 'dragWindow');
+    expect(drags, hasLength(1));
+    expect((drags.single.arguments as Map)['time'], isA<int>());
+    await tester.tapAt(empty, kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tapAt(empty, kind: PointerDeviceKind.mouse);
+    await tester.pump();
+    expect(
+      calls.where((call) => call.method == 'handleTitleDoubleClick'),
+      hasLength(1),
+    );
+
+    // Maximized, as the window says: its button offers the way back.
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      _window.name,
+      _window.codec.encodeMethodCall(const MethodCall('maximized', true)),
+      (_) {},
+    );
+    await tester.pump();
+    expect(find.byIcon(Codicons.chromeRestore), findsOneWidget);
+    await tester.pump(kDoubleTapTimeout);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets('the window hears where the header\'s controls are whenever '
       'they move, and only then', (tester) async {
@@ -222,7 +274,7 @@ void main() {
       of: find.byType(WindowHeader),
       matching: find.byType(IdeCommandCenter),
     );
-    expect(center, findsNothing);
+    expect(center, findsOneWidget);
 
     workspace.layout = WorkspaceLayout.ide;
     await tester.pump();
@@ -253,7 +305,7 @@ void main() {
     );
 
     await tester.tap(
-      find.descendant(of: center, matching: find.byIcon(Codicons.search)),
+      find.descendant(of: center, matching: find.byType(Text)).first,
     );
     await tester.pump();
     await tester.pump();
@@ -787,9 +839,7 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(BaoCodeApp(workspace: Workspace.mock()));
     await tester.pump();
-    Rect rectOf(Type type) => tester.getRect(
-      find.descendant(of: find.byType(ChatScreen), matching: find.byType(type)),
-    );
+    Rect rectOf(Type type) => tester.getRect(find.byType(type).first);
     final sidePanel = rectOf(SidePanelToggle);
     final pin = rectOf(PinWindowButton);
     final open = rectOf(OpenInEditorButton);
@@ -815,6 +865,68 @@ void main() {
       open.right,
       greaterThan(tester.getRect(find.byType(ChatComposer)).right),
     );
+    // Sidebar toggle button and icon match Fast IDE's position pixel-for-pixel,
+    // verified against the real codicon font at non-100% UI scale.
+    await tester.runAsync(() async {
+      final bytes = File('assets/codicons/codicon.ttf').readAsBytesSync();
+      final loader = FontLoader('codicon')
+        ..addFont(Future.value(ByteData.sublistView(bytes)));
+      await loader.load();
+    });
+    CodeFont.uiScale.value = 90;
+    addTearDown(() => CodeFont.uiScale.value = 100);
+    tester.view.physicalSize = const Size(2800, 1800);
+    tester.view.devicePixelRatio = 2.0;
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Codicons.layoutSidebarLeft));
+    await tester.pumpAndSettle();
+
+    Future<List<int>> captureIconRows() async {
+      final boundary =
+          tester.renderObject(find.byType(RepaintBoundary).first)
+              as RenderRepaintBoundary;
+      final rows = await tester.runAsync(() async {
+        final image = await boundary.toImage(pixelRatio: 2.0);
+        final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        final rgba = data!.buffer.asUint8List();
+        final w = image.width;
+        final out = <int>[];
+        for (var y = 0; y < 54; y++) {
+          var rowSum = 0;
+          for (var x = 150; x < 200; x++) {
+            rowSum += rgba[(y * w + x) * 4];
+          }
+          out.add(rowSum);
+        }
+        image.dispose();
+        return out;
+      });
+      return rows!;
+    }
+
+    final wsBtn = tester.getRect(find.byType(IdeActionButton).first);
+    final wsRows = await captureIconRows();
+
+    final ws = tester.widget<BaoCodeApp>(find.byType(BaoCodeApp)).workspace!;
+    ws.layout = WorkspaceLayout.ide;
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(IdeLayoutToggle),
+        matching: find.byIcon(Codicons.layoutSidebarLeft),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final ideBtn = tester.getRect(
+      find.descendant(
+        of: find.byType(IdeLayoutToggle).first,
+        matching: find.byType(IdeActionButton),
+      ),
+    );
+    final ideRows = await captureIconRows();
+    expect(wsBtn, ideBtn);
+    expect(wsRows, ideRows);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
   testWidgets('About shows the app icon and the version this build is', (

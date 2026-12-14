@@ -20,6 +20,16 @@ import '../widgets/hover_builder.dart';
 import '../widgets/pixel_loader.dart';
 import 'change_tree.dart';
 import 'interaction_panel.dart';
+import 'panel_card.dart' show DockBar, DockRadius;
+
+class _ActivityMemory {
+  bool filesExpanded = false;
+  bool tasksExpanded = true;
+  double? treeHeight;
+}
+
+/// Remembers each conversation's strip fold & tree height across switches.
+final Expando<_ActivityMemory> _rememberedActivity = Expando('activity strip');
 
 /// A card over the composer, apart from it: the conversations it handed
 /// work to while any is still at it or waits on the user, background tasks
@@ -31,6 +41,8 @@ class ActivityStrip extends StatefulWidget {
     required this.tasks,
     required this.changes,
     required this.onKeep,
+    this.stateKey,
+    this.onKeepPermanently,
     this.root = '.',
     this.paths,
     this.onUndo,
@@ -39,6 +51,7 @@ class ActivityStrip extends StatefulWidget {
     this.onOpenFile,
     this.fileActions,
     this.onStopTask,
+    this.canStopTask,
     this.onOpenTask,
     this.canOpenTask,
     this.detailOf,
@@ -47,6 +60,9 @@ class ActivityStrip extends StatefulWidget {
   });
 
   final List<KernelTask> tasks;
+
+  /// Conversation object used to remember fold/height state across switches.
+  final Object? stateKey;
 
   /// The conversations it handed work to (session_new, session_send), as
   /// they stand: shown while one is at it or waits on the user.
@@ -64,6 +80,7 @@ class ActivityStrip extends StatefulWidget {
 
   /// Stops a running task; null when tasks cannot be stopped.
   final ValueChanged<KernelTask>? onStopTask;
+  final bool Function(KernelTask)? canStopTask;
 
   /// Opens a subagent's conversation or background command's output.
   final ValueChanged<KernelTask>? onOpenTask;
@@ -73,6 +90,10 @@ class ActivityStrip extends StatefulWidget {
   /// description, flipping up to the next as it goes on.
   final String? Function(KernelTask task)? detailOf;
   final VoidCallback onKeep;
+
+  /// Keeps all changes and enables automatic acceptance for future edits;
+  /// shown in the changed files header's context menu when set.
+  final VoidCallback? onKeepPermanently;
 
   /// Null when the changes cannot be put back: no Undo then.
   final VoidCallback? onUndo;
@@ -109,12 +130,12 @@ class _ActivityStripState extends State<ActivityStrip> {
   /// Past this many rows, tasks scroll within the strip.
   static const _maxTaskRows = 4;
 
-  /// Past this many tasks, they fold under a line counting them, as the
-  /// files changed do.
+  /// Past this many tasks, a line counting them comes first, to fold them
+  /// under, as the files changed do; they show till it is clicked.
   static const _maxUnfoldedTasks = 3;
 
   bool _filesExpanded = false;
-  bool _tasksExpanded = false;
+  bool _tasksExpanded = true;
   Timer? _ticker;
 
   /// The files' tree's height as dragged; null for its own.
@@ -162,11 +183,15 @@ class _ActivityStripState extends State<ActivityStrip> {
         setState(() {
           _treeHeight = (start.height + start.y - details.globalPosition.dy)
               .clamp(IdeListColors.rowHeight, _maxTreeHeight());
+          _saveMemory();
         });
       },
       onVerticalDragEnd: (_) => _endDrag(),
       onVerticalDragCancel: _endDrag,
-      onDoubleTap: () => setState(() => _treeHeight = null),
+      onDoubleTap: () => setState(() {
+        _treeHeight = null;
+        _saveMemory();
+      }),
       child: SizedBox(
         height: 6,
         child: Islands.sashLine(
@@ -191,9 +216,30 @@ class _ActivityStripState extends State<ActivityStrip> {
     paths: widget.paths,
   );
 
+  void _restoreMemory() {
+    final saved = switch (widget.stateKey) {
+      final key? => _rememberedActivity[key],
+      null => null,
+    };
+    _filesExpanded = saved?.filesExpanded ?? false;
+    _tasksExpanded = saved?.tasksExpanded ?? true;
+    _treeHeight = saved?.treeHeight;
+  }
+
+  void _saveMemory() {
+    if (widget.stateKey case final key?) {
+      final mem = _rememberedActivity[key] ??= _ActivityMemory();
+      mem
+        ..filesExpanded = _filesExpanded
+        ..tasksExpanded = _tasksExpanded
+        ..treeHeight = _treeHeight;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    _restoreMemory();
     _syncTicker();
     _countTreeRows();
   }
@@ -201,6 +247,9 @@ class _ActivityStripState extends State<ActivityStrip> {
   @override
   void didUpdateWidget(ActivityStrip oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.stateKey, widget.stateKey)) {
+      _restoreMemory();
+    }
     _syncTicker();
     if (!identical(oldWidget.changes, widget.changes) ||
         oldWidget.root != widget.root ||
@@ -232,104 +281,138 @@ class _ActivityStripState extends State<ActivityStrip> {
   @override
   Widget build(BuildContext context) {
     final changes = widget.changes;
+    final showsHanded = ActivityStrip.showsHanded(widget.handed);
+    final showTasksHeader = widget.tasks.length > _maxUnfoldedTasks;
+    final showTaskRows =
+        widget.tasks.isNotEmpty &&
+        (widget.tasks.length <= _maxUnfoldedTasks || _tasksExpanded);
+    final visibleRows =
+        (showsHanded ? widget.handed.length : 0) +
+        (showTasksHeader ? 1 : 0) +
+        (showTaskRows ? widget.tasks.length : 0) +
+        (changes.isNotEmpty ? 1 : 0);
+    final filesExpanded = changes.isNotEmpty && _filesExpanded;
+    final singleRow = !filesExpanded && visibleRows == 1;
+    final targetRadius = singleRow ? DockRadius.pill : DockRadius.card;
     return Stack(
       children: [
-        Container(
-          margin: const EdgeInsets.symmetric(horizontal: 10),
-          decoration: BoxDecoration(
-            color: AppColors.bubbleFill,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: AppColors.bubbleBorder()),
-          ),
-          padding: const EdgeInsets.symmetric(vertical: 3),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (ActivityStrip.showsHanded(widget.handed))
-                ConstrainedBox(
-                  constraints: const BoxConstraints(
-                    maxHeight: _StripRow.height * _maxTaskRows,
-                  ),
-                  child: ListView(
-                    shrinkWrap: true,
-                    padding: EdgeInsets.zero,
-                    children: [
-                      for (final conversation in widget.handed)
-                        _HandedRow(
-                          key: ValueKey(conversation.id),
-                          conversation: conversation,
-                          onOpen: switch (widget.onOpenHanded) {
-                            final open? => () => open(conversation),
-                            null => null,
-                          },
-                        ),
-                    ],
-                  ),
-                ),
-              if (widget.tasks.length > _maxUnfoldedTasks)
-                _TasksHeader(
-                  tasks: widget.tasks,
-                  expanded: _tasksExpanded,
-                  onToggle: () =>
-                      setState(() => _tasksExpanded = !_tasksExpanded),
-                ),
-              if (widget.tasks.isNotEmpty &&
-                  (widget.tasks.length <= _maxUnfoldedTasks || _tasksExpanded))
-                ConstrainedBox(
-                  constraints: const BoxConstraints(
-                    maxHeight: _StripRow.height * _maxTaskRows,
-                  ),
-                  child: ListView(
-                    shrinkWrap: true,
-                    padding: EdgeInsets.zero,
-                    children: [
-                      for (final task in widget.tasks)
-                        _TaskRow(
-                          key: ValueKey(task.id),
-                          task: task,
-                          detail: widget.detailOf?.call(task),
-                          onOpen: switch (widget.onOpenTask) {
-                            final open?
-                                when widget.canOpenTask?.call(task) ??
-                                    task.kind == KernelTaskKind.agent =>
-                              () => open(task),
-                            _ => null,
-                          },
-                          onStop: switch (widget.onStopTask) {
-                            final stop? => () => stop(task),
-                            null => null,
-                          },
-                        ),
-                    ],
-                  ),
-                ),
-              if (changes.isNotEmpty) ...[
-                _FilesHeader(
-                  changes: changes,
-                  expanded: _filesExpanded,
-                  onToggle: () =>
-                      setState(() => _filesExpanded = !_filesExpanded),
-                  onUndo: widget.onUndo,
-                  onKeep: widget.onKeep,
-                ),
-                if (_filesExpanded)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 2),
-                    child: ChangeTree(
-                      root: widget.root,
-                      paths: widget.paths,
-                      changes: changes,
-                      key: _tree,
-                      height: _treeHeight,
-                      onOpen: widget.onOpenFile,
-                      fileActions: widget.fileActions,
-                      onKeep: widget.onKeepFiles,
-                      onUndo: widget.onUndoFiles,
+        TweenAnimationBuilder<double>(
+          tween: Tween<double>(end: targetRadius),
+          duration: DockRadius.morphDuration,
+          curve: Curves.easeOutCubic,
+          builder: (context, radius, content) {
+            final borderRadius = BorderRadius.circular(radius);
+            return Container(
+              margin: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: BoxDecoration(
+                color: AppColors.bubbleFill,
+                borderRadius: borderRadius,
+                border: Border.all(color: AppColors.bubbleBorder()),
+              ),
+              child: ClipRRect(borderRadius: borderRadius, child: content),
+            );
+          },
+          child: _StripShape(
+            pill: singleRow,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (showsHanded)
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        maxHeight: _StripRow.height * _maxTaskRows,
+                      ),
+                      child: ListView(
+                        shrinkWrap: true,
+                        padding: EdgeInsets.zero,
+                        children: [
+                          for (final conversation in widget.handed)
+                            _HandedRow(
+                              key: ValueKey(conversation.id),
+                              conversation: conversation,
+                              onOpen: switch (widget.onOpenHanded) {
+                                final open? => () => open(conversation),
+                                null => null,
+                              },
+                            ),
+                        ],
+                      ),
                     ),
-                  ),
-              ],
-            ],
+                  if (showTasksHeader)
+                    _TasksHeader(
+                      tasks: widget.tasks,
+                      expanded: _tasksExpanded,
+                      onToggle: () => setState(() {
+                        _tasksExpanded = !_tasksExpanded;
+                        _saveMemory();
+                      }),
+                    ),
+                  if (showTaskRows)
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        maxHeight: _StripRow.height * _maxTaskRows,
+                      ),
+                      child: ListView(
+                        shrinkWrap: true,
+                        padding: EdgeInsets.zero,
+                        children: [
+                          for (final task in widget.tasks)
+                            _TaskRow(
+                              key: ValueKey(task.id),
+                              task: task,
+                              detail: widget.detailOf?.call(task),
+                              onOpen: switch (widget.onOpenTask) {
+                                final open?
+                                    when widget.canOpenTask?.call(task) ??
+                                        task.kind == KernelTaskKind.agent =>
+                                  () => open(task),
+                                _ => null,
+                              },
+                              onStop: switch (widget.onStopTask) {
+                                final stop?
+                                    when widget.canStopTask?.call(task) ??
+                                        task.stoppable =>
+                                  () => stop(task),
+                                _ => null,
+                              },
+                            ),
+                        ],
+                      ),
+                    ),
+                  if (changes.isNotEmpty) ...[
+                    _FilesHeader(
+                      changes: changes,
+                      expanded: _filesExpanded,
+                      onToggle: () => setState(() {
+                        _filesExpanded = !_filesExpanded;
+                        _saveMemory();
+                      }),
+                      onUndo: widget.onUndo,
+                      onKeep: widget.onKeep,
+                      onKeepPermanently: widget.onKeepPermanently,
+                    ),
+                    if (_filesExpanded)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 2),
+                        child: ChangeTree(
+                          root: widget.root,
+                          paths: widget.paths,
+                          changes: changes,
+                          key: _tree,
+                          height: _treeHeight,
+                          onOpen: widget.onOpenFile,
+                          fileActions: widget.fileActions,
+                          onKeep: widget.onKeepFiles,
+                          onUndo: widget.onUndoFiles,
+                        ),
+                      ),
+                  ],
+                ],
+              ),
+            ),
           ),
         ),
         if (_filesExpanded && _treeRows > ChangeTree.defaultMaxRows)
@@ -340,33 +423,55 @@ class _ActivityStripState extends State<ActivityStrip> {
   }
 }
 
-class _StripRow extends StatelessWidget {
-  const _StripRow({required this.children, this.onTap, this.semanticLabel});
+class _StripShape extends InheritedWidget {
+  const _StripShape({required this.pill, required super.child});
 
-  static const double height = 28;
+  final bool pill;
+
+  static bool isPill(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_StripShape>()?.pill ?? false;
+
+  @override
+  bool updateShouldNotify(_StripShape oldWidget) => pill != oldWidget.pill;
+}
+
+class _StripRow extends StatelessWidget {
+  const _StripRow({
+    required this.children,
+    this.onTap,
+    this.onContextMenu,
+    this.semanticLabel,
+  });
+
+  static const double height = DockBar.innerHeight - 4;
 
   final List<Widget> children;
   final VoidCallback? onTap;
+  final ValueChanged<Offset>? onContextMenu;
 
   /// What a tap on it does, read out.
   final String? semanticLabel;
 
   @override
   Widget build(BuildContext context) {
+    final pill = _StripShape.isPill(context);
     final row = HoverBuilder(
       cursor: onTap == null ? MouseCursor.defer : SystemMouseCursors.click,
       builder: (context, hovered) => GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
+        onSecondaryTapUp: onContextMenu == null
+            ? null
+            : (details) => onContextMenu!(details.globalPosition),
         child: Container(
           height: height,
           margin: const EdgeInsets.symmetric(horizontal: 3),
-          padding: const EdgeInsets.symmetric(horizontal: 7),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
             color: hovered && onTap != null
                 ? AppColors.bubbleHover
                 : Colors.transparent,
-            borderRadius: BorderRadius.circular(5),
+            borderRadius: BorderRadius.circular(pill ? DockRadius.pill - 3 : 9),
           ),
           child: Row(children: children),
         ),
@@ -432,7 +537,7 @@ class _TaskRow extends StatelessWidget {
                       fontFamilyFallback: task.kind == KernelTaskKind.command
                           ? AppFonts.monoFallbacks
                           : null,
-                      fontSize: 11.5,
+                      fontSize: DockBar.fontSize,
                     ),
                   ),
                 ),
@@ -452,7 +557,7 @@ class _TaskRow extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: AppColors.textFaint,
-                            fontSize: 11.5,
+                            fontSize: DockBar.fontSize,
                           ),
                         ),
                       ),
@@ -465,7 +570,10 @@ class _TaskRow extends StatelessWidget {
         const SizedBox(width: 8),
         Text(
           context.l10n.stripRunningElapsed(elapsed),
-          style: TextStyle(color: AppColors.textMuted, fontSize: 11.5),
+          style: TextStyle(
+            color: AppColors.textMuted,
+            fontSize: DockBar.fontSize,
+          ),
         ),
         const SizedBox(width: 8),
         if (onStop case final stop?)
@@ -526,7 +634,10 @@ class _HandedRow extends StatelessWidget {
                   conversation.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: AppColors.text, fontSize: 11.5),
+                  style: TextStyle(
+                    color: AppColors.text,
+                    fontSize: DockBar.fontSize,
+                  ),
                 ),
               ),
               // The model it works on, faint: what the user follows.
@@ -540,7 +651,7 @@ class _HandedRow extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: AppColors.textFaint,
-                        fontSize: 11.5,
+                        fontSize: DockBar.fontSize,
                       ),
                     ),
                   ),
@@ -556,6 +667,7 @@ class _HandedRow extends StatelessWidget {
               child: PanelButton(
                 label: l10n.sessionAnswer,
                 primary: true,
+                pill: _StripShape.isPill(context),
                 onTap: onOpen,
               ),
             ),
@@ -567,7 +679,7 @@ class _HandedRow extends StatelessWidget {
               color: status == HandedStatus.running
                   ? AppColors.textMuted
                   : AppColors.textFaint,
-              fontSize: 11.5,
+              fontSize: DockBar.fontSize,
             ),
           ),
       ],
@@ -648,7 +760,7 @@ class _TasksHeader extends StatelessWidget {
             maxLines: 1,
             softWrap: false,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: AppColors.text, fontSize: 12),
+            style: TextStyle(color: AppColors.text, fontSize: DockBar.fontSize),
           ),
         ),
       ],
@@ -663,6 +775,7 @@ class _FilesHeader extends StatelessWidget {
     required this.onToggle,
     required this.onUndo,
     required this.onKeep,
+    this.onKeepPermanently,
   });
 
   final List<FileChange> changes;
@@ -670,13 +783,43 @@ class _FilesHeader extends StatelessWidget {
   final VoidCallback onToggle;
   final VoidCallback? onUndo;
   final VoidCallback onKeep;
+  final VoidCallback? onKeepPermanently;
+
+  void _showMenu(BuildContext context, Offset position) {
+    final l10n = context.l10n;
+    unawaited(
+      showIdeMenu(
+        context,
+        position: position,
+        entries: ideMenuGroups([
+          [
+            IdeMenuAction(l10n.stripKeepAll, onSelected: onKeep),
+            IdeMenuAction(
+              l10n.stripUndoAll,
+              enabled: onUndo != null,
+              onSelected: onUndo,
+            ),
+          ],
+          if (onKeepPermanently case final keepPermanently?)
+            [
+              IdeMenuAction(
+                l10n.stripAlwaysAccept,
+                onSelected: keepPermanently,
+              ),
+            ],
+        ]),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final pill = _StripShape.isPill(context);
     final added = changes.fold(0, (sum, change) => sum + change.added);
     final removed = changes.fold(0, (sum, change) => sum + change.removed);
     return _StripRow(
       onTap: onToggle,
+      onContextMenu: (position) => _showMenu(context, position),
       children: [
         // Narrow, the label gives way to the buttons.
         Expanded(
@@ -698,7 +841,10 @@ class _FilesHeader extends StatelessWidget {
                   maxLines: 1,
                   softWrap: false,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: AppColors.text, fontSize: 12),
+                  style: TextStyle(
+                    color: AppColors.text,
+                    fontSize: DockBar.fontSize,
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
@@ -708,7 +854,7 @@ class _FilesHeader extends StatelessWidget {
                   color: themeColors['chat.linesAddedForeground'],
                   fontFamily: AppFonts.mono,
                   fontFamilyFallback: AppFonts.monoFallbacks,
-                  fontSize: 11.5,
+                  fontSize: DockBar.fontSize,
                 ),
               ),
               const SizedBox(width: 4),
@@ -718,7 +864,7 @@ class _FilesHeader extends StatelessWidget {
                   color: themeColors['chat.linesRemovedForeground'],
                   fontFamily: AppFonts.mono,
                   fontFamilyFallback: AppFonts.monoFallbacks,
-                  fontSize: 11.5,
+                  fontSize: DockBar.fontSize,
                 ),
               ),
             ],
@@ -731,6 +877,7 @@ class _FilesHeader extends StatelessWidget {
             child: FittedBox(
               child: PanelButton(
                 label: context.l10n.stripUndoAll,
+                pill: pill,
                 onTap: onUndo,
               ),
             ),
@@ -743,6 +890,7 @@ class _FilesHeader extends StatelessWidget {
             child: PanelButton(
               label: context.l10n.stripKeepAll,
               primary: true,
+              pill: pill,
               onTap: onKeep,
             ),
           ),

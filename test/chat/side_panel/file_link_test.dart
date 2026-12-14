@@ -1,3 +1,4 @@
+import 'package:bao_remote/acp.dart' show AgyLaunchOptions;
 import 'package:baocode/chat/side_panel/file_link.dart';
 import 'package:baocode/chat/widgets/markdown_view.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
@@ -114,6 +115,90 @@ void main() {
       );
     });
 
+    test('paths containing `#` in folder or file names (#1342)', () {
+      expect(
+        FileLink.parseHref('D:/#proj/sample.md'),
+        const FileLink('D:/#proj/sample.md'),
+      );
+      expect(
+        FileLink.parseHref(r'D:\#proj\sample.md'),
+        const FileLink(r'D:\#proj\sample.md'),
+      );
+      expect(
+        FileLink.parseHref('D:/#proj/sample.md#L12-L20'),
+        const FileLink('D:/#proj/sample.md', FileLineRange(12, 20)),
+      );
+      expect(
+        FileLink.parseHref('D:/#proj/sample.md:12'),
+        const FileLink('D:/#proj/sample.md', FileLineRange(12)),
+      );
+      expect(
+        FileLink.parseHref('D:/#proj/sample.md#usage'),
+        const FileLink('D:/#proj/sample.md'),
+      );
+      expect(
+        FileLink.parseHref('D:/#proj/#notes.md'),
+        const FileLink('D:/#proj/#notes.md'),
+      );
+      expect(
+        FileLink.parseHref('D:/#proj/#notes.md#L5'),
+        const FileLink('D:/#proj/#notes.md', FileLineRange(5)),
+      );
+      expect(
+        FileLink.parseHref('D:/#proj/issue#1.md'),
+        const FileLink('D:/#proj/issue#1.md'),
+      );
+      expect(
+        FileLink.parseHref('D:/#proj/issue#1.md#L7'),
+        const FileLink('D:/#proj/issue#1.md', FileLineRange(7)),
+      );
+      expect(
+        FileLink.parseHref('/Users/me/#proj/sample.md'),
+        const FileLink('/Users/me/#proj/sample.md'),
+      );
+      expect(
+        FileLink.parseHref('file:///D:/#proj/sample.md'),
+        const FileLink('D:/#proj/sample.md'),
+      );
+      expect(
+        FileLink.parseHref('file:///D:/%23proj/sample.md'),
+        const FileLink('D:/#proj/sample.md'),
+      );
+      expect(
+        FileLink.parseHref('file:///D:/#proj/sample.md#L12'),
+        const FileLink('D:/#proj/sample.md', FileLineRange(12)),
+      );
+      expect(
+        FileLink.parseHref('file:///D:/%23proj/sample.md#L12'),
+        const FileLink('D:/#proj/sample.md', FileLineRange(12)),
+      );
+      expect(
+        FileLink.parseHref('file://localhost/D:/#proj/sample.md'),
+        const FileLink('D:/#proj/sample.md'),
+      );
+      expect(
+        FileLink.parseHref('local:D:/#proj/sample.md'),
+        const FileLink.on(FileLink.userComputer, 'D:/#proj/sample.md'),
+      );
+      expect(
+        FileLink.parseHref('ssh://win/D:/#proj/sample.md#L4'),
+        const FileLink.on('win', 'D:/#proj/sample.md', FileLineRange(4)),
+      );
+      final (:hrefs, code: _) = _parsed(
+        '[sample.md](D:/#proj/sample.md) '
+        '[line](D:/#proj/sample.md#L10) '
+        '[uri](file:///D:/#proj/sample.md)',
+      );
+      expect(
+        [for (final href in hrefs) FileLink.parseHref(href)],
+        [
+          const FileLink('D:/#proj/sample.md'),
+          const FileLink('D:/#proj/sample.md', FileLineRange(10)),
+          const FileLink('D:/#proj/sample.md'),
+        ],
+      );
+    });
+
     test('not a file: the web, mail, other schemes, an anchor, nothing', () {
       for (final href in [
         'https://example.com/a.dart',
@@ -189,6 +274,18 @@ void main() {
       expect(
         FileLink.parseText(r'C:\repo\main.rs:12:5'),
         const FileLink(r'C:\repo\main.rs', FileLineRange(12, null, 5)),
+      );
+      expect(
+        FileLink.parseText(r'D:\#proj\sample.md'),
+        const FileLink(r'D:\#proj\sample.md'),
+      );
+      expect(
+        FileLink.parseText('D:/#proj/sample.md:12'),
+        const FileLink('D:/#proj/sample.md', FileLineRange(12)),
+      );
+      expect(
+        FileLink.parseText('D:/#proj/sample.md#L10-L12'),
+        const FileLink('D:/#proj/sample.md', FileLineRange(10, 12)),
       );
       expect(FileLink.parseText('.github/workflows/ci.yml'), isNotNull);
     });
@@ -344,6 +441,10 @@ see also `pubspec.yaml` and [the site](https://baocode.dev).
     expect(prompt, contains(ClaudeLaunch.formatting));
     expect(ClaudeLaunch.fileLinks, contains('#L42-L58'));
     expect(ClaudeLaunch.formatting, contains(r'\(...\)'));
+    expect(
+      ClaudeLaunch.appendedSystemPrompt,
+      AgyLaunchOptions.defaultAppendedSystemPrompt,
+    );
     // Its examples parse as it asks them to be written.
     expect(
       FileLink.parseHref('/absolute/path/to/file#L42'),

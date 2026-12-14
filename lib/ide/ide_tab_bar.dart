@@ -15,6 +15,7 @@ import 'editor_minimap_setting.dart';
 import 'host_paths.dart';
 import 'ide_hover.dart';
 import 'ide_menu.dart';
+import 'ide_tail_button.dart';
 import 'ide_workspace.dart';
 import 'save_copy.dart';
 import 'tab_reorder.dart';
@@ -103,6 +104,7 @@ class IdeTabBar extends StatefulWidget {
     this.local = true,
     this.markdownPreview,
     this.onMarkdownPreview,
+    this.onToggleTail,
     this.page,
     this.actions,
     this.onMove,
@@ -132,6 +134,9 @@ class IdeTabBar extends StatefulWidget {
 
   /// Shows the active markdown file's preview (true) or source (false).
   final ValueChanged<bool>? onMarkdownPreview;
+
+  /// Toggles Notepad++-style tail monitoring on the active file tab.
+  final ValueChanged<IdeDocument>? onToggleTail;
 
   /// After the tabs, before the active tab's switch and More Actions (an
   /// agent's change to its file: Undo and Keep).
@@ -263,41 +268,58 @@ class _IdeTabBarState extends State<IdeTabBar>
         [
           // The editor's Save As; a picture's or binary file's is copied.
           // Not a revision's.
-          if (canSaveFileCopy && doc.readRevision == null && doc.label == null)
+          if (canSaveFileCopy && !doc.readOnly && doc.label == null)
             item(
               IdeTabAction.saveAs,
               l10n.cmdSaveAs,
               command: 'workbench.action.files.saveAs',
             ),
           // Not a revision's tab, whose file may be gone.
-          if (widget.local &&
+          if ((widget.local || doc.isLocal) &&
               WindowControls.canRevealInFileManager &&
-              doc.readRevision == null)
+              doc.readRevision == null &&
+              doc.virtualDocument == null)
             item(
               IdeTabAction.revealInFileManager,
               l10n.revealInFileManager,
               command: 'revealFileInOS',
             ),
-          if (widget.local &&
+          if ((widget.local || doc.isLocal) &&
               WindowControls.canOpenInDefaultApp &&
-              doc.readRevision == null)
+              doc.readRevision == null &&
+              doc.virtualDocument == null)
             item(IdeTabAction.openInDefaultApp, l10n.openInDefaultApp),
-          item(IdeTabAction.revealInExplorer, l10n.tabRevealInExplorerView),
+          if (!doc.isLocal && doc.virtualDocument == null)
+            item(IdeTabAction.revealInExplorer, l10n.tabRevealInExplorerView),
         ],
-        // A code tab's: one choice for every editor (EditorMinimap). Not a
-        // diff's, whose editors have none.
+        // A code tab's: one choice for every editor (EditorMinimap), plus
+        // per-tab Tail monitoring. Not a diff's, whose editors have none.
         if (!doc.isMedia && doc.openError == null && doc.diff == null)
-          [minimapMenuAction(l10n)],
+          [
+            minimapMenuAction(l10n),
+            if (widget.onToggleTail case final onToggleTail? when doc.canTail)
+              IdeMenuAction(
+                l10n.tailStart,
+                checked: doc.tailing,
+                enabled: doc.tailing || !doc.dirty,
+                keybinding: KeybindingService.instance.labelFor(
+                  'baocode.ide.toggleTail',
+                ),
+                onSelected: () {
+                  if (mounted) onToggleTail(doc);
+                },
+              ),
+          ],
       ]),
     );
   }
 
   /// [tab], dragged onto the chat's composer, puts its file in; not a
-  /// revision's tab, whose text is not the file's. Dragged along the
-  /// tabs, it goes among them.
+  /// revision's or virtual source's tab. Dragged along the tabs, it goes
+  /// among them.
   Widget _draggable(IdeDocument doc, Widget tab) {
     if (widget.onMove != null) tab = reorderable(doc, tab);
-    return doc.readRevision != null
+    return doc.readRevision != null || doc.virtualDocument != null
         ? KeyedSubtree(key: ObjectKey(doc), child: tab)
         : FileDraggable(
             key: ObjectKey(doc),
@@ -309,11 +331,15 @@ class _IdeTabBarState extends State<IdeTabBar>
   @override
   Widget build(BuildContext context) {
     final docs = widget.documents;
-    final descriptions = ideTabDescriptions(
-      [for (final doc in docs) doc.path],
+    final files = docs.where((doc) => doc.virtualDocument == null).toList();
+    final fileDescriptions = ideTabDescriptions(
+      [for (final doc in files) doc.path],
       widget.root,
-      names: [for (final doc in docs) doc.title],
+      names: [for (final doc in files) doc.title],
     );
+    final descriptions = {
+      for (final (i, doc) in files.indexed) doc: fileDescriptions[i],
+    };
     return IdeTabStrip(
       child: Row(
         children: [
@@ -341,7 +367,7 @@ class _IdeTabBarState extends State<IdeTabBar>
                           child: _Tab(
                             key: _keys.putIfAbsent(doc, GlobalKey.new),
                             doc: doc,
-                            description: descriptions[i],
+                            description: descriptions[doc],
                             active: identical(doc, widget.active),
                             onSelect: () => widget.onSelect(doc),
                             onClose: () => widget.onClose(doc),
@@ -370,6 +396,16 @@ class _IdeTabBarState extends State<IdeTabBar>
             final onChanged?,
           ))
             MarkdownSwitch(preview: preview, onChanged: onChanged),
+          if ((widget.active, widget.onToggleTail)
+              case (final active?, final onToggleTail?)
+              when active.tailing && widget.markdownPreview != true)
+            Padding(
+              padding: const EdgeInsets.only(left: 4),
+              child: IdeTailActionButton(
+                tailing: true,
+                onPressed: () => onToggleTail(active),
+              ),
+            ),
           if (widget.active case final active?)
             Builder(
               builder: (context) => _TabBarAction(
@@ -496,10 +532,19 @@ class _Tab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final tabDescription = switch ((
+      doc.isLocal ? l10n.sidebarThisMachine : null,
+      description,
+    )) {
+      (final tag?, final desc?) => '$tag · $desc',
+      (final tag?, null) => tag,
+      (null, final desc?) => desc,
+      (null, null) => null,
+    };
     return IdeEditorTab(
       icon: FileIcon(doc.path, size: 16),
       label: doc.deleted ? l10n.tabDeleted(doc.title) : doc.title,
-      description: description,
+      description: tabDescription,
       // Upstream strikes a deleted file's label through.
       labelStyle: doc.deleted
           ? const TextStyle(decoration: TextDecoration.lineThrough)

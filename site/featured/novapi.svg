@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title desc" focusable="false">
+  <title id="title">novapi N mark</title>
+  <desc id="desc">A geometric two-tone N representing novapi.</desc>
+  <path
+    d="M29 94L41 34"
+    fill="none"
+    stroke="#003ecc"
+    stroke-width="14"
+    stroke-linecap="round"
+  />
+  <path
+    d="M41 34C55 47 68 72 83 94"
+    fill="none"
+    stroke="#0052ff"
+    stroke-width="14"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M83 94L95 34"
+    fill="none"
+    stroke="#6b9fff"
+    stroke-width="14"
+    stroke-linecap="round"
+  />
+</svg>
