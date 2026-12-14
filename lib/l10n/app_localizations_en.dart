@@ -12102,11 +12102,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get stashNewsMarked => 'Marked as unread';
 
   @override
-  String stashNewsOther(String news) {
-    return '$news (not about you)';
-  }
-
-  @override
   String stashNewsSidebar(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -12116,9 +12111,6 @@ class AppLocalizationsEn extends AppLocalizations {
     );
     return '$_temp0';
   }
-
-  @override
-  String get stashFilterAllNews => 'Any updates';
 
   @override
   String get stashMarkSeen => 'Mark as Read';

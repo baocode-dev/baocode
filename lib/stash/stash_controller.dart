@@ -76,19 +76,19 @@ class StashController extends ChangeNotifier {
   /// machine (see [StashSkill]): the app's, not a test's.
   final bool installSkill;
 
-  static const detailWidthKey = 'stash.detailWidth';
+  static const listWidthKey = 'stash.listWidth';
 
-  /// The width of the stash shown beside the cards, as last dragged; null
-  /// for the page's own.
-  double? get detailWidth =>
-      _detailWidth ?? storage?.get<num>(detailWidthKey)?.toDouble();
-  double? _detailWidth;
+  /// The width of the cards list beside the stash detail, as last dragged;
+  /// null for the page's default.
+  double? get listWidth =>
+      _listWidth ?? storage?.get<num>(listWidthKey)?.toDouble();
+  double? _listWidth;
 
-  set detailWidth(double? width) {
-    _detailWidth = width;
+  set listWidth(double? width) {
+    _listWidth = width;
     unawaited(
       storage
-          ?.set(detailWidthKey, width)
+          ?.set(listWidthKey, width)
           .catchError((Object error) => debugPrint('$error')),
     );
   }

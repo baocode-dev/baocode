@@ -148,6 +148,7 @@ class CustomizeViewState extends State<CustomizeView> {
   late CustomizationKind _kind = widget.kind;
   late Project? _project = widget.project;
   final TextEditingController _query = TextEditingController();
+  late final SearchQueryDebouncer _search;
   final _scroll = SmoothScrollController();
 
   List<Customization>? _items;
@@ -159,8 +160,8 @@ class CustomizeViewState extends State<CustomizeView> {
   final GlobalKey _listKey = GlobalKey();
   GlobalKey<_CustomizationEditorState> _editorKey = GlobalKey();
 
-  /// Width of the right detail pane when split, as dragged; null for default.
-  double? _detailWidth;
+  /// Width of the left list pane when split, as dragged; null for default.
+  double? _listWidth;
   ({double x, double width})? _dragStart;
   bool _wide = true;
 
@@ -175,7 +176,12 @@ class CustomizeViewState extends State<CustomizeView> {
   @override
   void initState() {
     super.initState();
-    _query.addListener(() => setState(() {}));
+    _search = SearchQueryDebouncer(
+      _query,
+      onChanged: () {
+        if (mounted) setState(() {});
+      },
+    );
     ExtensionSwitches.changes?.addListener(_switchesChanged);
     unawaited(_load());
   }
@@ -208,6 +214,7 @@ class CustomizeViewState extends State<CustomizeView> {
   @override
   void dispose() {
     ExtensionSwitches.changes?.removeListener(_switchesChanged);
+    _search.dispose();
     _query.dispose();
     _scroll.dispose();
     super.dispose();
@@ -500,15 +507,17 @@ class CustomizeViewState extends State<CustomizeView> {
     await _load();
   }
 
-  static const _minList = 300.0;
+  static const _defaultList = 360.0;
+  static const _minList = 280.0;
+  static const _maxList = 520.0;
   static const _minDetail = 380.0;
   static const _sashWidth = 5.0;
 
-  double _widthOfDetail(double room) {
-    final most = math.max(_minDetail, room - _minList - _sashWidth);
-    final width = _detailWidth ?? (room * .60).clamp(_minDetail, 840.0);
-    return width.clamp(_minDetail, most);
-  }
+  double _maxListFor(double room) =>
+      math.min(_maxList, math.max(_minList, room - _minDetail - _sashWidth));
+
+  double _widthOfList(double room) =>
+      (_listWidth ?? _defaultList).clamp(_minList, _maxListFor(room));
 
   void _endDrag() {
     if (!mounted || _dragStart == null) return;
@@ -524,22 +533,21 @@ class CustomizeViewState extends State<CustomizeView> {
       onHorizontalDragStart: (details) => setState(
         () => _dragStart = (
           x: details.globalPosition.dx,
-          width: _widthOfDetail(room),
+          width: _widthOfList(room),
         ),
       ),
       onHorizontalDragUpdate: (details) {
         final start = _dragStart;
         if (start == null) return;
         setState(
-          () => _detailWidth = math.max(
-            _minDetail,
-            start.width - (details.globalPosition.dx - start.x),
-          ),
+          () =>
+              _listWidth = (start.width + (details.globalPosition.dx - start.x))
+                  .clamp(_minList, _maxListFor(room)),
         );
       },
       onHorizontalDragEnd: (_) => _endDrag(),
       onHorizontalDragCancel: _endDrag,
-      onDoubleTap: () => setState(() => _detailWidth = null),
+      onDoubleTap: () => setState(() => _listWidth = null),
       child: Container(
         width: _sashWidth,
         alignment: Alignment.centerLeft,
@@ -585,7 +593,7 @@ class CustomizeViewState extends State<CustomizeView> {
                         if (open == null) return list;
                         return _buildDetail(open, split: false);
                       }
-                      final width = _widthOfDetail(room);
+                      final width = _widthOfList(room);
                       final dragging = _dragStart != null;
                       final rightPane = open != null
                           ? _buildDetail(open, split: true)
@@ -596,9 +604,9 @@ class CustomizeViewState extends State<CustomizeView> {
                           Row(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              Expanded(child: list),
+                              SizedBox(width: width, child: list),
                               _sash(room, dragging: dragging),
-                              SizedBox(width: width, child: rightPane),
+                              Expanded(child: rightPane),
                             ],
                           ),
                           if (dragging)
@@ -656,7 +664,7 @@ class CustomizeViewState extends State<CustomizeView> {
           Icon(_kind.icon, size: 28, color: AppColors.textFaint),
           const SizedBox(height: 10),
           Text(
-            _query.text.trim().isNotEmpty
+            _search.text.trim().isNotEmpty
                 ? l10n.customizeNoMatches
                 : _emptyText(
                     l10n,
@@ -726,7 +734,7 @@ class CustomizeViewState extends State<CustomizeView> {
   }
 
   List<Customization> get _shown {
-    final query = _query.text.trim().toLowerCase();
+    final query = _search.text.trim().toLowerCase();
     final items = _items ?? const <Customization>[];
     if (query.isEmpty) return items;
     return [
@@ -746,6 +754,7 @@ class CustomizeViewState extends State<CustomizeView> {
         WorkspaceSearchHeader(
           controller: _query,
           placeholder: l10n.customizeSearchPlaceholder,
+          onSubmit: _search.flush,
           sideInset: side,
           filters: _buildChips(l10n),
           below: [
@@ -869,96 +878,118 @@ class CustomizeViewState extends State<CustomizeView> {
         _kind == CustomizationKind.plugins ||
         _kind == CustomizationKind.memory ||
         (_kind == CustomizationKind.mcps && scope != CustomizationScope.synced);
-    final searching = _query.text.trim().isNotEmpty;
+    final searching = _search.text.trim().isNotEmpty;
     if (items.isEmpty && (searching || !shownEmpty)) return const [];
     return [
       SizedBox(height: first ? 10 : 20),
       // As tall as its button, with one or not: the groups line up from
-      // kind to kind.
-      SizedBox(
-        height: _Chip.height,
-        child: Row(
+      // kind to kind, wrapping actions below when the list menu is narrow.
+      ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: _Chip.height),
+        child: Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Expanded(
-              child: Row(
-                children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    scope.label(l10n),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: AppColors.text,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '${items.length}',
+                  style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+                ),
+                if (scope == CustomizationScope.project &&
+                    _project != null) ...[
+                  const SizedBox(width: 6),
                   Flexible(
                     child: Text(
-                      scope.label(l10n),
+                      _project!.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: AppColors.text,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
+                        color: AppColors.textFaint,
+                        fontSize: 12,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  Text(
-                    '${items.length}',
-                    style: TextStyle(color: AppColors.textFaint, fontSize: 12),
-                  ),
-                  if (scope == CustomizationScope.project &&
-                      _project != null) ...[
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        _project!.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: AppColors.textFaint,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                  ],
                 ],
-              ),
+              ],
             ),
-            const SizedBox(width: 6),
-            if (creatable)
-              _Chip(
-                outlined: true,
-                onTap: () => unawaited(_create(scope)),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.add_rounded, size: 14, color: AppColors.text),
-                    const SizedBox(width: 3),
-                    Text(l10n.customizeNew),
-                  ],
-                ),
-              ),
-            if (items.where(_probeable).toList() case final probeable
-                when probeable.isNotEmpty) ...[
-              _Chip(
-                outlined: true,
-                onTap: () => _probeAll(probeable),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Codicons.refresh, size: 13, color: AppColors.text),
-                    const SizedBox(width: 5),
-                    Text(l10n.mcpTestAll),
-                  ],
-                ),
-              ),
-              if (configurable) const SizedBox(width: 6),
-            ],
-            if (configurable)
-              _Chip(
-                outlined: true,
-                onTap: () => unawaited(_openConfig(scope)),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Codicons.edit, size: 13, color: AppColors.text),
-                    const SizedBox(width: 5),
-                    Text(l10n.customizeEditFile(_configName(scope))),
-                  ],
-                ),
+            if (creatable || configurable || items.any(_probeable))
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (creatable)
+                    _Chip(
+                      outlined: true,
+                      onTap: () => unawaited(_create(scope)),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.add_rounded,
+                            size: 14,
+                            color: AppColors.text,
+                          ),
+                          const SizedBox(width: 3),
+                          Text(l10n.customizeNew),
+                        ],
+                      ),
+                    ),
+                  if (items.where(_probeable).toList() case final probeable
+                      when probeable.isNotEmpty)
+                    _Chip(
+                      outlined: true,
+                      onTap: () => _probeAll(probeable),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Codicons.refresh,
+                            size: 13,
+                            color: AppColors.text,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(l10n.mcpTestAll),
+                        ],
+                      ),
+                    ),
+                  if (configurable)
+                    _Chip(
+                      outlined: true,
+                      onTap: () => unawaited(_openConfig(scope)),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Codicons.edit, size: 13, color: AppColors.text),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              l10n.customizeEditFile(_configName(scope)),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
               ),
           ],
         ),
@@ -1246,8 +1277,12 @@ class _Chip extends StatelessWidget {
             color: selected ? AppColors.textPrimary : AppColors.text,
             fontSize: 12.5,
           ),
-          // As wide as what it says, in a Wrap or a ListView alike.
-          child: Row(mainAxisSize: MainAxisSize.min, children: [child]),
+          // As wide as what it says, in a Wrap or a ListView alike, shrinking
+          // cleanly when a long label hits the narrow list menu's width.
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [Flexible(child: child)],
+          ),
         ),
       ),
     ),
@@ -1332,34 +1367,31 @@ class _ItemRow extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 2,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Flexible(
-                            child: Text(
-                              item.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: dimmed
-                                    ? AppColors.textMuted
-                                    : AppColors.textPrimary,
-                                fontSize: 13,
-                              ),
+                          Text(
+                            item.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: dimmed
+                                  ? AppColors.textMuted
+                                  : AppColors.textPrimary,
+                              fontSize: 13,
                             ),
                           ),
-                          if (expanded case final expanded?) ...[
-                            const SizedBox(width: 6),
+                          if (expanded case final expanded?)
                             _Disclosure(
                               expanded: expanded,
                               label: detail,
                               onTap: onExpand,
                             ),
-                          ],
-                          if (status case final status?) ...[
-                            const SizedBox(width: 8),
-                            _McpStatusBadge(status),
-                          ] else if (item.enabled case final enabled?) ...[
-                            const SizedBox(width: 8),
+                          if (status case final status?)
+                            _McpStatusBadge(status)
+                          else if (item.enabled case final enabled?)
                             Text(
                               enabled
                                   ? l10n.customizeEnabled
@@ -1371,7 +1403,6 @@ class _ItemRow extends StatelessWidget {
                                 fontSize: 11.5,
                               ),
                             ),
-                          ],
                         ],
                       ),
                       if (item.description.isNotEmpty) ...[

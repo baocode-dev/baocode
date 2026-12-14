@@ -38,9 +38,7 @@ SidebarStashes sidebarStashes(
   news: () => controller.forge == null
       ? 0
       : controller.store.notes
-            .where(
-              (note) => note.news != null && note.newsMine && !note.isBlank,
-            )
+            .where((note) => note.news != null && !note.isBlank)
             .length,
 );
 

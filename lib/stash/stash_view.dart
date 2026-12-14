@@ -18,7 +18,6 @@ import '../ide/ide_hover.dart';
 import '../ide/ide_list.dart' show IdeListColors;
 import '../ide/ide_menu.dart';
 import '../ide/ide_modern_ui.dart';
-import '../ide/ide_quick_input.dart' show IdeKeycap;
 import '../ide/ide_spinning.dart';
 import '../l10n/l10n.dart';
 import '../models/auxiliary_model_menu.dart';
@@ -106,11 +105,12 @@ enum _Time { all, today, week, month }
 /// are one, those that are not.
 /// Which a stash's issue makes shown: any, those that are one, those not,
 /// those with news about the user, with any news.
-enum _IssueFilter { all, issue, local, news, allNews }
+enum _IssueFilter { all, issue, local, news }
 
 class StashViewState extends State<StashView>
     with _StashActions, SingleTickerProviderStateMixin {
   final TextEditingController _query = TextEditingController();
+  late final SearchQueryDebouncer _search;
 
   @override
   StashController get _controller => widget.controller;
@@ -177,9 +177,9 @@ class StashViewState extends State<StashView>
   /// Why the AI found nothing for [_aiQuery], when it could not answer.
   String? _aiError;
 
-  /// The width of the stash shown beside the cards, as dragged; null for
-  /// its own.
-  late double? _detailWidth = _controller.detailWidth;
+  /// The width of the cards list beside the stash detail, as dragged; null for
+  /// [_defaultList].
+  late double? _listWidth = _controller.listWidth;
 
   /// Where a drag of the line between the cards and the stash began.
   ({double x, double width})? _dragStart;
@@ -197,12 +197,16 @@ class StashViewState extends State<StashView>
     super.initState();
     _open = widget.initial;
     _lastShown = widget.initial;
+    _search = SearchQueryDebouncer(
+      _query,
+      onChanged: () {
+        if (!mounted) return;
+        setState(() => _ensureSelection(requireFiltered: true));
+      },
+    );
     _restoreFilters();
     _ensureSelection();
     _shown.addListener(_shownChanged);
-    _query.addListener(
-      () => setState(() => _ensureSelection(requireFiltered: true)),
-    );
     _controller.addListener(_changed);
     _controller.store.addListener(_changed);
     _controller.forge?.addListener(_changed);
@@ -225,6 +229,7 @@ class StashViewState extends State<StashView>
     _controller.removeListener(_changed);
     _controller.store.removeListener(_changed);
     _controller.forge?.removeListener(_changed);
+    _search.dispose();
     _query.dispose();
     _shown.dispose();
     _scroll.dispose();
@@ -309,7 +314,7 @@ class StashViewState extends State<StashView>
       if (!_timeOk(note, DateTime.now())) _time = _Time.all;
       _issueFilter = _IssueFilter.all;
       if (!_filtered.any((shown) => shown.id == id)) {
-        _query.clear();
+        _search.clear();
         _aiResults = null;
       }
     });
@@ -437,12 +442,6 @@ class StashViewState extends State<StashView>
         if (note.news != null && !note.isBlank) note,
   ];
 
-  /// Of [_news], those about the user ([StashNote.newsMine]).
-  List<StashNote> get _newsMine => [
-    for (final note in _news)
-      if (note.newsMine) note,
-  ];
-
   bool _statusOk(StashNote note) =>
       _statuses.isEmpty || _statuses.contains(note.status);
 
@@ -454,11 +453,10 @@ class StashViewState extends State<StashView>
         (project) => project.isNotEmpty && _controller.isAbout(note, project),
       );
 
-  /// Only the stashes with news ([filter] is news or allNews), every one of
-  /// them (see [_widenForNews]).
-  void _showNews(_IssueFilter filter) {
+  /// Only the stashes with news, every one of them (see [_widenForNews]).
+  void _showNews() {
     _filter(() {
-      _issueFilter = filter;
+      _issueFilter = _IssueFilter.news;
       _widenForNews();
     });
   }
@@ -468,11 +466,8 @@ class StashViewState extends State<StashView>
   /// counted is not found: of a stash done, say (its issue closed), while
   /// the list shows those not done.
   void _widenForNews() {
-    final news = switch (_issueFilter) {
-      _IssueFilter.news => _newsMine,
-      _IssueFilter.allNews => _news,
-      _ => const <StashNote>[],
-    };
+    if (_issueFilter != _IssueFilter.news) return;
+    final news = _news;
     if (news.isEmpty) return;
     final now = DateTime.now();
     if (news.any((note) => !_timeOk(note, now))) _time = _Time.all;
@@ -481,9 +476,9 @@ class StashViewState extends State<StashView>
     }
     if (news.any((note) => !_projectOk(note))) _projects.clear();
     if (_searching &&
-        _controller.store.search(_query.text, among: news).length <
+        _controller.store.search(_search.text, among: news).length <
             news.length) {
-      _query.clear();
+      _search.clear();
       _aiResults = null;
     }
   }
@@ -494,9 +489,7 @@ class StashViewState extends State<StashView>
     for (final note in _news) {
       await forge.seen(note.id);
     }
-    if (mounted &&
-        (_issueFilter == _IssueFilter.news ||
-            _issueFilter == _IssueFilter.allNews)) {
+    if (mounted && _issueFilter == _IssueFilter.news) {
       _filter(() => _issueFilter = _IssueFilter.all);
     }
   }
@@ -508,8 +501,7 @@ class StashViewState extends State<StashView>
       _IssueFilter.all => true,
       _IssueFilter.issue => note.ownIssue != null,
       _IssueFilter.local => note.ownIssue == null,
-      _IssueFilter.news => note.news != null && note.newsMine,
-      _IssueFilter.allNews => note.news != null,
+      _IssueFilter.news => note.news != null,
     };
     final among = store.notes.where(
       (note) =>
@@ -520,14 +512,14 @@ class StashViewState extends State<StashView>
           issueOk(note),
     );
     final ai = _aiResults;
-    if (ai != null && _aiQuery == _query.text.trim()) {
+    if (ai != null && _aiQuery == _search.text.trim()) {
       final byId = {for (final note in among) note.id: note};
       return [for (final id in ai) ?byId[id]];
     }
-    return store.search(_query.text, among: among);
+    return store.search(_search.text, among: among);
   }
 
-  bool get _searching => _query.text.trim().isNotEmpty;
+  bool get _searching => _search.text.trim().isNotEmpty;
 
   /// [notes] by their number, the newest first: those pinned, the rest,
   /// those done; under headings where there is more than one of these
@@ -717,9 +709,9 @@ class StashViewState extends State<StashView>
                     },
                   );
                 }
-                // Always-open two-pane master-detail layout: list + search on
-                // the left, detail on the right, no drill-down page switch.
-                final width = _widthOfDetail(room);
+                // Always-open two-pane master-detail layout: fixed-width list
+                // menu on the left, flexible detail pane on the right.
+                final width = _widthOfList(room);
                 final dragging = _dragStart != null;
                 final rightPane = currentOpen != null
                     ? _buildDetailPane(currentOpen, showClose: false)
@@ -730,9 +722,9 @@ class StashViewState extends State<StashView>
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Expanded(child: list),
+                        SizedBox(width: width, child: list),
                         _sash(room, dragging: dragging),
-                        SizedBox(width: width, child: rightPane),
+                        Expanded(child: rightPane),
                       ],
                     ),
                     // The resize cursor wherever the pointer goes while
@@ -819,17 +811,18 @@ class StashViewState extends State<StashView>
     ),
   );
 
-  /// The least the cards keep beside the stash shown, and the least it is.
-  static const _minList = 320.0;
+  /// The list behaves like a fixed navigation menu: default width stays steady
+  /// as the window grows, while the detail pane absorbs the extra room.
+  static const _defaultList = 360.0;
+  static const _minList = 280.0;
+  static const _maxList = 520.0;
   static const _minDetail = 380.0;
 
-  /// The stash's width beside the cards in [room]: as dragged, else ~60%;
-  /// the cards keep [_minList].
-  double _widthOfDetail(double room) {
-    final most = math.max(_minDetail, room - _minList - _sashWidth);
-    final width = _detailWidth ?? (room * .60).clamp(_minDetail, 840.0);
-    return width.clamp(_minDetail, most);
-  }
+  double _maxListFor(double room) =>
+      math.min(_maxList, math.max(_minList, room - _minDetail - _sashWidth));
+
+  double _widthOfList(double room) =>
+      (_listWidth ?? _defaultList).clamp(_minList, _maxListFor(room));
 
   /// The strip between the cards and the stash that takes the drag, as the
   /// side panel's edge: its line at rest, as thick as the IDE's sashes
@@ -845,24 +838,23 @@ class StashViewState extends State<StashView>
       onHorizontalDragStart: (details) => setState(
         () => _dragStart = (
           x: details.globalPosition.dx,
-          width: _widthOfDetail(room),
+          width: _widthOfList(room),
         ),
       ),
       onHorizontalDragUpdate: (details) {
         final start = _dragStart;
         if (start == null) return;
         setState(
-          () => _detailWidth = math.max(
-            _minDetail,
-            start.width - (details.globalPosition.dx - start.x),
-          ),
+          () =>
+              _listWidth = (start.width + (details.globalPosition.dx - start.x))
+                  .clamp(_minList, _maxListFor(room)),
         );
       },
       onHorizontalDragEnd: (_) => _endDrag(),
       onHorizontalDragCancel: _endDrag,
       onDoubleTap: () {
-        setState(() => _detailWidth = null);
-        _controller.detailWidth = null;
+        setState(() => _listWidth = null);
+        _controller.listWidth = null;
       },
       child: Container(
         width: _sashWidth,
@@ -886,7 +878,7 @@ class StashViewState extends State<StashView>
   void _endDrag() {
     if (!mounted || _dragStart == null) return;
     setState(() => _dragStart = null);
-    _controller.detailWidth = _detailWidth;
+    _controller.listWidth = _listWidth;
   }
 
   Widget _buildTitleBar(AppLocalizations l10n) {
@@ -928,55 +920,52 @@ class StashViewState extends State<StashView>
     );
   }
 
-  /// Utility icon actions aligned cleanly beside the filter chips.
-  Widget _buildToolbarActions(AppLocalizations l10n) {
+  /// Opens the overflow menu for stash-level actions (sync, import, folder,
+  /// global shortcut settings).
+  Future<void> _toolbarMenu(
+    BuildContext buttonContext,
+    AppLocalizations l10n,
+  ) async {
+    final anchor = anchorOf(buttonContext);
+    if (anchor == null) return;
     final store = _controller.store;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (_controller.forge case final forge?) ...[
-          SidebarIconButton(
-            icon: Codicons.sync,
-            spinning: forge.syncing,
-            tooltip: _syncTooltip(l10n, forge),
-            onTap: () => unawaited(forge.sync(full: true)),
-          ),
-          SidebarIconButton(
-            icon: Codicons.issues,
-            tooltip: l10n.stashImport,
-            onTap: () => unawaited(_import()),
-          ),
-        ],
-        SidebarIconButton(
-          icon: Codicons.folderOpened,
-          tooltip: l10n.revealInFileManager,
-          onTap: () => unawaited(openExternal(store.root)),
-        ),
-        if (widget.onHotkeySettings case final onTap?) ...[
-          const SizedBox(width: 2),
-          IdeHover(
-            message: l10n.stashHotkeyTooltip,
-            child: MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: GestureDetector(
-                onTap: onTap,
-                child: _hotkeyLabel().isEmpty
-                    ? SizedBox.square(
-                        dimension: 24,
-                        child: Center(
-                          child: Icon(
-                            Codicons.keyboard,
-                            size: 15,
-                            color: AppColors.textMuted,
-                          ),
-                        ),
-                      )
-                    : IdeKeycap(_hotkeyLabel()),
-              ),
+    final hotkey = _hotkeyLabel();
+    await showIdeMenu(
+      context,
+      anchor: anchor,
+      alignRight: true,
+      iconsInCheckColumn: true,
+      entries: ideMenuGroups([
+        if (_controller.forge case final forge?)
+          [
+            IdeMenuAction(
+              _syncTooltip(l10n, forge),
+              icon: forge.syncing
+                  ? const IdeSpinning(Icon(Codicons.sync))
+                  : const Icon(Codicons.sync),
+              onSelected: () => unawaited(forge.sync(full: true)),
             ),
+            IdeMenuAction(
+              l10n.stashImport,
+              icon: const Icon(Codicons.issues),
+              onSelected: () => unawaited(_import()),
+            ),
+          ],
+        [
+          IdeMenuAction(
+            l10n.revealInFileManager,
+            icon: const Icon(Codicons.folderOpened),
+            onSelected: () => unawaited(openExternal(store.root)),
           ),
+          if (widget.onHotkeySettings case final onTap?)
+            IdeMenuAction(
+              l10n.stashHotkeyGlobal,
+              icon: const Icon(Codicons.keyboard),
+              keybinding: hotkey.isEmpty ? null : hotkey,
+              onSelected: onTap,
+            ),
         ],
-      ],
+      ]),
     );
   }
 
@@ -1035,7 +1024,7 @@ class StashViewState extends State<StashView>
 
   Widget _buildList(AppLocalizations l10n, {required bool split}) {
     final notes = _filtered;
-    final ai = _aiResults != null && _aiQuery == _query.text.trim();
+    final ai = _aiResults != null && _aiQuery == _search.text.trim();
     final merges = _controller.mergeSuggestions;
     // The search and the filters stay; the cards scroll under them, faded
     // in at the edge they go past.
@@ -1045,7 +1034,7 @@ class StashViewState extends State<StashView>
         WorkspaceSearchHeader(
           controller: _query,
           placeholder: l10n.stashSearchPlaceholder,
-          onSubmit: () {},
+          onSubmit: _search.flush,
           sideInset: side,
           searchTrailing: [
             if (_searching) ...[
@@ -1075,9 +1064,20 @@ class StashViewState extends State<StashView>
               size: 28,
               onTap: () => unawaited(_new()),
             ),
+            const SizedBox(width: 2),
+            Builder(
+              builder: (context) => SidebarIconButton(
+                icon: Codicons.ellipsis,
+                tooltip: switch (_controller.forge) {
+                  final forge? when forge.syncing => _syncTooltip(l10n, forge),
+                  _ => l10n.stashMore,
+                },
+                size: 28,
+                onTap: () => unawaited(_toolbarMenu(context, l10n)),
+              ),
+            ),
           ],
           filters: _buildFilters(l10n),
-          filterTrailing: _buildToolbarActions(l10n),
           below: [
             if (_picked.length > 1) _buildPickedBar(l10n),
             ..._syncStatus(l10n),
@@ -1373,8 +1373,7 @@ class StashViewState extends State<StashView>
                     _issueFilterLabel(l10n, filter),
                     checked: _issueFilter == filter,
                     onSelected: () => switch (filter) {
-                      _IssueFilter.news ||
-                      _IssueFilter.allNews => _showNews(filter),
+                      _IssueFilter.news => _showNews(),
                       _ => _filter(() => _issueFilter = filter),
                     },
                   ),
@@ -1388,13 +1387,13 @@ class StashViewState extends State<StashView>
               ]),
             ),
           ),
-        if (_newsMine case final news when news.isNotEmpty)
+        if (_news case final news when news.isNotEmpty)
           _NewsPill(
             count: news.length,
             on: _issueFilter == _IssueFilter.news,
             onTap: () => _issueFilter == _IssueFilter.news
                 ? _filter(() => _issueFilter = _IssueFilter.all)
-                : _showNews(_IssueFilter.news),
+                : _showNews(),
           ),
       ],
     );
@@ -1406,7 +1405,6 @@ class StashViewState extends State<StashView>
         _IssueFilter.issue => l10n.stashFilterIssue,
         _IssueFilter.local => l10n.stashFilterNotIssue,
         _IssueFilter.news => l10n.stashFilterNews,
-        _IssueFilter.allNews => l10n.stashFilterAllNews,
       };
 
   Widget _buildPickedBar(AppLocalizations l10n) {
@@ -2247,18 +2245,12 @@ class _StashRow extends StatelessWidget {
                 children: [
                   if (note.news case final news? when forge != null) ...[
                     IdeHover(
-                      message: note.newsMine
-                          ? stashNewsLabel(l10n, news)
-                          : l10n.stashNewsOther(stashNewsLabel(l10n, news)),
-                      // About the user: filled; else a ring, quieter.
+                      message: stashNewsLabel(l10n, news),
                       child: Container(
                         width: 7,
                         height: 7,
                         decoration: BoxDecoration(
-                          color: note.newsMine ? AppColors.accent : null,
-                          border: note.newsMine
-                              ? null
-                              : Border.all(color: AppColors.textFaint),
+                          color: AppColors.accent,
                           shape: BoxShape.circle,
                         ),
                       ),

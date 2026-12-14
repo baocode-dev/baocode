@@ -369,7 +369,6 @@ class StashNote {
     this.synced,
     this.syncedRemote,
     this.news,
-    this.newsMine = false,
   }) : updated = updated ?? created,
        threads = threads ?? [],
        issues = issues ?? [];
@@ -426,27 +425,19 @@ class StashNote {
   String? synced;
   String? syncedRemote;
 
-  /// What happened on its issue the user has not seen yet (it is shown
-  /// marked till its detail is opened): see [StashNews].
+  /// What happened on its issue concerning the user that they have not seen
+  /// yet (shown marked till its detail is opened): see [StashNews].
   StashNews? news;
 
-  /// Whether [news] is about the user: their issue or pull request (theirs,
-  /// assigned to them, from their conversation), or one naming them.
-  /// What is not is shown quieter.
-  bool newsMine;
-
-  /// [news] told: kept over what it had if it says as much or more; about
-  /// the user if this or that is.
-  void tell(StashNews told, {required bool mine}) {
+  /// [news] told: kept over what it had if it says as much or more.
+  void tell(StashNews told) {
     final had = news;
     if (had == null || told.weight >= had.weight) news = told;
-    newsMine = had != null && newsMine || mine;
   }
 
   /// Its news seen.
   void seen() {
     news = null;
-    newsMine = false;
   }
 
   /// The issue it is: [issue], else (imported before it was kept) the one
@@ -581,7 +572,6 @@ class StashNote {
     synced: synced,
     syncedRemote: syncedRemote,
     news: news,
-    newsMine: newsMine,
   );
 
   // --- The file ---------------------------------------------------------------
@@ -607,8 +597,7 @@ class StashNote {
       'letGo': ?letGo?.toJson(),
       'synced': ?synced,
       'syncedRemote': ?syncedRemote,
-      'news': ?news?.name,
-      if (news != null && newsMine) 'newsMine': true,
+      'unread': ?news?.name,
     };
     final buffer = StringBuffer('---\n');
     for (final MapEntry(:key, :value) in meta.entries) {
@@ -662,8 +651,9 @@ class StashNote {
       letGo: StashLetGo.fromJson(meta['letGo']),
       synced: meta['synced'] as String?,
       syncedRemote: meta['syncedRemote'] as String?,
-      news: StashNews.values.asNameMap()[meta['news']],
-      newsMine: meta['newsMine'] == true,
+      news:
+          StashNews.values.asNameMap()[meta['unread'] ??
+              (meta['newsMine'] == true ? meta['news'] : null)],
     );
   }
 
