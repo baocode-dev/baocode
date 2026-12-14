@@ -33,12 +33,16 @@ class ContextUsagePanel extends StatefulWidget {
     required this.onClose,
     this.stats,
     this.onRefreshUsage,
+    this.onCompact,
   });
 
   final ContextUsage usage;
   final UsageStats? stats;
   final VoidCallback onClose;
   final VoidCallback? onRefreshUsage;
+
+  /// Null while the next message cannot be sent (a turn runs and cannot queue).
+  final VoidCallback? onCompact;
 
   static String _format(int tokens) => tokens >= 1000000
       ? '${(tokens / 1000000).toStringAsFixed(1)}M'
@@ -308,6 +312,21 @@ class _ContextUsagePanelState extends State<ContextUsagePanel>
             ),
           ),
           const SizedBox(width: 8),
+          // Sends `/compact`: the same as typing it, without the composer.
+          if (widget.onCompact case final onCompact?) ...[
+            GestureDetector(
+              onTap: onCompact,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: Text(
+                  l10n.usageCompactContext,
+                  maxLines: 1,
+                  style: TextStyle(color: AppColors.textMuted, fontSize: 11.5),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+          ],
           // With the keys of Toggle Context Panel, which closes it too
           // (none by default).
           IdeHover(

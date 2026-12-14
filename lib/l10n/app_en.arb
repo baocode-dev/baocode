@@ -2078,6 +2078,7 @@
     }
   },
   "usageReservedForCompaction": "Reserved for compaction",
+  "usageCompactContext": "Compact context",
   "usagePromptCache": "Prompt cache",
   "usageCacheLast": "Last request: {read} read · {written} written · {uncached} uncached",
   "@usageCacheLast": {
