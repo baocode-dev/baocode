@@ -9,6 +9,7 @@ import '../../ide/ide_button.dart';
 import '../../ide/ide_dialog.dart';
 import '../../ide/ide_input.dart';
 import '../../ide/ide_menu.dart';
+import '../../ide/ide_modal.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
@@ -90,13 +91,10 @@ class _AccountView extends StatelessWidget {
   Future<void> _create(BuildContext context) async {
     final groups = await account.groups();
     if (!context.mounted) return;
-    final made = await showGeneralDialog<({String name, AccountGroup? group})>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: context.l10n.commonDismiss,
-      barrierColor: const Color(0x80000000),
-      transitionDuration: Duration.zero,
-      pageBuilder: (context, _, _) => _CreateKeyDialog(groups: groups),
+    final made = await showIdeModal<({String name, AccountGroup? group})>(
+      context,
+      alignment: const Alignment(0, -0.5),
+      builder: (context) => _CreateKeyDialog(groups: groups),
     );
     if (made == null) return;
     await account.create(made.name, group: made.group);

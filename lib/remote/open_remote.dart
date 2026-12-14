@@ -13,6 +13,7 @@ import 'remote_browser.dart';
 import 'remote_files.dart';
 import 'remote_location.dart';
 import 'ssh_host.dart';
+import 'ssh_server_form.dart' show SshServerFormResult;
 
 /// The command's id, in the palettes and on the start page.
 const openRemoteFolderCommandId = 'baocode.remote.openFolder';
@@ -31,8 +32,17 @@ class OpenRemoteFlow {
     String Function(String host)? labelOf,
     this.addressOf,
     this.iconOf,
+    this.serverOf,
     this.onAdd,
     this.onEdit,
+    this.refreshListenable,
+    this.onSaveServer,
+    this.onRemove,
+    this.onDisconnect,
+    this.onOpenConfig,
+    this.coreOf,
+    this.onCoreChanged,
+    this.hasPasswordOf,
     this.onForgetHostKey,
     SshHosts? hosts,
     this.configHosts,
@@ -68,6 +78,7 @@ class OpenRemoteFlow {
   final String Function(String host) labelOf;
   final String Function(String host)? addressOf;
   final Widget? Function(String host)? iconOf;
+  final SshServer? Function(String host)? serverOf;
 
   /// Adds a server (see [RemoteHostPicker.onAdd]).
   final ValueChanged<String?>? onAdd;
@@ -75,6 +86,15 @@ class OpenRemoteFlow {
   /// Edits an added host's server (see [RemoteHostPicker.onEdit]); offered
   /// too when connecting to it failed.
   final ValueChanged<String>? onEdit;
+
+  final Listenable? refreshListenable;
+  final Future<String?> Function(SshServerFormResult result)? onSaveServer;
+  final Future<bool> Function(String host)? onRemove;
+  final Future<void> Function(String host)? onDisconnect;
+  final VoidCallback? onOpenConfig;
+  final SshCore Function(String host)? coreOf;
+  final void Function(String host, SshCore core)? onCoreChanged;
+  final Future<bool> Function(String host)? hasPasswordOf;
 
   /// Asks to forget the host key known for a host whose key changed, and
   /// does (see [SshHosts.forgetHostKey]): whether it did, to connect again.
@@ -95,8 +115,17 @@ class OpenRemoteFlow {
     labelOf: labelOf,
     addressOf: addressOf,
     iconOf: iconOf,
+    serverOf: serverOf,
     onAdd: onAdd,
     onEdit: onEdit,
+    refreshListenable: refreshListenable,
+    onSaveServer: onSaveServer,
+    onRemove: onRemove,
+    onDisconnect: onDisconnect,
+    onOpenConfig: onOpenConfig,
+    coreOf: coreOf,
+    onCoreChanged: onCoreChanged,
+    hasPasswordOf: hasPasswordOf,
     hosts: hosts,
     configHosts: configHosts,
   ).start();

@@ -10,7 +10,7 @@ import 'codex_feed_stub.dart' if (dart.library.io) 'codex_feed_io.dart';
 
 /// The Codex CLI's version this speaks as until baocode.dev says another
 /// ([codexVersion]).
-const codexClientVersion = '0.169.1';
+const codexClientVersion = '0.177.3';
 
 /// The Codex CLI's version this speaks as: the backend lists the models of
 /// it ([CodexEndpoints.models]), a model newer than it left out. As

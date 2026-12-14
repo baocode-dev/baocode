@@ -6,8 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../ide/ide_button.dart';
-import '../../ide/ide_hover.dart';
 import '../../ide/ide_input.dart';
+import '../../ide/ide_modal.dart';
 import '../../l10n/l10n.dart';
 import '../../models/featured_upstreams.dart';
 import '../../models/model_icons.dart';
@@ -53,15 +53,11 @@ Future<String?> showUpstreamImportDialog(
       l10n.modelsImportAsNew,
     ],
   ];
-  final result = await showGeneralDialog<(int, String)>(
-    context: context,
-    // Closed by its buttons, Escape or the close button: a click beside
-    // it would lose what was typed.
+  final result = await showIdeModal<(int, String)>(
+    context,
     barrierDismissible: false,
-    barrierLabel: l10n.commonDismiss,
-    barrierColor: const Color(0x80000000),
-    transitionDuration: Duration.zero,
-    pageBuilder: (context, _, _) => _ImportDialog(
+    alignment: const Alignment(0, -0.6),
+    builder: (context) => _ImportDialog(
       import: import,
       listed: listed,
       existing: existing?.name,
@@ -165,8 +161,6 @@ class _ImportDialogState extends State<_ImportDialog> {
     final listed = widget.listed;
     final foreground = colors['editorWidget.foreground'];
     final dim = colors['descriptionForeground'];
-    final border = colors.get('widget.border');
-    final shadow = colors.get('widget.shadow');
     final width = math.max(
       480.0,
       math.min(560.0, MediaQuery.sizeOf(context).width * .9),
@@ -213,6 +207,9 @@ class _ImportDialogState extends State<_ImportDialog> {
     );
 
     final buttons = [...widget.buttons, l10n.commonCancel];
+    final buttonOrder = [
+      for (var i = buttons.length - 1; i >= 0; i--) i,
+    ];
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): () => _close(null),
@@ -220,145 +217,65 @@ class _ImportDialogState extends State<_ImportDialog> {
       },
       child: Focus(
         autofocus: true,
-        child: Align(
-          alignment: const Alignment(0, -0.6),
-          child: Material(
-            type: MaterialType.transparency,
-            child: Container(
-              width: width,
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: colors['editorWidget.background'],
-                border: border == null ? null : Border.all(color: border),
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [
-                  const BoxShadow(color: Color(0x26000000), blurRadius: 20),
-                  if (shadow != null) BoxShadow(color: shadow, blurRadius: 8),
-                ],
+        child: IdeModal(
+          width: width,
+          alignment: const Alignment(0, -0.4),
+          title: listed?.name ?? l10n.modelsImportTitle(import.host),
+          titleSuffix: listed != null ? (about ?? import.host) : null,
+          headerTrailing: listed != null
+              ? _Badge(l10n.modelsImportListedBadge)
+              : null,
+          onClose: () => _close(null),
+          handleEscape: false,
+          autofocusScope: false,
+          actions: [
+            for (final index in buttonOrder)
+              IdeButton(
+                label: buttons[index],
+                secondary: index > 0,
+                onPressed: () =>
+                    _close(index == buttons.length - 1 ? null : index),
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+          ],
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
                 children: [
-                  SizedBox(
-                    height: 24,
-                    child: Align(
-                      alignment: Alignment.topRight,
-                      child: IdeActionButton(
-                        icon: Codicons.close,
-                        tooltip: l10n.dialogCloseDialog,
-                        onPressed: () => _close(null),
+                  _SiteLogo(import: import, listed: listed),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: field(
+                      l10n.modelsImportNamePlaceholder,
+                      IdeInputBox(
+                        controller: _name,
+                        placeholder: import.name,
+                        autofocus: true,
+                        semanticsLabel: l10n.modelsImportNamePlaceholder,
+                        onSubmitted: (_) => _close(0),
                       ),
                     ),
                   ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Row(
-                          children: [
-                            _SiteLogo(import: import, listed: listed),
-                            const SizedBox(width: 16),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Flexible(
-                                        child: Text(
-                                          listed?.name ??
-                                              l10n.modelsImportTitle(
-                                                import.host,
-                                              ),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 15,
-                                            fontWeight: FontWeight.w600,
-                                            color: foreground,
-                                          ),
-                                        ),
-                                      ),
-                                      if (listed != null) ...[
-                                        const SizedBox(width: 8),
-                                        _Badge(l10n.modelsImportListedBadge),
-                                      ],
-                                    ],
-                                  ),
-                                  if (listed != null) ...[
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      about ?? import.host,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: dim,
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 14),
-                        field(
-                          l10n.modelsImportNamePlaceholder,
-                          IdeInputBox(
-                            controller: _name,
-                            placeholder: import.name,
-                            autofocus: true,
-                            semanticsLabel: l10n.modelsImportNamePlaceholder,
-                            onSubmitted: (_) => _close(0),
-                          ),
-                        ),
-                        field(
-                          l10n.modelsImportProtocol,
-                          text(
-                            ModelsSettingsPage.protocolName(
-                              context,
-                              import.protocol,
-                            ),
-                          ),
-                        ),
-                        field(l10n.modelsImportUrl, text(import.baseUrl)),
-                        field(
-                          l10n.modelsImportKeyLabel,
-                          import.key.isEmpty
-                              ? text(l10n.modelsImportNoKey, color: dim)
-                              : text(import.maskedKey),
-                        ),
-                        const SizedBox(height: 10),
-                        if (widget.existing case final name?)
-                          note(Codicons.info, l10n.modelsImportExisting(name)),
-                      ],
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.only(top: 16, left: 12),
-                    child: Wrap(
-                      alignment: WrapAlignment.end,
-                      children: [
-                        for (final (index, label) in buttons.indexed)
-                          Padding(
-                            padding: const EdgeInsets.all(4),
-                            child: IdeButton(
-                              label: label,
-                              secondary: index > 0,
-                              onPressed: () => _close(
-                                index == buttons.length - 1 ? null : index,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
                 ],
               ),
-            ),
+              field(
+                l10n.modelsImportProtocol,
+                text(
+                  ModelsSettingsPage.protocolName(context, import.protocol),
+                ),
+              ),
+              field(l10n.modelsImportUrl, text(import.baseUrl)),
+              field(
+                l10n.modelsImportKeyLabel,
+                import.key.isEmpty
+                    ? text(l10n.modelsImportNoKey, color: dim)
+                    : text(import.maskedKey),
+              ),
+              const SizedBox(height: 10),
+              if (widget.existing case final name?)
+                note(Codicons.info, l10n.modelsImportExisting(name)),
+            ],
           ),
         ),
       ),

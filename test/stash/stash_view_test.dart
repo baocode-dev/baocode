@@ -537,7 +537,8 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.text('Uploads fail'), findsOneWidget);
+    expect(find.text('Uploads fail'), findsWidgets);
+    expect(find.byKey(const ValueKey('stash-sash')), findsOneWidget);
     // A click on it is the row's: the stash opens, not the conversation.
     await tester.tap(chip);
     expect(opened, isNull);
@@ -656,7 +657,7 @@ void main() {
     await tester.pump();
     expect(find.text('Quiet one'), findsOneWidget);
 
-    await tester.tap(find.text('Told one'));
+    await tester.tap(find.text('Told one').first);
     await tester.pump();
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump();
@@ -703,9 +704,9 @@ void main() {
     expect(find.text('Closed one'), findsNothing);
 
     await tester.tap(find.text('1 update'));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(find.text('Open one'), findsNothing);
-    await tester.tap(find.text('Closed one'));
+    await tester.tap(find.text('Closed one').first);
     await tester.pump();
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump();

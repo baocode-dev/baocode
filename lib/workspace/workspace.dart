@@ -3926,6 +3926,18 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   final List<AgentThread> _agentsForward = [];
   static const _agentsKept = 50;
 
+  bool _navigable(AgentThread thread) =>
+      !identical(thread, _selected) &&
+      !thread.archived &&
+      _threads.contains(thread) &&
+      _projects.contains(thread.project);
+
+  /// Whether [navigate] with `back: true` has an agent to go back to.
+  bool get canNavigateBack => _agentsBack.any(_navigable);
+
+  /// Whether [navigate] with `back: false` has an agent to go forward to.
+  bool get canNavigateForward => _agentsForward.any(_navigable);
+
   /// Selects the agent before, or (not [back]) the one gone back from; not
   /// those archived or deleted since. Whether there was one.
   bool navigate({required bool back}) {
@@ -3933,10 +3945,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final to = back ? _agentsForward : _agentsBack;
     while (from.isNotEmpty) {
       final thread = from.removeLast();
-      if (identical(thread, _selected) ||
-          thread.archived ||
-          !_threads.contains(thread) ||
-          !_projects.contains(thread.project)) {
+      if (!_navigable(thread)) {
         continue;
       }
       if (_selected case final here?) to.add(here);

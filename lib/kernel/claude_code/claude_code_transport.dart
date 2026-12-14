@@ -289,6 +289,15 @@ class ClaudeLaunch {
     ...switchSettings(switches),
     'env': {
       ...unsetEnvironment,
+      if (autocompact case final tokens?) ...{
+        // `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in the shell or the user's
+        // `~/.claude/settings.json` takes precedence over `--autocompact`;
+        // clear it whenever BaoCode picks the context window (and clear
+        // `CLAUDE_CODE_DISABLE_1M_CONTEXT` when picking above 200K), still
+        // letting a provider's explicit `env` win below.
+        'CLAUDE_CODE_AUTO_COMPACT_WINDOW': '',
+        if (tokens > 200000) 'CLAUDE_CODE_DISABLE_1M_CONTEXT': '',
+      },
       ...?env,
       if (directories.isNotEmpty && folderInstructions)
         ...additionalDirectoriesEnvironment,

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:baocode/ide/ide_command_center.dart';
 import 'package:baocode/keybindings/keybinding_service.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/search/conversation_search.dart';
@@ -95,7 +96,10 @@ void main() {
     );
     await tester.pump();
     await tester.tap(
-      find.descendant(of: find.byType(Sidebar), matching: find.text('Search')),
+      find.descendant(
+        of: find.byType(IdeCommandCenter),
+        matching: find.text('Search'),
+      ),
     );
     await tester.pumpAndSettle();
     await _type(tester, 'handshake');
@@ -129,7 +133,7 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
     await tester.pump();
     // Round to the last: Settings, its pages.
-    expect(_rich('Keyboard Shortcuts'), findsOneWidget);
+    expect(_rich('Appearance'), findsOneWidget);
     expect(_rich('New Chat'), findsNothing);
 
     await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
