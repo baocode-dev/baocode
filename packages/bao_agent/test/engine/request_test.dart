@@ -105,7 +105,7 @@ void main() {
       'claude-sonnet-4-5-20250929',
       firstParty: false,
     );
-    expect(request.body['max_tokens'], 32000);
+    expect(request.body['max_tokens'], 64000);
     expect(request.body['thinking'], {
       'type': 'enabled',
       'budget_tokens': 31999,
@@ -125,7 +125,7 @@ void main() {
 
   test("a provider's model: nothing it may not take", () async {
     final request = await asked('some-provider-model', firstParty: false);
-    expect(request.body['max_tokens'], 32000);
+    expect(request.body['max_tokens'], 64000);
     expect(request.body['thinking'], isNull);
     expect(request.body['output_config'], isNull);
     expect(request.body['context_management'], isNull);

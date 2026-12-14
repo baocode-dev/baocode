@@ -360,7 +360,7 @@ class AgentLoop {
 
   int _maxTokens(ModelInfo info) {
     final env = asInt(session.environment['CLAUDE_CODE_MAX_OUTPUT_TOKENS']);
-    final asked = env ?? (info.known ? info.defaultMaxTokens : 32000);
+    final asked = env ?? info.defaultMaxTokens;
     final capped = _maxOutput[model];
     return capped != null && capped < asked ? capped : asked;
   }
