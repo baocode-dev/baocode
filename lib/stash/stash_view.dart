@@ -184,20 +184,36 @@ class StashViewState extends State<StashView>
   /// Where a drag of the line between the cards and the stash began.
   ({double x, double width})? _dragStart;
 
+  /// Whether the latest layout had enough room for the side-by-side split.
+  bool _wide = true;
+
+  /// Whether the currently shown note was explicitly opened by the user (or
+  /// passed via [StashView.initial]), as opposed to auto-previewed in the
+  /// split pane; only explicit opens mark issue news as seen.
+  late bool _explicitOpen = widget.initial != null;
+
   @override
   void initState() {
     super.initState();
     _open = widget.initial;
     _lastShown = widget.initial;
     _restoreFilters();
+    _ensureSelection();
     _shown.addListener(_shownChanged);
-    _query.addListener(() => setState(() {}));
+    _query.addListener(
+      () => setState(() => _ensureSelection(requireFiltered: true)),
+    );
     _controller.addListener(_changed);
     _controller.store.addListener(_changed);
     _controller.forge?.addListener(_changed);
     unawaited(
       _controller.store.load().then((_) {
-        if (widget.initial case final id? when mounted) reveal(id);
+        if (!mounted) return;
+        if (widget.initial case final id?) {
+          reveal(id);
+        } else {
+          setState(_ensureSelection);
+        }
       }),
     );
     unawaited(_controller.suggestMerges());
@@ -217,7 +233,32 @@ class StashViewState extends State<StashView>
   }
 
   void _changed() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(_ensureSelection);
+  }
+
+  /// Keeps the right detail pane populated in the always-open split layout:
+  /// selects the first visible note when nothing valid is open (or when
+  /// [requireFiltered] is true and the current note was filtered out).
+  void _ensureSelection({bool requireFiltered = false}) {
+    if (_picked.length > 1) return;
+    final filtered = _filtered;
+    final current = _open;
+    if (current != null && _controller.store.byId(current) != null) {
+      if (!requireFiltered ||
+          current == _writing ||
+          filtered.any((note) => note.id == current)) {
+        return;
+      }
+    }
+    final first = filtered.firstOrNull;
+    _explicitOpen = false;
+    if (first != null) {
+      _open = first.id;
+      _lastShown = first.id;
+    } else {
+      _open = null;
+    }
   }
 
   void _shownChanged() {
@@ -244,6 +285,7 @@ class StashViewState extends State<StashView>
   /// Shows [id]'s stash, its card brought into view.
   void show(int id) {
     setState(() {
+      _explicitOpen = true;
       _open = _controller.store.byId(id)?.id;
       _picked.clear();
     });
@@ -366,7 +408,10 @@ class StashViewState extends State<StashView>
   /// Changes the filters as the user picks them, kept for the next time
   /// the page shows; not those widened to show a stash ([reveal]).
   void _filter(VoidCallback change) {
-    setState(change);
+    setState(() {
+      change();
+      _ensureSelection(requireFiltered: true);
+    });
     _controller.filters = {
       'time': _time.name,
       'issue': _issueFilter.name,
@@ -412,8 +457,10 @@ class StashViewState extends State<StashView>
   /// Only the stashes with news ([filter] is news or allNews), every one of
   /// them (see [_widenForNews]).
   void _showNews(_IssueFilter filter) {
-    _filter(() => _issueFilter = filter);
-    setState(_widenForNews);
+    _filter(() {
+      _issueFilter = filter;
+      _widenForNews();
+    });
   }
 
   /// The filters that would hide a stash with news, while only those show,
@@ -551,6 +598,7 @@ class StashViewState extends State<StashView>
     // One shown for another, none picked: what shows it changes, and the
     // two cards' selection, not the page.
     if (!toggle && _picked.isEmpty && _open != null && _open != note.id) {
+      _explicitOpen = true;
       _open = note.id;
       return;
     }
@@ -560,12 +608,14 @@ class StashViewState extends State<StashView>
         if (_picked.isEmpty && _open != null) _picked.add(_open!);
         if (!_picked.remove(note.id)) _picked.add(note.id);
         if (_picked.length == 1) {
+          _explicitOpen = true;
           _open = _picked.single;
           _picked.clear();
         }
       } else {
         _picked.clear();
-        _open = _open == note.id ? null : note.id;
+        _explicitOpen = true;
+        _open = !_wide && _open == note.id ? null : note.id;
       }
     });
   }
@@ -577,7 +627,10 @@ class StashViewState extends State<StashView>
   @override
   void _deleted(List<int> ids) => setState(() {
     _picked.removeAll(ids);
-    if (ids.contains(_open)) _open = null;
+    if (ids.contains(_open)) {
+      _open = null;
+      _ensureSelection();
+    }
   });
 
   @override
@@ -617,9 +670,10 @@ class StashViewState extends State<StashView>
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    // The one going is shown till it has gone.
+    final currentOpen = _open == null ? null : _controller.store.byId(_open!);
+    // For narrow fallback animation: keep the closing detail until faded out.
     final showing = _open ?? (_detailIn.isDismissed ? null : _lastShown);
-    final open = showing == null ? null : _controller.store.byId(showing);
+    final narrowOpen = showing == null ? null : _controller.store.byId(showing);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -629,46 +683,17 @@ class StashViewState extends State<StashView>
             LayoutBuilder(
               builder: (context, constraints) {
                 final room = constraints.maxWidth;
-                final wide = room >= 760;
-                // Kept as the stash beside it comes and goes: not built anew,
-                // where it was scrolled to.
-                final list = KeyedSubtree(key: _list, child: _buildList(l10n));
-                if (open == null) return list;
-                // The one shown as [_tap] changes it, one fading into the
-                // other.
-                final detail = ValueListenableBuilder(
-                  valueListenable: _shown,
-                  builder: (context, id, _) => AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 200),
-                    switchInCurve: Curves.easeOutCubic,
-                    switchOutCurve: Curves.easeInCubic,
-                    transitionBuilder: (child, animation) => FadeTransition(
-                      opacity: animation,
-                      child: SlideTransition(
-                        position: Tween(
-                          begin: const Offset(0, .012),
-                          end: Offset.zero,
-                        ).animate(animation),
-                        child: child,
-                      ),
-                    ),
-                    layoutBuilder: (current, previous) => Stack(
-                      fit: StackFit.expand,
-                      children: [...previous, ?current],
-                    ),
-                    child: StashDetail(
-                      key: ValueKey(id ?? open.id),
-                      controller: _controller,
-                      id: id ?? open.id,
-                      autofocus: (id ?? open.id) == _writing,
-                      onOpenAgent: widget.onOpenAgent,
-                      onOpenLink: _openLink,
-                      onClose: () => setState(() => _open = null),
-                    ),
-                  ),
+                final wide = room >= 700;
+                _wide = wide;
+                // Kept as the detail switches: not built anew, scrolled where
+                // the user left it.
+                final list = KeyedSubtree(
+                  key: _list,
+                  child: _buildList(l10n, split: wide),
                 );
                 if (!wide) {
-                  // In place of the cards, the one fading into the other.
+                  if (narrowOpen == null) return list;
+                  final detail = _buildDetailPane(narrowOpen, showClose: true);
                   return AnimatedBuilder(
                     animation: _detailCurve,
                     builder: (context, _) {
@@ -692,44 +717,23 @@ class StashViewState extends State<StashView>
                     },
                   );
                 }
+                // Always-open two-pane master-detail layout: list + search on
+                // the left, detail on the right, no drill-down page switch.
                 final width = _widthOfDetail(room);
                 final dragging = _dragStart != null;
+                final rightPane = currentOpen != null
+                    ? _buildDetailPane(currentOpen, showClose: false)
+                    : _buildEmptyDetail(l10n);
                 return Stack(
                   fit: StackFit.expand,
                   children: [
-                    // Its room grows as it slides in and fades up.
-                    AnimatedBuilder(
-                      animation: _detailCurve,
-                      builder: (context, _) {
-                        final t = _detailCurve.value;
-                        return Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Expanded(child: list),
-                            Opacity(
-                              opacity: t,
-                              child: _sash(room, dragging: dragging),
-                            ),
-                            SizedBox(
-                              width: width * t,
-                              child: ClipRect(
-                                child: OverflowBox(
-                                  alignment: Alignment.centerLeft,
-                                  minWidth: width,
-                                  maxWidth: width,
-                                  child: Opacity(
-                                    opacity: t,
-                                    child: Transform.translate(
-                                      offset: Offset((1 - t) * 40, 0),
-                                      child: detail,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        );
-                      },
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(child: list),
+                        _sash(room, dragging: dragging),
+                        SizedBox(width: width, child: rightPane),
+                      ],
                     ),
                     // The resize cursor wherever the pointer goes while
                     // dragging; a press there (a drag whose end was lost)
@@ -754,15 +758,76 @@ class StashViewState extends State<StashView>
     );
   }
 
+  Widget _buildDetailPane(StashNote open, {required bool showClose}) =>
+      ValueListenableBuilder(
+        valueListenable: _shown,
+        builder: (context, id, _) {
+          final activeId = id ?? open.id;
+          return AnimatedSwitcher(
+            duration: const Duration(milliseconds: 180),
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            transitionBuilder: (child, animation) => FadeTransition(
+              opacity: animation,
+              child: SlideTransition(
+                position: Tween(
+                  begin: const Offset(0, .01),
+                  end: Offset.zero,
+                ).animate(animation),
+                child: child,
+              ),
+            ),
+            layoutBuilder: (current, previous) =>
+                Stack(fit: StackFit.expand, children: [...previous, ?current]),
+            child: StashDetail(
+              key: ValueKey(activeId),
+              controller: _controller,
+              id: activeId,
+              autofocus: activeId == _writing,
+              markSeen: _explicitOpen || activeId == _writing,
+              onOpenAgent: widget.onOpenAgent,
+              onOpenLink: _openLink,
+              onClose: showClose ? () => setState(() => _open = null) : null,
+            ),
+          );
+        },
+      );
+
+  Widget _buildEmptyDetail(AppLocalizations l10n) => Center(
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 32),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Codicons.note, size: 28, color: AppColors.textFaint),
+          const SizedBox(height: 10),
+          Text(
+            _controller.store.notes.isEmpty &&
+                    (_controller.forge?.syncing ?? false)
+                ? l10n.stashSyncingEmpty
+                : _controller.store.notes.isEmpty
+                ? switch (_hotkeyLabel()) {
+                    '' => l10n.stashEmptyNoHotkey,
+                    final hotkey => l10n.stashEmpty(hotkey),
+                  }
+                : l10n.stashNoMatch,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: AppColors.textFaint, fontSize: 13),
+          ),
+        ],
+      ),
+    ),
+  );
+
   /// The least the cards keep beside the stash shown, and the least it is.
   static const _minList = 320.0;
   static const _minDetail = 380.0;
 
-  /// The stash's width beside the cards in [room]: as dragged, else about
-  /// half; the cards keep [_minList].
+  /// The stash's width beside the cards in [room]: as dragged, else ~60%;
+  /// the cards keep [_minList].
   double _widthOfDetail(double room) {
     final most = math.max(_minDetail, room - _minList - _sashWidth);
-    final width = _detailWidth ?? (room * .48).clamp(_minDetail, 720.0);
+    final width = _detailWidth ?? (room * .60).clamp(_minDetail, 840.0);
     return width.clamp(_minDetail, most);
   }
 
@@ -968,157 +1033,156 @@ class StashViewState extends State<StashView>
     ];
   }
 
-  Widget _buildList(AppLocalizations l10n) {
+  Widget _buildList(AppLocalizations l10n, {required bool split}) {
     final notes = _filtered;
     final ai = _aiResults != null && _aiQuery == _query.text.trim();
     final merges = _controller.mergeSuggestions;
     // The search and the filters stay; the cards scroll under them, faded
     // in at the edge they go past.
-    return WorkspaceWidthBuilder(
-      builder: (context, side, _) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          WorkspaceSearchHeader(
-            controller: _query,
-            placeholder: l10n.stashSearchPlaceholder,
-            onSubmit: () {},
-            sideInset: side,
-            searchTrailing: [
-              if (_searching) ...[
-                const SizedBox(width: 8),
-                Builder(
-                  builder: (context) => IdeHover(
-                    message: l10n.stashAiSearchHint,
-                    child: IdeButton(
-                      label: l10n.stashAiSearch,
-                      icon: Codicons.sparkle,
-                      spinning: _aiSearching,
-                      secondary: true,
-                      onPressed: _aiSearching
-                          ? null
-                          : () => _withModel(context, _aiSearch),
-                      onDropdown: (anchor) =>
-                          unawaited(pickActionsModel(context, anchor)),
-                      dropdownTooltip: _modelTooltip(l10n),
-                    ),
+    Widget buildColumn(double side) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        WorkspaceSearchHeader(
+          controller: _query,
+          placeholder: l10n.stashSearchPlaceholder,
+          onSubmit: () {},
+          sideInset: side,
+          searchTrailing: [
+            if (_searching) ...[
+              const SizedBox(width: 8),
+              Builder(
+                builder: (context) => IdeHover(
+                  message: l10n.stashAiSearchHint,
+                  child: IdeButton(
+                    label: l10n.stashAiSearch,
+                    icon: Codicons.sparkle,
+                    spinning: _aiSearching,
+                    secondary: true,
+                    onPressed: _aiSearching
+                        ? null
+                        : () => _withModel(context, _aiSearch),
+                    onDropdown: (anchor) =>
+                        unawaited(pickActionsModel(context, anchor)),
+                    dropdownTooltip: _modelTooltip(l10n),
                   ),
                 ),
-              ],
-              const SizedBox(width: 6),
-              SidebarIconButton(
-                icon: Codicons.add,
-                tooltip: l10n.stashNewTooltip,
-                size: 28,
-                onTap: () => unawaited(_new()),
               ),
             ],
-            filters: _buildFilters(l10n),
-            filterTrailing: _buildToolbarActions(l10n),
-            below: [
-              if (_picked.length > 1) _buildPickedBar(l10n),
-              ..._syncStatus(l10n),
-              if (ai)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Codicons.sparkle,
-                        size: 13,
-                        color: AppColors.textMuted,
-                      ),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          switch (_aiError) {
-                            final error? => l10n.stashAiSearchFailed(error),
-                            null => l10n.stashAiResults(notes.length),
-                          },
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: _aiError == null
-                                ? AppColors.textMuted
-                                : themeColors['errorForeground'],
-                            fontSize: 12,
-                          ),
+            const SizedBox(width: 6),
+            SidebarIconButton(
+              icon: Codicons.add,
+              tooltip: l10n.stashNewTooltip,
+              size: 28,
+              onTap: () => unawaited(_new()),
+            ),
+          ],
+          filters: _buildFilters(l10n),
+          filterTrailing: _buildToolbarActions(l10n),
+          below: [
+            if (_picked.length > 1) _buildPickedBar(l10n),
+            ..._syncStatus(l10n),
+            if (ai)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Row(
+                  children: [
+                    Icon(
+                      Codicons.sparkle,
+                      size: 13,
+                      color: AppColors.textMuted,
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        switch (_aiError) {
+                          final error? => l10n.stashAiSearchFailed(error),
+                          null => l10n.stashAiResults(notes.length),
+                        },
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: _aiError == null
+                              ? AppColors.textMuted
+                              : themeColors['errorForeground'],
+                          fontSize: 12,
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      _LinkText(
-                        l10n.stashAiClear,
-                        onTap: () => setState(() => _aiResults = null),
-                      ),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(width: 8),
+                    _LinkText(
+                      l10n.stashAiClear,
+                      onTap: () => setState(() => _aiResults = null),
+                    ),
+                  ],
                 ),
-            ],
-          ),
-          Expanded(
-            child: ScrollEdgeFade(
-              fadeLength: 28,
-              child: CustomScrollView(
-                controller: _scroll,
-                slivers: [
-                  if (merges.isNotEmpty)
-                    SliverPadding(
-                      padding: EdgeInsets.symmetric(horizontal: side),
-                      sliver: SliverList.list(
-                        children: [
-                          for (final group in merges)
-                            StashBanner(
-                              icon: Codicons.merge,
-                              text: l10n.stashMergeSuggestion(
-                                group.map((id) => '#$id').join(', '),
-                              ),
-                              actions: [
-                                (
-                                  l10n.stashMerge,
-                                  () => unawaited(_merge(group)),
-                                ),
-                                (
-                                  l10n.stashDismiss,
-                                  () => _controller.dismissMerge(group),
-                                ),
-                              ],
+              ),
+          ],
+        ),
+        Expanded(
+          child: ScrollEdgeFade(
+            fadeLength: 28,
+            child: CustomScrollView(
+              controller: _scroll,
+              slivers: [
+                if (merges.isNotEmpty)
+                  SliverPadding(
+                    padding: EdgeInsets.symmetric(horizontal: side),
+                    sliver: SliverList.list(
+                      children: [
+                        for (final group in merges)
+                          StashBanner(
+                            icon: Codicons.merge,
+                            text: l10n.stashMergeSuggestion(
+                              group.map((id) => '#$id').join(', '),
                             ),
-                        ],
-                      ),
-                    ),
-                  if (notes.isEmpty)
-                    SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: Center(
-                        child: Text(
-                          _controller.store.notes.isEmpty &&
-                                  (_controller.forge?.syncing ?? false)
-                              ? l10n.stashSyncingEmpty
-                              : _controller.store.notes.isEmpty
-                              ? switch (_hotkeyLabel()) {
-                                  '' => l10n.stashEmptyNoHotkey,
-                                  final hotkey => l10n.stashEmpty(hotkey),
-                                }
-                              : l10n.stashNoMatch,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: AppColors.textFaint,
-                            fontSize: 13,
+                            actions: [
+                              (l10n.stashMerge, () => unawaited(_merge(group))),
+                              (
+                                l10n.stashDismiss,
+                                () => _controller.dismissMerge(group),
+                              ),
+                            ],
                           ),
+                      ],
+                    ),
+                  ),
+                if (notes.isEmpty)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(
+                      child: Text(
+                        _controller.store.notes.isEmpty &&
+                                (_controller.forge?.syncing ?? false)
+                            ? l10n.stashSyncingEmpty
+                            : _controller.store.notes.isEmpty
+                            ? switch (_hotkeyLabel()) {
+                                '' => l10n.stashEmptyNoHotkey,
+                                final hotkey => l10n.stashEmpty(hotkey),
+                              }
+                            : l10n.stashNoMatch,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: AppColors.textFaint,
+                          fontSize: 13,
                         ),
                       ),
-                    )
-                  else if (_searching || ai)
-                    ..._section(null, notes, side: side)
-                  else
-                    for (final (heading, group) in _grouped(notes, l10n))
-                      ..._section(heading, group, side: side),
-                  const SliverToBoxAdapter(child: SizedBox(height: 32)),
-                ],
-              ),
+                    ),
+                  )
+                else if (_searching || ai)
+                  ..._section(null, notes, side: side)
+                else
+                  for (final (heading, group) in _grouped(notes, l10n))
+                    ..._section(heading, group, side: side),
+                const SliverToBoxAdapter(child: SizedBox(height: 32)),
+              ],
             ),
           ),
-        ],
-      ),
+        ),
+      ],
+    );
+    if (split) return buildColumn(16);
+    return WorkspaceWidthBuilder(
+      builder: (context, side, _) => buildColumn(side),
     );
   }
 
@@ -1693,11 +1757,13 @@ class StashDetail extends StatefulWidget {
     this.onOpenLink,
     this.onClose,
     this.autofocus = false,
+    this.markSeen = true,
     this.scrollController,
   });
 
   final StashController controller;
   final int id;
+  final bool markSeen;
 
   /// Scrolls its text; its own when null.
   final ScrollController? scrollController;
@@ -1792,18 +1858,20 @@ class _StashDetailState extends State<StashDetail> with _StashActions {
     final l10n = context.l10n;
     final note = _controller.store.byId(widget.id);
     if (note == null) return const SizedBox.shrink();
-    // Seen as it shows; but marked to come back to while it does, left
-    // so.
-    if (note.news case final news?
-        when _controller.forge != null &&
-            !(news == StashNews.marked && _seenOf == note.id)) {
+    // Seen as it shows (when explicitly opened); marked to come back to while
+    // it does, left so.
+    if (widget.markSeen &&
+        note.news != null &&
+        _controller.forge != null &&
+        !(note.news == StashNews.marked && _seenOf == note.id)) {
+      final news = note.news!;
       if (news != StashNews.marked) _news = news;
       final id = note.id;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(_controller.forge?.seen(id));
       });
     }
-    _seenOf = note.id;
+    if (widget.markSeen) _seenOf = note.id;
     final suggested = note.suggestedProject;
     final clarifying = _controller.clarifying(note.id);
     final failure = _controller.clarifyFailure(note.id);

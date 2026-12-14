@@ -374,10 +374,7 @@ void main() {
     // and disables Connect.
     await tester.enterText(searchInput(), '-oProxyCommand=bad');
     await tester.pump();
-    expect(
-      find.text(englishLocalizations.remoteNoMatchingHosts),
-      findsWidgets,
-    );
+    expect(find.text(englishLocalizations.remoteNoMatchingHosts), findsWidgets);
     expect(find.text(englishLocalizations.remoteInvalidHost), findsOneWidget);
     final btn = tester.widget<IdeButton>(connectButton());
     expect(btn.onPressed, isNull);
@@ -563,15 +560,19 @@ void main() {
     expect(saved.containsKey('ops@10.0.0.2:2200'), isTrue);
     expect(find.text('Staging Box'), findsWidgets);
 
-    // Remove the newly added server inline.
-    await tester.tap(
-      find.byWidgetPredicate(
-        (w) =>
-            w is IdeActionButton &&
-            w.icon == Codicons.trash &&
-            w.tooltip == englishLocalizations.sidebarRemove,
-      ),
+    // Remove the newly added server inline, and verify the header trailing
+    // button sits flush right (aligned with the footer Connect button).
+    final removeButton = find.byWidgetPredicate(
+      (w) =>
+          w is IdeActionButton &&
+          w.icon == Codicons.trash &&
+          w.tooltip == englishLocalizations.sidebarRemove,
     );
+    expect(
+      tester.getTopRight(removeButton).dx,
+      moreOrLessEquals(tester.getTopRight(connectButton()).dx, epsilon: 1),
+    );
+    await tester.tap(removeButton);
     await tester.pumpAndSettle();
     expect(saved.containsKey('ops@10.0.0.2:2200'), isFalse);
 
@@ -586,9 +587,7 @@ void main() {
     await tester.pump();
     expect(cores['dev'], SshCore.cli);
 
-    await tester.tap(
-      find.text(englishLocalizations.remoteOpenSshConfig).first,
-    );
+    await tester.tap(find.text(englishLocalizations.remoteOpenSshConfig).first);
     await tester.pump();
     expect(openedConfig, isTrue);
     expect(picked, isEmpty);
@@ -734,12 +733,10 @@ void main() {
     final req = makeRequest(
       added: const [
         RemoteHostEntry(
-          host:
-              'verylonguser@super-long-production-cluster-hostname.internal.example.com:22222',
+          host: 'verylonguser@super-long-production-cluster-hostname.internal.example.com:22222',
           label:
               'Super Long Production Kubernetes Control Plane Cluster Node 01',
-          address:
-              'verylonguser@super-long-production-cluster-hostname.internal.example.com:22222',
+          address: 'verylonguser@super-long-production-cluster-hostname.internal.example.com:22222',
           editable: true,
         ),
       ],
