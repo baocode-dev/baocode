@@ -147,10 +147,14 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
 
   /// Syncs the user's official `~/.gemini` file-based OAuth token into
   /// BaoCode's isolated [geminiDir] when file token storage is active (SSH
-  /// sessions or `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`).
+  /// sessions or `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`). When no primary
+  /// `~/.gemini/antigravity-cli/antigravity-oauth-token` file exists (e.g. a
+  /// macOS host where local CLI/desktop sessions authenticate via Keychain),
+  /// falls back to the newest non-empty `jetski-standalone-oauth-token` in
+  /// `~/.gemini` or [geminiDir].
   ///
   /// - Seeds [geminiDir] when it has no token yet (`changed: true, switched: false`).
-  /// - Propagates remote account switches when `~/.gemini`'s account or
+  /// - Propagates remote account switches when the source token's account or
   ///   `refresh_token` changed and is newer than [geminiDir]'s token
   ///   (`changed: true, switched: true, account: ...`).
   /// - Avoids churn when the same account's file is merely touched/refreshed,
@@ -168,19 +172,16 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
       return AgyCredentialSyncResult.unchanged;
     }
     final userHome = AppPaths.home(environment).trim();
-    if (userHome.isEmpty) return AgyCredentialSyncResult.unchanged;
-    final sourceDir = p.join(userHome, '.gemini');
-    if (p.equals(p.normalize(sourceDir), p.normalize(geminiDir))) {
-      return AgyCredentialSyncResult.unchanged;
-    }
+    final sourceDir = userHome.isEmpty ? '' : p.join(userHome, '.gemini');
 
     try {
-      final sourceToken = File(
-        p.joinAll([sourceDir, ..._primaryTokenRelative.split('/')]),
+      final resolved = _resolveSourceToken(
+        userHome: userHome,
+        geminiDir: geminiDir,
       );
-      if (!sourceToken.existsSync()) return AgyCredentialSyncResult.unchanged;
-      final sourceBytes = sourceToken.readAsBytesSync();
-      if (sourceBytes.isEmpty) return AgyCredentialSyncResult.unchanged;
+      if (resolved == null) return AgyCredentialSyncResult.unchanged;
+      final sourceToken = resolved.file;
+      final sourceBytes = resolved.bytes;
 
       final sourceMeta = _parseTokenMeta(sourceBytes);
       final sourceHash = sourceMeta.hash;
@@ -221,15 +222,31 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
 
       _writePrivateFile(targetToken, sourceBytes, minModified: sourceModified);
 
-      final sourceCompanion = File(p.join(sourceDir, _companionTokenRelative));
-      if (sourceCompanion.existsSync()) {
-        final companionBytes = sourceCompanion.readAsBytesSync();
-        if (companionBytes.isNotEmpty) {
-          _writePrivateFile(
-            File(p.join(geminiDir, _companionTokenRelative)),
-            companionBytes,
-            minModified: sourceCompanion.lastModifiedSync(),
-          );
+      if (sourceDir.isNotEmpty) {
+        final sourceCompanion = File(
+          p.join(sourceDir, _companionTokenRelative),
+        );
+        final targetCompanion = File(
+          p.join(geminiDir, _companionTokenRelative),
+        );
+        final resolvedFromTargetCompanion = p.equals(
+          p.normalize(sourceToken.path),
+          p.normalize(targetCompanion.path),
+        );
+        if (!resolvedFromTargetCompanion &&
+            !p.equals(
+              p.normalize(sourceCompanion.path),
+              p.normalize(targetCompanion.path),
+            ) &&
+            sourceCompanion.existsSync()) {
+          final companionBytes = sourceCompanion.readAsBytesSync();
+          if (companionBytes.isNotEmpty) {
+            _writePrivateFile(
+              targetCompanion,
+              companionBytes,
+              minModified: sourceCompanion.lastModifiedSync(),
+            );
+          }
         }
       }
       return AgyCredentialSyncResult(
@@ -242,30 +259,74 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
     }
   }
 
+  static ({File file, List<int> bytes})? _resolveSourceToken({
+    required String userHome,
+    String? geminiDir,
+  }) {
+    final normalizedGemini = geminiDir == null || geminiDir.trim().isEmpty
+        ? null
+        : p.normalize(geminiDir);
+    final sourceDir = userHome.isEmpty ? null : p.join(userHome, '.gemini');
+
+    if (sourceDir != null &&
+        (normalizedGemini == null ||
+            !p.equals(p.normalize(sourceDir), normalizedGemini))) {
+      final primary = File(
+        p.joinAll([sourceDir, ..._primaryTokenRelative.split('/')]),
+      );
+      if (primary.existsSync()) {
+        final bytes = primary.readAsBytesSync();
+        if (bytes.isNotEmpty) return (file: primary, bytes: bytes);
+      }
+    }
+
+    final companionCandidates = <File>[
+      if (sourceDir != null) File(p.join(sourceDir, _companionTokenRelative)),
+      if (normalizedGemini != null &&
+          (sourceDir == null ||
+              !p.equals(p.normalize(sourceDir), normalizedGemini)))
+        File(p.join(normalizedGemini, _companionTokenRelative)),
+    ];
+
+    File? newestFile;
+    List<int>? newestBytes;
+    DateTime? newestModified;
+    for (final candidate in companionCandidates) {
+      if (!candidate.existsSync()) continue;
+      final bytes = candidate.readAsBytesSync();
+      if (bytes.isEmpty) continue;
+      final modified = candidate.lastModifiedSync();
+      if (newestModified == null || modified.isAfter(newestModified)) {
+        newestFile = candidate;
+        newestBytes = bytes;
+        newestModified = modified;
+      }
+    }
+    if (newestFile != null && newestBytes != null) {
+      return (file: newestFile, bytes: newestBytes);
+    }
+    return null;
+  }
+
   /// Records an explicit sign-out in [root] so [syncUserFileTokens] does not
-  /// immediately re-import the same `~/.gemini` credential.
+  /// immediately re-import the same credential.
   @visibleForTesting
   static void markSignedOut({
     required Map<String, String> environment,
     required String root,
+    String? geminiDir,
     bool? isWindows,
   }) {
     try {
       String? identity;
       if (usesFileTokenStorage(environment, isWindows: isWindows)) {
         final userHome = AppPaths.home(environment).trim();
-        if (userHome.isNotEmpty) {
-          final sourceToken = File(
-            p.joinAll([
-              userHome,
-              '.gemini',
-              ..._primaryTokenRelative.split('/'),
-            ]),
-          );
-          if (sourceToken.existsSync()) {
-            final bytes = sourceToken.readAsBytesSync();
-            if (bytes.isNotEmpty) identity = _parseTokenMeta(bytes).hash;
-          }
+        final resolved = _resolveSourceToken(
+          userHome: userHome,
+          geminiDir: geminiDir,
+        );
+        if (resolved != null) {
+          identity = _parseTokenMeta(resolved.bytes).hash;
         }
       }
       final marker = File(p.join(root, signedOutMarkerName));
@@ -814,7 +875,11 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
   Future<void> signOut() => _session((connection) async {
     try {
       await connection.request('logout', {}).timeout(_wait);
-      markSignedOut(environment: await runEnvironment(), root: managed.root);
+      markSignedOut(
+        environment: await runEnvironment(),
+        root: managed.root,
+        geminiDir: home,
+      );
       _lastTokenHash = null;
       _cacheLoaded = true;
       _cache = null;
