@@ -159,14 +159,15 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
   ///   (`changed: true, switched: true, account: ...`).
   /// - Avoids churn when the same account's file is merely touched/refreshed,
   ///   never clobbers a newer BaoCode sign-in, and respects explicit sign-out
-  ///   via [signedOutMarkerName] until a newer, different credential appears or
-  ///   the user signs in again.
+  ///   until a newer credential for a known different account appears or
+  ///   the user explicitly signs in again.
   @visibleForTesting
   static AgyCredentialSyncResult syncUserFileTokens({
     required Map<String, String> environment,
     required String geminiDir,
     required String root,
     bool? isWindows,
+    bool Function(String path)? restrictFile,
   }) {
     if (!usesFileTokenStorage(environment, isWindows: isWindows)) {
       return AgyCredentialSyncResult.unchanged;
@@ -188,17 +189,15 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
       final sourceModified = sourceToken.lastModifiedSync();
 
       final marker = File(p.join(root, signedOutMarkerName));
-      if (marker.existsSync()) {
-        final markerIdentity = _readSignedOutIdentity(marker);
-        final markerModified = marker.lastModifiedSync();
-        if (markerIdentity == sourceHash ||
-            !sourceModified.isAfter(markerModified)) {
+      final signedOut = marker.existsSync();
+      if (signedOut) {
+        final previous = _readSignedOutAccount(marker);
+        final incoming = _accountFingerprint(sourceMeta.email);
+        if (previous == null ||
+            incoming == null ||
+            previous == incoming ||
+            !sourceModified.isAfter(marker.lastModifiedSync())) {
           return AgyCredentialSyncResult.unchanged;
-        }
-        try {
-          marker.deleteSync();
-        } on FileSystemException {
-          // Best-effort cleanup.
         }
       }
 
@@ -220,34 +219,52 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
         }
       }
 
-      _writePrivateFile(targetToken, sourceBytes, minModified: sourceModified);
+      _writePrivateFile(
+        targetToken,
+        sourceBytes,
+        minModified: sourceModified,
+        restrictFile: restrictFile,
+      );
+      if (signedOut) clearSignedOut(root);
 
-      if (sourceDir.isNotEmpty) {
-        final sourceCompanion = File(
-          p.join(sourceDir, _companionTokenRelative),
-        );
-        final targetCompanion = File(
-          p.join(geminiDir, _companionTokenRelative),
-        );
-        final resolvedFromTargetCompanion = p.equals(
-          p.normalize(sourceToken.path),
-          p.normalize(targetCompanion.path),
-        );
-        if (!resolvedFromTargetCompanion &&
-            !p.equals(
-              p.normalize(sourceCompanion.path),
-              p.normalize(targetCompanion.path),
-            ) &&
-            sourceCompanion.existsSync()) {
-          final companionBytes = sourceCompanion.readAsBytesSync();
-          if (companionBytes.isNotEmpty) {
-            _writePrivateFile(
-              targetCompanion,
-              companionBytes,
-              minModified: sourceCompanion.lastModifiedSync(),
-            );
+      try {
+        if (sourceDir.isNotEmpty) {
+          final sourceCompanion = File(
+            p.join(sourceDir, _companionTokenRelative),
+          );
+          final targetCompanion = File(
+            p.join(geminiDir, _companionTokenRelative),
+          );
+          final resolvedFromTargetCompanion = p.equals(
+            p.normalize(sourceToken.path),
+            p.normalize(targetCompanion.path),
+          );
+          if (!resolvedFromTargetCompanion &&
+              !p.equals(
+                p.normalize(sourceCompanion.path),
+                p.normalize(targetCompanion.path),
+              ) &&
+              sourceCompanion.existsSync()) {
+            final modified = sourceCompanion.lastModifiedSync();
+            if (!targetCompanion.existsSync() ||
+                targetCompanion.lengthSync() == 0 ||
+                modified.isAfter(targetCompanion.lastModifiedSync())) {
+              final companionBytes = sourceCompanion.readAsBytesSync();
+              if (companionBytes.isNotEmpty) {
+                _writePrivateFile(
+                  targetCompanion,
+                  companionBytes,
+                  minModified: modified,
+                  restrictFile: restrictFile,
+                );
+              }
+            }
           }
         }
+      } on FileSystemException {
+        // The primary credential has already changed.
+      } on ProcessException {
+        // The optional companion could not be written.
       }
       return AgyCredentialSyncResult(
         changed: true,
@@ -309,34 +326,21 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
   }
 
   /// Records an explicit sign-out in [root] so [syncUserFileTokens] does not
-  /// immediately re-import the same credential.
+  /// re-import the same account, even after its refresh token rotates.
   @visibleForTesting
   static void markSignedOut({
     required Map<String, String> environment,
     required String root,
-    String? geminiDir,
+    required String geminiDir,
     bool? isWindows,
   }) {
-    try {
-      String? identity;
-      if (usesFileTokenStorage(environment, isWindows: isWindows)) {
-        final userHome = AppPaths.home(environment).trim();
-        final resolved = _resolveSourceToken(
-          userHome: userHome,
-          geminiDir: geminiDir,
-        );
-        if (resolved != null) {
-          identity = _parseTokenMeta(resolved.bytes).hash;
-        }
-      }
-      final marker = File(p.join(root, signedOutMarkerName));
-      _writePrivateFile(
-        marker,
-        utf8.encode(jsonEncode({'identity': identity})),
-      );
-    } on Object {
-      // Best-effort marker.
-    }
+    final account = usesFileTokenStorage(environment, isWindows: isWindows)
+        ? _accountFingerprint(_readTargetTokenMeta(geminiDir)?.email)
+        : null;
+    _writePrivateFile(
+      File(p.join(root, signedOutMarkerName)),
+      utf8.encode(jsonEncode({'account': account})),
+    );
   }
 
   /// Clears any [signedOutMarkerName] marker in [root] after a successful
@@ -396,23 +400,35 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
     }
   }
 
-  static String? _readSignedOutIdentity(File marker) {
+  static String? _accountFingerprint(String? email) {
+    final normalized = email?.trim().toLowerCase();
+    if (normalized == null || normalized.isEmpty) return null;
+    return sha256.convert(utf8.encode(normalized)).toString();
+  }
+
+  static String? _readSignedOutAccount(File marker) {
     try {
       final decoded = jsonDecode(marker.readAsStringSync());
-      if (decoded is Map && decoded['identity'] is String) {
-        final id = (decoded['identity'] as String).trim();
-        return id.isEmpty ? null : id;
+      if (decoded is Map) {
+        final account = decoded['account'];
+        if (account is String && RegExp(r'^[0-9a-f]{64}$').hasMatch(account)) {
+          return account;
+        }
       }
     } on Object {
-      // Ignore malformed marker payload; timestamp check still applies.
+      // Older or unreadable markers require explicit sign-in.
     }
     return null;
   }
+
+  static bool _restrictFile(String path) =>
+      Process.runSync('chmod', ['600', path]).exitCode == 0;
 
   static void _writePrivateFile(
     File target,
     List<int> bytes, {
     DateTime? minModified,
+    bool Function(String path)? restrictFile,
   }) {
     target.parent.createSync(recursive: true);
     final temp = File(
@@ -421,14 +437,17 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
     try {
       if (!Platform.isWindows) {
         temp.createSync(exclusive: true);
-        Process.runSync('chmod', ['600', temp.path]);
+        if (!(restrictFile ?? _restrictFile)(temp.path)) {
+          throw const FileSystemException(
+            'Cannot set private file permissions',
+          );
+        }
       }
       temp.writeAsBytesSync(bytes, flush: true);
-      temp.renameSync(target.path);
-      if (minModified != null &&
-          minModified.isAfter(target.lastModifiedSync())) {
-        target.setLastModifiedSync(minModified);
+      if (minModified != null && minModified.isAfter(temp.lastModifiedSync())) {
+        temp.setLastModifiedSync(minModified);
       }
+      temp.renameSync(target.path);
     } on Object {
       if (temp.existsSync()) {
         try {
@@ -874,12 +893,19 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
   @override
   Future<void> signOut() => _session((connection) async {
     try {
-      await connection.request('logout', {}).timeout(_wait);
+      // Logout may delete the active credential; record its account first.
       markSignedOut(
         environment: await runEnvironment(),
         root: managed.root,
         geminiDir: home,
       );
+    } on FileSystemException {
+      throw const AgyUnavailable('Cannot save the Antigravity sign-out state');
+    } on ProcessException {
+      throw const AgyUnavailable('Cannot save the Antigravity sign-out state');
+    }
+    try {
+      await connection.request('logout', {}).timeout(_wait);
       _lastTokenHash = null;
       _cacheLoaded = true;
       _cache = null;
