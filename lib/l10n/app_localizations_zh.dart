@@ -11497,11 +11497,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get stashNewsMarked => '标为未读';
 
   @override
-  String stashNewsOther(String news) {
-    return '$news（与你无关）';
-  }
-
-  @override
   String stashNewsSidebar(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -11510,9 +11505,6 @@ class AppLocalizationsZh extends AppLocalizations {
     );
     return '$_temp0';
   }
-
-  @override
-  String get stashFilterAllNews => '所有新动态';
 
   @override
   String get stashMarkSeen => '标为已读';

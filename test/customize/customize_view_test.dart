@@ -167,12 +167,14 @@ void main() {
       expect(_inView(find.text(chip)), findsOneWidget);
     }
 
-    // Searching keeps the ones that match.
+    // Searching debounces before filtering and keeps the ones that match.
     await tester.enterText(_inView(find.byType(TextField)), 'docx');
     await tester.pump();
+    expect(_inView(find.text('Reads PDF files')), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 200));
     expect(_inView(find.text('Reads PDF files')), findsNothing);
     await tester.enterText(_inView(find.byType(TextField)), 'PDF files');
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
     expect(_inView(find.text('Reads PDF files')), findsOneWidget);
 
     // An agent picked in the sidebar shows instead.
@@ -559,4 +561,43 @@ void main() {
     // As far right as on this machine's: 8 off the edge.
     expect(close.right, 1400 - 8);
   });
+
+  testWidgets(
+    'Customize list menu stays at 360px as the window grows and drags to resize',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final store = _MemoryStore();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CustomizeView(
+              store: store,
+              projects: const [],
+              onClose: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final sash = find.byKey(const ValueKey('customize-sash'));
+      expect(tester.getTopLeft(sash).dx, closeTo(360, 1));
+
+      tester.view.physicalSize = const Size(1800, 700);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(sash).dx, closeTo(360, 1));
+
+      await tester.drag(sash, const Offset(80, 0));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(sash).dx, closeTo(440, 1));
+
+      await tester.tap(sash);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tap(sash);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(sash).dx, closeTo(360, 1));
+    },
+  );
 }

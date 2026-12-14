@@ -12203,11 +12203,6 @@ class AppLocalizationsVi extends AppLocalizations {
   String get stashNewsMarked => 'Đã đánh dấu là chưa đọc';
 
   @override
-  String stashNewsOther(String news) {
-    return '$news (không phải về bạn)';
-  }
-
-  @override
   String stashNewsSidebar(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -12217,9 +12212,6 @@ class AppLocalizationsVi extends AppLocalizations {
     );
     return '$_temp0';
   }
-
-  @override
-  String get stashFilterAllNews => 'Mọi cập nhật';
 
   @override
   String get stashMarkSeen => 'Đánh dấu là đã đọc';

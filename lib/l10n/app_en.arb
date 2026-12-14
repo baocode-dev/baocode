@@ -8385,14 +8385,6 @@
   "stashNewsChangesRequested": "Changes requested",
   "stashNewsChecksFailed": "Checks failed",
   "stashNewsMarked": "Marked as unread",
-  "stashNewsOther": "{news} (not about you)",
-  "@stashNewsOther": {
-    "placeholders": {
-      "news": {
-        "type": "String"
-      }
-    }
-  },
   "stashNewsSidebar": "{count, plural, =1{1 update about you} other{{count} updates about you}}",
   "@stashNewsSidebar": {
     "placeholders": {
@@ -8401,7 +8393,6 @@
       }
     }
   },
-  "stashFilterAllNews": "Any updates",
   "stashMarkSeen": "Mark as Read",
   "stashMarkUnseen": "Mark as Unread",
   "stashPullChecksFailedBanner": "The checks of {pull} failed.",

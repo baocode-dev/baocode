@@ -445,7 +445,8 @@ void main() {
         final mine = forge.stashOf(issueUrl)!.id;
         final theirs = forge.stashOf('https://github.com/o/r/issues/4')!.id;
 
-        // The user's own comment; another's on another's issue.
+        // The user's own comment, and another's on another's issue without
+        // naming the user: neither is news.
         said = {
           '3': [comment('leo', 'Looking into it.', 1)],
           '4': [comment('bob', 'Same here.', 2)],
@@ -456,11 +457,9 @@ void main() {
         ];
         await forge.sync();
         expect(store.byId(mine)!.news, isNull);
-        expect(store.byId(theirs)!.news, StashNews.commented);
-        expect(store.byId(theirs)!.newsMine, isFalse);
-        await forge.seen(theirs);
+        expect(store.byId(theirs)!.news, isNull);
 
-        // Naming the user: theirs.
+        // Naming the user: news.
         said['4'] = [...said['4']!, comment('bob', 'cc @leo', 3)];
         open[1] = {
           ...open[1],
@@ -469,15 +468,14 @@ void main() {
         };
         await forge.sync();
         expect(store.byId(theirs)!.news, StashNews.commented);
-        expect(store.byId(theirs)!.newsMine, isTrue);
         expect(
-          StashNote.decode(theirs, store.byId(theirs)!.encode()).newsMine,
-          isTrue,
+          StashNote.decode(theirs, store.byId(theirs)!.encode()).news,
+          StashNews.commented,
         );
         await forge.seen(theirs);
-        expect(store.byId(theirs)!.newsMine, isFalse);
+        expect(store.byId(theirs)!.news, isNull);
 
-        // Another's on the user's issue: theirs; one gone and another
+        // Another's on the user's issue: news; one gone and another
         // written, as many as before.
         said['3'] = [...said['3']!, comment('carl', 'Fails for me too.', 4)];
         open[0] = {
@@ -487,7 +485,6 @@ void main() {
         };
         await forge.sync();
         expect(store.byId(mine)!.news, StashNews.commented);
-        expect(store.byId(mine)!.newsMine, isTrue);
         await forge.seen(mine);
         said['3'] = [said['3']!.last, comment('dan', 'And here.', 5)];
         open[0] = {...open[0], 'updated_at': '2026-10-23T10:05:00Z'};
@@ -498,25 +495,30 @@ void main() {
         await forge.seen(mine);
         await forge.markUnseen(mine);
         expect(store.byId(mine)!.news, StashNews.marked);
-        expect(store.byId(mine)!.newsMine, isTrue);
       },
     );
 
     test('what is new about them is told till seen: one opened since, '
         'changed there, commented on, closed; not what the user did', () async {
+      Map<String, Object?> mine(int number, String title, String body) => {
+        ...issue(number, title, body),
+        'user': {'login': 'leo'},
+      };
+      open = [mine(3, 'Uploads fail', 'On 503.'), issue(4, 'Dark mode', '')];
       await forge.sync();
       expect([for (final note in store.notes) note.news], [null, null]);
       final id = forge.stashOf(issueUrl)!.id;
 
-      open = [...open, issue(5, 'New one', '')];
+      open = [...open, mine(5, 'New one', ''), issue(6, 'Other one', '')];
       await forge.sync();
       expect(
         forge.stashOf('https://github.com/o/r/issues/5')!.news,
         StashNews.opened,
       );
+      expect(forge.stashOf('https://github.com/o/r/issues/6')!.news, isNull);
       expect(store.byId(id)!.news, isNull);
 
-      open[0] = issue(3, 'Uploads fail on 503', 'On 503.');
+      open[0] = mine(3, 'Uploads fail on 503', 'On 503.');
       await forge.sync();
       expect(store.byId(id)!.news, StashNews.changed);
       await forge.seen(id);
@@ -524,7 +526,7 @@ void main() {
       // In its file too.
       expect(StashNote.decode(id, store.byId(id)!.encode()).news, isNull);
 
-      open[0] = {...issue(3, 'Uploads fail on 503', 'On 503.'), 'comments': 2};
+      open[0] = {...mine(3, 'Uploads fail on 503', 'On 503.'), 'comments': 2};
       await forge.sync();
       expect(store.byId(id)!.news, StashNews.commented);
       expect(store.byId(id)!.issueOf(issueUrl)!.comments, 2);
@@ -554,6 +556,14 @@ void main() {
       await forge.write(id, issueUrl, text: 'Done.', close: true);
       expect(store.byId(id)!.issueOf(issueUrl)!.state, 'closed');
       expect(store.byId(id)!.news, isNull);
+
+      // Legacy front-matter files: old news without newsMine is dropped,
+      // while old news with newsMine: true is kept.
+      const legacyOther = '---\nid: 99\nnews: "opened"\n---\n\nbody\n';
+      const legacyMine =
+          '---\nid: 99\nnews: "commented"\nnewsMine: true\n---\n\nbody\n';
+      expect(StashNote.decode(99, legacyOther).news, isNull);
+      expect(StashNote.decode(99, legacyMine).news, StashNews.commented);
     });
 
     test('merged into another, its issue is offered to be closed as that '
@@ -892,7 +902,6 @@ void main() {
     await forge.refresh(force: true);
     await settle();
     expect(store.byId(note.id)!.news, StashNews.checksFailed);
-    expect(store.byId(note.id)!.newsMine, isTrue);
     expect(forge.pullsToFix(store.byId(note.id)!).single.url, pullUrl);
     await forge.seen(note.id);
     await forge.answer(note.id, [pullUrl]);

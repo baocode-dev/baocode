@@ -3,6 +3,7 @@
 // across full-page workspace views (Plugins / Customize, Stash, and their
 // detail views).
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -229,4 +230,69 @@ class WorkspaceSearchHeader extends StatelessWidget {
       ],
     ),
   );
+}
+
+/// Debounces search input from a [TextEditingController], ignoring active IME
+/// composition (e.g. pinyin before commit) while flushing clears immediately.
+class SearchQueryDebouncer {
+  SearchQueryDebouncer(
+    this.controller, {
+    required this.onChanged,
+    this.delay = const Duration(milliseconds: 180),
+  }) : _applied = controller.text {
+    controller.addListener(_onValue);
+  }
+
+  final TextEditingController controller;
+  final VoidCallback onChanged;
+  final Duration delay;
+
+  Timer? _timer;
+  String _applied;
+
+  /// The committed, debounced query text used for filtering.
+  String get text => _applied;
+
+  void _onValue() {
+    final value = controller.value;
+    // Do not filter half-typed pinyin/kana while the IME is composing.
+    if (value.composing.isValid && !value.composing.isCollapsed) return;
+    final next = value.text;
+    if (next == _applied) {
+      _timer?.cancel();
+      return;
+    }
+    _timer?.cancel();
+    if (next.trim().isEmpty) {
+      _applied = next;
+      onChanged();
+      return;
+    }
+    _timer = Timer(delay, () {
+      _applied = next;
+      onChanged();
+    });
+  }
+
+  /// Applies the current controller text immediately (e.g. on Enter).
+  void flush() {
+    _timer?.cancel();
+    final next = controller.text;
+    if (next == _applied) return;
+    _applied = next;
+    onChanged();
+  }
+
+  /// Clears both the controller and the debounced query without firing
+  /// [onChanged] (for programmatic resets inside an existing `setState`).
+  void clear() {
+    _timer?.cancel();
+    _applied = '';
+    controller.clear();
+  }
+
+  void dispose() {
+    _timer?.cancel();
+    controller.removeListener(_onValue);
+  }
 }
