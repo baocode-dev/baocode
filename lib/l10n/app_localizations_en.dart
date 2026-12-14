@@ -4495,6 +4495,28 @@ class AppLocalizationsEn extends AppLocalizations {
   String get scmInitializeRepository => 'Initialize Repository';
 
   @override
+  String get scmRefusedOwnership =>
+      'The folder currently open has a Git repository that Git refuses to read: its .git folder is owned by another user. This happens after reinstalling the system, switching accounts, or restoring from a backup. Git refuses such repositories for security (CVE-2022-24765).';
+
+  @override
+  String get scmMarkSafe => 'Mark Repository as Safe';
+
+  @override
+  String get scmMarkSafeConfirmTitle => 'Mark this repository as safe?';
+
+  @override
+  String get scmMarkSafeConfirmAction => 'Mark as Safe';
+
+  @override
+  String scmMarkSafeConfirmDetail(String path) {
+    return 'Git will add this exact folder to its safe.directory list:\n\n$path\n\nGit will then trust this repository\'s configuration and hooks. Only mark a folder you trust.';
+  }
+
+  @override
+  String get scmGitUnavailable =>
+      'Source Control needs Git, and Git could not be run.';
+
+  @override
   String get scmChanges => 'Changes';
 
   @override

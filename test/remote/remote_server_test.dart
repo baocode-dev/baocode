@@ -410,7 +410,13 @@ void main() {
     test('git that cannot run fails as a Git error', () async {
       await expectLater(
         client().git(['status'], cwd: at('missing')),
-        throwsA(isA<IdeGitException>()),
+        throwsA(
+          isA<IdeGitUnavailableException>().having(
+            (e) => e.notInstalled,
+            'notInstalled',
+            isFalse,
+          ),
+        ),
       );
     });
   });
