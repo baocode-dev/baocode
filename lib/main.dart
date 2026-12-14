@@ -30,6 +30,7 @@ import 'chat/widgets/chat_minimap.dart';
 import 'chat/widgets/pixel_loader.dart';
 import 'chat/resume_after_reset.dart';
 import 'chat/rewind_files_setting.dart';
+import 'chat/widgets/reply_image.dart' show ReplyImageBranding;
 import 'chat/widgets/turn_footer.dart' show LiveTurnStatsSetting;
 import 'customize/customization_store.dart';
 import 'diagnostics/app_event_watch.dart';
@@ -483,6 +484,7 @@ Future<void> main(List<String> arguments) async {
               locale.setting ??
               switch (WidgetsBinding.instance.platformDispatcher.locale) {
                 Locale(languageCode: 'zh') => AppLocale.simplifiedChinese,
+                Locale(languageCode: 'vi') => AppLocale.vietnamese,
                 _ => AppLocale.english,
               },
         );
@@ -715,6 +717,11 @@ void followSettingsFiles(SettingsFiles files) {
   MessageTimes.follow(
     files.settings,
     () => files.settings[MessageTimes.settingKey],
+  );
+  // Settings → Appearance: whether copied reply images show the BaoCode mark.
+  ReplyImageBranding.follow(
+    files.settings,
+    () => files.settings[ReplyImageBranding.settingKey],
   );
   // Settings → Browser: whether the agents may use the user's browsers,
   // and which one they use.

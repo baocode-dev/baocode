@@ -199,7 +199,11 @@ class StreamableHttpTransport extends McpTransport {
     if (_protocolVersion case final version?) {
       request.headers.set('mcp-protocol-version', version);
     }
-    request.add(utf8.encode(jsonEncode(message)));
+    // Some gateways answer initialize themselves but cannot forward a
+    // chunked POST to the server that lists and runs the tools.
+    final bytes = utf8.encode(jsonEncode(message));
+    request.contentLength = bytes.length;
+    request.add(bytes);
     final response = await request.close();
     if (response.headers.value('mcp-session-id') case final id?) {
       _sessionId = id;

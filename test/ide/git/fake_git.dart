@@ -12,6 +12,23 @@ class FakeGit {
   /// Whether [root] is in a repository (`rev-parse --show-toplevel`).
   bool isRepository = true;
 
+  /// Whether Git finds the repository but refuses to read it: its `.git`
+  /// belongs to another user (Git's "dubious ownership").
+  bool refusedOwnership = false;
+
+  /// Whether Git is not there to run at all, as the runner throws it: a
+  /// timeout's message, and not `notInstalled`, so the welcome screen cannot
+  /// pass it off as "Git is not installed".
+  bool gitUnavailable = false;
+
+  /// Whether [gitUnavailable] is "Git is not installed" (true) or "Git
+  /// could not be run" (false).
+  bool gitUnavailableNotInstalled = true;
+
+  /// The value of the `safe.directory` entries `git config --global
+  /// --get-all` finds; set once the repository is marked safe.
+  final List<String> safeDirectories = [];
+
   /// `git status -z --porcelain --branch` output.
   String status = '## main\x00';
 
@@ -102,6 +119,14 @@ class FakeGit {
     String? stdin,
     Map<String, String>? environment,
   }) async {
+    if (gitUnavailable) {
+      throw IdeGitUnavailableException(
+        gitUnavailableNotInstalled
+            ? 'Git is not installed or could not be started.'
+            : 'Git did not respond within 60 seconds.',
+        notInstalled: gitUnavailableNotInstalled,
+      );
+    }
     // The operation under way, read with each status: not counted.
     if (arguments case ['log', '--no-walk', '--source', ...]) {
       return IdeGitOutput(0, operation == null ? '' : '$operation\n');
@@ -128,9 +153,28 @@ class FakeGit {
     if (answers[subcommand(arguments)] case final answer?) return answer;
     switch (arguments) {
       case ['rev-parse', '--show-toplevel']:
+        if (refusedOwnership) {
+          // As a translated Git says it: the service must not read this.
+          return IdeGitOutput(128, '', "fatal: 在 '$root' 处检测到可疑的所有权\n");
+        }
         return isRepository
             ? IdeGitOutput(0, '$root\n')
             : const IdeGitOutput(128, '', 'fatal: not a git repository');
+      // The service asks again with the check off, to tell a refusal from
+      // no repository; the spelling `root` has here is what it reports.
+      case ['-c', 'safe.directory=*', 'rev-parse', '--show-toplevel']:
+        return refusedOwnership || isRepository
+            ? IdeGitOutput(0, '$root\n')
+            : const IdeGitOutput(128, '', 'fatal: not a git repository');
+      case ['config', '--global', '--get-all', 'safe.directory']:
+        return safeDirectories.isEmpty
+            ? const IdeGitOutput(1, '')
+            : IdeGitOutput(0, '${safeDirectories.join('\n')}\n');
+      case ['config', '--global', '--add', 'safe.directory', final path]:
+        safeDirectories.add(path);
+        refusedOwnership = false;
+        isRepository = true;
+        return const IdeGitOutput(0, '');
       case ['rev-parse', '--verify', '-q', final ref]:
         final resolved = refs[ref];
         return resolved == null

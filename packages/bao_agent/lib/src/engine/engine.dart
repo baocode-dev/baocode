@@ -1673,12 +1673,21 @@ class AgentEngine {
     final words = args.split(RegExp(r'\s+')).where((w) => w.isNotEmpty);
     final action = words.firstOrNull;
     final target = words.skip(1).join(' ');
+    String summary(String name) {
+      final server = mcp.servers[name];
+      if (server == null) return '$name: gone';
+      final status = '$name: ${server.status}';
+      if (!server.connected) return status;
+      if (server.error case final error?) return '$status, $error';
+      final count = server.tools.length;
+      return '$status ($count ${count == 1 ? 'tool' : 'tools'})';
+    }
+
     if (action == null) {
       if (mcp.servers.isEmpty) return 'No MCP servers are set up.';
       return [
         'MCP servers:',
-        for (final server in mcp.servers.values)
-          '- ${server.name}: ${server.status}',
+        for (final name in mcp.servers.keys) '- ${summary(name)}',
       ].join('\n');
     }
     if (!const {'reconnect', 'enable', 'disable'}.contains(action)) {
@@ -1696,7 +1705,7 @@ class AgentEngine {
       } else {
         await mcp.toggle(name, action == 'enable');
       }
-      done.add('$name: ${mcp.servers[name]?.status ?? 'gone'}');
+      done.add(summary(name));
     }
     return done.join('\n');
   }

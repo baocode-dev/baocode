@@ -76,6 +76,14 @@ class MarkdownView extends StatefulWidget {
 
   static final _document = document(tags: true);
 
+  /// Image `src` attributes appearing in [markdown], in document order.
+  static List<String> imageSources(String markdown) {
+    if (!markdown.contains('![') && !markdown.contains('<img')) {
+      return const [];
+    }
+    return _imageSources(_document.parse(markdown));
+  }
+
   /// [markdown]'s text as a copy of it shown takes it, for what of it is
   /// not built: each block on a line of its own, a list's markers, a
   /// table's cells apart by tabs, inline code a space each side.
@@ -1022,7 +1030,7 @@ class _TableState extends State<_Table> with SidewaysWrap {
         .map((row) => row.$2.length)
         .reduce((a, b) => a > b ? a : b);
     final line = BorderSide(color: themeColors['chat.requestBorder']);
-    final wrap = wrapped;
+    final wrap = effectiveWrapped;
     final table = Table(
       key: _table,
       // Wrapped, columns shrink to fit the available width so cells wrap,

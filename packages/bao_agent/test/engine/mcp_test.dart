@@ -88,6 +88,52 @@ class _Servers {
           return json({'access_token': 'at2', 'expires_in': 3600});
         }
         return json({'error': 'invalid_grant'}, status: 400);
+      case ('POST', '/gateway'):
+        final body = await utf8.decodeStream(request);
+        final message = jsonDecode(body) as Map;
+        final method = message['method'];
+        if (method == 'notifications/initialized') {
+          response.statusCode = 202;
+          return response.close();
+        }
+        // The gateway answers initialize locally, but cannot forward a
+        // chunked POST to its backend. Lengths must count UTF-8 bytes.
+        if (method != 'initialize' &&
+            request.contentLength != utf8.encode(body).length) {
+          return json('cannot forward chunked request', status: 500);
+        }
+        final id = message['id'];
+        if (method == 'tools/list' && request.uri.query == 'auth') {
+          return json('sign in', status: HttpStatus.unauthorized);
+        }
+        if (method == 'tools/list' && request.uri.query == 'fail') {
+          return json({
+            'jsonrpc': '2.0',
+            'id': id,
+            'error': {'code': -32603, 'message': 'private server details'},
+          });
+        }
+        final result = switch (method) {
+          'initialize' => {
+            'capabilities': {'tools': {}},
+          },
+          'tools/list' => {
+            'tools': [
+              if (request.uri.query != 'empty')
+                {
+                  'name': 'echo',
+                  'inputSchema': {'type': 'object'},
+                },
+            ],
+          },
+          'tools/call' => {
+            'content': [
+              {'type': 'text', 'text': message['params']['arguments']['say']},
+            ],
+          },
+          _ => throw StateError('$method'),
+        };
+        return json({'jsonrpc': '2.0', 'id': id, 'result': result});
       case ('POST', '/mcp'):
         return _mcp(request);
       case ('DELETE', '/mcp'):
@@ -349,6 +395,62 @@ void main() {
     expect(tools, contains('mcp__secure__added'));
   });
 
+  test('a gateway can forward discovery and UTF-8 tool calls', () async {
+    h = await Harness.start(
+      flagSettings: {
+        'mcpServers': {
+          'gateway': {'type': 'http', 'url': '${servers.base}/gateway'},
+        },
+      },
+    );
+    final status = await statusOf('gateway');
+    expect(status['tools'], [containsPair('name', 'echo')]);
+    h.model.script.addAll([
+      Reply.tool('mcp__gateway__echo', {'say': '你好'}),
+      Reply.text('ok'),
+    ]);
+    await h.turn('echo');
+    expect(
+      h.model.turns.first.body['tools'],
+      contains(containsPair('name', 'mcp__gateway__echo')),
+    );
+    expect(jsonEncode(h.toolResults.single['content']), contains('你好'));
+    await h.turn('/mcp reconnect gateway');
+    expect(h.lastResult['result'], 'gateway: connected (1 tool)');
+  });
+
+  test(
+    'tools/list errors are not reported as a successful empty list',
+    () async {
+      h = await Harness.start(
+        flagSettings: {
+          'mcpServers': {
+            for (final mode in ['fail', 'auth', 'empty'])
+              mode: {'type': 'http', 'url': '${servers.base}/gateway?$mode'},
+          },
+        },
+      );
+      expect((await statusOf('auth'))['status'], 'needs-auth');
+      final failed = await statusOf('fail');
+      expect(failed['status'], 'connected');
+      expect(failed['error'], contains('tools/list'));
+      expect(failed['error'], contains('-32603'));
+      expect(failed['error'], isNot(contains('private server details')));
+      final empty = await statusOf('empty');
+      expect(empty['status'], 'connected');
+      expect(empty['tools'], isEmpty);
+      expect(empty['error'], isNull);
+      await h.turn('/mcp');
+      final report = h.lastResult['result'];
+      expect(
+        report,
+        contains('fail: connected, tools/list failed (code -32603)'),
+      );
+      expect(report, contains('empty: connected (0 tools)'));
+      expect(report, isNot(contains('private server details')));
+    },
+  );
+
   test('the older HTTP+SSE transport', () async {
     h = await Harness.start(
       flagSettings: {
@@ -421,7 +523,7 @@ void main() {
         await expectLater(
           peer.request('slow', null, const Duration(milliseconds: 50)),
           throwsA(
-            isA<JsonRpcError>().having(
+            isA<JsonRpcTimeout>().having(
               (e) => e.message,
               'message',
               contains('timed out'),
