@@ -135,7 +135,7 @@ Type: files; Name: "{app}\baocode-browser-host.exe.*.old"
 [Icons]
 Name: "{group}\BaoCode"; Filename: "{app}\baocode.exe"
 Name: "{group}\{cm:UninstallProgram,BaoCode}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\BaoCode"; Filename: "{app}\baocode.exe"; Tasks: desktopicon
+Name: "{autodesktop}\BaoCode"; Filename: "{app}\baocode.exe"; Tasks: desktopicon; Check: NeedsDesktopIcon
 
 [Registry]
 ; Only when asked for. Which hive follows the install mode: a per-machine
@@ -393,6 +393,42 @@ begin
       Result := True;
       Exit;
     end;
+end;
+
+// Whether to create {autodesktop}\BaoCode.lnk. Inno Setup deletes and recreates
+// an [Icons] entry even when the shortcut already points to the same app, which
+// makes Windows and desktop organizers (such as Tencent DeskGo or Fences) drop
+// its position or group. Skip it on silent in-app updates (/RELAUNCH), and on
+// in-place reinstalls when the shortcut already exists for the same folder.
+function NeedsDesktopIcon: Boolean;
+var
+  RootKey: Integer;
+  PrevDir: String;
+begin
+  if RelaunchRequested then
+  begin
+    Result := False;
+    Exit;
+  end;
+  if not FileExists(ExpandConstant('{autodesktop}\BaoCode.lnk')) then
+  begin
+    Result := True;
+    Exit;
+  end;
+  if IsAdminInstallMode then
+    RootKey := HKEY_LOCAL_MACHINE
+  else
+    RootKey := HKEY_CURRENT_USER;
+  if not RegQueryStringValue(RootKey,
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\' +
+    '{6fdd732b-95c6-4c37-af6f-ff574358deb5}_is1',
+    'Inno Setup: App Path', PrevDir) then
+  begin
+    Result := True;
+    Exit;
+  end;
+  Result := CompareText(RemoveBackslashUnlessRoot(PrevDir),
+    RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) <> 0;
 end;
 
 // The context menu's labels (see [Registry]): "Open with BaoCode", in

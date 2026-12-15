@@ -6,6 +6,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/intl.dart' as intl;
 
 import 'app_localizations_en.dart';
+import 'app_localizations_vi.dart';
 import 'app_localizations_zh.dart';
 
 // ignore_for_file: type=lint
@@ -95,6 +96,7 @@ abstract class AppLocalizations {
   /// A list of this localizations delegate's supported locales.
   static const List<Locale> supportedLocales = <Locale>[
     Locale('en'),
+    Locale('vi'),
     Locale('zh'),
   ];
 
@@ -4376,6 +4378,42 @@ abstract class AppLocalizations {
   /// **'Edited'**
   String get toolEdited;
 
+  /// No description provided for @toolEditFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit failed'**
+  String get toolEditFailed;
+
+  /// No description provided for @toolEditDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit denied'**
+  String get toolEditDenied;
+
+  /// No description provided for @toolWriting.
+  ///
+  /// In en, this message translates to:
+  /// **'Writing'**
+  String get toolWriting;
+
+  /// No description provided for @toolWrote.
+  ///
+  /// In en, this message translates to:
+  /// **'Wrote'**
+  String get toolWrote;
+
+  /// No description provided for @toolWriteFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Write failed'**
+  String get toolWriteFailed;
+
+  /// No description provided for @toolWriteDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Write denied'**
+  String get toolWriteDenied;
+
   /// No description provided for @toolRunning.
   ///
   /// In en, this message translates to:
@@ -5012,6 +5050,12 @@ abstract class AppLocalizations {
   /// **'Copy reply'**
   String get turnCopy;
 
+  /// Context menu item on the copy reply button that copies the rendered markdown reply as an image.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy as Image'**
+  String get turnCopyAsImage;
+
   /// Hint of the button at the end of a finished turn that copies the conversation up to there into a new one.
   ///
   /// In en, this message translates to:
@@ -5623,6 +5667,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Reserved for compaction'**
   String get usageReservedForCompaction;
+
+  /// No description provided for @usageCompactContext.
+  ///
+  /// In en, this message translates to:
+  /// **'Compact context'**
+  String get usageCompactContext;
 
   /// No description provided for @usagePromptCache.
   ///
@@ -7376,6 +7426,42 @@ abstract class AppLocalizations {
   /// **'Initialize Repository'**
   String get scmInitializeRepository;
 
+  /// No description provided for @scmRefusedOwnership.
+  ///
+  /// In en, this message translates to:
+  /// **'The folder currently open has a Git repository that Git refuses to read: its .git folder is owned by another user. This happens after reinstalling the system, switching accounts, or restoring from a backup. Git refuses such repositories for security (CVE-2022-24765).'**
+  String get scmRefusedOwnership;
+
+  /// No description provided for @scmMarkSafe.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark Repository as Safe'**
+  String get scmMarkSafe;
+
+  /// No description provided for @scmMarkSafeConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark this repository as safe?'**
+  String get scmMarkSafeConfirmTitle;
+
+  /// No description provided for @scmMarkSafeConfirmAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark as Safe'**
+  String get scmMarkSafeConfirmAction;
+
+  /// No description provided for @scmMarkSafeConfirmDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Git will add this exact folder to its safe.directory list:\n\n{path}\n\nGit will then trust this repository\'s configuration and hooks. Only mark a folder you trust.'**
+  String scmMarkSafeConfirmDetail(String path);
+
+  /// No description provided for @scmGitUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Source Control needs Git, and Git could not be run.'**
+  String get scmGitUnavailable;
+
   /// No description provided for @scmChanges.
   ///
   /// In en, this message translates to:
@@ -8780,6 +8866,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Stop All Running Tasks'**
   String get termStopAllTasks;
+
+  /// No description provided for @termStopTaskUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot stop directly; ask the agent to stop it'**
+  String get termStopTaskUnsupported;
 
   /// No description provided for @termRunInNewTerminal.
   ///
@@ -13640,6 +13732,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Show when each message and reply was sent, and date dividers across days. Hover or click a time for the full date and time.'**
   String get appearanceSettingsMessageTimesDescription;
+
+  /// No description provided for @appearanceSettingsReplyImageBranding.
+  ///
+  /// In en, this message translates to:
+  /// **'Reply Image Branding'**
+  String get appearanceSettingsReplyImageBranding;
+
+  /// No description provided for @appearanceSettingsReplyImageBrandingDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Show the BaoCode mark in the bottom-right corner when copying a reply as an image.'**
+  String get appearanceSettingsReplyImageBrandingDescription;
 
   /// A full date with year for a chat date divider: month is 1 to 12.
   ///
@@ -19651,23 +19755,11 @@ abstract class AppLocalizations {
   /// **'Marked as unread'**
   String get stashNewsMarked;
 
-  /// No description provided for @stashNewsOther.
-  ///
-  /// In en, this message translates to:
-  /// **'{news} (not about you)'**
-  String stashNewsOther(String news);
-
   /// No description provided for @stashNewsSidebar.
   ///
   /// In en, this message translates to:
   /// **'{count, plural, =1{1 update about you} other{{count} updates about you}}'**
   String stashNewsSidebar(int count);
-
-  /// No description provided for @stashFilterAllNews.
-  ///
-  /// In en, this message translates to:
-  /// **'Any updates'**
-  String get stashFilterAllNews;
 
   /// No description provided for @stashMarkSeen.
   ///
@@ -23545,6 +23637,12 @@ abstract class AppLocalizations {
   /// **'How much of the plan\'s limits Claude Code\'s own models took in this time, from the limits as they stood after each call.'**
   String get ustatQuotaDetail;
 
+  /// No description provided for @ustatNextResetAt.
+  ///
+  /// In en, this message translates to:
+  /// **'Next reset: {value}'**
+  String ustatNextResetAt(String value);
+
   /// No description provided for @ustatQuotaFiveHour.
   ///
   /// In en, this message translates to:
@@ -24792,6 +24890,138 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).'**
   String get generalSettingsAutoGuessEncodingDescription;
+
+  /// No description provided for @claudeSettingsGuardTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Claude Code Settings Were Modified'**
+  String get claudeSettingsGuardTitle;
+
+  /// No description provided for @claudeSettingsGuardLead.
+  ///
+  /// In en, this message translates to:
+  /// **'External takeover or override entries were found in your Claude Code settings file. Modifying this file directly (or letting third-party tools take it over) can cause context size, model, or reasoning options to stop working.'**
+  String get claudeSettingsGuardLead;
+
+  /// No description provided for @claudeSettingsGuardSourceNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Likely written by {source}. Manage upstreams in BaoCode\'s Settings → Models instead of modifying Claude Code\'s configuration file.'**
+  String claudeSettingsGuardSourceNote(String source);
+
+  /// No description provided for @claudeSettingsGuardGuidance.
+  ///
+  /// In en, this message translates to:
+  /// **'Avoid modifying Claude Code\'s configuration file directly. Add and switch custom upstreams in BaoCode\'s Settings → Models instead.'**
+  String get claudeSettingsGuardGuidance;
+
+  /// No description provided for @claudeSettingsGuardBackupNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Restoring defaults backs up the current file to settings.json.bak first and removes only the takeover and override entries above, keeping your plugins, permissions, hooks, and other settings intact.'**
+  String get claudeSettingsGuardBackupNote;
+
+  /// No description provided for @claudeSettingsGuardKindGateway.
+  ///
+  /// In en, this message translates to:
+  /// **'Gateway & auth takeover'**
+  String get claudeSettingsGuardKindGateway;
+
+  /// No description provided for @claudeSettingsGuardKindModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Model & picker takeover'**
+  String get claudeSettingsGuardKindModel;
+
+  /// No description provided for @claudeSettingsGuardKindBehavior.
+  ///
+  /// In en, this message translates to:
+  /// **'Context & reasoning override'**
+  String get claudeSettingsGuardKindBehavior;
+
+  /// No description provided for @claudeSettingsGuardRestore.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore Defaults'**
+  String get claudeSettingsGuardRestore;
+
+  /// No description provided for @claudeSettingsGuardOpenModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Model Settings'**
+  String get claudeSettingsGuardOpenModels;
+
+  /// No description provided for @claudeSettingsGuardIgnore.
+  ///
+  /// In en, this message translates to:
+  /// **'Ignore'**
+  String get claudeSettingsGuardIgnore;
+
+  /// No description provided for @claudeSettingsGuardRestoreFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not restore defaults: {error}'**
+  String claudeSettingsGuardRestoreFailed(String error);
+
+  /// No description provided for @claudeSettingsGuardBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 external override found in ~/.claude/settings.json, which may interfere with model or context choices.} other{{count} external overrides found in ~/.claude/settings.json, which may interfere with model or context choices.}}'**
+  String claudeSettingsGuardBanner(int count);
+
+  /// No description provided for @claudeSettingsGuardReview.
+  ///
+  /// In en, this message translates to:
+  /// **'Review & Restore'**
+  String get claudeSettingsGuardReview;
+
+  /// No description provided for @remoteFilterConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'Config'**
+  String get remoteFilterConfig;
+
+  /// No description provided for @remoteGitHostsCollapsed.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 Git host hidden} other{{count} Git hosts hidden}}'**
+  String remoteGitHostsCollapsed(int count);
+
+  /// No description provided for @remoteSourceConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'From ~/.ssh/config'**
+  String get remoteSourceConfig;
+
+  /// No description provided for @remoteSourceWsl.
+  ///
+  /// In en, this message translates to:
+  /// **'WSL Distribution'**
+  String get remoteSourceWsl;
+
+  /// No description provided for @remoteConfigManagedHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection address and credentials are managed in ~/.ssh/config.'**
+  String get remoteConfigManagedHint;
+
+  /// No description provided for @remoteWslHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Connects directly to this local WSL distribution without SSH credentials.'**
+  String get remoteWslHint;
+
+  /// No description provided for @remoteOpenSshConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'Open ~/.ssh/config'**
+  String get remoteOpenSshConfig;
+
+  /// No description provided for @remoteDialogShortcutHint.
+  ///
+  /// In en, this message translates to:
+  /// **'↑↓ Switch · ↵ Connect'**
+  String get remoteDialogShortcutHint;
 }
 
 class _AppLocalizationsDelegate
@@ -24805,7 +25035,7 @@ class _AppLocalizationsDelegate
 
   @override
   bool isSupported(Locale locale) =>
-      <String>['en', 'zh'].contains(locale.languageCode);
+      <String>['en', 'vi', 'zh'].contains(locale.languageCode);
 
   @override
   bool shouldReload(_AppLocalizationsDelegate old) => false;
@@ -24816,6 +25046,8 @@ AppLocalizations lookupAppLocalizations(Locale locale) {
   switch (locale.languageCode) {
     case 'en':
       return AppLocalizationsEn();
+    case 'vi':
+      return AppLocalizationsVi();
     case 'zh':
       return AppLocalizationsZh();
   }

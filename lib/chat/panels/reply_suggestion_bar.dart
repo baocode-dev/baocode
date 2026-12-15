@@ -8,6 +8,7 @@ import '../../platform/held_keys.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
+import '../../theme/thickness_border.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../widgets/hover_builder.dart';
 
@@ -224,6 +225,7 @@ class _PillState extends State<_Pill> {
     // In the composer: as a picked option in the panels, a list's
     // selection in it, the focus border around it. Hovered, its selection
     // deeper, not greyed by the hover's tint.
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final colors = themeColors;
     final style = ThemeSurfaceStyle.current;
     final selection = colors['list.activeSelectionBackground'];
@@ -250,18 +252,17 @@ class _PillState extends State<_Pill> {
               selected: widget.picked,
               borderRadius: BorderRadius.circular(13),
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              fallbackDecoration: BoxDecoration(
+              fallbackDecoration: ThicknessBorderDecoration.fromSurface(
                 // Hovered, the hover's tint over the fill, not in its
                 // place: the tint is faint, and on its way to it the
                 // fill would turn see-through, the page dark through it.
                 color: hovered ? hoveredFill : fill,
                 // A pill on one line; on more, its corners as round.
-                borderRadius: BorderRadius.circular(13),
-                border: Border.all(
-                  color: widget.picked
-                      ? colors['focusBorder']
-                      : AppColors.bubbleBorder(),
-                ),
+                borderRadius: 13,
+                isDark: isDark,
+                emphasized: hovered || widget.picked,
+                tint: widget.picked ? colors['focusBorder'] : null,
+                tintStrength: 0.65,
               ),
               child: Text(
                 line,

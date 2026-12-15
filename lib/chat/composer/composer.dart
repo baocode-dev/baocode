@@ -19,6 +19,7 @@ import '../../remote/remote_location.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
+import '../../theme/thickness_border.dart';
 import '../../theme/workbench_theme.dart' show WorkbenchColors, themeColors;
 import '../chat_keys.dart';
 import '../chat_models.dart';
@@ -1861,22 +1862,28 @@ class ChatComposerState extends State<ChatComposer>
 
   Widget _buildBox({required bool focused}) {
     final style = ThemeSurfaceStyle.current;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final box = GestureDetector(
       behavior: HitTestBehavior.translucent,
       onTap: _focusNode.requestFocus,
       child: AnimatedContainer(
         key: _boxKey,
         duration: const Duration(milliseconds: 150),
-        decoration: BoxDecoration(
-          // The agents window's chat input, editing a sent message too:
-          // the color of every bubble, and their line; typed into, the line
-          // turns a little towards the accent.
-          color: style != null ? null : AppColors.bubbleFill,
-          borderRadius: BorderRadius.circular(12),
-          border: style != null
-              ? null
-              : Border.all(color: AppColors.bubbleBorder(focused: focused)),
-        ),
+        decoration: style == null
+            ? ThicknessBorderDecoration.fromSurface(
+                // The agents window's chat input, editing a sent message too:
+                // the color of every bubble, with a 4-stop vertical thickness
+                // edge; typed into, the edge turns a little towards the
+                // accent. Under the optical theme the frosted surface beneath
+                // it draws both the fill and the edge.
+                color: AppColors.bubbleFill,
+                borderRadius: 12,
+                isDark: isDark,
+                emphasized: focused,
+                tint: focused ? AppColors.accent : null,
+                tintStrength: 0.18,
+              )
+            : null,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,

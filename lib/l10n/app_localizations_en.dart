@@ -2459,6 +2459,24 @@ class AppLocalizationsEn extends AppLocalizations {
   String get toolEdited => 'Edited';
 
   @override
+  String get toolEditFailed => 'Edit failed';
+
+  @override
+  String get toolEditDenied => 'Edit denied';
+
+  @override
+  String get toolWriting => 'Writing';
+
+  @override
+  String get toolWrote => 'Wrote';
+
+  @override
+  String get toolWriteFailed => 'Write failed';
+
+  @override
+  String get toolWriteDenied => 'Write denied';
+
+  @override
   String get toolRunning => 'Running';
 
   @override
@@ -2865,6 +2883,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get turnCopy => 'Copy reply';
 
   @override
+  String get turnCopyAsImage => 'Copy as Image';
+
+  @override
   String get turnFork => 'Fork from here';
 
   @override
@@ -3266,6 +3287,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get usageReservedForCompaction => 'Reserved for compaction';
+
+  @override
+  String get usageCompactContext => 'Compact context';
 
   @override
   String get usagePromptCache => 'Prompt cache';
@@ -4471,6 +4495,28 @@ class AppLocalizationsEn extends AppLocalizations {
   String get scmInitializeRepository => 'Initialize Repository';
 
   @override
+  String get scmRefusedOwnership =>
+      'The folder currently open has a Git repository that Git refuses to read: its .git folder is owned by another user. This happens after reinstalling the system, switching accounts, or restoring from a backup. Git refuses such repositories for security (CVE-2022-24765).';
+
+  @override
+  String get scmMarkSafe => 'Mark Repository as Safe';
+
+  @override
+  String get scmMarkSafeConfirmTitle => 'Mark this repository as safe?';
+
+  @override
+  String get scmMarkSafeConfirmAction => 'Mark as Safe';
+
+  @override
+  String scmMarkSafeConfirmDetail(String path) {
+    return 'Git will add this exact folder to its safe.directory list:\n\n$path\n\nGit will then trust this repository\'s configuration and hooks. Only mark a folder you trust.';
+  }
+
+  @override
+  String get scmGitUnavailable =>
+      'Source Control needs Git, and Git could not be run.';
+
+  @override
   String get scmChanges => 'Changes';
 
   @override
@@ -5412,6 +5458,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get termStopAllTasks => 'Stop All Running Tasks';
+
+  @override
+  String get termStopTaskUnsupported =>
+      'Cannot stop directly; ask the agent to stop it';
 
   @override
   String get termRunInNewTerminal => 'Run in New Terminal';
@@ -8425,6 +8475,13 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get appearanceSettingsMessageTimesDescription =>
       'Show when each message and reply was sent, and date dividers across days. Hover or click a time for the full date and time.';
+
+  @override
+  String get appearanceSettingsReplyImageBranding => 'Reply Image Branding';
+
+  @override
+  String get appearanceSettingsReplyImageBrandingDescription =>
+      'Show the BaoCode mark in the bottom-right corner when copying a reply as an image.';
 
   @override
   String chatDateYearMonthDay(int year, String month, int day) {
@@ -12080,11 +12137,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get stashNewsMarked => 'Marked as unread';
 
   @override
-  String stashNewsOther(String news) {
-    return '$news (not about you)';
-  }
-
-  @override
   String stashNewsSidebar(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -12094,9 +12146,6 @@ class AppLocalizationsEn extends AppLocalizations {
     );
     return '$_temp0';
   }
-
-  @override
-  String get stashFilterAllNews => 'Any updates';
 
   @override
   String get stashMarkSeen => 'Mark as Read';
@@ -14500,6 +14549,11 @@ class AppLocalizationsEn extends AppLocalizations {
       'How much of the plan\'s limits Claude Code\'s own models took in this time, from the limits as they stood after each call.';
 
   @override
+  String ustatNextResetAt(String value) {
+    return 'Next reset: $value';
+  }
+
+  @override
   String get ustatQuotaFiveHour => '5-hour limit';
 
   @override
@@ -15298,4 +15352,96 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get generalSettingsAutoGuessEncodingDescription =>
       'Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).';
+
+  @override
+  String get claudeSettingsGuardTitle => 'Claude Code Settings Were Modified';
+
+  @override
+  String get claudeSettingsGuardLead =>
+      'External takeover or override entries were found in your Claude Code settings file. Modifying this file directly (or letting third-party tools take it over) can cause context size, model, or reasoning options to stop working.';
+
+  @override
+  String claudeSettingsGuardSourceNote(String source) {
+    return 'Likely written by $source. Manage upstreams in BaoCode\'s Settings → Models instead of modifying Claude Code\'s configuration file.';
+  }
+
+  @override
+  String get claudeSettingsGuardGuidance =>
+      'Avoid modifying Claude Code\'s configuration file directly. Add and switch custom upstreams in BaoCode\'s Settings → Models instead.';
+
+  @override
+  String get claudeSettingsGuardBackupNote =>
+      'Restoring defaults backs up the current file to settings.json.bak first and removes only the takeover and override entries above, keeping your plugins, permissions, hooks, and other settings intact.';
+
+  @override
+  String get claudeSettingsGuardKindGateway => 'Gateway & auth takeover';
+
+  @override
+  String get claudeSettingsGuardKindModel => 'Model & picker takeover';
+
+  @override
+  String get claudeSettingsGuardKindBehavior => 'Context & reasoning override';
+
+  @override
+  String get claudeSettingsGuardRestore => 'Restore Defaults';
+
+  @override
+  String get claudeSettingsGuardOpenModels => 'Open Model Settings';
+
+  @override
+  String get claudeSettingsGuardIgnore => 'Ignore';
+
+  @override
+  String claudeSettingsGuardRestoreFailed(String error) {
+    return 'Could not restore defaults: $error';
+  }
+
+  @override
+  String claudeSettingsGuardBanner(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$count external overrides found in ~/.claude/settings.json, which may interfere with model or context choices.',
+      one: '1 external override found in ~/.claude/settings.json, which may interfere with model or context choices.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get claudeSettingsGuardReview => 'Review & Restore';
+
+  @override
+  String get remoteFilterConfig => 'Config';
+
+  @override
+  String remoteGitHostsCollapsed(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count Git hosts hidden',
+      one: '1 Git host hidden',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get remoteSourceConfig => 'From ~/.ssh/config';
+
+  @override
+  String get remoteSourceWsl => 'WSL Distribution';
+
+  @override
+  String get remoteConfigManagedHint =>
+      'Connection address and credentials are managed in ~/.ssh/config.';
+
+  @override
+  String get remoteWslHint =>
+      'Connects directly to this local WSL distribution without SSH credentials.';
+
+  @override
+  String get remoteOpenSshConfig => 'Open ~/.ssh/config';
+
+  @override
+  String get remoteDialogShortcutHint => '↑↓ Switch · ↵ Connect';
 }

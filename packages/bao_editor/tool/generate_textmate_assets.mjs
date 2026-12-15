@@ -50,6 +50,14 @@ const excludedThemes = ['Visual Studio Light', 'Light+', 'Visual Studio Dark', '
 
 const installedExtensions = [
   {
+    extension: 'toml',
+    name: 'Even Better TOML',
+    repository: 'tamasfe/taplo',
+    revision: '08f343be02ce1b20296470396a42f0fa47820449',
+    folder: 'editors/vscode',
+    languages: ['toml'],
+  },
+  {
     extension: 'vue',
     name: 'Vue - Official',
     repository: 'vuejs/language-tools',

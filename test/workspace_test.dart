@@ -867,16 +867,16 @@ void main() {
       'last ones, a kept session with its own', (tester) async {
     final store = MemoryPreferenceStore({
       'editor': 'zed',
-      'settings': {'mode': 'plan', 'permission': 'bypassPermissions'},
+      'settings': {'mode': 'ask', 'permission': 'bypassPermissions'},
       'agents': {
-        FakeCatalog.kept.id: {'mode': 'ask', 'permission': 'acceptEdits'},
+        FakeCatalog.kept.id: {'mode': 'plan', 'permission': 'acceptEdits'},
       },
     });
     final workspace = await pumpLoaded(tester, preferences: store);
     expect(workspace.preferredEditor, Editor.zed);
     final first = workspace.selected.session;
     await tester.pump();
-    expect(first.modes!.selected.id, 'plan');
+    expect(first.modes!.selected.id, 'ask');
     expect(first.permissions!.selected.id, 'bypassPermissions');
 
     // Picked again: kept for the next run.
@@ -886,15 +886,50 @@ void main() {
     await tester.pump();
     expect((store.preferences['settings'] as Map)['permission'], 'default');
 
-    // Reopened, a kept session is as it was left.
+    // Reopened, a kept session is as it was left (including per-session Plan).
     final kept = workspace.threads.firstWhere(
       (thread) => thread.record?.id == FakeCatalog.kept.id,
     );
     expect(kept.session.kernelContext.settings, {
-      KernelChoiceKind.mode.name: 'ask',
+      KernelChoiceKind.mode.name: 'plan',
       KernelChoiceKind.permission.name: 'acceptEdits',
     });
     first.stop();
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('Plan mode stays per-session and never overwrites the global '
+      'default mode for new conversations', (tester) async {
+    final store = MemoryPreferenceStore({
+      // Even a stale `mode: plan` left over in state.json must not trap new
+      // conversations in Plan mode.
+      'settings': {'mode': 'plan', 'permission': 'bypassPermissions'},
+    });
+    final workspace = await pumpLoaded(tester, preferences: store);
+    final first = workspace.selected.session;
+    await tester.pump();
+    expect(first.modes!.selected.id, 'agent');
+    expect(first.permissions!.selected.id, 'bypassPermissions');
+
+    // Switching this session to Plan must not overwrite global settings.mode.
+    first.modes!.onSelected(
+      first.modes!.options.firstWhere((m) => m.id == 'plan'),
+    );
+    await tester.pump();
+    expect(first.modes!.selected.id, 'plan');
+    expect((store.preferences['settings'] as Map?)?['mode'], isNull);
+
+    // A brand-new conversation starts in Agent mode, not Plan.
+    first.send(const ComposerMessage(text: 'hi'));
+    await tester.pump();
+    workspace.create();
+    await tester.pump();
+    final second = workspace.selected.session;
+    expect(second, isNot(first));
+    expect(second.modes!.selected.id, 'agent');
+    expect(second.permissions!.selected.id, 'bypassPermissions');
+    first.stop();
+    second.stop();
     await tester.pump(const Duration(seconds: 1));
   });
 
@@ -1641,6 +1676,50 @@ void main() {
     );
     expect((store.preferences['sidebar'] as Map)['folders'], isEmpty);
   });
+
+  testWidgets(
+    'delete passes cwd to DeletesSessionIn and finishPendingDeletes awaits it',
+    (tester) async {
+      final gate = Completer<void>();
+      final deleted = <(String, String)>[];
+      final catalog = _ScopedDeletingCatalog(
+        [
+          SessionRecord(
+            id: 'remote-1',
+            title: 'Remote archived',
+            updatedAt: DateTime(2026, 9, 28),
+            cwd: '/tmp/remote-proj',
+            path: 'test/fixtures/claude_code/history.jsonl',
+          ),
+        ],
+        onDeleteIn: (id, cwd) async {
+          await gate.future;
+          deleted.add((id, cwd));
+        },
+      );
+      final workspace = await pumpLoaded(
+        tester,
+        kernel: _deletingClaude(catalog),
+      );
+      final thread = workspace.threads.singleWhere(
+        (t) => t.record?.id == 'remote-1',
+      );
+      workspace.setArchived(thread, true);
+      workspace.deleteArchived();
+
+      var finished = false;
+      final waiting = workspace.finishPendingDeletes().then((_) {
+        finished = true;
+      });
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      expect(finished, isFalse);
+
+      gate.complete();
+      await tester.runAsync(() => waiting);
+      expect(finished, isTrue);
+      expect(deleted, [('remote-1', '/tmp/remote-proj')]);
+    },
+  );
 }
 
 /// [Workspace] as the next run reads it, after a project's last agent was
@@ -1742,6 +1821,19 @@ class _DeletingCatalog implements SessionCatalog {
   @override
   Future<void> delete(String id) async =>
       sessions.removeWhere((session) => session.id == id);
+}
+
+class _ScopedDeletingCatalog extends _DeletingCatalog
+    implements DeletesSessionIn {
+  _ScopedDeletingCatalog(super.sessions, {required this.onDeleteIn});
+
+  final Future<void> Function(String id, String cwd) onDeleteIn;
+
+  @override
+  Future<void> deleteIn(String id, String cwd) async {
+    await onDeleteIn(id, cwd);
+    await super.delete(id);
+  }
 }
 
 KernelDescriptor _deletingClaude(_DeletingCatalog catalog) {

@@ -125,7 +125,7 @@ dart run tool/build_remote_server.dart    # SSH 远程服务端，用于 Linux�
 
 ## 反馈
 
-欢迎提交 Issue 和 Pull Request。改动请先在 Issue 里讨论；太大的 PR、未经讨论的 PR，不会被接受。详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+欢迎提交 [Issue](https://github.com/baocode-dev/baocode/issues)。由于现在代码生产的效率已经爆炸，我们更需要您提出的想法和验证结果，因此公开 PR 已关闭，不再接受外部代码贡献。
 
 ## 代码签名政策（Code signing policy）
 

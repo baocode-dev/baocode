@@ -242,9 +242,10 @@ bool windowsPerMachineInstall(
 /// Setup's command line for an update: no questions, the install mode the
 /// one there is, into [directory] (the app's folder, whatever Setup
 /// remembers), once process [pid] (the app) is gone (`/WAITPID`), what
-/// still holds the app's files closed, the app opened after (`/RELAUNCH`),
-/// written to [log]. `/WAITPID` and `/RELAUNCH` are tool/baocode.iss's
-/// own.
+/// still holds the app's files closed, the desktop shortcut left untouched
+/// (`/MERGETASKS=!desktopicon`, so Windows and desktop organizers keep its
+/// position or group), the app opened after (`/RELAUNCH`), written to [log].
+/// `/WAITPID` and `/RELAUNCH` are tool/baocode.iss's own.
 List<String> windowsInstallerArguments({
   required bool perMachine,
   required String directory,
@@ -256,6 +257,7 @@ List<String> windowsInstallerArguments({
   '/NORESTART',
   '/CLOSEAPPLICATIONS',
   '/RELAUNCH',
+  '/MERGETASKS=!desktopicon',
   perMachine ? '/ALLUSERS' : '/CURRENTUSER',
   '/DIR=$directory',
   '/WAITPID=$pid',

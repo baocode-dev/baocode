@@ -1409,6 +1409,12 @@
   "toolSearched": "Searched",
   "toolEditing": "Editing",
   "toolEdited": "Edited",
+  "toolEditFailed": "Edit failed",
+  "toolEditDenied": "Edit denied",
+  "toolWriting": "Writing",
+  "toolWrote": "Wrote",
+  "toolWriteFailed": "Write failed",
+  "toolWriteDenied": "Write denied",
   "toolRunning": "Running",
   "toolRan": "Ran",
   "toolFetching": "Fetching",
@@ -1675,6 +1681,10 @@
   "turnCopy": "Copy reply",
   "@turnCopy": {
     "description": "Hint of the button at the end of a finished turn that copies its answer."
+  },
+  "turnCopyAsImage": "Copy as Image",
+  "@turnCopyAsImage": {
+    "description": "Context menu item on the copy reply button that copies the rendered markdown reply as an image."
   },
   "turnFork": "Fork from here",
   "turnRetry": "Run this turn again",
@@ -2068,6 +2078,7 @@
     }
   },
   "usageReservedForCompaction": "Reserved for compaction",
+  "usageCompactContext": "Compact context",
   "usagePromptCache": "Prompt cache",
   "usageCacheLast": "Last request: {read} read · {written} written · {uncached} uncached",
   "@usageCacheLast": {
@@ -3049,6 +3060,19 @@
   "scmInstallGit": "Install Git, a popular source control system, to track code changes and collaborate with others.",
   "scmNoRepository": "The folder currently open doesn't have a Git repository. You can initialize a repository which will enable source control features powered by Git.",
   "scmInitializeRepository": "Initialize Repository",
+  "scmRefusedOwnership": "The folder currently open has a Git repository that Git refuses to read: its .git folder is owned by another user. This happens after reinstalling the system, switching accounts, or restoring from a backup. Git refuses such repositories for security (CVE-2022-24765).",
+  "scmMarkSafe": "Mark Repository as Safe",
+  "scmMarkSafeConfirmTitle": "Mark this repository as safe?",
+  "scmMarkSafeConfirmAction": "Mark as Safe",
+  "scmMarkSafeConfirmDetail": "Git will add this exact folder to its safe.directory list:\n\n{path}\n\nGit will then trust this repository's configuration and hooks. Only mark a folder you trust.",
+  "@scmMarkSafeConfirmDetail": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "scmGitUnavailable": "Source Control needs Git, and Git could not be run.",
   "scmChanges": "Changes",
   "scmTooManyChanges": "This repository has too many changes: only the first {count} are shown, and file changes no longer refresh them. Use Refresh to read them again.",
   "@scmTooManyChanges": {
@@ -3844,6 +3868,7 @@
   "termKillOtherTerminals": "Kill Other Terminals",
   "termKillAllTerminals": "Kill All Terminals",
   "termStopAllTasks": "Stop All Running Tasks",
+  "termStopTaskUnsupported": "Cannot stop directly; ask the agent to stop it",
   "termRunInNewTerminal": "Run in New Terminal",
   "termNoTerminals": "No terminals",
   "termNewTerminal": "New Terminal",
@@ -5931,6 +5956,8 @@
   "appearanceSettingsSidebarTimesDescription": "Each agent in the sidebar ends with when it last did something. Off: only its hover tells it.",
   "appearanceSettingsMessageTimes": "Message Times",
   "appearanceSettingsMessageTimesDescription": "Show when each message and reply was sent, and date dividers across days. Hover or click a time for the full date and time.",
+  "appearanceSettingsReplyImageBranding": "Reply Image Branding",
+  "appearanceSettingsReplyImageBrandingDescription": "Show the BaoCode mark in the bottom-right corner when copying a reply as an image.",
   "chatDateYearMonthDay": "{month, select, 1{Jan {day}, {year}} 2{Feb {day}, {year}} 3{Mar {day}, {year}} 4{Apr {day}, {year}} 5{May {day}, {year}} 6{Jun {day}, {year}} 7{Jul {day}, {year}} 8{Aug {day}, {year}} 9{Sep {day}, {year}} 10{Oct {day}, {year}} 11{Nov {day}, {year}} 12{Dec {day}, {year}} other{{year}-{month}-{day}}}",
   "@chatDateYearMonthDay": {
     "description": "A full date with year for a chat date divider: month is 1 to 12.",
@@ -8358,14 +8385,6 @@
   "stashNewsChangesRequested": "Changes requested",
   "stashNewsChecksFailed": "Checks failed",
   "stashNewsMarked": "Marked as unread",
-  "stashNewsOther": "{news} (not about you)",
-  "@stashNewsOther": {
-    "placeholders": {
-      "news": {
-        "type": "String"
-      }
-    }
-  },
   "stashNewsSidebar": "{count, plural, =1{1 update about you} other{{count} updates about you}}",
   "@stashNewsSidebar": {
     "placeholders": {
@@ -8374,7 +8393,6 @@
       }
     }
   },
-  "stashFilterAllNews": "Any updates",
   "stashMarkSeen": "Mark as Read",
   "stashMarkUnseen": "Mark as Unread",
   "stashPullChecksFailedBanner": "The checks of {pull} failed.",
@@ -9241,6 +9259,8 @@
   "modelsAutoResetCreditsAnyDescription": "An account out of any window, five hours too, uses a reset credit at once and goes on. Credits go faster.",
   "ustatQuota": "Claude Plan",
   "ustatQuotaDetail": "How much of the plan's limits Claude Code's own models took in this time, from the limits as they stood after each call.",
+  "ustatNextResetAt": "Next reset: {value}",
+  "@ustatNextResetAt": {"placeholders": {"value": {"type": "String"}}},
   "ustatQuotaFiveHour": "5-hour limit",
   "ustatQuotaWeek": "Weekly limit",
   "ustatQuotaWeekOf": "Weekly {model} limit",
@@ -9658,5 +9678,55 @@
     }
   },
   "generalSettingsAutoGuessEncoding": "Auto Guess Encoding",
-  "generalSettingsAutoGuessEncodingDescription": "Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.)."
+  "generalSettingsAutoGuessEncodingDescription": "Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).",
+  "claudeSettingsGuardTitle": "Claude Code Settings Were Modified",
+  "claudeSettingsGuardLead": "External takeover or override entries were found in your Claude Code settings file. Modifying this file directly (or letting third-party tools take it over) can cause context size, model, or reasoning options to stop working.",
+  "claudeSettingsGuardSourceNote": "Likely written by {source}. Manage upstreams in BaoCode's Settings → Models instead of modifying Claude Code's configuration file.",
+  "@claudeSettingsGuardSourceNote": {
+    "placeholders": {
+      "source": {
+        "type": "String"
+      }
+    }
+  },
+  "claudeSettingsGuardGuidance": "Avoid modifying Claude Code's configuration file directly. Add and switch custom upstreams in BaoCode's Settings → Models instead.",
+  "claudeSettingsGuardBackupNote": "Restoring defaults backs up the current file to settings.json.bak first and removes only the takeover and override entries above, keeping your plugins, permissions, hooks, and other settings intact.",
+  "claudeSettingsGuardKindGateway": "Gateway & auth takeover",
+  "claudeSettingsGuardKindModel": "Model & picker takeover",
+  "claudeSettingsGuardKindBehavior": "Context & reasoning override",
+  "claudeSettingsGuardRestore": "Restore Defaults",
+  "claudeSettingsGuardOpenModels": "Open Model Settings",
+  "claudeSettingsGuardIgnore": "Ignore",
+  "claudeSettingsGuardRestoreFailed": "Could not restore defaults: {error}",
+  "@claudeSettingsGuardRestoreFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "claudeSettingsGuardBanner": "{count, plural, =1{1 external override found in ~/.claude/settings.json, which may interfere with model or context choices.} other{{count} external overrides found in ~/.claude/settings.json, which may interfere with model or context choices.}}",
+  "@claudeSettingsGuardBanner": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "claudeSettingsGuardReview": "Review & Restore",
+  "remoteFilterConfig": "Config",
+  "remoteGitHostsCollapsed": "{count, plural, =1{1 Git host hidden} other{{count} Git hosts hidden}}",
+  "@remoteGitHostsCollapsed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "remoteSourceConfig": "From ~/.ssh/config",
+  "remoteSourceWsl": "WSL Distribution",
+  "remoteConfigManagedHint": "Connection address and credentials are managed in ~/.ssh/config.",
+  "remoteWslHint": "Connects directly to this local WSL distribution without SSH credentials.",
+  "remoteOpenSshConfig": "Open ~/.ssh/config",
+  "remoteDialogShortcutHint": "↑↓ Switch · ↵ Connect"
 }

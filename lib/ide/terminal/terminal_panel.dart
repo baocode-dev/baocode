@@ -265,7 +265,7 @@ class TerminalPanel extends StatelessWidget {
                     task: task,
                     command: tasks!.commandOf(task),
                     files: files!,
-                    onStop: () => tasks.stop(task),
+                    onStop: task.stoppable ? () => tasks.stop(task) : null,
                     root: tasks.root,
                     linkStat: terminals.backend.linkStat,
                     skipShell: skipShell,

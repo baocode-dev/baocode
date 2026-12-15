@@ -18,7 +18,9 @@ import 'package:baocode/ide/ide_color_theme_picker.dart';
 import 'package:baocode/ide/ide_command_center.dart';
 import 'package:baocode/ide/ide_dialog.dart';
 import 'package:baocode/ide/ide_input.dart';
+import 'package:baocode/ide/ide_list.dart';
 import 'package:baocode/ide/ide_menu.dart';
+import 'package:baocode/ide/ide_modal.dart';
 import 'package:baocode/ide/ide_quick_input.dart';
 import 'package:baocode/ide/ide_speed_search.dart';
 import 'package:baocode/ide/ide_status_bar.dart';
@@ -41,6 +43,7 @@ import 'package:baocode/theme/theme_optical_widgets.dart';
 import 'package:baocode/theme/theme_surface_style.dart';
 import 'package:baocode/theme/workbench_theme.dart';
 import 'package:baocode/workspace/islands.dart';
+import 'package:baocode/workspace/workspace_page_header.dart';
 import 'package:flutter/material.dart' hide ColorScheme;
 import 'package:flutter_test/flutter_test.dart';
 
@@ -122,6 +125,141 @@ void main() {
     // Surface cards get wider soft specular sweep.
     expect(surface.radius, greaterThan(compact.radius));
   });
+
+  testWidgets('OpticalHoverRim measures and positions its padded child', (
+    tester,
+  ) async {
+    const surfaceKey = ValueKey('surface');
+    const childKey = ValueKey('child');
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.rtl,
+        child: Center(
+          child: IntrinsicWidth(
+            child: OpticalHoverRim(
+              key: surfaceKey,
+              height: 50,
+              alignment: AlignmentDirectional.topEnd,
+              padding: const EdgeInsetsDirectional.fromSTEB(7, 10, 13, 4),
+              child: const SizedBox(key: childKey, width: 40, height: 24),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final surfaceFinder = find.byKey(surfaceKey);
+    final childFinder = find.byKey(childKey);
+    final surface = tester.renderObject<RenderOpticalBox>(surfaceFinder);
+    expect(surface.getMinIntrinsicWidth(double.infinity), 60);
+    expect(surface.getMaxIntrinsicHeight(60), 50);
+    expect(surface.getDryLayout(const BoxConstraints()), const Size(60, 50));
+    expect(tester.getSize(surfaceFinder), const Size(60, 50));
+    expect(tester.getSize(childFinder), const Size(40, 24));
+    expect(
+      tester.getTopLeft(childFinder) - tester.getTopLeft(surfaceFinder),
+      const Offset(13, 10),
+    );
+  });
+
+  testWidgets('Obsidian Indigo outlines a focused row without selection', (
+    tester,
+  ) async {
+    final previous = WorkbenchThemeService.instance;
+    final themes = WorkbenchThemeService()
+      ..restore(setting: ThemeSettingDefaults.colorThemeObsidianIndigo);
+    WorkbenchThemeService.instance = themes;
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      WorkbenchThemeService.instance = previous;
+      themes.dispose();
+    });
+    await tester.runAsync(themes.initialize);
+
+    Future<void> pumpRow({required bool focused}) => tester.pumpWidget(
+      MaterialApp(
+        home: IdeListRow(
+          selected: false,
+          focusedItem: true,
+          focused: focused,
+          builder: (_, _) => const Text('File'),
+        ),
+      ),
+    );
+    final focusColor = themes.colors.get('list.focusOutline');
+    expect(focusColor, isNotNull);
+    final outline = find.descendant(
+      of: find.byType(IdeListRow),
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is DecoratedBox &&
+            widget.position == DecorationPosition.foreground &&
+            widget.decoration is BoxDecoration &&
+            (widget.decoration as BoxDecoration).border ==
+                Border.all(color: focusColor!),
+      ),
+    );
+    await pumpRow(focused: true);
+    expect(outline, findsOneWidget);
+    await pumpRow(focused: false);
+    expect(outline, findsNothing);
+  });
+
+  testWidgets(
+    'shared modal and workspace search use the active optical style',
+    (tester) async {
+      final previous = WorkbenchThemeService.instance;
+      final themes = WorkbenchThemeService()
+        ..restore(setting: ThemeSettingDefaults.colorThemeObsidianIndigo);
+      WorkbenchThemeService.instance = themes;
+      final controller = TextEditingController();
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        WorkbenchThemeService.instance = previous;
+        themes.dispose();
+        controller.dispose();
+      });
+      await tester.runAsync(themes.initialize);
+
+      var closed = false;
+      Future<void> pumpModal() => tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: IdeModal(
+            title: 'Workspace',
+            onClose: () => closed = true,
+            actions: [TextButton(onPressed: () {}, child: const Text('Apply'))],
+            child: WorkspaceSearchField(
+              controller: controller,
+              placeholder: 'Find',
+            ),
+          ),
+        ),
+      );
+      await pumpModal();
+      expect(find.byType(OpticalDialogSurface), findsOneWidget);
+      expect(find.byType(OpticalInputSurface), findsOneWidget);
+      expect(find.text('Apply'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'needle');
+      await tester.pumpAndSettle();
+      expect(controller.text, 'needle');
+      final searchRim = find.descendant(
+        of: find.byType(OpticalInputSurface),
+        matching: find.byType(OpticalHoverRim),
+      );
+      expect(tester.widget<OpticalHoverRim>(searchRim).selected, isTrue);
+      await tester.tap(find.byType(IdeModalCloseButton));
+      expect(closed, isTrue);
+
+      await tester.runAsync(
+        () => themes.setColorTheme(ThemeSettingDefaults.colorThemeDark),
+      );
+      await pumpModal();
+      expect(find.byType(OpticalDialogSurface), findsNothing);
+      expect(find.byType(OpticalInputSurface), findsNothing);
+    },
+  );
 
   testWidgets(
     'OpticalHoverRim paints without rebuilding child and OpticalRunningBorder '

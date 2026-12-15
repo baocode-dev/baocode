@@ -126,7 +126,7 @@ dart run tool/build_remote_server.dart    # SSH リモートサーバー（Linux
 
 ## フィードバック
 
-Issue と Pull Request を歓迎します。変更を書く前に Issue で相談してください。大きな Pull Request や、事前に相談のない変更の Pull Request は受け付けません。詳しくは [CONTRIBUTING.md](CONTRIBUTING.md) を参照してください。
+[Issue](https://github.com/baocode-dev/baocode/issues) を歓迎します。現在、コード生産の効率が爆発的に高まっているため、私たちが最も必要としているのは皆さまのアイデアや検証結果です。そのため公開 Pull Request は閉鎖しており、外部からのコードコントリビューションは受け付けていません。
 
 ## ライセンス
 

@@ -53,6 +53,7 @@ import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
 import '../../sidebar/sidebar.dart' show SidebarIconButton;
 import '../../theme/app_theme.dart';
+import '../../theme/thickness_border.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
 import '../../theme/theme_optical_widgets.dart';
@@ -128,12 +129,9 @@ class AgentSidePanelArea extends StatefulWidget {
   final double? railTop;
 
   /// Under the row along the top of the conversation's card (see
-  /// [ChatScreen.cardHeaderHeight]), and the row over the card where there
-  /// is one: not under Windows' header.
-  static double get defaultRailTop =>
-      (WindowControls.drawsHeader ? 0 : AppMetrics.titleBarHeight) +
-      ChatScreen.cardHeaderHeight +
-      railRight;
+  /// [ChatScreen.cardHeaderHeight]): the window's title bar sits above the
+  /// area on every platform.
+  static double get defaultRailTop => ChatScreen.cardHeaderHeight + railRight;
 
   /// Whether it gave way to the window's sidebar, though shown: the rail
   /// is there instead, to ask for it again.
@@ -1585,10 +1583,10 @@ class SidePanelRail extends StatelessWidget {
       showInnerTopHighlight: true,
       width: width,
       padding: const EdgeInsets.all(_padding),
-      fallbackDecoration: BoxDecoration(
+      fallbackDecoration: ThicknessBorderDecoration.fromSurface(
         color: AppColors.surface,
-        border: Border.all(color: AppColors.partBorder),
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: 10,
+        isDark: Theme.of(context).brightness == Brightness.dark,
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,

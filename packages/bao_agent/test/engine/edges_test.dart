@@ -704,4 +704,105 @@ void main() {
       expect(missing['is_error'], isTrue);
     },
   );
+
+  test(
+    'refusal stop_reason reports stop_details, skips tools, and stays out of '
+    'the next request',
+    () async {
+      h = await Harness.start(
+        script: [
+          Reply(
+            const [
+              {
+                'type': 'tool_use',
+                'id': 'toolu_refused',
+                'name': 'Bash',
+                'input': {'command': 'echo should-not-run'},
+              },
+            ],
+            stopReason: 'refusal',
+            stopDetails: const {'type': 'refusal', 'category': 'cyber'},
+            requestId: 'req_cyber_1',
+          ),
+          Reply(
+            const [],
+            stopReason: 'refusal',
+            stopDetails: const {
+              'type': 'refusal',
+              'category': 'bio',
+              'explanation': 'Cannot assist with this request.',
+            },
+          ),
+          Reply(const [], stopReason: 'refusal'),
+          Reply.text('recovered'),
+        ],
+      );
+
+      await h.turn('first');
+      expect(h.lastResult['is_error'], isTrue);
+      expect(h.lastResult['stop_reason'], 'refusal');
+      expect(
+        h.lastResult['result'],
+        allOf(
+          contains('category: cyber'),
+          contains('Request ID: req_cyber_1'),
+          contains('Message ID: msg_'),
+        ),
+      );
+      expect(h.toolResults, isEmpty);
+      final kept = File(h.sessionFile).readAsStringSync();
+      expect(kept, contains('"isApiErrorMessage":true'));
+      expect(kept, contains('"stop_reason":"refusal"'));
+      expect(kept, contains('"category":"cyber"'));
+
+      await h.turn('second');
+      expect(h.lastResult['is_error'], isTrue);
+      expect(h.lastResult['stop_reason'], 'refusal');
+      expect(
+        h.lastResult['result'],
+        contains('The model declined to answer (bio): Cannot assist with this'),
+      );
+
+      await h.turn('third');
+      expect(h.lastResult['is_error'], isTrue);
+      expect(h.lastResult['stop_reason'], 'refusal');
+      expect(h.lastResult['result'], contains('safety filters'));
+
+      await h.turn('fourth');
+      expect(h.lastResult['is_error'], isFalse);
+      expect(h.lastResult['result'], 'recovered');
+      expect(
+        sentIn(h.model.turns.last),
+        isNot(contains('Request ID: req_cyber_1')),
+      );
+    },
+  );
+
+  test(
+    'model_context_window_exceeded ends the turn with an actionable error',
+    () async {
+      h = await Harness.start(
+        script: [
+          Reply(
+            const [
+              {'type': 'text', 'text': 'partial answer'},
+            ],
+            stopReason: 'model_context_window_exceeded',
+            requestId: 'req_ctx_1',
+          ),
+        ],
+      );
+      await h.turn('keep going');
+      expect(h.lastResult['is_error'], isTrue);
+      expect(h.lastResult['stop_reason'], 'model_context_window_exceeded');
+      expect(
+        h.lastResult['result'],
+        allOf(
+          contains('context window limit'),
+          contains('/compact'),
+          contains('Request ID: req_ctx_1'),
+        ),
+      );
+    },
+  );
 }

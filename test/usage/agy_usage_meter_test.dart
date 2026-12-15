@@ -84,4 +84,100 @@ void main() {
     });
     expect(kept, isEmpty);
   });
+
+  test('records swarm and subagent usage steps and deduplicates by conv+step', () {
+    meter.receive({
+      'type': 'system',
+      'subtype': 'agy_subagent_usage',
+      'source': 'swarm',
+      'conv_id': 'worker-conv-1',
+      'agent_id': 'swarm-worker:backend',
+      'agent_type': 'backend',
+      'task': 'Implement API endpoint',
+      'step_index': 1,
+      'at': '2026-11-24T02:00:05Z',
+      'model': 'gemini-4-carbon-medium',
+      'input_tokens': 2089,
+      'cache_read_tokens': 35640,
+      'cache_write_tokens': 0,
+      'output_tokens': 129,
+      'reasoning_tokens': 40,
+    });
+    // Duplicate step from the same worker conversation is ignored.
+    meter.receive({
+      'type': 'system',
+      'subtype': 'agy_subagent_usage',
+      'source': 'swarm',
+      'conv_id': 'worker-conv-1',
+      'agent_id': 'swarm-worker:backend',
+      'agent_type': 'backend',
+      'step_index': 1,
+      'at': '2026-11-24T02:00:05Z',
+      'model': 'gemini-4-carbon-medium',
+      'input_tokens': 2089,
+      'cache_read_tokens': 35640,
+      'output_tokens': 129,
+    });
+    // Zero-token step is skipped.
+    meter.receive({
+      'type': 'system',
+      'subtype': 'agy_subagent_usage',
+      'source': 'subagent',
+      'conv_id': 'sub-conv-2',
+      'agent_id': 'toolu_sub_2',
+      'agent_type': 'research',
+      'step_index': 1,
+      'model': 'claude-sonnet-5-5-medium',
+      'input_tokens': 0,
+      'cache_read_tokens': 0,
+      'output_tokens': 0,
+    });
+    // Distinct step on a different subagent is kept.
+    meter.receive({
+      'type': 'system',
+      'subtype': 'agy_subagent_usage',
+      'source': 'subagent',
+      'conv_id': 'sub-conv-2',
+      'agent_id': 'toolu_sub_2',
+      'agent_type': 'research',
+      'task': 'Inspect logs',
+      'step_index': 2,
+      'at': '2026-11-24T02:01:10Z',
+      'model': 'claude-sonnet-5-5-medium',
+      'input_tokens': 1200,
+      'cache_read_tokens': 8000,
+      'output_tokens': 300,
+    });
+
+    expect(kept, hasLength(2));
+    final swarmCall = kept[0];
+    expect(swarmCall.provider, 'provider-3');
+    expect(swarmCall.protocol, 'agy');
+    expect(swarmCall.session, 's1');
+    expect(swarmCall.requestClass, UsageClass.subagent);
+    expect(swarmCall.agentId, 'swarm-worker:backend');
+    expect(swarmCall.agentType, 'backend');
+    expect(swarmCall.task, 'Implement API endpoint');
+    expect(swarmCall.model, 'gemini-4-carbon-medium');
+    expect(swarmCall.at, DateTime.parse('2026-11-24T02:00:05Z').toLocal());
+    expect(
+      (
+        swarmCall.input,
+        swarmCall.cacheRead,
+        swarmCall.cacheWrite,
+        swarmCall.output,
+        swarmCall.reasoning,
+      ),
+      (2089, 35640, 0, 129, 40),
+    );
+    expect(swarmCall.total, 2089 + 35640 + 129);
+
+    final subCall = kept[1];
+    expect(subCall.requestClass, UsageClass.subagent);
+    expect(subCall.agentId, 'toolu_sub_2');
+    expect(subCall.agentType, 'research');
+    expect(subCall.task, 'Inspect logs');
+    expect(subCall.model, 'claude-sonnet-5-5-medium');
+    expect((subCall.input, subCall.cacheRead, subCall.output), (1200, 8000, 300));
+  });
 }

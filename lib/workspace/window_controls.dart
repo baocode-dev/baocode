@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -825,17 +826,43 @@ abstract final class WindowControls {
   }
 
   /// Puts [image] on the clipboard, as other apps paste a picture; whether
-  /// it could.
+  /// it could. Falls back to re-encoding as PNG via Flutter's codec when the
+  /// native decoder rejects the original format (e.g. WebP on Windows WIC).
   static Future<bool> writePasteboardImage(ImageAttachment image) async {
     if (!isDesktop) return false;
     try {
-      return await _channel.invokeMethod<bool>('writePasteboardImage', {
+      final wrote =
+          await _channel.invokeMethod<bool>('writePasteboardImage', {
             'bytes': image.bytes,
             'type': image.mediaType,
           }) ??
           false;
+      if (wrote || image.mediaType == 'image/png') return wrote;
+      final png = await _transcodeToPng(image.bytes);
+      if (png == null) return false;
+      return await _channel.invokeMethod<bool>('writePasteboardImage', {
+            'bytes': png,
+            'type': 'image/png',
+          }) ??
+          false;
     } on MissingPluginException {
       return false;
+    }
+  }
+
+  static Future<Uint8List?> _transcodeToPng(Uint8List bytes) async {
+    ui.Codec? codec;
+    ui.Image? frame;
+    try {
+      codec = await ui.instantiateImageCodec(bytes);
+      frame = (await codec.getNextFrame()).image;
+      final data = await frame.toByteData(format: ui.ImageByteFormat.png);
+      return data?.buffer.asUint8List();
+    } on Object {
+      return null;
+    } finally {
+      frame?.dispose();
+      codec?.dispose();
     }
   }
 

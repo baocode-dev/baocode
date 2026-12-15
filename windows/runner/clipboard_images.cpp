@@ -449,8 +449,17 @@ bool WriteClipboardFiles(HWND owner, const std::vector<std::wstring>& paths) {
   static const UINT kDropEffect =
       ::RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT);
   // Owned by a window: with none, EmptyClipboard leaves it to no one and
-  // SetClipboardData fails.
-  if (!::OpenClipboard(owner)) {
+  // SetClipboardData fails. Another process (e.g. a clipboard manager) may
+  // hold the clipboard briefly, so retry a few times before giving up.
+  bool opened = false;
+  for (int attempt = 0; attempt < 5; ++attempt) {
+    if (::OpenClipboard(owner)) {
+      opened = true;
+      break;
+    }
+    ::Sleep(10);
+  }
+  if (!opened) {
     return false;
   }
   ::EmptyClipboard();
@@ -482,8 +491,17 @@ bool WriteClipboardImage(HWND owner, const std::vector<uint8_t>& bytes,
   const std::vector<uint8_t> png =
       media_type == "image/png" ? bytes : PngFrom(factory.Get(), frame.Get());
   // Owned by a window: with none, EmptyClipboard leaves it to no one and
-  // SetClipboardData fails.
-  if (!::OpenClipboard(owner)) {
+  // SetClipboardData fails. Another process (e.g. a clipboard manager) may
+  // hold the clipboard briefly, so retry a few times before giving up.
+  bool opened = false;
+  for (int attempt = 0; attempt < 5; ++attempt) {
+    if (::OpenClipboard(owner)) {
+      opened = true;
+      break;
+    }
+    ::Sleep(10);
+  }
+  if (!opened) {
     return false;
   }
   ::EmptyClipboard();
@@ -518,8 +536,17 @@ bool WriteClipboardMarkdown(HWND owner, const std::wstring& text,
   std::vector<uint8_t> copy_bytes(copy.begin(), copy.end());
   copy_bytes.push_back(0);
   // Owned by a window: with none, EmptyClipboard leaves it to no one and
-  // SetClipboardData fails.
-  if (!::OpenClipboard(owner)) {
+  // SetClipboardData fails. Another process (e.g. a clipboard manager) may
+  // hold the clipboard briefly, so retry a few times before giving up.
+  bool opened = false;
+  for (int attempt = 0; attempt < 5; ++attempt) {
+    if (::OpenClipboard(owner)) {
+      opened = true;
+      break;
+    }
+    ::Sleep(10);
+  }
+  if (!opened) {
     return false;
   }
   ::EmptyClipboard();

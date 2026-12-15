@@ -29,7 +29,7 @@ class TerminalPreview extends StatefulWidget {
     required this.task,
     this.command,
     required this.files,
-    required this.onStop,
+    this.onStop,
     this.root = '',
     this.linkStat,
     this.skipShell = const [],
@@ -45,7 +45,7 @@ class TerminalPreview extends StatefulWidget {
   /// The command line it runs, where its tool call is known.
   final String? command;
   final IdeFileService files;
-  final VoidCallback onStop;
+  final VoidCallback? onStop;
 
   /// The folder relative paths in the output are links into, and what is
   /// at them (null: the disk's), as for the panel's terminals.
@@ -85,6 +85,8 @@ class _TerminalPreviewState extends State<TerminalPreview> {
   int _generation = 0;
 
   bool get _running => widget.task.status == CommandStatus.running;
+  bool get _canStop =>
+      _running && widget.task.stoppable && widget.onStop != null;
 
   @override
   void initState() {
@@ -259,11 +261,13 @@ class _TerminalPreviewState extends State<TerminalPreview> {
                   tooltip: l10n.commonRefresh,
                   onPressed: () => unawaited(_read()),
                 ),
-              if (_running)
+              if (_canStop || (_running && !task.stoppable))
                 IdeActionButton(
                   icon: Codicons.debugStop,
-                  tooltip: l10n.chatStop,
-                  onPressed: widget.onStop,
+                  tooltip: _canStop
+                      ? l10n.chatStop
+                      : l10n.termStopTaskUnsupported,
+                  onPressed: _canStop ? widget.onStop : null,
                 ),
             ],
           ),
@@ -282,7 +286,7 @@ class _TerminalPreviewState extends State<TerminalPreview> {
           child: TerminalView(
             _terminal,
             skipShell: widget.skipShell,
-            onKill: _running ? widget.onStop : null,
+            onKill: _canStop ? widget.onStop : null,
             onOpenLink: widget.onOpenLink,
             background: widget.background,
           ),

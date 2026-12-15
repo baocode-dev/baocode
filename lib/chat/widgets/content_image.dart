@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show SynchronousFuture;
+import 'package:flutter/foundation.dart'
+    show SynchronousFuture, listEquals, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
@@ -249,6 +250,7 @@ ChatItemMenu imageMenu(
     () => files.onOpen(FileOpenRequest(path)),
     context: context,
     previewing: previewing,
+    copyImage: image,
   );
 }
 
@@ -634,6 +636,205 @@ String? markdownImagePath(String src, FileOpenScope files) {
   return path;
 }
 
+/// Key identifying a cached chat image file by its reader (host) and absolute
+/// path.
+typedef ChatFileImageKey = (Object?, String);
+
+/// Shared cache of image files shown inline in chat messages ([MarkdownImage],
+/// [FileImageChip]): detects on-disk overwrites via [FileOpenScope.fileStamp]
+/// (or throttled re-reads on remote hosts without stamps) and notifies every
+/// mounted widget displaying the same path when the image changes.
+abstract final class ChatFileImageCache {
+  static final _read = <ChatFileImageKey, ChatFileImageRead>{};
+  static final _listeners = <ChatFileImageKey, Set<VoidCallback>>{};
+  static final _checking = <ChatFileImageKey, Future<void>>{};
+
+  /// Past this an image is not read to be shown inline in a message.
+  static const maxBytes = 20 << 20;
+
+  /// On hosts without [FileOpenScope.fileStamp] (e.g. remote SSH projects),
+  /// wait this long before re-reading a cached image in the background so
+  /// repeated references in one message or quick scrolls do not fan out reads.
+  static const _noStampRevalidateAfter = Duration(seconds: 2);
+
+  static ChatFileImageKey keyOf(FileOpenScope files, String path) =>
+      (files.readBytes, path);
+
+  static void addListener(ChatFileImageKey key, VoidCallback listener) {
+    (_listeners[key] ??= <VoidCallback>{}).add(listener);
+  }
+
+  static void removeListener(ChatFileImageKey key, VoidCallback listener) {
+    final set = _listeners[key];
+    if (set == null) return;
+    set.remove(listener);
+    if (set.isEmpty) _listeners.remove(key);
+  }
+
+  static void _notify(ChatFileImageKey key) {
+    final set = _listeners[key];
+    if (set == null || set.isEmpty) return;
+    for (final listener in [...set]) {
+      listener();
+    }
+  }
+
+  /// Current cached read for [path] on [files], starting one when absent or
+  /// previously failed; when [force] is true, always starts a fresh read.
+  static ChatFileImageRead readOf(
+    FileOpenScope files,
+    String path, {
+    bool force = false,
+  }) {
+    final key = keyOf(files, path);
+    if (!force) {
+      final cached = _read[key];
+      // Reuse an in-flight read or a loaded image; retry a previously failed
+      // one (e.g. file was still being written).
+      if (cached != null && (!cached.done || cached.image != null)) {
+        _read.remove(key);
+        return _read[key] = cached;
+      }
+      if (cached != null) _read.remove(key);
+    } else {
+      _read.remove(key);
+    }
+    if (_read.length >= 24) _read.remove(_read.keys.first);
+    return _read[key] = ChatFileImageRead(files, path, maxBytes: maxBytes);
+  }
+
+  /// Checks whether a cached image changed on disk (e.g. a screenshot
+  /// overwritten at the same path) and reloads it in place, notifying all
+  /// mounted widgets showing the same path without flashing a placeholder.
+  static Future<void> refreshIfChanged(FileOpenScope files, String path) {
+    final key = keyOf(files, path);
+    final current = _read[key];
+    if (current == null || !current.done || current.image == null) {
+      return SynchronousFuture(null);
+    }
+    if (_checking[key] case final inFlight?) return inFlight;
+    final stampOf = files.fileStamp;
+    if (stampOf == null) {
+      final completedAt = current.completedAt;
+      if (completedAt != null &&
+          DateTime.now().difference(completedAt) < _noStampRevalidateAfter) {
+        return SynchronousFuture(null);
+      }
+    }
+    final check = _check(files, path, key, current, stampOf);
+    _checking[key] = check;
+    return check.whenComplete(() {
+      if (identical(_checking[key], check)) _checking.remove(key);
+    });
+  }
+
+  static Future<void> _check(
+    FileOpenScope files,
+    String path,
+    ChatFileImageKey key,
+    ChatFileImageRead current,
+    Future<Object?> Function(String path)? stampOf,
+  ) async {
+    if (stampOf != null) {
+      final latest = await stampOf(path).then((s) => s, onError: (_) => null);
+      if (latest == null || latest == current.stamp) return;
+      final cached = _read[key];
+      final fresh = cached != null && !identical(cached, current)
+          ? cached
+          : readOf(files, path, force: true);
+      final updated = await fresh.future;
+      if (updated != null) _notify(key);
+      return;
+    }
+    final updated = await files.image(path, maxBytes: maxBytes);
+    if (updated == null) return;
+    if (!_sameBytes(current.image?.bytes, updated.bytes)) {
+      _putLoaded(key, updated, stamp: null);
+    } else {
+      current.completedAt = DateTime.now();
+    }
+  }
+
+  /// Loads the latest image at [path] for user-initiated actions (gallery
+  /// preview, copy): reuses the cache when [FileOpenScope.fileStamp] matches,
+  /// otherwise re-reads from disk and notifies mounted widgets if it changed.
+  static Future<ImageAttachment?> loadFresh(
+    FileOpenScope files,
+    String path,
+  ) async {
+    final key = keyOf(files, path);
+    final current = _read[key];
+    if (current == null || !current.done || current.image == null) {
+      return readOf(files, path).future;
+    }
+    final stampOf = files.fileStamp;
+    if (stampOf != null) {
+      final latest = await stampOf(path).then((s) => s, onError: (_) => null);
+      if (latest != null && latest == current.stamp) return current.image;
+      final fresh = readOf(files, path, force: true);
+      final updated = await fresh.future;
+      if (updated != null) {
+        _notify(key);
+        return updated;
+      }
+      return current.image;
+    }
+    final updated = await files.image(path, maxBytes: maxBytes);
+    if (updated == null) return current.image;
+    if (!_sameBytes(current.image?.bytes, updated.bytes)) {
+      _putLoaded(key, updated, stamp: null);
+    } else {
+      current.completedAt = DateTime.now();
+    }
+    return updated;
+  }
+
+  /// Records [image] freshly read from [path] (e.g. from preview or copy) so
+  /// mounted inline widgets showing an older version update immediately.
+  static void update(FileOpenScope files, String path, ImageAttachment image) {
+    final key = keyOf(files, path);
+    final current = _read[key];
+    if (current != null &&
+        current.done &&
+        _sameBytes(current.image?.bytes, image.bytes)) {
+      return;
+    }
+    final stampOf = files.fileStamp;
+    if (stampOf == null) {
+      _putLoaded(key, image, stamp: null);
+      return;
+    }
+    unawaited(() async {
+      final stamp = await stampOf(path).then((s) => s, onError: (_) => null);
+      _putLoaded(key, image, stamp: stamp);
+    }());
+  }
+
+  static void _putLoaded(
+    ChatFileImageKey key,
+    ImageAttachment image, {
+    required Object? stamp,
+  }) {
+    _read.remove(key);
+    if (_read.length >= 24) _read.remove(_read.keys.first);
+    _read[key] = ChatFileImageRead.loaded(image, stamp: stamp);
+    _notify(key);
+  }
+
+  static bool _sameBytes(Uint8List? a, Uint8List? b) {
+    if (identical(a, b)) return true;
+    if (a == null || b == null || a.length != b.length) return false;
+    return listEquals(a, b);
+  }
+
+  @visibleForTesting
+  static void clear() {
+    _read.clear();
+    _listeners.clear();
+    _checking.clear();
+  }
+}
+
 /// An image file in a message's markdown, read as it shows; a click shows
 /// it whole, the arrows going to the others of [gallery] (the message's,
 /// in order), a right click offers the file's menu. Its [alt] text in
@@ -652,48 +853,18 @@ class MarkdownImage extends StatefulWidget {
   final FileOpenScope files;
   final List<String> gallery;
 
-  /// The images read lately, by where they are read from (a project's
-  /// host) and path: the history builds its rows anew as they scroll into
-  /// view.
-  static final _read = <(Object?, String), _Read>{};
-
-  /// Past this an image is not read to be shown in a message.
-  static const _maxBytes = 20 << 20;
-
-  static _Read _readOf(
-    FileOpenScope files,
-    String path, {
-    bool force = false,
-  }) {
-    final key = (files.readBytes, path);
-    if (!force) {
-      final cached = _read[key];
-      // Reuse an in-flight read or a loaded image; retry a previously failed
-      // one (e.g. file was still being written).
-      if (cached != null && (!cached.done || cached.image != null)) {
-        _read.remove(key);
-        return _read[key] = cached;
-      }
-      if (cached != null) _read.remove(key);
-    } else {
-      _read.remove(key);
-    }
-    if (_read.length >= 24) _read.remove(_read.keys.first);
-    return _read[key] = _Read(files, path, maxBytes: _maxBytes);
-  }
-
   @override
   State<MarkdownImage> createState() => _MarkdownImageState();
 }
 
 class _MarkdownImageState extends State<MarkdownImage> {
-  late _Read _image;
+  late ChatFileImageKey _key;
+  late ChatFileImageRead _image;
 
   @override
   void initState() {
     super.initState();
-    _image = MarkdownImage._readOf(widget.files, widget.path);
-    _refreshIfChanged();
+    _bind();
   }
 
   @override
@@ -702,42 +873,30 @@ class _MarkdownImageState extends State<MarkdownImage> {
     if (widget.path != oldWidget.path ||
         widget.files.readBytes != oldWidget.files.readBytes ||
         widget.files.fileStamp != oldWidget.files.fileStamp) {
-      _image = MarkdownImage._readOf(widget.files, widget.path);
-      _refreshIfChanged();
+      ChatFileImageCache.removeListener(_key, _onCacheUpdated);
+      _bind();
     }
   }
 
-  /// Checks whether a cached image changed on disk (e.g. a screenshot
-  /// overwritten at the same path) and reloads it in place without flashing
-  /// a placeholder.
-  void _refreshIfChanged() {
-    final stampOf = widget.files.fileStamp;
-    final current = _image;
-    if (stampOf == null || !current.done || current.image == null) return;
-    final path = widget.path;
-    final files = widget.files;
-    unawaited(() async {
-      final latest = await stampOf(path).then((s) => s, onError: (_) => null);
-      if (!mounted ||
-          widget.path != path ||
-          widget.files.readBytes != files.readBytes) {
-        return;
-      }
-      if (latest == null || latest == current.stamp) return;
-      final key = (files.readBytes, path);
-      final cached = MarkdownImage._read[key];
-      final fresh = cached != null && !identical(cached, current)
-          ? cached
-          : MarkdownImage._readOf(files, path, force: true);
-      final updated = await fresh.future;
-      if (!mounted ||
-          widget.path != path ||
-          widget.files.readBytes != files.readBytes ||
-          updated == null) {
-        return;
-      }
-      setState(() => _image = fresh);
-    }());
+  @override
+  void dispose() {
+    ChatFileImageCache.removeListener(_key, _onCacheUpdated);
+    super.dispose();
+  }
+
+  void _bind() {
+    _key = ChatFileImageCache.keyOf(widget.files, widget.path);
+    _image = ChatFileImageCache.readOf(widget.files, widget.path);
+    ChatFileImageCache.addListener(_key, _onCacheUpdated);
+    unawaited(ChatFileImageCache.refreshIfChanged(widget.files, widget.path));
+  }
+
+  void _onCacheUpdated() {
+    if (!mounted) return;
+    final latest = ChatFileImageCache.readOf(widget.files, widget.path);
+    if (!identical(latest, _image)) {
+      setState(() => _image = latest);
+    }
   }
 
   ChatItemMenu _menu(String path, {bool previewing = false}) {
@@ -747,6 +906,7 @@ class _MarkdownImageState extends State<MarkdownImage> {
       () => files.onOpen(FileOpenRequest(path)),
       context: context,
       previewing: previewing,
+      onImageRead: (image) => ChatFileImageCache.update(files, path, image),
     );
   }
 
@@ -759,7 +919,7 @@ class _MarkdownImageState extends State<MarkdownImage> {
       context,
       count: gallery.length,
       index: gallery.indexOf(widget.path),
-      load: (i) => MarkdownImage._readOf(files, gallery[i]).future,
+      load: (i) => ChatFileImageCache.loadFresh(files, gallery[i]),
       menu: (i) => _menu(gallery[i], previewing: true),
     );
   }
@@ -771,7 +931,8 @@ class _MarkdownImageState extends State<MarkdownImage> {
       // Read before: as it was, not its placeholder for a frame.
       initialData: _image.image,
       builder: (context, snapshot) {
-        if (snapshot.data case final image?) {
+        final image = _image.done ? _image.image : snapshot.data;
+        if (image != null) {
           return ContentImage(
             image: image,
             onOpen: _open,
@@ -794,15 +955,21 @@ class _MarkdownImageState extends State<MarkdownImage> {
 /// An image file being read, or read: [image] once it is (null where it
 /// could not be), with [stamp] captured when read so overwrites at the same
 /// path can be detected.
-class _Read {
-  _Read(FileOpenScope files, String path, {required int maxBytes}) {
+class ChatFileImageRead {
+  ChatFileImageRead(FileOpenScope files, String path, {required int maxBytes}) {
     future = _load(files, path, maxBytes: maxBytes);
   }
+
+  ChatFileImageRead.loaded(ImageAttachment this.image, {this.stamp})
+    : done = true,
+      completedAt = DateTime.now(),
+      future = SynchronousFuture(image);
 
   late final Future<ImageAttachment?> future;
   ImageAttachment? image;
   Object? stamp;
   bool done = false;
+  DateTime? completedAt;
 
   Future<ImageAttachment?> _load(
     FileOpenScope files,
@@ -821,6 +988,7 @@ class _Read {
       return image = await files.image(path, maxBytes: maxBytes);
     } finally {
       done = true;
+      completedAt = DateTime.now();
     }
   }
 }

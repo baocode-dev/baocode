@@ -210,7 +210,15 @@ class AgyTransportCore {
       for (final project in projects.listSync().whereType<Directory>()) {
         final file = File('${project.path}/$sessionId.jsonl');
         if (!file.existsSync()) continue;
-        for (final line in await file.readAsLines()) {
+        final List<String> lines;
+        try {
+          lines = await file.readAsLines(
+            encoding: const Utf8Codec(allowMalformed: true),
+          );
+        } on FileSystemException {
+          continue;
+        }
+        for (final line in lines) {
           if (!line.contains('"$syncType"')) continue;
           try {
             if (jsonDecode(line) case {
@@ -247,8 +255,21 @@ class AgyTransportCore {
   final SessionStore _store;
   final Map<String, String> _environment;
   final String? _brainDir;
+  late final DateTime _usageSince = _floorUtcSecond(DateTime.now());
   SwarmWatcher? _swarmWatcher;
   SwarmSnapshot? _swarm;
+
+  static DateTime _floorUtcSecond(DateTime time) {
+    final utc = time.toUtc();
+    return DateTime.utc(
+      utc.year,
+      utc.month,
+      utc.day,
+      utc.hour,
+      utc.minute,
+      utc.second,
+    );
+  }
 
   String get sessionId => _store.sessionId;
 
@@ -540,10 +561,13 @@ class AgyTransportCore {
     }
     final uuid = message['uuid'] as String? ?? newUuid();
     final content = _contentOf(message);
-    // Never steer `/compact` or `/plan` into an active turn: they need their
-    // own turn so mode switches, compacting status, and boundaries emit cleanly.
+    // Never steer `/compact`, `/plan`, or `/swarm` (while in plan mode) into
+    // an active turn: they need their own turn so mode switches, compacting
+    // status, and boundaries emit cleanly.
     final slashName = _slashCommandIn(content)?.name;
-    if (slashName == 'compact' || slashName == 'plan') {
+    if (slashName == 'compact' ||
+        slashName == 'plan' ||
+        (slashName == 'swarm' && _mode == 'plan')) {
       return false;
     }
     _closeOpen();
@@ -576,13 +600,17 @@ class AgyTransportCore {
     final slash = _slashCommandIn(content);
     final isCompact = slash?.name == 'compact';
     final isPlanSlash = slash?.name == 'plan';
+    final isSwarmSlash = slash?.name == 'swarm';
     final hasImages = content.any((block) => block['type'] == 'image');
     final isBarePlan = isPlanSlash && slash!.args.isEmpty && !hasImages;
     turn.compacting = isCompact;
     turn.startedWithPlanSlash = isPlanSlash;
     final enteredPlanBySlash = isPlanSlash && _mode != 'plan';
+    final exitedPlanBySwarm = isSwarmSlash && _mode == 'plan';
     if (enteredPlanBySlash) {
       _setLocalMode('plan');
+    } else if (exitedPlanBySwarm) {
+      _setLocalMode(_modeBeforePlan ?? 'default');
     }
     final preCompactUsed = _used;
     _emit({
@@ -609,8 +637,8 @@ class AgyTransportCore {
       await _syncCredentials(hasHistory: before.isNotEmpty);
     }
     _takeUp(uuid, content, localOnly: isBarePlan);
-    if (enteredPlanBySlash || isBarePlan) {
-      _emit({'type': 'system', 'subtype': 'status', 'permissionMode': 'plan'});
+    if (enteredPlanBySlash || isBarePlan || exitedPlanBySwarm) {
+      _emit({'type': 'system', 'subtype': 'status', 'permissionMode': _mode});
     }
     if (isBarePlan) {
       if (_open && _connection != null && _agySession != null) {
@@ -660,7 +688,10 @@ class AgyTransportCore {
         turn.heard = now;
         return;
       }
-      if (now.difference(turn.heard) < stallAfter) return;
+      final limit = _hasActiveBackgroundAgents
+          ? backgroundStallAfter
+          : stallAfter;
+      if (now.difference(turn.heard) < limit) return;
       turn.stalled = true;
       _interrupt();
       _dropConnection();
@@ -758,6 +789,10 @@ class AgyTransportCore {
         'used': ?_used,
         'size': ?_size,
       });
+    }
+    _swarmWatcher?.checkNow();
+    for (final watch in [..._subagentWatches.values]) {
+      watch.poll();
     }
     _turn = null;
     final size = _size;
@@ -1106,6 +1141,14 @@ class AgyTransportCore {
   @visibleForTesting
   static Duration stallAfter = const Duration(minutes: 15);
 
+  /// How long a turn goes without any ACP or background-agent activity while
+  /// background subagents or native swarm workers are active before it is
+  /// taken to hang: a subagent with a large context or long output may retry
+  /// across transient network drops for 20+ minutes without writing a new
+  /// transcript step.
+  @visibleForTesting
+  static Duration backgroundStallAfter = const Duration(minutes: 45);
+
   /// How often a turn's silence is checked.
   @visibleForTesting
   static Duration checkEvery = const Duration(minutes: 1);
@@ -1119,12 +1162,27 @@ class AgyTransportCore {
   static Duration cancelGrace = const Duration(seconds: 15);
 
   /// Whether agy's silence in [turn] is a wait, not a hang: on the user
-  /// (an approval), on a tool running (a long command; with no limit, as
-  /// a build or tests may take long), on one of the app's MCP servers.
+  /// (an approval), on a tool or non-daemon background command running (a long
+  /// command; with no limit, as a build or tests may take long), or on one of
+  /// the app's MCP servers.
   bool _waiting(_Turn turn) =>
       _asked.isNotEmpty ||
       _mcpOpen > 0 ||
-      turn.calls.any((id) => _calls[id]?.acp.running ?? false);
+      _bgCommands.values.any((bg) => !bg.isDaemon) ||
+      turn.calls.any((id) {
+        final call = _calls[id];
+        if (call == null || !call.acp.running) return false;
+        return !(_bgCommands[call.claudeId]?.isDaemon ?? false);
+      });
+
+  /// Whether background subagents or native swarm workers are still active
+  /// while the main turn waits on them.
+  bool get _hasActiveBackgroundAgents =>
+      _activeSubagentTasks.isNotEmpty || (_swarm?.hasActiveWorkers ?? false);
+
+  void _noteBackgroundActivity() {
+    _turn?.heard = DateTime.now();
+  }
 
   void _interrupt() {
     _stopAllActiveSwarmWorkers();
@@ -1661,11 +1719,22 @@ class AgyTransportCore {
     if (!call.acp.failed && !_activeSubagentTasks.containsKey(call.claudeId)) {
       final desc =
           '${call.input['description'] ?? call.acp.summary ?? 'Subagent'}';
+      final agentType = switch (call.input['subagent_type']) {
+        final String s when s.trim().isNotEmpty => s.trim(),
+        _ => desc,
+      };
+      final prompt = switch (call.input['prompt']) {
+        final String s when s.trim().isNotEmpty => s.trim(),
+        _ => desc,
+      };
       _activeSubagentTasks[call.claudeId] = _SubagentTaskState(
         toolUseId: call.claudeId,
         convId: convId,
         description: desc,
+        agentType: agentType,
+        task: prompt,
       );
+      _noteBackgroundActivity();
       _emit({
         'type': 'system',
         'subtype': 'task_started',
@@ -1687,6 +1756,7 @@ class AgyTransportCore {
   }) {
     final state = _activeSubagentTasks.remove(toolUseId);
     if (state == null) return;
+    _noteBackgroundActivity();
     final text = (summary != null && summary.isNotEmpty)
         ? summary
         : state.lastReply;
@@ -1796,8 +1866,10 @@ class AgyTransportCore {
       description: desc,
       agyTaskId: agyTaskId,
       outputFile: logPath,
+      isDaemon: call.acp.input['IsDaemon'] == true,
     );
     _bgCommands[call.claudeId] = bg;
+    _noteBackgroundActivity();
     if (agyTaskId != null) _agyBgTaskIdToCall[agyTaskId] = call.claudeId;
     if (!call.done && !call.bgResultSent) {
       call
@@ -1854,6 +1926,7 @@ class AgyTransportCore {
   }) {
     final bg = _bgCommands.remove(toolUseId);
     if (bg == null) return;
+    _noteBackgroundActivity();
     if (bg.agyTaskId != null) _agyBgTaskIdToCall.remove(bg.agyTaskId);
     _emit({
       'type': 'system',
@@ -1912,9 +1985,28 @@ class AgyTransportCore {
       missingPollsToStop: subagentMissingPollsToStop,
       isolateThresholdBytes: subagentIsolateThresholdBytes,
       onIsolateOffload: () => _subagentIsolateOffloadCount++,
-      onBytesRead: (bytes) => _subagentBytesReadCount += bytes,
-      onSteps: (steps, isWorking) {
+      onBytesRead: (bytes) {
+        _subagentBytesReadCount += bytes;
+        if (bytes > 0) _noteBackgroundActivity();
+      },
+      onUsage: (entries) {
         if (_closed) return;
+        if (entries.isNotEmpty) _noteBackgroundActivity();
+        final state = _activeSubagentTasks[toolUseId];
+        for (final entry in entries) {
+          _emitSubagentUsage(
+            source: 'subagent',
+            convId: convId,
+            agentId: toolUseId,
+            agentType: state?.agentType,
+            task: state?.task ?? state?.description,
+            usage: entry,
+          );
+        }
+      },
+      onSteps: (steps, totalTokens, isWorking) {
+        if (_closed) return;
+        _noteBackgroundActivity();
         _emit({
           'type': 'system',
           'subtype': 'subagent_transcript',
@@ -1923,11 +2015,9 @@ class AgyTransportCore {
         });
         if (_activeSubagentTasks[toolUseId] case final state?) {
           var toolUses = 0;
-          var tokens = 0;
           String? lastReply;
           for (final s in steps) {
             if (s.kind == 'tool') toolUses++;
-            tokens += s.inputTokens + s.outputTokens;
             if (s.kind == 'reply') {
               final text = (s.detail ?? s.title).trim();
               if (text.isNotEmpty) lastReply = text;
@@ -1935,7 +2025,7 @@ class AgyTransportCore {
           }
           state
             ..toolUses = toolUses
-            ..tokens = tokens
+            ..tokens = totalTokens
             ..lastReply = lastReply ?? state.lastReply;
           if (isWorking) {
             final last = steps.last;
@@ -1946,7 +2036,7 @@ class AgyTransportCore {
               'tool_use_id': toolUseId,
               'description': last.title,
               'last_tool_name': ?last.toolName,
-              'usage': {'total_tokens': tokens, 'tool_uses': toolUses},
+              'usage': {'total_tokens': totalTokens, 'tool_uses': toolUses},
             });
           } else {
             final failed = steps.isNotEmpty && steps.last.kind == 'error';
@@ -2273,14 +2363,34 @@ class AgyTransportCore {
       brainDir: brainDir,
       swarmId: session,
       activeSince: _processBornAt,
+      recordUsageSince: options.resume != null ? _usageSince : null,
       onSnapshot: (snapshot) {
         if (_closed) return;
+        final hadSwarm = _swarm != null;
         _swarm = snapshot;
+        if (hadSwarm || snapshot.hasActiveWorkers) {
+          _noteBackgroundActivity();
+        }
         _emit({
           'type': 'system',
           'subtype': 'swarm_update',
           'swarm': snapshot.toJson(),
         });
+      },
+      onWorkerUsage: (events) {
+        if (_closed) return;
+        if (events.isNotEmpty) _noteBackgroundActivity();
+        for (final event in events) {
+          _emitSubagentUsage(
+            source: 'swarm',
+            convId: event.conversationId,
+            agentId: 'swarm-worker:${event.memberName}',
+            agentType: event.memberName,
+            task: event.brief,
+            fallbackModel: event.memberModel,
+            usage: event.usage,
+          );
+        }
       },
     );
     _swarmWatcher = watcher;
@@ -2289,6 +2399,40 @@ class AgyTransportCore {
     } else {
       watcher.start();
     }
+  }
+
+  void _emitSubagentUsage({
+    required String source,
+    required String convId,
+    required String agentId,
+    required String? agentType,
+    String? task,
+    String? fallbackModel,
+    required WorkerUsageEntry usage,
+  }) {
+    if (_closed || usage.totalTokens <= 0) return;
+    final model = (usage.model != null && usage.model!.isNotEmpty)
+        ? usage.model!
+        : (fallbackModel != null && fallbackModel.isNotEmpty)
+        ? fallbackModel
+        : (_model ?? 'antigravity');
+    _emit({
+      'type': 'system',
+      'subtype': 'agy_subagent_usage',
+      'source': source,
+      'conv_id': convId,
+      'agent_id': agentId,
+      if (agentType != null && agentType.isNotEmpty) 'agent_type': agentType,
+      if (task != null && task.isNotEmpty) 'task': task,
+      'step_index': usage.stepIndex,
+      if (usage.time != null && usage.time!.isNotEmpty) 'at': usage.time,
+      'model': model,
+      'input_tokens': usage.inputTokens,
+      'cache_read_tokens': usage.cacheReadTokens,
+      'cache_write_tokens': usage.cacheWriteTokens,
+      'output_tokens': usage.outputTokens,
+      'reasoning_tokens': usage.reasoningTokens,
+    });
   }
 
   /// Short-TTL process-wide cache of [ForeignBrief] so switching conversations
@@ -2789,13 +2933,9 @@ class AgyTransportCore {
     if (call.edits && _isBrainArtifact(call)) return true;
     if (call.edits && _isAutoMemory(call)) return true;
     if (options.approvesAll) return true;
-    if (_mode == 'plan') {
-      if (call.mutatesFiles) return false;
-    } else {
-      if (_mode == 'bypassPermissions') return true;
-      if (call.edits && (_mode == 'acceptEdits' || _mode == 'auto')) {
-        return true;
-      }
+    if (_mode == 'bypassPermissions') return true;
+    if (call.edits && (_mode == 'acceptEdits' || _mode == 'auto')) {
+      return true;
     }
     if (call.acp.kind case 'read' || 'search' || 'fetch' || 'think') {
       return true;
@@ -2831,6 +2971,12 @@ class AgyTransportCore {
       ],
     });
     if (answer == null || answer['behavior'] != 'allow') {
+      _emit({
+        'type': 'system',
+        'subtype': 'permission_denied',
+        'tool_use_id': call.claudeId,
+        'tool_name': call.name,
+      });
       if (call.edits && !_isBrainArtifact(call)) {
         await _hook('PermissionDenied', call);
       }
@@ -2841,7 +2987,15 @@ class AgyTransportCore {
       switch (raw['type']) {
         case 'setMode':
           if (raw['mode'] case final String mode) {
+            final changed = mode != _mode;
             _setLocalMode(mode);
+            if (changed) {
+              _emit({
+                'type': 'system',
+                'subtype': 'status',
+                'permissionMode': _mode,
+              });
+            }
             unawaited(_applyAcpMode());
           }
         case 'addRules' || 'replaceRules' when raw['behavior'] == 'allow':
@@ -4070,9 +4224,6 @@ class _Call {
 
   /// Whether it changes a file.
   bool get edits => acp.kind == 'edit' || name == 'Edit' || name == 'Write';
-
-  /// Whether it edits, deletes, or moves a file.
-  bool get mutatesFiles => edits || acp.kind == 'delete' || acp.kind == 'move';
 }
 
 class _MainTranscriptEntry {
@@ -4433,6 +4584,7 @@ class _BgCommandTask {
     required this.description,
     this.agyTaskId,
     this.outputFile,
+    this.isDaemon = false,
   });
 
   final String taskId;
@@ -4440,6 +4592,7 @@ class _BgCommandTask {
   final String description;
   String? agyTaskId;
   String? outputFile;
+  final bool isDaemon;
 }
 
 class _SubagentTaskState {
@@ -4447,11 +4600,15 @@ class _SubagentTaskState {
     required this.toolUseId,
     required this.convId,
     required this.description,
+    this.agentType,
+    this.task,
   });
 
   final String toolUseId;
   final String convId;
   final String description;
+  final String? agentType;
+  final String? task;
   int toolUses = 0;
   int tokens = 0;
   String? lastReply;
@@ -4579,6 +4736,7 @@ class _SubagentTranscriptWatch {
     required this.isolateThresholdBytes,
     required this.onSteps,
     required this.onDone,
+    this.onUsage,
     this.onIsolateOffload,
     this.onBytesRead,
   });
@@ -4590,8 +4748,14 @@ class _SubagentTranscriptWatch {
   final int idlePollsToStop;
   final int missingPollsToStop;
   final int isolateThresholdBytes;
-  final void Function(List<SwarmWorkerStep> steps, bool isWorking) onSteps;
+  final void Function(
+    List<SwarmWorkerStep> steps,
+    int totalTokens,
+    bool isWorking,
+  )
+  onSteps;
   final void Function(bool forcedStopped) onDone;
+  final void Function(List<WorkerUsageEntry> entries)? onUsage;
   final void Function()? onIsolateOffload;
   final void Function(int bytes)? onBytesRead;
 
@@ -4599,6 +4763,8 @@ class _SubagentTranscriptWatch {
   DateTime? _lastMtime;
   int? _lastSize;
   _SubagentTranscriptState _state = _SubagentTranscriptState();
+  int _reportedUsageCount = 0;
+  final Set<int> _reportedSteps = {};
   bool _inFlight = false;
   bool _pendingPoll = false;
   bool _working = true;
@@ -4713,6 +4879,8 @@ class _SubagentTranscriptWatch {
       onBytesRead?.call(res.bytesRead);
     }
 
+    _flushUsage();
+
     final summary = res.summary;
     if (!summary.hasTranscript || summary.steps.isEmpty) {
       _missingPolls++;
@@ -4723,7 +4891,35 @@ class _SubagentTranscriptWatch {
     }
     _missingPolls = 0;
     _working = !_forcedStopped && summary.isWorking;
-    onSteps(summary.steps, _working);
+    onSteps(summary.steps, summary.totalTokens, _working);
+  }
+
+  void _flushUsage() {
+    final callback = onUsage;
+    if (callback == null || _disposed) return;
+    final committed = _state.accumulator.usageEntries;
+    if (_reportedUsageCount > committed.length) {
+      _reportedUsageCount = 0;
+    }
+    final pending = <WorkerUsageEntry>[
+      for (var i = _reportedUsageCount; i < committed.length; i++) committed[i],
+    ];
+    _reportedUsageCount = committed.length;
+    final trailing = _state.trailingLine;
+    if (trailing != null && trailing.trim().isNotEmpty) {
+      final probe = WorkerTranscriptAccumulator()..addLine(trailing);
+      if (probe.usageEntries.isNotEmpty) {
+        pending.addAll(probe.usageEntries);
+      }
+    }
+    if (pending.isEmpty) return;
+    final fresh = <WorkerUsageEntry>[
+      for (final entry in pending)
+        if (_reportedSteps.add(entry.stepIndex)) entry,
+    ];
+    if (fresh.isNotEmpty) {
+      callback(fresh);
+    }
   }
 
   void _finish() {

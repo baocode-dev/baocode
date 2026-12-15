@@ -1,12 +1,10 @@
-// A markdown file's front matter, as its properties: a key and its value
-// a row, a list's items as tags. A value on a line of its own is edited in
-// its field, written back as YAML; the rest in the file's source.
+// A markdown file's front matter, rendered as a clean document header preview
+// (lead description + understated inline metadata) rather than a boxed form.
 
 import 'package:flutter/widgets.dart';
 
 import '../../theme/app_theme.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
-import '../ide_input.dart';
 
 /// One of front matter's keys: its text, or its list's items; [inline]
 /// when its text is on its own line, quoted or not (to be edited there).
@@ -137,169 +135,148 @@ String _unquoted(String value) {
   return value;
 }
 
-/// Front matter's [properties] ([parseFrontMatterProperties]), a rule
-/// under them: each value on its own line in a field, [onChanged] told it
-/// when its field is left (or Enter pressed); shown, not edited, without.
+/// Front matter rendered as a clean document header: a lead paragraph for
+/// `description`/`summary`, understated inline metadata for remaining fields,
+/// and a hairline divider below. Clicking reveals raw YAML when [onTap] is set.
 class MarkdownFrontMatter extends StatelessWidget {
   const MarkdownFrontMatter({
     super.key,
     required this.properties,
-    this.onChanged,
+    this.omitTitle,
+    this.onTap,
   });
 
   final List<FrontMatterProperty> properties;
-  final void Function(String key, String value)? onChanged;
+
+  /// Optional page header title already shown above the document: a matching
+  /// `name` or `title` property is omitted to avoid repeating it.
+  final String? omitTitle;
+
+  /// Invoked when the user clicks the header to edit raw front matter YAML.
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
+    final normalizedOmit = omitTitle?.trim().toLowerCase();
+    String? lead;
+    final meta = <FrontMatterProperty>[];
+
+    for (final prop in properties) {
+      final keyLower = prop.key.trim().toLowerCase();
+      final text = prop.text?.trim() ?? '';
+      if ((keyLower == 'name' || keyLower == 'title') &&
+          prop.items.isEmpty &&
+          normalizedOmit != null &&
+          normalizedOmit.isNotEmpty &&
+          text.toLowerCase() == normalizedOmit) {
+        continue;
+      }
+      if ((keyLower == 'description' || keyLower == 'summary') &&
+          prop.items.isEmpty &&
+          lead == null &&
+          text.isNotEmpty) {
+        lead = text;
+        continue;
+      }
+      if (text.isEmpty && prop.items.isEmpty) continue;
+      meta.add(prop);
+    }
+
+    if (lead == null && meta.isEmpty) return const SizedBox.shrink();
+
     final separator = themeColors['textSeparator.foreground'];
     final seen = <String, int>{};
-    return Container(
-      padding: const EdgeInsets.only(bottom: 12),
+    Widget content = Container(
+      padding: const EdgeInsets.only(bottom: 14),
       decoration: BoxDecoration(
         border: Border(
           bottom: BorderSide(
-            color: separator.withValues(alpha: separator.a * 0.33),
+            color: separator.withValues(alpha: separator.a * 0.25),
           ),
         ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (final property in properties)
-            _Row(
-              key: ValueKey((
-                property.key,
-                seen[property.key] = (seen[property.key] ?? 0) + 1,
-              )),
-              property: property,
-              onChanged: property.inline ? onChanged : null,
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _Row extends StatefulWidget {
-  const _Row({super.key, required this.property, this.onChanged});
-
-  final FrontMatterProperty property;
-  final void Function(String key, String value)? onChanged;
-
-  @override
-  State<_Row> createState() => _RowState();
-}
-
-class _RowState extends State<_Row> {
-  late final TextEditingController _text = TextEditingController(
-    text: widget.property.text ?? '',
-  );
-  final FocusNode _focus = FocusNode(debugLabel: 'front matter value');
-
-  FrontMatterProperty get _property => widget.property;
-
-  @override
-  void initState() {
-    super.initState();
-    _focus.addListener(() {
-      if (!_focus.hasFocus) _commit();
-    });
-  }
-
-  @override
-  void didUpdateWidget(_Row oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    // Changed in its source meanwhile.
-    final text = _property.text ?? '';
-    if (!_focus.hasFocus && text != _text.text) _text.text = text;
-  }
-
-  @override
-  void dispose() {
-    _text.dispose();
-    _focus.dispose();
-    super.dispose();
-  }
-
-  void _commit() {
-    final value = _text.text.trim();
-    if (value != (_property.text ?? '')) {
-      widget.onChanged?.call(_property.key, value);
-    }
-  }
-
-  /// A line break typed: the value is one line, so it is done.
-  void _changed(String text) {
-    if (!text.contains('\n')) return;
-    _text.text = text.replaceAll(RegExp(r'\s*\n\s*'), ' ');
-    _focus.unfocus();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final property = _property;
-    final value = TextStyle(
-      color: AppColors.textPrimary,
-      fontSize: 13,
-      height: 1.5,
-    );
-    final editable = widget.onChanged != null;
-    return Padding(
-      padding: EdgeInsets.symmetric(vertical: editable ? 4 : 3),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 128,
-            child: Padding(
-              // On its field's first line.
-              padding: EdgeInsets.only(top: editable ? 4 : 1, right: 12),
-              child: Text(
-                property.key,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: AppColors.textFaint,
-                  fontSize: 12.5,
-                  height: 1.5,
-                ),
+          if (lead != null)
+            Text(
+              lead,
+              style: TextStyle(
+                color: AppColors.textMuted,
+                fontSize: 13.5,
+                height: 1.65,
               ),
             ),
-          ),
-          Expanded(
-            child: property.items.isNotEmpty
-                ? Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    children: [for (final item in property.items) _Tag(item)],
-                  )
-                : editable
-                ? IdeInputBox(
-                    controller: _text,
-                    focusNode: _focus,
-                    // Long ones wrap (a skill's description), one line all
-                    // the same.
-                    maxLines: 8,
-                    lineHeight: 20,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    onChanged: _changed,
-                    onSubmitted: (_) => _focus.unfocus(),
-                  )
-                : Text(
-                    property.text?.isEmpty ?? true ? '—' : property.text!,
-                    style: property.text?.isEmpty ?? true
-                        ? value.copyWith(color: AppColors.textFaint)
-                        : value,
+          if (meta.isNotEmpty) ...[
+            if (lead != null) const SizedBox(height: 10),
+            Wrap(
+              spacing: 14,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                for (final prop in meta)
+                  _MetaEntry(
+                    key: ValueKey((
+                      prop.key,
+                      seen[prop.key] = (seen[prop.key] ?? 0) + 1,
+                    )),
+                    property: prop,
                   ),
-          ),
+              ],
+            ),
+          ],
         ],
       ),
     );
+
+    if (onTap case final tap?) {
+      content = MouseRegion(
+        cursor: SystemMouseCursors.text,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: tap,
+          child: content,
+        ),
+      );
+    }
+    return content;
   }
+}
+
+class _MetaEntry extends StatelessWidget {
+  const _MetaEntry({super.key, required this.property});
+
+  final FrontMatterProperty property;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.center,
+    children: [
+      Text(
+        property.key,
+        style: TextStyle(color: AppColors.textFaint, fontSize: 12, height: 1.4),
+      ),
+      const SizedBox(width: 6),
+      if (property.items.isNotEmpty)
+        Wrap(
+          spacing: 5,
+          runSpacing: 4,
+          children: [for (final item in property.items) _Tag(item)],
+        )
+      else
+        Flexible(
+          child: Text(
+            property.text ?? '',
+            style: TextStyle(
+              color: AppColors.textMuted,
+              fontSize: 12.5,
+              height: 1.4,
+            ),
+          ),
+        ),
+    ],
+  );
 }
 
 /// A list's item.
@@ -317,8 +294,8 @@ class _Tag extends StatelessWidget {
     ),
     child: Text(
       text,
-      style: AppFonts.uiCodeStyle(12)
-          .copyWith(color: AppColors.textMuted, height: 1.6),
+      style: AppFonts.uiCodeStyle(11.5)
+          .copyWith(color: AppColors.textMuted, height: 1.5),
     ),
   );
 }

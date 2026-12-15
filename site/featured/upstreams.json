@@ -91,6 +91,19 @@
       "hosts": [
         "api.subapis.com"
       ]
+    },
+    {
+      "id": "bbchat",
+      "name": "Bbchat api",
+      "url": "https://bbchat.vip",
+      "logo": "bbchat.png",
+      "description": {
+        "en": "Claude, GPT, Grok and CN models — one-stop easy access",
+        "zh": "Claude、GPT、Grok、国产模型，一站式轻松接入"
+      },
+      "hosts": [
+        "bbchat.vip"
+      ]
     }
   ]
 }

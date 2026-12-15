@@ -500,12 +500,16 @@ class RemoteServer {
     handlers[RemoteProtocol.claudeDelete] = (params, _) async {
       final id = paramsOf(params)['id'] as String;
       if (RegExp(r'^[0-9a-zA-Z][0-9a-zA-Z_-]*$').hasMatch(id)) {
-        final configDir = await ClaudeEnvironment.configDir();
-        await AgyTransportCore.forget(
-          id,
-          configDir,
-          runtime: _agy.defaultRuntime,
-        );
+        try {
+          final configDir = await ClaudeEnvironment.configDir();
+          await AgyTransportCore.forget(
+            id,
+            configDir,
+            runtime: _agy.defaultRuntime,
+          );
+        } on Object {
+          // The conversation goes all the same.
+        }
       }
       await _sessions.delete(id);
       return null;

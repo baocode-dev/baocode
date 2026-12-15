@@ -88,6 +88,7 @@ class ScreenHostService extends ChangeNotifier {
   bool _virtualDisplayBusy = false;
   String? _virtualDisplayError;
   bool _virtualDisplayOwned = false;
+  bool _virtualDisplayActivating = false;
   Timer? _virtualDisplayDisableTimer;
   final Map<int, ({int width, int height})> _savedResolutions = {};
   bool _disposed = false;
@@ -206,6 +207,27 @@ class ScreenHostService extends ChangeNotifier {
     _virtualDisplayStatus = next;
     if (changed) _notify();
     return next;
+  }
+
+  /// Refreshes virtual display status at startup and disables an orphaned
+  /// BaoCode-managed virtual monitor left enabled after a reboot or unclean
+  /// shutdown when no remote session is active.
+  Future<VirtualDisplayStatus> reconcileVirtualDisplayOnStartup() async {
+    final status = await refreshVirtualDisplayStatus();
+    if (_disposed ||
+        !_autoVirtualDisplay ||
+        _activeSession != null ||
+        _virtualDisplayOwned ||
+        _virtualDisplayActivating ||
+        !status.readyForAutoToggle ||
+        !status.enabled) {
+      return status;
+    }
+    final host = _ensureHost();
+    if (host == null) return status;
+    final res = await host.setVirtualDisplayEnabled(false);
+    if (_disposed || !res.ok) return status;
+    return refreshVirtualDisplayStatus();
   }
 
   /// Downloads (with SHA-256 verification) and installs the signed Windows
@@ -568,20 +590,25 @@ class ScreenHostService extends ChangeNotifier {
     var displays = await host.listDisplays();
     var activatedVddThisCall = false;
     if (displays.isEmpty && _autoVirtualDisplay) {
-      final vdd = await refreshVirtualDisplayStatus();
-      if (vdd.readyForAutoToggle) {
-        final enableRes = await host.setVirtualDisplayEnabled(true);
-        if (enableRes.ok) {
-          _virtualDisplayOwned = true;
-          activatedVddThisCall = true;
-          displays = await _waitForDisplays(host);
-          if (displays.isEmpty) {
-            await _disableOwnedVirtualDisplayNow(host);
-            activatedVddThisCall = false;
-          } else {
-            unawaited(refreshVirtualDisplayStatus());
+      _virtualDisplayActivating = true;
+      try {
+        final vdd = await refreshVirtualDisplayStatus();
+        if (vdd.readyForAutoToggle) {
+          final enableRes = await host.setVirtualDisplayEnabled(true);
+          if (enableRes.ok) {
+            _virtualDisplayOwned = true;
+            activatedVddThisCall = true;
+            displays = await _waitForDisplays(host);
+            if (displays.isEmpty) {
+              await _disableOwnedVirtualDisplayNow(host);
+              activatedVddThisCall = false;
+            } else {
+              unawaited(refreshVirtualDisplayStatus());
+            }
           }
         }
+      } finally {
+        _virtualDisplayActivating = false;
       }
     }
     if (displays.isEmpty) {

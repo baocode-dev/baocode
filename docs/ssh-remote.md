@@ -395,8 +395,8 @@ Haiku 起标题和提交信息**不会**触发自动安装：内核是“自动�
 ## 8. 协议
 
 - **传输**：ssh 的 stdin/stdout（桥接到会话守护进程），外面一层可续传通道（`ResumableChannel`，`resumable_channel.dart`），里面一行一条 JSON-RPC 2.0 消息（`RpcPeer`）。通道的每一行：`H<n>` 握手（我已收到你 n 条），`:<消息>` 一条消息，`A<n>` 确认兼心跳。一条连接开始时两边先互发 `H`，再补发对方没收到的；`A` 每 5 秒（`--heartbeat`）和每收到 64 条发一次，确认过的消息才从缓存里删掉。没连着时缓存超过 128MB，会话结束（`overflow`）。stderr 只用于日志。不带 `--session` 直接运行时，服务端还是旧的方式：stdin/stdout 直接是 JSON-RPC，连接断了就结束。
-- **版本**：`RemoteProtocol.version`（目前是 1），握手时检查。因为每个应用构建在远端都有自己的服务端目录，正常情况下版本不会对不上。
-- **异常跨端传递**：服务端抛出的异常转成带 `data.type` 的错误（`RpcError.from`），应用侧再还原成同一种异常（`toException`）。例如 `IdeFileNotFoundException`、`IdeGitException`、`ClaudeUnavailable`、`ClaudeNotInstalled`、`ClaudeDownloadFailed`、`LspInstallException`。其他异常变成 `RemoteException`，只保留消息文本。
+- **版本**：`RemoteProtocol.version`（目前是 14），握手时检查。因为每个应用构建在远端都有自己的服务端目录，正常情况下版本不会对不上。
+- **异常跨端传递**：服务端抛出的异常转成带 `data.type` 的错误（`RpcError.from`），应用侧再还原成同一种异常（`toException`）。例如 `IdeFileNotFoundException`、`IdeGitException`、`IdeGitUnavailableException`（携带 `notInstalled`）、`ClaudeUnavailable`、`ClaudeNotInstalled`、`ClaudeDownloadFailed`、`LspInstallException`。其他异常变成 `RemoteException`，只保留消息文本。
 - **流**（监听、搜索、安装进度）：请求返回流 id，数据用 `stream/data` 通知发送，结束是 `stream/done` 或 `stream/error`，应用可以用 `stream/cancel` 提前结束。
 - **进程**（Claude、语言服务器、命令）：`process/start` 返回 id 和 pid，输出用 `process/output`，退出用 `process/exit`。会话失效时（不是一次断线），应用这边所有进程按退出码 `-1`（`RemoteProcess.lostExitCode`）处理。
 - **字节**：用 base64 放在 JSON 里（`encodeBytes` / `decodeBytes`）。

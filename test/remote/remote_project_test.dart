@@ -832,6 +832,27 @@ printf '%s\n' "$line"
         ).existsSync(),
         isFalse,
       );
+
+      // Deleting a remote session that was never returned by sessionsIn
+      // (e.g. created during the current run) still deletes it on the host.
+      writeRemoteSession(
+        root.replaceAll('/', '-'),
+        'created-this-run',
+        root,
+        'Fresh remote session',
+        '2026-10-05T10:00:00Z',
+      );
+      final freshFile = File(
+        p.join(
+          config.path,
+          'projects',
+          root.replaceAll('/', '-'),
+          'created-this-run.jsonl',
+        ),
+      );
+      expect(freshFile.existsSync(), isTrue);
+      await catalog.deleteIn('created-this-run', viaPhysical);
+      expect(freshFile.existsSync(), isFalse);
     });
 
     test('a build named by BAOCODE_CLAUDE_PATH that is not there: says '

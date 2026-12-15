@@ -27,6 +27,7 @@ import '../stash/stash_actions.dart';
 import '../stash/stash_store.dart';
 import '../swarm/swarm_model.dart' show SwarmMemberRole;
 import '../theme/app_theme.dart';
+import '../theme/thickness_border.dart';
 import '../theme/codicons.dart';
 import '../theme/theme_optical_widgets.dart';
 import '../theme/theme_surface_style.dart';
@@ -57,6 +58,7 @@ import 'panels/health_banner.dart';
 import 'panels/interaction_panel.dart';
 import 'panels/limit_reset_panel.dart';
 import 'panels/context_usage_panel.dart';
+import 'panels/mcp_servers_panel.dart';
 import 'panels/goal_panel.dart';
 import 'panels/queue_panel.dart';
 import 'panels/todo_panel.dart';
@@ -85,6 +87,7 @@ class ChatScreen extends StatefulWidget {
     this.title = 'Optimize virtual list scrolling',
     this.session,
     this.leading,
+    this.titleBarCenter,
     this.trailing,
     this.cardLeading,
     this.cardTrailing,
@@ -133,6 +136,10 @@ class ChatScreen extends StatefulWidget {
 
   /// Before the title, e.g. a button to show the sidebar.
   final Widget? leading;
+
+  /// Centred in the window title bar when the conversation's own title lives
+  /// inside its card (e.g. the Go Back/Forward + Search command center).
+  final Widget? titleBarCenter;
 
   /// At the right of the title bar, e.g. a button to open the project.
   final Widget? trailing;
@@ -357,6 +364,7 @@ class _ChatScreenState extends State<ChatScreen>
   List<String> _pickedReplies = const [];
   final GlobalKey _historyKey = GlobalKey();
   bool _contextPanelOpen = false;
+  bool _mcpPanelOpen = false;
   bool _renaming = false;
 
   /// Nothing was sent yet: the composer is in the middle, under [start].
@@ -564,9 +572,43 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   void _toggleContextPanel() {
-    setState(() => _contextPanelOpen = !_contextPanelOpen);
+    setState(() {
+      _contextPanelOpen = !_contextPanelOpen;
+      if (_contextPanelOpen) _mcpPanelOpen = false;
+    });
     if (_contextPanelOpen) unawaited(_session.refreshUsage());
   }
+
+  void _toggleMcpPanel() {
+    if (_mcpPanelOpen) {
+      setState(() => _mcpPanelOpen = false);
+    } else {
+      _openMcpPanel();
+    }
+  }
+
+  void _openMcpPanel() {
+    setState(() {
+      _mcpPanelOpen = true;
+      _contextPanelOpen = false;
+    });
+    _session.refreshMcpServers();
+  }
+
+  /// Signs in to [server] in the browser, then reports where it stands.
+  Future<void> _signInMcpServer(McpServer server) async {
+    try {
+      final url = await _session.authenticateMcpServer(server);
+      if (url != null) await openExternal(url.toString());
+    } on Object {
+      // The panel's status says why; ask for it below.
+    } finally {
+      _session.refreshMcpServers();
+    }
+  }
+
+  /// Compacts the conversation: the CLI's `/compact`, sent as a message.
+  void _compact() => _session.send(const ComposerMessage(text: '/compact'));
 
   void _answer(InteractionAnswer answer) {
     _session.answer(answer);
@@ -726,18 +768,28 @@ class _ChatScreenState extends State<ChatScreen>
       [final one] => one,
       _ => Row(mainAxisSize: MainAxisSize.min, children: buttons),
     };
+    final centered = !title && widget.titleBarCenter != null;
     final bar = SizedBox(
       height: AppMetrics.titleBarHeight,
       child: CustomMultiChildLayout(
-        delegate: _TitleBarLayout(inset: inset, end: widget.titleBarEnd),
+        delegate: _TitleBarLayout(
+          inset: inset,
+          end: widget.titleBarEnd,
+          centerTitle: centered,
+        ),
         children: [
           if (widget.leading case final leading?)
             LayoutId(id: _TitleBarSlot.leading, child: leading),
           LayoutId(
             id: _TitleBarSlot.title,
             // The title at the bar's start, as the row macOS draws has it
-            // (Windows draws none of it: see window_header/).
-            child: title ? _buildTitle() : const SizedBox.shrink(),
+            // (Windows draws none of it: see window_header/). When the title
+            // lives on the card instead, show the centred command center if any.
+            child: title
+                ? _buildTitle()
+                : centered
+                ? TitleBarControls(child: widget.titleBarCenter!)
+                : const SizedBox.shrink(),
           ),
           if (trailing != null)
             LayoutId(
@@ -949,8 +1001,12 @@ class _ChatScreenState extends State<ChatScreen>
   /// The kernel's commands as suggestions, kept while its list is the same.
   List<Suggestion> _commandSuggestions() {
     final commands = _session.commands;
-    if (!identical(commands, _commandSource)) {
+    final mcpServers = _session.mcpServers;
+    final hasMcp = mcpServers != null && mcpServers.isNotEmpty;
+    if (!identical(commands, _commandSource) ||
+        !identical(mcpServers, _mcpSource)) {
       _commandSource = commands;
+      _mcpSource = mcpServers;
       final aside = widget.onSideQuestion != null;
       final fork = widget.onFork != null;
       _commands = [
@@ -971,9 +1027,19 @@ class _ChatScreenState extends State<ChatScreen>
             detail: context.l10n.forkCommandDetail,
             icon: Codicons.repoForked,
           ),
+        // The kernel's servers, and the way to sign in to one: `/mcp` in
+        // this run has no panel of its own (see [_interceptMcp]).
+        if (hasMcp)
+          Suggestion(
+            kind: SuggestionKind.command,
+            label: _mcpCommand,
+            detail: context.l10n.mcpServers,
+            icon: Codicons.server,
+          ),
         for (final command in commands)
           if ((!aside || command.name != _asideCommand) &&
-              (!fork || command.name != _forkCommand))
+              (!fork || command.name != _forkCommand) &&
+              (!hasMcp || command.name != _mcpCommand))
             Suggestion(
               kind: SuggestionKind.command,
               label: command.name,
@@ -1034,10 +1100,26 @@ class _ChatScreenState extends State<ChatScreen>
     return true;
   }
 
+  static const _mcpCommand = 'mcp';
+
+  /// Takes `/mcp` for the kernel's servers: true when it was, showing
+  /// their panel (and the way to sign in) rather than asking the agent,
+  /// which has no such command in this run.
+  bool _interceptMcp(ComposerMessage message) {
+    if (_session.mcpServers?.isNotEmpty != true) return false;
+    final text = message.text.trimLeft();
+    if (!text.startsWith(RegExp('^/$_mcpCommand(\\s|\$)'))) return false;
+    _openMcpPanel();
+    return true;
+  }
+
   bool _intercept(ComposerMessage message) =>
-      _interceptSideQuestion(message) || _interceptFork(message);
+      _interceptSideQuestion(message) ||
+      _interceptFork(message) ||
+      _interceptMcp(message);
 
   List<KernelCommand>? _commandSource;
+  List<McpServer>? _mcpSource;
   List<Suggestion> _commands = const [];
 
   /// [ChatScreen.commandFile]'s answers, asked once each while the
@@ -1850,8 +1932,22 @@ class _ChatScreenState extends State<ChatScreen>
               usage: usage,
               stats: _session.stats,
               onClose: _toggleContextPanel,
+              onCompact: _session.canSend ? _compact : null,
               onRefreshUsage: () =>
                   unawaited(_session.refreshUsage(force: true)),
+            ),
+            _ => null,
+          },
+        ),
+        _PanelSlot(
+          child: switch ((_session.mcpServers, _mcpPanelOpen)) {
+            (final servers?, true) => McpServersPanel(
+              servers: servers,
+              onClose: _toggleMcpPanel,
+              onRefresh: _session.refreshMcpServers,
+              onSetEnabled: _session.setMcpServerEnabled,
+              onReconnect: _session.reconnectMcpServer,
+              onSignIn: (server) => unawaited(_signInMcpServer(server)),
             ),
             _ => null,
           },
@@ -1884,9 +1980,7 @@ class _ChatScreenState extends State<ChatScreen>
           },
           contextPanelOpen: _contextPanelOpen,
           onToggleContextPanel: _meterInFoot ? null : _toggleContextPanel,
-          onIntercept: widget.onSideQuestion == null && widget.onFork == null
-              ? null
-              : _intercept,
+          onIntercept: _intercept,
         ),
         // On a card, it is under the card (see [_buildScaffold]); a pane's
         // on it, here, in the row under the card's.
@@ -1924,12 +2018,20 @@ double _columnWidth(double width, double maxWidth, {required bool minimap}) =>
 /// column; the buttons ([_TitleBarSlot.trailing]) at the bar's right end,
 /// the window's as the IDE's title bar has them, not the column's.
 class _TitleBarLayout extends MultiChildLayoutDelegate {
-  _TitleBarLayout({required this.inset, required this.end});
+  _TitleBarLayout({
+    required this.inset,
+    required this.end,
+    this.centerTitle = false,
+  });
 
   final double inset;
 
   /// From the right side to the buttons.
   final double end;
+
+  /// Centres [_TitleBarSlot.title] across the full bar width while keeping
+  /// clear of the leading and trailing controls when space gets tight.
+  final bool centerTitle;
 
   /// Between the leading and the title.
   static const _gap = 6.0;
@@ -1964,6 +2066,19 @@ class _TitleBarLayout extends MultiChildLayoutDelegate {
       end += trailing.width + _gap;
     }
     final width = math.max(0.0, size.width - start - end);
+    if (centerTitle) {
+      final center = layoutChild(
+        _TitleBarSlot.title,
+        BoxConstraints(maxWidth: width, maxHeight: size.height),
+      );
+      final maxLeft = math.max(start, size.width - end - center.width);
+      final left = ((size.width - center.width) / 2).clamp(start, maxLeft);
+      positionChild(
+        _TitleBarSlot.title,
+        Offset(left, (size.height - center.height) / 2),
+      );
+      return;
+    }
     layoutChild(
       _TitleBarSlot.title,
       BoxConstraints.tightFor(width: width, height: size.height),
@@ -1973,7 +2088,9 @@ class _TitleBarLayout extends MultiChildLayoutDelegate {
 
   @override
   bool shouldRelayout(_TitleBarLayout oldDelegate) =>
-      oldDelegate.inset != inset || oldDelegate.end != end;
+      oldDelegate.inset != inset ||
+      oldDelegate.end != end ||
+      oldDelegate.centerTitle != centerTitle;
 }
 
 /// [child] across the conversation's column (see [_columnWidth]), level
@@ -2464,15 +2581,20 @@ class _SwarmWorkerComposerState extends State<SwarmWorkerComposer> {
     );
     final hintStyle = baseStyle.copyWith(color: AppColors.textFaint);
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       onTap: widget.canSend ? _focus.requestFocus : null,
-      child: Container(
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
         margin: const EdgeInsets.only(top: 6),
-        decoration: BoxDecoration(
+        decoration: ThicknessBorderDecoration.fromSurface(
           color: AppColors.bubbleFill,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppColors.bubbleBorder(focused: _focused)),
+          borderRadius: 12,
+          isDark: isDark,
+          emphasized: _focused,
+          tint: _focused ? AppColors.accent : null,
+          tintStrength: 0.18,
         ),
         padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
         child: Row(

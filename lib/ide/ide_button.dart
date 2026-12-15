@@ -17,6 +17,7 @@ import '../theme/theme_optical_widgets.dart';
 import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_hover.dart';
+import 'ide_modal.dart' show IdeModal;
 import 'ide_spinning.dart';
 
 /// The color theme's `button.*` colors.
@@ -55,14 +56,14 @@ class IdeButton extends StatefulWidget {
     this.counts = const [],
     this.secondary = false,
     this.expand = false,
-    this.padding = const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    this.padding,
     this.onDropdown,
     this.dropdownTooltip,
-    this.radius = 4,
+    this.radius,
   });
 
-  /// Its corners: [Islands.controlRadius]'s on a card.
-  final double radius;
+  /// Its corners: defaults to `6` inside an [IdeModal] footer, else `4`.
+  final double? radius;
 
   /// A split button's arrow after [label] (as `.monaco-button-dropdown`),
   /// which opens a menu by the button's rect (global); it works while the
@@ -87,8 +88,9 @@ class IdeButton extends StatefulWidget {
   final List<(int, IconData)> counts;
   final bool secondary;
 
-  /// Less in a bar lower than a button, e.g. a title bar.
-  final EdgeInsets padding;
+  /// Less in a bar lower than a button, e.g. a title bar. Defaults to
+  /// [IdeModal.buttonPadding] inside an [IdeModal] footer, else `8×4`.
+  final EdgeInsets? padding;
 
   /// As wide as it may be (`width: 100%`), else as its label.
   final bool expand;
@@ -162,6 +164,11 @@ class _IdeButtonState extends State<IdeButton> {
         : (_hover && (enabled || dropdown != null)
               ? IdeButtonColors.hoverBackground
               : IdeButtonColors.background);
+    final radius = widget.radius ?? IdeModal.footerButtonRadiusOf(context) ?? 4;
+    final padding =
+        widget.padding ??
+        IdeModal.footerButtonPaddingOf(context) ??
+        const EdgeInsets.symmetric(horizontal: 8, vertical: 4);
     final decoration = BoxDecoration(
       color: background,
       border: Border.all(
@@ -169,9 +176,9 @@ class _IdeButtonState extends State<IdeButton> {
             ? IdeButtonColors.secondaryBorder
             : IdeButtonColors.border,
       ),
-      borderRadius: BorderRadius.circular(widget.radius),
+      borderRadius: BorderRadius.circular(radius),
     );
-    if (dropdown != null) return _split(label, foreground, decoration);
+    if (dropdown != null) return _split(label, foreground, decoration, padding);
     return Semantics(
       button: true,
       enabled: enabled,
@@ -194,8 +201,8 @@ class _IdeButtonState extends State<IdeButton> {
                   : OpticalControlTier.primary,
               hovered: _hover,
               enabled: enabled,
-              borderRadius: BorderRadius.circular(widget.radius),
-              padding: widget.padding,
+              borderRadius: BorderRadius.circular(radius),
+              padding: padding,
               alignment: widget.expand ? Alignment.center : null,
               fallbackDecoration: decoration,
               child: label,
@@ -207,9 +214,13 @@ class _IdeButtonState extends State<IdeButton> {
   }
 
   /// [label] and the arrow beside it, a line between.
-  Widget _split(Widget label, Color foreground, BoxDecoration decoration) {
+  Widget _split(
+    Widget label,
+    Color foreground,
+    BoxDecoration decoration,
+    EdgeInsets padding,
+  ) {
     final enabled = widget.onPressed != null;
-    final padding = widget.padding;
     final arrow = GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () {
@@ -230,7 +241,8 @@ class _IdeButtonState extends State<IdeButton> {
             ? OpticalControlTier.glass
             : OpticalControlTier.primary,
         hovered: _hover,
-        borderRadius: BorderRadius.circular(widget.radius),
+        borderRadius:
+            decoration.borderRadius as BorderRadius? ?? BorderRadius.zero,
         fallbackDecoration: decoration,
         child: Row(
           mainAxisSize: widget.expand ? MainAxisSize.max : MainAxisSize.min,

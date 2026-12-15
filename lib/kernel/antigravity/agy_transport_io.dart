@@ -42,6 +42,13 @@ class AgyTransport implements ClaudeCodeTransport {
       acp.AgyTransportCore.stallAfter = value;
 
   @visibleForTesting
+  static Duration get backgroundStallAfter =>
+      acp.AgyTransportCore.backgroundStallAfter;
+  @visibleForTesting
+  static set backgroundStallAfter(Duration value) =>
+      acp.AgyTransportCore.backgroundStallAfter = value;
+
+  @visibleForTesting
   static Duration get checkEvery => acp.AgyTransportCore.checkEvery;
   @visibleForTesting
   static set checkEvery(Duration value) =>

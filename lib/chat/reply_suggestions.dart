@@ -102,51 +102,17 @@ abstract final class ReplySuggestions {
       : '$text\n${suggestions.map((said) => '[$buttonTag:$said]').join(' ')}';
 
   static const _open = '<$tag>';
+  static const _close = '</$tag>';
   static const _buttonPrefix = '[$buttonTag';
   static const _buttonOpen = '[$buttonTag:';
-
-  /// What one says: a `[next-button:…]` token (also tolerating a full-width
-  /// colon), or a legacy `<reply_suggestion>…</reply_suggestion>` tag.
-  static final _whole = RegExp(
-    '\\[$buttonTag[:：]([^\\]\\r\\n]*)\\]|<$tag>([^<]*)</$tag>',
-  );
-
-  /// Before each, a list's marker some models put there.
-  static const _marker = r'(?:(?:[-*•]|\d+[.)])[ \t]*)?';
-
-  static const _completeButton = '(?<!`)\\[$buttonTag[:：][^\\]\\r\\n]*\\]';
-  static const _completeXml = '<$tag>[^<]*</$tag>';
-  static const _complete = '(?:$_completeButton|$_completeXml)';
-
-  /// A standalone line consisting only of one or more `[next-button:…]` tokens
-  /// (with optional list markers and horizontal whitespace).
-  static final _standaloneButtonLine = RegExp(
-    '^[ \\t]*$_marker$_completeButton'
-    '(?:[ \\t\\u00A0\\u3000]*$_marker$_completeButton)*'
-    '[ \\t\\u00A0\\u3000]*\$',
-  );
 
   /// Opening or closing CommonMark fenced code block line.
   static final _codeFence = RegExp(r'^[ \t]{0,3}(`{3,}|~{3,})(.*)$');
 
-  /// Whole ones (button or legacy XML); then perhaps one under way, its end
-  /// not yet whole (not one in code, e.g. `` `[next-button:…]` `` or
-  /// `` `<tag>` ``); or the start of its marker/tag.
-  static final _tail = RegExp(
-    '(?:\\s*$_marker$_complete)*'
-    '(?:'
-    '\\s*$_marker(?<!`)\\[$buttonTag[:：][^\\]\\r\\n]*'
-    '|\\s*(?<=^|\\s)$_marker(\\[[a-z-]*)'
-    '|\\s*$_marker<$tag>(?:[^<`][^<]*)?(?:</?[a-z_]*)?'
-    '|\\s*(<[a-z_]*)'
-    '|\\s*'
-    ')\$',
-  );
-
   static const _cacheLimit = 256;
 
   /// Bounded identity-keyed LRU cache for parsed `(stripped, suggestions)`
-  /// results. Avoids repeating regex scans across frequent rebuilds when
+  /// results. Avoids repeating scans across frequent rebuilds when
   /// [AssistantTextItem.text] and [AssistantTextItem.suggestions] read the
   /// same `raw` string instance.
   static final Map<String, ({String stripped, List<String> suggestions})>
@@ -159,16 +125,14 @@ abstract final class ReplySuggestions {
       return cached;
     }
 
-    var tailAt = _tailAt(text);
-    if (tailAt != null &&
+    var tail = _parseTail(text);
+    if (tail != null &&
         _hasCodeFence(text) &&
-        _isInsideCodeFence(text, _firstNonWhitespace(text, tailAt))) {
-      tailAt = null;
+        _isInsideCodeFence(text, _firstNonWhitespace(text, tail.at))) {
+      tail = null;
     }
-    final body = tailAt == null ? text : text.substring(0, tailAt);
-    final tailSuggestions = tailAt == null
-        ? const <String>[]
-        : _extractValid(text, tailAt);
+    final body = tail == null ? text : text.substring(0, tail.at);
+    final tailSuggestions = tail == null ? const <String>[] : tail.suggestions;
 
     final String stripped;
     final List<String> suggestions;
@@ -190,35 +154,42 @@ abstract final class ReplySuggestions {
     return result;
   }
 
-  static List<String> _extractValid(String text, [int start = 0]) {
-    final extracted = [
-      for (final match in _whole.allMatches(text, start))
-        for (final line in (match[1] ?? match[2]!).split('\n'))
-          if (line.trim() case final said
-              when said.isNotEmpty && said.length <= maxLength)
-            said,
-    ];
-    if (extracted.isEmpty) return const [];
-    return List<String>.unmodifiable(
-      extracted.length > max ? extracted.sublist(0, max) : extracted,
-    );
+  static void _appendValid(
+    List<String> out,
+    String raw, {
+    bool splitLines = false,
+  }) {
+    if (out.length >= max) return;
+    if (!splitLines) {
+      final said = raw.trim();
+      if (said.isNotEmpty && said.length <= maxLength) {
+        out.add(said);
+      }
+      return;
+    }
+    for (final line in raw.split('\n')) {
+      final said = line.trim();
+      if (said.isNotEmpty && said.length <= maxLength) {
+        out.add(said);
+        if (out.length == max) return;
+      }
+    }
   }
 
   static List<String> _extractFromLines(
-    List<({String content, String eol, _LineKind kind})> lines,
+    List<({String content, String eol, _LineKind kind, List<String>? buttons})>
+    lines,
     int start,
     int end,
   ) {
     final extracted = <String>[];
     for (var i = start; i <= end; i++) {
-      if (lines[i].kind != _LineKind.button) continue;
-      for (final match in _whole.allMatches(lines[i].content)) {
-        final said = (match[1] ?? match[2]!).trim();
-        if (said.isNotEmpty && said.length <= maxLength) {
-          extracted.add(said);
-          if (extracted.length == max) {
-            return List<String>.unmodifiable(extracted);
-          }
+      final buttons = lines[i].buttons;
+      if (buttons == null) continue;
+      for (final raw in buttons) {
+        _appendValid(extracted, raw);
+        if (extracted.length == max) {
+          return List<String>.unmodifiable(extracted);
         }
       }
     }
@@ -287,7 +258,10 @@ abstract final class ReplySuggestions {
   static ({String stripped, List<String> suggestions}) _stripMidButtons(
     String body,
   ) {
-    final lines = <({String content, String eol, _LineKind kind})>[];
+    final lines =
+        <
+          ({String content, String eol, _LineKind kind, List<String>? buttons})
+        >[];
     var pos = 0;
     int? fenceChar;
     var fenceLen = 0;
@@ -317,18 +291,19 @@ abstract final class ReplySuggestions {
       fenceLen = next.len;
 
       final _LineKind kind;
+      List<String>? buttons;
       if (inFence) {
         kind = _LineKind.prose;
       } else if (content.trim().isEmpty) {
         kind = _LineKind.blank;
       } else if (content.contains(_buttonPrefix) &&
-          _standaloneButtonLine.hasMatch(content)) {
+          (buttons = _parseStandaloneButtonLine(content)) != null) {
         kind = _LineKind.button;
         hasButtonLine = true;
       } else {
         kind = _LineKind.prose;
       }
-      lines.add((content: content, eol: eol, kind: kind));
+      lines.add((content: content, eol: eol, kind: kind, buttons: buttons));
     }
     if (!hasButtonLine) {
       return (stripped: body, suggestions: const []);
@@ -411,53 +386,262 @@ abstract final class ReplySuggestions {
     return (stripped: out.toString(), suggestions: lastSuggestions);
   }
 
-  /// Earliest character index in [text] where a valid suggestion tail could
-  /// begin (or null when no suggestion opener or partial opener exists).
-  static int? _scanStart(String text) {
+  /// Parses a single line consisting solely of one or more complete
+  /// `[next-button:…]` tokens (with optional list markers and horizontal
+  /// whitespace). Returns the raw button payloads, or null if the line
+  /// contains anything else.
+  static List<String>? _parseStandaloneButtonLine(String line) {
+    final len = line.length;
+    var i = 0;
+    while (i < len && _isHorizontalSpace(line.codeUnitAt(i))) {
+      i++;
+    }
+    final items = <String>[];
+    while (i < len) {
+      i = _skipListMarker(line, i);
+      final token = _scanButton(line, i);
+      if (token == null || !token.closed) return null;
+      items.add(line.substring(token.contentStart, token.contentEnd));
+      i = token.end;
+      while (i < len && _isHorizontalSpace(line.codeUnitAt(i))) {
+        i++;
+      }
+    }
+    return items.isEmpty ? null : items;
+  }
+
+  /// Scans a `[next-button:…]` (or full-width `：`) token starting at [start],
+  /// matching balanced nested `[…]` and ignoring brackets inside same-line
+  /// inline code spans (`` `…` ``). Returns null when [start] is preceded by a
+  /// backtick, does not begin a button token, or hits a newline before closing.
+  static ({int contentStart, int contentEnd, int end, bool closed})?
+  _scanButton(String text, int start) {
+    if (start > 0 && text.codeUnitAt(start - 1) == 0x60 /* ` */ ) return null;
+    if (!text.startsWith(_buttonPrefix, start)) return null;
+    final colonAt = start + _buttonPrefix.length;
+    if (colonAt >= text.length) return null;
+    final colon = text.codeUnitAt(colonAt);
+    if (colon != 0x3A /* : */ && colon != 0xFF1A /* ： */ ) return null;
+
+    final contentStart = colonAt + 1;
+    var i = contentStart;
+    var depth = 1;
     final len = text.length;
-    var anchor = len;
-
-    final lb = text.lastIndexOf('[');
-    if (lb >= 0) {
-      final firstButton = text.indexOf(_buttonPrefix);
-      if (firstButton >= 0) {
-        if (firstButton < anchor) anchor = firstButton;
-      } else if (_buttonOpen.startsWith(text.substring(lb))) {
-        if (lb < anchor) anchor = lb;
+    while (i < len) {
+      final cu = text.codeUnitAt(i);
+      if (cu == 0x0A /* \n */ || cu == 0x0D /* \r */ ) {
+        return null;
       }
-    }
-
-    final lt = text.lastIndexOf('<');
-    if (lt >= 0) {
-      final firstXml = text.indexOf(_open);
-      if (firstXml >= 0) {
-        if (firstXml < anchor) anchor = firstXml;
-      } else if (_open.startsWith(text.substring(lt))) {
-        if (lt < anchor) anchor = lt;
-      }
-    }
-
-    if (anchor == len) return null;
-
-    // Step left across any optional list marker (`- `, `* `, `• `, `1. `, `2) `)
-    // and leading whitespace so `_tail.firstMatch(text, start)` matches the
-    // exact same start index as scanning from 0 without walking the full body.
-    var i = anchor;
-    while (i > 0 && _isInlineSpace(text.codeUnitAt(i - 1))) {
-      i--;
-    }
-    if (i > 0) {
-      final prev = text.codeUnitAt(i - 1);
-      if (prev == 0x2D /* - */ ||
-          prev == 0x2A /* * */ ||
-          prev == 0x2022 /* • */ ) {
-        i--;
-      } else if (prev == 0x2E /* . */ || prev == 0x29 /* ) */ ) {
-        var j = i - 1;
-        while (j > 0 && _isAsciiDigit(text.codeUnitAt(j - 1))) {
-          j--;
+      if (cu == 0x60 /* ` */ ) {
+        final afterCode = _skipInlineCodeSpan(text, i);
+        if (afterCode != null) {
+          i = afterCode;
+          continue;
         }
-        if (j < i - 1) i = j;
+        // Unclosed backtick run: treat literally and advance past the run.
+        while (i < len && text.codeUnitAt(i) == 0x60) {
+          i++;
+        }
+        continue;
+      }
+      if (cu == 0x5B /* [ */ ) {
+        depth++;
+      } else if (cu == 0x5D /* ] */ ) {
+        depth--;
+        if (depth == 0) {
+          return (
+            contentStart: contentStart,
+            contentEnd: i,
+            end: i + 1,
+            closed: true,
+          );
+        }
+      }
+      i++;
+    }
+    return (
+      contentStart: contentStart,
+      contentEnd: len,
+      end: len,
+      closed: false,
+    );
+  }
+
+  /// If [start] opens an inline code span (one or more backticks) that closes
+  /// on the same line, returns the index immediately after its closing
+  /// backticks; otherwise null.
+  static int? _skipInlineCodeSpan(String text, int start) {
+    final len = text.length;
+    var ticks = 0;
+    while (start + ticks < len && text.codeUnitAt(start + ticks) == 0x60) {
+      ticks++;
+    }
+    var i = start + ticks;
+    while (i < len) {
+      final cu = text.codeUnitAt(i);
+      if (cu == 0x0A /* \n */ || cu == 0x0D /* \r */ ) return null;
+      if (cu == 0x60 /* ` */ ) {
+        var run = 0;
+        while (i + run < len && text.codeUnitAt(i + run) == 0x60) {
+          run++;
+        }
+        if (run == ticks) return i + run;
+        i += run;
+        continue;
+      }
+      i++;
+    }
+    return null;
+  }
+
+  /// Scans a legacy `<reply_suggestion>…</reply_suggestion>` tag (complete, or
+  /// still streaming at the end of [text]) starting at [start].
+  static ({int contentStart, int contentEnd, int end, bool closed})?
+  _scanLegacyXml(String text, int start) {
+    if (start > 0 && text.codeUnitAt(start - 1) == 0x60 /* ` */ ) return null;
+    if (!text.startsWith(_open, start)) return null;
+    final contentStart = start + _open.length;
+    final nextLt = text.indexOf('<', contentStart);
+    if (nextLt >= 0) {
+      if (text.startsWith(_close, nextLt)) {
+        return (
+          contentStart: contentStart,
+          contentEnd: nextLt,
+          end: nextLt + _close.length,
+          closed: true,
+        );
+      }
+      if (nextLt > contentStart && text.codeUnitAt(contentStart) == 0x60) {
+        return null;
+      }
+      if (_isClosingTagPrefix(text, nextLt)) {
+        return (
+          contentStart: contentStart,
+          contentEnd: nextLt,
+          end: text.length,
+          closed: false,
+        );
+      }
+      return null;
+    }
+    if (contentStart < text.length && text.codeUnitAt(contentStart) == 0x60) {
+      return null;
+    }
+    return (
+      contentStart: contentStart,
+      contentEnd: text.length,
+      end: text.length,
+      closed: false,
+    );
+  }
+
+  /// Matches `</?[a-z_]*$` at [start].
+  static bool _isClosingTagPrefix(String text, int start) {
+    final len = text.length;
+    if (start >= len || text.codeUnitAt(start) != 0x3C /* < */ ) return false;
+    var i = start + 1;
+    if (i < len && text.codeUnitAt(i) == 0x2F /* / */ ) i++;
+    while (i < len) {
+      final cu = text.codeUnitAt(i);
+      if (!_isLowerAlpha(cu) && cu != 0x5F /* _ */ ) return false;
+      i++;
+    }
+    return true;
+  }
+
+  /// Matches `\[[a-z-]*$` at [start] that is a prefix of `[next-button:`.
+  static bool _isButtonOpenPrefix(String text, int start) {
+    final len = text.length;
+    if (start < 0 || start >= len || text.codeUnitAt(start) != 0x5B /* [ */ ) {
+      return false;
+    }
+    if (len - start > _buttonOpen.length) return false;
+    for (var i = start + 1; i < len; i++) {
+      final cu = text.codeUnitAt(i);
+      if (!_isLowerAlpha(cu) && cu != 0x2D /* - */ ) return false;
+    }
+    return _buttonOpen.startsWith(text.substring(start));
+  }
+
+  /// Matches `<[a-z_]*$` at [start] that is a prefix of `<reply_suggestion>`.
+  static bool _isXmlOpenPrefix(String text, int start) {
+    final len = text.length;
+    if (start < 0 || start >= len || text.codeUnitAt(start) != 0x3C /* < */ ) {
+      return false;
+    }
+    if (len - start > _open.length) return false;
+    for (var i = start + 1; i < len; i++) {
+      final cu = text.codeUnitAt(i);
+      if (!_isLowerAlpha(cu) && cu != 0x5F /* _ */ ) return false;
+    }
+    return _open.startsWith(text.substring(start));
+  }
+
+  /// Skips an optional list marker (`- `, `* `, `• `, `1. `, `2) `) at [start].
+  static int _skipListMarker(String text, int start) {
+    final len = text.length;
+    if (start >= len) return start;
+    var i = start;
+    final first = text.codeUnitAt(i);
+    if (first == 0x2D /* - */ ||
+        first == 0x2A /* * */ ||
+        first == 0x2022 /* • */ ) {
+      i++;
+    } else if (_isAsciiDigit(first)) {
+      var j = i + 1;
+      while (j < len && _isAsciiDigit(text.codeUnitAt(j))) {
+        j++;
+      }
+      if (j < len &&
+          (text.codeUnitAt(j) == 0x2E /* . */ ||
+              text.codeUnitAt(j) == 0x29 /* ) */ )) {
+        i = j + 1;
+      } else {
+        return start;
+      }
+    } else {
+      return start;
+    }
+    while (i < len && _isInlineSpace(text.codeUnitAt(i))) {
+      i++;
+    }
+    return i;
+  }
+
+  /// Steps left from [anchor] across any optional list marker and preceding
+  /// whitespace to locate the start of a suggestion tail.
+  static int _rewindTailStart(
+    String text,
+    int anchor, {
+    bool allowMarker = true,
+    bool requireSpaceBeforeMarker = false,
+  }) {
+    var i = anchor;
+    if (allowMarker) {
+      var m = anchor;
+      while (m > 0 && _isInlineSpace(text.codeUnitAt(m - 1))) {
+        m--;
+      }
+      var markerStart = m;
+      if (m > 0) {
+        final prev = text.codeUnitAt(m - 1);
+        if (prev == 0x2D /* - */ ||
+            prev == 0x2A /* * */ ||
+            prev == 0x2022 /* • */ ) {
+          markerStart = m - 1;
+        } else if (prev == 0x2E /* . */ || prev == 0x29 /* ) */ ) {
+          var j = m - 1;
+          while (j > 0 && _isAsciiDigit(text.codeUnitAt(j - 1))) {
+            j--;
+          }
+          if (j < m - 1) markerStart = j;
+        }
+      }
+      if (markerStart < m &&
+          (!requireSpaceBeforeMarker ||
+              markerStart == 0 ||
+              _isWhitespace(text.codeUnitAt(markerStart - 1)))) {
+        i = markerStart;
       }
     }
     while (i > 0 && _isWhitespace(text.codeUnitAt(i - 1))) {
@@ -466,9 +650,166 @@ abstract final class ReplySuggestions {
     return i;
   }
 
+  /// Parses suggestions at the end of [text] (including any leading space
+  /// before them and any token still being streamed). Returns null when there
+  /// are none.
+  static ({int at, List<String> suggestions})? _parseTail(String text) {
+    final len = text.length;
+    var searchFrom = 0;
+    while (searchFrom < len) {
+      final nextBtn = text.indexOf(_buttonPrefix, searchFrom);
+      final nextXml = text.indexOf(_open, searchFrom);
+      final int anchor;
+      if (nextBtn >= 0 && (nextXml < 0 || nextBtn < nextXml)) {
+        anchor = nextBtn;
+      } else if (nextXml >= 0) {
+        anchor = nextXml;
+      } else {
+        break;
+      }
+
+      final start = _rewindTailStart(text, anchor);
+      final res = _matchTailFrom(text, start);
+      if (res.matched) {
+        return (at: start, suggestions: res.suggestions);
+      }
+      searchFrom = res.stopAt > anchor ? res.stopAt : anchor + 1;
+    }
+
+    // No complete/opened marker matched to the end; check for a partial opener
+    // being streamed at the very end (`[`, `[next-`, `<`, `<reply_sugg`).
+    final lb = text.lastIndexOf('[');
+    if (lb >= 0 && _isButtonOpenPrefix(text, lb)) {
+      final start = _rewindTailStart(text, lb, requireSpaceBeforeMarker: true);
+      final afterWs = _firstNonWhitespace(text, start);
+      final afterMarker = _skipListMarker(text, afterWs);
+      final precededBySpaceOrStart =
+          afterWs == 0 || _isWhitespace(text.codeUnitAt(afterWs - 1));
+      if (afterMarker == lb && precededBySpaceOrStart) {
+        return (at: start, suggestions: const []);
+      }
+      // Fall back without list marker (e.g. `arr- [`).
+      if (lb == 0 || _isWhitespace(text.codeUnitAt(lb - 1))) {
+        final noMarkerStart = _rewindTailStart(text, lb, allowMarker: false);
+        return (at: noMarkerStart, suggestions: const []);
+      }
+    }
+
+    final lt = text.lastIndexOf('<');
+    if (lt >= 0 && _isXmlOpenPrefix(text, lt)) {
+      final start = _rewindTailStart(text, lt, allowMarker: false);
+      return (at: start, suggestions: const []);
+    }
+
+    return null;
+  }
+
+  /// Attempts to consume a complete suggestion tail starting at [start] all
+  /// the way to the end of [text].
+  static ({bool matched, int stopAt, List<String> suggestions}) _matchTailFrom(
+    String text,
+    int start,
+  ) {
+    final len = text.length;
+    var pos = start;
+    var count = 0;
+    final extracted = <String>[];
+
+    while (pos < len) {
+      while (pos < len && _isWhitespace(text.codeUnitAt(pos))) {
+        pos++;
+      }
+      if (pos >= len) break;
+
+      final afterWs = pos;
+      final afterMarker = _skipListMarker(text, afterWs);
+
+      final btn = _scanButton(text, afterMarker);
+      if (btn != null) {
+        count++;
+        if (btn.closed) {
+          _appendValid(
+            extracted,
+            text.substring(btn.contentStart, btn.contentEnd),
+          );
+          pos = btn.end;
+          continue;
+        }
+        // Streaming button at the end of text.
+        return (
+          matched: true,
+          stopAt: len,
+          suggestions: extracted.isEmpty
+              ? const []
+              : List<String>.unmodifiable(extracted),
+        );
+      }
+
+      final xml = _scanLegacyXml(text, afterMarker);
+      if (xml != null) {
+        count++;
+        if (xml.closed) {
+          _appendValid(
+            extracted,
+            text.substring(xml.contentStart, xml.contentEnd),
+            splitLines: true,
+          );
+          pos = xml.end;
+          continue;
+        }
+        return (
+          matched: true,
+          stopAt: len,
+          suggestions: extracted.isEmpty
+              ? const []
+              : List<String>.unmodifiable(extracted),
+        );
+      }
+
+      if ((afterWs == 0 || _isWhitespace(text.codeUnitAt(afterWs - 1))) &&
+          _isButtonOpenPrefix(text, afterMarker)) {
+        return (
+          matched: true,
+          stopAt: len,
+          suggestions: extracted.isEmpty
+              ? const []
+              : List<String>.unmodifiable(extracted),
+        );
+      }
+
+      if (_isXmlOpenPrefix(text, afterWs)) {
+        return (
+          matched: true,
+          stopAt: len,
+          suggestions: extracted.isEmpty
+              ? const []
+              : List<String>.unmodifiable(extracted),
+        );
+      }
+
+      return (matched: false, stopAt: afterWs, suggestions: const []);
+    }
+
+    if (count == 0) {
+      return (matched: false, stopAt: start, suggestions: const []);
+    }
+    return (
+      matched: true,
+      stopAt: len,
+      suggestions: extracted.isEmpty
+          ? const []
+          : List<String>.unmodifiable(extracted),
+    );
+  }
+
   static bool _isInlineSpace(int cu) => cu == 0x20 || cu == 0x09;
 
+  static bool _isHorizontalSpace(int cu) =>
+      cu == 0x20 || cu == 0x09 || cu == 0xA0 || cu == 0x3000;
+
   static bool _isAsciiDigit(int cu) => cu >= 0x30 && cu <= 0x39;
+
+  static bool _isLowerAlpha(int cu) => cu >= 0x61 && cu <= 0x7A;
 
   static bool _isWhitespace(int cu) =>
       cu == 0x20 ||
@@ -480,27 +821,6 @@ abstract final class ReplySuggestions {
       cu == 0xA0 ||
       cu == 0xFEFF ||
       cu == 0x3000;
-
-  /// Where the suggestions at the end of [text] start (the space before
-  /// them too); null when there are none.
-  static int? _tailAt(String text) {
-    // Cheap first: neither format's opener, nor the start of one at the end.
-    final start = _scanStart(text);
-    if (start == null) return null;
-    final match = _tail.allMatches(text, start).firstOrNull;
-    if (match == null || match.start == match.end) return null;
-    // A bracket/tag start at the end that is not theirs: none.
-    if (match[1] case final open? when !_buttonOpen.startsWith(open)) {
-      return null;
-    }
-    if (match[2] case final open? when !_open.startsWith(open)) {
-      return null;
-    }
-    final at = match.start;
-    // Only space before: nothing said.
-    if (text.substring(at).trim().isEmpty) return null;
-    return at;
-  }
 }
 
 enum _LineKind { prose, blank, button }

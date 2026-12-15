@@ -1534,54 +1534,159 @@ class RenderOpticalBox extends RenderProxyBox
     super.detach();
   }
 
+  bool get _hasLayout =>
+      (_w.width ?? _w.height ?? _w.constraints ?? _w.padding ?? _w.alignment) !=
+      null;
+
+  EdgeInsets get _padding => _w.padding?.resolve(_dir) ?? EdgeInsets.zero;
+
+  BoxConstraints _outerConstraints(BoxConstraints incoming) {
+    final box = _w.constraints?.enforce(incoming) ?? incoming;
+    if (_w.width == null && _w.height == null) return box;
+    return BoxConstraints.tightFor(
+      width: _w.width,
+      height: _w.height,
+    ).enforce(box);
+  }
+
+  BoxConstraints _innerConstraints(BoxConstraints outer, EdgeInsets padding) {
+    final inner = outer.deflate(padding);
+    return _w.alignment == null ? inner : inner.loosen();
+  }
+
+  Offset _childOffset(Size outer, Size inner, EdgeInsets padding) {
+    final remainder = Offset(
+      math.max(0.0, outer.width - padding.horizontal) - inner.width,
+      math.max(0.0, outer.height - padding.vertical) - inner.height,
+    );
+    return padding.topLeft +
+        (_w.alignment?.resolve(_dir).alongOffset(remainder) ?? Offset.zero);
+  }
+
+  @override
+  double computeMinIntrinsicWidth(double height) =>
+      _intrinsicWidth(height, max: false);
+
+  @override
+  double computeMaxIntrinsicWidth(double height) =>
+      _intrinsicWidth(height, max: true);
+
+  double _intrinsicWidth(double height, {required bool max}) {
+    final padding = _padding;
+    final outer = _outerConstraints(const BoxConstraints());
+    if (outer.hasBoundedWidth && outer.hasTightWidth) return outer.minWidth;
+    final innerHeight = math.max(
+      0.0,
+      outer.constrainHeight(height) - padding.vertical,
+    );
+    final innerWidth = max
+        ? super.computeMaxIntrinsicWidth(innerHeight)
+        : super.computeMinIntrinsicWidth(innerHeight);
+    final width = innerWidth + padding.horizontal;
+    return outer.hasInfiniteWidth ? width : outer.constrainWidth(width);
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) =>
+      _intrinsicHeight(width, max: false);
+
+  @override
+  double computeMaxIntrinsicHeight(double width) =>
+      _intrinsicHeight(width, max: true);
+
+  double _intrinsicHeight(double width, {required bool max}) {
+    final padding = _padding;
+    final outer = _outerConstraints(const BoxConstraints());
+    if (outer.hasBoundedHeight && outer.hasTightHeight) return outer.minHeight;
+    final innerWidth = math.max(
+      0.0,
+      outer.constrainWidth(width) - padding.horizontal,
+    );
+    final innerHeight = max
+        ? super.computeMaxIntrinsicHeight(innerWidth)
+        : super.computeMinIntrinsicHeight(innerWidth);
+    final height = innerHeight + padding.vertical;
+    return outer.hasInfiniteHeight ? height : outer.constrainHeight(height);
+  }
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) {
+    if (!_hasLayout) return super.computeDryLayout(constraints);
+    final padding = _padding;
+    final outer = _outerConstraints(constraints);
+    final inner =
+        child?.getDryLayout(_innerConstraints(outer, padding)) ?? Size.zero;
+    return outer.constrain(padding.inflateSize(inner));
+  }
+
+  @override
+  double? computeDryBaseline(
+    BoxConstraints constraints,
+    TextBaseline baseline,
+  ) {
+    if (!_hasLayout) return super.computeDryBaseline(constraints, baseline);
+    final box = child;
+    if (box == null) return null;
+    final padding = _padding;
+    final outer = _outerConstraints(constraints);
+    final inner = _innerConstraints(outer, padding);
+    final distance = box.getDryBaseline(inner, baseline);
+    if (distance == null) return null;
+    final childSize = box.getDryLayout(inner);
+    final outerSize = outer.constrain(padding.inflateSize(childSize));
+    return distance + _childOffset(outerSize, childSize, padding).dy;
+  }
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) {
+    final distance = super.computeDistanceToActualBaseline(baseline);
+    return distance == null ? null : distance + _childOff.dy;
+  }
+
   @override
   void performLayout() {
-    final w = _w;
-    if ((w.width ?? w.height ?? w.constraints ?? w.padding ?? w.alignment) ==
-        null) {
+    if (!_hasLayout) {
       _childOff = Offset.zero;
       super.performLayout();
       return;
     }
-    var box = w.constraints?.enforce(constraints) ?? constraints;
-    if (w.width != null || w.height != null) {
-      final tight = BoxConstraints.tightFor(width: w.width, height: w.height);
-      box = tight.enforce(box);
-    }
-    final pad = w.padding is EdgeInsets
-        ? w.padding! as EdgeInsets
-        : (w.padding?.resolve(_dir) ?? EdgeInsets.zero);
-    final c = child;
-    if (c == null) {
-      size = box.constrain(Size(pad.horizontal, pad.vertical));
-      _childOff = Offset.zero;
-      return;
-    }
-    final inner = box.deflate(pad);
-    final align = w.alignment is Alignment
-        ? w.alignment! as Alignment
-        : w.alignment?.resolve(_dir);
-    c.layout(align != null ? inner.loosen() : inner, parentUsesSize: true);
-    final cw = c.size.width, ch = c.size.height;
-    size = box.constrain(Size(cw + pad.horizontal, ch + pad.vertical));
-    final rem = Offset(
-      math.max(0.0, size.width - pad.horizontal) - cw,
-      math.max(0.0, size.height - pad.vertical) - ch,
-    );
-    _childOff =
-        Offset(pad.left, pad.top) + (align?.alongOffset(rem) ?? Offset.zero);
+    final padding = _padding;
+    final outer = _outerConstraints(constraints);
+    final box = child;
+    box?.layout(_innerConstraints(outer, padding), parentUsesSize: true);
+    final childSize = box?.size ?? Size.zero;
+    size = outer.constrain(padding.inflateSize(childSize));
+    _childOff = box == null
+        ? Offset.zero
+        : _childOffset(size, childSize, padding);
+  }
+
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) {
+    final scale = _pressTransform;
+    if (scale != null) transform.multiply(scale);
+    transform.translateByDouble(_childOff.dx, _childOff.dy, 0, 1);
   }
 
   @override
   bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
     final c = child;
     if (c == null) return false;
+    if (_pressTransform case final transform?) {
+      transform.translateByDouble(_childOff.dx, _childOff.dy, 0, 1);
+      return result.addWithPaintTransform(
+        transform: transform,
+        position: position,
+        hitTest: (result, position) => c.hitTest(result, position: position),
+      );
+    }
     return _childOff == Offset.zero
         ? c.hitTest(result, position: position)
         : result.addWithPaintOffset(
             offset: _childOff,
             position: position,
-            hitTest: (r, p) => c.hitTest(r, position: p),
+            hitTest: (result, position) =>
+                c.hitTest(result, position: position),
           );
   }
 
@@ -1867,19 +1972,25 @@ class RenderOpticalBox extends RenderProxyBox
     }
   }
 
+  Matrix4? get _pressTransform {
+    if (_style == null || (_press - 1).abs() <= 1e-4 || size.isEmpty) {
+      return null;
+    }
+    final center = size.center(Offset.zero);
+    return Matrix4.identity()
+      ..translateByDouble(center.dx, center.dy, 0, 1)
+      ..scaleByDouble(_press, _press, 1, 1)
+      ..translateByDouble(-center.dx, -center.dy, 0, 1);
+  }
+
   @override
   void paint(PaintingContext context, Offset offset) {
     if (_style == null || size.isEmpty) {
       if (child case final c?) context.paintChild(c, offset + _childOff);
       return;
     }
-    if ((_press - 1).abs() > 1e-4) {
-      final cx = size.width * 0.5, cy = size.height * 0.5;
-      final t = Matrix4.identity()
-        ..translateByDouble(cx, cy, 0, 1)
-        ..scaleByDouble(_press, _press, 1, 1)
-        ..translateByDouble(-cx, -cy, 0, 1);
-      context.pushTransform(needsCompositing, offset, t, _paintContent);
+    if (_pressTransform case final transform?) {
+      context.pushTransform(needsCompositing, offset, transform, _paintContent);
     } else {
       _paintContent(context, offset);
     }

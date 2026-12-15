@@ -16,6 +16,7 @@ import '../../icons/brand_logos.dart';
 import '../../icons/project_icon.dart';
 import '../../icons/project_icon_picker.dart';
 import '../../kernel/antigravity/agy_runtime.dart';
+import '../../kernel/claude_code/claude_settings_guard.dart';
 import '../../kernel/claude_code/claude_haiku.dart';
 import '../../l10n/l10n.dart';
 import '../../models/claude_resets.dart';
@@ -42,6 +43,7 @@ import '../../chat/widgets/pixel_loader.dart';
 import '../../workspace/workspace.dart';
 import '../../workspace/window_controls.dart';
 import 'agy_settings.dart';
+import 'claude_settings_guard_dialog.dart';
 import 'codex_import_dialog.dart';
 import 'featured_upstreams_strip.dart';
 import 'model_dialogs.dart';
@@ -91,6 +93,7 @@ class ModelsSettingsPage extends StatefulWidget {
     this.featured,
     this.magpie,
     this.claudeResets,
+    this.claudeSettingsGuard,
   });
 
   final ModelProviders providers;
@@ -99,6 +102,9 @@ class ModelsSettingsPage extends StatefulWidget {
 
   /// The limit resets of Claude Code's sign-in here; the app's when null.
   final ClaudeResetsService? claudeResets;
+
+  /// Audit & restore guard for `~/.claude/settings.json`; the app's when null.
+  final ClaudeSettingsGuard? claudeSettingsGuard;
 
   /// magpie as found here, and the upstream that follows it; the app's
   /// when null.
@@ -160,6 +166,9 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
   ClaudeResetsService get _claudeResets =>
       widget.claudeResets ?? claudeResetsService;
 
+  ClaudeSettingsGuard get _claudeSettingsGuard =>
+      widget.claudeSettingsGuard ?? ClaudeSettingsGuard.current;
+
   /// Adding the upstream that follows magpie, while it is under way.
   bool _joining = false;
 
@@ -185,6 +194,7 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
     ModelsSettingsPage.reveal.addListener(_reveal);
     if (_follows) FeaturedUpstream.known.addListener(_relist);
     if (_providers.builtinAvailable) unawaited(_claudeResets.refresh());
+    scheduleMicrotask(() => unawaited(_claudeSettingsGuard.inspect()));
     // magpie's models as it has them now; else whether it is here, to be
     // offered. Not as the page is built: it says so to its listeners.
     scheduleMicrotask(
@@ -249,7 +259,7 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([_providers, _magpie]),
+    listenable: Listenable.merge([_providers, _magpie, _claudeSettingsGuard]),
     builder: (context, _) {
       final open = _providers.provider(_open);
       if (open != null) {
@@ -461,6 +471,17 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                 onEnabled: (value) =>
                     unawaited(_providers.setBuiltinHidden(!value)),
                 trailing: _ClaudeResetsLabel(_claudeResets),
+              ),
+            if (_claudeSettingsGuard.audit case final audit?
+                when audit.hasOverrides)
+              _ClaudeSettingsWarningRow(
+                count: audit.overrides.length,
+                onReview: () => unawaited(
+                  showClaudeSettingsGuardDialog(
+                    context,
+                    guard: _claudeSettingsGuard,
+                  ),
+                ),
               ),
             // The user's order once reordered; otherwise magpie beside Claude
             // Code's, then the newest at a listed site, then the rest as added.
@@ -3388,5 +3409,46 @@ class _FieldState extends State<_Field> {
     );
     if (multiline) return input;
     return SizedBox(width: _Field.width, child: input);
+  }
+}
+
+/// Persistent banner inside Settings → Models when `~/.claude/settings.json`
+/// contains external takeover or override entries.
+class _ClaudeSettingsWarningRow extends StatelessWidget {
+  const _ClaudeSettingsWarningRow({
+    required this.count,
+    required this.onReview,
+  });
+
+  final int count;
+  final VoidCallback onReview;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final warning = themeColors['editorWarning.foreground'];
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: Row(
+        children: [
+          Icon(Codicons.warning, size: 15, color: warning),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              l10n.claudeSettingsGuardBanner(count),
+              style: SettingsText.description.copyWith(
+                color: SettingsColors.textPrimary,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          IdeButton(
+            label: l10n.claudeSettingsGuardReview,
+            secondary: true,
+            onPressed: onReview,
+          ),
+        ],
+      ),
+    );
   }
 }

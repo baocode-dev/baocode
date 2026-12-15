@@ -44,6 +44,10 @@
 #include <thread>
 #include <vector>
 
+#ifndef CM_DISABLE_PERSIST
+#define CM_DISABLE_PERSIST 0x00000008
+#endif
+
 namespace {
 
 constexpr wchar_t kServiceName[] = L"BaoCodeVdd";
@@ -152,7 +156,13 @@ bool DisableAllVddNodes() {
   if (nodes.empty()) return true;
   bool ok = true;
   for (const auto& node : nodes) {
-    CONFIGRET cr = CM_Disable_DevNode(node.dev_inst, CM_DISABLE_UI_NOT_OK);
+    // Persist the disabled state across reboots; without CM_DISABLE_PERSIST
+    // Windows automatically re-enables Root\MttVDD on the next boot.
+    CONFIGRET cr = CM_Disable_DevNode(
+        node.dev_inst, CM_DISABLE_UI_NOT_OK | CM_DISABLE_PERSIST);
+    if (cr == CR_INVALID_FLAG) {
+      cr = CM_Disable_DevNode(node.dev_inst, CM_DISABLE_UI_NOT_OK);
+    }
     if (cr != CR_SUCCESS) ok = false;
   }
   return ok;
@@ -695,6 +705,10 @@ void WINAPI ServiceMain(DWORD /*argc*/, LPWSTR* /*argv*/) {
     ReportServiceState(SERVICE_STOPPED, GetLastError());
     return;
   }
+
+  // Never leave a ghost virtual monitor enabled across reboots, crashes, or
+  // upgrades from an older helper that disabled without CM_DISABLE_PERSIST.
+  DisableAllVddNodes();
 
   std::thread watchdog(OwnerWatchdogLoop);
   ReportServiceState(SERVICE_RUNNING);

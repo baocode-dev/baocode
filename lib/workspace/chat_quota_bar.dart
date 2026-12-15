@@ -11,7 +11,10 @@ import '../chat/widgets/hover_builder.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_menu.dart' show IdeMenuColors;
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
+import '../kernel/antigravity/agy_runtime.dart'
+    show AgyQuota, AgyRuntime, AgyUnavailable, agyLocalQuotaUpdates, maskEmail;
 import '../l10n/l10n.dart';
+import '../models/antigravity/agy_quota_windows.dart';
 import '../models/codex/codex_quota_format.dart';
 import '../models/codex/codex_service.dart';
 import '../models/codex/codex_usage.dart';
@@ -38,12 +41,16 @@ class ChatQuotaBar extends StatefulWidget {
     required this.branch,
     this.providers,
     this.codex,
+    this.agy,
+    this.agyUpdates,
   });
 
   final ChatSession session;
   final Widget branch;
   final ModelProviders? providers;
   final CodexService? codex;
+  final AgyRuntime? agy;
+  final Stream<AgyQuota?>? agyUpdates;
 
   @override
   State<ChatQuotaBar> createState() => _ChatQuotaBarState();
@@ -53,6 +60,10 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     with WidgetsBindingObserver {
   late ModelProviders _providers;
   late CodexService _codex;
+  late AgyRuntime _agy;
+  StreamSubscription<AgyQuota?>? _agySub;
+  final _agyRevision = ValueNotifier<int>(0);
+  String? _agyError;
 
   /// The provider of the model picked, when its accounts are shown.
   String? _providerId;
@@ -71,9 +82,15 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
   void _listen() {
     _providers = widget.providers ?? ModelProviders.current;
     _codex = widget.codex ?? codexService;
+    _agy = widget.agy ?? AgyRuntime.local;
     widget.session.addListener(_sessionChanged);
     _providers.addListener(_providersChanged);
     _codex.addListener(_quotaChanged);
+    _agySub = (widget.agyUpdates ?? agyLocalQuotaUpdates).listen((_) {
+      _agyError = null;
+      _agyRevision.value++;
+      if (mounted) _quotaChanged();
+    });
     _providerId = _provider?.id;
     _modelId = _model;
     _watch();
@@ -83,6 +100,8 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     session.removeListener(_sessionChanged);
     _providers.removeListener(_providersChanged);
     _codex.removeListener(_quotaChanged);
+    unawaited(_agySub?.cancel());
+    _agySub = null;
   }
 
   @override
@@ -90,7 +109,9 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.session != widget.session ||
         oldWidget.providers != widget.providers ||
-        oldWidget.codex != widget.codex) {
+        oldWidget.codex != widget.codex ||
+        oldWidget.agy != widget.agy ||
+        oldWidget.agyUpdates != widget.agyUpdates) {
       _unlisten(oldWidget.session);
       _listen();
     }
@@ -100,17 +121,21 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _unlisten(widget.session);
+    _agyRevision.dispose();
     _poll?.cancel();
     _reset?.cancel();
     super.dispose();
   }
 
-  /// The provider of the model picked, when it has ChatGPT accounts.
+  /// The provider of the model picked, when it has quota shown here
+  /// (ChatGPT/Antigravity accounts, or Antigravity CLI).
   ModelProvider? get _provider {
     final ref = parseModelRef(widget.session.selected(KernelChoiceKind.model));
     return switch (_providers.provider(ref?.provider)) {
       final provider?
-          when provider.protocol.usesAccounts && provider.accounts.isNotEmpty =>
+          when (provider.protocol.usesAccounts &&
+                  provider.accounts.isNotEmpty) ||
+              provider.protocol == ProviderProtocol.agy =>
         provider,
       _ => null,
     };
@@ -182,15 +207,28 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     _reset = null;
     final now = DateTime.now();
     DateTime? next;
-    for (final account in provider.accounts) {
-      for (final at in [
-        ?_codex.limitedUntil(provider.id, account.id),
-        for (final window
-            in _codex.usage(provider.id, account.id)?.windows ??
-                const <CodexWindow>[])
-          ?window.resetsAt,
-      ]) {
-        if (at.isAfter(now) && (next == null || at.isBefore(next))) next = at;
+    if (provider.protocol == ProviderProtocol.agy) {
+      final quota = _agy.cachedQuota;
+      for (final window
+          in quota == null
+              ? const <CodexWindow>[]
+              : agyQuotaToCodexUsage(quota).windows) {
+        if (window.resetsAt case final at?
+            when at.isAfter(now) && (next == null || at.isBefore(next))) {
+          next = at;
+        }
+      }
+    } else {
+      for (final account in provider.accounts) {
+        for (final at in [
+          ?_codex.limitedUntil(provider.id, account.id),
+          for (final window
+              in _codex.usage(provider.id, account.id)?.windows ??
+                  const <CodexWindow>[])
+            ?window.resetsAt,
+        ]) {
+          if (at.isAfter(now) && (next == null || at.isBefore(next))) next = at;
+        }
       }
     }
     // Further on, the poll is there first.
@@ -205,6 +243,24 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
   }
 
   void _refresh(ModelProvider provider, {bool force = false}) {
+    if (provider.protocol == ProviderProtocol.agy) {
+      unawaited(
+        _agy
+            .quota(refresh: force)
+            .then((_) {
+              _agyError = null;
+              _agyRevision.value++;
+              if (mounted) _quotaChanged();
+            })
+            .catchError((Object error) {
+              _agyError = error is AgyUnavailable ? error.message : '$error';
+              _agyRevision.value++;
+              if (mounted) setState(() {});
+              debugPrint('Quota of ${provider.name} not asked: $error');
+            }),
+      );
+      return;
+    }
     unawaited(
       _codex.refreshUsage(provider, force: force).catchError((Object error) {
         // Each account's failure is kept as its error.
@@ -235,6 +291,9 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
               child: _QuotaPill(
                 provider: provider,
                 codex: _codex,
+                agy: _agy,
+                agyListenable: _agyRevision,
+                agyError: () => _agyError,
                 session: widget.session.sessionId,
                 model: _model,
                 onRefresh: () => _refresh(provider, force: true),
@@ -252,6 +311,9 @@ class _QuotaPill extends StatefulWidget {
   const _QuotaPill({
     required this.provider,
     required this.codex,
+    required this.agy,
+    required this.agyListenable,
+    required this.agyError,
     required this.session,
     required this.model,
     required this.onRefresh,
@@ -259,6 +321,9 @@ class _QuotaPill extends StatefulWidget {
 
   final ModelProvider provider;
   final CodexService codex;
+  final AgyRuntime agy;
+  final Listenable agyListenable;
+  final String? Function() agyError;
   final String? session;
 
   /// The model picked: where an account's quota is of some models
@@ -336,7 +401,33 @@ class _QuotaPillState extends State<_QuotaPill> {
     final usage = current == null ? null : codex.usage(provider.id, current.id);
     final String label;
     final bool warn;
-    if (back != null) {
+    if (provider.protocol == ProviderProtocol.agy) {
+      final quota = widget.agy.cachedQuota;
+      final windows = quota == null
+          ? const <CodexWindow>[]
+          : agyQuotaWindowsFor(quota, widget.model, models: provider.models);
+      final until = agyQuotaLimitedUntil(windows, now);
+      if (until != null) {
+        warn = true;
+        label = l10n.quotaBarBackAt(resetTime(until.toLocal(), l10n, now: now));
+      } else if (quota == null || windows.isEmpty) {
+        warn = false;
+        label = l10n.modelsAccountQuotaUnknown;
+      } else {
+        final codexUsage = agyQuotaToCodexUsage(quota);
+        label = [
+          for (final (i, window) in windows.indexed)
+            l10n.quotaBarWindowLeft(
+              quotaLabelBeforeText(
+                l10n,
+                _windowName(l10n, codexUsage, window, i),
+              ),
+              window.leftPercent.round(),
+            ),
+        ].join(' · ');
+        warn = windows.any((window) => window.usedPercent >= 90);
+      }
+    } else if (back != null) {
       warn = true;
       label = l10n.quotaBarAllOut(resetTime(back.toLocal(), l10n, now: now));
     } else if (current == null) {
@@ -442,6 +533,9 @@ class _QuotaPillState extends State<_QuotaPill> {
       builder: (context) => _QuotaPanel(
         provider: provider,
         codex: codex,
+        agy: widget.agy,
+        agyListenable: widget.agyListenable,
+        agyError: widget.agyError,
         session: widget.session,
         model: widget.model,
         onRefresh: widget.onRefresh,
@@ -472,6 +566,9 @@ class _QuotaPanel extends StatelessWidget {
   const _QuotaPanel({
     required this.provider,
     required this.codex,
+    required this.agy,
+    required this.agyListenable,
+    required this.agyError,
     required this.session,
     required this.model,
     required this.onRefresh,
@@ -479,6 +576,9 @@ class _QuotaPanel extends StatelessWidget {
 
   final ModelProvider provider;
   final CodexService codex;
+  final AgyRuntime agy;
+  final Listenable agyListenable;
+  final String? Function() agyError;
   final String? session;
   final String? model;
   final VoidCallback onRefresh;
@@ -486,14 +586,31 @@ class _QuotaPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final isAgy = provider.protocol == ProviderProtocol.agy;
     // Its quota as it comes: in the overlay, it is not built again with
     // the pill.
     return ListenableBuilder(
-      listenable: codex,
+      listenable: isAgy ? agyListenable : codex,
       builder: (context, _) {
-        final current = codex
-            .accountForModel(provider, session: session, model: model)
-            ?.id;
+        final current = isAgy
+            ? null
+            : codex
+                  .accountForModel(provider, session: session, model: model)
+                  ?.id;
+        final agyQuota = isAgy ? agy.cachedQuota : null;
+        final agyUsage = agyQuota == null
+            ? null
+            : agyQuotaToCodexUsage(agyQuota);
+        final rawEmail = isAgy ? agy.signedInAccount?.trim() : null;
+        final agyAccount = rawEmail != null && rawEmail.isNotEmpty
+            ? maskEmail(rawEmail)
+            : provider.name;
+        final agyLimited = agyQuota == null
+            ? null
+            : agyQuotaLimitedUntil(
+                agyQuotaWindowsFor(agyQuota, model, models: provider.models),
+                DateTime.now(),
+              );
         return OpticalDialogSurface.wrap(
           width: 320,
           constraints: const BoxConstraints(maxHeight: 420),
@@ -543,19 +660,31 @@ class _QuotaPanel extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      for (final account in provider.accounts)
+                      if (isAgy)
                         _AccountQuota(
-                          key: ValueKey(account.id),
-                          account: account,
-                          current: account.id == current,
-                          usage: codex.usage(provider.id, account.id),
-                          error: codex.error(provider.id, account.id),
-                          limitedUntil: codex.limitedUntilFor(
-                            provider.id,
-                            account.id,
-                            model: model,
+                          account: ProviderAccount(
+                            id: 'agy',
+                            email: agyAccount,
                           ),
-                        ),
+                          current: false,
+                          usage: agyUsage,
+                          error: agyError(),
+                          limitedUntil: agyLimited,
+                        )
+                      else
+                        for (final account in provider.accounts)
+                          _AccountQuota(
+                            key: ValueKey(account.id),
+                            account: account,
+                            current: account.id == current,
+                            usage: codex.usage(provider.id, account.id),
+                            error: codex.error(provider.id, account.id),
+                            limitedUntil: codex.limitedUntilFor(
+                              provider.id,
+                              account.id,
+                              model: model,
+                            ),
+                          ),
                     ],
                   ),
                 ),

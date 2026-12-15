@@ -8,6 +8,7 @@ import 'package:baocode/chat/chat_find.dart' show ChatFindMarks;
 import 'package:baocode/chat/chat_history_view.dart';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/chat/chat_word_wrap.dart';
 import 'package:baocode/chat/selection/chat_selection.dart';
 import 'package:baocode/chat/composer/composer_draft.dart';
 import 'package:baocode/chat/widgets/code_citation.dart';
@@ -779,6 +780,7 @@ void main() {
       ..devicePixelRatio = 1
       ..physicalSize = const Size(900, 700);
     addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
     final feed = _Feed([
       const UserMessageItem(text: 'Lists'),
       AssistantTextItem(
@@ -825,6 +827,7 @@ void main() {
       ..devicePixelRatio = 1
       ..physicalSize = const Size(700, 1600);
     addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
     final long = List.filled(40, 'word').join(' ');
     // Its blank lines in the first of its paragraphs (40 lines each) and
     // across into the second.
@@ -900,6 +903,7 @@ void main() {
       ..devicePixelRatio = 1
       ..physicalSize = const Size(700, 1200);
     addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
 
     String? copied;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -1084,6 +1088,7 @@ void main() {
       ..devicePixelRatio = 1
       ..physicalSize = const Size(900, 700);
     addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
     final reply = [
       for (var i = 0; i < 400; i++) 'Paragraph $i of the reply, some words.',
     ].join('\n\n');
@@ -1149,6 +1154,7 @@ void main() {
       ..devicePixelRatio = 1
       ..physicalSize = const Size(900, 700);
     addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
     // Rows of very different heights: their extents, estimated before
     // they are laid out, are corrected as they are.
     final feed = _Feed([
@@ -1219,6 +1225,7 @@ void main() {
       ..devicePixelRatio = 1
       ..physicalSize = const Size(900, 700);
     addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
     final feed = _Feed([
       for (var i = 0; i < 60; i++) ...[
         UserMessageItem(text: 'Question $i'),
@@ -1329,6 +1336,7 @@ void main() {
       ..devicePixelRatio = 1
       ..physicalSize = const Size(900, 700);
     addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
     final items = <ChatItem>[
       for (var i = 0; i < 20; i++) ...[
         UserMessageItem(text: 'Question $i'),
@@ -1383,6 +1391,7 @@ void main() {
       ..devicePixelRatio = 1
       ..physicalSize = const Size(900, 700);
     addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
     final long = [
       for (var i = 0; i < 12; i++) 'Step $i of the work, done and told.',
     ].join('\n\n');
@@ -1470,6 +1479,7 @@ void main() {
       ..devicePixelRatio = 1
       ..physicalSize = const Size(900, 700);
     addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
     final items = <ChatItem>[
       const UserMessageItem(text: 'Question'),
       const AssistantTextItem('A first part of the answer.'),
@@ -1514,6 +1524,7 @@ void main() {
       ..devicePixelRatio = 1
       ..physicalSize = const Size(900, 700);
     addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
     const wideTable =
         'Before the table.\n\n'
         '| Column A | Column B | Column C | Column D | Column E |\n'
@@ -1608,6 +1619,7 @@ void main() {
         ..devicePixelRatio = 1
         ..physicalSize = const Size(900, 700);
       addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
       final longLine = List.generate(30, (i) => 'segment_$i').join(' + ');
       final feed = _Feed([
         const UserMessageItem(text: 'Show wide code'),
@@ -1673,6 +1685,7 @@ void main() {
         ..devicePixelRatio = 1
         ..physicalSize = const Size(900, 700);
       addTearDown(tester.view.reset);
+    addTearDown(ChatWordWrap.reset);
       final feed = _Feed([
         const UserMessageItem(text: 'Run command'),
         TerminalItem(

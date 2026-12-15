@@ -697,8 +697,10 @@ class FileOpenScope extends InheritedWidget {
     BuildContext context,
     String path, {
     VoidCallback? orElse,
+    ValueChanged<ImageAttachment>? onImageRead,
   }) async {
     final image = await this.image(path);
+    if (image != null) onImageRead?.call(image);
     if (!context.mounted) return;
     if (image == null) return orElse?.call();
     showImagePreview(
@@ -709,6 +711,7 @@ class FileOpenScope extends InheritedWidget {
         orElse ?? () => onOpen(FileOpenRequest(path)),
         context: context,
         previewing: true,
+        onImageRead: onImageRead,
       ),
     );
   }
@@ -716,12 +719,16 @@ class FileOpenScope extends InheritedWidget {
   /// The right click's menu of the file at [path] (absolute), [open]
   /// opening it (in the side panel, or the IDE: see [inPanel]); in the
   /// IDE too ([onOpenInIde]). An image also shows enlarged over
-  /// [context]'s window (unless it is [previewing]), and copies.
+  /// [context]'s window (unless it is [previewing]), and copies. When
+  /// [copyImage] is given (e.g. a tool call's own snapshot), copying uses
+  /// that picture directly instead of re-reading [path] from disk.
   FileLinkMenu menuFor(
     String path,
     VoidCallback open, {
     BuildContext? context,
     bool previewing = false,
+    ImageAttachment? copyImage,
+    ValueChanged<ImageAttachment>? onImageRead,
   }) {
     final image = context != null && showsImage(path);
     return FileLinkMenu(
@@ -736,13 +743,14 @@ class FileOpenScope extends InheritedWidget {
         null => null,
       },
       onPreview: image && !previewing
-          ? () => unawaited(preview(context, path))
+          ? () => unawaited(preview(context, path, onImageRead: onImageRead))
           : null,
-      onCopyImage: image
+      onCopyImage: image || copyImage != null
           ? () => unawaited(() async {
-              if (await this.image(path) case final image?) {
-                await WindowControls.writePasteboardImage(image);
-              }
+              final target = copyImage ?? await this.image(path);
+              if (target == null) return;
+              if (copyImage == null) onImageRead?.call(target);
+              await WindowControls.writePasteboardImage(target);
             }())
           : null,
       opener: openerOf(path),

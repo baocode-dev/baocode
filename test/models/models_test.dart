@@ -1701,6 +1701,39 @@ void main() {
         'high',
       );
     });
+
+    test('CLAUDE_CODE_AUTO_COMPACT_WINDOW is cleared whenever autocompact is '
+        'picked, and CLAUDE_CODE_DISABLE_1M_CONTEXT when above 200K', () {
+      // Unset autocompact: leaves user env untouched.
+      final none =
+          const ClaudeLaunch(cwd: '/p').settings['env'] as Map<String, Object?>;
+      expect(none.containsKey('CLAUDE_CODE_AUTO_COMPACT_WINDOW'), isFalse);
+      expect(none.containsKey('CLAUDE_CODE_DISABLE_1M_CONTEXT'), isFalse);
+
+      // 200K picked: clears auto-compact window override only.
+      final standard =
+          const ClaudeLaunch(cwd: '/p', autocompact: 200000).settings['env']
+              as Map<String, Object?>;
+      expect(standard['CLAUDE_CODE_AUTO_COMPACT_WINDOW'], '');
+      expect(standard.containsKey('CLAUDE_CODE_DISABLE_1M_CONTEXT'), isFalse);
+
+      // 1M picked: clears both auto-compact window and 1M disable override.
+      final million =
+          const ClaudeLaunch(cwd: '/p', autocompact: 1000000).settings['env']
+              as Map<String, Object?>;
+      expect(million['CLAUDE_CODE_AUTO_COMPACT_WINDOW'], '');
+      expect(million['CLAUDE_CODE_DISABLE_1M_CONTEXT'], '');
+
+      // Explicit provider env still wins over the cleared default.
+      final explicit =
+          const ClaudeLaunch(
+                cwd: '/p',
+                autocompact: 1000000,
+                env: {'CLAUDE_CODE_AUTO_COMPACT_WINDOW': '500000'},
+              ).settings['env']
+              as Map<String, Object?>;
+      expect(explicit['CLAUDE_CODE_AUTO_COMPACT_WINDOW'], '500000');
+    });
   });
 
   group('the keychain', () {

@@ -6,7 +6,13 @@ import '../../bao_agent.dart';
 /// What the model answers a request with: its content blocks, and why it
 /// stopped.
 class Reply {
-  Reply(this.blocks, {this.stopReason, this.usage});
+  Reply(
+    this.blocks, {
+    this.stopReason,
+    this.stopDetails,
+    this.usage,
+    this.requestId,
+  });
 
   /// Text.
   factory Reply.text(String text) => Reply([
@@ -44,7 +50,9 @@ class Reply {
 
   final List<Map<String, Object?>> blocks;
   final String? stopReason;
+  final Map<String, Object?>? stopDetails;
   final Map<String, Object?>? usage;
+  final String? requestId;
 
   /// An error the API answers with instead.
   ApiError? error;
@@ -144,6 +152,7 @@ Iterable<Map<String, Object?>> replyEvents(
       'type': 'message',
       'role': 'assistant',
       'model': model,
+      '_request_id': ?reply.requestId,
       'content': const [],
       'usage':
           reply.usage ??
@@ -224,7 +233,10 @@ Iterable<Map<String, Object?>> replyEvents(
   }
   yield {
     'type': 'message_delta',
-    'delta': {'stop_reason': reply.stopReason ?? 'end_turn'},
+    'delta': {
+      'stop_reason': reply.stopReason ?? 'end_turn',
+      'stop_details': ?reply.stopDetails,
+    },
     'usage': {'output_tokens': 20},
   };
   yield {'type': 'message_stop'};

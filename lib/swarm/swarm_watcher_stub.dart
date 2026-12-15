@@ -12,19 +12,32 @@ Future<List<SwarmWorkerStep>> readSwarmWorkerTranscript(
   String conversationId,
 ) async => const [];
 
+typedef SwarmWorkerUsageEvent = ({
+  String memberName,
+  String conversationId,
+  SwarmMemberRole role,
+  String? memberModel,
+  String? brief,
+  WorkerUsageEntry usage,
+});
+
 class SwarmWatcher {
   SwarmWatcher({
     required this.brainDir,
     required this.swarmId,
     required this.onSnapshot,
+    this.onWorkerUsage,
     this.activeSince,
+    this.recordUsageSince,
     this.pollInterval = const Duration(milliseconds: 1200),
   });
 
   final String brainDir;
   final String swarmId;
   final void Function(SwarmSnapshot snapshot) onSnapshot;
+  final void Function(List<SwarmWorkerUsageEvent> events)? onWorkerUsage;
   DateTime? activeSince;
+  final DateTime? recordUsageSince;
   final Duration pollInterval;
 
   static void clearDiskCache() {}

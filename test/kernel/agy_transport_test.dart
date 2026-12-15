@@ -802,16 +802,29 @@ void main() {
   });
 
   group('a turn agy goes silent in', () {
+    late Duration origSubagentPollInterval;
+    late Duration origBgTaskPollInterval;
+
     setUp(() {
+      acp.SwarmWatcher.clearDiskCache();
+      origSubagentPollInterval = AgyTransport.subagentPollInterval;
+      origBgTaskPollInterval = AgyTransport.bgTaskPollInterval;
       AgyTransport.stallAfter = const Duration(milliseconds: 200);
+      AgyTransport.backgroundStallAfter = const Duration(milliseconds: 600);
       AgyTransport.checkEvery = const Duration(milliseconds: 20);
       AgyTransport.cancelGrace = const Duration(milliseconds: 100);
+      AgyTransport.subagentPollInterval = const Duration(milliseconds: 25);
+      AgyTransport.bgTaskPollInterval = const Duration(milliseconds: 25);
     });
 
     tearDown(() {
+      acp.SwarmWatcher.clearDiskCache();
       AgyTransport.stallAfter = const Duration(minutes: 15);
+      AgyTransport.backgroundStallAfter = const Duration(minutes: 45);
       AgyTransport.checkEvery = const Duration(minutes: 1);
       AgyTransport.cancelGrace = const Duration(seconds: 15);
+      AgyTransport.subagentPollInterval = origSubagentPollInterval;
+      AgyTransport.bgTaskPollInterval = origBgTaskPollInterval;
     });
 
     /// An agent whose prompt does as [prompt] says.
@@ -902,6 +915,487 @@ void main() {
       );
       expect(runtime.started.single.exited, completes);
       transport.close();
+    });
+
+    test('active background subagent silent within backgroundStallAfter is waited for', () async {
+      final brainDir = Directory.systemTemp.createTempSync('agy-wd-sub-1-');
+      addTearDown(() {
+        if (brainDir.existsSync()) brainDir.deleteSync(recursive: true);
+      });
+      const subConv = '11111111-1111-1111-1111-111111111111';
+      final subLog = File(
+        '${brainDir.path}/$subConv/.system_generated/logs/transcript.jsonl',
+      )..createSync(recursive: true);
+      subLog.writeAsStringSync(
+        '${jsonEncode({
+          'step_index': 1,
+          'type': 'PLANNER_RESPONSE',
+          'status': 'RUNNING',
+          'tool_calls': [
+            {'name': 'read_file'},
+          ],
+        })}\n',
+      );
+
+      final runtime = FakeRuntime(
+        () => FakeAgent(
+          agentPrompting((agent, session) async {
+            agent.say(session, {
+              'sessionUpdate': 'tool_call',
+              'toolCallId': 'sub1',
+              'name': 'invoke_subagent',
+              'kind': 'other',
+              'status': 'in_progress',
+              'rawInput': {'Role': 'Researcher', 'Prompt': 'Long synthesis'},
+            });
+            agent.say(session, {
+              'sessionUpdate': 'tool_call_update',
+              'toolCallId': 'sub1',
+              'status': 'completed',
+              'content': [
+                {
+                  'type': 'content',
+                  'content': {
+                    'type': 'text',
+                    'text': 'Started subagent conversationId: $subConv',
+                  },
+                },
+              ],
+            });
+            // Silent longer than stallAfter (200ms) but within
+            // backgroundStallAfter (600ms), like a long streaming retry.
+            await Future<void>.delayed(const Duration(milliseconds: 360));
+            subLog.writeAsStringSync(
+              '${jsonEncode({'step_index': 2, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'tool_calls': const <Object?>[], 'content': 'Done'})}\n',
+              mode: FileMode.append,
+            );
+            return {'stopReason': 'end_turn'};
+          }),
+        ),
+      );
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, model: 'gemini-3.8-flash'),
+        runtime: runtime,
+        brainDir: brainDir.path,
+      );
+      final kernel = Kernel(transport);
+      await kernel.send('delegate research');
+      expect(kernel.results.single['subtype'], 'success');
+      expect(kernel.results.single['is_error'], false);
+      transport.close();
+    });
+
+    test('active background subagent writing transcript refreshes watchdog beyond backgroundStallAfter', () async {
+      final brainDir = Directory.systemTemp.createTempSync('agy-wd-sub-2-');
+      addTearDown(() {
+        if (brainDir.existsSync()) brainDir.deleteSync(recursive: true);
+      });
+      const subConv = '22222222-2222-2222-2222-222222222222';
+      final subLog = File(
+        '${brainDir.path}/$subConv/.system_generated/logs/transcript.jsonl',
+      )..createSync(recursive: true);
+      subLog.writeAsStringSync(
+        '${jsonEncode({
+          'step_index': 1,
+          'type': 'PLANNER_RESPONSE',
+          'status': 'RUNNING',
+          'tool_calls': [
+            {'name': 'read_file'},
+          ],
+        })}\n',
+      );
+
+      final runtime = FakeRuntime(
+        () => FakeAgent(
+          agentPrompting((agent, session) async {
+            agent.say(session, {
+              'sessionUpdate': 'tool_call',
+              'toolCallId': 'sub2',
+              'name': 'invoke_subagent',
+              'kind': 'other',
+              'status': 'in_progress',
+              'rawInput': {'Role': 'Coder', 'Prompt': 'Work steadily'},
+            });
+            agent.say(session, {
+              'sessionUpdate': 'tool_call_update',
+              'toolCallId': 'sub2',
+              'status': 'completed',
+              'content': [
+                {
+                  'type': 'content',
+                  'content': {
+                    'type': 'text',
+                    'text': 'Started subagent conversationId: $subConv',
+                  },
+                },
+              ],
+            });
+            // Append transcript steps periodically for ~840ms (> 600ms
+            // backgroundStallAfter) with zero ACP messages on the main wire.
+            for (var step = 2; step <= 8; step++) {
+              await Future<void>.delayed(const Duration(milliseconds: 120));
+              subLog.writeAsStringSync(
+                '${jsonEncode({
+                  'step_index': step,
+                  'type': 'PLANNER_RESPONSE',
+                  'status': 'RUNNING',
+                  'tool_calls': [
+                    {'name': 'read_file'},
+                  ],
+                })}\n',
+                mode: FileMode.append,
+              );
+            }
+            subLog.writeAsStringSync(
+              '${jsonEncode({'step_index': 9, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'tool_calls': const <Object?>[], 'content': 'All done'})}\n',
+              mode: FileMode.append,
+            );
+            return {'stopReason': 'end_turn'};
+          }),
+        ),
+      );
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, model: 'gemini-3.8-flash'),
+        runtime: runtime,
+        brainDir: brainDir.path,
+      );
+      final kernel = Kernel(transport);
+      await kernel.send('run subagent');
+      expect(kernel.results.single['subtype'], 'success');
+      expect(kernel.results.single['is_error'], false);
+      transport.close();
+    });
+
+    test(
+      'hung background subagent still times out after backgroundStallAfter',
+      () async {
+        final brainDir = Directory.systemTemp.createTempSync('agy-wd-sub-3-');
+        addTearDown(() {
+          if (brainDir.existsSync()) brainDir.deleteSync(recursive: true);
+        });
+        const subConv = '33333333-3333-3333-3333-333333333333';
+        final subLog = File(
+          '${brainDir.path}/$subConv/.system_generated/logs/transcript.jsonl',
+        )..createSync(recursive: true);
+        subLog.writeAsStringSync(
+          '${jsonEncode({
+            'step_index': 1,
+            'type': 'PLANNER_RESPONSE',
+            'status': 'RUNNING',
+            'tool_calls': [
+              {'name': 'read_file'},
+            ],
+          })}\n',
+        );
+
+        final runtime = FakeRuntime(
+          () => FakeAgent(
+            agentPrompting((agent, session) async {
+              agent.say(session, {
+                'sessionUpdate': 'tool_call',
+                'toolCallId': 'sub3',
+                'name': 'invoke_subagent',
+                'kind': 'other',
+                'status': 'in_progress',
+                'rawInput': {'Role': 'Hung', 'Prompt': 'Never finishes'},
+              });
+              agent.say(session, {
+                'sessionUpdate': 'tool_call_update',
+                'toolCallId': 'sub3',
+                'status': 'completed',
+                'content': [
+                  {
+                    'type': 'content',
+                    'content': {
+                      'type': 'text',
+                      'text': 'Started subagent conversationId: $subConv',
+                    },
+                  },
+                ],
+              });
+              return Completer<Object?>().future;
+            }),
+          ),
+        );
+        final transport = await AgyTransport.start(
+          ClaudeLaunch(cwd: cwd, model: 'gemini-3.8-flash'),
+          runtime: runtime,
+          brainDir: brainDir.path,
+        );
+        final kernel = Kernel(transport);
+        final startedAt = DateTime.now();
+        await kernel.send('launch hung subagent');
+        final elapsed = DateTime.now().difference(startedAt);
+        expect(
+          elapsed,
+          greaterThanOrEqualTo(const Duration(milliseconds: 500)),
+        );
+        expect(kernel.results.single['is_error'], true);
+        expect(kernel.results.single['result'], contains('stopped answering'));
+        expect(runtime.started.single.exited, completes);
+        transport.close();
+      },
+    );
+
+    test('non-daemon background command is waited for across turns', () async {
+      final brainDir = Directory.systemTemp.createTempSync('agy-wd-bg-1-');
+      addTearDown(() {
+        if (brainDir.existsSync()) brainDir.deleteSync(recursive: true);
+      });
+      var promptCount = 0;
+      final runtime = FakeRuntime(
+        () => FakeAgent(
+          agentPrompting((agent, session) async {
+            promptCount++;
+            if (promptCount == 1) {
+              agent.say(session, {
+                'sessionUpdate': 'tool_call',
+                'toolCallId': 'bg-cmd-1',
+                'name': 'run_command',
+                'kind': 'execute',
+                'status': 'in_progress',
+                'rawInput': {'CommandLine': 'cargo build'},
+              });
+              agent.say(session, {
+                'sessionUpdate': 'tool_call_update',
+                'toolCallId': 'bg-cmd-1',
+                'status': 'in_progress',
+                'content': [
+                  {
+                    'type': 'content',
+                    'content': {
+                      'type': 'text',
+                      'text':
+                          'Tool is running as a background task with task id: $session/task-1',
+                    },
+                  },
+                ],
+              });
+              // Give bg poll timer a moment to register _bgCommands.
+              await Future<void>.delayed(const Duration(milliseconds: 80));
+              return {'stopReason': 'end_turn'};
+            }
+            // Turn 2: no calls in this turn, only the background command from
+            // turn 1 is still active; stay silent beyond stallAfter.
+            await Future<void>.delayed(const Duration(milliseconds: 350));
+            return {'stopReason': 'end_turn'};
+          }),
+        ),
+      );
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, model: 'gemini-3.8-flash'),
+        runtime: runtime,
+        brainDir: brainDir.path,
+      );
+      final kernel = Kernel(transport);
+      await kernel.send('start build');
+      expect(
+        kernel.seen.where(
+          (m) => m['type'] == 'system' && m['subtype'] == 'task_started',
+        ),
+        hasLength(1),
+      );
+      await kernel.send('wait for build');
+      expect(kernel.results, hasLength(2));
+      expect(kernel.results[1]['subtype'], 'success');
+      expect(kernel.results[1]['is_error'], false);
+      transport.close();
+    });
+
+    test('daemon background command does not suppress stall detection', () async {
+      final brainDir = Directory.systemTemp.createTempSync('agy-wd-bg-2-');
+      addTearDown(() {
+        if (brainDir.existsSync()) brainDir.deleteSync(recursive: true);
+      });
+      final runtime = FakeRuntime(
+        () => FakeAgent(
+          agentPrompting((agent, session) async {
+            agent.say(session, {
+              'sessionUpdate': 'tool_call',
+              'toolCallId': 'daemon-cmd-1',
+              'name': 'run_command',
+              'kind': 'execute',
+              'status': 'in_progress',
+              'rawInput': {'CommandLine': 'npm run dev', 'IsDaemon': true},
+            });
+            agent.say(session, {
+              'sessionUpdate': 'tool_call_update',
+              'toolCallId': 'daemon-cmd-1',
+              'status': 'in_progress',
+              'content': [
+                {
+                  'type': 'content',
+                  'content': {
+                    'type': 'text',
+                    'text':
+                        'Tool is running as a background task with task id: $session/task-1',
+                  },
+                },
+              ],
+            });
+            return Completer<Object?>().future;
+          }),
+        ),
+      );
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, model: 'gemini-3.8-flash'),
+        runtime: runtime,
+        brainDir: brainDir.path,
+      );
+      final kernel = Kernel(transport);
+      await kernel.send('start dev server');
+      expect(
+        kernel.seen.where(
+          (m) => m['type'] == 'system' && m['subtype'] == 'task_started',
+        ),
+        hasLength(1),
+      );
+      expect(kernel.results.single['is_error'], true);
+      expect(kernel.results.single['result'], contains('stopped answering'));
+      expect(runtime.started.single.exited, completes);
+      transport.close();
+    });
+
+    test('active swarm workers extend stall timeout, refresh on progress, and time out if truly hung', () async {
+      final brainDir1 = Directory.systemTemp.createTempSync('agy-wd-swarm-1-');
+      final brainDir2 = Directory.systemTemp.createTempSync('agy-wd-swarm-2-');
+      addTearDown(() {
+        if (brainDir1.existsSync()) brainDir1.deleteSync(recursive: true);
+        if (brainDir2.existsSync()) brainDir2.deleteSync(recursive: true);
+      });
+      const workerConv = 'swarm-worker-conv-1';
+
+      void writeSwarmFiles(
+        Directory brainDir,
+        String session, {
+        required int boardSeq,
+      }) {
+        final swarmDir = Directory(
+          '${brainDir.path}/$session/.system_generated/swarm',
+        )..createSync(recursive: true);
+        File('${swarmDir.path}/members.json').writeAsStringSync(
+          jsonEncode({
+            'title': 'Watchdog Swarm',
+            'members': {
+              'coordinator': {
+                'conversation_id': session,
+                'role': 'coordinator',
+                'phase': 'RUNNING',
+                'wake_mode': 'working',
+                'killed': false,
+              },
+              'worker-1': {
+                'conversation_id': workerConv,
+                'role': 'worker',
+                'phase': 'RUNNING',
+                'wake_mode': 'working',
+                'killed': false,
+              },
+            },
+          }),
+        );
+        final boardLines = [
+          for (var i = 1; i <= boardSeq; i++)
+            jsonEncode({
+              'seq': i,
+              'agent': i == 1 ? 'coordinator' : 'worker-1',
+              'kind': i == 1 ? 'brief' : 'post',
+              'text': 'progress $i',
+            }),
+        ];
+        File('${swarmDir.path}/board.jsonl')
+            .writeAsStringSync('${boardLines.join('\n')}\n');
+        final workerLog = File(
+          '${brainDir.path}/$workerConv/.system_generated/logs/transcript.jsonl',
+        )..createSync(recursive: true);
+        workerLog.writeAsStringSync(
+          '${jsonEncode({
+            'step_index': boardSeq,
+            'type': 'PLANNER_RESPONSE',
+            'status': 'RUNNING',
+            'tool_calls': [
+              {'name': 'read_file'},
+            ],
+          })}\n',
+        );
+      }
+
+      // Case 1: active worker updates board periodically past
+      // backgroundStallAfter -> stays alive and succeeds.
+      final activeRuntime = FakeRuntime(
+        () => FakeAgent(
+          agentPrompting((agent, session) async {
+            writeSwarmFiles(brainDir1, session, boardSeq: 1);
+            agent.say(session, {
+              'sessionUpdate': 'tool_call',
+              'toolCallId': 'swarm-add-1',
+              'name': 'swarm',
+              'kind': 'other',
+              'status': 'in_progress',
+              'rawInput': {'action': 'add', 'name': 'worker-1'},
+            });
+            agent.say(session, {
+              'sessionUpdate': 'tool_call_update',
+              'toolCallId': 'swarm-add-1',
+              'status': 'completed',
+            });
+            for (var seq = 2; seq <= 6; seq++) {
+              await Future<void>.delayed(const Duration(milliseconds: 160));
+              writeSwarmFiles(brainDir1, session, boardSeq: seq);
+            }
+            return {'stopReason': 'end_turn'};
+          }),
+        ),
+      );
+      final activeTransport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, model: 'gemini-3.8-flash'),
+        runtime: activeRuntime,
+        brainDir: brainDir1.path,
+      );
+      final activeKernel = Kernel(activeTransport);
+      await activeKernel.send('/swarm run');
+      expect(activeKernel.results.single['subtype'], 'success');
+      expect(activeKernel.results.single['is_error'], false);
+      activeTransport.close();
+
+      // Case 2: active worker goes completely silent past
+      // backgroundStallAfter -> watchdog still fires.
+      acp.SwarmWatcher.clearDiskCache();
+      final hungRuntime = FakeRuntime(
+        () => FakeAgent(
+          agentPrompting((agent, session) async {
+            writeSwarmFiles(brainDir2, session, boardSeq: 1);
+            agent.say(session, {
+              'sessionUpdate': 'tool_call',
+              'toolCallId': 'swarm-add-2',
+              'name': 'swarm',
+              'kind': 'other',
+              'status': 'in_progress',
+              'rawInput': {'action': 'add', 'name': 'worker-1'},
+            });
+            agent.say(session, {
+              'sessionUpdate': 'tool_call_update',
+              'toolCallId': 'swarm-add-2',
+              'status': 'completed',
+            });
+            return Completer<Object?>().future;
+          }),
+        ),
+      );
+      final hungTransport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, model: 'gemini-3.8-flash'),
+        runtime: hungRuntime,
+        brainDir: brainDir2.path,
+      );
+      final hungKernel = Kernel(hungTransport);
+      await hungKernel.send('/swarm hung');
+      expect(hungKernel.results.single['is_error'], true);
+      expect(
+        hungKernel.results.single['result'],
+        contains('stopped answering'),
+      );
+      expect(hungRuntime.started.single.exited, completes);
+      hungTransport.close();
     });
   });
 
@@ -2480,10 +2974,36 @@ void main() {
         ],
         ['plan', 'default', 'plan', 'default', 'plan'],
       );
+
+      // Sending `/swarm` while in plan mode automatically exits plan mode,
+      // syncs session/set_mode('default') before session/prompt, and emits
+      // permissionMode status back to the prior non-plan mode.
+      final seenBeforeSwarm = kernel.seen.length;
+      final reqCountBeforeSwarm = agent.requests.length;
+      await kernel.send('/swarm execute the plan', uuid: 'u-swarm-exit-plan');
+      expect(receivedPrompts, hasLength(3));
+      expect(receivedPrompts.last.first['text'], '/swarm execute the plan');
+      expect(
+        kernel.seen
+            .skip(seenBeforeSwarm)
+            .any(
+              (m) =>
+                  m['type'] == 'system' &&
+                  m['subtype'] == 'status' &&
+                  m['permissionMode'] == 'default',
+            ),
+        isTrue,
+      );
+      final swarmRequests = [
+        for (final (m, p) in agent.requests.skip(reqCountBeforeSwarm))
+          if (m == 'session/set_mode' || m == 'session/prompt')
+            m == 'session/set_mode' ? '$m:${p['modeId']}' : m,
+      ];
+      expect(swarmRequests, ['session/set_mode:default', 'session/prompt']);
       transport.close();
     });
 
-    test('plan mode permissions & hooks: brain artifacts auto-allowed without EditWatch hooks, workspace edits strictly denied without can_use_tool, read/commands handled properly', () async {
+    test('plan mode permissions & hooks: brain artifacts auto-allowed without EditWatch hooks, workspace mutations forwarded to can_use_tool (full access / user approval takes precedence)', () async {
       final brainDir = Directory.systemTemp.createTempSync('agy-plan-perms');
       addTearDown(() => brainDir.deleteSync(recursive: true));
       final sessionBrain = '${brainDir.path}/agy-perm-sess';
@@ -2491,224 +3011,267 @@ void main() {
       final metadataFile = '$sessionBrain/implementation_plan.md.metadata.json';
       final workspaceFile = '$cwd/lib/app.dart';
 
-      final outcomes = <String, Object?>{};
-      final runtime = FakeRuntime(
-        () => FakeAgent((agent, method, params) async {
-          switch (method) {
-            case 'initialize':
-              return {'protocolVersion': 1};
-            case 'session/new':
-              return {
-                'sessionId': 'agy-perm-sess',
-                'modes': {'currentModeId': 'default'},
-              };
-            case 'session/set_config_option':
-            case 'session/set_mode':
-              return {};
-            case 'session/prompt':
-              final session = params['sessionId'] as String;
-              const opts = [
-                {'optionId': 'allow', 'kind': 'allow_once', 'name': 'Allow'},
-                {'optionId': 'deny', 'kind': 'reject_once', 'name': 'Deny'},
-              ];
+      Future<({Map<String, Object?> outcomes, Kernel kernel})> runScenario({
+        required bool allow,
+      }) async {
+        final outcomes = <String, Object?>{};
+        final runtime = FakeRuntime(
+          () => FakeAgent((agent, method, params) async {
+            switch (method) {
+              case 'initialize':
+                return {'protocolVersion': 1};
+              case 'session/new':
+                return {
+                  'sessionId': 'agy-perm-sess',
+                  'modes': {'currentModeId': 'default'},
+                };
+              case 'session/set_config_option':
+              case 'session/set_mode':
+                return {};
+              case 'session/prompt':
+                final session = params['sessionId'] as String;
+                const opts = [
+                  {'optionId': 'allow', 'kind': 'allow_once', 'name': 'Allow'},
+                  {'optionId': 'deny', 'kind': 'reject_once', 'name': 'Deny'},
+                ];
 
-              // 1. Brain plan .md write -> auto-allowed, no hooks, no can_use_tool.
-              agent.say(session, {
-                'sessionUpdate': 'tool_call',
-                'toolCallId': 'brain-md',
-                'name': 'write_file',
-                'kind': 'edit',
-                'status': 'pending',
-                'rawInput': {'Path': planFile, 'Content': '# Plan\nStep 1'},
-              });
-              outcomes['brain-md'] = await agent.ask(
-                'session/request_permission',
-                {
-                  'sessionId': session,
-                  'toolCall': {'toolCallId': 'brain-md'},
-                  'options': opts,
-                },
-              );
-              agent.say(session, {
-                'sessionUpdate': 'tool_call_update',
-                'toolCallId': 'brain-md',
-                'status': 'completed',
-              });
+                // 1. Brain plan .md write -> auto-allowed, no hooks, no can_use_tool.
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call',
+                  'toolCallId': 'brain-md',
+                  'name': 'write_file',
+                  'kind': 'edit',
+                  'status': 'pending',
+                  'rawInput': {'Path': planFile, 'Content': '# Plan\nStep 1'},
+                });
+                outcomes['brain-md'] = await agent.ask(
+                  'session/request_permission',
+                  {
+                    'sessionId': session,
+                    'toolCall': {'toolCallId': 'brain-md'},
+                    'options': opts,
+                  },
+                );
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call_update',
+                  'toolCallId': 'brain-md',
+                  'status': 'completed',
+                });
 
-              // 2. Brain .metadata.json write -> auto-allowed, no hooks, no can_use_tool.
-              agent.say(session, {
-                'sessionUpdate': 'tool_call',
-                'toolCallId': 'brain-meta',
-                'name': 'write_file',
-                'kind': 'edit',
-                'status': 'pending',
-                'rawInput': {'Path': metadataFile, 'Content': '{}'},
-              });
-              outcomes['brain-meta'] = await agent.ask(
-                'session/request_permission',
-                {
-                  'sessionId': session,
-                  'toolCall': {'toolCallId': 'brain-meta'},
-                  'options': opts,
-                },
-              );
-              agent.say(session, {
-                'sessionUpdate': 'tool_call_update',
-                'toolCallId': 'brain-meta',
-                'status': 'completed',
-              });
+                // 2. Brain .metadata.json write -> auto-allowed, no hooks, no can_use_tool.
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call',
+                  'toolCallId': 'brain-meta',
+                  'name': 'write_file',
+                  'kind': 'edit',
+                  'status': 'pending',
+                  'rawInput': {'Path': metadataFile, 'Content': '{}'},
+                });
+                outcomes['brain-meta'] = await agent.ask(
+                  'session/request_permission',
+                  {
+                    'sessionId': session,
+                    'toolCall': {'toolCallId': 'brain-meta'},
+                    'options': opts,
+                  },
+                );
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call_update',
+                  'toolCallId': 'brain-meta',
+                  'status': 'completed',
+                });
 
-              // 3. Workspace edit -> strictly denied (reject_once), NEVER forwarded to can_use_tool.
-              agent.say(session, {
-                'sessionUpdate': 'tool_call',
-                'toolCallId': 'ws-edit',
-                'name': 'write_file',
-                'kind': 'edit',
-                'status': 'pending',
-                'rawInput': {'Path': workspaceFile, 'Content': 'hack() {}'},
-              });
-              outcomes['ws-edit'] = await agent.ask(
-                'session/request_permission',
-                {
-                  'sessionId': session,
-                  'toolCall': {'toolCallId': 'ws-edit'},
-                  'options': opts,
-                },
-              );
-              agent.say(session, {
-                'sessionUpdate': 'tool_call_update',
-                'toolCallId': 'ws-edit',
-                'status': 'failed',
-              });
+                // 3. Workspace edit -> forwarded to can_use_tool (full access auto-allows, else prompts user).
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call',
+                  'toolCallId': 'ws-edit',
+                  'name': 'write_file',
+                  'kind': 'edit',
+                  'status': 'pending',
+                  'rawInput': {'Path': workspaceFile, 'Content': 'hack() {}'},
+                });
+                outcomes['ws-edit'] = await agent.ask(
+                  'session/request_permission',
+                  {
+                    'sessionId': session,
+                    'toolCall': {'toolCallId': 'ws-edit'},
+                    'options': opts,
+                  },
+                );
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call_update',
+                  'toolCallId': 'ws-edit',
+                  'status': allow ? 'completed' : 'failed',
+                });
 
-              // 4. Workspace delete & move -> also strictly denied in plan mode.
-              agent.say(session, {
-                'sessionUpdate': 'tool_call',
-                'toolCallId': 'ws-del',
-                'name': 'delete_file',
-                'kind': 'delete',
-                'status': 'pending',
-                'rawInput': {'Path': workspaceFile},
-              });
-              outcomes['ws-del'] = await agent.ask(
-                'session/request_permission',
-                {
-                  'sessionId': session,
-                  'toolCall': {'toolCallId': 'ws-del'},
-                  'options': opts,
-                },
-              );
-              agent.say(session, {
-                'sessionUpdate': 'tool_call_update',
-                'toolCallId': 'ws-del',
-                'status': 'failed',
-              });
+                // 4. Workspace delete -> also forwarded to can_use_tool in plan mode.
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call',
+                  'toolCallId': 'ws-del',
+                  'name': 'delete_file',
+                  'kind': 'delete',
+                  'status': 'pending',
+                  'rawInput': {'Path': workspaceFile},
+                });
+                outcomes['ws-del'] = await agent.ask(
+                  'session/request_permission',
+                  {
+                    'sessionId': session,
+                    'toolCall': {'toolCallId': 'ws-del'},
+                    'options': opts,
+                  },
+                );
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call_update',
+                  'toolCallId': 'ws-del',
+                  'status': allow ? 'completed' : 'failed',
+                });
 
-              // 5. Read / think -> auto-allowed without can_use_tool.
-              agent.say(session, {
-                'sessionUpdate': 'tool_call',
-                'toolCallId': 'ws-read',
-                'name': 'read_file',
-                'kind': 'read',
-                'status': 'pending',
-                'rawInput': {'Path': workspaceFile},
-              });
-              outcomes['ws-read'] = await agent.ask(
-                'session/request_permission',
-                {
-                  'sessionId': session,
-                  'toolCall': {'toolCallId': 'ws-read'},
-                  'options': opts,
-                },
-              );
-              agent.say(session, {
-                'sessionUpdate': 'tool_call_update',
-                'toolCallId': 'ws-read',
-                'status': 'completed',
-              });
+                // 5. Read / think -> auto-allowed without can_use_tool.
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call',
+                  'toolCallId': 'ws-read',
+                  'name': 'read_file',
+                  'kind': 'read',
+                  'status': 'pending',
+                  'rawInput': {'Path': workspaceFile},
+                });
+                outcomes['ws-read'] = await agent.ask(
+                  'session/request_permission',
+                  {
+                    'sessionId': session,
+                    'toolCall': {'toolCallId': 'ws-read'},
+                    'options': opts,
+                  },
+                );
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call_update',
+                  'toolCallId': 'ws-read',
+                  'status': 'completed',
+                });
 
-              // 6. Execute (run_command) -> still goes through can_use_tool.
-              agent.say(session, {
-                'sessionUpdate': 'tool_call',
-                'toolCallId': 'ws-cmd',
-                'name': 'run_command',
-                'kind': 'execute',
-                'status': 'pending',
-                'rawInput': {'CommandLine': 'git status'},
-              });
-              outcomes['ws-cmd'] = await agent.ask(
-                'session/request_permission',
-                {
-                  'sessionId': session,
-                  'toolCall': {'toolCallId': 'ws-cmd'},
-                  'options': opts,
-                },
-              );
-              agent.say(session, {
-                'sessionUpdate': 'tool_call_update',
-                'toolCallId': 'ws-cmd',
-                'status': 'completed',
-              });
+                // 6. Execute (run_command) -> goes through can_use_tool.
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call',
+                  'toolCallId': 'ws-cmd',
+                  'name': 'run_command',
+                  'kind': 'execute',
+                  'status': 'pending',
+                  'rawInput': {'CommandLine': 'git status'},
+                });
+                outcomes['ws-cmd'] = await agent.ask(
+                  'session/request_permission',
+                  {
+                    'sessionId': session,
+                    'toolCall': {'toolCallId': 'ws-cmd'},
+                    'options': opts,
+                  },
+                );
+                agent.say(session, {
+                  'sessionUpdate': 'tool_call_update',
+                  'toolCallId': 'ws-cmd',
+                  'status': allow ? 'completed' : 'failed',
+                });
 
-              return {'stopReason': 'end_turn'};
-          }
-          return {};
-        }),
-      );
+                return {'stopReason': 'end_turn'};
+            }
+            return {};
+          }),
+        );
 
-      final transport = await AgyTransport.start(
-        ClaudeLaunch(cwd: cwd, model: 'gemini-4-neon', permissionMode: 'plan'),
-        runtime: runtime,
-        brainDir: brainDir.path,
-      );
-      // Kernel(allow: true) simulates bypassPermissions auto-allowing everything it receives.
-      final kernel = Kernel(transport, allow: true);
+        final transport = await AgyTransport.start(
+          ClaudeLaunch(
+            cwd: cwd,
+            model: 'gemini-4-neon',
+            permissionMode: 'plan',
+          ),
+          runtime: runtime,
+          brainDir: brainDir.path,
+        );
+        final kernel = Kernel(transport, allow: allow);
 
-      // Register EditWatch PreToolUse / PostToolUse hooks.
-      await sendControl(transport, kernel, 'init-hooks', {
-        'subtype': 'initialize',
-        'hooks': {
-          'PreToolUse': [
-            {
-              'matcher': 'Write|Edit',
-              'hookCallbackIds': ['pre-edit'],
-            },
-          ],
-          'PostToolUse': [
-            {
-              'matcher': 'Write|Edit',
-              'hookCallbackIds': ['post-edit'],
-            },
-          ],
-        },
-      });
+        // Register EditWatch PreToolUse / PostToolUse / PermissionDenied hooks.
+        await sendControl(transport, kernel, 'init-hooks', {
+          'subtype': 'initialize',
+          'hooks': {
+            'PreToolUse': [
+              {
+                'matcher': 'Write|Edit',
+                'hookCallbackIds': ['pre-edit'],
+              },
+            ],
+            'PostToolUse': [
+              {
+                'matcher': 'Write|Edit',
+                'hookCallbackIds': ['post-edit'],
+              },
+            ],
+            'PermissionDenied': [
+              {
+                'matcher': 'Write|Edit',
+                'hookCallbackIds': ['denied-edit'],
+              },
+            ],
+          },
+        });
 
-      await kernel.send('inspect and plan');
+        await kernel.send('inspect and plan');
+        transport.close();
+        return (outcomes: outcomes, kernel: kernel);
+      }
 
-      String? picked(String key) =>
+      String? picked(Map<String, Object?> outcomes, String key) =>
           ((outcomes[key] as Map?)?['outcome'] as Map?)?['optionId'] as String?;
 
-      expect(picked('brain-md'), 'allow');
-      expect(picked('brain-meta'), 'allow');
-      expect(picked('ws-edit'), 'deny');
-      expect(picked('ws-del'), 'deny');
-      expect(picked('ws-read'), 'allow');
-      expect(picked('ws-cmd'), 'allow');
+      // Case 1: Full access / user allows -> workspace edits & deletes are allowed,
+      // brain artifacts skip can_use_tool and EditWatch hooks.
+      final allowed = await runScenario(allow: true);
+      expect(picked(allowed.outcomes, 'brain-md'), 'allow');
+      expect(picked(allowed.outcomes, 'brain-meta'), 'allow');
+      expect(picked(allowed.outcomes, 'ws-edit'), 'allow');
+      expect(picked(allowed.outcomes, 'ws-del'), 'allow');
+      expect(picked(allowed.outcomes, 'ws-read'), 'allow');
+      expect(picked(allowed.outcomes, 'ws-cmd'), 'allow');
 
-      // can_use_tool was ONLY asked for Bash and synthetic ExitPlanMode (never ws-edit/ws-del/brain-md/brain-meta/ws-read).
-      final canUseTools = [
-        for (final r in kernel.asked)
+      final allowedCanUse = [
+        for (final r in allowed.kernel.asked)
           if (r['subtype'] == 'can_use_tool') r['tool_name'],
       ];
-      expect(canUseTools, ['Bash', 'ExitPlanMode']);
+      expect(allowedCanUse, ['Write', 'delete_file', 'Bash', 'ExitPlanMode']);
 
-      // EditWatch hooks were NEVER invoked for brain artifact writes.
-      final hookCalls = [
-        for (final r in kernel.asked)
-          if (r['subtype'] == 'hook_callback') r,
+      final allowedHookIds = [
+        for (final r in allowed.kernel.asked)
+          if (r['subtype'] == 'hook_callback') r['callback_id'],
       ];
-      expect(hookCalls, isEmpty);
-      transport.close();
+      expect(allowedHookIds, ['pre-edit', 'post-edit']);
+
+      // Case 2: User denies -> workspace mutations are forwarded to can_use_tool and denied.
+      final denied = await runScenario(allow: false);
+      expect(picked(denied.outcomes, 'brain-md'), 'allow');
+      expect(picked(denied.outcomes, 'brain-meta'), 'allow');
+      expect(picked(denied.outcomes, 'ws-edit'), 'deny');
+      expect(picked(denied.outcomes, 'ws-del'), 'deny');
+      expect(picked(denied.outcomes, 'ws-read'), 'allow');
+      expect(picked(denied.outcomes, 'ws-cmd'), 'deny');
+
+      final deniedCanUse = [
+        for (final r in denied.kernel.asked)
+          if (r['subtype'] == 'can_use_tool') r['tool_name'],
+      ];
+      expect(deniedCanUse, ['Write', 'delete_file', 'Bash', 'ExitPlanMode']);
+
+      final deniedHookIds = [
+        for (final r in denied.kernel.asked)
+          if (r['subtype'] == 'hook_callback') r['callback_id'],
+      ];
+      expect(deniedHookIds, ['denied-edit']);
+
+      final deniedEvents = [
+        for (final m in denied.kernel.seen)
+          if (m['type'] == 'system' && m['subtype'] == 'permission_denied')
+            m['tool_name'],
+      ];
+      expect(deniedEvents, ['Write', 'delete_file', 'Bash']);
     });
 
     test('plan artifact write_file and edit_file revision synthesize ExitPlanMode before result; non-plan artifacts, questions, and interrupted turns do not', () async {
@@ -3032,6 +3595,15 @@ void main() {
       expect(
         permModeRuntime.started.single.requests.any(
           (r) => r.$1 == 'session/set_mode' && r.$2['modeId'] == 'plan',
+        ),
+        isTrue,
+      );
+      expect(
+        permModeKernel.seen.any(
+          (m) =>
+              m['type'] == 'system' &&
+              m['subtype'] == 'status' &&
+              m['permissionMode'] == 'plan',
         ),
         isTrue,
       );

@@ -3235,6 +3235,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _layout = WorkspaceLayout.ide;
     }
     _settings.addAll(strings(kept['settings']));
+    // Plan mode is scoped to a single session; ignore any stale global `plan`
+    // default so new conversations never start trapped in Plan mode.
+    if (_settings[KernelChoiceKind.mode.name] == 'plan') {
+      _settings.remove(KernelChoiceKind.mode.name);
+    }
     _hostModels.addAll(strings(kept['hostModels']));
     // A provider's model's context (by its number of tokens) was kept as
     // shown, picked or not, before #914: let go once, for each to follow
@@ -3672,7 +3677,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         }
       }
 
-      remember(KernelChoiceKind.mode, before.mode, snapshot.mode);
+      if (snapshot.mode != 'plan') {
+        remember(KernelChoiceKind.mode, before.mode, snapshot.mode);
+      }
       remember(
         KernelChoiceKind.permission,
         before.permission,
@@ -3919,6 +3926,18 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   final List<AgentThread> _agentsForward = [];
   static const _agentsKept = 50;
 
+  bool _navigable(AgentThread thread) =>
+      !identical(thread, _selected) &&
+      !thread.archived &&
+      _threads.contains(thread) &&
+      _projects.contains(thread.project);
+
+  /// Whether [navigate] with `back: true` has an agent to go back to.
+  bool get canNavigateBack => _agentsBack.any(_navigable);
+
+  /// Whether [navigate] with `back: false` has an agent to go forward to.
+  bool get canNavigateForward => _agentsForward.any(_navigable);
+
   /// Selects the agent before, or (not [back]) the one gone back from; not
   /// those archived or deleted since. Whether there was one.
   bool navigate({required bool back}) {
@@ -3926,10 +3945,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final to = back ? _agentsForward : _agentsBack;
     while (from.isNotEmpty) {
       final thread = from.removeLast();
-      if (identical(thread, _selected) ||
-          thread.archived ||
-          !_threads.contains(thread) ||
-          !_projects.contains(thread.project)) {
+      if (!_navigable(thread)) {
         continue;
       }
       if (_selected case final here?) to.add(here);
@@ -4840,9 +4856,38 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       stopped = thread.session.stopped;
     }
     if ((catalog, id) case (final catalog?, final id?)) {
-      unawaited(stopped.then((_) => catalog.delete(id)).catchError((_) {}));
+      final cwd = thread.record?.cwd ?? project.path;
+      late final Future<void> pending;
+      pending = stopped
+          .then(
+            (_) => switch (catalog) {
+              final DeletesSessionIn scoped => scoped.deleteIn(id, cwd),
+              _ => catalog.delete(id),
+            },
+          )
+          .catchError((Object error) {
+            debugPrint('Session $id not deleted: $error');
+          })
+          .whenComplete(() => _pendingDeletes.remove(pending));
+      _pendingDeletes.add(pending);
+      unawaited(pending);
     }
     return true;
+  }
+
+  final Set<Future<void>> _pendingDeletes = {};
+
+  /// Waits for in-flight session deletions to finish (e.g. remote SSH RPCs)
+  /// before quitting closes SSH connections.
+  Future<void> finishPendingDeletes({
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    if (_pendingDeletes.isEmpty) return;
+    try {
+      await Future.wait([..._pendingDeletes]).timeout(timeout);
+    } on TimeoutException {
+      // Do not stall quit if a remote host is unreachable.
+    }
   }
 
   void _leaveMany(Set<AgentThread> gone) {

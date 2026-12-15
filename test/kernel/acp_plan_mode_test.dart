@@ -899,6 +899,91 @@ void main() {
       ]);
     });
 
+    test('sending /swarm in Plan mode automatically exits Plan, preserves '
+        'bypassPermissions, and approves an awaiting plan', () async {
+      final transport = _FakeTransport();
+      const planPath =
+          '/home/dev/.gemini/antigravity-cli/brain/sid-swarm/'
+          'implementation_plan.md';
+      final kernel = ClaudeCodeKernel(
+        descriptor,
+        KernelContext(
+          cwd: '/tmp/project',
+          settings: {
+            'model': agyModel,
+            'mode': 'plan',
+            'permission': 'bypassPermissions',
+          },
+        ),
+        providers: providersWithAgy(),
+        start: (_) async => transport,
+      );
+      addTearDown(kernel.dispose);
+      final transcript = Transcript();
+      kernel.events.listen(transcript.apply);
+
+      kernel.prepare();
+      await pumpEventQueue();
+      expect(kernel.mode.selected, 'plan');
+      expect(kernel.permission.selected, 'bypassPermissions');
+
+      // Plan awaits approval.
+      transport.push(_userTextMsg('u1', 'Plan it'));
+      transport.push(
+        _toolUseMsg('w1', 'Write', {
+          'file_path': planPath,
+          'content': '# Plan\n\n1. Do work',
+        }),
+      );
+      transport.push(_toolResultMsg('w1', 'ok'));
+      transport.push(
+        _toolUseMsg('x1', 'ExitPlanMode', {
+          'planFilePath': planPath,
+          'plan': '# Plan\n\n1. Do work',
+        }),
+      );
+      transport.push(
+        _toolResultMsg('x1', ClaudeTranslator.planPresented, error: true),
+      );
+      await pumpEventQueue();
+      expect(
+        transcript.liveItems
+            .map((e) => e.$2)
+            .whereType<PlanItem>()
+            .single
+            .status,
+        PlanStatus.awaiting,
+      );
+
+      // User manually sends `/swarm` without clicking Approve.
+      kernel.send(const KernelTurn(id: 'u2', text: '/swarm execute plan'));
+      await pumpEventQueue();
+
+      expect(kernel.mode.selected, 'agent');
+      expect(kernel.permission.selected, 'bypassPermissions');
+      expect(transport.requests('set_permission_mode').map((r) => r['mode']), [
+        'plan',
+        'acceptEdits',
+      ]);
+      final content =
+          (transport.users.last['message'] as Map)['content'] as List;
+      expect(content, [
+        {'type': 'text', 'text': ClaudeTranslator.planStartedNote(planPath)},
+        {'type': 'text', 'text': '/swarm execute plan'},
+      ]);
+
+      transport.push({...transport.users.last, 'isReplay': true});
+      await pumpEventQueue();
+      expect(
+        transcript.liveItems
+            .map((e) => e.$2)
+            .whereType<PlanItem>()
+            .single
+            .status,
+        PlanStatus.approved,
+      );
+    });
+
     test('_reported() exiting plan preserves bypassPermissions and dontAsk '
         'on Antigravity ACP', () async {
       for (final (:approval, :reportedExit) in const [

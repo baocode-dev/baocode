@@ -472,6 +472,15 @@ Win32Window::MessageHandler(HWND hwnd,
       }
       break;
 
+    case WM_DISPLAYCHANGE:
+      // Monitors changed or woke up: a resync that gave up while asleep tries
+      // again even if the window stayed in front.
+      if (resync_pending_) {
+        resync_attempts_ = 0;
+        ScheduleResync(kResyncDelayMilliseconds);
+      }
+      break;
+
     case WM_ENTERSIZEMOVE:
       sizing_ = true;
       break;
@@ -549,10 +558,7 @@ Win32Window* Win32Window::GetThisFromHandle(HWND const window) noexcept {
 void Win32Window::SetChildContent(HWND content) {
   child_content_ = content;
   SetParent(content, window_handle_);
-  RECT frame = GetClientArea();
-
-  MoveWindow(content, frame.left, frame.top, frame.right - frame.left,
-             frame.bottom - frame.top, true);
+  SizeContent();
 
   // The view covers the client. The backdrop is asked for again once it
   // does: parenting the view is what would otherwise paint over the glass
@@ -608,14 +614,32 @@ RECT Win32Window::GetClientArea() {
 }
 
 void Win32Window::SizeContent() {
-  if (child_content_ == nullptr) {
+  if (child_content_ == nullptr || window_handle_ == nullptr) {
     return;
   }
   const RECT client = GetClientArea();
-  const long long waited = MoveContent(client);
-  if (waited >= kEngineResizeWait.count() && !resync_pending_) {
+  const MoveResult moved = MoveContent(client);
+  if (child_content_ == nullptr || window_handle_ == nullptr ||
+      !::IsWindow(child_content_)) {
+    return;
+  }
+  const RECT after = GetClientArea();
+  const bool size_changed = WidthOf(after) != WidthOf(client) ||
+                            HeightOf(after) != HeightOf(client);
+  if (moved.waited_ms >= kEngineResizeWait.count() && !resync_pending_) {
     LogContent("%p: content %ldx%ld waited %lldms for a frame: resync pending",
-               window_handle_, WidthOf(client), HeightOf(client), waited);
+               window_handle_, WidthOf(client), HeightOf(client),
+               moved.waited_ms);
+    resync_pending_ = true;
+  } else if ((moved.reentered || size_changed) && !resync_pending_) {
+    // Re-entering MoveContent while the engine is blocked in
+    // OnWindowSizeChanged (PollOnce) can let a frame for the superseded size
+    // finish in <100ms and leave the EGL surface locked at that stale size
+    // (flutter/flutter#194679).
+    LogContent("%p: content %ldx%ld re-entered during resize (%lldms, now "
+               "%ldx%ld): resync pending",
+               window_handle_, WidthOf(client), HeightOf(client),
+               moved.waited_ms, WidthOf(after), HeightOf(after));
     resync_pending_ = true;
   }
   // Pending, a quick move clears nothing: back to the size of the engine's
@@ -626,13 +650,20 @@ void Win32Window::SizeContent() {
   }
 }
 
-long long Win32Window::MoveContent(const RECT& rect) {
+Win32Window::MoveResult Win32Window::MoveContent(const RECT& rect) {
+  const bool nested = content_move_depth_ > 0;
+  ++content_move_depth_;
+  const uint64_t gen = ++content_move_gen_;
   const auto start = std::chrono::steady_clock::now();
   ::MoveWindow(child_content_, rect.left, rect.top, WidthOf(rect),
                HeightOf(rect), TRUE);
-  return std::chrono::duration_cast<std::chrono::milliseconds>(
-             std::chrono::steady_clock::now() - start)
-      .count();
+  const long long waited =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - start)
+          .count();
+  --content_move_depth_;
+  const bool reentered = nested || content_move_gen_ != gen;
+  return {waited, reentered};
 }
 
 void Win32Window::ScheduleResync(UINT milliseconds) {
@@ -664,15 +695,30 @@ void Win32Window::ResyncContent() {
   ::GetClientRect(child_content_, &content);
   RECT shorter = client;
   shorter.bottom -= HeightOf(content) == HeightOf(client) - 1 ? 2 : 1;
-  const long long waited = MoveContent(shorter);
-  if (waited >= kEngineResizeWait.count()) {
+  const MoveResult first = MoveContent(shorter);
+  if (child_content_ == nullptr || window_handle_ == nullptr ||
+      !::IsWindow(child_content_)) {
+    return;
+  }
+  const RECT after_first = GetClientArea();
+  if (first.reentered || WidthOf(after_first) != WidthOf(client) ||
+      HeightOf(after_first) != HeightOf(client)) {
+    resync_pending_ = true;
+    resync_attempts_ = 0;
+    ScheduleResync(kResyncDelayMilliseconds);
+    LogContent("%p: resync interrupted at %ldx%ld (now %ldx%ld): retrying",
+               window_handle_, WidthOf(shorter), HeightOf(shorter),
+               WidthOf(after_first), HeightOf(after_first));
+    return;
+  }
+  if (first.waited_ms >= kEngineResizeWait.count()) {
     // No frame of it presented in time: the content stays short (a size the
     // engine still waits for, and presents once it can) until a later try.
     resync_attempts_++;
     const bool again = resync_attempts_ < kMaxResyncAttempts;
     LogContent("%p: resync %d: content %ldx%ld waited %lldms for a frame: %s",
                window_handle_, resync_attempts_, WidthOf(shorter),
-               HeightOf(shorter), waited,
+               HeightOf(shorter), first.waited_ms,
                again ? "tried again later"
                      : "tried again as the window is shown or activated");
     if (again) {
@@ -683,12 +729,45 @@ void Win32Window::ResyncContent() {
   }
   // Presented: the engine's surface is no longer the client's size, so the
   // move back is one it waits for too.
-  const long long back = MoveContent(client);
+  const MoveResult back = MoveContent(client);
+  if (child_content_ == nullptr || window_handle_ == nullptr ||
+      !::IsWindow(child_content_)) {
+    return;
+  }
+  const RECT after_back = GetClientArea();
+  if (back.reentered || WidthOf(after_back) != WidthOf(client) ||
+      HeightOf(after_back) != HeightOf(client)) {
+    resync_pending_ = true;
+    resync_attempts_ = 0;
+    ScheduleResync(kResyncDelayMilliseconds);
+    LogContent("%p: resync interrupted returning to %ldx%ld (now %ldx%ld): "
+               "retrying",
+               window_handle_, WidthOf(client), HeightOf(client),
+               WidthOf(after_back), HeightOf(after_back));
+    return;
+  }
+  if (back.waited_ms >= kEngineResizeWait.count()) {
+    // Returning to the client size timed out: keep resync pending so a later
+    // try brings the surface back to the client size.
+    resync_attempts_++;
+    const bool again = resync_attempts_ < kMaxResyncAttempts;
+    LogContent("%p: resync %d: return to %ldx%ld waited %lldms for a frame: %s",
+               window_handle_, resync_attempts_, WidthOf(client),
+               HeightOf(client), back.waited_ms,
+               again ? "tried again later"
+                     : "tried again as the window is shown or activated");
+    if (again) {
+      ScheduleResync((std::min)(kMaxResyncDelayMilliseconds,
+                                kResyncDelayMilliseconds << resync_attempts_));
+    }
+    return;
+  }
   resync_pending_ = false;
   LogContent("%p: resynced: content %ldx%ld in %lldms, back to %ldx%ld in "
              "%lldms",
-             window_handle_, WidthOf(shorter), HeightOf(shorter), waited,
-             WidthOf(client), HeightOf(client), back);
+             window_handle_, WidthOf(shorter), HeightOf(shorter),
+             first.waited_ms, WidthOf(client), HeightOf(client),
+             back.waited_ms);
 }
 
 HWND Win32Window::GetHandle() {

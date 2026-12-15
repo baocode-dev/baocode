@@ -300,15 +300,10 @@ jobs:
       ARCH_SUFFIX: ${{ matrix.arch == 'arm64' && '-arm64' || '' }}
     steps:
       - uses: actions/checkout@v5
-      - uses: subosito/flutter-action@v2
-        if: matrix.arch == 'x64'
-        with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-      # Flutter's Windows SDK archive carries an x64 Dart; cloned at the
-      # release's tag, it downloads the Arm one for this machine.
+      # Clone Flutter at the release's tag on both Windows architectures:
+      # the archive carries an x64 Dart (so Arm needs a clone) and
+      # subosito/flutter-action fails when Git for Windows lacks `unzip`.
       - name: Clone Flutter
-        if: matrix.arch == 'arm64'
         shell: pwsh
         run: |
           git clone --depth 1 --branch "$env:FLUTTER_VERSION" https://github.com/flutter/flutter.git "$env:RUNNER_TEMP\flutter"

@@ -314,11 +314,56 @@ class _IdeListRowState extends State<IdeListRow> {
     final radius = BorderRadius.circular(
       Islands.on(context) ? Islands.rowRadius : 4,
     );
+    // Paint the outline over the row so the keyboard focus stays visible
+    // without changing its layout.
+    final outlineDecoration = outline == null
+        ? null
+        : BoxDecoration(
+            borderRadius: radius,
+            border: Border.all(color: outline),
+          );
     final Widget rowSurface;
     if (style != null) {
       final paintSel = selected && widget.paintSelection;
       final activeSel =
           paintSel && (widget.focused || widget.keepSelectionActive);
+      final opticalRow = OpticalHoverRim(
+        borderRadius: radius,
+        selected: paintSel,
+        showLeftSelectionArc: paintSel,
+        showLeftSelectionGlow: paintSel,
+        leftSelectionGlowAlphaScale: activeSel ? 1.0 : 0.72,
+        showInnerTopHighlight: !paintSel && _hover,
+        backgroundDuration: const Duration(milliseconds: 150),
+        backgroundGradient: paintSel
+            ? LinearGradient(
+                colors: [
+                  activeSel
+                      ? style.selectedFillStart
+                      : style.selectedFillStart.withValues(alpha: 0.075),
+                  style.selectedFillEnd,
+                ],
+              )
+            : _hover
+            ? LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [style.rowHoverTop, style.rowHoverBottom],
+              )
+            : null,
+        outsetShadows: paintSel
+            ? style.elev1Shadows
+            : _hover
+            ? const [
+                BoxShadow(
+                  color: Color(0x4D000000),
+                  blurRadius: 3,
+                  offset: Offset(0, 1),
+                ),
+              ]
+            : null,
+        child: widget.builder(context, _hover),
+      );
       rowSurface = SizedBox(
         height: widget.height,
         child: Padding(
@@ -326,42 +371,10 @@ class _IdeListRowState extends State<IdeListRow> {
             horizontal: IdeListColors.inset,
             vertical: 1.0,
           ),
-          child: OpticalHoverRim(
-            borderRadius: radius,
-            selected: paintSel,
-            showLeftSelectionArc: paintSel,
-            showLeftSelectionGlow: paintSel,
-            leftSelectionGlowAlphaScale: activeSel ? 1.0 : 0.72,
-            showInnerTopHighlight: !paintSel && _hover,
-            backgroundDuration: const Duration(milliseconds: 150),
-            backgroundGradient: paintSel
-                ? LinearGradient(
-                    colors: [
-                      activeSel
-                          ? style.selectedFillStart
-                          : style.selectedFillStart.withValues(alpha: 0.075),
-                      style.selectedFillEnd,
-                    ],
-                  )
-                : _hover
-                ? LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [style.rowHoverTop, style.rowHoverBottom],
-                  )
-                : null,
-            outsetShadows: paintSel
-                ? style.elev1Shadows
-                : _hover
-                ? const [
-                    BoxShadow(
-                      color: Color(0x4D000000),
-                      blurRadius: 3,
-                      offset: Offset(0, 1),
-                    ),
-                  ]
-                : null,
-            child: widget.builder(context, _hover),
+          child: DecoratedBox(
+            position: DecorationPosition.foreground,
+            decoration: outlineDecoration ?? const BoxDecoration(),
+            child: opticalRow,
           ),
         ),
       );
@@ -381,14 +394,7 @@ class _IdeListRowState extends State<IdeListRow> {
               ? IdeListColors.hover
               : null,
         ),
-        // `outline: 1px solid; outline-offset: -1px`: drawn over the
-        // row, so selecting it moves nothing.
-        foregroundDecoration: outline == null
-            ? null
-            : BoxDecoration(
-                borderRadius: radius,
-                border: Border.all(color: outline),
-              ),
+        foregroundDecoration: outlineDecoration,
         child: widget.builder(context, _hover),
       );
     }

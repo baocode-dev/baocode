@@ -11,6 +11,7 @@ import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
 import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/ide/ide_command_center.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/ide/ide_commands.dart' show ideUsesMacKeys;
 import 'package:baocode/ide/ide_list.dart';
@@ -414,7 +415,12 @@ void main() {
       expect(inSidebar(find.text(label)), findsOneWidget);
     }
 
-    await tester.tap(inSidebar(find.text('Search')));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(IdeCommandCenter),
+        matching: find.text('Search'),
+      ),
+    );
     await tester.pumpAndSettle();
     final palette = find.byType(SearchPalette);
     Finder inPalette(Finder finder) =>
@@ -981,7 +987,7 @@ void main() {
   testWidgets('its icon buttons have the workbench hover, with the key that '
       'does the same', (tester) async {
     await pumpApp(tester);
-    final button = inSidebar(find.bySemanticsLabel('Hide sidebar'));
+    final button = find.bySemanticsLabel('Hide sidebar');
     expect(button, findsOneWidget);
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     addTearDown(mouse.removePointer);
@@ -2800,5 +2806,128 @@ void main() {
       matching: find.byType(IdeListRow),
     );
     expect(tester.widget<IdeListRow>(rowA2).paintSelection, isTrue);
+  });
+
+  testWidgets(
+    'an expanded long project scrolls in a capped section leaving up to six other projects visible',
+    (tester) async {
+      final workspace = await pumpKept(
+        tester,
+        KeptCatalog([
+          for (var i = 0; i < 40; i++) kept('a$i', '/tmp/p0', i + 1),
+          for (var p = 1; p <= 7; p++) kept('o$p', '/tmp/p$p', 100 + p),
+        ]),
+      );
+      for (var p = 1; p <= 7; p++) {
+        workspace.toggleCollapsed(Workspace.projectGroup('/tmp/p$p'));
+      }
+      await tester.pump();
+
+      await tester.tap(inSidebar(find.textContaining('Show more')));
+      await tester.pumpAndSettle();
+
+      final group0 = Workspace.projectGroup('/tmp/p0');
+      final sectionFinder = inSidebar(
+        find.byKey(ValueKey('sidebar.sectionList.$group0')),
+      );
+      expect(sectionFinder, findsOneWidget);
+      expect(inSidebar(find.text('Show less')), findsOneWidget);
+
+      // Up to six other projects stay directly visible beneath the expanded one.
+      final sidebarBottom = tester.getBottomLeft(find.byType(Sidebar)).dy;
+      for (var p = 1; p <= 6; p++) {
+        final header = inSidebar(find.text('p$p'));
+        expect(header, findsOneWidget);
+        expect(tester.getBottomLeft(header).dy, lessThan(sidebarBottom));
+      }
+
+      // Scrolling over the section scrolls the section first, keeping the outer
+      // list anchored; once the section hits its bottom, further wheel events
+      // chain to the outer list.
+      final outerScrollable = tester.state<ScrollableState>(
+        inSidebar(find.byType(Scrollable)).first,
+      );
+      final innerScrollable = tester.state<ScrollableState>(
+        find.descendant(of: sectionFinder, matching: find.byType(Scrollable)),
+      );
+      final pointer = TestPointer(1, PointerDeviceKind.mouse);
+      final center = tester.getCenter(sectionFinder);
+      await tester.sendEventToBinding(pointer.hover(center));
+      await tester.sendEventToBinding(pointer.scroll(const Offset(0, 120)));
+      await tester.pumpAndSettle();
+      expect(innerScrollable.position.pixels, greaterThan(0));
+      expect(outerScrollable.position.pixels, 0);
+
+      innerScrollable.position.jumpTo(innerScrollable.position.maxScrollExtent);
+      await tester.pump();
+      await tester.sendEventToBinding(pointer.scroll(const Offset(0, 120)));
+      await tester.pumpAndSettle();
+      expect(outerScrollable.position.pixels, greaterThan(0));
+
+      // Collapsing back via Show less removes the capped section.
+      await tester.tap(inSidebar(find.text('Show less')));
+      await tester.pumpAndSettle();
+      expect(sectionFinder, findsNothing);
+    },
+  );
+
+  testWidgets(
+    'selecting and reordering inside a capped project section reveal and map rows accurately',
+    (tester) async {
+      final workspace = await pumpKept(
+        tester,
+        KeptCatalog([
+          for (var i = 0; i < 40; i++) kept('a$i', '/tmp/p0', i + 1),
+          for (var p = 1; p <= 6; p++) kept('o$p', '/tmp/p$p', 100 + p),
+        ]),
+      );
+      final group0 = Workspace.projectGroup('/tmp/p0');
+      workspace.toggleExpanded(group0);
+      await tester.pumpAndSettle();
+
+      final sectionFinder = inSidebar(
+        find.byKey(ValueKey('sidebar.sectionList.$group0')),
+      );
+      expect(sectionFinder, findsOneWidget);
+
+      // Selecting an off-screen agent scrolls the inner section to reveal it.
+      workspace.select(keptThread(workspace, 'a35'));
+      await tester.pumpAndSettle();
+      expect(inSidebar(find.text('Chat a35')), findsOneWidget);
+
+      // Reordering inside the scrolled section uses inner scroll coordinates.
+      await clickChat(tester, 'Chat a35');
+      await mouseDrag(
+        tester,
+        tester.getCenter(inSidebar(find.text('Chat a35'))),
+        () =>
+            tester.getTopLeft(inSidebar(find.text('Chat a32'))) +
+            const Offset(20, 2),
+      );
+      final project = keptThread(workspace, 'a0').project;
+      final ordered = workspace.inProjectOrder(project, [
+        for (var i = 0; i < 40; i++) keptThread(workspace, 'a$i'),
+      ]);
+      expect(
+        ordered.indexOf(keptThread(workspace, 'a35')),
+        lessThan(ordered.indexOf(keptThread(workspace, 'a32'))),
+      );
+    },
+  );
+
+  testWidgets('a lone project is not height-capped when expanded', (
+    tester,
+  ) async {
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([for (var i = 0; i < 40; i++) kept('a$i', '/tmp/p0', i + 1)]),
+    );
+    final group0 = Workspace.projectGroup('/tmp/p0');
+    workspace.toggleExpanded(group0);
+    await tester.pumpAndSettle();
+    expect(
+      inSidebar(find.byKey(ValueKey('sidebar.sectionList.$group0'))),
+      findsNothing,
+    );
   });
 }

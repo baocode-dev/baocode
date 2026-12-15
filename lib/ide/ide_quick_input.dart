@@ -43,10 +43,10 @@ import '../theme/theme_optical_widgets.dart';
 import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart'
     show ThemeTypeSelector, getThemeTypeSelector, themeColors;
-import '../workspace/islands.dart' show Islands;
 import 'ide_fuzzy.dart';
 import 'ide_hover.dart' show IdeActionButton;
 import 'ide_input.dart';
+import 'ide_modal.dart' show IdeModalSurface;
 
 /// Where [IdeQuickInputState.focus] moves the active item (upstream
 /// `QuickPickFocus`, less the separators').
@@ -328,13 +328,16 @@ class IdeQuickInput extends StatefulWidget {
   /// `cornerRadius.xLarge`.
   static const cornerRadius = 12.0;
 
-  /// On islands the cards' color (`editor.background`) rather than
-  /// `quickInput.background`: a card over them. The palettes like it too.
-  /// Where the parts are not islands (the IDE's, see [IslandStyle]), the
-  /// theme's, as before them.
-  static Color backgroundOf(BuildContext context) => Islands.on(context)
-      ? AppColors.code
-      : themeColors['quickInput.background'];
+  /// Floating panel fill shared by Quick Open, [SearchPalette], and modals:
+  /// subtly lifted above the editor surface in dark themes, clean editor
+  /// surface in light themes.
+  static Color backgroundOf(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final base = AppColors.code;
+    return isDark
+        ? Color.alphaBlend(Colors.white.withValues(alpha: 0.04), base)
+        : base;
+  }
 
   /// The input's and the rows': `cornerRadius.medium` (upstream's rows are
   /// 3px; a deviation, so both follow the widget's corners 6px in).
@@ -884,102 +887,75 @@ class IdeQuickInputState extends State<IdeQuickInput> {
                 top: 6,
                 left: (constraints.maxWidth - width) / 2,
                 width: width,
-                // `.quick-input-widget`: `quickInput.*`, `widget.border`
-                // (quickInputController.ts), `cornerRadius.xLarge` and
-                // `--vscode-shadow-xl` (quickInput.css, style.css).
-                child: OpticalDialogSurface.wrap(
-                  borderRadius: BorderRadius.circular(
-                    IdeQuickInput.cornerRadius,
-                  ),
-                  fallback: (child) => DecoratedBox(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(
-                        IdeQuickInput.cornerRadius,
-                      ),
-                      boxShadow: IdeQuickInput.shadows,
-                    ),
-                    child: Material(
-                      color: IdeQuickInput.backgroundOf(context),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(
-                          IdeQuickInput.cornerRadius,
-                        ),
-                        side: BorderSide(color: IdeQuickInput.border),
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: child,
-                    ),
-                  ),
-                  child: Material(
-                    type: MaterialType.transparency,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (_inputHidden)
-                          const SizedBox(height: 4)
-                        else
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(6, 6, 6, 4),
-                            child: Row(
-                              children: [
-                                Expanded(child: _inputField(placeholder)),
-                                // The pick's own buttons, at the input's
-                                // right (upstream `IQuickPick.buttons`).
-                                for (final button
-                                    in widget.pick?.buttons ?? const [])
-                                  Padding(
-                                    padding: const EdgeInsets.only(left: 4),
-                                    child: IdeActionButton(
-                                      icon: button.icon,
-                                      tooltip: button.tooltip,
-                                      size: 20,
-                                      onPressed: button.onPressed,
-                                    ),
+                child: IdeModalSurface(
+                  borderRadius: IdeQuickInput.cornerRadius,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (_inputHidden)
+                        const SizedBox(height: 4)
+                      else
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(6, 6, 6, 4),
+                          child: Row(
+                            children: [
+                              Expanded(child: _inputField(placeholder)),
+                              // The pick's own buttons, at the input's
+                              // right (upstream `IQuickPick.buttons`).
+                              for (final button
+                                  in widget.pick?.buttons ?? const [])
+                                Padding(
+                                  padding: const EdgeInsets.only(left: 4),
+                                  child: IdeActionButton(
+                                    icon: button.icon,
+                                    tooltip: button.tooltip,
+                                    size: 20,
+                                    onPressed: button.onPressed,
                                   ),
-                              ],
-                            ),
+                                ),
+                            ],
                           ),
-                        if (widget.inputBox case final box?)
-                          _InputBoxMessage(
-                            prompt: box.prompt,
-                            validation: _validation,
+                        ),
+                      if (widget.inputBox case final box?)
+                        _InputBoxMessage(
+                          prompt: box.prompt,
+                          validation: _validation,
+                        ),
+                      if (_rows.isNotEmpty)
+                        SizedBox(
+                          height: listHeight,
+                          child: ListView.builder(
+                            controller: _scroll,
+                            padding: EdgeInsets.zero,
+                            itemExtentBuilder: (index, _) =>
+                                index < _rows.length
+                                ? _heightOf(_rows[index])
+                                : null,
+                            itemCount: _rows.length,
+                            itemBuilder: (context, index) {
+                              final row = _rows[index];
+                              return _QuickPickRow(
+                                item: row.item,
+                                labelMatches: row.label,
+                                descriptionMatches: row.description,
+                                group: row.separator?.label ?? row.item.group,
+                                // Upstream draws no line on the first row.
+                                separatorLine:
+                                    row.separator != null && index > 0,
+                                message: !_selectable(row),
+                                selected: index == _selected,
+                                onTap: () => _accept(index),
+                                onButton: (button) {
+                                  widget.onClose();
+                                  button.onPressed();
+                                },
+                              );
+                            },
                           ),
-                        if (_rows.isNotEmpty)
-                          SizedBox(
-                            height: listHeight,
-                            child: ListView.builder(
-                              controller: _scroll,
-                              padding: EdgeInsets.zero,
-                              itemExtentBuilder: (index, _) =>
-                                  index < _rows.length
-                                  ? _heightOf(_rows[index])
-                                  : null,
-                              itemCount: _rows.length,
-                              itemBuilder: (context, index) {
-                                final row = _rows[index];
-                                return _QuickPickRow(
-                                  item: row.item,
-                                  labelMatches: row.label,
-                                  descriptionMatches: row.description,
-                                  group: row.separator?.label ?? row.item.group,
-                                  // Upstream draws no line on the first row.
-                                  separatorLine:
-                                      row.separator != null && index > 0,
-                                  message: !_selectable(row),
-                                  selected: index == _selected,
-                                  onTap: () => _accept(index),
-                                  onButton: (button) {
-                                    widget.onClose();
-                                    button.onPressed();
-                                  },
-                                );
-                              },
-                            ),
-                          ),
-                        const SizedBox(height: 4),
-                      ],
-                    ),
+                        ),
+                      const SizedBox(height: 4),
+                    ],
                   ),
                 ),
               ),

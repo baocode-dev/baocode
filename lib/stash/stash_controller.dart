@@ -76,19 +76,19 @@ class StashController extends ChangeNotifier {
   /// machine (see [StashSkill]): the app's, not a test's.
   final bool installSkill;
 
-  static const detailWidthKey = 'stash.detailWidth';
+  static const listWidthKey = 'stash.listWidth';
 
-  /// The width of the stash shown beside the cards, as last dragged; null
-  /// for the page's own.
-  double? get detailWidth =>
-      _detailWidth ?? storage?.get<num>(detailWidthKey)?.toDouble();
-  double? _detailWidth;
+  /// The width of the cards list beside the stash detail, as last dragged;
+  /// null for the page's default.
+  double? get listWidth =>
+      _listWidth ?? storage?.get<num>(listWidthKey)?.toDouble();
+  double? _listWidth;
 
-  set detailWidth(double? width) {
-    _detailWidth = width;
+  set listWidth(double? width) {
+    _listWidth = width;
     unawaited(
       storage
-          ?.set(detailWidthKey, width)
+          ?.set(listWidthKey, width)
           .catchError((Object error) => debugPrint('$error')),
     );
   }
@@ -125,6 +125,30 @@ class StashController extends ChangeNotifier {
           ?.set(welcomedKey, welcomed)
           .catchError((Object error) => debugPrint('$error')),
     );
+  }
+
+  static const dismissedSyncKey = 'stash.dismissedSync';
+
+  Set<String>? _dismissedSync;
+
+  Set<String> get _dismissedSyncSet => _dismissedSync ??= {
+    if (storage?.get<List<Object?>>(dismissedSyncKey) case final list?)
+      for (final item in list)
+        if (item is String) item,
+  };
+
+  /// Whether a sync / sign-in banner with [key] was dismissed by the user.
+  bool isSyncDismissed(String key) => _dismissedSyncSet.contains(key);
+
+  /// Permanently dismisses a sync / sign-in banner with [key].
+  void dismissSync(String key) {
+    if (!_dismissedSyncSet.add(key)) return;
+    unawaited(
+      storage
+          ?.set(dismissedSyncKey, [..._dismissedSyncSet])
+          .catchError((Object error) => debugPrint('$error')),
+    );
+    notifyListeners();
   }
 
   StashSettings get settings => StashSettings.parse(_settings());

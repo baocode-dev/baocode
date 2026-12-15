@@ -1,19 +1,18 @@
 import 'package:flutter/material.dart';
 
 import '../chat/widgets/hover_builder.dart';
-import '../ide/ide_button.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/theme_optical_widgets.dart';
 import '../theme/theme_surface_style.dart';
+import '../theme/thickness_border.dart';
 import 'editor_launcher.dart';
 
-/// The title bar's way from the IDE layout back to the chat, filled in the
-/// IDE's button color to stand out there, and 22px high as the header's
-/// other buttons: in the IDE's own title bar (macOS), and in the header
-/// Windows draws.
-class BackToChatButton extends StatelessWidget {
+/// The title bar's way from the IDE layout back to the chat: shares the lifted
+/// surface and 4-stop vertical thickness border of the sidebar's New Chat
+/// button (and [OpenInEditorButton]), 22px high as the header's other buttons.
+class BackToChatButton extends StatefulWidget {
   const BackToChatButton({super.key, required this.onPressed, this.label});
 
   final VoidCallback onPressed;
@@ -22,63 +21,103 @@ class BackToChatButton extends StatelessWidget {
   final String? label;
 
   @override
+  State<BackToChatButton> createState() => _BackToChatButtonState();
+}
+
+class _BackToChatButtonState extends State<BackToChatButton> {
+  bool _pressed = false;
+
+  @override
   Widget build(BuildContext context) {
-    final text = label ?? context.l10n.workspaceBackToChat;
-    return ConstrainedBox(
-      // Centered in its width, it would take the bar's height too.
-      constraints: BoxConstraints(
-        minWidth: titleBarSwitchWidth(context),
-        minHeight: 22,
-        maxHeight: 22,
-      ),
-      child: ThemeSurfaceStyle.current == null
-          ? IdeButton(
-              icon: Codicons.commentDiscussion,
-              label: text,
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-              expand: true,
-              onPressed: onPressed,
-            )
-          : HoverBuilder(
-              cursor: SystemMouseCursors.click,
-              builder: (context, hovered) {
-                final fg = hovered
-                    ? AppColors.textPrimary
-                    : AppColors.textMuted;
-                return Semantics(
-                  button: true,
-                  label: text,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: onPressed,
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final optical = ThemeSurfaceStyle.current != null;
+    final labelText = widget.label ?? context.l10n.workspaceBackToChat;
+    // Centered in its width, it would take the bar's height too.
+    final constraints = BoxConstraints(
+      minWidth: titleBarSwitchWidth(context),
+      minHeight: 22,
+      maxHeight: 22,
+    );
+    return Semantics(
+      button: true,
+      label: labelText,
+      child: HoverBuilder(
+        cursor: SystemMouseCursors.click,
+        builder: (context, hovered) {
+          final row = Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                Codicons.commentDiscussion,
+                size: optical ? 15 : 16,
+                color: optical
+                    ? (hovered ? AppColors.textPrimary : AppColors.textMuted)
+                    : AppColors.text,
+              ),
+              SizedBox(width: optical ? 5 : 4),
+              Text(
+                labelText,
+                style: TextStyle(
+                  color: optical
+                      ? (hovered ? AppColors.textPrimary : AppColors.textMuted)
+                      : AppColors.text,
+                  fontSize: 12,
+                  height: 16 / 12,
+                ),
+              ),
+            ],
+          );
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onPressed,
+            onTapDown: (_) => setState(() => _pressed = true),
+            onTapUp: (_) => setState(() => _pressed = false),
+            onTapCancel: () => setState(() => _pressed = false),
+            child: optical
+                ? AnimatedContainer(
+                    duration: const Duration(milliseconds: 120),
+                    transform: Matrix4.translationValues(
+                      0,
+                      _pressed ? 0.5 : 0,
+                      0,
+                    ),
                     child: OpticalControlSurface(
                       tier: OpticalControlTier.glass,
                       hovered: hovered,
+                      pressed: _pressed,
+                      constraints: constraints,
                       padding: const EdgeInsets.symmetric(
                         horizontal: 8,
                         vertical: 2,
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(Codicons.commentDiscussion, size: 15, color: fg),
-                          const SizedBox(width: 5),
-                          Text(
-                            text,
-                            style: TextStyle(
-                              color: fg,
-                              fontSize: 12,
-                              height: 16 / 12,
-                            ),
-                          ),
-                        ],
-                      ),
+                      child: row,
                     ),
+                  )
+                : AnimatedContainer(
+                    duration: const Duration(milliseconds: 120),
+                    transform: Matrix4.translationValues(
+                      0,
+                      _pressed ? 0.5 : 0,
+                      0,
+                    ),
+                    constraints: constraints,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    decoration: ThicknessBorderDecoration.fromSurface(
+                      color: ThicknessBorderDecoration.controlSurface(
+                        background: AppColors.background,
+                        isDark: isDark,
+                        hovered: hovered,
+                      ),
+                      borderRadius: 6,
+                      isDark: isDark,
+                      emphasized: hovered,
+                    ),
+                    child: row,
                   ),
-                );
-              },
-            ),
+          );
+        },
+      ),
     );
   }
 }

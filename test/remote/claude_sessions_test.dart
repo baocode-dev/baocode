@@ -438,4 +438,44 @@ void main() {
       expect(listed.every((s) => s.cwd == opened), isTrue);
     }
   });
+
+  test(
+    'delete skips unreadable claude-* temp directories from other users',
+    () async {
+      final root = await Directory.systemTemp.createTemp(
+        'baocode-delete-perm-',
+      );
+      final foreignUser = Directory(p.join(root.path, 'tmp', 'claude-0'))
+        ..createSync(recursive: true);
+      addTearDown(() async {
+        if (!Platform.isWindows) {
+          Process.runSync('chmod', ['700', foreignUser.path]);
+        }
+        if (root.existsSync()) await root.delete(recursive: true);
+      });
+
+      final config = p.join(root.path, 'config');
+      final temp = p.join(root.path, 'tmp');
+      const id = '11111111-2222-4333-8444-555555555555';
+      final sessionFile = File(p.join(config, 'projects', '-proj', '$id.jsonl'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('{"type":"user"}\n');
+      final ownTaskDir = Directory(
+        p.join(temp, 'claude-1000', '-proj', id, 'tasks'),
+      )..createSync(recursive: true);
+      File(p.join(foreignUser.path, 'secret')).createSync();
+      Process.runSync('chmod', ['000', foreignUser.path]);
+
+      final sessions = ClaudeSessions(
+        cacheFile: p.join(root.path, 'cache.json'),
+        configDir: config,
+        tempDir: temp,
+      );
+      await sessions.delete(id);
+
+      expect(sessionFile.existsSync(), isFalse);
+      expect(ownTaskDir.existsSync(), isFalse);
+    },
+    skip: Platform.isWindows ? 'POSIX directory permissions only' : false,
+  );
 }

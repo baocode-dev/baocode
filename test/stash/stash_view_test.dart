@@ -326,28 +326,42 @@ void main() {
     expect(store.byId(id)!.isDraft, isTrue);
   });
 
-  testWidgets('the line between the cards and the stash drags, the width '
-      'kept; a double click puts it back', (tester) async {
+  testWidgets('the line between the cards and the stash drags, the list width '
+      'stays fixed as the window grows, and a double click puts it back', (
+    tester,
+  ) async {
     final note = await tester.runAsync(() => store.create(body: 'something'));
     await pumpView(tester, open: note!.id);
     final sash = find.byKey(const ValueKey('stash-sash'));
     final before = tester.getTopLeft(sash).dx;
-    await tester.drag(sash, const Offset(-150, 0));
-    await tester.pumpAndSettle();
-    expect(tester.getTopLeft(sash).dx, closeTo(before - 150, 1));
-    final kept = controller.detailWidth;
-    expect(kept, isNotNull);
+    expect(before, closeTo(360, 1));
 
-    // The cards keep their least.
+    // Widening the window expands the detail pane, leaving the list menu width
+    // unchanged.
+    tester.view.physicalSize = const Size(2000, 800);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(sash).dx, closeTo(360, 1));
+
+    await tester.drag(sash, const Offset(100, 0));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(sash).dx, closeTo(before + 100, 1));
+    final kept = controller.listWidth;
+    expect(kept, closeTo(before + 100, 1));
+
+    // The cards keep their least and their cap.
     await tester.drag(sash, const Offset(-2000, 0));
     await tester.pumpAndSettle();
-    expect(tester.getTopLeft(sash).dx, greaterThanOrEqualTo(320));
+    expect(tester.getTopLeft(sash).dx, closeTo(280, 1));
+
+    await tester.drag(sash, const Offset(2000, 0));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(sash).dx, closeTo(520, 1));
 
     await tester.tap(sash);
     await tester.pump(const Duration(milliseconds: 50));
     await tester.tap(sash);
     await tester.pumpAndSettle();
-    expect(controller.detailWidth, isNull);
+    expect(controller.listWidth, isNull);
     expect(tester.getTopLeft(sash).dx, closeTo(before, 1));
     await unmount(tester);
   });
@@ -537,7 +551,8 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.text('Uploads fail'), findsOneWidget);
+    expect(find.text('Uploads fail'), findsWidgets);
+    expect(find.byKey(const ValueKey('stash-sash')), findsOneWidget);
     // A click on it is the row's: the stash opens, not the conversation.
     await tester.tap(chip);
     expect(opened, isNull);
@@ -616,7 +631,6 @@ void main() {
     );
     final ids = (await tester.runAsync(() async {
       final quiet = await store.create(body: 'Quiet one');
-      // News, but not about the user: not counted, quieter.
       await store.update(quiet.id, (note) {
         note.issue = 'https://github.com/o/r/issues/4';
         note.issues.add(
@@ -625,7 +639,6 @@ void main() {
             state: 'open',
           ),
         );
-        note.tell(StashNews.changed, mine: false);
       });
       final told = await store.create(body: 'Told one');
       await store.update(told.id, (note) {
@@ -639,13 +652,13 @@ void main() {
           ),
         );
         note.issue = 'https://github.com/o/r/issues/3';
-        note.tell(StashNews.commented, mine: true);
+        note.tell(StashNews.commented);
       });
       return [quiet.id, told.id];
     }))!;
     await pumpView(tester);
     expect(find.text('1 update'), findsOneWidget);
-    expect(controller.store.byId(ids.first)!.news, StashNews.changed);
+    expect(controller.store.byId(ids.first)!.news, isNull);
     expect(find.textContaining('2 comments'), findsOneWidget);
 
     // Only those with news, then all again.
@@ -656,12 +669,12 @@ void main() {
     await tester.pump();
     expect(find.text('Quiet one'), findsOneWidget);
 
-    await tester.tap(find.text('Told one'));
+    await tester.tap(find.text('Told one').first);
     await tester.pump();
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump();
     expect(store.byId(ids.last)!.news, isNull);
-    expect(store.byId(ids.first)!.news, StashNews.changed);
+    expect(store.byId(ids.first)!.news, isNull);
     expect(find.text('1 update'), findsNothing);
     // Still said in the stash while it shows.
     expect(find.text('New comments'), findsOneWidget);
@@ -694,7 +707,7 @@ void main() {
           ),
         );
         note.issue = 'https://github.com/o/r/issues/5';
-        note.tell(StashNews.closed, mine: true);
+        note.tell(StashNews.closed);
       });
       return closed.id;
     }))!;
@@ -703,9 +716,9 @@ void main() {
     expect(find.text('Closed one'), findsNothing);
 
     await tester.tap(find.text('1 update'));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(find.text('Open one'), findsNothing);
-    await tester.tap(find.text('Closed one'));
+    await tester.tap(find.text('Closed one').first);
     await tester.pump();
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump();
@@ -779,6 +792,110 @@ void main() {
     await unmount(tester);
     debugDefaultTargetPlatformOverride = null;
   });
+
+  testWidgets(
+    'stash utility actions live in the overflow menu beside the new button',
+    (tester) async {
+      var openedHotkey = false;
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: const [AppLocalizations.delegate],
+          home: Material(
+            child: StashView(
+              controller: controller,
+              onClose: () {},
+              onOpenAgent: (_) {},
+              onHotkeySettings: () => openedHotkey = true,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final add = find.byIcon(Codicons.add);
+      final more = find.byWidgetPredicate(
+        (w) =>
+            w is SidebarIconButton &&
+            w.icon == Codicons.ellipsis &&
+            w.tooltip == englishLocalizations.stashMore,
+      );
+      expect(add, findsOneWidget);
+      expect(more, findsOneWidget);
+      expect(find.byIcon(Codicons.folderOpened), findsNothing);
+      expect(
+        (tester.getCenter(add).dy - tester.getCenter(more).dy).abs(),
+        lessThan(2),
+      );
+
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      expect(
+        find.text(englishLocalizations.revealInFileManager),
+        findsOneWidget,
+      );
+      expect(find.text(englishLocalizations.stashHotkeyGlobal), findsOneWidget);
+
+      await tester.tap(find.text(englishLocalizations.stashHotkeyGlobal));
+      await tester.pumpAndSettle();
+      expect(openedHotkey, isTrue);
+
+      await unmount(tester);
+    },
+  );
+
+  testWidgets(
+    'stash search ignores active IME composing and debounces before filtering',
+    (tester) async {
+      await tester.runAsync(() async {
+        await store.create(body: 'Alpha note');
+        final beta = await store.create(body: 'Beta note');
+        // Avoid two collected notes triggering background merge suggestion.
+        await store.update(beta.id, (n) => n.status = StashStatus.requirement);
+      });
+      await pumpView(tester);
+      expect(find.text('Alpha note'), findsWidgets);
+      final inList = find.descendant(
+        of: find.byType(CustomScrollView),
+        matching: find.text('Beta note'),
+      );
+      expect(inList, findsOneWidget);
+
+      final field = tester.widget<TextField>(find.byType(TextField).first);
+      final query = field.controller!;
+
+      // Active IME composing (e.g. half-typed pinyin) does not filter or show
+      // the AI search button.
+      query.value = const TextEditingValue(
+        text: 'a',
+        selection: TextSelection.collapsed(offset: 1),
+        composing: TextRange(start: 0, end: 1),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(inList, findsOneWidget);
+      expect(find.text(englishLocalizations.stashAiSearch), findsNothing);
+
+      // Committed text waits for the debounce delay before filtering.
+      query.value = const TextEditingValue(
+        text: 'Alpha',
+        selection: TextSelection.collapsed(offset: 5),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(inList, findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(inList, findsNothing);
+      expect(find.text(englishLocalizations.stashAiSearch), findsOneWidget);
+
+      // Clearing restores the list immediately without waiting for debounce.
+      query.clear();
+      await tester.pump();
+      expect(inList, findsOneWidget);
+
+      await unmount(tester);
+    },
+  );
 }
 
 void _noop() {}

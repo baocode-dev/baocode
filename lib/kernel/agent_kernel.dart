@@ -461,6 +461,12 @@ abstract interface class SessionCatalog {
   Future<void> delete(String id);
 }
 
+/// A [SessionCatalog] whose sessions may live on another host, located by
+/// their project directory [cwd] (even when created this run and never listed).
+abstract interface class DeletesSessionIn {
+  Future<void> deleteIn(String id, String cwd);
+}
+
 /// A [SessionCatalog] that can have a directory's sessions belong to
 /// another (a project's folder moved): listed, and continued, there.
 abstract interface class MovesSessions {

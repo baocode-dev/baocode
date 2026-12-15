@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:baocode/diagnostics/key_watch.dart';
 import 'package:baocode/keybindings/keybinding_service.dart';
@@ -213,6 +214,29 @@ void main() {
       expect(lines(), isEmpty);
     },
   );
+
+  testWidgets('KeyWatch defers keyEvent handler until onKeyData is installed', (
+    tester,
+  ) async {
+    final dispatcher = ui.PlatformDispatcher.instance;
+    final savedOnKeyData = dispatcher.onKeyData;
+    addTearDown(() {
+      dispatcher.onKeyData = savedOnKeyData;
+      KeyWatch.debugResetInstallation();
+      KeyWatch.start();
+    });
+
+    KeyWatch.debugResetInstallation();
+    dispatcher.onKeyData = null;
+
+    KeyWatch.start();
+    expect(KeyWatch.debugHandlerInstalled, isFalse);
+
+    // Once ServicesBinding installs onKeyData, the next retry installs KeyWatch.
+    dispatcher.onKeyData = savedOnKeyData;
+    await tester.pump(const Duration(milliseconds: 30));
+    expect(KeyWatch.debugHandlerInstalled, isTrue);
+  });
 }
 
 class _FocusableEmbeds extends MarkdownEmbeds {

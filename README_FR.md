@@ -126,7 +126,7 @@ Les versions sont compilées et publiées par la CI lorsqu'un tag `v*` est pouss
 
 ## Retours
 
-Les issues et les pull requests sont les bienvenues. Discutez d'une modification dans une issue avant de l'écrire ; les grosses pull requests, et celles qui portent sur des changements non discutés au préalable, ne sont pas acceptées. Voir [CONTRIBUTING.md](CONTRIBUTING.md).
+Les [issues](https://github.com/baocode-dev/baocode/issues) sont les bienvenues. L'efficacité de production du code ayant explosé, ce dont nous avons le plus besoin, ce sont vos idées et vos résultats de vérification : les pull requests publiques sont donc fermées et nous n'acceptons plus de contributions de code externes.
 
 ## Licence
 
