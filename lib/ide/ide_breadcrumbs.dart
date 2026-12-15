@@ -3,6 +3,8 @@ import 'package:path/path.dart' as p;
 
 import '../theme/codicons.dart';
 import '../theme/material_file_icons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/islands.dart';
 import 'host_paths.dart';
@@ -111,8 +113,13 @@ class _CrumbState extends State<_Crumb> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 3),
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.ghost,
+          hovered: _hover,
+          borderRadius: BorderRadius.circular(4),
+          padding: ThemeSurfaceStyle.current != null
+              ? const EdgeInsets.symmetric(horizontal: 4, vertical: 2)
+              : const EdgeInsets.symmetric(horizontal: 3),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [

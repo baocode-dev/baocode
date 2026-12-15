@@ -9,6 +9,8 @@ import 'package:flutter/material.dart';
 import '../../ide/ide_hover.dart';
 import '../../kernel/kernel_types.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'hover_builder.dart';
 
@@ -79,8 +81,11 @@ class ContextMeter extends StatelessWidget {
         cursor: SystemMouseCursors.click,
         builder: (context, hovered) => GestureDetector(
           onTap: onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.ghost,
+            scale: labeled ? SpecularScale.compact : SpecularScale.micro,
+            hovered: hovered,
+            selected: active,
             width: labeled ? null : 23,
             height: 22,
             padding: labeled
@@ -88,7 +93,8 @@ class ContextMeter extends StatelessWidget {
                 : EdgeInsets.zero,
             // The ring keeps its square: the box is taller than it.
             alignment: Alignment.center,
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(5),
+            fallbackDecoration: BoxDecoration(
               color: active
                   ? colors['toolbar.activeBackground']
                   : hovered
@@ -108,7 +114,12 @@ class ContextMeter extends StatelessWidget {
                             : '${format(usage.used)} / ${format(usage.window)}',
                         maxLines: 1,
                         style: TextStyle(
-                          color: warn ? AppColors.caution : AppColors.textFaint,
+                          color: warn
+                              ? AppColors.caution
+                              : ThemeSurfaceStyle.current != null &&
+                                    (active || hovered)
+                              ? AppColors.textPrimary
+                              : AppColors.textFaint,
                           fontSize: 12,
                           fontFeatures: const [FontFeature.tabularFigures()],
                         ),

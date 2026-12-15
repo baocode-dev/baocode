@@ -4,6 +4,8 @@ import '../chat/floating/floating_layer.dart';
 import '../chat/floating/floating_placement.dart';
 import '../chat/floating/floating_registry.dart';
 import '../theme/app_theme.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 
 class SidebarMenuItem {
@@ -135,10 +137,14 @@ class SidebarMenuState extends State<SidebarMenu> {
   Widget _buildMenu(BuildContext context) {
     final items = widget.items();
     final colors = themeColors;
-    return Container(
+    return OpticalDialogSurface.wrap(
       width: widget.width,
       padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(8),
+      blurSigma: 18,
+      showTopHighlight: false,
+      showTopAura: false,
+      fallbackDecoration: BoxDecoration(
         color: colors['menu.background'],
         borderRadius: BorderRadius.circular(8),
         border: Border.all(color: colors['menu.border']),
@@ -159,7 +165,9 @@ class SidebarMenuState extends State<SidebarMenu> {
               Container(
                 height: 1,
                 margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
-                color: colors['menu.separatorBackground'],
+                color:
+                    ThemeSurfaceStyle.current?.cardHeaderDividerColor ??
+                    colors['menu.separatorBackground'],
               )
             else
               _MenuRow(item: item, onTap: () => _select(item)),
@@ -183,12 +191,86 @@ class _MenuRowState extends State<_MenuRow> {
   bool _hovered = false;
 
   @override
+  void deactivate() {
+    _hovered = false;
+    super.deactivate();
+  }
+
+  Widget _surface({
+    required ThemeSurfaceStyle? style,
+    required Color destructiveColor,
+    required Color? outline,
+    required Widget child,
+  }) {
+    if (style != null) {
+      final item = widget.item;
+      return OpticalHoverRim(
+        scale: SpecularScale.compact,
+        borderRadius: BorderRadius.circular(6),
+        selected: item.checked,
+        showStaticRim: item.checked && !_hovered,
+        staticRimTopColor: style.selectedOutlineTop.withValues(alpha: 0.14),
+        staticRimBottomColor: style.selectedOutlineBottom.withValues(
+          alpha: 0.05,
+        ),
+        showInnerTopHighlight: _hovered,
+        semanticTint: item.destructive ? destructiveColor : null,
+        enabled: !themeColors.highContrast,
+        height: 28,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        backgroundDuration: const Duration(milliseconds: 110),
+        backgroundGradient: _hovered
+            ? LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: item.destructive
+                    ? [
+                        destructiveColor.withValues(alpha: 0.16),
+                        destructiveColor.withValues(alpha: 0.08),
+                      ]
+                    : [style.rowHoverTop, style.rowHoverBottom],
+              )
+            : item.checked
+            ? LinearGradient(
+                colors: [
+                  style.selectedFillStart.withValues(alpha: 0.08),
+                  style.selectedFillEnd.withValues(alpha: 0.015),
+                ],
+              )
+            : null,
+        child: child,
+      );
+    }
+    return Container(
+      height: 28,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        color: _hovered
+            ? themeColors['menu.selectionBackground']
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(5),
+      ),
+      foregroundDecoration: outline == null
+          ? null
+          : BoxDecoration(
+              border: Border.all(color: outline),
+              borderRadius: BorderRadius.circular(5),
+            ),
+      child: child,
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     final item = widget.item;
     // As upstream's menus: the hovered item selected.
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
+    final destructiveColor = colors['errorForeground'];
     final color = item.destructive
-        ? colors['errorForeground']
+        ? destructiveColor
+        : style != null && (_hovered || item.checked)
+        ? AppColors.textPrimary
         : colors[_hovered ? 'menu.selectionForeground' : 'menu.foreground'];
     final outline = _hovered ? colors.get('menu.selectionBorder') : null;
     return MouseRegion(
@@ -198,21 +280,10 @@ class _MenuRowState extends State<_MenuRow> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: Container(
-          height: 28,
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          decoration: BoxDecoration(
-            color: _hovered
-                ? colors['menu.selectionBackground']
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(5),
-          ),
-          foregroundDecoration: outline == null
-              ? null
-              : BoxDecoration(
-                  border: Border.all(color: outline),
-                  borderRadius: BorderRadius.circular(5),
-                ),
+        child: _surface(
+          style: style,
+          destructiveColor: destructiveColor,
+          outline: outline,
           child: Row(
             children: [
               if (item.leading case final leading?) ...[
@@ -222,7 +293,11 @@ class _MenuRowState extends State<_MenuRow> {
                 Icon(
                   icon,
                   size: 14,
-                  color: item.destructive ? color : AppColors.textMuted,
+                  color: item.destructive
+                      ? color
+                      : style != null && _hovered
+                      ? AppColors.textPrimary
+                      : AppColors.textMuted,
                 ),
                 const SizedBox(width: 8),
               ],
@@ -231,7 +306,13 @@ class _MenuRowState extends State<_MenuRow> {
                   item.label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: color, fontSize: 12.5),
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 12.5,
+                    fontWeight: style != null && item.checked
+                        ? FontWeight.w500
+                        : null,
+                  ),
                 ),
               ),
               if (item.detail case final detail?) ...[
@@ -243,7 +324,11 @@ class _MenuRowState extends State<_MenuRow> {
               ],
               if (item.checked) ...[
                 const SizedBox(width: 6),
-                Icon(Icons.check_rounded, size: 14, color: color),
+                Icon(
+                  Icons.check_rounded,
+                  size: 14,
+                  color: style != null ? style.selectedTimeColor : color,
+                ),
               ],
             ],
           ),

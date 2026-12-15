@@ -13,6 +13,8 @@ import '../../ide/ide_switch.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_session.dart';
 import '../widgets/hover_builder.dart';
@@ -813,17 +815,25 @@ class ComposerPickerState extends State<ComposerPicker> {
 
   Widget _buildPill(bool hovered, bool open) {
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
     final emphasized = widget.emphasized;
     final color = widget.selected.caution
         ? AppColors.caution
+        : style != null && (hovered || open) && widget.foreground == null
+        ? AppColors.textPrimary
         : widget.foreground ?? AppColors.textMuted;
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 120),
+    return OpticalControlSurface(
+      tier: emphasized
+          ? OpticalControlTier.glass
+          : OpticalControlTier.menuTrigger,
+      hovered: hovered || open,
+      selected: open,
       height: 22,
       padding: const EdgeInsets.only(left: 6, right: 3),
+      borderRadius: BorderRadius.circular(11),
       // Emphasized, a secondary button, as the agents window's pickers in
       // its chat input; else a toolbar item.
-      decoration: BoxDecoration(
+      fallbackDecoration: BoxDecoration(
         color: emphasized
             ? colors[hovered || open
                   ? 'button.secondaryHoverBackground'
@@ -859,7 +869,9 @@ class ComposerPickerState extends State<ComposerPicker> {
           Icon(
             Icons.keyboard_arrow_down_rounded,
             size: 15,
-            color: AppColors.textFaint,
+            color: style != null && (hovered || open)
+                ? AppColors.textMuted
+                : AppColors.textFaint,
           ),
         ],
       ),
@@ -885,6 +897,25 @@ class ComposerPickerState extends State<ComposerPicker> {
     border: Border.all(color: IdeMenuColors.border),
     boxShadow: themeColors.highContrast ? null : IdeHoverColors.shadow,
   );
+
+  static Widget _wrapPanel({
+    Key? key,
+    double? width,
+    EdgeInsetsGeometry? padding,
+    required Widget child,
+  }) {
+    final panel = OpticalDialogSurface.wrap(
+      width: width,
+      padding: padding,
+      borderRadius: const BorderRadius.all(Radius.circular(8)),
+      blurSigma: 18,
+      showTopHighlight: false,
+      showTopAura: false,
+      fallbackDecoration: _panel,
+      child: child,
+    );
+    return key == null ? panel : KeyedSubtree(key: key, child: panel);
+  }
 
   Widget _buildMenu(BuildContext context) => _buildOptions();
 
@@ -973,9 +1004,8 @@ class ComposerPickerState extends State<ComposerPicker> {
         ],
       ],
     );
-    final panel = Container(
+    final panel = _wrapPanel(
       width: submenu ? widget.menuWidth : null,
-      decoration: _panel,
       child: Scrollbar(
         controller: _settingsScroll,
         child: ScrollConfiguration(
@@ -1128,13 +1158,12 @@ class ComposerPickerState extends State<ComposerPicker> {
       for (final i in matching)
         if (!_collapsedAt(i)) i,
     };
-    final menu = Container(
+    final menu = _wrapPanel(
       key: _menuKey,
       width: widget.menuWidth,
       // Above and below; the sides inside, so that the list's scrollbar
       // is at the menu's edge.
       padding: const EdgeInsets.symmetric(vertical: _menuPadding),
-      decoration: _panel,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1435,16 +1464,24 @@ class _FooterRow extends StatelessWidget {
     builder: (context, hovered) => GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Container(
+      child: OpticalControlSurface(
+        tier: OpticalControlTier.row,
+        hovered: hovered,
         height: 28,
         padding: const EdgeInsets.symmetric(horizontal: 8),
-        decoration: BoxDecoration(
+        fallbackDecoration: BoxDecoration(
           color: hovered ? AppColors.hover : Colors.transparent,
           borderRadius: BorderRadius.circular(5),
         ),
         child: Row(
           children: [
-            Icon(footer.icon, size: 15, color: AppColors.textMuted),
+            Icon(
+              footer.icon,
+              size: 15,
+              color: ThemeSurfaceStyle.current != null && hovered
+                  ? AppColors.textPrimary
+                  : AppColors.textMuted,
+            ),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
@@ -1452,7 +1489,9 @@ class _FooterRow extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: IdeMenuColors.foreground,
+                  color: ThemeSurfaceStyle.current != null && hovered
+                      ? AppColors.textPrimary
+                      : IdeMenuColors.foreground,
                   fontSize: 12.5,
                 ),
               ),
@@ -1629,16 +1668,25 @@ class _Highlighted extends StatelessWidget {
     child: child,
     builder: (context, highlighted, child) {
       final on = highlighted == index;
-      return Container(
+      final outline = _highlightOutline(on);
+      final row = OpticalControlSurface(
+        tier: OpticalControlTier.row,
+        hovered: on,
         height: height,
         padding: const EdgeInsets.symmetric(horizontal: 8),
-        decoration: BoxDecoration(
+        fallbackDecoration: BoxDecoration(
           color: on ? AppColors.hover : Colors.transparent,
           borderRadius: BorderRadius.circular(5),
         ),
-        foregroundDecoration: _highlightOutline(on),
-        child: child,
+        child: child!,
       );
+      return outline == null
+          ? row
+          : DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: outline,
+              child: row,
+            );
     },
   );
 }

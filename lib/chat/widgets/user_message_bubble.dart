@@ -2,13 +2,16 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:bao_markdown/bao_markdown.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../chat_find.dart';
 import '../chat_models.dart';
 import '../composer/composer_embeds.dart';
@@ -215,6 +218,7 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
 
   Widget _buildBubble(BuildContext context, {required bool fitted}) {
     final vocabulary = ComposerVocabulary.of(context);
+    final style = ThemeSurfaceStyle.current;
     return Listener(
       onPointerDown: _handleDown,
       onPointerUp: _handleUp,
@@ -229,7 +233,9 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
               : const BoxConstraints.tightFor(width: double.infinity),
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
           // As its editor and viewer: the chat input's.
-          decoration: fitted
+          decoration: style != null
+              ? _OpticalBubbleDecoration(style, fitted: fitted)
+              : fitted
               ? ShapeDecoration(
                   color: AppColors.bubbleFill,
                   shape: _MessageShape(
@@ -279,6 +285,15 @@ class UserMessagePreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final fitted = UserMessageStyle.current.value == UserMessageStyle.bubble;
+    final style = ThemeSurfaceStyle.current;
+    final gradient = style == null
+        ? null
+        : LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [style.bubbleSurfaceTop, style.bubbleSurfaceBottom],
+          );
+    final border = style?.bubbleRimTop ?? AppColors.bubbleBorder();
     final bubble = Container(
       constraints: fitted
           ? const BoxConstraints()
@@ -286,15 +301,15 @@ class UserMessagePreview extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
       decoration: fitted
           ? ShapeDecoration(
-              color: AppColors.bubbleFill,
-              shape: _MessageShape(
-                side: BorderSide(color: AppColors.bubbleBorder()),
-              ),
+              color: style == null ? AppColors.bubbleFill : null,
+              gradient: gradient,
+              shape: _MessageShape(side: BorderSide(color: border)),
             )
           : BoxDecoration(
-              color: AppColors.bubbleFill,
+              color: style == null ? AppColors.bubbleFill : null,
+              gradient: gradient,
               borderRadius: BorderRadius.circular(UserMessageBubble.radius),
-              border: Border.all(color: AppColors.bubbleBorder()),
+              border: Border.all(color: border),
             ),
       child: InlineCodeText(
         _messageSpan(text, ComposerVocabulary.of(context), images),
@@ -430,6 +445,7 @@ class _UserMessageViewerState extends State<UserMessageViewer> {
   Widget build(BuildContext context) {
     final UserMessageViewer(:text, :images, :controller) = widget;
     final vocabulary = ComposerVocabulary.of(context);
+    final style = ThemeSurfaceStyle.current;
     return Focus(
       focusNode: _focus,
       onKeyEvent: (node, event) {
@@ -440,8 +456,15 @@ class _UserMessageViewerState extends State<UserMessageViewer> {
         }
         return KeyEventResult.ignored;
       },
-      child: Container(
-        decoration: BoxDecoration(
+      child: OpticalDialogSurface.wrap(
+        borderRadius: BorderRadius.circular(10),
+        topColor: style?.composerFrostedTop,
+        bottomColor: style?.composerFrostedBottom,
+        blurSigma: 18,
+        showTopHighlight: false,
+        showTopAura: false,
+        shadows: style?.elev2Shadows,
+        fallbackDecoration: BoxDecoration(
           // The editor's (see ChatComposer).
           color: AppColors.bubbleFill,
           borderRadius: BorderRadius.circular(10),
@@ -876,6 +899,111 @@ class _MessageShape extends OutlinedBorder {
 
   @override
   int get hashCode => side.hashCode;
+}
+
+/// Paints a user message bubble (tailed or plain) with outset shadows,
+/// vertical obsidian depth gradient, inner top bezel highlight, and 1px
+/// hairline rim.
+class _OpticalBubbleDecoration extends Decoration {
+  const _OpticalBubbleDecoration(this.style, {required this.fitted});
+
+  final ThemeSurfaceStyle style;
+  final bool fitted;
+
+  @override
+  EdgeInsetsGeometry get padding => fitted
+      ? const EdgeInsets.only(right: _MessageShape.tailWidth)
+      : EdgeInsets.zero;
+
+  @override
+  BoxPainter createBoxPainter([VoidCallback? onChanged]) =>
+      _OpticalBubbleBoxPainter(style, fitted: fitted);
+
+  @override
+  bool operator ==(Object other) =>
+      other is _OpticalBubbleDecoration &&
+      other.style == style &&
+      other.fitted == fitted;
+
+  @override
+  int get hashCode => Object.hash(style, fitted);
+}
+
+class _OpticalBubbleBoxPainter extends BoxPainter {
+  _OpticalBubbleBoxPainter(this.style, {required this.fitted});
+
+  final ThemeSurfaceStyle style;
+  final bool fitted;
+
+  static Shader _vShader(Rect rect, Color top, Color bottom) => LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [top, bottom],
+  ).createShader(rect);
+
+  @override
+  void paint(Canvas canvas, Offset offset, ImageConfiguration configuration) {
+    final size = configuration.size;
+    if (size == null || size.isEmpty) return;
+    final rect = Offset.zero & size;
+    final fill = Paint()
+      ..shader = _vShader(
+        rect,
+        style.bubbleSurfaceTop,
+        style.bubbleSurfaceBottom,
+      );
+    final rim = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0
+      ..shader = _vShader(rect, style.bubbleRimTop, style.bubbleRimBottom);
+    canvas
+      ..save()
+      ..translate(offset.dx, offset.dy);
+    final right = fitted ? size.width - _MessageShape.tailWidth : size.width;
+    final inset = fitted
+        ? _MessageShape.radius * 0.85
+        : math.max(UserMessageBubble.radius * 0.7, 3.0);
+    if (fitted) {
+      final outerPath = _MessageShape._path(rect);
+      paintOpticalOutsetPathShadows(
+        canvas,
+        outerPath,
+        rect,
+        style.elev2Shadows,
+        shadowPathBuilder: (s) {
+          final shifted = rect.shift(s.offset).inflate(s.spreadRadius);
+          return shifted.width <= _MessageShape.tailWidth + 4 ||
+                  shifted.height <= 4
+              ? Path()
+              : _MessageShape._path(shifted);
+        },
+      );
+      canvas
+        ..drawPath(outerPath, fill)
+        ..drawPath(_MessageShape._path(rect.deflate(0.5)), rim);
+    } else {
+      const r = BorderRadius.all(Radius.circular(UserMessageBubble.radius));
+      paintOpticalOutsetShadows(
+        canvas,
+        size,
+        borderRadius: r,
+        shadows: style.elev2Shadows,
+      );
+      canvas
+        ..drawRRect(r.toRRect(rect), fill)
+        ..drawRRect(r.toRRect(rect).deflate(0.5), rim);
+    }
+    if (right - inset * 2 > 4) {
+      canvas.drawLine(
+        Offset(inset, 1.25),
+        Offset(right - inset, 1.25),
+        Paint()
+          ..color = style.innerTopHighlightColor
+          ..strokeWidth = 1.0,
+      );
+    }
+    canvas.restore();
+  }
 }
 
 /// A message opening for editing: its editor ([child]), in the outline of

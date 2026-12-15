@@ -24,7 +24,10 @@ import '../models/model_providers.dart';
 import '../platform/app_platform.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
+import '../workspace/islands.dart' show IslandSurface;
 import '../workspace/pin_window_button.dart';
 import '../workspace/window_controls.dart';
 import 'stash_actions.dart'
@@ -262,7 +265,10 @@ class _StashPanelViewState extends State<StashPanelView> {
               flush: _flush,
             );
             final main = ColoredBox(
-              color: AppColors.conversationSurface,
+              color:
+                  ThemeSurfaceStyle.current != null && IslandSurface.on(context)
+                  ? Colors.transparent
+                  : AppColors.conversationSurface,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -1284,11 +1290,17 @@ class _AllStashesState extends State<_AllStashes> {
         },
       ),
     );
+    final style = ThemeSurfaceStyle.current;
+    final inIsland = style != null && IslandSurface.on(context);
     return Container(
       decoration: BoxDecoration(
         // The chat's sidebar's.
-        color: AppColors.sidebarSurface,
-        border: Border(right: BorderSide(color: AppColors.partBorder)),
+        color: inIsland ? const Color(0x1F000000) : AppColors.sidebarSurface,
+        border: Border(
+          right: BorderSide(
+            color: style?.cardHeaderDividerColor ?? AppColors.partBorder,
+          ),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1654,11 +1666,20 @@ class _PillButton extends StatelessWidget {
         final color = faint && !lit
             ? AppColors.textFaint
             : lit
-            ? AppColors.text
+            ? (ThemeSurfaceStyle.current != null
+                  ? AppColors.textPrimary
+                  : AppColors.text)
             : AppColors.textMuted;
         return GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: Container(
+          child: OpticalControlSurface(
+            tier: label == null
+                ? OpticalControlTier.ghost
+                : OpticalControlTier.chip,
+            hovered: hovered,
+            selected: active,
+            enabled: onTap != null,
             height: 24,
             constraints: const BoxConstraints(minWidth: 24),
             padding: EdgeInsets.fromLTRB(
@@ -1667,7 +1688,8 @@ class _PillButton extends StatelessWidget {
               label == null ? 0 : 10,
               0,
             ),
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            fallbackDecoration: BoxDecoration(
               color: lit ? AppColors.hover : Colors.transparent,
               borderRadius: BorderRadius.circular(12),
               border: label == null
@@ -1735,10 +1757,11 @@ class _ClarifyPill extends StatelessWidget {
     return HoverBuilder(
       cursor: SystemMouseCursors.click,
       builder: (context, hovered) {
+        final optical = ThemeSurfaceStyle.current != null;
         final color = failure != null
             ? error
             : hovered
-            ? AppColors.text
+            ? (optical ? AppColors.textPrimary : AppColors.text)
             : AppColors.textMuted;
         final icon = Icon(
           clarifying
@@ -1749,9 +1772,15 @@ class _ClarifyPill extends StatelessWidget {
           size: 13,
           color: color,
         );
-        return Container(
+        return OpticalControlSurface(
+          tier: OpticalControlTier.chip,
+          hovered: hovered,
+          selected: clarifying,
+          semanticTint: failure != null ? error : null,
           height: 24,
-          decoration: BoxDecoration(
+          alignment: optical ? Alignment.center : null,
+          borderRadius: BorderRadius.circular(12),
+          fallbackDecoration: BoxDecoration(
             color: hovered ? AppColors.hover : Colors.transparent,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: AppColors.partBorder),

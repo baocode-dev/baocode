@@ -30,6 +30,8 @@ import '../sidebar/sidebar.dart' show SidebarIconButton;
 import '../sidebar/sidebar_menu.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart';
 import '../workspace/islands.dart';
@@ -1210,11 +1212,14 @@ class _HeaderSvgButton extends StatelessWidget {
         builder: (context, hovered) => GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.ghost,
+            hovered: hovered,
             width: 24,
             height: 24,
             alignment: Alignment.center,
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(5),
+            fallbackDecoration: BoxDecoration(
               color: hovered
                   ? themeColors['toolbar.hoverBackground']
                   : Colors.transparent,
@@ -1255,11 +1260,18 @@ class _Chip extends StatelessWidget {
   Widget build(BuildContext context) => HoverBuilder(
     cursor: SystemMouseCursors.click,
     builder: (context, hovered) => GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Container(
+      child: OpticalControlSurface(
+        tier: !selected && outlined
+            ? OpticalControlTier.glass
+            : OpticalControlTier.chip,
+        hovered: hovered,
+        selected: selected,
         height: height,
         padding: const EdgeInsets.symmetric(horizontal: 11),
-        decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(13),
+        fallbackDecoration: BoxDecoration(
           color: selected
               ? themeColors['toolbar.activeBackground']
               : hovered
@@ -1274,8 +1286,13 @@ class _Chip extends StatelessWidget {
         ),
         child: DefaultTextStyle.merge(
           style: TextStyle(
-            color: selected ? AppColors.textPrimary : AppColors.text,
+            color: selected || (ThemeSurfaceStyle.current != null && hovered)
+                ? AppColors.textPrimary
+                : AppColors.text,
             fontSize: 12.5,
+            fontWeight: ThemeSurfaceStyle.current != null && selected
+                ? FontWeight.w500
+                : null,
           ),
           // As wide as what it says, in a Wrap or a ListView alike, shrinking
           // cleanly when a long label hits the narrow list menu's width.
@@ -1331,6 +1348,7 @@ class _ItemRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final style = ThemeSurfaceStyle.current;
     return SidebarMenu(
       items: menu,
       placement: (side: FloatingSide.bottom, align: FloatingAlign.end),
@@ -1340,26 +1358,55 @@ class _ItemRow extends StatelessWidget {
           behavior: HitTestBehavior.opaque,
           onTap: onOpen,
           onSecondaryTapUp: (details) => menuState.open(details.globalPosition),
-          child: Container(
-            color: selected
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: hovered || menuState.isOpen,
+            selected: selected || menuState.isOpen,
+            borderRadius: BorderRadius.zero,
+            padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
+            fallbackColor: selected
                 ? themeColors['list.inactiveSelectionBackground']
                 : hovered || menuState.isOpen
                 ? AppColors.hover
                 : Colors.transparent,
-            padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
             child: Row(
               children: [
                 Container(
                   width: 28,
                   height: 28,
                   decoration: BoxDecoration(
-                    color: AppColors.hover,
+                    color: style != null ? null : AppColors.hover,
+                    gradient: style != null
+                        ? LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: hovered || menuState.isOpen
+                                ? [
+                                    style.glassButtonHoverTop,
+                                    style.glassButtonHoverBottom,
+                                  ]
+                                : [
+                                    style.glassButtonTop,
+                                    style.glassButtonBottom,
+                                  ],
+                          )
+                        : null,
+                    border: style != null
+                        ? Border.all(
+                            color: hovered || menuState.isOpen
+                                ? const Color(0x1EFFFFFF)
+                                : const Color(0x10FFFFFF),
+                            width: 0.75,
+                          )
+                        : null,
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Icon(
                     item.kind.icon,
                     size: 14,
-                    color: AppColors.textMuted,
+                    color: style != null && (hovered || menuState.isOpen)
+                        ? AppColors.textPrimary
+                        : AppColors.textMuted,
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -1500,9 +1547,12 @@ class _Disclosure extends StatelessWidget {
     builder: (context, hovered) => GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Container(
+      child: OpticalControlSurface(
+        tier: OpticalControlTier.ghost,
+        hovered: hovered,
         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-        decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(4),
+        fallbackDecoration: BoxDecoration(
           color: hovered ? AppColors.hover : Colors.transparent,
           borderRadius: BorderRadius.circular(4),
         ),
@@ -2015,9 +2065,10 @@ class _McpStatusPanel extends StatelessWidget {
     final l10n = context.l10n;
     final failed = status.status == McpProbeStatus.failed;
     final reason = status.reason(l10n);
-    return Container(
+    return OpticalHoverRim.card(
       padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
-      decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(8),
+      fallbackDecoration: BoxDecoration(
         color: themeColors['editorWidget.background'],
         borderRadius: BorderRadius.circular(8),
         border: Border.all(color: AppColors.partBorder),
@@ -2122,18 +2173,26 @@ class _Button extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
     final enabled = onTap != null;
     return HoverBuilder(
       cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
       builder: (context, hovered) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
         child: Opacity(
-          opacity: enabled ? 1 : 0.5,
-          child: Container(
+          opacity: enabled || (primary && style != null) ? 1 : 0.5,
+          child: OpticalControlSurface(
+            tier: primary
+                ? OpticalControlTier.primary
+                : OpticalControlTier.glass,
+            hovered: hovered,
+            enabled: enabled,
             height: 24,
             padding: const EdgeInsets.symmetric(horizontal: 10),
             alignment: Alignment.center,
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(5),
+            fallbackDecoration: BoxDecoration(
               color:
                   colors[switch ((primary, hovered && enabled)) {
                     (true, true) => 'button.hoverBackground',
@@ -2146,10 +2205,11 @@ class _Button extends StatelessWidget {
             child: Text(
               label,
               style: TextStyle(
-                color:
-                    colors[primary
-                        ? 'button.foreground'
-                        : 'button.secondaryForeground'],
+                color: style != null && !primary && hovered && enabled
+                    ? AppColors.textPrimary
+                    : colors[primary
+                          ? 'button.foreground'
+                          : 'button.secondaryForeground'],
                 fontSize: 12,
               ),
             ),

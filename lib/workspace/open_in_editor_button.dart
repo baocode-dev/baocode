@@ -12,6 +12,8 @@ import '../l10n/l10n.dart';
 import '../sidebar/sidebar_menu.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/thickness_border.dart';
 import 'back_to_chat_button.dart';
 import 'editor_launcher.dart';
@@ -116,86 +118,106 @@ class _OpenInEditorButtonState extends State<OpenInEditorButton> {
         ),
       ],
       builder: (context, menu) {
+        final style = ThemeSurfaceStyle.current;
         final width = titleBarSwitchWidth(context);
+        final row = Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ConstrainedBox(
+              // The label's part fills what the chevron leaves.
+              constraints: BoxConstraints(
+                minWidth: math.max(0, width - 2 - openInEditorChevronWidth),
+              ),
+              child: _Segment(
+                semanticsLabel: open,
+                // The Fast Ide's with the keys of Open in Fast Ide, which
+                // does the same; an app's has none.
+                tooltip: editor == Editor.fastIde
+                    ? ChatKeys.titleWithKey(
+                        open,
+                        ChatCommandIds.openIde,
+                        ChatKeys.chatLayout,
+                      )
+                    : open,
+                onTap: () => _open(editor),
+                onPressedChanged: (pressed) =>
+                    setState(() => _pressed = pressed),
+                hoverColor: hoverSurface,
+                padding: const EdgeInsets.only(left: 8, right: 6),
+                borderRadius: const BorderRadius.horizontal(
+                  left: Radius.circular(5),
+                ),
+                glassStyle: style,
+                childBuilder: (fg) => Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(editor.icon, size: 16, color: fg),
+                    const SizedBox(width: 4),
+                    Text(
+                      editor.localizedPlatformLabel(context.l10n),
+                      style: TextStyle(
+                        color: fg,
+                        fontSize: 12,
+                        height: 16 / 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            // As IdeButton's split button has it.
+            Container(
+              width: 1,
+              height: style != null ? 14 : 12,
+              color: style != null
+                  ? const Color(0x18FFFFFF)
+                  : foreground.withValues(alpha: isDark ? 0.14 : 0.12),
+            ),
+            _Segment(
+              semanticsLabel: context.l10n.workspaceChooseEditor,
+              active: menu.isOpen,
+              onTap: menu.open,
+              onPressedChanged: (pressed) => setState(() => _pressed = pressed),
+              hoverColor: hoverSurface,
+              padding: const EdgeInsets.only(left: 3, right: 4),
+              borderRadius: const BorderRadius.horizontal(
+                right: Radius.circular(5),
+              ),
+              glassStyle: style,
+              childBuilder: (fg) =>
+                  Icon(Codicons.chevronDown, size: 14, color: fg),
+            ),
+          ],
+        );
         return MouseRegion(
           onEnter: (_) => setState(() => _hovered = true),
           onExit: (_) => setState(() => _hovered = false),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            transform: Matrix4.translationValues(0, _pressed ? 0.5 : 0, 0),
-            height: 22,
-            constraints: BoxConstraints(minWidth: width),
-            decoration: ThicknessBorderDecoration.fromSurface(
-              color: baseSurface,
-              borderRadius: 6,
-              isDark: isDark,
-              emphasized: _hovered || menu.isOpen,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ConstrainedBox(
-                  // The label's part fills what the chevron leaves.
-                  constraints: BoxConstraints(
-                    minWidth: math.max(0, width - 2 - openInEditorChevronWidth),
+          child: style != null
+              ? OpticalControlSurface(
+                  tier: OpticalControlTier.glass,
+                  hovered: _hovered || menu.isOpen,
+                  pressed: _pressed,
+                  height: 22,
+                  constraints: BoxConstraints(minWidth: width),
+                  child: row,
+                )
+              : AnimatedContainer(
+                  duration: const Duration(milliseconds: 120),
+                  transform: Matrix4.translationValues(
+                    0,
+                    _pressed ? 0.5 : 0,
+                    0,
                   ),
-                  child: _Segment(
-                    semanticsLabel: open,
-                    // The Fast Ide's with the keys of Open in Fast Ide, which
-                    // does the same; an app's has none.
-                    tooltip: editor == Editor.fastIde
-                        ? ChatKeys.titleWithKey(
-                            open,
-                            ChatCommandIds.openIde,
-                            ChatKeys.chatLayout,
-                          )
-                        : open,
-                    onTap: () => _open(editor),
-                    onPressedChanged: (pressed) =>
-                        setState(() => _pressed = pressed),
-                    hoverColor: hoverSurface,
-                    padding: const EdgeInsets.only(left: 8, right: 6),
-                    borderRadius: const BorderRadius.horizontal(
-                      left: Radius.circular(5),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(editor.icon, size: 16, color: foreground),
-                        const SizedBox(width: 4),
-                        Text(
-                          editor.localizedPlatformLabel(context.l10n),
-                          style: TextStyle(
-                            color: foreground,
-                            fontSize: 12,
-                            height: 16 / 12,
-                          ),
-                        ),
-                      ],
-                    ),
+                  height: 22,
+                  constraints: BoxConstraints(minWidth: width),
+                  decoration: ThicknessBorderDecoration.fromSurface(
+                    color: baseSurface,
+                    borderRadius: 6,
+                    isDark: isDark,
+                    emphasized: _hovered || menu.isOpen,
                   ),
+                  child: row,
                 ),
-                Container(
-                  width: 1,
-                  height: 12,
-                  color: foreground.withValues(alpha: isDark ? 0.14 : 0.12),
-                ),
-                _Segment(
-                  semanticsLabel: context.l10n.workspaceChooseEditor,
-                  active: menu.isOpen,
-                  onTap: menu.open,
-                  onPressedChanged: (pressed) =>
-                      setState(() => _pressed = pressed),
-                  hoverColor: hoverSurface,
-                  padding: const EdgeInsets.only(left: 3, right: 4),
-                  borderRadius: const BorderRadius.horizontal(
-                    right: Radius.circular(5),
-                  ),
-                  child: Icon(Codicons.chevronDown, size: 14, color: foreground),
-                ),
-              ],
-            ),
-          ),
         );
       },
     );
@@ -206,11 +228,12 @@ class _Segment extends StatelessWidget {
   const _Segment({
     required this.semanticsLabel,
     required this.onTap,
-    required this.hoverColor,
     required this.padding,
     required this.borderRadius,
-    required this.child,
+    required this.childBuilder,
+    required this.hoverColor,
     this.onPressedChanged,
+    this.glassStyle,
     this.tooltip,
     this.active = false,
   });
@@ -224,11 +247,13 @@ class _Segment extends StatelessWidget {
   final Color hoverColor;
   final EdgeInsets padding;
   final BorderRadius borderRadius;
-  final Widget child;
+  final Widget Function(Color foreground) childBuilder;
+  final ThemeSurfaceStyle? glassStyle;
   final bool active;
 
   @override
   Widget build(BuildContext context) {
+    final style = glassStyle;
     return IdeHover(
       message: tooltip ?? semanticsLabel,
       excludeFromSemantics: true,
@@ -238,22 +263,32 @@ class _Segment extends StatelessWidget {
         excludeSemantics: true,
         child: HoverBuilder(
           cursor: SystemMouseCursors.click,
-          builder: (context, hovered) => GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onTap,
-            onTapDown: (_) => onPressedChanged?.call(true),
-            onTapUp: (_) => onPressedChanged?.call(false),
-            onTapCancel: () => onPressedChanged?.call(false),
-            child: Container(
-              padding: padding,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: active || hovered ? hoverColor : Colors.transparent,
-                borderRadius: borderRadius,
+          builder: (context, hovered) {
+            final lit = active || hovered;
+            final fg = style != null
+                ? (lit ? AppColors.textPrimary : AppColors.textMuted)
+                : AppColors.text;
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              onTapDown: (_) => onPressedChanged?.call(true),
+              onTapUp: (_) => onPressedChanged?.call(false),
+              onTapCancel: () => onPressedChanged?.call(false),
+              child: Container(
+                padding: padding,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: !lit
+                      ? Colors.transparent
+                      : style != null
+                      ? const Color(0x11FFFFFF)
+                      : hoverColor,
+                  borderRadius: borderRadius,
+                ),
+                child: childBuilder(fg),
               ),
-              child: child,
-            ),
-          ),
+            );
+          },
         ),
       ),
     );

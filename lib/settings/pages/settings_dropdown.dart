@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import '../../ide/ide_menu.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 
 /// A setting's choice, a dropdown of the others: as wide as the choice
@@ -32,22 +34,47 @@ class SettingsDropdown extends StatefulWidget {
 
 class _SettingsDropdownState extends State<SettingsDropdown> {
   bool _hover = false;
+  bool _openMenu = false;
+
+  @override
+  void deactivate() {
+    _hover = false;
+    _openMenu = false;
+    super.deactivate();
+  }
 
   void _open() {
     final box = context.findRenderObject()! as RenderBox;
+    setState(() => _openMenu = true);
     unawaited(
       showIdeMenu(
         context,
         anchor: box.localToGlobal(Offset.zero) & box.size,
         entries: widget.entries(),
-      ),
+      ).whenComplete(() {
+        if (mounted) setState(() => _openMenu = false);
+      }),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = themeColors;
-    return Semantics(
+    final style = ThemeSurfaceStyle.current;
+    final lit = _hover || _openMenu;
+    final fg = style != null && lit
+        ? AppColors.textPrimary
+        : colors['dropdown.foreground'];
+    final chevronColor = style != null
+        ? _openMenu
+              ? AppColors.accent
+              : _hover
+              ? AppColors.textPrimary
+              : AppColors.textMuted
+        : fg;
+    // Menu triggers stay flat at rest (no button fill, border, or elevation)
+    // and reveal a restrained optical sheen on hover or while the menu is open.
+    final dropdown = Semantics(
       button: true,
       label: widget.semanticLabel,
       excludeSemantics: true,
@@ -59,15 +86,34 @@ class _SettingsDropdownState extends State<SettingsDropdown> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: _open,
-          child: Container(
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            curve: Curves.easeOutCubic,
             width: widget.width,
             height: 26,
             constraints: const BoxConstraints(maxWidth: 260),
             padding: const EdgeInsets.only(left: 9, right: 6),
             decoration: BoxDecoration(
-              color: _hover ? AppColors.hover : Colors.transparent,
+              color: style != null
+                  ? null
+                  : (_hover ? AppColors.hover : Colors.transparent),
+              gradient: style != null && lit
+                  ? LinearGradient(
+                      begin: _openMenu
+                          ? Alignment.centerLeft
+                          : Alignment.topCenter,
+                      end: _openMenu
+                          ? Alignment.centerRight
+                          : Alignment.bottomCenter,
+                      colors: _openMenu
+                          ? [style.selectedFillStart, style.selectedFillEnd]
+                          : [style.rowHoverTop, style.rowHoverBottom],
+                    )
+                  : null,
               borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: AppColors.borderStrong),
+              border: style == null
+                  ? Border.all(color: AppColors.borderStrong)
+                  : null,
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -78,23 +124,26 @@ class _SettingsDropdownState extends State<SettingsDropdown> {
                     widget.current,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: colors['dropdown.foreground'],
-                      fontSize: 12.5,
-                    ),
+                    style: TextStyle(color: fg, fontSize: 12.5),
                   ),
                 ),
                 const SizedBox(width: 4),
-                Icon(
-                  Codicons.chevronDown,
-                  size: 13,
-                  color: colors['dropdown.foreground'],
-                ),
+                Icon(Codicons.chevronDown, size: 13, color: chevronColor),
               ],
             ),
           ),
         ),
       ),
+    );
+    if (style == null) return dropdown;
+    return OpticalHoverRim(
+      scale: SpecularScale.compact,
+      borderRadius: BorderRadius.circular(6),
+      selected: _openMenu,
+      showStaticRim: _openMenu,
+      staticRimTopColor: style.selectedOutlineTop,
+      staticRimBottomColor: style.selectedOutlineBottom,
+      child: dropdown,
     );
   }
 }
