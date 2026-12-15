@@ -13,8 +13,6 @@ import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/svg_icons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/workspace.dart';
 import 'sidebar.dart' show StatusIndicator, relativeTime;
@@ -348,14 +346,10 @@ class _SidebarAttentionButtonState extends State<SidebarAttentionButton> {
                   key: sidebarAttentionButtonKey,
                   behavior: HitTestBehavior.opaque,
                   onTap: _toggle,
-                  child: OpticalControlSurface(
-                    tier: OpticalControlTier.ghost,
-                    hovered: hovered,
-                    selected: _open,
+                  child: Container(
                     width: 20,
                     height: 20,
-                    borderRadius: BorderRadius.circular(5),
-                    fallbackDecoration: BoxDecoration(
+                    decoration: BoxDecoration(
                       color: hovered || _open
                           ? themeColors['toolbar.hoverBackground']
                           : Colors.transparent,
@@ -425,13 +419,11 @@ class _AttentionPopover extends StatelessWidget {
         final clock = now?.call() ?? DateTime.now();
         final snapshot = collectSidebarAttention(workspace, now: clock);
 
-        final popover = OpticalDialogSurface.wrap(
+        return Container(
+          key: sidebarAttentionPopoverKey,
           width: 312,
           constraints: const BoxConstraints(maxHeight: 420),
-          borderRadius: BorderRadius.circular(10),
-          blurSigma: 18,
-          showTopAura: false,
-          fallbackDecoration: BoxDecoration(
+          decoration: BoxDecoration(
             color: colors['menu.background'],
             borderRadius: BorderRadius.circular(8),
             border: Border.all(color: colors['menu.border']),
@@ -485,7 +477,6 @@ class _AttentionPopover extends StatelessWidget {
                   ),
                 ),
         );
-        return KeyedSubtree(key: sidebarAttentionPopoverKey, child: popover);
       },
     );
   }
@@ -504,12 +495,9 @@ class _MarkAllReadButton extends StatelessWidget {
       builder: (context, hovered) => GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: OpticalControlSurface(
-          tier: OpticalControlTier.ghost,
-          hovered: hovered,
+        child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-          borderRadius: BorderRadius.circular(4),
-          fallbackDecoration: BoxDecoration(
+          decoration: BoxDecoration(
             color: hovered
                 ? themeColors['toolbar.hoverBackground']
                 : Colors.transparent,
@@ -599,24 +587,27 @@ class _AttentionRowState extends State<_AttentionRow> {
     final emphasized = entry.isActive || entry.pinned;
     final showInlinePin = entry.pinned && entry.isActive;
 
-    Widget row = MouseRegion(
+    return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: OpticalControlSurface(
-          tier: OpticalControlTier.row,
-          hovered: _hovered,
+        child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-          borderRadius: BorderRadius.circular(6),
-          fallbackDecoration: BoxDecoration(
+          decoration: BoxDecoration(
             color: _hovered
                 ? colors['menu.selectionBackground']
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(5),
           ),
+          foregroundDecoration: outline == null
+              ? null
+              : BoxDecoration(
+                  border: Border.all(color: outline),
+                  borderRadius: BorderRadius.circular(5),
+                ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -767,16 +758,5 @@ class _AttentionRowState extends State<_AttentionRow> {
         ),
       ),
     );
-    if (outline != null && ThemeSurfaceStyle.current == null) {
-      row = DecoratedBox(
-        position: DecorationPosition.foreground,
-        decoration: BoxDecoration(
-          border: Border.all(color: outline),
-          borderRadius: BorderRadius.circular(5),
-        ),
-        child: row,
-      );
-    }
-    return row;
   }
 }

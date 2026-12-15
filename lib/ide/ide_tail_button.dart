@@ -5,8 +5,6 @@ import 'package:flutter/material.dart';
 
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_hover.dart';
 
@@ -78,15 +76,11 @@ class _IdeTailJumpButtonState extends State<IdeTailJumpButton> {
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: widget.onPressed,
-            child: OpticalControlSurface(
-              tier: OpticalControlTier.glass,
-              scale: SpecularScale.micro,
-              hovered: _hover,
+            child: Container(
               width: 28,
               height: 28,
               alignment: Alignment.center,
-              borderRadius: BorderRadius.circular(14),
-              fallbackDecoration: BoxDecoration(
+              decoration: BoxDecoration(
                 color: background,
                 border: Border.all(color: border),
                 borderRadius: BorderRadius.circular(14),
@@ -176,7 +170,8 @@ class _CaretTooltipLayout extends SingleChildLayoutDelegate {
     const gap = 4.0;
     final roomAbove = anchor.top - bounds.top;
     final roomBelow = bounds.bottom - anchor.bottom;
-    final above = roomAbove >= childSize.height + gap || roomAbove >= roomBelow;
+    final above =
+        roomAbove >= childSize.height + gap || roomAbove >= roomBelow;
     final rawTop = above
         ? anchor.top - childSize.height - gap
         : anchor.bottom + gap;

@@ -3,8 +3,6 @@ import 'package:flutter/material.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../message_times.dart';
 import '../panels/interaction_panel.dart' show PanelButton;
 import '../session_links.dart';
@@ -131,9 +129,9 @@ class _AgentMessageCardState extends State<AgentMessageCard> {
     return Semantics(
       container: true,
       label: l10n.chatAgentMessageSemantics(widget.agent),
-      child: OpticalHoverRim.card(
+      child: Container(
         width: double.infinity,
-        fallbackDecoration: BoxDecoration(
+        decoration: BoxDecoration(
           color: AppColors.surface,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(color: AppColors.partBorder),
@@ -255,45 +253,30 @@ class _FoldToggle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final optical = ThemeSurfaceStyle.current != null;
     return Semantics(
       button: true,
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
         builder: (context, hovered) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.ghost,
-            scale: SpecularScale.compact,
-            hovered: hovered,
-            padding: optical
-                ? const EdgeInsets.symmetric(horizontal: 5, vertical: 1)
-                : null,
-            borderRadius: BorderRadius.circular(5),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  unfolded ? l10n.sessionShowLess : l10n.sessionShowMore,
-                  style: TextStyle(
-                    color: hovered
-                        ? (optical ? AppColors.textPrimary : AppColors.text)
-                        : AppColors.textMuted,
-                    fontSize: 12,
-                  ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                unfolded ? l10n.sessionShowLess : l10n.sessionShowMore,
+                style: TextStyle(
+                  color: hovered ? AppColors.text : AppColors.textMuted,
+                  fontSize: 12,
                 ),
-                Icon(
-                  unfolded
-                      ? Icons.keyboard_arrow_up_rounded
-                      : Icons.keyboard_arrow_down_rounded,
-                  size: 16,
-                  color: hovered
-                      ? (optical ? AppColors.textPrimary : AppColors.text)
-                      : AppColors.textMuted,
-                ),
-              ],
-            ),
+              ),
+              Icon(
+                unfolded
+                    ? Icons.keyboard_arrow_up_rounded
+                    : Icons.keyboard_arrow_down_rounded,
+                size: 16,
+                color: hovered ? AppColors.text : AppColors.textMuted,
+              ),
+            ],
           ),
         ),
       ),

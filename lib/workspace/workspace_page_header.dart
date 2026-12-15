@@ -11,8 +11,6 @@ import 'package:flutter/material.dart';
 import '../chat/chat_width.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 
 /// Shared spacing and sizing constants for full-page workspace views
@@ -77,7 +75,7 @@ class WorkspaceWidthBuilder extends StatelessWidget {
 }
 
 /// Unified pill-shaped search input used by both Plugins and Stash pages.
-class WorkspaceSearchField extends StatefulWidget {
+class WorkspaceSearchField extends StatelessWidget {
   const WorkspaceSearchField({
     super.key,
     required this.controller,
@@ -90,39 +88,21 @@ class WorkspaceSearchField extends StatefulWidget {
   final VoidCallback? onSubmit;
 
   @override
-  State<WorkspaceSearchField> createState() => _WorkspaceSearchFieldState();
-}
-
-class _WorkspaceSearchFieldState extends State<WorkspaceSearchField> {
-  final _focus = FocusNode();
-
-  @override
-  void dispose() {
-    _focus.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final colors = themeColors;
-    final optical = ThemeSurfaceStyle.current;
-    final radius = BorderRadius.circular(WorkspacePageMetrics.searchRadius);
-    final field = ValueListenableBuilder<TextEditingValue>(
-      valueListenable: widget.controller,
+    return ValueListenableBuilder<TextEditingValue>(
+      valueListenable: controller,
       builder: (context, value, _) => SizedBox(
         height: WorkspacePageMetrics.searchHeight,
         child: TextField(
-          controller: widget.controller,
-          focusNode: _focus,
-          onSubmitted: widget.onSubmit == null
-              ? null
-              : (_) => widget.onSubmit!(),
+          controller: controller,
+          onSubmitted: onSubmit == null ? null : (_) => onSubmit!(),
           style: TextStyle(color: colors['input.foreground'], fontSize: 13),
           cursorColor: AppColors.text,
           cursorHeight: 15,
           decoration: InputDecoration(
             isDense: true,
-            hintText: widget.placeholder,
+            hintText: placeholder,
             hintStyle: TextStyle(
               color: colors['input.placeholderForeground'],
               fontSize: 13,
@@ -139,7 +119,7 @@ class _WorkspaceSearchFieldState extends State<WorkspaceSearchField> {
                     cursor: SystemMouseCursors.click,
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: widget.controller.clear,
+                      onTap: controller.clear,
                       child: Icon(
                         Codicons.close,
                         size: 13,
@@ -152,33 +132,22 @@ class _WorkspaceSearchFieldState extends State<WorkspaceSearchField> {
               minHeight: 30,
             ),
             contentPadding: const EdgeInsets.symmetric(vertical: 9),
-            filled: optical == null,
+            filled: true,
             fillColor: colors['input.background'],
-            enabledBorder: optical == null
-                ? OutlineInputBorder(
-                    borderRadius: radius,
-                    borderSide: BorderSide(color: AppColors.borderStrong),
-                  )
-                : InputBorder.none,
-            focusedBorder: optical == null
-                ? OutlineInputBorder(
-                    borderRadius: radius,
-                    borderSide: BorderSide(color: colors['focusBorder']),
-                  )
-                : InputBorder.none,
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(
+                WorkspacePageMetrics.searchRadius,
+              ),
+              borderSide: BorderSide(color: AppColors.borderStrong),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(
+                WorkspacePageMetrics.searchRadius,
+              ),
+              borderSide: BorderSide(color: colors['focusBorder']),
+            ),
           ),
         ),
-      ),
-    );
-    if (optical == null) return field;
-    return ListenableBuilder(
-      listenable: _focus,
-      child: field,
-      builder: (context, child) => OpticalInputSurface(
-        style: optical,
-        focused: _focus.hasFocus,
-        borderRadius: radius,
-        child: child!,
       ),
     );
   }

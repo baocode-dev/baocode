@@ -8,8 +8,6 @@ import '../../ide/ide_hover.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../usage/usage_prices.dart';
 import '../chat_models.dart';
 import '../message_times.dart';
@@ -323,12 +321,9 @@ class _ForkButton extends StatelessWidget {
         builder: (context, hovered) => GestureDetector(
           onTap: onTap,
           behavior: HitTestBehavior.opaque,
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.ghost,
-            hovered: hovered,
-            borderRadius: BorderRadius.circular(5),
+          child: Container(
             padding: const EdgeInsets.all(3),
-            fallbackDecoration: BoxDecoration(
+            decoration: BoxDecoration(
               color: hovered ? AppColors.hover : null,
               borderRadius: BorderRadius.circular(4),
             ),
@@ -337,11 +332,7 @@ class _ForkButton extends StatelessWidget {
               width: 13,
               height: 13,
               colorFilter: ColorFilter.mode(
-                hovered
-                    ? (ThemeSurfaceStyle.current != null
-                          ? AppColors.textPrimary
-                          : AppColors.text)
-                    : AppColors.textFaint,
+                hovered ? AppColors.text : AppColors.textFaint,
                 BlendMode.srcIn,
               ),
             ),
@@ -367,23 +358,16 @@ class _RetryButton extends StatelessWidget {
         builder: (context, hovered) => GestureDetector(
           onTap: onTap,
           behavior: HitTestBehavior.opaque,
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.ghost,
-            hovered: hovered,
-            borderRadius: BorderRadius.circular(5),
+          child: Container(
             padding: const EdgeInsets.all(3),
-            fallbackDecoration: BoxDecoration(
+            decoration: BoxDecoration(
               color: hovered ? AppColors.hover : null,
               borderRadius: BorderRadius.circular(4),
             ),
             child: Icon(
               Codicons.refresh,
               size: 13,
-              color: hovered
-                  ? (ThemeSurfaceStyle.current != null
-                        ? AppColors.textPrimary
-                        : AppColors.text)
-                  : AppColors.textFaint,
+              color: hovered ? AppColors.text : AppColors.textFaint,
             ),
           ),
         ),

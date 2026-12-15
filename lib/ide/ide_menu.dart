@@ -27,8 +27,6 @@ import 'package:flutter/services.dart';
 import '../chat/composer/composer_mock_data.dart' show fuzzyMatch;
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
 import 'ide_hover.dart';
@@ -760,13 +758,9 @@ class _MenuPanel extends StatelessWidget {
   final ValueChanged<int> onTap;
 
   @override
-  Widget build(BuildContext context) => OpticalDialogSurface.wrap(
+  Widget build(BuildContext context) => Container(
     constraints: const BoxConstraints(minWidth: 160),
-    borderRadius: BorderRadius.circular(8),
-    blurSigma: 18,
-    showTopHighlight: false,
-    showTopAura: false,
-    fallbackDecoration: BoxDecoration(
+    decoration: BoxDecoration(
       color: IdeMenuColors.background,
       border: Border.all(color: IdeMenuColors.border),
       borderRadius: BorderRadius.circular(8),
@@ -898,8 +892,6 @@ class _MenuItem extends StatelessWidget {
               ),
             ),
           );
-    final style = ThemeSurfaceStyle.current;
-    final checked = action.isChecked;
     return Semantics(
       button: true,
       enabled: enabled,
@@ -910,85 +902,62 @@ class _MenuItem extends StatelessWidget {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: enabled ? onTap : null,
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.row,
-            hovered: selected,
-            selected: checked && enabled,
-            enabled: enabled,
+          child: Container(
             height: 24,
             margin: const EdgeInsets.symmetric(horizontal: 4),
-            fallbackDecoration: BoxDecoration(
+            decoration: BoxDecoration(
               color: selected ? IdeMenuColors.selectionBackground : null,
               borderRadius: BorderRadius.circular(6),
             ),
-            child: DecoratedBox(
-              // `outline-offset: -1px`: over the item.
-              position: DecorationPosition.foreground,
-              decoration: outline == null
-                  ? const BoxDecoration()
-                  : BoxDecoration(
-                      border: Border.all(color: outline),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: _em2,
-                    child: checked
-                        ? Icon(
-                            Codicons.menuSelection,
-                            size: 14,
-                            color: style != null && enabled
-                                ? style.selectedTimeColor
-                                : color,
-                          )
-                        : iconsFirst && action.icon != null
-                        ? Center(
-                            child: IconTheme.merge(
-                              data: IconThemeData(size: 16, color: color),
-                              child: SizedBox.square(
-                                dimension: 16,
-                                child: action.icon,
-                              ),
+            // `outline-offset: -1px`: over the item.
+            foregroundDecoration: outline == null
+                ? null
+                : BoxDecoration(
+                    border: Border.all(color: outline),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: _em2,
+                  child: action.isChecked
+                      ? Icon(Codicons.menuSelection, size: 14, color: color)
+                      : iconsFirst && action.icon != null
+                      ? Center(
+                          child: IconTheme.merge(
+                            data: IconThemeData(size: 16, color: color),
+                            child: SizedBox.square(
+                              dimension: 16,
+                              child: action.icon,
                             ),
-                          )
-                        : null,
-                  ),
-                  if (action.icon case final icon? when !iconsFirst) ...[
-                    // An `Icon` given without a size or color is the label's,
-                    // 16px.
-                    SizedBox.square(
-                      dimension: 16,
-                      child: Center(
-                        child: IconTheme.merge(
-                          data: IconThemeData(size: 16, color: color),
-                          child: icon,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                  ],
-                  Expanded(
-                    child: Text.rich(
-                      ideSpeedSpan(action.label, matched),
-                      maxLines: 1,
-                      softWrap: false,
-                      style: TextStyle(
-                        color: style != null && enabled && (selected || checked)
-                            ? const Color(0xFFF4F6FA)
-                            : color,
-                        fontWeight: style != null && checked
-                            ? FontWeight.w500
-                            : null,
+                          ),
+                        )
+                      : null,
+                ),
+                if (action.icon case final icon? when !iconsFirst) ...[
+                  // An `Icon` given without a size or color is the label's,
+                  // 16px.
+                  SizedBox.square(
+                    dimension: 16,
+                    child: Center(
+                      child: IconTheme.merge(
+                        data: IconThemeData(size: 16, color: color),
+                        child: icon,
                       ),
                     ),
                   ),
-                  if (trailing != null)
-                    trailing
-                  else
-                    const SizedBox(width: _em2),
+                  const SizedBox(width: 6),
                 ],
-              ),
+                Expanded(
+                  child: Text.rich(
+                    ideSpeedSpan(action.label, matched),
+                    maxLines: 1,
+                    softWrap: false,
+                    style: TextStyle(color: color),
+                  ),
+                ),
+                if (trailing != null) trailing else const SizedBox(width: _em2),
+              ],
             ),
           ),
         ),

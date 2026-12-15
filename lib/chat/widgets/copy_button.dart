@@ -8,8 +8,6 @@ import '../../ide/ide_hover.dart';
 import '../../ide/ide_menu.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../selection/chat_selection.dart' show ChatSelectionItemScope;
 import '../side_panel/file_link_menu.dart';
 import 'hover_builder.dart';
@@ -105,12 +103,9 @@ class _CopyButtonState extends State<CopyButton> {
                     unawaited(_showMenu(context, details.globalPosition))
               : null,
           behavior: HitTestBehavior.opaque,
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.ghost,
-            hovered: hovered,
+          child: Container(
             padding: const EdgeInsets.all(3),
-            borderRadius: BorderRadius.circular(4),
-            fallbackDecoration: BoxDecoration(
+            decoration: BoxDecoration(
               color: hovered ? AppColors.hover : null,
               borderRadius: BorderRadius.circular(4),
             ),
@@ -119,11 +114,7 @@ class _CopyButtonState extends State<CopyButton> {
               width: 13,
               height: 13,
               colorFilter: ColorFilter.mode(
-                hovered || _copied
-                    ? (ThemeSurfaceStyle.current != null
-                          ? AppColors.textPrimary
-                          : AppColors.text)
-                    : AppColors.textFaint,
+                hovered || _copied ? AppColors.text : AppColors.textFaint,
                 BlendMode.srcIn,
               ),
             ),

@@ -5,8 +5,6 @@ import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../ide_hover.dart';
 import '../../workspace/islands.dart';
 import '../ide_list.dart';
@@ -76,31 +74,23 @@ class _SegmentState extends State<_Segment> {
   @override
   Widget build(BuildContext context) {
     final foreground = IdeListColors.foreground;
-    final radius = BorderRadius.circular(
-      Islands.on(context) ? Islands.controlRadius : 4,
-    );
     final segment = MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: OpticalControlSurface(
-          tier: OpticalControlTier.chip,
-          scale: SpecularScale.micro,
-          hovered: _hover,
-          selected: widget.selected,
+        child: Container(
           height: 24,
           padding: EdgeInsets.symmetric(horizontal: widget.showLabel ? 8 : 5),
-          alignment: Alignment.center,
-          borderRadius: radius,
-          fallbackDecoration: BoxDecoration(
+          decoration: BoxDecoration(
             color: Islands.segmentFill(
               selected: widget.selected,
               hovered: _hover,
             ),
-            borderRadius: radius,
+            borderRadius: BorderRadius.circular(
+              Islands.on(context) ? Islands.controlRadius : 4,
+            ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,

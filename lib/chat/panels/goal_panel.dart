@@ -6,8 +6,6 @@ import 'package:flutter/services.dart';
 import '../../kernel/kernel_types.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../widgets/agent_step.dart';
 import '../widgets/hover_builder.dart';
@@ -230,25 +228,21 @@ class _GoalPanelState extends State<GoalPanel> {
               curve: Curves.easeOutCubic,
               builder: (context, radius, content) {
                 final borderRadius = BorderRadius.circular(radius);
-                final working =
-                    goal.state == GoalState.active &&
-                    widget.activity == GoalActivity.working;
-                return OpticalHoverRim.card(
-                  borderRadius: borderRadius,
+                return Container(
                   margin: const EdgeInsets.symmetric(horizontal: 10),
-                  showInnerTopHighlight: true,
-                  clipBehavior: Clip.antiAlias,
-                  accentColor: working ? _amber : null,
-                  fallbackDecoration: BoxDecoration(
+                  decoration: BoxDecoration(
                     color: AppColors.bubbleFill,
                     borderRadius: borderRadius,
                     border: Border.all(
-                      color: working
-                          ? _amber.withValues(alpha: 0.55)
-                          : AppColors.bubbleBorder(),
+                      color: switch (goal.state) {
+                        GoalState.active
+                            when widget.activity == GoalActivity.working =>
+                          _amber.withValues(alpha: 0.55),
+                        _ => AppColors.bubbleBorder(),
+                      },
                     ),
                   ),
-                  child: content!,
+                  child: ClipRRect(borderRadius: borderRadius, child: content),
                 );
               },
               child: Column(
@@ -496,7 +490,6 @@ class _GoalPanelState extends State<GoalPanel> {
   Widget _buildEditor() {
     final l10n = context.l10n;
     final colors = themeColors;
-    final style = ThemeSurfaceStyle.current;
     final border = OutlineInputBorder(
       borderRadius: BorderRadius.circular(6),
       borderSide: BorderSide(color: AppColors.borderStrong),
@@ -511,37 +504,29 @@ class _GoalPanelState extends State<GoalPanel> {
                 setState(() => _editing = false),
             const SingleActivator(LogicalKeyboardKey.enter): _save,
           },
-          child: OpticalInputSurface.wrap(
-            focused: _textFocus.hasFocus,
-            child: TextField(
-              controller: _text,
-              focusNode: _textFocus,
-              minLines: 1,
-              maxLines: 6,
-              maxLength: GoalPanel.maxLength,
-              maxLengthEnforcement: MaxLengthEnforcement.enforced,
-              // Shift-Enter for a new line; Enter sets it.
-              keyboardType: TextInputType.multiline,
-              style: TextStyle(
-                color: colors['input.foreground'],
-                fontSize: 12.5,
+          child: TextField(
+            controller: _text,
+            focusNode: _textFocus,
+            minLines: 1,
+            maxLines: 6,
+            maxLength: GoalPanel.maxLength,
+            maxLengthEnforcement: MaxLengthEnforcement.enforced,
+            // Shift-Enter for a new line; Enter sets it.
+            keyboardType: TextInputType.multiline,
+            style: TextStyle(color: colors['input.foreground'], fontSize: 12.5),
+            decoration: InputDecoration(
+              isDense: true,
+              counterText: '',
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 8,
+                vertical: 7,
               ),
-              decoration: InputDecoration(
-                isDense: true,
-                counterText: '',
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 7,
-                ),
-                filled: style == null,
-                fillColor: style == null ? colors['input.background'] : null,
-                border: style != null ? InputBorder.none : border,
-                enabledBorder: style != null ? InputBorder.none : border,
-                focusedBorder: style != null
-                    ? InputBorder.none
-                    : border.copyWith(
-                        borderSide: BorderSide(color: colors['focusBorder']),
-                      ),
+              filled: true,
+              fillColor: colors['input.background'],
+              border: border,
+              enabledBorder: border,
+              focusedBorder: border.copyWith(
+                borderSide: BorderSide(color: colors['focusBorder']),
               ),
             ),
           ),
@@ -598,28 +583,17 @@ class _TextAction extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tap = onTap;
-    final style = ThemeSurfaceStyle.current;
     return Semantics(
       button: true,
       enabled: tap != null,
       child: HoverBuilder(
         cursor: tap == null ? MouseCursor.defer : SystemMouseCursors.click,
         builder: (context, hovered) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
           onTap: tap,
-          child: OpticalControlSurface(
-            tier: danger
-                ? OpticalControlTier.destructive
-                : strong
-                ? OpticalControlTier.glass
-                : OpticalControlTier.ghost,
-            scale: SpecularScale.compact,
-            hovered: hovered,
-            enabled: tap != null,
+          child: Container(
             margin: const EdgeInsets.only(left: 4),
             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-            borderRadius: BorderRadius.circular(5),
-            fallbackDecoration: BoxDecoration(
+            decoration: BoxDecoration(
               color: hovered && tap != null ? AppColors.bubbleHover : null,
               borderRadius: BorderRadius.circular(5),
               border: strong ? Border.all(color: AppColors.borderStrong) : null,
@@ -630,16 +604,9 @@ class _TextAction extends StatelessWidget {
                 color: tap == null
                     ? AppColors.textFaint
                     : danger
-                    ? (style != null
-                          ? const Color(0xFFFFFFFF)
-                          : AppColors.removed)
-                    : style != null && hovered
-                    ? AppColors.textPrimary
+                    ? AppColors.removed
                     : AppColors.text,
                 fontSize: 12,
-                fontWeight: style != null && (strong || danger)
-                    ? FontWeight.w500
-                    : null,
               ),
             ),
           ),
@@ -663,25 +630,15 @@ class _IconAction extends StatelessWidget {
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
         builder: (context, hovered) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.ghost,
-            hovered: hovered,
+          child: Container(
             padding: const EdgeInsets.all(2),
             margin: const EdgeInsets.only(left: 2),
-            borderRadius: BorderRadius.circular(4),
-            fallbackDecoration: BoxDecoration(
+            decoration: BoxDecoration(
               color: hovered ? AppColors.bubbleHover : null,
               borderRadius: BorderRadius.circular(4),
             ),
-            child: Icon(
-              icon,
-              size: 14,
-              color: ThemeSurfaceStyle.current != null && hovered
-                  ? AppColors.textPrimary
-                  : AppColors.textMuted,
-            ),
+            child: Icon(icon, size: 14, color: AppColors.textMuted),
           ),
         ),
       ),

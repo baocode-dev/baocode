@@ -56,8 +56,6 @@ import '../../theme/app_theme.dart';
 import '../../theme/thickness_border.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../usage/ui/conversation_usage_view.dart';
 import '../../usage/usage_ledger.dart';
@@ -760,9 +758,7 @@ class AgentSidePanelView extends StatelessWidget {
               root: explorer.root,
               roots: roots,
               titleBorder: _titleBorder,
-              background: ThemeSurfaceStyle.current != null
-                  ? Colors.transparent
-                  : AppColors.code,
+              background: AppColors.code,
               titleActions: [
                 IdePaneAction(
                   icon: Codicons.close,
@@ -825,9 +821,7 @@ class AgentSidePanelView extends StatelessWidget {
                       ? _EmptyWorkspace(onAddFolder: onAddFolder)
                       : IdeExplorer(
                           key: ObjectKey(explorer),
-                          background: ThemeSurfaceStyle.current != null
-                              ? Colors.transparent
-                              : AppColors.code,
+                          background: AppColors.code,
                           controller: explorer,
                           local: local,
                           // The rows' colors and letters, as the IDE's.
@@ -1577,14 +1571,11 @@ class SidePanelRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([?session, ...gits, UsageLedger.current]),
-    builder: (context, _) => OpticalHoverRim.card(
+    builder: (context, _) => Container(
       key: const ValueKey('side-panel-rail'),
-      scale: SpecularScale.compact,
-      borderRadius: BorderRadius.circular(10),
-      showInnerTopHighlight: true,
       width: width,
       padding: const EdgeInsets.all(_padding),
-      fallbackDecoration: ThicknessBorderDecoration.fromSurface(
+      decoration: ThicknessBorderDecoration.fromSurface(
         color: AppColors.surface,
         borderRadius: 10,
         isDark: Theme.of(context).brightness == Brightness.dark,
@@ -1960,13 +1951,7 @@ class _PageState extends State<_Page> {
                       position: DecorationPosition.foreground,
                       decoration: BoxDecoration(
                         border: Border(
-                          right: BorderSide(
-                            color:
-                                ThemeSurfaceStyle
-                                    .current
-                                    ?.cardHeaderDividerColor ??
-                                AppColors.partBorder,
-                          ),
+                          right: BorderSide(color: AppColors.partBorder),
                         ),
                       ),
                       child: widget.list,

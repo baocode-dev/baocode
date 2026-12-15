@@ -6,8 +6,6 @@ import 'package:flutter_svg/flutter_svg.dart';
 import '../../icons/site_icons.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_models.dart';
 import '../floating/hover_tooltip.dart';
@@ -788,29 +786,20 @@ class _SetGoalButtonState extends State<_SetGoalButton> {
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
         builder: (context, hovered) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
           onTap: () {
             setState(() => _set = true);
             widget.onTap();
           },
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.glass,
-            hovered: hovered,
+          child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-            borderRadius: BorderRadius.circular(5),
-            fallbackDecoration: BoxDecoration(
+            decoration: BoxDecoration(
               color: hovered ? AppColors.hover : null,
               borderRadius: BorderRadius.circular(5),
               border: Border.all(color: AppColors.borderStrong),
             ),
             child: Text(
               l10n.goalAdopt,
-              style: TextStyle(
-                color: ThemeSurfaceStyle.current != null && hovered
-                    ? AppColors.textPrimary
-                    : AppColors.text,
-                fontSize: 12,
-              ),
+              style: TextStyle(color: AppColors.text, fontSize: 12),
             ),
           ),
         ),

@@ -6,8 +6,6 @@ import '../../ide/ide_hover.dart';
 import '../../l10n/l10n.dart';
 import '../../platform/held_keys.dart';
 import '../../theme/app_theme.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/thickness_border.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../widgets/hover_builder.dart';
@@ -227,7 +225,6 @@ class _PillState extends State<_Pill> {
     // deeper, not greyed by the hover's tint.
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final colors = themeColors;
-    final style = ThemeSurfaceStyle.current;
     final selection = colors['list.activeSelectionBackground'];
     final fill = widget.picked
         ? Color.alphaBlend(selection, AppColors.bubbleFill)
@@ -244,15 +241,11 @@ class _PillState extends State<_Pill> {
           onTap: _click,
           child: MouseRegion(
             cursor: SystemMouseCursors.click,
-            child: OpticalControlSurface(
-              tier: widget.picked
-                  ? OpticalControlTier.chip
-                  : OpticalControlTier.glass,
-              hovered: hovered,
-              selected: widget.picked,
-              borderRadius: BorderRadius.circular(13),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              curve: Curves.easeOut,
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              fallbackDecoration: ThicknessBorderDecoration.fromSurface(
+              decoration: ThicknessBorderDecoration.fromSurface(
                 // Hovered, the hover's tint over the fill, not in its
                 // place: the tint is faint, and on its way to it the
                 // fill would turn see-through, the page dark through it.
@@ -269,8 +262,6 @@ class _PillState extends State<_Pill> {
                 style: TextStyle(
                   color: widget.picked
                       ? colors['list.activeSelectionForeground']
-                      : style != null && hovered
-                      ? AppColors.textPrimary
                       : AppColors.text,
                   fontSize: 12.5,
                 ),

@@ -28,8 +28,6 @@ import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/material_file_icons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart' show openExternal;
 import '../workspace/window_controls.dart';
@@ -2063,13 +2061,10 @@ class _DialogButton extends StatelessWidget {
   Widget build(BuildContext context) => HoverBuilder(
     cursor: SystemMouseCursors.click,
     builder: (context, hovered) => GestureDetector(
-      behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: OpticalControlSurface(
-        tier: primary ? OpticalControlTier.primary : OpticalControlTier.glass,
-        hovered: hovered,
+      child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-        fallbackDecoration: BoxDecoration(
+        decoration: BoxDecoration(
           color: primary
               ? (hovered
                     ? themeColors['button.hoverBackground']
@@ -2083,11 +2078,7 @@ class _DialogButton extends StatelessWidget {
         child: Text(
           label,
           style: TextStyle(
-            color: primary
-                ? themeColors['button.foreground']
-                : ThemeSurfaceStyle.current != null && hovered
-                ? AppColors.textPrimary
-                : AppColors.text,
+            color: primary ? themeColors['button.foreground'] : AppColors.text,
             fontSize: 12.5,
           ),
         ),

@@ -7,8 +7,6 @@ import '../../ide/ide_hover.dart';
 import '../../ide/ide_menu.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/codicons.dart';
 
 /// A time to look at: the last of it, up to now.
@@ -68,32 +66,8 @@ class UsageFilterChip extends StatelessWidget {
   final String? tooltip;
   final bool chevron;
 
-  Widget _surface(bool hovered, Widget child) => OpticalControlSurface(
-    tier: active ? OpticalControlTier.chip : OpticalControlTier.menuTrigger,
-    borderRadius: const BorderRadius.all(Radius.circular(13)),
-    hovered: hovered,
-    selected: active,
-    height: 26,
-    padding: const EdgeInsets.symmetric(horizontal: 9),
-    fallbackDecoration: BoxDecoration(
-      color: active
-          ? AppColors.accent.withValues(alpha: 0.10)
-          : hovered
-          ? AppColors.hover
-          : Colors.transparent,
-      borderRadius: BorderRadius.circular(13),
-      border: Border.all(
-        color: active
-            ? AppColors.accent.withValues(alpha: 0.55)
-            : AppColors.border,
-      ),
-    ),
-    child: child,
-  );
-
   @override
   Widget build(BuildContext context) {
-    final optical = ThemeSurfaceStyle.current != null;
     final chip = HoverBuilder(
       cursor: SystemMouseCursors.click,
       builder: (context, hovered) => GestureDetector(
@@ -103,19 +77,29 @@ class UsageFilterChip extends StatelessWidget {
           if (box == null) return;
           onTap(box.localToGlobal(Offset.zero) & box.size);
         },
-        child: _surface(
-          hovered,
-          Row(
+        child: Container(
+          height: 26,
+          padding: const EdgeInsets.symmetric(horizontal: 9),
+          decoration: BoxDecoration(
+            color: active
+                ? AppColors.accent.withValues(alpha: 0.10)
+                : hovered
+                ? AppColors.hover
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(13),
+            border: Border.all(
+              color: active
+                  ? AppColors.accent.withValues(alpha: 0.55)
+                  : AppColors.border,
+            ),
+          ),
+          child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(
                 icon,
                 size: 12,
-                color: active
-                    ? AppColors.accent
-                    : optical && hovered
-                    ? AppColors.textPrimary
-                    : AppColors.textMuted,
+                color: active ? AppColors.accent : AppColors.textMuted,
               ),
               const SizedBox(width: 5),
               ConstrainedBox(
@@ -125,11 +109,7 @@ class UsageFilterChip extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: optical && (active || hovered)
-                        ? AppColors.textPrimary
-                        : active
-                        ? AppColors.text
-                        : AppColors.textMuted,
+                    color: active ? AppColors.text : AppColors.textMuted,
                     fontSize: 12,
                   ),
                 ),
@@ -139,9 +119,7 @@ class UsageFilterChip extends StatelessWidget {
                 Icon(
                   Codicons.chevronDown,
                   size: 11,
-                  color: optical && hovered
-                      ? AppColors.textMuted
-                      : AppColors.textFaint,
+                  color: AppColors.textFaint,
                 ),
               ],
             ],
@@ -495,29 +473,6 @@ class _Tab<T> extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
 
-  Widget _surface(bool hovered, Widget child) => OpticalControlSurface(
-    tier: OpticalControlTier.chip,
-    borderRadius: const BorderRadius.all(Radius.circular(6)),
-    hovered: hovered,
-    selected: selected,
-    height: 24,
-    padding: const EdgeInsets.symmetric(horizontal: 9),
-    fallbackDecoration: BoxDecoration(
-      color: selected
-          ? AppColors.accent.withValues(alpha: 0.14)
-          : hovered
-          ? AppColors.hover
-          : Colors.transparent,
-      borderRadius: BorderRadius.circular(6),
-      border: Border.all(
-        color: selected
-            ? AppColors.accent.withValues(alpha: 0.5)
-            : AppColors.border.withValues(alpha: 0.6),
-      ),
-    ),
-    child: child,
-  );
-
   @override
   Widget build(BuildContext context) => Semantics(
     button: true,
@@ -527,9 +482,24 @@ class _Tab<T> extends StatelessWidget {
       builder: (context, hovered) => GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: _surface(
-          hovered,
-          Row(
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          height: 24,
+          padding: const EdgeInsets.symmetric(horizontal: 9),
+          decoration: BoxDecoration(
+            color: selected
+                ? AppColors.accent.withValues(alpha: 0.14)
+                : hovered
+                ? AppColors.hover
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(
+              color: selected
+                  ? AppColors.accent.withValues(alpha: 0.5)
+                  : AppColors.border.withValues(alpha: 0.6),
+            ),
+          ),
+          child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (tab.color case final color?) ...[
@@ -551,9 +521,7 @@ class _Tab<T> extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: selected || hovered
-                        ? (ThemeSurfaceStyle.current != null
-                              ? AppColors.textPrimary
-                              : AppColors.text)
+                        ? AppColors.text
                         : AppColors.textMuted,
                     fontSize: 11.5,
                     fontWeight: selected ? FontWeight.w600 : FontWeight.w400,

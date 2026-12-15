@@ -7,8 +7,6 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_hover.dart';
 import 'ide_list.dart';
@@ -34,27 +32,13 @@ class IdeSpeedSearchField extends StatelessWidget {
   Widget build(BuildContext context) {
     final none = found == 0;
     final tint = none ? themeColors['errorForeground'] : AppColors.accent;
-    final style = ThemeSurfaceStyle.current;
-    final radius = BorderRadius.circular(style != null ? 6 : 4);
-    final box = Container(
+    return Container(
       height: 22,
       padding: const EdgeInsets.only(left: 6, right: 2),
       decoration: BoxDecoration(
-        color: style == null ? tint.withValues(alpha: .12) : null,
-        gradient: style == null
-            ? null
-            : LinearGradient(
-                colors: none
-                    ? [
-                        tint.withValues(alpha: 0.18),
-                        tint.withValues(alpha: 0.07),
-                      ]
-                    : [style.selectedFillStart, style.selectedFillEnd],
-              ),
-        border: style == null
-            ? Border.all(color: tint.withValues(alpha: .7))
-            : null,
-        borderRadius: radius,
+        color: tint.withValues(alpha: .12),
+        border: Border.all(color: tint.withValues(alpha: .7)),
+        borderRadius: BorderRadius.circular(4),
       ),
       child: Row(
         children: [
@@ -93,33 +77,6 @@ class IdeSpeedSearchField extends StatelessWidget {
           ),
         ],
       ),
-    );
-    if (style == null) return box;
-    return OpticalHoverRim(
-      borderRadius: radius,
-      selected: true,
-      enabled: !themeColors.highContrast,
-      showStaticRim: true,
-      staticRimTopColor: none
-          ? tint.withValues(alpha: 0.56)
-          : style.focusedRingTopColor,
-      staticRimBottomColor: none
-          ? tint.withValues(alpha: 0.24)
-          : style.focusedRingBottomColor,
-      showInnerTopHighlight: true,
-      innerTopHighlightColor: none
-          ? tint.withValues(alpha: 0.18)
-          : style.composerFocusedInnerHighlight,
-      semanticTint: tint,
-      outsetShadows: [
-        ...style.elev1Shadows,
-        BoxShadow(
-          color: tint.withValues(alpha: none ? 0.22 : 0.20),
-          blurRadius: 10,
-          spreadRadius: -3,
-        ),
-      ],
-      child: box,
     );
   }
 }

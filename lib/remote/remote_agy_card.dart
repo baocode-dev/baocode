@@ -17,7 +17,6 @@ import '../models/model_provider.dart';
 import '../models/model_providers.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'remote_agy.dart';
 import 'remote_location.dart';
@@ -219,12 +218,10 @@ class _RemoteAgySetupCardState extends State<RemoteAgySetupCard> {
       _ => '',
     };
 
-    return OpticalHoverRim.card(
-      borderRadius: BorderRadius.circular(DockRadius.interactive),
-      showInnerTopHighlight: true,
+    return Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-      fallbackDecoration: BoxDecoration(
+      decoration: BoxDecoration(
         color: AppColors.bubbleFill,
         borderRadius: BorderRadius.circular(DockRadius.interactive),
         border: Border.all(color: AppColors.borderStrong),

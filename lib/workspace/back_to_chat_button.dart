@@ -4,8 +4,6 @@ import '../chat/widgets/hover_builder.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/thickness_border.dart';
 import 'editor_launcher.dart';
 
@@ -30,43 +28,18 @@ class _BackToChatButtonState extends State<BackToChatButton> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final optical = ThemeSurfaceStyle.current != null;
+    final foreground = AppColors.text;
+    final rail = AppColors.background;
     final labelText = widget.label ?? context.l10n.workspaceBackToChat;
-    // Centered in its width, it would take the bar's height too.
-    final constraints = BoxConstraints(
-      minWidth: titleBarSwitchWidth(context),
-      minHeight: 22,
-      maxHeight: 22,
-    );
     return Semantics(
       button: true,
-      label: labelText,
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
         builder: (context, hovered) {
-          final row = Row(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                Codicons.commentDiscussion,
-                size: optical ? 15 : 16,
-                color: optical
-                    ? (hovered ? AppColors.textPrimary : AppColors.textMuted)
-                    : AppColors.text,
-              ),
-              SizedBox(width: optical ? 5 : 4),
-              Text(
-                labelText,
-                style: TextStyle(
-                  color: optical
-                      ? (hovered ? AppColors.textPrimary : AppColors.textMuted)
-                      : AppColors.text,
-                  fontSize: 12,
-                  height: 16 / 12,
-                ),
-              ),
-            ],
+          final surface = ThicknessBorderDecoration.controlSurface(
+            background: rail,
+            isDark: isDark,
+            hovered: hovered,
           );
           return GestureDetector(
             behavior: HitTestBehavior.opaque,
@@ -74,47 +47,42 @@ class _BackToChatButtonState extends State<BackToChatButton> {
             onTapDown: (_) => setState(() => _pressed = true),
             onTapUp: (_) => setState(() => _pressed = false),
             onTapCancel: () => setState(() => _pressed = false),
-            child: optical
-                ? AnimatedContainer(
-                    duration: const Duration(milliseconds: 120),
-                    transform: Matrix4.translationValues(
-                      0,
-                      _pressed ? 0.5 : 0,
-                      0,
-                    ),
-                    child: OpticalControlSurface(
-                      tier: OpticalControlTier.glass,
-                      hovered: hovered,
-                      pressed: _pressed,
-                      constraints: constraints,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 2,
-                      ),
-                      child: row,
-                    ),
-                  )
-                : AnimatedContainer(
-                    duration: const Duration(milliseconds: 120),
-                    transform: Matrix4.translationValues(
-                      0,
-                      _pressed ? 0.5 : 0,
-                      0,
-                    ),
-                    constraints: constraints,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    decoration: ThicknessBorderDecoration.fromSurface(
-                      color: ThicknessBorderDecoration.controlSurface(
-                        background: AppColors.background,
-                        isDark: isDark,
-                        hovered: hovered,
-                      ),
-                      borderRadius: 6,
-                      isDark: isDark,
-                      emphasized: hovered,
-                    ),
-                    child: row,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              transform: Matrix4.translationValues(0, _pressed ? 0.5 : 0, 0),
+              constraints: BoxConstraints(
+                minWidth: titleBarSwitchWidth(context),
+                minHeight: 22,
+                maxHeight: 22,
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              decoration: ThicknessBorderDecoration.fromSurface(
+                color: surface,
+                borderRadius: 6,
+                isDark: isDark,
+                emphasized: hovered,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Codicons.commentDiscussion,
+                    size: 16,
+                    color: foreground,
                   ),
+                  const SizedBox(width: 4),
+                  Text(
+                    labelText,
+                    style: TextStyle(
+                      color: foreground,
+                      fontSize: 12,
+                      height: 16 / 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           );
         },
       ),

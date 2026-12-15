@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
-import '../../theme/theme_optical_widgets.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'hover_builder.dart';
 
@@ -125,14 +124,10 @@ class _UndoToastState extends State<_UndoToast>
               begin: const Offset(0, 0.3),
               end: Offset.zero,
             ).animate(curved),
-            child: OpticalDialogSurface.wrap(
+            child: Container(
               constraints: const BoxConstraints(maxWidth: 360),
               padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
-              borderRadius: BorderRadius.circular(8),
-              blurSigma: 18,
-              showTopHighlight: false,
-              showTopAura: false,
-              fallbackDecoration: BoxDecoration(
+              decoration: BoxDecoration(
                 color: colors['menu.background'],
                 borderRadius: BorderRadius.circular(8),
                 border: Border.all(color: colors['menu.border']),
@@ -161,16 +156,12 @@ class _UndoToastState extends State<_UndoToast>
                     HoverBuilder(
                       cursor: SystemMouseCursors.click,
                       builder: (context, hovered) => GestureDetector(
-                        behavior: HitTestBehavior.opaque,
                         onTap: _undo,
-                        child: OpticalControlSurface(
-                          tier: OpticalControlTier.row,
-                          hovered: hovered,
+                        child: Container(
                           height: 26,
                           padding: const EdgeInsets.symmetric(horizontal: 10),
                           alignment: Alignment.center,
-                          borderRadius: BorderRadius.circular(5),
-                          fallbackDecoration: BoxDecoration(
+                          decoration: BoxDecoration(
                             color: hovered
                                 ? AppColors.hover
                                 : Colors.transparent,

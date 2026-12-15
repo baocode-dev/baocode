@@ -5,8 +5,6 @@ import '../diagnostics/input_lag.dart';
 import '../keybindings/keybinding_service.dart';
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_commands.dart';
 import 'ide_hover.dart';
@@ -442,20 +440,11 @@ class _IdeFindWidgetState extends State<IdeFindWidget> {
                 : IdeFindWidget.rowHeight,
             child: child,
           );
-    return OpticalDialogSurface.wrap(
-      borderRadius: const BorderRadius.vertical(bottom: Radius.circular(8)),
-      blurSigma: 16,
-      showTopHighlight: false,
-      showTopAura: false,
-      withMaterial: true,
-      shadows: ThemeSurfaceStyle.current?.elev2Shadows,
-      fallback: (child) => Material(
-        color: colors['editorWidget.background'],
-        shape: RoundedRectangleBorder(
-          borderRadius: const BorderRadius.vertical(bottom: Radius.circular(4)),
-          side: border == null ? BorderSide.none : BorderSide(color: border),
-        ),
-        child: child,
+    return Material(
+      color: colors['editorWidget.background'],
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(bottom: Radius.circular(4)),
+        side: border == null ? BorderSide.none : BorderSide(color: border),
       ),
       child: height(
         Row(
@@ -659,15 +648,10 @@ class _ReplaceToggleState extends State<_ReplaceToggle> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.ghost,
-            scale: SpecularScale.micro,
-            hovered: _hover,
+          child: Container(
             width: 18,
             margin: const EdgeInsets.fromLTRB(2, 4, 2, 4),
-            alignment: Alignment.center,
-            borderRadius: BorderRadius.circular(4),
-            fallbackDecoration: BoxDecoration(
+            decoration: BoxDecoration(
               color: _hover
                   ? themeColors['toolbar.hoverBackground']
                   : Colors.transparent,
@@ -676,9 +660,7 @@ class _ReplaceToggleState extends State<_ReplaceToggle> {
             child: Icon(
               widget.expanded ? Codicons.chevronDown : Codicons.chevronRight,
               size: 16,
-              color: _hover && ThemeSurfaceStyle.current != null
-                  ? themeColors['editorWidget.foreground']
-                  : themeColors['icon.foreground'],
+              color: themeColors['icon.foreground'],
             ),
           ),
         ),
@@ -764,25 +746,11 @@ class _FindInput extends StatelessWidget {
       borderRadius: BorderRadius.circular(3),
       border: Border.all(color: borderColor),
     );
-    Widget box({
-      double? height,
-      BoxConstraints? constraints,
-      required Widget child,
-    }) => Padding(
-      padding: const EdgeInsets.only(left: 2),
-      child: OpticalInputSurface.wrap(
-        focused: focusNode.hasFocus,
-        hasError: error,
-        borderRadius: BorderRadius.circular(5),
-        height: height,
-        constraints: constraints,
-        fallbackDecoration: decoration,
-        child: child,
-      ),
-    );
     if (multiline) {
-      return box(
+      return Container(
         constraints: const BoxConstraints(minHeight: lineHeight),
+        margin: const EdgeInsets.only(left: 2),
+        decoration: decoration,
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -797,8 +765,10 @@ class _FindInput extends StatelessWidget {
         ),
       );
     }
-    return box(
+    return Container(
       height: lineHeight,
+      margin: const EdgeInsets.only(left: 2),
+      decoration: decoration,
       child: Row(
         children: [
           Expanded(child: field),
@@ -849,17 +819,12 @@ class _InlineToggleState extends State<_InlineToggle> {
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: widget.onTap,
-            child: OpticalControlSurface(
-              tier: OpticalControlTier.chip,
-              scale: SpecularScale.micro,
-              hovered: _hover,
-              selected: active,
+            child: Container(
               width: 20,
               height: 20,
               margin: const EdgeInsets.only(left: 1),
               alignment: Alignment.center,
-              borderRadius: BorderRadius.circular(4),
-              fallbackDecoration: BoxDecoration(
+              decoration: BoxDecoration(
                 color: active
                     ? IdeInputColors.optionActiveBackground
                     : _hover && !highContrast
@@ -925,23 +890,22 @@ class _FindButtonState extends State<_FindButton> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.ghost,
-            scale: SpecularScale.micro,
-            hovered: _hover,
-            enabled: enabled,
+          child: Container(
             width: 22,
             height: 22,
             margin: const EdgeInsets.only(left: 1),
-            alignment: Alignment.center,
-            borderRadius: BorderRadius.circular(4),
-            fallbackDecoration: BoxDecoration(
+            decoration: BoxDecoration(
               color: _hover && enabled
                   ? themeColors['toolbar.hoverBackground']
                   : Colors.transparent,
-              border: outline == null ? null : Border.all(color: outline),
               borderRadius: BorderRadius.circular(3),
             ),
+            foregroundDecoration: outline == null
+                ? null
+                : BoxDecoration(
+                    border: Border.all(color: outline),
+                    borderRadius: BorderRadius.circular(3),
+                  ),
             child: Icon(
               widget.icon,
               size: 15,

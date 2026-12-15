@@ -9,7 +9,6 @@ import '../chat/widgets/hover_builder.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
 import '../theme/thickness_border.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
@@ -510,21 +509,11 @@ class IdeModalSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(borderRadius);
-    return OpticalDialogSurface.wrap(
-      borderRadius: radius,
-      withMaterial: true,
-      child: child,
-      fallback: (body) => _solidSurface(context, radius, body),
-    );
-  }
-
-  Widget _solidSurface(BuildContext context, BorderRadius radius, Widget body) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final fill = backgroundColor ?? IdeModal.surfaceOf(context);
     return DecoratedBox(
       decoration: BoxDecoration(
-        borderRadius: radius,
+        borderRadius: BorderRadius.circular(borderRadius),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: isDark ? 0.48 : 0.14),
@@ -548,9 +537,11 @@ class IdeModalSurface extends StatelessWidget {
         ),
         child: Material(
           color: fill,
-          shape: RoundedRectangleBorder(borderRadius: radius),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(borderRadius),
+          ),
           clipBehavior: Clip.antiAlias,
-          child: body,
+          child: child,
         ),
       ),
     );

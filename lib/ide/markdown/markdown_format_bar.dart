@@ -18,7 +18,6 @@ import '../../stash/stash_ai.dart' show StashAiException;
 import '../../stash/stash_editor.dart' show StashColors;
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../ide_commands.dart' show IdeKeybinding;
 import '../ide_dialog.dart';
@@ -1242,9 +1241,9 @@ class _ColorButtonState extends State<_ColorButton> {
               child: PopIn(
                 alignment: Alignment.topLeft,
                 offset: const Offset(0, -4),
-                child: OpticalPopupSurface.wrap(
+                child: Container(
                   padding: const EdgeInsets.all(6),
-                  fallbackDecoration: BoxDecoration(
+                  decoration: BoxDecoration(
                     color: themeColors['editorWidget.background'],
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(

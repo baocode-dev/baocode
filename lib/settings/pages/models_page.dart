@@ -35,8 +35,6 @@ import '../../models/model_runtime.dart';
 import '../../models/upstream.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../chat/widgets/hover_builder.dart';
 import '../../chat/widgets/pixel_loader.dart';
@@ -909,17 +907,12 @@ class _ProviderRow extends StatelessWidget {
     return Semantics(
       button: true,
       label: name,
-      child: HoverBuilder(
+      child: MouseRegion(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) => GestureDetector(
+        child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onOpen,
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.row,
-            hovered: hovered,
-            borderRadius: BorderRadius.circular(10),
-            child: row,
-          ),
+          child: row,
         ),
       ),
     );
@@ -3280,7 +3273,6 @@ class _IconButton extends StatelessWidget {
                 ? MouseCursor.defer
                 : SystemMouseCursors.click,
             builder: (context, hovered) => GestureDetector(
-              behavior: HitTestBehavior.opaque,
               onTap: onTap == null
                   ? null
                   : () {
@@ -3288,16 +3280,11 @@ class _IconButton extends StatelessWidget {
                       if (box == null || !box.hasSize) return;
                       onTap(box.localToGlobal(Offset.zero) & box.size);
                     },
-              child: OpticalControlSurface(
-                tier: OpticalControlTier.glass,
-                scale: SpecularScale.micro,
-                hovered: hovered,
-                enabled: onTap != null,
+              child: Container(
                 width: 32,
                 height: 28,
                 alignment: Alignment.center,
-                borderRadius: BorderRadius.circular(5),
-                fallbackDecoration: BoxDecoration(
+                decoration: BoxDecoration(
                   color: hovered && onTap != null
                       ? colors['toolbar.hoverBackground']
                       : colors['input.background'],

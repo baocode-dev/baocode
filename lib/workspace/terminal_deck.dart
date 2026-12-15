@@ -28,8 +28,6 @@ import '../keybindings/keybinding_service.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
-import '../theme/theme_surface_style.dart';
-import 'islands.dart' show IslandSurface;
 import '../theme/codicons.dart';
 
 /// A chat's background commands, as a [TerminalDeck] (and the IDE's
@@ -200,12 +198,8 @@ class _TerminalDeckState extends State<TerminalDeck> {
       // What it showed before is free for the other place.
       widget.hosts.release(widget.place, except: shell);
       final here = shell != null && widget.hosts.take(shell, widget.place);
-      final style = ThemeSurfaceStyle.current;
-      final transparentInIsland = style != null && IslandSurface.on(context);
       return ColoredBox(
-        color: transparentInIsland
-            ? Colors.transparent
-            : TerminalDeck.background,
+        color: TerminalDeck.background,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -225,9 +219,8 @@ class _TerminalDeckState extends State<TerminalDeck> {
     bool here,
   ) {
     final terminals = widget.terminals;
-    final style = ThemeSurfaceStyle.current;
     return IdeTabStrip(
-      line: style?.cardHeaderDividerColor ?? AppColors.partBorder,
+      line: AppColors.partBorder,
       small: true,
       child: Row(
         children: [
@@ -465,10 +458,6 @@ class _TerminalDeckState extends State<TerminalDeck> {
   ) {
     final l10n = context.l10n;
     final terminals = widget.terminals;
-    final termBg =
-        ThemeSurfaceStyle.current != null && IslandSurface.on(context)
-        ? Colors.transparent
-        : TerminalDeck.background;
     switch (current) {
       case final TerminalInstance shell:
         // Live in both places: the one that has it as its view, the other
@@ -481,7 +470,7 @@ class _TerminalDeckState extends State<TerminalDeck> {
           skipShell: widget.skipShell,
           onKill: () => terminals!.kill(shell),
           onOpenLink: widget.onOpenLink,
-          background: termBg,
+          background: TerminalDeck.background,
         );
       case final String id:
         final task = tasks.firstWhere((task) => task.id == id);
@@ -496,7 +485,7 @@ class _TerminalDeckState extends State<TerminalDeck> {
           linkStat: terminals?.backend.linkStat,
           skipShell: widget.skipShell,
           onOpenLink: widget.onOpenLink,
-          background: termBg,
+          background: TerminalDeck.background,
         );
       default:
         return _Note(

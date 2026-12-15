@@ -13,8 +13,6 @@ import 'package:bao_editor/monaco/vs/editor/common/diff/range_mapping.dart';
 
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' hide ColorScheme;
 import 'git/git_line_changes.dart';
 import 'ide_hover.dart';
@@ -100,26 +98,17 @@ class IdeLineChangePopup extends StatelessWidget {
     final l10n = context.l10n;
     final colors = themeColors;
     final was = originalOf(change, original);
-    return OpticalDialogSurface.wrap(
-      borderRadius: BorderRadius.circular(8),
-      blurSigma: 16,
-      showTopHighlight: false,
-      showTopAura: false,
-      withMaterial: true,
-      shadows: ThemeSurfaceStyle.current?.elev2Shadows,
-      fallback: (child) => Material(
-        color: colors['editorWidget.background'],
-        elevation: 6,
-        shadowColor: colors['widget.shadow'],
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(4),
-          side: BorderSide(
-            color: colors.get('editorWidget.border') ?? colors['widget.border'],
-          ),
+    return Material(
+      color: colors['editorWidget.background'],
+      elevation: 6,
+      shadowColor: colors['widget.shadow'],
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(4),
+        side: BorderSide(
+          color: colors.get('editorWidget.border') ?? colors['widget.border'],
         ),
-        clipBehavior: Clip.antiAlias,
-        child: child,
       ),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,

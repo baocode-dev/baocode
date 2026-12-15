@@ -25,7 +25,6 @@ import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
-import '../../theme/theme_optical_widgets.dart';
 import '../../theme/workbench_theme.dart';
 import '../../workspace/islands.dart';
 import '../host_paths.dart';
@@ -4671,18 +4670,11 @@ class _DropButtonState extends State<_DropButton> {
         onEnter: (_) => setState(() => _hover = true),
         onExit: (_) => setState(() => _hover = false),
         child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
           onTap: enabled ? () => unawaited(_tap()) : null,
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.menuTrigger,
-            hovered: _hover,
-            selected: _open || widget.active,
-            enabled: enabled,
+          child: Container(
             height: 24,
             padding: const EdgeInsets.symmetric(horizontal: 6),
-            alignment: Alignment.center,
-            borderRadius: BorderRadius.circular(5),
-            fallbackDecoration: BoxDecoration(
+            decoration: BoxDecoration(
               color: _open
                   ? IdeActionButton.activeBackground
                   : _hover && enabled

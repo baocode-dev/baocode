@@ -6,8 +6,6 @@ import 'package:flutter/material.dart';
 import '../l10n/l10n.dart';
 import '../sidebar/sidebar.dart' show StatusIndicator;
 import '../theme/app_theme.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'chat_drag.dart';
 import 'chat_grid.dart';
@@ -572,15 +570,10 @@ class _DragChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return OpticalDialogSurface.wrap(
+    return Container(
       constraints: const BoxConstraints(maxWidth: 260),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      borderRadius: BorderRadius.circular(8),
-      blurSigma: 16,
-      showTopHighlight: false,
-      showTopAura: false,
-      shadows: ThemeSurfaceStyle.current?.elev2Shadows,
-      fallbackDecoration: BoxDecoration(
+      decoration: BoxDecoration(
         color: AppColors.surfaceRaised,
         border: Border.all(color: AppColors.partBorder),
         borderRadius: BorderRadius.circular(6),

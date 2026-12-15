@@ -6,9 +6,6 @@ import 'package:flutter/material.dart';
 import '../../ide/ide_menu.dart' show IdeMenuColors;
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
-import '../../theme/workbench_theme.dart' show themeColors;
 import '../../workspace/islands.dart';
 import 'side_panel_controller.dart';
 
@@ -162,12 +159,9 @@ class ChatLayoutPicker extends StatelessWidget {
     );
     return Material(
       type: MaterialType.transparency,
-      child: OpticalDialogSurface.wrap(
+      child: Container(
         padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-        borderRadius: BorderRadius.circular(Islands.controlRadius + 2),
-        blurSigma: 18,
-        showTopAura: false,
-        fallbackDecoration: BoxDecoration(
+        decoration: BoxDecoration(
           color: IdeMenuColors.background,
           borderRadius: BorderRadius.circular(Islands.controlRadius + 2),
           border: Border.all(color: IdeMenuColors.border),
@@ -226,19 +220,12 @@ class _LayoutTileState extends State<_LayoutTile> {
   bool _hover = false;
 
   @override
-  void deactivate() {
-    _hover = false;
-    super.deactivate();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final selected = widget.selected;
-    final style = ThemeSurfaceStyle.current;
     final foreground = selected || _hover
-        ? (style != null ? AppColors.textPrimary : IdeMenuColors.foreground)
+        ? IdeMenuColors.foreground
         : AppColors.textMuted;
-    final tile = Semantics(
+    return Semantics(
       button: true,
       selected: selected,
       label: widget.layout.label(context),
@@ -247,22 +234,16 @@ class _LayoutTileState extends State<_LayoutTile> {
         onEnter: (_) => setState(() => _hover = true),
         onExit: (_) => setState(() => _hover = false),
         child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
           child: Container(
             padding: const EdgeInsets.fromLTRB(8, 10, 8, 8),
-            decoration: style != null
-                ? null
-                : BoxDecoration(
-                    color: Islands.segmentFill(
-                      selected: selected,
-                      hovered: _hover,
-                    ),
-                    borderRadius: BorderRadius.circular(Islands.controlRadius),
-                    border: Border.all(
-                      color: selected ? AppColors.accent : Colors.transparent,
-                    ),
-                  ),
+            decoration: BoxDecoration(
+              color: Islands.segmentFill(selected: selected, hovered: _hover),
+              borderRadius: BorderRadius.circular(Islands.controlRadius),
+              border: Border.all(
+                color: selected ? AppColors.accent : Colors.transparent,
+              ),
+            ),
             child: Column(
               children: [
                 ChatLayoutIcon(
@@ -282,34 +263,6 @@ class _LayoutTileState extends State<_LayoutTile> {
           ),
         ),
       ),
-    );
-    if (style == null) return tile;
-    return OpticalHoverRim(
-      scale: SpecularScale.compact,
-      borderRadius: BorderRadius.circular(Islands.controlRadius),
-      selected: selected,
-      enabled: !themeColors.highContrast,
-      showStaticRim: true,
-      staticRimTopColor: selected
-          ? style.selectedOutlineTop
-          : const Color(0x14FFFFFF),
-      staticRimBottomColor: selected
-          ? style.selectedOutlineBottom
-          : const Color(0x08FFFFFF),
-      showInnerTopHighlight: selected || _hover,
-      innerTopHighlightColor: selected
-          ? style.composerFocusedInnerHighlight
-          : style.innerTopHighlightColor,
-      backgroundGradient: selected || _hover
-          ? LinearGradient(
-              begin: selected ? Alignment.centerLeft : Alignment.topCenter,
-              end: selected ? Alignment.centerRight : Alignment.bottomCenter,
-              colors: selected
-                  ? [style.selectedFillStart, style.selectedFillEnd]
-                  : [style.rowHoverTop, style.rowHoverBottom],
-            )
-          : null,
-      child: tile,
     );
   }
 }

@@ -5,8 +5,6 @@ import '../../ide/ide_hover.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/ui_zoom.dart';
 import '../chat_models.dart';
 import '../widgets/hover_builder.dart';
@@ -106,11 +104,9 @@ class _QueuePanelState extends State<QueuePanel> {
     final viewRatio = View.of(context).devicePixelRatio;
     final zoom = MediaQuery.devicePixelRatioOf(context) / viewRatio;
     final borderRadius = BorderRadius.circular(DockRadius.card);
-    return OpticalHoverRim.card(
-      borderRadius: borderRadius,
+    return Container(
       margin: const EdgeInsets.symmetric(horizontal: 10),
-      showInnerTopHighlight: true,
-      fallbackDecoration: BoxDecoration(
+      decoration: BoxDecoration(
         color: AppColors.bubbleFill,
         borderRadius: borderRadius,
         border: Border.all(color: AppColors.bubbleBorder()),
@@ -293,13 +289,9 @@ class _QueuedRow extends StatelessWidget {
     final row = HoverBuilder(
       builder: (context, hovered) => _draggable(
         context,
-        OpticalControlSurface(
-          tier: OpticalControlTier.row,
-          hovered: hovered,
-          selected: expanded,
+        Container(
           padding: const EdgeInsets.fromLTRB(4, 3, 4, 3),
-          borderRadius: BorderRadius.circular(8),
-          fallbackDecoration: BoxDecoration(
+          decoration: BoxDecoration(
             color: hovered || expanded ? AppColors.bubbleHover : null,
             borderRadius: BorderRadius.circular(8),
           ),
@@ -429,25 +421,15 @@ class _Action extends StatelessWidget {
           button: true,
           label: tooltip,
           child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
             onTap: onTap,
-            child: OpticalControlSurface(
-              tier: OpticalControlTier.ghost,
-              hovered: hovered,
+            child: Container(
               padding: const EdgeInsets.all(3),
               margin: const EdgeInsets.only(left: 2),
-              borderRadius: BorderRadius.circular(5),
-              fallbackDecoration: BoxDecoration(
+              decoration: BoxDecoration(
                 color: hovered ? AppColors.bubbleHover : null,
                 borderRadius: BorderRadius.circular(4),
               ),
-              child: Icon(
-                icon,
-                size: 14,
-                color: ThemeSurfaceStyle.current != null && hovered
-                    ? AppColors.textPrimary
-                    : AppColors.textMuted,
-              ),
+              child: Icon(icon, size: 14, color: AppColors.textMuted),
             ),
           ),
         ),

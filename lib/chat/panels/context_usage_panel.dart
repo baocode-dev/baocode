@@ -11,8 +11,6 @@ import '../../keybindings/chat_keybindings.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../usage/ui/usage_breakdown.dart';
 import '../../usage/ui/usage_style.dart';
@@ -337,25 +335,14 @@ class _ContextUsagePanelState extends State<ContextUsagePanel>
               ChatCommandIds.toggleContextPanel,
               const {ChatContextKeys.inChat: true},
             ),
-            child: HoverBuilder(
-              cursor: SystemMouseCursors.click,
-              builder: (context, hovered) => GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: widget.onClose,
-                child: OpticalControlSurface(
-                  tier: OpticalControlTier.ghost,
-                  hovered: hovered,
-                  padding: ThemeSurfaceStyle.current != null
-                      ? const EdgeInsets.all(2)
-                      : null,
-                  borderRadius: BorderRadius.circular(4),
-                  child: Icon(
-                    Icons.close_rounded,
-                    size: 15,
-                    color: ThemeSurfaceStyle.current != null && hovered
-                        ? AppColors.textPrimary
-                        : AppColors.textMuted,
-                  ),
+            child: GestureDetector(
+              onTap: widget.onClose,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: Icon(
+                  Icons.close_rounded,
+                  size: 15,
+                  color: AppColors.textMuted,
                 ),
               ),
             ),
@@ -519,15 +506,10 @@ class _PartCell extends StatelessWidget {
       builder: (context, hovered) => GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: OpticalControlSurface(
-          tier: OpticalControlTier.row,
-          hovered: hovered,
-          selected: picked && onTap != null,
-          enabled: onTap != null,
+        child: Container(
           height: 24,
           padding: const EdgeInsets.symmetric(horizontal: 4),
-          borderRadius: BorderRadius.circular(5),
-          fallbackDecoration: BoxDecoration(
+          decoration: BoxDecoration(
             color: picked
                 ? AppColors.accent.withValues(alpha: 0.14)
                 : hovered && onTap != null
@@ -573,9 +555,7 @@ class _PartCell extends StatelessWidget {
                     : Icon(
                         picked ? Codicons.chevronUp : Codicons.chevronDown,
                         size: 11,
-                        color: ThemeSurfaceStyle.current != null && picked
-                            ? AppColors.accent
-                            : AppColors.textFaint,
+                        color: AppColors.textFaint,
                       ),
               ),
             ],

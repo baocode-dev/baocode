@@ -9,8 +9,6 @@ import '../l10n/l10n.dart';
 import '../sidebar/sidebar.dart' show SidebarIconButton;
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'feature_tip.dart';
 import 'feature_tips_controller.dart';
@@ -148,15 +146,10 @@ class _FeatureTipTileState extends State<_FeatureTipTile> {
       child: HoverBuilder(
         cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
         builder: (context, hovered) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
           onTap: enabled ? () => unawaited(_accept()) : null,
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.glass,
-            hovered: hovered,
-            enabled: enabled,
+          child: Container(
             padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
-            borderRadius: BorderRadius.circular(10),
-            fallbackDecoration: BoxDecoration(
+            decoration: BoxDecoration(
               color: hovered && enabled
                   ? colors.get('welcomePage.tileHoverBackground') ??
                         Color.alphaBlend(
@@ -315,22 +308,13 @@ class _TextAction extends StatelessWidget {
     child: HoverBuilder(
       cursor: SystemMouseCursors.click,
       builder: (context, hovered) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: OpticalControlSurface(
-          tier: OpticalControlTier.ghost,
-          scale: SpecularScale.compact,
-          hovered: hovered,
+        child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-          borderRadius: BorderRadius.circular(5),
           child: Text(
             label,
             style: TextStyle(
-              color: hovered
-                  ? (ThemeSurfaceStyle.current != null
-                        ? AppColors.textPrimary
-                        : AppColors.text)
-                  : AppColors.textMuted,
+              color: hovered ? AppColors.text : AppColors.textMuted,
               fontSize: 12,
             ),
           ),

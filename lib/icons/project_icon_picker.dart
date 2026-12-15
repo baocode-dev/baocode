@@ -15,8 +15,6 @@ import '../l10n/l10n.dart';
 import '../platform/app_platform.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
 import '../workspace/workspace.dart';
@@ -811,13 +809,9 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
     final l10n = context.l10n;
     final colors = themeColors;
     final current = _target.icon();
-    final panel = OpticalDialogSurface.wrap(
+    final panel = Container(
       width: ProjectIconPicker.width,
-      borderRadius: BorderRadius.circular(10),
-      highlighted: _dropping,
-      showTopAura: false,
-      blurSigma: 18,
-      fallbackDecoration: BoxDecoration(
+      decoration: BoxDecoration(
         color: colors['menu.background'],
         borderRadius: BorderRadius.circular(8),
         border: Border.all(
@@ -902,19 +896,13 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
 
   Widget _buildSearch(AppLocalizations l10n) {
     final colors = themeColors;
-    final optical = ThemeSurfaceStyle.current != null;
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
       child: Row(
         children: [
           Expanded(
-            child: ListenableBuilder(
-              listenable: _search,
-              builder: (_, child) => OpticalInputSurface.wrap(
-                focused: _search.hasFocus,
-                height: 28,
-                child: child!,
-              ),
+            child: SizedBox(
+              height: 28,
               child: TextField(
                 controller: _query,
                 focusNode: _search,
@@ -931,33 +919,23 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
                     color: colors['input.placeholderForeground'],
                     fontSize: 12.5,
                   ),
-                  prefixIcon: ListenableBuilder(
-                    listenable: _search,
-                    builder: (_, _) => Icon(
-                      Icons.search_rounded,
-                      size: 15,
-                      color: optical && _search.hasFocus
-                          ? AppColors.accent
-                          : AppColors.textFaint,
-                    ),
+                  prefixIcon: Icon(
+                    Icons.search_rounded,
+                    size: 15,
+                    color: AppColors.textFaint,
                   ),
                   prefixIconConstraints: const BoxConstraints(minWidth: 28),
                   contentPadding: const EdgeInsets.symmetric(vertical: 7),
-                  filled: !optical,
-                  fillColor: optical ? null : colors['input.background'],
-                  border: optical ? InputBorder.none : null,
-                  enabledBorder: optical
-                      ? InputBorder.none
-                      : OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(6),
-                          borderSide: BorderSide(color: AppColors.borderStrong),
-                        ),
-                  focusedBorder: optical
-                      ? InputBorder.none
-                      : OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(6),
-                          borderSide: BorderSide(color: colors['focusBorder']),
-                        ),
+                  filled: true,
+                  fillColor: colors['input.background'],
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(6),
+                    borderSide: BorderSide(color: AppColors.borderStrong),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(6),
+                    borderSide: BorderSide(color: colors['focusBorder']),
+                  ),
                 ),
               ),
             ),

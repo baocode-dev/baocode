@@ -19,8 +19,6 @@ import 'package:flutter/material.dart';
 
 import '../base/smooth_scroll.dart' show BaoScrollBehavior;
 import '../chat/widgets/wheel_latch.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_hover.dart';
 
@@ -259,15 +257,8 @@ class _IdeInputBoxState extends State<IdeInputBox> {
     if (widget.semanticsLabel case final label?) {
       field = Semantics(label: label, textField: true, child: field);
     }
-    final opticalRadius = widget.radius < 6 ? 6.0 : widget.radius;
-    final opticalBorderRadius = validation == null || floating
-        ? BorderRadius.circular(opticalRadius)
-        : BorderRadius.vertical(top: Radius.circular(opticalRadius));
-    Widget box = OpticalInputSurface.wrap(
-      focused: focused,
-      hasError: validation?.severity == IdeValidationSeverity.error,
-      borderRadius: opticalBorderRadius,
-      fallbackDecoration: BoxDecoration(
+    final box = Container(
+      decoration: BoxDecoration(
         color: IdeInputColors.background,
         border: Border.all(color: outline),
         borderRadius: validation == null || floating
@@ -293,18 +284,6 @@ class _IdeInputBoxState extends State<IdeInputBox> {
         ],
       ),
     );
-    if (ThemeSurfaceStyle.current != null &&
-        validation != null &&
-        validation.severity != IdeValidationSeverity.error) {
-      box = DecoratedBox(
-        position: DecorationPosition.foreground,
-        decoration: BoxDecoration(
-          border: Border.all(color: outline),
-          borderRadius: opticalBorderRadius,
-        ),
-        child: box,
-      );
-    }
     if (floating) {
       return LayoutBuilder(
         builder: (context, constraints) => CompositedTransformTarget(
@@ -393,12 +372,6 @@ class _IdeInputToggleState extends State<IdeInputToggle> {
   bool _hover = false;
 
   @override
-  void deactivate() {
-    _hover = false;
-    super.deactivate();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final checked = widget.checked;
     final colors = themeColors;
@@ -417,17 +390,12 @@ class _IdeInputToggleState extends State<IdeInputToggle> {
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () => widget.onChanged(!checked),
-            child: OpticalControlSurface(
-              tier: OpticalControlTier.chip,
-              scale: SpecularScale.micro,
-              hovered: _hover,
-              selected: checked,
+            child: Container(
               width: 20,
               height: 20,
               margin: const EdgeInsets.only(left: 2),
               alignment: Alignment.center,
-              borderRadius: BorderRadius.circular(4),
-              fallbackDecoration: BoxDecoration(
+              decoration: BoxDecoration(
                 color: checked
                     ? IdeInputColors.optionActiveBackground
                     : _hover && !highContrast
@@ -447,8 +415,6 @@ class _IdeInputToggleState extends State<IdeInputToggle> {
                 size: 16,
                 color: checked
                     ? IdeInputColors.optionActiveForeground
-                    : ThemeSurfaceStyle.current != null && _hover
-                    ? const Color(0xFFF4F6FA)
                     : colors['sideBar.foreground'],
               ),
             ),

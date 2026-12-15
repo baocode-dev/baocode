@@ -26,13 +26,11 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../../base/smooth_scroll.dart';
-import '../../chat/widgets/hover_builder.dart';
 import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/material_file_icons.dart';
-import '../../theme/theme_optical_widgets.dart';
 import '../../theme/workbench_theme.dart';
 import '../file_service.dart'
     show IdeBinaryFileException, IdeFileNotFoundException, IdeFileService;
@@ -2105,13 +2103,9 @@ class _ToggleReplaceState extends State<_ToggleReplace> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onPressed,
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.ghost,
-            hovered: _hover,
+          child: Container(
             width: _ToggleReplace.width,
-            alignment: Alignment.center,
-            borderRadius: BorderRadius.circular(4),
-            fallbackDecoration: BoxDecoration(
+            decoration: BoxDecoration(
               color: _hover ? themeColors['toolbar.hoverBackground'] : null,
               borderRadius: BorderRadius.circular(4),
             ),
@@ -2145,19 +2139,14 @@ class _ToggleDetails extends StatelessWidget {
       button: true,
       expanded: expanded,
       label: context.l10n.searchToggleDetails,
-      child: HoverBuilder(
+      child: MouseRegion(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) => GestureDetector(
+        child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onPressed,
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.ghost,
-            hovered: hovered,
-            selected: expanded,
+          child: SizedBox(
             width: 25,
             height: 16,
-            alignment: Alignment.center,
-            borderRadius: BorderRadius.circular(4),
             child: Icon(
               Codicons.ellipsis,
               size: 16,

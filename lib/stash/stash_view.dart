@@ -26,8 +26,6 @@ import '../platform/app_platform.dart';
 import '../sidebar/sidebar.dart' show SidebarIconButton;
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart' show openExternal;
 import '../workspace/islands.dart';
@@ -2465,24 +2463,17 @@ class _RowAction extends StatelessWidget {
       builder: (context, hovered) => GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: OpticalControlSurface(
-          tier: OpticalControlTier.ghost,
-          hovered: hovered,
+        child: Container(
           width: 24,
           height: 24,
           alignment: Alignment.center,
-          borderRadius: BorderRadius.circular(5),
-          fallbackDecoration: BoxDecoration(
+          decoration: BoxDecoration(
             color: hovered ? themeColors['toolbar.hoverBackground'] : null,
             borderRadius: BorderRadius.circular(5),
           ),
           child: IconTheme.merge(
             data: IconThemeData(
-              color: hovered
-                  ? (ThemeSurfaceStyle.current != null
-                        ? AppColors.textPrimary
-                        : AppColors.text)
-                  : AppColors.textMuted,
+              color: hovered ? AppColors.text : AppColors.textMuted,
             ),
             child: child,
           ),
@@ -2616,20 +2607,11 @@ class _NewsPill extends StatelessWidget {
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
         builder: (context, hovered) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.chip,
-            hovered: hovered,
-            selected: on,
-            semanticTint: AppColors.accent,
+          child: Container(
             height: 20,
             padding: const EdgeInsets.symmetric(horizontal: 8),
-            alignment: ThemeSurfaceStyle.current != null
-                ? Alignment.center
-                : null,
-            borderRadius: BorderRadius.circular(10),
-            fallbackDecoration: BoxDecoration(
+            decoration: BoxDecoration(
               color: AppColors.accent.withValues(
                 alpha: on ? .3 : (hovered ? .22 : .14),
               ),
@@ -2649,12 +2631,7 @@ class _NewsPill extends StatelessWidget {
                 const SizedBox(width: 5),
                 Text(
                   l10n.stashNewsCount(count),
-                  style: TextStyle(
-                    color: ThemeSurfaceStyle.current != null && (on || hovered)
-                        ? AppColors.textPrimary
-                        : AppColors.text,
-                    fontSize: 11.5,
-                  ),
+                  style: TextStyle(color: AppColors.text, fontSize: 11.5),
                 ),
               ],
             ),

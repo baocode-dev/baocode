@@ -5,8 +5,6 @@ import '../chat/floating/hover_tooltip.dart';
 import '../chat/widgets/hover_builder.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
-import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'window_controls.dart';
 
@@ -46,15 +44,10 @@ class PinWindowButton extends StatelessWidget {
           cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
           builder: (context, hovered) => GestureDetector(
             onTap: enabled ? () => onChanged(!pinned) : null,
-            child: OpticalControlSurface(
-              tier: OpticalControlTier.ghost,
-              hovered: hovered,
-              selected: pinned,
-              enabled: enabled,
+            child: Container(
               width: 22,
               height: 22,
-              borderRadius: BorderRadius.circular(5),
-              fallbackDecoration: BoxDecoration(
+              decoration: BoxDecoration(
                 color: pinned
                     ? colors['inputOption.activeBackground']
                     : hovered && enabled
@@ -73,9 +66,7 @@ class PinWindowButton extends StatelessWidget {
                     : !enabled
                     ? AppColors.textFaint
                     : hovered
-                    ? (ThemeSurfaceStyle.current != null
-                          ? AppColors.textPrimary
-                          : AppColors.text)
+                    ? AppColors.text
                     : AppColors.textMuted,
               ),
             ),

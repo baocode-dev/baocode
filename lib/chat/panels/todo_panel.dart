@@ -7,9 +7,6 @@ import 'package:flutter_svg/flutter_svg.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
-import '../../theme/workbench_theme.dart' show themeColors;
 import '../todo_board.dart';
 import '../widgets/hover_builder.dart';
 import '../widgets/shimmer_text.dart';
@@ -351,33 +348,6 @@ class _TodoBoardCardState extends State<_TodoBoardCard>
         final radius = BorderRadius.circular(
           lerpDouble(_collapsedRadius, _expandedRadius, _sizeCurve.value)!,
         );
-        final style = ThemeSurfaceStyle.current;
-        if (style != null) {
-          return Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: OpticalHoverRim(
-              scale: SpecularScale.surface,
-              borderRadius: radius,
-              enabled: !themeColors.highContrast,
-              showStaticRim: true,
-              staticRimTopColor: style.bubbleRimTop,
-              staticRimBottomColor: style.bubbleRimBottom,
-              showInnerTopHighlight: true,
-              outsetShadows: style.elev1Shadows,
-              child: Container(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [style.bubbleSurfaceTop, style.bubbleSurfaceBottom],
-                  ),
-                  borderRadius: radius,
-                ),
-                child: ClipRRect(borderRadius: radius, child: child),
-              ),
-            ),
-          );
-        }
         return Container(
           margin: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(

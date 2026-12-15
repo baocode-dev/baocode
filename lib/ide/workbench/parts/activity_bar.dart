@@ -9,7 +9,6 @@ import '../../../keybindings/default_keybindings.dart';
 import '../../../keybindings/keybinding_service.dart';
 import '../../../l10n/l10n.dart';
 import '../../../theme/codicons.dart';
-import '../../../theme/theme_optical_widgets.dart';
 import '../../ide_hover.dart';
 import '../../ide_modern_ui.dart';
 import '../../services/debug_view.dart';
@@ -234,20 +233,11 @@ class _ActivityItemState extends State<_ActivityItem> {
     ),
   );
 
-  Widget _icon() => OpticalControlSurface(
-    tier: OpticalControlTier.ghost,
-    hovered: _hover,
-    selected: widget.selected,
-    showLeftSelectionArc: widget.selected,
+  Widget _icon() => Container(
     width: IdeModernUI.activityItemSize - 4,
     height: IdeModernUI.activityItemSize - 4,
     alignment: Alignment.center,
-    borderRadius: BorderRadius.circular(
-      WorkbenchStyle.islands
-          ? IdeModernUI.activityItemRadius
-          : IdeModernUI.flatActivityItemRadius,
-    ),
-    fallbackDecoration: BoxDecoration(
+    decoration: BoxDecoration(
       color: widget.selected
           ? IdeModernUI.activityActiveBackground
           : _hover

@@ -16,8 +16,6 @@ import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
 import '../../theme/pixel_snapped_text_scaler.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_find.dart' show ChatFindMarks;
 import '../chat_word_wrap.dart';
@@ -273,14 +271,12 @@ class _MarkdownQuoteBlockState extends State<MarkdownQuoteBlock> {
   @override
   Widget build(BuildContext context) {
     final colors = themeColors;
-    final style = ThemeSurfaceStyle.current;
-    final card = MouseRegion(
+    return MouseRegion(
       hitTestBehavior: HitTestBehavior.translucent,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: Container(
         decoration: BoxDecoration(
-          color: style != null ? colors['textCodeBlock.background'] : null,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(color: colors['chat.requestBorder']),
         ),
@@ -310,13 +306,6 @@ class _MarkdownQuoteBlockState extends State<MarkdownQuoteBlock> {
         ),
       ),
     );
-    return style != null
-        ? OpticalOutsetShadow(
-            borderRadius: BorderRadius.circular(8),
-            shadows: style.elev1Shadows,
-            child: card,
-          )
-        : card;
   }
 }
 
@@ -469,10 +458,9 @@ class _CodeCardState extends State<_CodeCard> with SidewaysWrap {
     // Built again for a new theme: its colors for the code.
     _colorSoon();
     final colors = themeColors;
-    final style = ThemeSurfaceStyle.current;
     final line = colors['chat.requestBorder'];
     final background = colors['textCodeBlock.background'];
-    final card = MouseRegion(
+    return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: wrapContextMenu(
@@ -523,13 +511,6 @@ class _CodeCardState extends State<_CodeCard> with SidewaysWrap {
         ),
       ),
     );
-    return style != null
-        ? OpticalOutsetShadow(
-            borderRadius: BorderRadius.circular(8),
-            shadows: style.elev1Shadows,
-            child: card,
-          )
-        : card;
   }
 
   Widget _copyButton(BuildContext context) => ChatUnselectable(
@@ -553,11 +534,9 @@ class _CodeCardState extends State<_CodeCard> with SidewaysWrap {
           behavior: HitTestBehavior.opaque,
           onTap: () => setState(() => _expanded = !_expanded),
           child: Container(
-            // Faintly lit while hovered; subtle glass header bar in optical mode.
+            // Faintly lit while hovered.
             color: hovered
                 ? hover.withValues(alpha: hover.a * 0.6)
-                : ThemeSurfaceStyle.current != null
-                ? const Color(0x06FFFFFF)
                 : Colors.transparent,
             padding: const EdgeInsets.fromLTRB(6, 2, 6, 2),
             child: Row(
@@ -1330,15 +1309,11 @@ class CodeBlockIconButton extends StatelessWidget {
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
         builder: (context, hovered) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.ghost,
-            hovered: hovered,
+          child: Container(
             width: 22,
             height: 22,
-            borderRadius: BorderRadius.circular(5),
-            fallbackDecoration: BoxDecoration(
+            decoration: BoxDecoration(
               color: hovered
                   ? themeColors['toolbar.hoverBackground']
                   : Colors.transparent,
@@ -1347,11 +1322,7 @@ class CodeBlockIconButton extends StatelessWidget {
             child: Icon(
               icon,
               size: 14,
-              color: hovered
-                  ? (ThemeSurfaceStyle.current != null
-                        ? AppColors.textPrimary
-                        : AppColors.text)
-                  : AppColors.textMuted,
+              color: hovered ? AppColors.text : AppColors.textMuted,
             ),
           ),
         ),

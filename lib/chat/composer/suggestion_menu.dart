@@ -6,8 +6,6 @@ import '../../ide/ide_hover.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/material_file_icons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'composer_mock_data.dart';
 
@@ -335,12 +333,9 @@ class _SuggestionMenuState extends State<SuggestionMenu> {
     // The editor's suggest widget, as the chat input's completions upstream.
     return Material(
       type: MaterialType.transparency,
-      child: OpticalDialogSurface.wrap(
+      child: Container(
         width: menuWidth,
-        borderRadius: BorderRadius.circular(10),
-        blurSigma: 18,
-        showTopAura: false,
-        fallbackDecoration: BoxDecoration(
+        decoration: BoxDecoration(
           color: colors['editorSuggestWidget.background'],
           borderRadius: BorderRadius.circular(8),
           border: Border.all(color: colors['editorSuggestWidget.border']),
@@ -352,7 +347,7 @@ class _SuggestionMenuState extends State<SuggestionMenu> {
             ),
           ],
         ),
-        fallbackClipBehavior: Clip.antiAlias,
+        clipBehavior: Clip.antiAlias,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -562,17 +557,20 @@ class _SuggestionRow extends StatelessWidget {
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: onTap,
-              child: OpticalControlSurface(
-                tier: OpticalControlTier.row,
-                selected: highlighted,
-                showLeftSelectionArc: highlighted,
+              child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6),
-                fallbackDecoration: BoxDecoration(
+                decoration: BoxDecoration(
                   color: highlighted
                       ? colors['editorSuggestWidget.selectedBackground']
                       : Colors.transparent,
                   borderRadius: BorderRadius.circular(5),
                 ),
+                foregroundDecoration: outline == null
+                    ? null
+                    : BoxDecoration(
+                        border: Border.all(color: outline),
+                        borderRadius: BorderRadius.circular(5),
+                      ),
                 child: Row(
                   children: [
                     icon,
@@ -594,21 +592,11 @@ class _SuggestionRow extends StatelessWidget {
             ),
           ),
         );
-        final outlined = outline == null || ThemeSurfaceStyle.current != null
-            ? row
-            : DecoratedBox(
-                position: DecorationPosition.foreground,
-                decoration: BoxDecoration(
-                  border: Border.all(color: outline),
-                  borderRadius: BorderRadius.circular(5),
-                ),
-                child: row,
-              );
-        if (!showFullPathHover) return outlined;
+        if (!showFullPathHover) return row;
         return IdeHover(
           message: suggestion.value,
           excludeFromSemantics: true,
-          child: outlined,
+          child: row,
         );
       },
     );

@@ -9,8 +9,6 @@ import '../../l10n/l10n.dart';
 import '../../sidebar/sidebar.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'header_menu.dart';
 
@@ -158,51 +156,40 @@ class _HeaderMenuBarState extends State<HeaderMenuBar> {
             // As upstream's menubar in the title bar.
             builder: (context, hovered) {
               final selected = hovered || open;
-              final style = ThemeSurfaceStyle.current;
               final outline = selected
                   ? colors.get('menubar.selectionBorder')
                   : null;
-              Widget trigger = GestureDetector(
+              return GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: () => open ? _close() : _openMenu(menu),
-                child: OpticalControlSurface(
-                  tier: OpticalControlTier.menuTrigger,
-                  hovered: hovered,
-                  selected: open,
+                child: Container(
                   height: 22,
                   padding: const EdgeInsets.symmetric(horizontal: 9),
                   alignment: Alignment.center,
-                  borderRadius: BorderRadius.circular(6),
-                  fallbackDecoration: BoxDecoration(
+                  decoration: BoxDecoration(
                     color: selected
                         ? colors['menubar.selectionBackground']
                         : Colors.transparent,
                     borderRadius: BorderRadius.circular(5),
                   ),
+                  foregroundDecoration: outline == null
+                      ? null
+                      : BoxDecoration(
+                          border: Border.all(color: outline),
+                          borderRadius: BorderRadius.circular(5),
+                        ),
                   child: Text(
                     menu.localizedLabel(context.l10n),
                     style: TextStyle(
-                      color: style != null && selected
-                          ? AppColors.textPrimary
-                          : colors[selected
-                                ? 'menubar.selectionForeground'
-                                : 'titleBar.activeForeground'],
+                      color:
+                          colors[selected
+                              ? 'menubar.selectionForeground'
+                              : 'titleBar.activeForeground'],
                       fontSize: 12.5,
                     ),
                   ),
                 ),
               );
-              if (style == null && outline != null) {
-                trigger = DecoratedBox(
-                  position: DecorationPosition.foreground,
-                  decoration: BoxDecoration(
-                    border: Border.all(color: outline),
-                    borderRadius: BorderRadius.circular(5),
-                  ),
-                  child: trigger,
-                );
-              }
-              return trigger;
             },
           ),
         ),
@@ -231,14 +218,10 @@ class _HeaderMenuBarState extends State<HeaderMenuBar> {
   /// A panel of the same make as the app's other menus (see SidebarMenu).
   Widget _panel({required double width, required List<Widget> children}) {
     final colors = themeColors;
-    return OpticalDialogSurface.wrap(
+    return Container(
       width: width,
       padding: const EdgeInsets.all(4),
-      borderRadius: BorderRadius.circular(8),
-      blurSigma: 18,
-      showTopHighlight: false,
-      showTopAura: false,
-      fallbackDecoration: BoxDecoration(
+      decoration: BoxDecoration(
         color: colors['menu.background'],
         borderRadius: BorderRadius.circular(8),
         border: Border.all(color: colors['menu.border']),
@@ -288,40 +271,34 @@ class _MenuRow extends StatelessWidget {
       cursor: SystemMouseCursors.basic,
       builder: (context, hovered) {
         hovered = hovered || selected;
-        final style = ThemeSurfaceStyle.current;
         // As upstream's menus: the hovered item selected.
-        final foreground = style != null && (hovered || item.checked)
-            ? AppColors.textPrimary
-            : colors[hovered ? 'menu.selectionForeground' : 'menu.foreground'];
+        final foreground =
+            colors[hovered ? 'menu.selectionForeground' : 'menu.foreground'];
         final outline = hovered ? colors.get('menu.selectionBorder') : null;
-        Widget row = GestureDetector(
+        return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: () => onSelected(item),
-          child: OpticalControlSurface(
-            tier: OpticalControlTier.row,
-            hovered: hovered,
-            selected: item.checked,
+          child: Container(
             height: 28,
             padding: const EdgeInsets.symmetric(horizontal: 8),
-            borderRadius: BorderRadius.circular(6),
-            fallbackDecoration: BoxDecoration(
+            decoration: BoxDecoration(
               color: hovered
                   ? colors['menu.selectionBackground']
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(5),
             ),
+            foregroundDecoration: outline == null
+                ? null
+                : BoxDecoration(
+                    border: Border.all(color: outline),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
             child: Row(
               children: [
                 SizedBox(
                   width: 16,
                   child: item.checked
-                      ? Icon(
-                          Icons.check_rounded,
-                          size: 14,
-                          color: style != null
-                              ? style.selectedTimeColor
-                              : foreground,
-                        )
+                      ? Icon(Icons.check_rounded, size: 14, color: foreground)
                       : item.leading?.call(foreground),
                 ),
                 Expanded(
@@ -329,13 +306,7 @@ class _MenuRow extends StatelessWidget {
                     item.label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: foreground,
-                      fontSize: 12.5,
-                      fontWeight: style != null && item.checked
-                          ? FontWeight.w500
-                          : null,
-                    ),
+                    style: TextStyle(color: foreground, fontSize: 12.5),
                   ),
                 ),
                 if (submenu)
@@ -354,17 +325,6 @@ class _MenuRow extends StatelessWidget {
             ),
           ),
         );
-        if (style == null && outline != null) {
-          row = DecoratedBox(
-            position: DecorationPosition.foreground,
-            decoration: BoxDecoration(
-              border: Border.all(color: outline),
-              borderRadius: BorderRadius.circular(5),
-            ),
-            child: row,
-          );
-        }
-        return row;
       },
     );
   }

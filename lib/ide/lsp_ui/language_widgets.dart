@@ -8,8 +8,6 @@ import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
 import '../../theme/app_theme.dart';
-import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart';
 
 import 'package:bao_editor/monaco/flutter/editor_surface.dart';
@@ -426,15 +424,10 @@ class IdeHoverCard extends StatelessWidget {
     return MouseRegion(
       onEnter: (_) => onPointer?.call(true),
       onExit: (_) => onPointer?.call(false),
-      child: OpticalDialogSurface.wrap(
+      child: Container(
         // `--vscode-hover-maxWidth` of text, and the hover's padding.
         constraints: const BoxConstraints(maxWidth: 500 + 16, maxHeight: 300),
-        borderRadius: BorderRadius.circular(10),
-        blurSigma: 18,
-        showTopHighlight: false,
-        showTopAura: false,
-        shadows: ThemeSurfaceStyle.current?.elev2Shadows,
-        fallbackDecoration: BoxDecoration(
+        decoration: BoxDecoration(
           color: colors['editorHoverWidget.background'],
           border: Border.all(color: colors['editorHoverWidget.border']),
           borderRadius: BorderRadius.circular(8),
@@ -565,44 +558,30 @@ class _IdeSuggestWidgetState extends State<IdeSuggestWidget> {
   Widget build(BuildContext context) {
     final session = widget.session;
     final items = session.items;
-    final style = ThemeSurfaceStyle.current;
     final Widget list;
     if (items.isEmpty) {
-      list = OpticalDialogSurface.wrap(
+      list = Container(
         width: IdeSuggestWidget.width,
-        height: IdeSuggestWidget.rowHeight + (style != null ? 6 : 4),
+        height: IdeSuggestWidget.rowHeight + 4,
         padding: const EdgeInsets.symmetric(horizontal: 8),
-        borderRadius: BorderRadius.circular(8),
-        blurSigma: 18,
-        showTopHighlight: false,
-        showTopAura: false,
-        shadows: style?.elev2Shadows,
-        fallbackDecoration: _suggestBox(),
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: Text(
-            session.loading
-                ? context.l10n.langLoading
-                : context.l10n.langNoSuggestions,
-            style: TextStyle(
-              fontSize: 12.5,
-              color: themeColors['editorSuggestWidget.foreground'],
-            ),
+        alignment: Alignment.centerLeft,
+        decoration: _suggestBox(),
+        child: Text(
+          session.loading
+              ? context.l10n.langLoading
+              : context.l10n.langNoSuggestions,
+          style: TextStyle(
+            fontSize: 12.5,
+            color: themeColors['editorSuggestWidget.foreground'],
           ),
         ),
       );
     } else {
       final visible = math.min(items.length, IdeSuggestSession.pageSize);
-      list = OpticalDialogSurface.wrap(
+      list = Container(
         width: IdeSuggestWidget.width,
-        height: visible * IdeSuggestWidget.rowHeight + (style != null ? 6 : 2),
-        padding: style != null ? const EdgeInsets.symmetric(vertical: 2) : null,
-        borderRadius: BorderRadius.circular(8),
-        blurSigma: 18,
-        showTopHighlight: false,
-        showTopAura: false,
-        shadows: style?.elev2Shadows,
-        fallbackDecoration: _suggestBox(),
+        height: visible * IdeSuggestWidget.rowHeight + 2,
+        decoration: _suggestBox(),
         child: ListView.builder(
           controller: _scroll,
           itemExtent: IdeSuggestWidget.rowHeight,
@@ -1104,17 +1083,10 @@ class IdeCodeActionMenuWidget extends StatelessWidget {
         rows.add(row);
       }
     }
-    return OpticalDialogSurface.wrap(
+    return Container(
       constraints: const BoxConstraints(minWidth: 200, maxWidth: 440),
-      padding: EdgeInsets.symmetric(
-        vertical: ThemeSurfaceStyle.current != null ? 4 : 3,
-      ),
-      borderRadius: BorderRadius.circular(10),
-      blurSigma: 18,
-      showTopHighlight: false,
-      showTopAura: false,
-      shadows: ThemeSurfaceStyle.current?.elev2Shadows,
-      fallbackDecoration: _box(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      decoration: _box(
         background: 'menu.background',
         border: 'editorHoverWidget.border',
         shadow: _shadowLarge,
