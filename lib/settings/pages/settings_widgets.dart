@@ -463,17 +463,12 @@ class SettingsRow extends StatelessWidget {
     );
     final onTap = this.onTap;
     if (onTap == null) return row;
-    return HoverBuilder(
+    return MouseRegion(
       cursor: SystemMouseCursors.click,
-      builder: (context, hovered) => GestureDetector(
+      child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: OpticalControlSurface(
-          tier: OpticalControlTier.row,
-          hovered: hovered,
-          borderRadius: BorderRadius.circular(10),
-          child: row,
-        ),
+        child: row,
       ),
     );
   }
