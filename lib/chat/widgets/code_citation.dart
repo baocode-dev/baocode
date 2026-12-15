@@ -18,6 +18,7 @@ import '../../theme/material_file_icons.dart';
 import '../../theme/pixel_snapped_text_scaler.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_find.dart' show ChatFindMarks;
+import '../chat_word_wrap.dart';
 import '../side_panel/file_link.dart' show FileLineRange, FileLink;
 import '../side_panel/file_link_menu.dart' show ChatMenuActionsRegion;
 import '../side_panel/file_open.dart' show FileOpenScope;
@@ -1146,13 +1147,21 @@ class MarkdownSnapshotScope extends InheritedWidget {
 /// Content that scrolls sideways when wider than there is room for (a code
 /// card's lines, a table), which the reader may wrap to the width there is
 /// instead via the right-click context menu once it overflows ([canWrap]).
+///
+/// Inside a chat history ([ChatSelectionItemScope]), wrapping follows the
+/// persistent global [ChatWordWrap] setting shared across all message content.
+/// Elsewhere (e.g. standalone markdown views, extension READMEs, or
+/// interaction previews), each block keeps its own local wrap state.
 mixin SidewaysWrap<T extends StatefulWidget> on State<T> {
   /// The horizontal scroll view's controller, checked on right-click to tell
   /// whether the content overflows.
   final ScrollController wrapScroll = ScrollController();
 
+  bool _localWrapped = false;
+  bool _globalWrap = false;
+
   /// Wrapped to the width there is, rather than scrolling sideways.
-  bool wrapped = false;
+  bool get wrapped => _globalWrap ? ChatWordWrap.on.value : _localWrapped;
 
   /// Whether content should wrap: toggled on by the user, or forced inside
   /// a [MarkdownSnapshotScope] so static image exports never clip sideways.
@@ -1164,10 +1173,40 @@ mixin SidewaysWrap<T extends StatefulWidget> on State<T> {
       wrapped ||
       (wrapScroll.hasClients && wrapScroll.position.maxScrollExtent > 0);
 
-  void toggleWrap() => setState(() => wrapped = !wrapped);
+  void _handleGlobalWrapChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _syncGlobalWrap(bool global) {
+    if (_globalWrap == global) return;
+    _globalWrap = global;
+    if (global) {
+      ChatWordWrap.on.addListener(_handleGlobalWrapChanged);
+    } else {
+      ChatWordWrap.on.removeListener(_handleGlobalWrapChanged);
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncGlobalWrap(ChatSelectionItemScope.maybeOf(context) != null);
+  }
+
+  void toggleWrap() {
+    if (_globalWrap) {
+      final box = context.findRenderObject();
+      ChatWordWrap.toggle(anchor: box is RenderBox ? box : null);
+    } else {
+      setState(() => _localWrapped = !_localWrapped);
+    }
+  }
 
   @override
   void dispose() {
+    if (_globalWrap) {
+      ChatWordWrap.on.removeListener(_handleGlobalWrapChanged);
+    }
     wrapScroll.dispose();
     super.dispose();
   }
