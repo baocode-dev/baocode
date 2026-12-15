@@ -4,27 +4,164 @@ import '../ide/terminal/terminal_colors.dart';
 import '../platform/app_platform.dart';
 import 'code_font.dart';
 import 'linux_code_fonts.dart';
+import 'theme_surface_style.dart';
 import 'window_blur.dart';
 import 'workbench_theme.dart' hide ColorScheme;
 
-/// The app's colors, from the workbench's color theme: each is a VS Code
-/// color id's (see [WorkbenchThemeService]), so they follow the theme the
-/// user picks as VS Code's workbench does.
-abstract final class AppColors {
-  static WorkbenchColors get _colors => WorkbenchThemeService.instance.colors;
+/// Cached derived color snapshot for a given ([WorkbenchColors],
+/// [AppColors.usesSystemMaterial]) pair, eliminating per-frame map lookups,
+/// alpha blends, and luminance `pow` calculations on hot widget builds.
+final class _AppColorsCache {
+  _AppColorsCache(this.colors)
+    : background = colors['sideBar.background'],
+      code = colors['editor.background'],
+      surface = colors['editorWidget.background'],
+      surfaceRaised = colors['menu.background'],
+      border = colors['panel.border'],
+      borderStrong = _firstColor(colors, const [
+        'input.border',
+        'dropdown.border',
+      ]),
+      hover = colors['list.hoverBackground'],
+      textPrimary = colors['settings.headerForeground'],
+      text = colors['foreground'],
+      textMuted = colors['descriptionForeground'],
+      textFaint = colors['disabledForeground'],
+      accent = _resolveAccent(colors),
+      inlineCode = colors['textPreformat.foreground'],
+      inlineCodeBackground = colors['textPreformat.background'],
+      added = colors['gitDecoration.addedResourceForeground'],
+      addedBackground = _firstColor(colors, const [
+        'diffEditor.insertedLineBackground',
+        'diffEditor.insertedTextBackground',
+      ]),
+      removed = colors['gitDecoration.deletedResourceForeground'],
+      removedBackground = _firstColor(colors, const [
+        'diffEditor.removedLineBackground',
+        'diffEditor.removedTextBackground',
+      ]),
+      caution = colors['editorWarning.foreground'] {
+    final sidebarTint = AppPlatform.isWindows11 ? 0.96 : 0.8;
+    final conversationTint = AppPlatform.isWindows11 ? 0.98 : 0.9;
+    sidebarMaterialSurface = background.withValues(
+      alpha: background.a * sidebarTint,
+    );
+    conversationMaterialSurface = code.withValues(
+      alpha: code.a * conversationTint,
+    );
+    unfocusedConversationMaterialSurface = background.withValues(
+      alpha: background.a * conversationTint,
+    );
 
-  /// The first of [ids] the theme or the registry gives a color.
-  static Color _first(List<String> ids) {
-    final colors = _colors;
+    final editorFg = colors['editor.foreground'];
+    final line = _firstColor(colors, const [
+      'sideBar.border',
+      'surface.border',
+      'panel.border',
+    ]);
+    partBorder = (_stands(line, background) && _stands(line, code))
+        ? line
+        : editorFg.withValues(alpha: editorFg.a * 0.1);
+
+    bubbleFill = Color.alphaBlend(colors['agentsChatInput.background'], code);
+    bubbleHover = editorFg.withValues(alpha: 0.07);
+    final opaqueFg = editorFg.withValues(alpha: 1);
+    final opaqueAccent = accent.withValues(alpha: 1);
+    bubbleBorderNormal = Color.lerp(
+      Color.lerp(bubbleFill, opaqueFg, 0.12)!,
+      opaqueAccent,
+      0.03,
+    )!;
+    bubbleBorderFocused = Color.lerp(bubbleBorderNormal, opaqueAccent, 0.2)!;
+    textSelection = seeThroughSelection(
+      colors['editor.selectionBackground'],
+      code,
+    );
+  }
+
+  final WorkbenchColors colors;
+  final Color background;
+  final Color code;
+  final Color surface;
+  final Color surfaceRaised;
+  final Color border;
+  final Color borderStrong;
+  final Color hover;
+  final Color textPrimary;
+  final Color text;
+  final Color textMuted;
+  final Color textFaint;
+  final Color accent;
+  final Color inlineCode;
+  final Color inlineCodeBackground;
+  final Color added;
+  final Color addedBackground;
+  final Color removed;
+  final Color removedBackground;
+  final Color caution;
+  late final Color sidebarMaterialSurface;
+  late final Color conversationMaterialSurface;
+  late final Color unfocusedConversationMaterialSurface;
+  late final Color partBorder;
+  late final Color bubbleFill;
+  late final Color bubbleHover;
+  late final Color bubbleBorderNormal;
+  late final Color bubbleBorderFocused;
+  late final Color textSelection;
+
+  static Color _firstColor(WorkbenchColors colors, List<String> ids) {
     for (final id in ids) {
       if (colors.get(id) case final color?) return color;
     }
     return const Color(0x00000000);
   }
 
-  /// `sideBar.background`: the side bar's color; the window's, the
-  /// agents' window's about its cards too.
-  static Color get background => _colors['sideBar.background'];
+  static Color _resolveAccent(WorkbenchColors colors) {
+    for (final id in const ['textLink.foreground', 'focusBorder']) {
+      if (colors.theme.defines(id)) return colors[id];
+    }
+    return colors['textLink.foreground'];
+  }
+
+  static bool _stands(Color line, Color background) {
+    final over = Color.alphaBlend(line, background).computeLuminance();
+    final under = background.computeLuminance();
+    final (light, dark) = over > under ? (over, under) : (under, over);
+    // Contrast ratio: Light 2026's line on its side bar is 1.08.
+    return (light + 0.05) / (dark + 0.05) >= 1.05;
+  }
+}
+
+final class _SyntaxColorsCache {
+  _SyntaxColorsCache(this.theme, this.code)
+    : command = terminalContrast(theme.ansi[3], code),
+      string = terminalContrast(theme.ansi[5], code),
+      option = terminalContrast(theme.ansi[6], code);
+
+  final TerminalColorTheme theme;
+  final Color code;
+  final Color command;
+  final Color string;
+  final Color option;
+}
+
+/// The app's colors, from the workbench's color theme: each is a VS Code
+/// color id's (see [WorkbenchThemeService]), so they follow the theme the
+/// user picks as VS Code's workbench does.
+abstract final class AppColors {
+  static _AppColorsCache? _cache;
+  static _SyntaxColorsCache? _syntaxCache;
+  static bool _hookRegistered = false;
+  static bool _syntaxHookRegistered = false;
+
+  static void _invalidate() {
+    _cache = null;
+    _syntaxCache = null;
+  }
+
+  static void _invalidateSyntax() {
+    _syntaxCache = null;
+  }
 
   /// Whether the window has the system's material under it, to show
   /// through the sidebar and the conversation: macOS (see
@@ -33,52 +170,65 @@ abstract final class AppColors {
   static bool get usesSystemMaterial =>
       WindowBlur.available && WindowBlur.enabled.value;
 
+  static _AppColorsCache get _snap {
+    final current = _cache;
+    if (current != null) return current;
+    if (!_hookRegistered) {
+      _hookRegistered = true;
+      WorkbenchThemeService.registerActiveThemeHook(_invalidate);
+    }
+    return _cache = _AppColorsCache(WorkbenchThemeService.instance.colors);
+  }
+
+  static _SyntaxColorsCache get _syntax {
+    final current = _syntaxCache;
+    if (current != null) return current;
+    if (!_syntaxHookRegistered) {
+      _syntaxHookRegistered = true;
+      terminalColorTheme.addListener(_invalidateSyntax);
+    }
+    return _syntaxCache = _SyntaxColorsCache(
+      terminalColorTheme.value,
+      _snap.code,
+    );
+  }
+
+  /// `sideBar.background`: the side bar's color; the window's, the
+  /// agents' window's about its cards too.
+  static Color get background => _snap.background;
+
   /// Under everything: the material itself where there is one. All but the
   /// sidebar cover it (see Workbench).
   static Color get windowCanvas =>
-      usesSystemMaterial ? Colors.transparent : background;
-
-  /// How much of the theme color covers the material. macOS's sidebar
-  /// material is already a heavy frost (80%). Windows 11 acrylic is a
-  /// thinner blur, so the sidebar covers 96% of it.
-  static double get _sidebarTint => AppPlatform.isWindows11 ? 0.96 : 0.8;
-
-  /// Denser than [_sidebarTint]: the conversation covers more of the material
-  /// than the sidebar does. 90% on macOS, 98% over Windows acrylic.
-  static double get _conversationTint => AppPlatform.isWindows11 ? 0.98 : 0.9;
+      usesSystemMaterial ? Colors.transparent : _snap.background;
 
   /// The sidebar's: [background] as a tint over the material, or opaque.
-  static Color get sidebarSurface => usesSystemMaterial
-      ? background.withValues(alpha: background.a * _sidebarTint)
-      : background;
+  static Color get sidebarSurface =>
+      usesSystemMaterial ? _snap.sidebarMaterialSurface : _snap.background;
 
   /// The conversation's: `editor.background`, as VS Code's agent sessions
   /// window has it; over the material a denser tint than the sidebar's.
-  static Color get conversationSurface {
-    final color = _colors['editor.background'];
-    return usesSystemMaterial
-        ? color.withValues(alpha: color.a * _conversationTint)
-        : color;
-  }
+  static Color get conversationSurface =>
+      usesSystemMaterial ? _snap.conversationMaterialSurface : _snap.code;
 
   /// An unfocused conversation's, of several side by side, to tell them
   /// apart: [background] (`sideBar.background`), over
   /// [conversationSurface] as dense as that is over the material.
   static Color get unfocusedConversationSurface => usesSystemMaterial
-      ? background.withValues(alpha: background.a * _conversationTint)
-      : background;
+      ? _snap.unfocusedConversationMaterialSurface
+      : _snap.background;
 
   /// `editorWidget.background`: cards and panels.
-  static Color get surface => _colors['editorWidget.background'];
+  static Color get surface => _snap.surface;
 
   /// `menu.background`: menus and popups over the rest.
-  static Color get surfaceRaised => _colors['menu.background'];
+  static Color get surfaceRaised => _snap.surfaceRaised;
 
   /// `editor.background`: code and terminal output.
-  static Color get code => _colors['editor.background'];
+  static Color get code => _snap.code;
 
   /// `panel.border`.
-  static Color get border => _colors['panel.border'];
+  static Color get border => _snap.border;
 
   /// Between the window's parts, the IDE's line between its side bar, editor
   /// and chat: `sideBar.border`, else the Modern UI's `surface.border`
@@ -87,123 +237,82 @@ abstract final class AppColors {
   /// Many themes' `surface.border` is no line without Modern UI's gaps:
   /// transparent (Red, Kimbie Dark…) or a background's own color (Dark+).
   /// Then the editor's foreground, faintly, as Cursor's strokes.
-  static Color get partBorder {
-    final line = _first(['sideBar.border', 'surface.border', 'panel.border']);
-    if (_stands(line, background) && _stands(line, code)) return line;
-    final foreground = _colors['editor.foreground'];
-    return foreground.withValues(alpha: foreground.a * 0.1);
-  }
+  static Color get partBorder => _snap.partBorder;
 
   /// The chat's message bubbles and its input: their fill ([bubbleFill]) a
   /// step towards the editor's text, so it stands out from them however far
   /// they are from the page, tinged with [accent]; the input's when typed
   /// into, a step on towards [accent]. Not the theme's border, which may be
   /// of another hue (Solarized Dark's violet around its teal).
-  static Color bubbleBorder({bool focused = false}) {
-    final line = Color.lerp(
-      _towardsText(bubbleFill, 0.12),
-      accent.withValues(alpha: 1),
-      0.03,
-    )!;
-    return focused ? Color.lerp(line, accent.withValues(alpha: 1), 0.2)! : line;
-  }
+  static Color bubbleBorder({bool focused = false}) =>
+      focused ? _snap.bubbleBorderFocused : _snap.bubbleBorderNormal;
 
   /// The chat's message bubbles and its input, typed into or not, in the
   /// agents' window and the IDE alike: `agentsChatInput.background` over
   /// [code].
-  static Color get bubbleFill =>
-      Color.alphaBlend(_colors['agentsChatInput.background'], code);
+  static Color get bubbleFill => _snap.bubbleFill;
 
   /// A row hovered on a [bubbleFill] panel: the text's color faintly over
   /// it, lighter on a dark one, darker on a light one, of its hue (a
   /// theme's `list.hoverBackground` is the side bar's, maybe darker than
   /// the panel and of another hue).
-  static Color get bubbleHover =>
-      _colors['editor.foreground'].withValues(alpha: 0.07);
-
-  static Color _towardsText(Color color, double t) =>
-      Color.lerp(color, _colors['editor.foreground'].withValues(alpha: 1), t)!;
-
-  /// Whether [line] over [background] can be told from it.
-  static bool _stands(Color line, Color background) {
-    final over = Color.alphaBlend(line, background).computeLuminance();
-    final under = background.computeLuminance();
-    final (light, dark) = over > under ? (over, under) : (under, over);
-    // Contrast ratio: Light 2026's line on its side bar is 1.08.
-    return (light + 0.05) / (dark + 0.05) >= 1.05;
-  }
+  static Color get bubbleHover => _snap.bubbleHover;
 
   /// `input.border`, else `dropdown.border`.
-  static Color get borderStrong => _first(['input.border', 'dropdown.border']);
+  static Color get borderStrong => _snap.borderStrong;
 
   /// `list.hoverBackground`.
-  static Color get hover => _colors['list.hoverBackground'];
+  static Color get hover => _snap.hover;
 
   /// `settings.headerForeground`: titles and what stands out.
-  static Color get textPrimary => _colors['settings.headerForeground'];
+  static Color get textPrimary => _snap.textPrimary;
 
   /// `foreground`.
-  static Color get text => _colors['foreground'];
+  static Color get text => _snap.text;
 
   /// `descriptionForeground`.
-  static Color get textMuted => _colors['descriptionForeground'];
+  static Color get textMuted => _snap.textMuted;
 
   /// `disabledForeground`.
-  static Color get textFaint => _colors['disabledForeground'];
+  static Color get textFaint => _snap.textFaint;
 
   /// The theme's own `textLink.foreground`, else its `focusBorder`: links
   /// in the theme's color, not the registry's blue, in a theme that sets
   /// none (Kimbie Dark, Solarized Light). The registry's link color in
   /// neither.
-  static Color get accent {
-    final colors = _colors;
-    for (final id in const ['textLink.foreground', 'focusBorder']) {
-      if (colors.theme.defines(id)) return colors[id];
-    }
-    return colors['textLink.foreground'];
-  }
+  static Color get accent => _snap.accent;
 
   /// Claude's terracotta: its spark while it thinks. Not the theme's.
   static const claude = Color(0xFFD97857);
 
   /// `textPreformat.foreground`.
-  static Color get inlineCode => _colors['textPreformat.foreground'];
+  static Color get inlineCode => _snap.inlineCode;
 
   /// `textPreformat.background`. See-through in the default themes: a
   /// selection is painted under the text, and shows through it as on the
   /// web.
-  static Color get inlineCodeBackground => _colors['textPreformat.background'];
+  static Color get inlineCodeBackground => _snap.inlineCodeBackground;
 
   /// Selected text's background: `editor.selectionBackground`, see-through
   /// (see [seeThroughSelection]), for editors that may paint it over the
   /// text rather than under.
-  static Color get textSelection => seeThroughSelection(
-    _colors['editor.selectionBackground'],
-    _colors['editor.background'],
-  );
+  static Color get textSelection => _snap.textSelection;
 
   /// `gitDecoration.addedResourceForeground`.
-  static Color get added => _colors['gitDecoration.addedResourceForeground'];
+  static Color get added => _snap.added;
 
   /// `diffEditor.insertedLineBackground`, else the inserted text's.
-  static Color get addedBackground => _first([
-    'diffEditor.insertedLineBackground',
-    'diffEditor.insertedTextBackground',
-  ]);
+  static Color get addedBackground => _snap.addedBackground;
 
   /// `gitDecoration.deletedResourceForeground`.
-  static Color get removed =>
-      _colors['gitDecoration.deletedResourceForeground'];
+  static Color get removed => _snap.removed;
 
   /// `diffEditor.removedLineBackground`, else the removed text's.
-  static Color get removedBackground => _first([
-    'diffEditor.removedLineBackground',
-    'diffEditor.removedTextBackground',
-  ]);
+  static Color get removedBackground => _snap.removedBackground;
 
   /// `editorWarning.foreground`: a risky choice, e.g. running with no
   /// permission checks.
-  static Color get caution => _colors['editorWarning.foreground'];
+  static Color get caution => _snap.caution;
 
   // Shell commands, in the terminal's colors: the program run, quoted
   // strings, options. As the terminal resolves them ([terminalColorTheme]):
@@ -211,12 +320,9 @@ abstract final class AppColors {
   // (Dark 2026, Dark Modern…) would leave them transparent. And as the
   // terminal draws them on [code]: at its minimum contrast, or a light
   // theme's yellow would hardly show.
-  static Color get syntaxCommand => _ansi(3); // yellow
-  static Color get syntaxString => _ansi(5); // magenta
-  static Color get syntaxOption => _ansi(6); // cyan
-
-  static Color _ansi(int index) =>
-      terminalContrast(terminalColorTheme.value.ansi[index], code);
+  static Color get syntaxCommand => _syntax.command; // yellow
+  static Color get syntaxString => _syntax.string; // magenta
+  static Color get syntaxOption => _syntax.option; // cyan
 }
 
 /// Window chrome shared by the sidebar and the chat, so their edges line up.
@@ -333,6 +439,7 @@ abstract final class AppFonts {
 ThemeData buildAppTheme() {
   final colors = WorkbenchThemeService.instance.colors;
   final brightness = colors.dark ? Brightness.dark : Brightness.light;
+  final surfaceStyle = ThemeSurfaceStyle.current;
   return ThemeData(
     brightness: brightness,
     fontFamilyFallback: AppPlatform.isWindows
@@ -347,6 +454,34 @@ ThemeData buildAppTheme() {
     ),
     dividerColor: AppColors.partBorder,
     visualDensity: VisualDensity.compact,
+    tooltipTheme: surfaceStyle == null
+        ? null
+        : TooltipThemeData(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  surfaceStyle.popoverSurfaceTop.withValues(alpha: 0.94),
+                  surfaceStyle.popoverSurfaceBottom.withValues(alpha: 0.96),
+                ],
+              ),
+              borderRadius: const BorderRadius.all(Radius.circular(6)),
+              border: Border.all(
+                color: colors.highContrast
+                    ? colors['contrastBorder']
+                    : const Color(0x22FFFFFF),
+              ),
+              boxShadow: colors.highContrast ? null : surfaceStyle.elev2Shadows,
+            ),
+            textStyle: TextStyle(
+              color: colors['editorHoverWidget.foreground'],
+              fontSize: 12,
+              height: 16 / 12,
+              fontWeight: FontWeight.w400,
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+          ),
     textSelectionTheme: TextSelectionThemeData(
       selectionColor: AppColors.textSelection,
       cursorColor: colors['editorCursor.foreground'],

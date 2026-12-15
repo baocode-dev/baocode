@@ -17,6 +17,8 @@ import '../platform/desktop_dir.dart'
     if (dart.library.io) '../platform/desktop_dir_io.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'window_controls.dart';
 import 'workspace.dart';
@@ -337,11 +339,13 @@ class _Button extends StatelessWidget {
         cursor: SystemMouseCursors.click,
         builder: (context, hovered) => GestureDetector(
           onTap: onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: hovered,
             height: 22,
             padding: const EdgeInsets.symmetric(horizontal: 6),
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(11),
+            fallbackDecoration: BoxDecoration(
               color: hovered
                   ? themeColors['toolbar.hoverBackground']
                   : Colors.transparent,
@@ -350,11 +354,22 @@ class _Button extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(icon, size: 13, color: AppColors.textMuted),
+                Icon(
+                  icon,
+                  size: 13,
+                  color: ThemeSurfaceStyle.current != null && hovered
+                      ? AppColors.textPrimary
+                      : AppColors.textMuted,
+                ),
                 const SizedBox(width: 4),
                 Text(
                   label,
-                  style: TextStyle(color: AppColors.textMuted, fontSize: 12),
+                  style: TextStyle(
+                    color: ThemeSurfaceStyle.current != null && hovered
+                        ? AppColors.textPrimary
+                        : AppColors.textMuted,
+                    fontSize: 12,
+                  ),
                 ),
               ],
             ),

@@ -5,6 +5,8 @@ import '../keybindings/keybinding_service.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/thickness_border.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_hover.dart';
@@ -18,8 +20,8 @@ class IdeCommandCenter extends StatelessWidget {
     required this.label,
     required this.tooltip,
     required this.onSearch,
-    required this.navigation,
-    required this.onNavigate,
+    this.navigation,
+    this.onNavigate,
     this.shortcutKeys,
   });
 
@@ -35,11 +37,11 @@ class IdeCommandCenter extends StatelessWidget {
   /// layout: left-aligned label with no search icon and trailing keycap badges.
   final List<String>? shortcutKeys;
 
-  /// Whether Go Back and Go Forward have somewhere to go.
-  final ValueListenable<({bool back, bool forward})> navigation;
+  /// Whether Go Back and Go Forward have somewhere to go; omitted when null.
+  final ValueListenable<({bool back, bool forward})>? navigation;
 
-  /// Goes back, or (false) forward.
-  final ValueChanged<bool> onNavigate;
+  /// Goes back, or (false) forward; omitted when null.
+  final ValueChanged<bool>? onNavigate;
 
   static const backCommand = 'workbench.action.navigateBack';
   static const forwardCommand = 'workbench.action.navigateForward';
@@ -48,32 +50,39 @@ class IdeCommandCenter extends StatelessWidget {
   Widget build(BuildContext context) {
     final keys = KeybindingService.instance;
     final l10n = context.l10n;
+    final navigation = this.navigation;
+    final onNavigate = this.onNavigate;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        ValueListenableBuilder(
-          valueListenable: navigation,
-          builder: (context, can, _) => Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              IdeActionButton(
-                icon: Codicons.arrowLeft,
-                tooltip: keys.titleWithKeybinding(l10n.cmdGoBack, backCommand),
-                onPressed: can.back ? () => onNavigate(true) : null,
-              ),
-              const SizedBox(width: 2),
-              IdeActionButton(
-                icon: Codicons.arrowRight,
-                tooltip: keys.titleWithKeybinding(
-                  l10n.cmdGoForward,
-                  forwardCommand,
+        if (navigation != null && onNavigate != null) ...[
+          ValueListenableBuilder(
+            valueListenable: navigation,
+            builder: (context, can, _) => Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IdeActionButton(
+                  icon: Codicons.arrowLeft,
+                  tooltip: keys.titleWithKeybinding(
+                    l10n.cmdGoBack,
+                    backCommand,
+                  ),
+                  onPressed: can.back ? () => onNavigate(true) : null,
                 ),
-                onPressed: can.forward ? () => onNavigate(false) : null,
-              ),
-            ],
+                const SizedBox(width: 2),
+                IdeActionButton(
+                  icon: Codicons.arrowRight,
+                  tooltip: keys.titleWithKeybinding(
+                    l10n.cmdGoForward,
+                    forwardCommand,
+                  ),
+                  onPressed: can.forward ? () => onNavigate(false) : null,
+                ),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(width: 6),
+          const SizedBox(width: 6),
+        ],
         Flexible(
           child: _SearchBox(
             label: label,
@@ -141,70 +150,91 @@ class _SearchBoxState extends State<_SearchBox> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            width: double.infinity,
-            constraints: const BoxConstraints(maxWidth: 380),
-            height: widget.shortcutKeys != null ? 24 : 22,
-            padding: widget.shortcutKeys != null
-                ? const EdgeInsets.only(left: 10, right: 4)
-                : const EdgeInsets.symmetric(horizontal: 8),
-            // `.command-center-center` (titlebarpart.css), with our 4-stop
-            // vertical gradient thickness border.
-            decoration: ThicknessBorderDecoration.fromSurface(
-              color: surface,
-              borderRadius: widget.shortcutKeys != null ? 7 : 6,
-              isDark: isDark,
-              emphasized: _hover,
-            ),
-            child: switch (widget.shortcutKeys) {
-              final keys? when keys.isNotEmpty => LayoutBuilder(
-                builder: (context, constraints) {
-                  final showKeys = constraints.maxWidth >= 110;
-                  return Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          widget.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12, color: foreground),
-                        ),
-                      ),
-                      if (showKeys) ...[
-                        const SizedBox(width: 8),
-                        for (var i = 0; i < keys.length; i++) ...[
-                          if (i > 0) const SizedBox(width: 3),
-                          _Keycap(
-                            label: keys[i],
-                            isDark: isDark,
-                            foreground: foreground,
-                          ),
-                        ],
-                      ],
-                    ],
-                  );
-                },
-              ),
-              _ => Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Codicons.search, size: 14, color: foreground),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      widget.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: foreground),
-                    ),
-                  ),
-                ],
-              ),
-            },
-          ),
+          child: _box(surface, isDark, foreground),
         ),
       ),
+    );
+  }
+
+  /// The box, in the color theme's command center colors, or on an optical
+  /// theme's glass ([ThemeSurfaceStyle.current]).
+  Widget _box(Color surface, bool isDark, Color foreground) {
+    final radius = widget.shortcutKeys != null ? 7.0 : 6.0;
+    final height = widget.shortcutKeys != null ? 24.0 : 22.0;
+    final padding = widget.shortcutKeys != null
+        ? const EdgeInsets.only(left: 10, right: 4)
+        : const EdgeInsets.symmetric(horizontal: 8);
+    final content = switch (widget.shortcutKeys) {
+      final keys? when keys.isNotEmpty => LayoutBuilder(
+        builder: (context, constraints) {
+          final showKeys = constraints.maxWidth >= 110;
+          return Row(
+            children: [
+              Expanded(
+                child: Text(
+                  widget.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: foreground),
+                ),
+              ),
+              if (showKeys) ...[
+                const SizedBox(width: 8),
+                for (var i = 0; i < keys.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 3),
+                  _Keycap(
+                    label: keys[i],
+                    isDark: isDark,
+                    foreground: foreground,
+                  ),
+                ],
+              ],
+            ],
+          );
+        },
+      ),
+      _ => Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Codicons.search, size: 14, color: foreground),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              widget.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: foreground),
+            ),
+          ),
+        ],
+      ),
+    };
+    if (ThemeSurfaceStyle.current != null) {
+      return OpticalControlSurface(
+        tier: OpticalControlTier.glass,
+        hovered: _hover,
+        constraints: const BoxConstraints(maxWidth: 380, minWidth: 160),
+        height: height,
+        padding: padding,
+        borderRadius: BorderRadius.circular(radius),
+        child: content,
+      );
+    }
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 120),
+      width: double.infinity,
+      constraints: const BoxConstraints(maxWidth: 380),
+      height: height,
+      padding: padding,
+      // `.command-center-center` (titlebarpart.css), with our 4-stop
+      // vertical gradient thickness border.
+      decoration: ThicknessBorderDecoration.fromSurface(
+        color: surface,
+        borderRadius: radius,
+        isDark: isDark,
+        emphasized: _hover,
+      ),
+      child: content,
     );
   }
 }

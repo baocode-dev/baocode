@@ -15,6 +15,8 @@ import '../platform/app_platform.dart';
 import '../sidebar/sidebar.dart' show StatusIndicator, relativeTime;
 import '../theme/app_theme.dart';
 import '../theme/material_file_icons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
 import '../workspace/workspace.dart';
@@ -627,7 +629,6 @@ class _SearchPaletteState extends State<SearchPalette> {
             child: Focus(
               onKeyEvent: _onKey,
               child: IdeModalSurface(
-                borderRadius: IdeModal.cornerRadius,
                 child: SizedBox(
                   width: width,
                   child: Column(
@@ -787,7 +788,13 @@ class _SearchPaletteState extends State<SearchPalette> {
       height: 30,
       padding: const EdgeInsets.symmetric(horizontal: 14),
       decoration: BoxDecoration(
-        border: Border(top: BorderSide(color: AppColors.partBorder)),
+        border: Border(
+          top: BorderSide(
+            color:
+                ThemeSurfaceStyle.current?.cardHeaderDividerColor ??
+                AppColors.partBorder,
+          ),
+        ),
       ),
       child: Row(
         children: [
@@ -815,12 +822,16 @@ class _FilterChip extends StatelessWidget {
   Widget build(BuildContext context) => HoverBuilder(
     cursor: SystemMouseCursors.click,
     builder: (context, hovered) => GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Container(
+      child: OpticalControlSurface.tab(
+        borderRadius: BorderRadius.circular(6),
+        hovered: hovered,
+        selected: selected,
         height: 24,
         padding: const EdgeInsets.symmetric(horizontal: 9),
         alignment: Alignment.center,
-        decoration: BoxDecoration(
+        fallbackDecoration: BoxDecoration(
           color: selected
               ? themeColors['toolbar.activeBackground']
               : hovered
@@ -831,7 +842,9 @@ class _FilterChip extends StatelessWidget {
         child: Text(
           label,
           style: TextStyle(
-            color: selected ? AppColors.textPrimary : AppColors.textMuted,
+            color: selected || (ThemeSurfaceStyle.current != null && hovered)
+                ? AppColors.textPrimary
+                : AppColors.textMuted,
             fontSize: 12.5,
           ),
         ),
@@ -874,33 +887,46 @@ class _PaletteRow extends StatelessWidget {
             ? 'quickInputList.focusHighlightForeground'
             : 'list.highlightForeground'];
     final snippet = entry.snippet;
+    Widget frame(Widget child) {
+      final box = OpticalControlSurface(
+        tier: OpticalControlTier.row,
+        selected: selected,
+        showLeftSelectionArc: true,
+        height: entry.height,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        fallbackDecoration: BoxDecoration(
+          color: selected
+              ? colors['quickInputList.focusBackground']
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: child,
+      );
+      // High contrast themes outline it, as the IDE's lists do.
+      final outline = selected ? colors.get('contrastActiveBorder') : null;
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: outline != null
+            ? DecoratedBox(
+                position: DecorationPosition.foreground,
+                decoration: BoxDecoration(
+                  border: Border.all(color: outline),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: box,
+              )
+            : box,
+      );
+    }
+
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onHover: (_) => onHover(),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: Container(
-          height: entry.height,
-          margin: const EdgeInsets.symmetric(horizontal: 6),
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          decoration: BoxDecoration(
-            color: selected
-                ? colors['quickInputList.focusBackground']
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(6),
-          ),
-          // High contrast themes outline it, as the IDE's lists do.
-          foregroundDecoration: selected
-              ? switch (colors.get('contrastActiveBorder')) {
-                  final outline? => BoxDecoration(
-                    border: Border.all(color: outline),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  null => null,
-                }
-              : null,
-          child: IconTheme.merge(
+        child: frame(
+          IconTheme.merge(
             data: IconThemeData(
               color: selected
                   ? colors.get('quickInputList.focusIconForeground') ?? muted

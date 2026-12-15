@@ -63,6 +63,7 @@ import '../../l10n/command_titles.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_optical_widgets.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../jsonc_file.dart' show JsoncFileException;
 import 'settings_dropdown.dart';
@@ -1429,22 +1430,26 @@ class _DefineKeybindingDialogState extends State<DefineKeybindingDialog> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             // The input upstream records into.
-            Container(
+            OpticalInputSurface.wrap(
+              focused: true,
               height: 28,
               padding: const EdgeInsets.symmetric(horizontal: 8),
-              alignment: Alignment.centerLeft,
-              decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(IdeModal.buttonRadius),
+              fallbackDecoration: BoxDecoration(
                 color: IdeInputColors.background,
                 borderRadius: BorderRadius.circular(IdeModal.buttonRadius),
                 border: Border.all(color: IdeInputColors.focusBorder),
               ),
-              child: Text(
-                keys?.userSettingsLabel(_platform) ?? '',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: IdeInputColors.foreground,
-                  fontSize: 13,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  keys?.userSettingsLabel(_platform) ?? '',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: IdeInputColors.foreground,
+                    fontSize: 13,
+                  ),
                 ),
               ),
             ),

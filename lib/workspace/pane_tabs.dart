@@ -8,6 +8,8 @@ import '../ide/ide_hover.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'thread_status_mark.dart';
 import 'workspace.dart';
@@ -86,7 +88,8 @@ class _PaneTab extends StatelessWidget {
             ThreadStatus.unread => ThreadStatusMark(status),
             _ => null,
           };
-          return Listener(
+          final style = ThemeSurfaceStyle.current;
+          final tabBox = Listener(
             onPointerDown: (event) {
               if (event.buttons & kMiddleMouseButton != 0) onClose();
             },
@@ -98,14 +101,16 @@ class _PaneTab extends StatelessWidget {
                 height: 22,
                 constraints: const BoxConstraints(maxWidth: 220),
                 padding: const EdgeInsets.only(left: 7, right: 3),
-                decoration: BoxDecoration(
-                  color: active
-                      ? colors['list.inactiveSelectionBackground']
-                      : hovered
-                      ? colors['toolbar.hoverBackground']
-                      : null,
-                  borderRadius: BorderRadius.circular(5),
-                ),
+                decoration: style != null
+                    ? null
+                    : BoxDecoration(
+                        color: active
+                            ? colors['list.inactiveSelectionBackground']
+                            : hovered
+                            ? colors['toolbar.hoverBackground']
+                            : null,
+                        borderRadius: BorderRadius.circular(5),
+                      ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -151,6 +156,12 @@ class _PaneTab extends StatelessWidget {
                 ),
               ),
             ),
+          );
+          return OpticalControlSurface.tab(
+            borderRadius: BorderRadius.circular(5),
+            hovered: hovered,
+            selected: active,
+            child: tabBox,
           );
         },
       ),

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../theme/app_theme.dart';
+import '../theme/theme_surface_style.dart';
 
 /// One of [count] steps along a track: a click picks the nearest, a drag
 /// the one under the pointer as it goes (unless [tapOnly]), the arrow keys
@@ -139,6 +140,7 @@ class _IdeStepSliderState extends State<IdeStepSlider> {
                 inactive: AppColors.textFaint.withValues(alpha: 0.35),
                 inactiveTick: AppColors.textMuted,
                 halo: _pressed || _hovered || _focused,
+                style: ThemeSurfaceStyle.current,
               ),
             ),
           ),
@@ -156,6 +158,7 @@ class _StepSliderPainter extends CustomPainter {
     required this.inactive,
     required this.inactiveTick,
     required this.halo,
+    this.style,
   });
 
   final int step;
@@ -164,6 +167,7 @@ class _StepSliderPainter extends CustomPainter {
   final Color inactive;
   final Color inactiveTick;
   final bool halo;
+  final ThemeSurfaceStyle? style;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -173,6 +177,7 @@ class _StepSliderPainter extends CustomPainter {
     final thumbX = inset + track * step / (count - 1);
     const half = IdeStepSlider._trackHeight / 2;
     const activeHalf = half + IdeStepSlider._activeExtra / 2;
+    final optical = style;
 
     canvas.drawRRect(
       RRect.fromLTRBR(
@@ -182,17 +187,25 @@ class _StepSliderPainter extends CustomPainter {
         y + half,
         const Radius.circular(half),
       ),
-      Paint()..color = inactive,
+      Paint()..color = optical != null ? const Color(0x22FFFFFF) : inactive,
     );
+    final activeRect = Rect.fromLTRB(
+      inset - IdeStepSlider._activeExtra / 2,
+      y - activeHalf,
+      thumbX,
+      y + activeHalf,
+    );
+    final activePaint = Paint();
+    if (optical != null && activeRect.width > 0) {
+      activePaint.shader = LinearGradient(
+        colors: [optical.sendButtonBottom, optical.specularMidColor],
+      ).createShader(activeRect);
+    } else {
+      activePaint.color = accent;
+    }
     canvas.drawRRect(
-      RRect.fromLTRBR(
-        inset - IdeStepSlider._activeExtra / 2,
-        y - activeHalf,
-        thumbX,
-        y + activeHalf,
-        const Radius.circular(activeHalf),
-      ),
-      Paint()..color = accent,
+      RRect.fromRectAndRadius(activeRect, const Radius.circular(activeHalf)),
+      activePaint,
     );
     for (var i = 0; i < count; i++) {
       final x = inset + track * i / (count - 1);
@@ -206,10 +219,21 @@ class _StepSliderPainter extends CustomPainter {
       );
     }
     if (halo) {
+      final haloColor = optical?.specularMidColor ?? accent;
       canvas.drawCircle(
         Offset(thumbX, y),
         IdeStepSlider._halo,
-        Paint()..color = accent.withValues(alpha: 0.12),
+        Paint()
+          ..color = haloColor.withValues(alpha: optical != null ? 0.18 : 0.12),
+      );
+    }
+    if (optical != null) {
+      canvas.drawCircle(
+        Offset(thumbX, y),
+        IdeStepSlider._thumb + 1.5,
+        Paint()
+          ..color = optical.specularMidColor.withValues(alpha: 0.35)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3.0),
       );
     }
     // Its edge, as Material's thumb's shadow draws it.
@@ -223,7 +247,7 @@ class _StepSliderPainter extends CustomPainter {
     canvas.drawCircle(
       Offset(thumbX, y),
       IdeStepSlider._thumb,
-      Paint()..color = Colors.white,
+      Paint()..color = optical != null ? const Color(0xFFF4F6FA) : Colors.white,
     );
   }
 
@@ -234,5 +258,6 @@ class _StepSliderPainter extends CustomPainter {
       old.accent != accent ||
       old.inactive != inactive ||
       old.inactiveTick != inactiveTick ||
-      old.halo != halo;
+      old.halo != halo ||
+      old.style != style;
 }

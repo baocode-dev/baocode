@@ -127,6 +127,7 @@ import 'theme/code_font.dart';
 import 'theme/codicons.dart';
 import 'icons/project_icon_view.dart';
 import 'theme/app_theme.dart';
+import 'theme/theme_optical_widgets.dart';
 import 'theme/workbench_theme.dart' show WorkbenchThemeService, themeColors;
 import 'tips/feature_tip.dart';
 import 'tips/feature_tips_controller.dart';
@@ -3399,9 +3400,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         children: [
           if (!WindowControls.drawsHeader) _buildMacChatTitleBar(),
           Expanded(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [row, if (_dragging) _resizeCursorLayer],
+            child: OpticalAmbientBackdrop(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [row, if (_dragging) _resizeCursorLayer],
+              ),
             ),
           ),
         ],
@@ -3443,7 +3446,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       fit: StackFit.expand,
       children: [
         Positioned.fill(
-          child: _islandsInset(body ?? _buildPanes(showToggle: true)),
+          child: OpticalAmbientBackdrop(
+            child: _islandsInset(body ?? _buildPanes(showToggle: true)),
+          ),
         ),
         // Scrim: a click outside closes the drawer.
         Positioned.fill(

@@ -93,6 +93,48 @@ class StashController extends ChangeNotifier {
     );
   }
 
+  static const panelListWidthKey = 'stash.panelListWidth';
+
+  /// The width of the floating panel's list of all stashes, as last dragged;
+  /// null for the panel's default.
+  double? get panelListWidth => _panelListWidthSet
+      ? _panelListWidth
+      : storage?.get<num>(panelListWidthKey)?.toDouble();
+  bool _panelListWidthSet = false;
+  double? _panelListWidth;
+
+  set panelListWidth(double? width) {
+    _panelListWidthSet = true;
+    _panelListWidth = width;
+    unawaited(
+      storage
+          ?.set(panelListWidthKey, width)
+          .catchError((Object error) => debugPrint('$error')),
+    );
+  }
+
+  static const panelGroupingKey = 'stash.panelGrouping';
+
+  /// How the floating panel's sidebar groups stashes; defaults to [StashPanelGrouping.date].
+  StashPanelGrouping get panelGrouping =>
+      _panelGrouping ??
+      StashPanelGrouping.values.asNameMap()[storage?.get<String>(
+        panelGroupingKey,
+      )] ??
+      StashPanelGrouping.date;
+  StashPanelGrouping? _panelGrouping;
+
+  set panelGrouping(StashPanelGrouping grouping) {
+    if (panelGrouping == grouping) return;
+    _panelGrouping = grouping;
+    unawaited(
+      storage
+          ?.set(panelGroupingKey, grouping.name)
+          .catchError((Object error) => debugPrint('$error')),
+    );
+    notifyListeners();
+  }
+
   static const filtersKey = 'stash.filters';
 
   /// The Stash page's filters, as last picked (its time, projects and

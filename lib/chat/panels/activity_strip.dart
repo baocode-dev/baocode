@@ -11,6 +11,8 @@ import '../../kernel/kernel_types.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../workspace/islands.dart';
 import '../chat_models.dart';
@@ -302,14 +304,17 @@ class _ActivityStripState extends State<ActivityStrip> {
           curve: Curves.easeOutCubic,
           builder: (context, radius, content) {
             final borderRadius = BorderRadius.circular(radius);
-            return Container(
+            return OpticalHoverRim.card(
+              borderRadius: borderRadius,
               margin: const EdgeInsets.symmetric(horizontal: 10),
-              decoration: BoxDecoration(
+              showInnerTopHighlight: true,
+              clipBehavior: Clip.antiAlias,
+              fallbackDecoration: BoxDecoration(
                 color: AppColors.bubbleFill,
                 borderRadius: borderRadius,
                 border: Border.all(color: AppColors.bubbleBorder()),
               ),
-              child: ClipRRect(borderRadius: borderRadius, child: content),
+              child: content!,
             );
           },
           child: _StripShape(
@@ -457,25 +462,32 @@ class _StripRow extends StatelessWidget {
     final pill = _StripShape.isPill(context);
     final row = HoverBuilder(
       cursor: onTap == null ? MouseCursor.defer : SystemMouseCursors.click,
-      builder: (context, hovered) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        onSecondaryTapUp: onContextMenu == null
-            ? null
-            : (details) => onContextMenu!(details.globalPosition),
-        child: Container(
-          height: height,
-          margin: const EdgeInsets.symmetric(horizontal: 3),
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          decoration: BoxDecoration(
-            color: hovered && onTap != null
-                ? AppColors.bubbleHover
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(pill ? DockRadius.pill - 3 : 9),
+      builder: (context, hovered) {
+        final rowRadius = BorderRadius.circular(pill ? DockRadius.pill - 3 : 9);
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          onSecondaryTapUp: onContextMenu == null
+              ? null
+              : (details) => onContextMenu!(details.globalPosition),
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: hovered && onTap != null,
+            enabled: onTap != null,
+            height: height,
+            margin: const EdgeInsets.symmetric(horizontal: 3),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            borderRadius: rowRadius,
+            fallbackDecoration: BoxDecoration(
+              color: hovered && onTap != null
+                  ? AppColors.bubbleHover
+                  : Colors.transparent,
+              borderRadius: rowRadius,
+            ),
+            child: Row(children: children),
           ),
-          child: Row(children: children),
-        ),
-      ),
+        );
+      },
     );
     return semanticLabel == null
         ? row
@@ -706,12 +718,28 @@ class _IconAction extends StatelessWidget {
       child: Semantics(
         button: true,
         label: tooltip,
-        child: GestureDetector(
-          onTap: onTap,
-          child: MouseRegion(
-            cursor: SystemMouseCursors.click,
-            child: Icon(icon, size: 14, color: AppColors.textFaint),
-          ),
+        child: HoverBuilder(
+          cursor: SystemMouseCursors.click,
+          builder: (context, hovered) {
+            final styled = ThemeSurfaceStyle.current != null;
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              child: OpticalControlSurface(
+                tier: OpticalControlTier.ghost,
+                hovered: hovered,
+                padding: styled ? const EdgeInsets.all(2) : null,
+                borderRadius: BorderRadius.circular(4),
+                child: Icon(
+                  icon,
+                  size: 14,
+                  color: styled && hovered
+                      ? AppColors.textPrimary
+                      : AppColors.textFaint,
+                ),
+              ),
+            );
+          },
         ),
       ),
     );

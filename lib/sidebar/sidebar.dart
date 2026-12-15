@@ -41,6 +41,8 @@ import '../remote/remote_status.dart' show sshErrorText;
 import '../remote/ssh_host.dart' show SshHost, SshHostState, SshHosts;
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/thickness_border.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../update/update_service.dart';
@@ -1507,14 +1509,20 @@ class _SidebarState extends State<Sidebar>
         ],
       ],
       builder: (context, menu) {
+        final style = ThemeSurfaceStyle.current;
         final trigger = HoverBuilder(
           cursor: SystemMouseCursors.click,
           builder: (context, hovered) => GestureDetector(
+            behavior: HitTestBehavior.opaque,
             onTap: menu.open,
-            child: Container(
+            child: OpticalControlSurface(
+              tier: OpticalControlTier.menuTrigger,
+              hovered: hovered,
+              selected: menu.isOpen,
               height: 20,
               padding: EdgeInsets.only(left: compact ? 4 : 6, right: 2),
-              decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(5),
+              fallbackDecoration: BoxDecoration(
                 color: hovered || menu.isOpen
                     ? AppColors.hover
                     : Colors.transparent,
@@ -1524,19 +1532,29 @@ class _SidebarState extends State<Sidebar>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (compact)
-                    Icon(_grouping.icon, size: 13, color: AppColors.textMuted)
+                    Icon(
+                      _grouping.icon,
+                      size: 13,
+                      color: style != null && (hovered || menu.isOpen)
+                          ? AppColors.textPrimary
+                          : AppColors.textMuted,
+                    )
                   else
                     Text(
                       label,
                       style: TextStyle(
-                        color: AppColors.textMuted,
+                        color: style != null && (hovered || menu.isOpen)
+                            ? AppColors.textPrimary
+                            : AppColors.textMuted,
                         fontSize: 11.5,
                       ),
                     ),
                   Icon(
                     Icons.keyboard_arrow_down_rounded,
                     size: 14,
-                    color: AppColors.textFaint,
+                    color: style != null && menu.isOpen
+                        ? AppColors.accent
+                        : AppColors.textFaint,
                   ),
                 ],
               ),
@@ -1649,11 +1667,16 @@ class _SidebarState extends State<Sidebar>
                 ].join('\n'),
               ),
               child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
                 onTap: menu.open,
-                child: Container(
+                child: OpticalControlSurface(
+                  tier: OpticalControlTier.menuTrigger,
+                  hovered: hovered,
+                  selected: menu.isOpen,
                   height: 20,
                   padding: const EdgeInsets.only(left: 4, right: 2),
-                  decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(5),
+                  fallbackDecoration: BoxDecoration(
                     color: hovered || menu.isOpen
                         ? AppColors.hover
                         : Colors.transparent,
@@ -1670,7 +1693,11 @@ class _SidebarState extends State<Sidebar>
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: AppColors.textMuted,
+                            color:
+                                ThemeSurfaceStyle.current != null &&
+                                    (hovered || menu.isOpen)
+                                ? AppColors.textPrimary
+                                : AppColors.textMuted,
                             fontSize: 11.5,
                             fontWeight: FontWeight.w500,
                           ),
@@ -1686,7 +1713,9 @@ class _SidebarState extends State<Sidebar>
                       Icon(
                         Icons.keyboard_arrow_down_rounded,
                         size: 14,
-                        color: AppColors.textFaint,
+                        color: ThemeSurfaceStyle.current != null && menu.isOpen
+                            ? AppColors.accent
+                            : AppColors.textFaint,
                       ),
                     ],
                   ),
@@ -1864,13 +1893,16 @@ class _SidebarState extends State<Sidebar>
             HoverBuilder(
               cursor: SystemMouseCursors.click,
               builder: (context, hovered) => GestureDetector(
+                behavior: HitTestBehavior.opaque,
                 onTap: () => open(host),
-                child: Container(
+                child: OpticalControlSurface(
+                  tier: OpticalControlTier.glass,
+                  hovered: hovered,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
                     vertical: 5,
                   ),
-                  decoration: BoxDecoration(
+                  fallbackDecoration: BoxDecoration(
                     color: hovered ? AppColors.hover : Colors.transparent,
                     border: Border.all(color: AppColors.border),
                     borderRadius: BorderRadius.circular(6),
@@ -1881,7 +1913,9 @@ class _SidebarState extends State<Sidebar>
                       Icon(
                         Codicons.folderOpened,
                         size: 13,
-                        color: AppColors.textMuted,
+                        color: ThemeSurfaceStyle.current != null && hovered
+                            ? AppColors.textPrimary
+                            : AppColors.textMuted,
                       ),
                       const SizedBox(width: 6),
                       Flexible(
@@ -1892,7 +1926,9 @@ class _SidebarState extends State<Sidebar>
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            color: AppColors.textMuted,
+                            color: ThemeSurfaceStyle.current != null && hovered
+                                ? AppColors.textPrimary
+                                : AppColors.textMuted,
                             fontSize: 12,
                           ),
                         ),
@@ -3251,27 +3287,29 @@ class _SidebarState extends State<Sidebar>
   }
 
   Widget _buildArchivedLabel(int count, bool active) {
-    return Container(
+    final fg = ThemeSurfaceStyle.current != null && active
+        ? AppColors.textPrimary
+        : AppColors.textMuted;
+    return OpticalControlSurface(
+      tier: OpticalControlTier.row,
+      hovered: active,
       height: _footerRowHeight,
       padding: const EdgeInsets.symmetric(horizontal: 8),
-      decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(5),
+      fallbackDecoration: BoxDecoration(
         color: active ? AppColors.hover : Colors.transparent,
         borderRadius: BorderRadius.circular(5),
       ),
       child: Row(
         children: [
-          Icon(
-            Icons.inventory_2_outlined,
-            size: 13,
-            color: AppColors.textMuted,
-          ),
+          Icon(Icons.inventory_2_outlined, size: 13, color: fg),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
               _showArchived
                   ? context.l10n.sidebarHideArchived
                   : context.l10n.sidebarArchivedCount(count),
-              style: TextStyle(color: AppColors.textMuted, fontSize: 12),
+              style: TextStyle(color: fg, fontSize: 12),
             ),
           ),
         ],
@@ -3337,6 +3375,16 @@ class _NewAgentButton extends StatefulWidget {
 
   final VoidCallback onTap;
 
+  static const _hoverShadows = [
+    BoxShadow(color: Color(0x7A000000), blurRadius: 5, offset: Offset(0, 2)),
+    BoxShadow(
+      color: Color(0x73000000),
+      blurRadius: 14,
+      spreadRadius: -4,
+      offset: Offset(0, 6),
+    ),
+  ];
+
   @override
   State<_NewAgentButton> createState() => _NewAgentButtonState();
 }
@@ -3360,6 +3408,8 @@ class _NewAgentButtonState extends State<_NewAgentButton> {
       isDark: isDark,
       hovered: true,
     );
+    final style = ThemeSurfaceStyle.current;
+    final hc = themeColors.highContrast;
 
     const radius = Islands.controlRadius;
     return IdeHover(
@@ -3373,7 +3423,25 @@ class _NewAgentButtonState extends State<_NewAgentButton> {
         cursor: SystemMouseCursors.click,
         builder: (context, hovered) {
           final surface = hovered ? hoverCard : baseCard;
+          final content = Row(
+            children: [
+              SvgPicture.string(
+                _newChatIconSvg,
+                width: 16,
+                height: 16,
+                colorFilter: ColorFilter.mode(foreground, BlendMode.srcIn),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  context.l10n.sidebarNewAgent,
+                  style: TextStyle(color: foreground, fontSize: 12.5),
+                ),
+              ),
+            ],
+          );
           return GestureDetector(
+            behavior: HitTestBehavior.opaque,
             onTap: widget.onTap,
             onTapDown: (_) => setState(() => _pressed = true),
             onTapUp: (_) => setState(() => _pressed = false),
@@ -3381,31 +3449,46 @@ class _NewAgentButtonState extends State<_NewAgentButton> {
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 120),
               transform: Matrix4.translationValues(0, _pressed ? 0.5 : 0, 0),
-              height: 30,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              decoration: ThicknessBorderDecoration.fromSurface(
-                color: surface,
-                borderRadius: radius,
-                isDark: isDark,
-                emphasized: hovered,
-              ),
-              child: Row(
-                children: [
-                  SvgPicture.string(
-                    _newChatIconSvg,
-                    width: 16,
-                    height: 16,
-                    colorFilter: ColorFilter.mode(foreground, BlendMode.srcIn),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      context.l10n.sidebarNewAgent,
-                      style: TextStyle(color: foreground, fontSize: 12.5),
+              child: style != null
+                  ? OpticalHoverRim(
+                      scale: SpecularScale.compact,
+                      borderRadius: BorderRadius.circular(radius),
+                      enabled: !hc,
+                      showStaticRim: true,
+                      staticRimTopColor: const Color(0x1EFFFFFF),
+                      staticRimBottomColor: const Color(0x0BFFFFFF),
+                      showInnerTopHighlight: true,
+                      outsetShadows: hc
+                          ? null
+                          : (hovered
+                                ? _NewAgentButton._hoverShadows
+                                : style.elev1Shadows),
+                      height: 30,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      backgroundDuration: const Duration(milliseconds: 120),
+                      backgroundGradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: hovered
+                            ? [
+                                style.glassButtonHoverTop,
+                                style.glassButtonHoverBottom,
+                              ]
+                            : [style.glassButtonTop, style.glassButtonBottom],
+                      ),
+                      child: content,
+                    )
+                  : Container(
+                      height: 30,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      decoration: ThicknessBorderDecoration.fromSurface(
+                        color: surface,
+                        borderRadius: radius,
+                        isDark: isDark,
+                        emphasized: hovered,
+                      ),
+                      child: content,
                     ),
-                  ),
-                ],
-              ),
             ),
           );
         },
@@ -3620,11 +3703,15 @@ class _GroupHeader extends StatelessWidget {
           onSecondaryTapUp: menu == null
               ? null
               : (details) => menu.open(details.globalPosition),
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: (active || dragged || located) && project != null,
+            selected: (located || (menu?.isOpen ?? false)) && project != null,
+            enabled: project != null,
             height: 26,
             margin: const EdgeInsets.only(top: 6),
             padding: EdgeInsets.only(left: light ? 6 : 4, right: 2),
-            decoration: BoxDecoration(
+            fallbackDecoration: BoxDecoration(
               color: (active || dragged || located) && project != null
                   ? AppColors.hover
                   : Colors.transparent,
@@ -4203,9 +4290,15 @@ class _MoreRow extends StatelessWidget {
     builder: (context, hovered) => GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Container(
+      child: OpticalControlSurface(
+        tier: OpticalControlTier.ghost,
+        scale: SpecularScale.compact,
+        hovered: hovered,
         height: 24,
-        padding: const EdgeInsets.only(left: 28),
+        padding: EdgeInsets.only(
+          left: 28,
+          right: ThemeSurfaceStyle.current != null ? 8 : 0,
+        ),
         alignment: Alignment.centerLeft,
         child: Text(
           label,
@@ -4738,7 +4831,16 @@ class _ThreadRow extends StatelessWidget {
                 textAlign: TextAlign.right,
                 maxLines: 1,
                 // A step under the title's, selected or not.
-                style: TextStyle(color: AppColors.textFaint, fontSize: 11),
+                style: TextStyle(
+                  color: selected
+                      ? ThemeSurfaceStyle.current?.selectedTimeColor ??
+                            AppColors.textFaint
+                      : AppColors.textFaint,
+                  fontSize: 11,
+                  fontWeight: selected && ThemeSurfaceStyle.current != null
+                      ? FontWeight.w500
+                      : null,
+                ),
               ),
             ),
           ),
@@ -5073,11 +5175,14 @@ class SidebarIconButton extends StatelessWidget {
           builder: (context, hovered) => GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: onTap,
-            child: Container(
+            child: OpticalControlSurface(
+              tier: OpticalControlTier.ghost,
+              hovered: hovered,
               width: size,
               height: size,
               alignment: Alignment.center,
-              decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(5),
+              fallbackDecoration: BoxDecoration(
                 color: hovered
                     ? themeColors['toolbar.hoverBackground']
                     : Colors.transparent,
@@ -5087,7 +5192,12 @@ class SidebarIconButton extends StatelessWidget {
                 icon,
                 size: iconSize ?? size * 0.65,
                 color:
-                    color ?? (hovered ? AppColors.text : AppColors.textMuted),
+                    color ??
+                    (hovered
+                        ? (ThemeSurfaceStyle.current != null
+                              ? AppColors.textPrimary
+                              : AppColors.text)
+                        : AppColors.textMuted),
               )) {
                 final icon when spinning => IdeSpinning(icon),
                 final icon => icon,
@@ -5130,12 +5240,16 @@ class _UpdateButton extends StatelessWidget {
         child: HoverBuilder(
           cursor: SystemMouseCursors.click,
           builder: (context, hovered) => GestureDetector(
+            behavior: HitTestBehavior.opaque,
             onTap: onTap,
-            child: Container(
+            child: OpticalControlSurface(
+              tier: OpticalControlTier.primary,
+              hovered: hovered,
               height: 22,
               padding: const EdgeInsets.symmetric(horizontal: 10),
               alignment: Alignment.center,
-              decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(11),
+              fallbackDecoration: BoxDecoration(
                 color: hovered
                     ? IdeButtonColors.hoverBackground
                     : IdeButtonColors.background,
@@ -5212,15 +5326,21 @@ class _DialogButton extends StatelessWidget {
   Widget build(BuildContext context) {
     // The dialog's buttons: the action primary, as upstream's.
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
     return HoverBuilder(
       cursor: SystemMouseCursors.click,
       builder: (context, hovered) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: Container(
+        child: OpticalControlSurface(
+          tier: destructive
+              ? OpticalControlTier.destructive
+              : OpticalControlTier.glass,
+          hovered: hovered,
           height: 28,
           padding: const EdgeInsets.symmetric(horizontal: 12),
           alignment: Alignment.center,
-          decoration: BoxDecoration(
+          fallbackDecoration: BoxDecoration(
             color:
                 colors[switch ((destructive, hovered)) {
                   (true, true) => 'button.hoverBackground',
@@ -5239,11 +5359,17 @@ class _DialogButton extends StatelessWidget {
           child: Text(
             label,
             style: TextStyle(
-              color:
-                  colors[destructive
-                      ? 'button.foreground'
-                      : 'button.secondaryForeground'],
+              color: style != null
+                  ? (destructive
+                        ? const Color(0xFFFFFFFF)
+                        : hovered
+                        ? AppColors.textPrimary
+                        : colors['button.secondaryForeground'])
+                  : colors[destructive
+                        ? 'button.foreground'
+                        : 'button.secondaryForeground'],
               fontSize: 12.5,
+              fontWeight: style != null && destructive ? FontWeight.w500 : null,
             ),
           ),
         ),
@@ -5274,12 +5400,16 @@ class _HeaderIcon extends StatelessWidget {
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
         builder: (context, hovered) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.ghost,
+            hovered: hovered,
             width: 24,
             height: 24,
             alignment: Alignment.center,
-            decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(5),
+            fallbackDecoration: BoxDecoration(
               color: hovered
                   ? themeColors['toolbar.hoverBackground']
                   : Colors.transparent,

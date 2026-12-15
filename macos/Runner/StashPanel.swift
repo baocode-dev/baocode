@@ -61,14 +61,14 @@ final class StashPanel: NSPanel, FlutterHostWindow {
     isExcludedFromWindowsMenu = true
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
     animationBehavior = .utilityWindow
-    isOpaque = false
-    backgroundColor = .clear
     hasShadow = true
-    appearance = NSAppearance(named: BaoWindow.keptDarkAppearance ? .darkAqua : .aqua)
     flutter.backgroundColor = .clear
-    // The main window's material under it, as the conversation has it
-    // there (AppColors.conversationSurface tints it).
+    // The main window's material under it, blurred or opaque as Settings ->
+    // Appearance says, so its system rim and shadow match BaoWindow in both
+    // light and dark themes.
     contentViewController = StashContent(flutter: flutter, size: Self.defaultSize)
+    setBlurred(BaoWindow.keptWindowBlur)
+    applyAppearance(dark: BaoWindow.keptDarkAppearance)
     setContentSize(Self.defaultSize)
     contentMinSize = Self.minimumSize
 
@@ -118,18 +118,49 @@ final class StashPanel: NSPanel, FlutterHostWindow {
       }
     }
     syncScale()
-    // Light or dark as the color theme is now, as the app's windows are.
-    appearance = NSAppearance(named: BaoWindow.keptDarkAppearance ? .darkAqua : .aqua)
+    // Light or dark, blurred or opaque as the color theme and settings are
+    // now, matching the app's main windows.
+    setBlurred(BaoWindow.keptWindowBlur)
+    applyAppearance(dark: BaoWindow.keptDarkAppearance)
     makeKeyAndOrderFront(nil)
     orderFrontRegardless()
+    invalidateShadow()
   }
 
-  /// ⌘W, ⌘S and ⌘N are the panel's (close, save, a new stash), ahead of
-  /// the app's menu, whose commands go to its windows.
+  /// Applies the color theme's light or dark appearance to the panel, its
+  /// content view, and its Window Server rim/shadow.
+  func applyAppearance(dark: Bool) {
+    let next = NSAppearance(named: dark ? .darkAqua : .aqua)
+    appearance = next
+    contentView?.appearance = next
+    if isOpaque {
+      backgroundColor = .windowBackgroundColor
+    }
+    invalidateShadow()
+    displayIfNeeded()
+  }
+
+  /// Matches [BaoWindow.setBlurred]: opaque with `.windowBackgroundColor`
+  /// when system blur is off so AppKit draws a standard themed window edge,
+  /// or transparent over behind-window material when blur is on.
+  func setBlurred(_ blurred: Bool) {
+    (contentViewController as? StashContent)?.blurred = blurred
+    isOpaque = !blurred
+    backgroundColor = blurred ? .clear : .windowBackgroundColor
+    invalidateShadow()
+  }
+
+  /// ⌘W, ⌘S, ⌘N and ⌘P are the panel's (close, save, new stash, search),
+  /// ahead of the app's menu, whose commands go to its windows.
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
     let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
     if flags == .command, let key = event.charactersIgnoringModifiers?.lowercased() {
-      let commands = ["w": "baocode.stash.close", "s": "baocode.stash.save", "n": "baocode.stash.new"]
+      let commands = [
+        "w": "baocode.stash.close",
+        "s": "baocode.stash.save",
+        "n": "baocode.stash.new",
+        "p": "baocode.stash.search",
+      ]
       if let command = commands[key] {
         menuCommand(command)
         return true
@@ -277,6 +308,17 @@ final class StashPanel: NSPanel, FlutterHostWindow {
 private final class StashContent: NSViewController {
   private let flutter: FlutterViewController
   private let size: NSSize
+  private var material: NSVisualEffectView?
+
+  var blurred = false {
+    didSet { apply() }
+  }
+
+  private func apply() {
+    guard let material else { return }
+    material.blendingMode = blurred ? .behindWindow : .withinWindow
+    material.state = blurred ? .active : .inactive
+  }
 
   init(flutter: FlutterViewController, size: NSSize) {
     self.flutter = flutter
@@ -291,8 +333,8 @@ private final class StashContent: NSViewController {
   override func loadView() {
     let material = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
     material.material = .sidebar
-    material.blendingMode = .behindWindow
-    material.state = .active
+    self.material = material
+    apply()
     // The window's own corners and edge, as the main window's: the
     // system's, which clips the content to them.
     addChild(flutter)

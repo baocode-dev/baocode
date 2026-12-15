@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../chat/widgets/hover_builder.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import 'ide_hover.dart';
 
 /// The way back out of a page: "← Back" atop the settings' sidebar,
@@ -53,6 +55,7 @@ class IdeBackButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (_compact) return _Compact(this);
+    final optical = ThemeSurfaceStyle.current != null;
     return Semantics(
       button: true,
       label: label,
@@ -62,10 +65,12 @@ class IdeBackButton extends StatelessWidget {
         builder: (context, hovered) => GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: Container(
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            hovered: hovered,
             height: 30,
             padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: BoxDecoration(
+            fallbackDecoration: BoxDecoration(
               color: hovered ? AppColors.hover : null,
               borderRadius: BorderRadius.circular(6),
             ),
@@ -75,7 +80,9 @@ class IdeBackButton extends StatelessWidget {
                 Icon(
                   Codicons.arrowLeft,
                   size: _iconSize,
-                  color: AppColors.textMuted,
+                  color: optical && hovered
+                      ? AppColors.textPrimary
+                      : AppColors.textMuted,
                 ),
                 const SizedBox(width: 8),
                 Flexible(
@@ -84,7 +91,12 @@ class IdeBackButton extends StatelessWidget {
                     label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: AppColors.textMuted, fontSize: 13),
+                    style: TextStyle(
+                      color: optical && hovered
+                          ? AppColors.textPrimary
+                          : AppColors.textMuted,
+                      fontSize: 13,
+                    ),
                   ),
                 ),
               ],
@@ -110,9 +122,18 @@ class _CompactState extends State<_Compact> {
   bool _focused = false;
 
   @override
+  void deactivate() {
+    _hovered = false;
+    _focused = false;
+    super.deactivate();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final button = widget.button;
-    return IdeHover(
+    final style = ThemeSurfaceStyle.current;
+    final lit = _hovered || _focused;
+    final pill = IdeHover(
       message: button.hover ?? button.label,
       child: Semantics(
         button: true,
@@ -135,17 +156,21 @@ class _CompactState extends State<_Compact> {
               height: 26,
               // The arrow where it sat alone in a 26 wide square.
               padding: const EdgeInsets.only(left: 5.5, right: 8),
-              decoration: BoxDecoration(
-                color: _hovered || _focused ? AppColors.hover : null,
-                borderRadius: BorderRadius.circular(6),
-              ),
+              decoration: style != null
+                  ? null
+                  : BoxDecoration(
+                      color: lit ? AppColors.hover : null,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
                     Codicons.arrowLeft,
                     size: IdeBackButton._iconSize,
-                    color: AppColors.textMuted,
+                    color: style != null && lit
+                        ? AppColors.textPrimary
+                        : AppColors.textMuted,
                   ),
                   const SizedBox(width: 5),
                   Flexible(
@@ -154,8 +179,10 @@ class _CompactState extends State<_Compact> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: _hovered || _focused
-                            ? AppColors.text
+                        color: lit
+                            ? (style != null
+                                  ? AppColors.textPrimary
+                                  : AppColors.text)
                             : AppColors.textMuted,
                         fontSize: 12.5,
                       ),
@@ -167,6 +194,24 @@ class _CompactState extends State<_Compact> {
           ),
         ),
       ),
+    );
+    if (style == null) return pill;
+    return OpticalHoverRim(
+      scale: SpecularScale.compact,
+      borderRadius: BorderRadius.circular(6),
+      selected: _focused,
+      showStaticRim: _focused,
+      staticRimTopColor: style.focusedRingTopColor,
+      staticRimBottomColor: style.focusedRingBottomColor,
+      showInnerTopHighlight: lit,
+      backgroundGradient: lit
+          ? LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [style.rowHoverTop, style.rowHoverBottom],
+            )
+          : null,
+      child: pill,
     );
   }
 }
