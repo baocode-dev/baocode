@@ -869,6 +869,10 @@ void main() {
     );
     expect(find.text('x.pdf'), findsOneWidget);
     expect(find.byType(Image), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('stash-attachments-scrollbar')),
+      findsOneWidget,
+    );
 
     // Another put in: shown at once; all gone, nothing shows.
     controller.replace(0, 0, '![](1/b.png)');

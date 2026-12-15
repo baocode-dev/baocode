@@ -61,6 +61,7 @@ class StashNoteEditorState extends State<StashNoteEditor> {
 
   /// The text's as last seen: a change of only the selection is none.
   int _version = 0;
+  bool _hasAttachments = false;
 
   /// The stash, once it is one.
   int? _id;
@@ -121,6 +122,7 @@ class StashNoteEditorState extends State<StashNoteEditor> {
     _saved = body;
     _controller = StashEditor.controllerFor(body);
     _version = _controller.textVersion;
+    _hasAttachments = widget.attachments && StashAttachment.of(body).isNotEmpty;
     _controller.addListener(_changed);
   }
 
@@ -130,6 +132,12 @@ class StashNoteEditorState extends State<StashNoteEditor> {
   void _changed() {
     if (_controller.textVersion == _version) return;
     _version = _controller.textVersion;
+    if (widget.attachments) {
+      final hasAttachments = StashAttachment.of(markdown).isNotEmpty;
+      if (hasAttachments != _hasAttachments && mounted) {
+        setState(() => _hasAttachments = hasAttachments);
+      }
+    }
     _debounce?.cancel();
     _debounce = Timer(
       const Duration(milliseconds: 400),
@@ -185,6 +193,12 @@ class StashNoteEditorState extends State<StashNoteEditor> {
     _controller.text = note.body;
     // Read, not typed: nothing to write back.
     _version = _controller.textVersion;
+    if (widget.attachments) {
+      final hasAttachments = StashAttachment.of(note.body).isNotEmpty;
+      if (hasAttachments != _hasAttachments) {
+        setState(() => _hasAttachments = hasAttachments);
+      }
+    }
     _controller.selection = TextSelection.collapsed(
       offset: selection.baseOffset.clamp(0, _controller.length),
     );
@@ -196,6 +210,9 @@ class StashNoteEditorState extends State<StashNoteEditor> {
 
   @override
   Widget build(BuildContext context) {
+    final editorPadding = _hasAttachments
+        ? widget.padding.copyWith(top: 4)
+        : widget.padding;
     final editor = StashEditor(
       key: _editorKey,
       controller: _controller,
@@ -203,7 +220,7 @@ class StashNoteEditorState extends State<StashNoteEditor> {
       ensureNote: _ensure,
       autofocus: widget.autofocus,
       placeholder: widget.placeholder,
-      padding: widget.padding,
+      padding: editorPadding,
       focusNode: widget.focusNode,
       refs: widget.refs,
       scrollController: widget.scrollController,
@@ -219,9 +236,9 @@ class StashNoteEditorState extends State<StashNoteEditor> {
           store: widget.store,
           padding: EdgeInsets.fromLTRB(
             widget.padding.left,
-            4,
+            widget.padding.top,
             widget.padding.right,
-            8,
+            14,
           ),
         ),
         Expanded(child: editor),

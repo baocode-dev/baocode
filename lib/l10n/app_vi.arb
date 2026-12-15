@@ -2825,6 +2825,7 @@
   "stashFilter": "Lọc",
   "stashSort": "Loại",
   "stashSortManual": "Tùy chỉnh (kéo để đặt hàng)",
+  "stashGroupingDefault": "Mặc định",
   "stashSortUpdated": "Chỉnh sửa lần cuối",
   "stashSortCreated": "Được tạo lần cuối",
   "stashSortNumber": "Con số",

@@ -10085,6 +10085,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get stashSortManual => '自定义（拖动排序）';
 
   @override
+  String get stashGroupingDefault => '默认';
+
+  @override
   String get stashSortUpdated => '最近编辑';
 
   @override

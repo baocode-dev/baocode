@@ -115,13 +115,14 @@ class StashController extends ChangeNotifier {
 
   static const panelGroupingKey = 'stash.panelGrouping';
 
-  /// How the floating panel's sidebar groups stashes; defaults to [StashPanelGrouping.date].
+  /// How the floating panel's sidebar groups stashes; defaults to
+  /// [StashPanelGrouping.manual] (flat default list with drag ordering).
   StashPanelGrouping get panelGrouping =>
       _panelGrouping ??
       StashPanelGrouping.values.asNameMap()[storage?.get<String>(
         panelGroupingKey,
       )] ??
-      StashPanelGrouping.date;
+      StashPanelGrouping.manual;
   StashPanelGrouping? _panelGrouping;
 
   set panelGrouping(StashPanelGrouping grouping) {

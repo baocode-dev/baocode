@@ -268,11 +268,8 @@ void main() {
     await tester.pumpAndSettle();
     final l10n = englishLocalizations;
     final header = find.byKey(const ValueKey('stash-window-header'));
-    final noteBar = find.byKey(const ValueKey('stash-note-bar'));
     Finder inHeader(Finder finder) =>
         find.descendant(of: header, matching: finder);
-    Finder inNoteBar(Finder finder) =>
-        find.descendant(of: noteBar, matching: finder);
     final close = find
         .ancestor(
           of: inHeader(find.byIcon(Codicons.close)),
@@ -280,8 +277,8 @@ void main() {
         )
         .first;
 
-    // Narrow panel: window pin + close stay in the header, and note-bar pills
-    // collapse to their icons inside the island card.
+    // Narrow panel: pin + close stay in the header while note pills collapse
+    // to their icons.
     tester.view.physicalSize = const Size(380, 600);
     await tester.pumpAndSettle();
     expect(tester.getRect(close).right, lessThanOrEqualTo(380 - 8));
@@ -289,43 +286,48 @@ void main() {
       tester.getRect(find.byType(PinWindowButton)).right,
       lessThan(tester.getRect(close).left),
     );
-    expect(inNoteBar(find.text(l10n.stashExpand)), findsNothing);
-    expect(inNoteBar(find.byIcon(Codicons.sparkle)), findsOneWidget);
-    expect(inNoteBar(find.byType(BaoCodeLogo)), findsOneWidget);
+    expect(inHeader(find.text(l10n.stashExpand)), findsNothing);
+    expect(inHeader(find.byIcon(Codicons.sparkle)), findsOneWidget);
+    expect(inHeader(find.byType(BaoCodeLogo)), findsOneWidget);
 
-    // Wide with sidebar open: full-width header holds toggle + centered search
-    // + pin/close; sidebar owns New Stash + grouping; island owns note actions.
+    // Wide with sidebar open: sidebar owns collapse toggle + New Stash +
+    // search icon next to filter + grouping; right header holds note actions
+    // + pin/close.
     tester.view.physicalSize = const Size(1200, 600);
     await tester.pumpAndSettle();
     final toggle = find.byKey(const ValueKey('stash-sidebar-toggle'));
     expect(toggle, findsOneWidget);
     final openToggleLeft = tester.getTopLeft(toggle).dx;
-    expect(find.byKey(const ValueKey('stash-header-search')), findsOneWidget);
     expect(find.byKey(const ValueKey('stash-sidebar-new')), findsOneWidget);
+    expect(find.byKey(const ValueKey('stash-sidebar-search')), findsOneWidget);
+    expect(find.byKey(const ValueKey('stash-header-search')), findsNothing);
     expect(
       find.byKey(const ValueKey('stash-sidebar-grouping')),
       findsOneWidget,
     );
     expect(inHeader(find.text(l10n.stashNewButton)), findsNothing);
-    expect(inNoteBar(find.text(l10n.stashExpand)), findsOneWidget);
-    expect(inNoteBar(find.text(l10n.stashNoProject)), findsOneWidget);
-    expect(inNoteBar(find.text(l10n.stashImplementShort)), findsOneWidget);
+    expect(inHeader(find.text(l10n.stashExpand)), findsOneWidget);
+    expect(inHeader(find.text(l10n.stashNoProject)), findsOneWidget);
+    expect(inHeader(find.text(l10n.stashImplementShort)), findsOneWidget);
     expect(tester.getRect(close).right, 1200 - 8);
 
-    // Collapsing keeps the toggle at the exact same left coordinate and restores
-    // the header's New pill.
+    // Collapsing keeps the toggle at the exact same left coordinate and
+    // restores New + search icon in the header.
     await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(controller.showAll, isFalse);
     expect(find.byKey(const ValueKey('stash-sidebar-new')), findsNothing);
+    expect(find.byKey(const ValueKey('stash-sidebar-search')), findsNothing);
     expect(tester.getTopLeft(toggle).dx, closeTo(openToggleLeft, 0.5));
     expect(inHeader(find.text(l10n.stashNewButton)), findsOneWidget);
+    expect(find.byKey(const ValueKey('stash-header-search')), findsOneWidget);
 
     // Tapping again re-opens the sidebar.
     await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(controller.showAll, isTrue);
     expect(find.byKey(const ValueKey('stash-sidebar-new')), findsOneWidget);
+    expect(find.byKey(const ValueKey('stash-sidebar-search')), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 3));
     controller.dispose();
@@ -730,10 +732,29 @@ void main() {
     await tester.pumpAndSettle();
     final l10n = englishLocalizations;
 
-    // Default grouping is by date: Today group header shows and folds on tap.
+    final groupingTrigger = find.byKey(
+      const ValueKey('stash-sidebar-grouping'),
+    );
+
+    // Default grouping is the flat manual list labeled "Default".
+    expect(controller.panelGrouping, StashPanelGrouping.manual);
+    expect(
+      find.descendant(
+        of: groupingTrigger,
+        matching: find.text(l10n.stashGroupingDefault),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('alpha release checklist'), findsOneWidget);
+
+    // Switch grouping to Date: Today group header shows and folds on tap.
+    await tester.tap(groupingTrigger);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10n.sidebarGroupingDate));
+    await tester.pumpAndSettle();
+    expect(controller.panelGrouping, StashPanelGrouping.date);
     final todayGroup = find.byKey(const ValueKey('stash-group-date:today'));
     expect(todayGroup, findsOneWidget);
-    expect(find.text('alpha release checklist'), findsOneWidget);
     await tester.tap(todayGroup);
     await tester.pumpAndSettle();
     expect(find.text('alpha release checklist'), findsNothing);
@@ -742,9 +763,6 @@ void main() {
     expect(find.text('alpha release checklist'), findsOneWidget);
 
     // Switch grouping to Project via the sidebar grouping dropdown.
-    final groupingTrigger = find.byKey(
-      const ValueKey('stash-sidebar-grouping'),
-    );
     await tester.tap(groupingTrigger);
     await tester.pumpAndSettle();
     await tester.tap(find.text(l10n.sidebarGroupingProject));
@@ -771,9 +789,9 @@ void main() {
       findsOneWidget,
     );
 
-    // Clicking header search opens the Quick Open palette; typing filters and
-    // pressing Enter opens the matched note.
-    await tester.tap(find.byKey(const ValueKey('stash-header-search')));
+    // Clicking the sidebar search icon beside filter opens the Quick Open
+    // palette; typing filters and pressing Enter opens the matched note.
+    await tester.tap(find.byKey(const ValueKey('stash-sidebar-search')));
     await tester.pumpAndSettle();
     final paletteInput = find.byKey(
       const ValueKey('stash-search-palette-input'),

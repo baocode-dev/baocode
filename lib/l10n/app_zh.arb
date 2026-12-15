@@ -2866,6 +2866,7 @@
   "stashFilter": "过滤",
   "stashSort": "排序",
   "stashSortManual": "自定义（拖动排序）",
+  "stashGroupingDefault": "默认",
   "stashSortUpdated": "最近编辑",
   "stashSortCreated": "最近创建",
   "stashSortNumber": "编号",

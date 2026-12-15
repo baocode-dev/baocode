@@ -13,7 +13,6 @@ import '../chat/floating/floating_placement.dart';
 import '../chat/widgets/hover_builder.dart';
 import '../chat/widgets/scroll_edge_fade.dart';
 import '../icons/brand_logos.dart' show BaoCodeLogo;
-import '../ide/ide_command_center.dart';
 import '../ide/ide_commands.dart' show ideUsesMacKeys;
 import '../ide/ide_dialog.dart';
 import '../ide/ide_hover.dart';
@@ -99,6 +98,9 @@ class _StashPanelViewState extends State<StashPanelView> {
   static const _maxListWidth = 420.0;
   static const _minMainWidth = 300.0;
 
+  /// Matches the main chat window's sidebar slide duration (`workbench.dart`).
+  static const _sidebarDuration = Duration(milliseconds: 200);
+
   /// Sidebar width set by dragging; updating it rebuilds only the column
   /// widths so dragging matches the chat sidebar's feel.
   late final ValueNotifier<double> _listWidth = ValueNotifier(
@@ -106,6 +108,11 @@ class _StashPanelViewState extends State<StashPanelView> {
   );
   bool _dragging = false;
   ({double x, double width})? _dragOrigin;
+
+  /// Keeps the sidebar mounted while sliding shut so the closing animation
+  /// matches the chat sidebar, then unmounts it cleanly once width reaches 0.
+  bool _sidebarClosing = false;
+  bool _wasNarrow = false;
 
   /// While resizing, the pointer may be far from the border: keep the resize
   /// cursor everywhere and suppress hover flicker underneath.
@@ -242,6 +249,12 @@ class _StashPanelViewState extends State<StashPanelView> {
     });
   }
 
+  void _toggleSidebar() {
+    final next = !_controller.showAll;
+    setState(() => _sidebarClosing = !next);
+    _controller.showAll = next;
+  }
+
   void _close() => unawaited(_controller.hide());
 
   void _new() => unawaited(_controller.startNew());
@@ -358,12 +371,12 @@ class _StashPanelViewState extends State<StashPanelView> {
         }
       }),
       placeholder: l10n.stashPlaceholder,
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
     );
-    // Two-tier layout matching the main chat window: a full-width window
-    // header (sidebar toggle, centered Command Center search, pin + close)
-    // over the sidebar + island card, with note-level actions inside the
-    // island's own top row.
+    // Sidebar + right pane over one sidebarSurface backdrop: the sidebar
+    // slides in/out identically to the main chat window's sidebar, with the
+    // collapse toggle anchored at top-left and note actions + pin/close in
+    // the right top bar above the island.
     return IdeMotion(
       lively: true,
       child: Focus(
@@ -374,23 +387,21 @@ class _StashPanelViewState extends State<StashPanelView> {
           child: LayoutBuilder(
             builder: (context, constraints) {
               final narrow = constraints.maxWidth < _narrow;
+              if (narrow != _wasNarrow) {
+                _wasNarrow = narrow;
+                _sidebarClosing = false;
+              }
               final showAll = _controller.showAll;
               final showSidebar = showAll && !narrow;
-              final header = _WindowHeader(
-                viewId: widget.viewId,
-                showSidebar: showSidebar,
-                onToggleSidebar: narrow
-                    ? null
-                    : () => _controller.showAll = !showAll,
-                onNew: showSidebar ? null : _new,
-                onSearch: () => unawaited(_openSearch()),
-                pinned: _controller.pinned,
-                onPinned: (pinned) => _controller.pinned = pinned,
-                onClose: _close,
-              );
-              final island = Padding(
+              final keepSidebar = showSidebar || (_sidebarClosing && !narrow);
+              final slideDuration = _dragging
+                  ? Duration.zero
+                  : _sidebarDuration;
+              final island = AnimatedPadding(
+                duration: slideDuration,
+                curve: Curves.easeOutCubic,
                 // 1px top inset keeps ThicknessBorderDecoration's 0.5px outer
-                // top hairline clear of the header edge.
+                // top hairline clear of the top bar edge.
                 padding: EdgeInsets.fromLTRB(
                   showSidebar ? 0 : Islands.gap,
                   1,
@@ -412,32 +423,6 @@ class _StashPanelViewState extends State<StashPanelView> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          _NoteBar(
-                            note: note,
-                            headline: note == null
-                                ? ''
-                                : _controller.store.headline(note),
-                            projectLabel: _projectLabel(note),
-                            onProject: _pickProject,
-                            clarify: switch (note) {
-                              final note? when !note.isBlank =>
-                                (compact) => _ClarifyPill(
-                                  clarifying: _controller.clarifying(note.id),
-                                  failure: _controller.clarifyFailure(note.id),
-                                  onClarify: () => _clarify(note.id),
-                                  onCancel: () =>
-                                      _controller.cancelClarify(note.id),
-                                  compact: compact,
-                                ),
-                              _ => null,
-                            },
-                            implement: switch (note) {
-                              final note? when !note.isBlank => (
-                                anchor,
-                              ) => unawaited(_implement(note.id, anchor)),
-                              _ => null,
-                            },
-                          ),
                           Expanded(child: editor),
                           _Footer(
                             status: _saved ? l10n.stashSaved : null,
@@ -453,56 +438,138 @@ class _StashPanelViewState extends State<StashPanelView> {
                   ),
                 ),
               );
-              final Widget body;
-              if (!showSidebar) {
-                body = island;
-              } else {
-                // Built once across the widths a drag goes through (see
-                // [_listWidth]).
-                final sidebar = _AllStashes(
-                  controller: _controller,
-                  focusNode: _listFocus,
-                  onNew: _new,
-                  onPick: (id) => unawaited(_controller.edit(id)),
-                  onEdit: () => _editor.currentState?.focusEnd(),
-                  flush: _flush,
-                );
-                final row = ValueListenableBuilder<double>(
-                  valueListenable: _listWidth,
-                  builder: (context, _, _) {
-                    final width = _shownWidthFor(constraints.maxWidth);
-                    return Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        SizedBox(width: width, child: sidebar),
-                        Expanded(
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              island,
+              final main = Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _TopBar(
+                    viewId: widget.viewId,
+                    note: note,
+                    // Reserve space for the fixed top-left toggle when the
+                    // sidebar is collapsed in a wide panel.
+                    leadingReserve: !showSidebar && !narrow ? 28.0 : 0.0,
+                    slideDuration: slideDuration,
+                    onNew: showSidebar ? null : _new,
+                    onSearch: showSidebar
+                        ? null
+                        : () => unawaited(_openSearch()),
+                    onClose: _close,
+                    projectLabel: _projectLabel(note),
+                    onProject: _pickProject,
+                    headline: note == null
+                        ? ''
+                        : _controller.store.headline(note),
+                    pinned: _controller.pinned,
+                    onPinned: (pinned) => _controller.pinned = pinned,
+                    clarify: switch (note) {
+                      final note? when !note.isBlank =>
+                        (compact) => _ClarifyPill(
+                          clarifying: _controller.clarifying(note.id),
+                          failure: _controller.clarifyFailure(note.id),
+                          onClarify: () => _clarify(note.id),
+                          onCancel: () => _controller.cancelClarify(note.id),
+                          compact: compact,
+                        ),
+                      _ => null,
+                    },
+                    implement: switch (note) {
+                      final note? when !note.isBlank => (anchor) => unawaited(
+                        _implement(note.id, anchor),
+                      ),
+                      _ => null,
+                    },
+                  ),
+                  Expanded(child: island),
+                ],
+              );
+              // Built once across the widths a drag goes through (see
+              // [_listWidth]).
+              final sidebar = keepSidebar
+                  ? IgnorePointer(
+                      ignoring: !showSidebar,
+                      child: FocusScope(
+                        canRequestFocus: showSidebar,
+                        child: _AllStashes(
+                          viewId: widget.viewId,
+                          controller: _controller,
+                          focusNode: _listFocus,
+                          onNew: _new,
+                          onSearch: () => unawaited(_openSearch()),
+                          onPick: (id) => unawaited(_controller.edit(id)),
+                          onEdit: () => _editor.currentState?.focusEnd(),
+                          flush: _flush,
+                        ),
+                      ),
+                    )
+                  : null;
+              final row = ValueListenableBuilder<double>(
+                valueListenable: _listWidth,
+                builder: (context, _, _) {
+                  final width = _shownWidthFor(constraints.maxWidth);
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      AnimatedContainer(
+                        duration: slideDuration,
+                        curve: Curves.easeOutCubic,
+                        width: showSidebar ? width : 0,
+                        onEnd: () {
+                          if (!showSidebar && _sidebarClosing && mounted) {
+                            setState(() => _sidebarClosing = false);
+                          }
+                        },
+                        child: ClipRect(
+                          child: OverflowBox(
+                            // Its edge by the island seen first, as it slides
+                            // in, matching the chat sidebar.
+                            alignment: Alignment.centerRight,
+                            minWidth: width,
+                            maxWidth: width,
+                            child: sidebar ?? const SizedBox.shrink(),
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            main,
+                            if (showSidebar)
                               Positioned(
                                 left: 0,
                                 top: 0,
                                 bottom: 0,
                                 child: _buildResizeHandle(constraints.maxWidth),
                               ),
-                            ],
-                          ),
+                          ],
                         ),
-                      ],
-                    );
-                  },
-                );
-                body = Stack(
-                  fit: StackFit.expand,
-                  children: [row, if (_dragging) _resizeCursorLayer],
-                );
-              }
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+                      ),
+                    ],
+                  );
+                },
+              );
+              return Stack(
+                fit: StackFit.expand,
                 children: [
-                  header,
-                  Expanded(child: body),
+                  row,
+                  if (!narrow)
+                    Positioned(
+                      left: 8,
+                      top: (_barHeight - 22) / 2,
+                      child: SidebarIconButton(
+                        key: const ValueKey('stash-sidebar-toggle'),
+                        icon: showSidebar
+                            ? Codicons.layoutSidebarLeft
+                            : Codicons.layoutSidebarLeftOff,
+                        tooltip: showSidebar
+                            ? l10n.windowHideSidebar
+                            : l10n.windowShowSidebar,
+                        size: 22,
+                        iconSize: 16,
+                        color: IdeActionButton.foreground,
+                        onTap: _toggleSidebar,
+                      ),
+                    ),
+                  if (_dragging) _resizeCursorLayer,
                 ],
               );
             },
@@ -562,196 +629,42 @@ class _StashPanelViewState extends State<StashPanelView> {
   }
 }
 
-enum _HeaderSlot { leading, center, trailing }
-
-class _CenteredHeaderDelegate extends MultiChildLayoutDelegate {
-  _CenteredHeaderDelegate({required this.leftInset, required this.rightInset});
-
-  final double leftInset;
-  final double rightInset;
-
-  static const _gap = 8.0;
-
-  @override
-  void performLayout(Size size) {
-    var start = leftInset;
-    if (hasChild(_HeaderSlot.leading)) {
-      final leading = layoutChild(
-        _HeaderSlot.leading,
-        BoxConstraints.loose(size),
-      );
-      positionChild(
-        _HeaderSlot.leading,
-        Offset(leftInset, (size.height - leading.height) / 2),
-      );
-      start += leading.width + _gap;
-    }
-    var end = rightInset;
-    if (hasChild(_HeaderSlot.trailing)) {
-      final trailing = layoutChild(
-        _HeaderSlot.trailing,
-        BoxConstraints.loose(size),
-      );
-      positionChild(
-        _HeaderSlot.trailing,
-        Offset(
-          size.width - rightInset - trailing.width,
-          (size.height - trailing.height) / 2,
-        ),
-      );
-      end += trailing.width + _gap;
-    }
-    if (hasChild(_HeaderSlot.center)) {
-      final avail = math.max(0.0, size.width - start - end);
-      final center = layoutChild(
-        _HeaderSlot.center,
-        BoxConstraints(maxWidth: avail, maxHeight: size.height),
-      );
-      final maxLeft = math.max(start, size.width - end - center.width);
-      final left = ((size.width - center.width) / 2).clamp(start, maxLeft);
-      positionChild(
-        _HeaderSlot.center,
-        Offset(left, (size.height - center.height) / 2),
-      );
-    }
-  }
-
-  @override
-  bool shouldRelayout(_CenteredHeaderDelegate oldDelegate) =>
-      oldDelegate.leftInset != leftInset ||
-      oldDelegate.rightInset != rightInset;
-}
-
-/// Full-width window header matching the conversation window's title bar:
-/// sidebar collapse toggle on the left, centered Command Center search box
-/// (`⌘P`), and window pin + close actions on the right.
-class _WindowHeader extends StatelessWidget {
-  const _WindowHeader({
+class _TopBar extends StatelessWidget {
+  const _TopBar({
     required this.viewId,
-    required this.showSidebar,
-    required this.onToggleSidebar,
+    required this.note,
+    required this.leadingReserve,
+    required this.slideDuration,
     required this.onNew,
     required this.onSearch,
-    required this.pinned,
-    required this.onPinned,
     required this.onClose,
-  });
-
-  final int viewId;
-  final bool showSidebar;
-  final VoidCallback? onToggleSidebar;
-  final VoidCallback? onNew;
-  final VoidCallback onSearch;
-  final bool pinned;
-  final ValueChanged<bool> onPinned;
-  final VoidCallback onClose;
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final mac = AppPlatform.isMacOS;
-    final shortcutKeys = ideUsesMacKeys
-        ? const ['⌘', 'P']
-        : const ['Ctrl', 'P'];
-    final searchTooltip =
-        '${l10n.stashSearchPlaceholder}  ${ideUsesMacKeys ? '⌘P' : 'Ctrl+P'}';
-    final hasLeading = onToggleSidebar != null || onNew != null;
-    return GestureDetector(
-      key: const ValueKey('stash-window-header'),
-      behavior: HitTestBehavior.opaque,
-      onPanStart: (_) => unawaited(
-        WindowControls.channelFor(viewId)
-            .invokeMethod<void>('dragWindow')
-            .catchError((Object _) {}),
-      ),
-      child: SizedBox(
-        height: _barHeight,
-        child: CustomMultiChildLayout(
-          delegate: _CenteredHeaderDelegate(leftInset: 8, rightInset: 8),
-          children: [
-            if (hasLeading)
-              LayoutId(
-                id: _HeaderSlot.leading,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (onToggleSidebar case final toggle?)
-                      SidebarIconButton(
-                        key: const ValueKey('stash-sidebar-toggle'),
-                        icon: showSidebar
-                            ? Codicons.layoutSidebarLeft
-                            : Codicons.layoutSidebarLeftOff,
-                        tooltip: showSidebar
-                            ? l10n.windowHideSidebar
-                            : l10n.windowShowSidebar,
-                        size: 22,
-                        iconSize: 16,
-                        color: IdeActionButton.foreground,
-                        onTap: toggle,
-                      ),
-                    if (onNew case final onNew?) ...[
-                      if (onToggleSidebar != null) const SizedBox(width: 6),
-                      _PillButton(
-                        icon: Codicons.add,
-                        label: l10n.stashNewButton,
-                        tooltip: l10n.stashNewTooltip,
-                        onTap: onNew,
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            LayoutId(
-              id: _HeaderSlot.center,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 320),
-                child: IdeCommandCenter(
-                  key: const ValueKey('stash-header-search'),
-                  label: l10n.sidebarSearch,
-                  tooltip: searchTooltip,
-                  shortcutKeys: shortcutKeys,
-                  onSearch: onSearch,
-                ),
-              ),
-            ),
-            LayoutId(
-              id: _HeaderSlot.trailing,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  PinWindowButton(pinned: pinned, onChanged: onPinned),
-                  const SizedBox(width: 4),
-                  _PillButton(
-                    icon: Codicons.close,
-                    tooltip: '${l10n.stashHintClose}  ${mac ? '⌘W' : 'Ctrl+W'}',
-                    onTap: onClose,
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Note-level header inside the island card: stash number + headline on the
-/// left, Clarify / Implement / Project controls on the right.
-class _NoteBar extends StatelessWidget {
-  const _NoteBar({
-    required this.note,
-    required this.headline,
     required this.projectLabel,
     required this.onProject,
+    required this.headline,
+    required this.pinned,
+    required this.onPinned,
     this.clarify,
     this.implement,
   });
 
+  final int viewId;
   final StashNote? note;
-  final String headline;
+
+  /// Horizontal room left for the fixed top-left sidebar toggle when the
+  /// sidebar is collapsed in a wide panel.
+  final double leadingReserve;
+  final Duration slideDuration;
+
+  /// Shown when the sidebar is hidden; while the sidebar is open, New Stash
+  /// and Search live inside the sidebar instead.
+  final VoidCallback? onNew;
+  final VoidCallback? onSearch;
+  final VoidCallback onClose;
   final String? projectLabel;
   final void Function(Rect anchor) onProject;
+  final String headline;
+  final bool pinned;
+  final ValueChanged<bool> onPinned;
   final Widget Function(bool compact)? clarify;
   final void Function(Rect anchor)? implement;
 
@@ -759,6 +672,7 @@ class _NoteBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final note = this.note;
+    final mac = AppPlatform.isMacOS;
     final projectLabel = this.projectLabel;
     Widget project({required bool compact}) => Builder(
       builder: (context) => _PillButton(
@@ -794,67 +708,136 @@ class _NoteBar extends StatelessWidget {
               },
       ),
     );
-    return Container(
-      key: const ValueKey('stash-note-bar'),
-      height: 36,
-      padding: const EdgeInsets.fromLTRB(16, 4, 12, 0),
-      // Too narrow, the pills give way to their icons, Say Clearly's first,
-      // then the project's, the stash's number, and Implement's words.
-      child: GiveWayRow(
-        children: [
-          GiveWay(
-            priority: 4,
-            Text(
-              note == null ? l10n.stashNew : note.tag,
-              maxLines: 1,
-              style: TextStyle(
-                color: AppColors.textPrimary,
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
+    final hasLeadingControls =
+        leadingReserve > 0 || onNew != null || onSearch != null;
+    final searchTooltip =
+        '${l10n.stashSearchPlaceholder}  ${ideUsesMacKeys ? '⌘P' : 'Ctrl+P'}';
+    return GestureDetector(
+      key: const ValueKey('stash-window-header'),
+      behavior: HitTestBehavior.opaque,
+      onPanStart: (_) => unawaited(
+        WindowControls.channelFor(viewId)
+            .invokeMethod<void>('dragWindow')
+            .catchError((Object _) {}),
+      ),
+      child: AnimatedPadding(
+        duration: slideDuration,
+        curve: Curves.easeOutCubic,
+        padding: EdgeInsets.fromLTRB(8 + leadingReserve, 0, 8, 0),
+        child: SizedBox(
+          height: _barHeight,
+          // Too narrow, the pills give way to their icons, New's first, then
+          // Say Clearly's, the project's, the stash's number, and Implement's
+          // words. The pin and close buttons never give way.
+          child: GiveWayRow(
+            children: [
+              if (onNew case final onNew?)
+                GiveWay(
+                  priority: 1,
+                  compact: _PillButton(
+                    icon: Codicons.add,
+                    tooltip: l10n.stashNewTooltip,
+                    onTap: onNew,
+                  ),
+                  _PillButton(
+                    icon: Codicons.add,
+                    label: l10n.stashNewButton,
+                    tooltip: l10n.stashNewTooltip,
+                    onTap: onNew,
+                  ),
+                ),
+              if (onSearch case final onSearch?)
+                GiveWay(
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: _PillButton(
+                      key: const ValueKey('stash-header-search'),
+                      icon: Codicons.search,
+                      tooltip: searchTooltip,
+                      onTap: onSearch,
+                    ),
+                  ),
+                ),
+              GiveWay(
+                priority: 4,
+                Padding(
+                  padding: EdgeInsets.only(left: hasLeadingControls ? 8 : 2),
+                  child: Text(
+                    note == null ? l10n.stashNew : note.tag,
+                    maxLines: 1,
+                    style: TextStyle(
+                      color: AppColors.textPrimary,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
               ),
-            ),
-          ),
-          GiveWay.fill(
-            minWidth: 16,
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Text(
-                headline,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: AppColors.textMuted, fontSize: 12.5),
+              GiveWay.fill(
+                minWidth: 16,
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Text(
+                    headline,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: AppColors.textMuted,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                ),
               ),
-            ),
-          ),
-          if (clarify case final clarify?)
-            GiveWay(
-              priority: 2,
-              compact: Padding(
-                padding: const EdgeInsets.only(right: 6),
-                child: clarify(true),
+              if (clarify case final clarify?)
+                GiveWay(
+                  priority: 2,
+                  compact: Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: clarify(true),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: clarify(false),
+                  ),
+                ),
+              GiveWay(
+                priority: 5,
+                compact: Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: implementPill(compact: true),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: implementPill(compact: false),
+                ),
               ),
-              Padding(
-                padding: const EdgeInsets.only(right: 6),
-                child: clarify(false),
+              GiveWay(
+                priority: 3,
+                compact: Padding(
+                  padding: const EdgeInsets.only(right: 4),
+                  child: project(compact: true),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(right: 4),
+                  child: project(compact: false),
+                ),
               ),
-            ),
-          GiveWay(
-            priority: 5,
-            compact: Padding(
-              padding: const EdgeInsets.only(right: 6),
-              child: implementPill(compact: true),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(right: 6),
-              child: implementPill(compact: false),
-            ),
+              GiveWay(
+                Padding(
+                  padding: const EdgeInsets.only(right: 4),
+                  child: PinWindowButton(pinned: pinned, onChanged: onPinned),
+                ),
+              ),
+              GiveWay(
+                _PillButton(
+                  icon: Codicons.close,
+                  tooltip: '${l10n.stashHintClose}  ${mac ? '⌘W' : 'Ctrl+W'}',
+                  onTap: onClose,
+                ),
+              ),
+            ],
           ),
-          GiveWay(
-            priority: 3,
-            compact: project(compact: true),
-            project(compact: false),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -866,19 +849,23 @@ class _NoteBar extends StatelessWidget {
 /// more, to drag, delete or change together; the keyboard moves in it.
 class _AllStashes extends StatefulWidget {
   const _AllStashes({
+    required this.viewId,
     required this.controller,
     required this.focusNode,
     required this.onNew,
+    required this.onSearch,
     required this.onPick,
     required this.onEdit,
     required this.flush,
   });
 
+  final int viewId;
   final StashController controller;
 
   /// The list's, which the panel leaves the keyboard in as a stash opens.
   final FocusNode focusNode;
   final VoidCallback onNew;
+  final VoidCallback onSearch;
   final ValueChanged<int> onPick;
 
   /// Enter, or a double click: the keyboard to the text.
@@ -950,7 +937,9 @@ class _AllStashesState extends State<_AllStashes> {
   static const _rowHeight = 28.0;
   static const _groupHeaderHeight = 26.0;
   static const _groupHeaderTopMargin = 4.0;
-  static const _listPadding = EdgeInsets.fromLTRB(2, 2, 2, 8);
+  // 4px + IdeListRow's 4px horizontal margin = 8px, aligning rows and group
+  // headers flush with the 8px inset of the New Stash button above them.
+  static const _listPadding = EdgeInsets.fromLTRB(4, 2, 4, 8);
 
   StashController get _controller => widget.controller;
   StashPanelGrouping get _grouping => _controller.panelGrouping;
@@ -1124,12 +1113,19 @@ class _AllStashesState extends State<_AllStashes> {
     return groups;
   }
 
+  static const _groupingOrder = [
+    StashPanelGrouping.manual,
+    StashPanelGrouping.project,
+    StashPanelGrouping.date,
+    StashPanelGrouping.status,
+  ];
+
   static IconData _groupingIcon(StashPanelGrouping grouping) =>
       switch (grouping) {
         StashPanelGrouping.project => Icons.folder_outlined,
         StashPanelGrouping.date => Icons.schedule_rounded,
         StashPanelGrouping.status => Icons.radio_button_checked_rounded,
-        StashPanelGrouping.manual => Icons.drag_indicator_rounded,
+        StashPanelGrouping.manual => Icons.format_list_bulleted_rounded,
       };
 
   static String _groupingLabel(
@@ -1139,7 +1135,7 @@ class _AllStashesState extends State<_AllStashes> {
     StashPanelGrouping.project => l10n.sidebarGroupingProject,
     StashPanelGrouping.date => l10n.sidebarGroupingDate,
     StashPanelGrouping.status => l10n.sidebarGroupingStatus,
-    StashPanelGrouping.manual => l10n.stashSortManual,
+    StashPanelGrouping.manual => l10n.stashGroupingDefault,
   };
 
   static String _groupingByLabel(
@@ -1149,7 +1145,7 @@ class _AllStashesState extends State<_AllStashes> {
     StashPanelGrouping.project => l10n.sidebarByProject,
     StashPanelGrouping.date => l10n.sidebarByDate,
     StashPanelGrouping.status => l10n.sidebarByStatus,
-    StashPanelGrouping.manual => l10n.stashSortManual,
+    StashPanelGrouping.manual => l10n.stashGroupingDefault,
   };
 
   // --- Selection ----------------------------------------------------------------
@@ -1687,6 +1683,15 @@ class _AllStashesState extends State<_AllStashes> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onPanStart: (_) => unawaited(
+            WindowControls.channelFor(widget.viewId)
+                .invokeMethod<void>('dragWindow')
+                .catchError((Object _) {}),
+          ),
+          child: SizedBox(height: _barHeight),
+        ),
         Padding(
           padding: const EdgeInsets.fromLTRB(8, AppMetrics.contentInset, 8, 6),
           child: _NewStashButton(onTap: widget.onNew),
@@ -1722,7 +1727,10 @@ class _AllStashesState extends State<_AllStashes> {
     final allCollapsed =
         showCollapseAll && collapsibleIds.every(_collapsedGroups.contains);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 6, 2),
+      // Left 16px aligns "Stash" with the New Stash icon and list item text
+      // (8px box inset + 8px inner padding); right 8px aligns flush with the
+      // right edge of the New Stash button and list rows.
+      padding: const EdgeInsets.fromLTRB(16, 4, 8, 2),
       child: GiveWayRow(
         children: [
           GiveWay.fill(
@@ -1763,18 +1771,54 @@ class _AllStashesState extends State<_AllStashes> {
           GiveWay(
             Padding(
               padding: const EdgeInsets.only(right: 2),
+              child: SidebarIconButton(
+                key: const ValueKey('stash-sidebar-search'),
+                icon: Codicons.search,
+                tooltip:
+                    '${l10n.stashSearchPlaceholder}  ${ideUsesMacKeys ? '⌘P' : 'Ctrl+P'}',
+                size: 20,
+                iconSize: 13,
+                onTap: widget.onSearch,
+              ),
+            ),
+          ),
+          GiveWay(
+            Padding(
+              padding: const EdgeInsets.only(right: 2),
               child: Builder(
-                builder: (context) => _PillButton(
-                  icon: Codicons.filter,
-                  tooltip: l10n.stashFilter,
-                  active: filtered,
-                  onTap: () {
-                    final box = context.findRenderObject() as RenderBox?;
-                    if (box == null) return;
-                    unawaited(
-                      _filter(box.localToGlobal(Offset.zero) & box.size),
-                    );
-                  },
+                builder: (context) => IdeHover(
+                  message: l10n.stashFilter,
+                  child: HoverBuilder(
+                    cursor: SystemMouseCursors.click,
+                    builder: (context, hovered) => GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        final box = context.findRenderObject() as RenderBox?;
+                        if (box == null) return;
+                        unawaited(
+                          _filter(box.localToGlobal(Offset.zero) & box.size),
+                        );
+                      },
+                      child: Container(
+                        width: 20,
+                        height: 20,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: filtered || hovered
+                              ? AppColors.hover
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Icon(
+                          Codicons.filter,
+                          size: 13,
+                          color: filtered || hovered
+                              ? AppColors.text
+                              : AppColors.textMuted,
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -1795,7 +1839,7 @@ class _AllStashesState extends State<_AllStashes> {
       width: 156,
       placement: (side: FloatingSide.bottom, align: FloatingAlign.end),
       items: () => [
-        for (final grouping in StashPanelGrouping.values)
+        for (final grouping in _groupingOrder)
           SidebarMenuItem(
             _groupingLabel(l10n, grouping),
             icon: _groupingIcon(grouping),
@@ -1937,7 +1981,7 @@ class _AllStashesState extends State<_AllStashes> {
             left: 4,
             right: 4,
           ),
-          padding: const EdgeInsets.only(left: 4, right: 6),
+          padding: const EdgeInsets.only(left: 6, right: 8),
           decoration: BoxDecoration(
             color: hovered ? AppColors.hover : Colors.transparent,
             borderRadius: BorderRadius.circular(5),
@@ -2157,12 +2201,12 @@ class _DragFeedback extends StatelessWidget {
 /// before it, a faint outline round it); an icon alone, a circle.
 class _PillButton extends StatelessWidget {
   const _PillButton({
+    super.key,
     this.icon,
     required this.tooltip,
     required this.onTap,
     this.label,
     this.faint = false,
-    this.active = false,
     this.leading,
   });
 
@@ -2176,7 +2220,6 @@ class _PillButton extends StatelessWidget {
   /// Null: it does nothing now (not lit on hover).
   final VoidCallback? onTap;
   final bool faint;
-  final bool active;
 
   @override
   Widget build(BuildContext context) => IdeHover(
@@ -2185,7 +2228,7 @@ class _PillButton extends StatelessWidget {
       cursor: onTap == null ? MouseCursor.defer : SystemMouseCursors.click,
       builder: (context, hovered) {
         final label = this.label;
-        final lit = active || hovered && onTap != null;
+        final lit = hovered && onTap != null;
         final color = faint && !lit
             ? AppColors.textFaint
             : lit
@@ -2201,7 +2244,7 @@ class _PillButton extends StatelessWidget {
                 ? OpticalControlTier.ghost
                 : OpticalControlTier.chip,
             hovered: hovered,
-            selected: active,
+            selected: false,
             enabled: onTap != null,
             height: 22,
             constraints: const BoxConstraints(minWidth: 22),

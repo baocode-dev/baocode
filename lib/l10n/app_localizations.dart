@@ -17303,6 +17303,12 @@ abstract class AppLocalizations {
   /// **'Custom (drag to order)'**
   String get stashSortManual;
 
+  /// Grouping option in the stash panel sidebar: flat default list with drag ordering.
+  ///
+  /// In en, this message translates to:
+  /// **'Default'**
+  String get stashGroupingDefault;
+
   /// Sort option: the last edited stash first.
   ///
   /// In en, this message translates to:

@@ -10702,6 +10702,9 @@ class AppLocalizationsVi extends AppLocalizations {
   String get stashSortManual => 'Tùy chỉnh (kéo để đặt hàng)';
 
   @override
+  String get stashGroupingDefault => 'Mặc định';
+
+  @override
   String get stashSortUpdated => 'Chỉnh sửa lần cuối';
 
   @override
