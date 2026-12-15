@@ -1,6 +1,7 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_column.dart';
 import 'package:baocode/chat/chat_feed.dart';
@@ -639,5 +640,118 @@ void main() {
     await tester.sendEventToBinding(pointer.scroll(const Offset(0, -300)));
     await tester.pumpAndSettle();
     expect(position.pixels, lessThan(before));
+  });
+
+  testWidgets('opening and closing the inline message layer keeps the minimap '
+      'mounted under the rail with zero jump', (tester) async {
+    const rail = Rect.fromLTWH(900 - 48, 12, 36, 130);
+    await _pump(
+      tester,
+      _Feed(_conversation(30)),
+      width: 900,
+      maxWidth: 1200,
+      side: ChatMinimapSide.right,
+      inset: (left: 0, right: 56, rail: rail),
+    );
+    final beforeState = tester.state(find.byType(ChatMinimap));
+    final beforeTrack = _track(tester);
+    expect(beforeTrack.top, moreOrLessEquals(rail.bottom + 10));
+    expect(beforeTrack.center.dx, moreOrLessEquals(rail.center.dx));
+
+    // Tap a visible user message bubble to open _buildEditorLayer.
+    final bubbleText = find
+        .descendant(
+          of: find.byType(UserMessageBubble),
+          matching: find.textContaining('问题 29'),
+        )
+        .first;
+    await tester.tap(bubbleText);
+    await tester.pump();
+    expect(find.byType(UserMessageViewer), findsOneWidget);
+    expect(tester.state(find.byType(ChatMinimap)), same(beforeState));
+    expect(_track(tester).top, moreOrLessEquals(beforeTrack.top));
+    expect(_track(tester).center.dx, moreOrLessEquals(beforeTrack.center.dx));
+
+    await tester.pumpAndSettle();
+    expect(find.byType(UserMessageViewer), findsOneWidget);
+    expect(tester.state(find.byType(ChatMinimap)), same(beforeState));
+    expect(_track(tester).top, moreOrLessEquals(beforeTrack.top));
+
+    // Close the inline message layer and check the very first frame too.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(tester.state(find.byType(ChatMinimap)), same(beforeState));
+    expect(_track(tester).top, moreOrLessEquals(beforeTrack.top));
+    expect(_track(tester).center.dx, moreOrLessEquals(beforeTrack.center.dx));
+    await tester.pumpAndSettle();
+    expect(find.byType(UserMessageViewer), findsNothing);
+    expect(tester.state(find.byType(ChatMinimap)), same(beforeState));
+    expect(_track(tester).top, moreOrLessEquals(beforeTrack.top));
+  });
+
+  testWidgets('switching between long conversations under a rail places the '
+      'minimap under the rail on its very first frame', (tester) async {
+    const railRect = Rect.fromLTWH(900 - 48, 12, 36, 130);
+    tester.view.physicalSize = const Size(900, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    ChatMinimap.side.value = ChatMinimapSide.right;
+    addTearDown(() => ChatMinimap.side.value = ChatMinimap.defaultSide);
+
+    final rail = ChatRail();
+    addTearDown(rail.dispose);
+    final feedA = _Feed(_conversation(30));
+    final feedB = _Feed(_conversation(30));
+    addTearDown(feedA.dispose);
+    addTearDown(feedB.dispose);
+    final current = ValueNotifier<ChatFeed>(feedA);
+    addTearDown(current.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: Stack(
+            children: [
+              Positioned.fill(
+                child: ChatColumnInset(
+                  right: 56,
+                  rail: rail,
+                  child: ValueListenableBuilder<ChatFeed>(
+                    valueListenable: current,
+                    builder: (context, feed, _) => ChatHistoryView(
+                      feed: feed,
+                      maxContentWidth: 1200,
+                      minimap: true,
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                right: 900 - railRect.right,
+                top: railRect.top,
+                width: railRect.width,
+                height: railRect.height,
+                child: ChatRailReport(rail: rail, child: const SizedBox()),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(_track(tester).top, moreOrLessEquals(railRect.bottom + 10));
+
+    // Visit feedB so both feeds are known long, then switch back to feedA.
+    current.value = feedB;
+    await tester.pumpAndSettle();
+    expect(_track(tester).top, moreOrLessEquals(railRect.bottom + 10));
+
+    current.value = feedA;
+    await tester.pump();
+    // Very first frame after switching back: already positioned under the rail.
+    expect(_track(tester).top, moreOrLessEquals(railRect.bottom + 10));
+    expect(_track(tester).center.dx, moreOrLessEquals(railRect.center.dx));
+    expect(_opacity(tester), 1);
   });
 }

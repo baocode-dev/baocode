@@ -266,6 +266,8 @@ class ChatRail extends ChangeNotifier {
     _ => null,
   };
 
+  void _setBox(RenderBox box) => _box = box;
+
   void _tell(RenderBox box) {
     _box = box;
     notifyListeners();
@@ -301,7 +303,7 @@ class _RenderChatRailReport extends RenderProxyBox {
     final at = localToGlobal(Offset.zero) & size;
     if (at == _told) return;
     _told = at;
-    final rail = this.rail;
+    final rail = this.rail.._setBox(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (attached) rail._tell(this);
     });

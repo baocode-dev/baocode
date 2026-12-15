@@ -1007,21 +1007,20 @@ class _IdeEditorTabState extends State<IdeEditorTab> {
       final atStart = IslandTabStart.of(context);
       tab = IslandCornerClaim(
         claim: atStart && active,
-        child: CustomPaint(
-          painter: active
-              ? IslandTabShape(
-                  fill: style != null ? style.cardFrostedTop : island,
-                  line: style?.tabActiveRimTop ?? Islands.border,
-                  lineBottom: style?.tabActiveRimBottom,
-                  overhang: 0,
-                  // The first, flush with the card's edge: straight down
-                  // into it there.
-                  flareLeft: !atStart,
-                  topGlowCore: style?.tabTopGlowCore,
-                  topGlowFlank: style?.tabTopGlowFlank,
-                  seamCover: style?.cardSurfaceTop,
-                )
-              : null,
+        child: IslandActiveTabPaint(
+          active: active,
+          fill: style != null ? style.cardFrostedTop : island,
+          line: style?.tabActiveRimTop ?? Islands.border,
+          lineBottom: style?.tabActiveRimBottom,
+          overhang: 0,
+          // The first, flush with the card's edge: straight down
+          // into it there.
+          flareLeft: !atStart,
+          topGlowCore: style?.tabTopGlowCore,
+          topGlowFlank: style?.tabTopGlowFlank,
+          topAuraColor: style?.cardTopAuraColor,
+          specularPeak: style?.specularPeakColor,
+          specularMid: style?.specularMidColor,
           child: tab,
         ),
       );

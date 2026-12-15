@@ -307,6 +307,15 @@ class _GlowPainter extends CustomPainter {
           st,
         );
       }
+      final scrimH = style.backdropTopScrimHeight;
+      final scrimCols = style.backdropTopScrimColors;
+      if (scrimH > 0 && scrimCols.length >= 2) {
+        c.drawRect(
+          Rect.fromLTWH(0, 0, w, scrimH),
+          Paint()
+            ..shader = _vSh(scrimH, scrimCols, style.backdropTopScrimStops),
+        );
+      }
     } else {
       final d = kind == _GlowKind.dialogAura;
       final rx = math.max(w * (d ? 0.62 : 0.66), d ? 140.0 : 160.0);
@@ -1214,6 +1223,7 @@ class OpticalHoverRim extends SingleChildRenderObjectWidget {
     this.outsetShadows,
     this.enabled = true,
     this.syncWithScope = false,
+    this.topBorderGap,
     this.semanticTint,
     this.backgroundGradient,
     this.backgroundDuration = const Duration(milliseconds: 130),
@@ -1242,6 +1252,7 @@ class OpticalHoverRim extends SingleChildRenderObjectWidget {
   final bool selected, showStaticRim, showTopHighlight, showInnerTopHighlight;
   final bool showLeftSelectionArc, showLeftSelectionGlow, enabled;
   final bool syncWithScope, pressed, supportsPressScale;
+  final ValueListenable<({double left, double right})?>? topBorderGap;
   final int _bits;
   final double leftSelectionGlowAlphaScale;
   final Color? innerTopHighlightColor,
@@ -1426,6 +1437,14 @@ class RenderOpticalBox extends RenderProxyBox
     }
   }
 
+  void _bindGap(
+    ValueListenable<({double left, double right})?>? gap,
+    bool add,
+  ) {
+    if (gap == null) return;
+    add ? gap.addListener(_onSync) : gap.removeListener(_onSync);
+  }
+
   void _onSync() {
     if (attached) markNeedsPaint();
   }
@@ -1464,6 +1483,13 @@ class RenderOpticalBox extends RenderProxyBox
         _bindSync(sync, true);
       }
       _sync = sync;
+      dirty = true;
+    }
+    if (!identical(p.topBorderGap, w.topBorderGap)) {
+      if (attached) {
+        _bindGap(p.topBorderGap, false);
+        _bindGap(w.topBorderGap, true);
+      }
       dirty = true;
     }
     if (p.borderRadius != w.borderRadius || p.shape != w.shape) {
@@ -1516,12 +1542,14 @@ class RenderOpticalBox extends RenderProxyBox
   void attach(PipelineOwner owner) {
     super.attach(owner);
     _bindSync(_sync, true);
+    _bindGap(_w.topBorderGap, true);
   }
 
   @override
   void detach() {
     _MotionHub.remove(this);
     _bindSync(_sync, false);
+    _bindGap(_w.topBorderGap, false);
     _restSh = null;
     _restSz = null;
     _restOp = -1;
@@ -1883,6 +1911,22 @@ class RenderOpticalBox extends RenderProxyBox
   void _paintFg(Canvas c, Size sz, ThemeSurfaceStyle s, double op) {
     final w = _w, br = w.borderRadius, bits = w._bits;
     final circle = w.shape == BoxShape.circle;
+    var clippedGap = false;
+    if (w.topBorderGap?.value case final gap? when !circle && sz.width > 0) {
+      final gL = gap.left.clamp(0.0, sz.width);
+      final gR = gap.right.clamp(gL, sz.width);
+      if (gR > gL) {
+        final clip = _Cache._clip
+          ..reset()
+          ..fillType = PathFillType.evenOdd
+          ..addRect(Rect.fromLTRB(-2, -2, sz.width + 2, sz.height + 2))
+          ..addRect(Rect.fromLTRB(gL, -2, gR, 2.0));
+        c
+          ..save()
+          ..clipPath(clip);
+        clippedGap = true;
+      }
+    }
     if ((bits & 1) != 0) {
       final custom =
           w.staticRimTopColor != null || w.staticRimBottomColor != null;
@@ -1939,6 +1983,7 @@ class RenderOpticalBox extends RenderProxyBox
       _strokeRR(c, _rrectFor(Offset.zero & sz, br, w.shape, 1.6), sh, 1.6);
     }
     if (op > 0.001) _paintSpecular(c, sz, s, op);
+    if (clippedGap) c.restore();
   }
 
   void _paintContent(PaintingContext ctx, Offset off) {

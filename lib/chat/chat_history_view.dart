@@ -3781,6 +3781,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   Widget _buildEditorLayer(int index) {
     final closing = _editingIndex == null;
     return Positioned.fill(
+      key: const ValueKey('editor'),
       // The editor's text area scrolls on its own. It is not inside the list,
       // so its scroll notifications would reach the history's scrollbar as
       // if they were the list's (depth 0) and move its thumb: keep them here.
@@ -4764,6 +4765,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                 // Beside the list, not over it: a press on it selects nothing.
                 if (widget.minimap)
                   Positioned.fill(
+                    key: const ValueKey('minimap'),
                     child: ChatMinimap(
                       // Another conversation's: its glass not sprung over
                       // from where the last one's was.
@@ -4791,6 +4793,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                   ),
                 // By the selection (see [_placeBubbleBy]).
                 Positioned.fill(
+                  key: const ValueKey('selectionBubble'),
                   child: SelectionBubbleFollower(
                     place: _placeBubble,
                     repaint: Listenable.merge([
@@ -4805,6 +4808,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                 // Over the history's top right, as the editor's; over the
                 // side panel's rail too, where it floats there.
                 Positioned(
+                  key: const ValueKey('findBar'),
                   top: 0,
                   left: _gutter,
                   right: _gutter,

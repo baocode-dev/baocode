@@ -445,6 +445,11 @@ class _ChatMinimapState extends State<ChatMinimap>
   // in, and as the rail changes), and the minimap is placed from the edge
   // as it is laid out, in the same frame as the rail.
 
+  /// Last measured clearance per [ChatRail] so switching conversations starts
+  /// under the rail on Frame 1 without flashing over it and jumping down.
+  static final Expando<({ChatMinimapSide side, double below, double? fromEdge})>
+  _railClearance = Expando('chat minimap rail clearance');
+
   /// How far down past [ChatMinimap._inset] it starts.
   double _underRail = 0;
 
@@ -452,7 +457,28 @@ class _ChatMinimapState extends State<ChatMinimap>
   /// the minimap is under it; null where it is not.
   double? _railFromEdge;
 
+  /// Whether [_underRail] and [_railFromEdge] have been resolved for [_rail].
+  bool _railResolved = false;
+
   ChatRail? _rail;
+
+  void _seedRailClearance(ChatRail? rail) {
+    if (rail == null) {
+      _underRail = 0;
+      _railFromEdge = null;
+      _railResolved = true;
+      return;
+    }
+    if (_railClearance[rail] case final kept? when kept.side == widget.at) {
+      _underRail = kept.below;
+      _railFromEdge = kept.fromEdge;
+      _railResolved = true;
+    } else {
+      _underRail = 0;
+      _railFromEdge = null;
+      _railResolved = false;
+    }
+  }
 
   @override
   void didChangeDependencies() {
@@ -461,6 +487,7 @@ class _ChatMinimapState extends State<ChatMinimap>
     if (rail != _rail) {
       _rail?.removeListener(_railChanged);
       _rail = rail?..addListener(_railChanged);
+      _seedRailClearance(rail);
     }
   }
 
@@ -496,23 +523,32 @@ class _ChatMinimapState extends State<ChatMinimap>
     final box = context.findRenderObject();
     var below = 0.0;
     double? fromEdge;
-    if (_rail?.box case final rail?
-        when box is RenderBox && box.attached && box.hasSize) {
+    final railBox = _rail?.box;
+    if (railBox != null && box is RenderBox && box.attached && box.hasSize) {
       // In the box's own units, both as laid out in the same frame.
       final at = MatrixUtils.transformRect(
-        rail.getTransformTo(box),
-        Offset.zero & rail.size,
+        railBox.getTransformTo(box),
+        Offset.zero & railBox.size,
       );
       final right = at.center.dx > box.size.width / 2;
       if (right == (widget.at == ChatMinimapSide.right)) {
         fromEdge = right ? box.size.width - at.center.dx : at.center.dx;
         below = math.max(0.0, at.bottom + _railGap - ChatMinimap._inset);
       }
+      _railClearance[_rail!] = (
+        side: widget.at,
+        below: below,
+        fromEdge: fromEdge,
+      );
     }
-    if (below != _underRail || fromEdge != _railFromEdge) {
+    final resolved = true;
+    if (below != _underRail ||
+        fromEdge != _railFromEdge ||
+        resolved != _railResolved) {
       setState(() {
         _underRail = below;
         _railFromEdge = fromEdge;
+        _railResolved = resolved;
       });
     }
   }
@@ -906,6 +942,7 @@ class _ChatMinimapState extends State<ChatMinimap>
   void didUpdateWidget(ChatMinimap oldWidget) {
     super.didUpdateWidget(oldWidget);
     _stale = true;
+    if (oldWidget.at != widget.at) _seedRailClearance(_rail);
   }
 
   @override
@@ -947,7 +984,11 @@ class _ChatMinimapState extends State<ChatMinimap>
           0.0,
           constraints.maxHeight - top - ChatMinimap._inset,
         );
-        final shown = fits && widget.long && widget.rowCount > 0;
+        final shown =
+            fits &&
+            widget.long &&
+            widget.rowCount > 0 &&
+            (_rail == null || _railResolved);
         // Under the rail, in line with it; else beside the column.
         final left = math.max(0.0, switch ((place, _railFromEdge)) {
           (_?, final edge?) => (right ? width - edge : edge) - _width / 2,

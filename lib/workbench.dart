@@ -3093,15 +3093,22 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
               // The header too: it opens the current session's project.
               ListenableBuilder(
                 listenable: _workspace,
-                builder: (context, _) => Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // Windows draws its own header over both columns (see
-                    // window_header/); elsewhere the system's is above them.
-                    if (WindowControls.drawsHeader) _buildHeader(),
-                    Expanded(child: _buildContent(narrow)),
-                  ],
-                ),
+                builder: (context, _) {
+                  final column = Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Windows draws its own header over both columns (see
+                      // window_header/); elsewhere the system's is above them.
+                      if (WindowControls.drawsHeader) _buildHeader(),
+                      Expanded(child: _buildContent(narrow)),
+                    ],
+                  );
+                  if (!WindowControls.drawsHeader || _showsIde) return column;
+                  return ColoredBox(
+                    color: AppColors.sidebarSurface,
+                    child: OpticalAmbientBackdrop(child: column),
+                  );
+                },
               ),
               ChatDragLayer(drag: _drag),
               if (widget.settings?.link?.screenHost case final screenHost?)
@@ -3390,24 +3397,24 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         ],
       ),
     );
-    // One backdrop for the sidebar and the cards' gaps: two, meeting at a
-    // fractional x (a dragged width), would each half cover the pixel
-    // there, and the material would show through the seam.
+    // One backdrop for the header, sidebar and the cards' gaps: two, meeting
+    // at a fractional x (a dragged width) or under the title bar, would show a
+    // seam between them.
+    final bodyStack = Stack(
+      fit: StackFit.expand,
+      children: [row, if (_dragging) _resizeCursorLayer],
+    );
+    if (WindowControls.drawsHeader) return bodyStack;
     return ColoredBox(
       color: AppColors.sidebarSurface,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (!WindowControls.drawsHeader) _buildMacChatTitleBar(),
-          Expanded(
-            child: OpticalAmbientBackdrop(
-              child: Stack(
-                fit: StackFit.expand,
-                children: [row, if (_dragging) _resizeCursorLayer],
-              ),
-            ),
-          ),
-        ],
+      child: OpticalAmbientBackdrop(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildMacChatTitleBar(),
+            Expanded(child: bodyStack),
+          ],
+        ),
       ),
     );
   }
@@ -3446,9 +3453,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       fit: StackFit.expand,
       children: [
         Positioned.fill(
-          child: OpticalAmbientBackdrop(
-            child: _islandsInset(body ?? _buildPanes(showToggle: true)),
-          ),
+          child: _islandsInset(body ?? _buildPanes(showToggle: true)),
         ),
         // Scrim: a click outside closes the drawer.
         Positioned.fill(
@@ -3521,14 +3526,17 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         if (_dragging) _resizeCursorLayer,
       ],
     );
+    if (WindowControls.drawsHeader) return stack;
     return ColoredBox(
       color: AppColors.sidebarSurface,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (!WindowControls.drawsHeader) _buildMacChatTitleBar(),
-          Expanded(child: stack),
-        ],
+      child: OpticalAmbientBackdrop(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildMacChatTitleBar(),
+            Expanded(child: stack),
+          ],
+        ),
       ),
     );
   }

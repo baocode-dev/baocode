@@ -189,6 +189,30 @@ class ThemeSurfaceStyle {
     Color(0x215698E8),
     Color(0x1A705CD2),
   ];
+  // Top obsidian scrim over the full-bleed backdrop: anchors the header in
+  // deep `titleBar.activeBackground` (#06070A) so the conversation island card
+  // pops below it, then cosine-eases to transparent with zero seam.
+  double get backdropTopScrimHeight => 120.0;
+  List<Color> get backdropTopScrimColors => const [
+    Color(0xFF06070A),
+    Color(0xF106070A),
+    Color(0xDA06070A),
+    Color(0xA706070A),
+    Color(0x6C06070A),
+    Color(0x2E06070A),
+    Color(0x0906070A),
+    Color(0x0006070A),
+  ];
+  List<double> get backdropTopScrimStops => const [
+    0.00,
+    0.15,
+    0.25,
+    0.40,
+    0.55,
+    0.72,
+    0.88,
+    1.00,
+  ];
   Color get selectedTimeColor => _indigo;
   Color get sparkOuterColor => _indigo;
   Color get shimmerAccentColor => _indigo;

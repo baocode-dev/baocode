@@ -1442,6 +1442,162 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'OpticalAmbientBackdrop starts dark over the header band and transitions '
+    'smoothly into ambient indigo glow below',
+    (tester) async {
+      final previous = WorkbenchThemeService.instance;
+      final themes = WorkbenchThemeService()
+        ..restore(setting: ThemeSettingDefaults.colorThemeObsidianIndigo);
+      WorkbenchThemeService.instance = themes;
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        WorkbenchThemeService.instance = previous;
+        themes.dispose();
+      });
+      await tester.runAsync(themes.initialize);
+
+      final style = ThemeSurfaceStyle.current!;
+      expect(style.backdropTopScrimHeight, greaterThan(32.0));
+      expect(
+        style.backdropTopScrimColors.length,
+        style.backdropTopScrimStops.length,
+      );
+      expect(style.backdropTopScrimColors.first, const Color(0xFF06070A));
+      expect(style.backdropTopScrimColors.last.a, 0.0);
+
+      final key = GlobalKey();
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: OverflowBox(
+            maxWidth: 800,
+            maxHeight: 800,
+            child: RepaintBoundary(
+              key: key,
+              child: const SizedBox(
+                width: 800,
+                height: 800,
+                child: ColoredBox(
+                  color: Color(0xFF06070A),
+                  child: OpticalAmbientBackdrop(child: SizedBox.expand()),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final ro =
+          key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      final image = await tester.runAsync(() => ro.toImage());
+      final byteData = await tester.runAsync(
+        () => image!.toByteData(format: ImageByteFormat.rawRgba),
+      );
+      final w = image!.width;
+      image.dispose();
+      final pixels = byteData!.buffer.asUint8List();
+
+      int blueAt(int x, int y) => pixels[(y * w + x) * 4 + 2];
+      int lumaAt(int x, int y) {
+        final i = (y * w + x) * 4;
+        return pixels[i] + pixels[i + 1] + pixels[i + 2];
+      }
+
+      const x = 112;
+      expect(blueAt(x, 2), lessThanOrEqualTo(0x0C));
+      expect(blueAt(x, 28), lessThanOrEqualTo(0x12));
+      expect((blueAt(x, 31) - blueAt(x, 29)).abs(), lessThanOrEqualTo(2));
+      expect(lumaAt(x, 60), greaterThan(lumaAt(x, 28)));
+      expect(lumaAt(x, 120), greaterThan(lumaAt(x, 60)));
+      expect(blueAt(x, 120), greaterThanOrEqualTo(0x20));
+    },
+  );
+
+  testWidgets(
+    'IslandTabbedCard fuses active IslandTab surface and aura seamlessly into '
+    'the card below under Obsidian Indigo',
+    (tester) async {
+      final previous = WorkbenchThemeService.instance;
+      final themes = WorkbenchThemeService()
+        ..restore(setting: ThemeSettingDefaults.colorThemeObsidianIndigo);
+      WorkbenchThemeService.instance = themes;
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        WorkbenchThemeService.instance = previous;
+        themes.dispose();
+      });
+      await tester.runAsync(themes.initialize);
+
+      final key = GlobalKey();
+      const tabsHeight = 30.0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: RepaintBoundary(
+              key: key,
+              child: SizedBox(
+                width: 360,
+                height: 220,
+                child: ColoredBox(
+                  color: const Color(0xFF06070A),
+                  child: IslandTabbedCard(
+                    tabsHeight: tabsHeight,
+                    color: const Color(0xFF0E1015),
+                    tabs: Row(
+                      children: [
+                        const SizedBox(width: 80),
+                        IslandTab(
+                          active: true,
+                          color: const Color(0xFF0E1015),
+                          onTap: () {},
+                          builder: (context, _) =>
+                              const SizedBox(width: 120, height: 26),
+                        ),
+                      ],
+                    ),
+                    body: const SizedBox.expand(),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final ro =
+          key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      final image = await tester.runAsync(() => ro.toImage());
+      final byteData = await tester.runAsync(
+        () => image!.toByteData(format: ImageByteFormat.rawRgba),
+      );
+      final w = image!.width;
+      image.dispose();
+      final pixels = byteData!.buffer.asUint8List();
+
+      List<int> rgbAt(int x, int y) {
+        final i = (y * w + x) * 4;
+        return [pixels[i], pixels[i + 1], pixels[i + 2]];
+      }
+
+      // Sample horizontally inside the active tab (x = 140, middle of 80..200).
+      const x = 140;
+      final above = rgbAt(x, 26); // inside the active tab foot
+      final seam = rgbAt(x, 30); // exact tab-to-card boundary
+      final below = rgbAt(x, 34); // inside the frosted card top
+      for (var c = 0; c < 3; c++) {
+        expect((above[c] - below[c]).abs(), lessThanOrEqualTo(2));
+        expect((seam[c] - below[c]).abs(), lessThanOrEqualTo(2));
+      }
+      // Outside the active tab (x = 260), the card's top rim stays visible.
+      final rim = rgbAt(260, 30);
+      final cardBody = rgbAt(260, 34);
+      expect(rim[2], greaterThan(cardBody[2] + 6));
+    },
+  );
 }
 
 class _CountingPainter extends CustomPainter {

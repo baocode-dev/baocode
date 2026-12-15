@@ -22,6 +22,7 @@ import '../../l10n/l10n.dart';
 import '../../sidebar/sidebar.dart';
 import '../../theme/codicons.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/theme_surface_style.dart';
 import '../back_to_chat_button.dart';
 import '../chat_terminal.dart';
 import '../islands.dart';
@@ -308,8 +309,17 @@ class _WindowHeaderState extends State<WindowHeader> {
         },
       },
     );
+    final transparentOptical =
+        !ide &&
+        ThemeSurfaceStyle.current != null &&
+        (title == null || Islands.on(context));
     return Material(
-      color: ide
+      type: transparentOptical
+          ? MaterialType.transparency
+          : MaterialType.canvas,
+      color: transparentOptical
+          ? null
+          : ide
           ? IdeModernUI.shell
           : title != null && !Islands.on(context)
           ? AppColors.conversationSurface

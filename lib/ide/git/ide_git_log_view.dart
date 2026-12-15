@@ -1073,6 +1073,7 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
       color: _background,
       borderColor: _border,
       topLeft: topLeft,
+      cardLink: IslandCorner.linkOf(context),
       child: child!,
     ),
     child: child,
