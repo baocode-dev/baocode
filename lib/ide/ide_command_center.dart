@@ -20,8 +20,8 @@ class IdeCommandCenter extends StatelessWidget {
     required this.label,
     required this.tooltip,
     required this.onSearch,
-    required this.navigation,
-    required this.onNavigate,
+    this.navigation,
+    this.onNavigate,
     this.shortcutKeys,
   });
 
@@ -37,11 +37,11 @@ class IdeCommandCenter extends StatelessWidget {
   /// layout: left-aligned label with no search icon and trailing keycap badges.
   final List<String>? shortcutKeys;
 
-  /// Whether Go Back and Go Forward have somewhere to go.
-  final ValueListenable<({bool back, bool forward})> navigation;
+  /// Whether Go Back and Go Forward have somewhere to go; omitted when null.
+  final ValueListenable<({bool back, bool forward})>? navigation;
 
-  /// Goes back, or (false) forward.
-  final ValueChanged<bool> onNavigate;
+  /// Goes back, or (false) forward; omitted when null.
+  final ValueChanged<bool>? onNavigate;
 
   static const backCommand = 'workbench.action.navigateBack';
   static const forwardCommand = 'workbench.action.navigateForward';
@@ -50,32 +50,39 @@ class IdeCommandCenter extends StatelessWidget {
   Widget build(BuildContext context) {
     final keys = KeybindingService.instance;
     final l10n = context.l10n;
+    final navigation = this.navigation;
+    final onNavigate = this.onNavigate;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        ValueListenableBuilder(
-          valueListenable: navigation,
-          builder: (context, can, _) => Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              IdeActionButton(
-                icon: Codicons.arrowLeft,
-                tooltip: keys.titleWithKeybinding(l10n.cmdGoBack, backCommand),
-                onPressed: can.back ? () => onNavigate(true) : null,
-              ),
-              const SizedBox(width: 2),
-              IdeActionButton(
-                icon: Codicons.arrowRight,
-                tooltip: keys.titleWithKeybinding(
-                  l10n.cmdGoForward,
-                  forwardCommand,
+        if (navigation != null && onNavigate != null) ...[
+          ValueListenableBuilder(
+            valueListenable: navigation,
+            builder: (context, can, _) => Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IdeActionButton(
+                  icon: Codicons.arrowLeft,
+                  tooltip: keys.titleWithKeybinding(
+                    l10n.cmdGoBack,
+                    backCommand,
+                  ),
+                  onPressed: can.back ? () => onNavigate(true) : null,
                 ),
-                onPressed: can.forward ? () => onNavigate(false) : null,
-              ),
-            ],
+                const SizedBox(width: 2),
+                IdeActionButton(
+                  icon: Codicons.arrowRight,
+                  tooltip: keys.titleWithKeybinding(
+                    l10n.cmdGoForward,
+                    forwardCommand,
+                  ),
+                  onPressed: can.forward ? () => onNavigate(false) : null,
+                ),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(width: 6),
+          const SizedBox(width: 6),
+        ],
         Flexible(
           child: _SearchBox(
             label: label,

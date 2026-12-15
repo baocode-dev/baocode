@@ -870,9 +870,17 @@ class MainFlutterWindow: BaoWindow {
       // under a dark one). Kept for the next start.
       let dark = call.arguments as? Bool ?? true
       UserDefaults.standard.set(dark, forKey: Self.darkAppearanceKey)
+      let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
       for window in NSApp.windows where window is FlutterHostWindow {
-        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        if let panel = window as? StashPanel {
+          panel.applyAppearance(dark: dark)
+        } else {
+          window.appearance = appearance
+          window.contentView?.appearance = appearance
+          window.invalidateShadow()
+        }
       }
+      StashPanel.current?.applyAppearance(dark: dark)
       result(nil)
     case "setWindowBlur":
       // Settings → Appearance: the system's blur under every window, or
@@ -882,6 +890,7 @@ class MainFlutterWindow: BaoWindow {
       for case let window as BaoWindow in NSApp.windows {
         window.setBlurred(blurred)
       }
+      StashPanel.current?.setBlurred(blurred)
       result(nil)
     case "setFileMenuTitles":
       fileMenu?.setTitles(call.arguments as? [String: String] ?? [:])
