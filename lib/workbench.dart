@@ -2766,6 +2766,20 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   void _newIdeChat(String folder) => _focusChat(_workspace.newIdeChat(folder));
 
+  /// [files] in [folder]'s chat (a new one, if it has none), the keyboard
+  /// there: the IDE's Add to Chat. Without a folder, the chat of the file's
+  /// in front, if one shows.
+  void _addFilesToIdeChat(String folder, List<ComposerFile> files) {
+    if (files.isEmpty) return;
+    final chatFolder = folder == _noFolder ? _looseChatFolder.value : folder;
+    if (chatFolder == null) return;
+    if (_ideHistory.value == chatFolder) _ideHistory.value = null;
+    final thread =
+        _workspace.ideChat(chatFolder) ?? _workspace.newIdeChat(chatFolder);
+    thread.session.draft.insertFiles(files);
+    _focusChat(thread);
+  }
+
   /// [code] after what is typed in [folder]'s chat (a new one, if it has
   /// none), the keyboard there: the IDE's Add Selection to Chat. Without a
   /// folder, the chat of the file's in front, if one shows.
@@ -3279,13 +3293,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                 // On the IDE's card for it, its tabs on the window's color.
                 ? _buildIdeChat(path)
                 : const SizedBox.shrink(),
-            onAddToChat: _workspace.ideChat(path) == null
+            onAddToChat: path == _noFolder
                 ? null
-                : (files) => _workspace
-                      .ideChat(path)
-                      ?.session
-                      .draft
-                      .insertFiles(files),
+                : (files) => _addFilesToIdeChat(path, files),
             onAddCodeToChat: (code) => _addCodeToIdeChat(path, code),
             onAskInChat: _workspace.ideChat(path) == null
                 ? null

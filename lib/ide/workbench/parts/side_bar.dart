@@ -140,7 +140,7 @@ class SideBarPart extends StatelessWidget {
           scm.leaveGitLog();
           unawaited(editors.open(path, focusEditor: true));
         },
-        onAddToChat: options.onAddToChat,
+        onAddToChat: chat.canAddFiles ? chat.addFiles : null,
         // Another worktree's changes and branch in Source Control.
         worktrees: IdeGitWorktreeChoice(
           following: false,
@@ -166,7 +166,7 @@ class SideBarPart extends StatelessWidget {
             scm.leaveGitLog();
             services.get<ExplorerService>().reveal(path);
           },
-          onAddToChat: options.onAddToChat,
+          onAddToChat: chat.canAddFiles ? chat.addFiles : null,
           // A remote workspace's paths are its host's: the Trash here would
           // not have them (and would move a same-named local file).
           trash:

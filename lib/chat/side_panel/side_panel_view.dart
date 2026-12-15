@@ -847,6 +847,7 @@ class AgentSidePanelView extends StatelessWidget {
                           onOpenInTerminal: terminals == null
                               ? null
                               : _openInTerminal,
+                          onAddToChat: session.draft.insertFiles,
                         ),
                 ),
               ],

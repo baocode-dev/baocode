@@ -405,6 +405,7 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
       host: _host,
       layout: _layoutService,
       editors: _editors,
+      addFiles: () => widget.onAddToChat,
       addCode: () => widget.onAddCodeToChat,
       ask: () => widget.onAskInChat,
       back: () => widget.onBack,

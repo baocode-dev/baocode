@@ -786,6 +786,7 @@ class IdeExplorer extends StatefulWidget {
     this.onShowLocalHistory,
     this.onCompareFiles,
     this.onOpenInTerminal,
+    this.onAddToChat,
     this.isBound,
     this.local = true,
     this.repositories = const [],
@@ -853,6 +854,10 @@ class IdeExplorer extends StatefulWidget {
   /// Open in Terminal: opens a terminal in the folder, or in the one
   /// holding the file; null where there are no terminals.
   final ValueChanged<String>? onOpenInTerminal;
+
+  /// Add to Chat: puts the clicked (or selected) files and folders into the
+  /// chat's composer; null where there is no chat.
+  final ValueChanged<List<ComposerFile>>? onAddToChat;
 
   /// Whether a keybinding has a key: the explorer leaves it to the
   /// workbench, which runs its command (see [IdeExplorerState.contextKey]).
@@ -2217,6 +2222,16 @@ class IdeExplorerState extends State<IdeExplorer>
                   context: context,
                 ).then<void>((_) {}, onError: _report),
               ),
+            ),
+        ],
+        [
+          if (widget.onAddToChat case final add? when targets.isNotEmpty)
+            IdeMenuAction(
+              l10n.sidePanelAddToChat,
+              onSelected: () => add([
+                for (final t in targets)
+                  ComposerFile(t.path, directory: t.isDirectory),
+              ]),
             ),
         ],
         [
