@@ -836,7 +836,7 @@ class ChatComposerState extends State<ChatComposer>
     widget.draft?.save(
       _controller.text,
       _controller.selection,
-      _pool.values.toList(),
+      _images,
       by: this,
     );
   }
