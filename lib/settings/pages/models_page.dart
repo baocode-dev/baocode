@@ -475,7 +475,8 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
             if (_claudeSettingsGuard.audit case final audit?
                 when audit.hasOverrides)
               _ClaudeSettingsWarningRow(
-                count: audit.overrides.length,
+                fileCount: audit.fileOverrides.length,
+                envCount: audit.environmentOverrides.length,
                 onReview: () => unawaited(
                   showClaudeSettingsGuardDialog(
                     context,
@@ -3413,20 +3414,27 @@ class _FieldState extends State<_Field> {
 }
 
 /// Persistent banner inside Settings → Models when `~/.claude/settings.json`
-/// contains external takeover or override entries.
+/// or the process environment contains external takeover or override entries.
 class _ClaudeSettingsWarningRow extends StatelessWidget {
   const _ClaudeSettingsWarningRow({
-    required this.count,
+    required this.fileCount,
+    required this.envCount,
     required this.onReview,
   });
 
-  final int count;
+  final int fileCount;
+  final int envCount;
   final VoidCallback onReview;
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final warning = themeColors['editorWarning.foreground'];
+    final message = switch ((fileCount > 0, envCount > 0)) {
+      (true, true) => l10n.claudeSettingsGuardBannerBoth(fileCount, envCount),
+      (true, false) => l10n.claudeSettingsGuardBanner(fileCount),
+      _ => l10n.claudeSettingsGuardEnvBanner(envCount),
+    };
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       child: Row(
@@ -3435,7 +3443,7 @@ class _ClaudeSettingsWarningRow extends StatelessWidget {
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              l10n.claudeSettingsGuardBanner(count),
+              message,
               style: SettingsText.description.copyWith(
                 color: SettingsColors.textPrimary,
               ),
@@ -3443,7 +3451,9 @@ class _ClaudeSettingsWarningRow extends StatelessWidget {
           ),
           const SizedBox(width: 12),
           IdeButton(
-            label: l10n.claudeSettingsGuardReview,
+            label: fileCount > 0
+                ? l10n.claudeSettingsGuardReview
+                : l10n.claudeSettingsGuardReviewEnv,
             secondary: true,
             onPressed: onReview,
           ),

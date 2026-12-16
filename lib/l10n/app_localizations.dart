@@ -24981,6 +24981,36 @@ abstract class AppLocalizations {
   /// **'Review & Restore'**
   String get claudeSettingsGuardReview;
 
+  /// No description provided for @claudeSettingsGuardReviewEnv.
+  ///
+  /// In en, this message translates to:
+  /// **'View'**
+  String get claudeSettingsGuardReviewEnv;
+
+  /// No description provided for @claudeSettingsGuardEnvTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'System / shell environment variables'**
+  String get claudeSettingsGuardEnvTitle;
+
+  /// No description provided for @claudeSettingsGuardEnvNote.
+  ///
+  /// In en, this message translates to:
+  /// **'The entries above come from your OS or shell environment (such as Windows user/system environment variables or shell profiles). BaoCode cannot remove them automatically—remove them manually and restart BaoCode.'**
+  String get claudeSettingsGuardEnvNote;
+
+  /// No description provided for @claudeSettingsGuardEnvBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 external override found in system/shell environment variables, which may interfere with Claude Code.} other{{count} external overrides found in system/shell environment variables, which may interfere with Claude Code.}}'**
+  String claudeSettingsGuardEnvBanner(int count);
+
+  /// No description provided for @claudeSettingsGuardBannerBoth.
+  ///
+  /// In en, this message translates to:
+  /// **'{fileCount} in ~/.claude/settings.json and {envCount} in system environment variables may interfere with model or context choices.'**
+  String claudeSettingsGuardBannerBoth(int fileCount, int envCount);
+
   /// No description provided for @remoteFilterConfig.
   ///
   /// In en, this message translates to:

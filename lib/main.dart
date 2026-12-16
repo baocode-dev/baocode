@@ -647,9 +647,18 @@ void followSettingsFiles(SettingsFiles files) {
   ClaudeCodeKernel.modelCache = files.storage;
   // Whether the welcome to setting a model up has shown by itself.
   ModelWelcome.storage = files.storage;
-  // Audits `~/.claude/settings.json` for external takeover/override entries;
-  // never modifies it unless the user explicitly chooses to restore defaults.
-  ClaudeSettingsGuard.current = ClaudeSettingsGuard(storage: files.storage);
+  // Audits `~/.claude/settings.json` and inherited env vars for external
+  // takeover/override entries; never modifies the file unless the user
+  // explicitly chooses to restore defaults, and keeps the cached Claude Code
+  // model list in sync with settings changes.
+  ClaudeSettingsGuard.current = ClaudeSettingsGuard(
+    storage: files.storage,
+    onModelConfigChanged: (fingerprint, {required restored}) =>
+        ClaudeCodeKernel.syncModelCache(
+          fingerprint: fingerprint,
+          forceInvalidate: restored,
+        ),
+  );
   // What each turn took and spent, for its footer when the session is
   // opened again: in the data folder, a file per session.
   ClaudeCodeKernel.turnStats = turnStatsIn(

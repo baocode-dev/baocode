@@ -15491,6 +15491,33 @@ class AppLocalizationsVi extends AppLocalizations {
   String get claudeSettingsGuardReview => 'Xem xét và khôi phục';
 
   @override
+  String get claudeSettingsGuardReviewEnv => 'Xem chi tiết';
+
+  @override
+  String get claudeSettingsGuardEnvTitle => 'Biến môi trường hệ thống / shell';
+
+  @override
+  String get claudeSettingsGuardEnvNote =>
+      'Các biến trên đến từ môi trường hệ điều hành hoặc shell (như biến môi trường người dùng/hệ thống trên Windows hoặc cấu hình shell). BaoCode không thể tự động xóa — hãy xóa thủ công rồi khởi động lại BaoCode.';
+
+  @override
+  String claudeSettingsGuardEnvBanner(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          'Phát hiện $count mục ghi đè từ bên ngoài trong biến môi trường hệ thống/shell, có thể ảnh hưởng đến Claude Code.',
+      one: 'Phát hiện 1 mục ghi đè từ bên ngoài trong biến môi trường hệ thống/shell, có thể ảnh hưởng đến Claude Code.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String claudeSettingsGuardBannerBoth(int fileCount, int envCount) {
+    return 'Phát hiện $fileCount mục ghi đè trong ~/.claude/settings.json và $envCount mục trong biến môi trường hệ thống, có thể ảnh hưởng đến lựa chọn mô hình hoặc ngữ cảnh.';
+  }
+
+  @override
   String get remoteFilterConfig => 'Cấu hình';
 
   @override
