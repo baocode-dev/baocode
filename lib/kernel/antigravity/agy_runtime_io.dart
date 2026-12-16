@@ -4,9 +4,12 @@ import 'dart:io';
 import 'package:bao_remote/acp.dart'
     show
         AcpProcessTransport,
+        AgyOnboardingLogWatcher,
         AgyRelease,
+        AgySignInBrowserShim,
         ManagedAgy,
         adoptLegacyAgyRoot,
+        isAgyWebSocketOnboardingRegression,
         runAgyModels,
         runAgyQuota;
 import 'package:bao_remote/local.dart' show AppPaths, ClaudeEnvironment;
@@ -16,6 +19,7 @@ import 'package:path/path.dart' as p;
 import '../../network/network_proxy_io.dart';
 import '../../platform/child_process_registry.dart';
 import '../../platform/data_dir.dart';
+import '../../workspace/editor_launcher.dart' show openExternal;
 import '../acp/acp_connection.dart';
 import 'agy_local_credentials_io.dart';
 import 'agy_runtime.dart';
@@ -46,10 +50,12 @@ class LocalAgyRuntime implements AgyRuntime, AgyCredentialSync {
     })?
     runQuota,
     @visibleForTesting this.probeCredential,
+    @visibleForTesting Future<void> Function(String url)? openUrl,
   }) : _rootOverride = root,
        _environment = environment ?? ClaudeEnvironment.of,
        _runModelsOverride = runModels,
-       _runQuotaOverride = runQuota;
+       _runQuotaOverride = runQuota,
+       _openUrlOverride = openUrl;
 
   final String? _rootOverride;
   final Future<Map<String, String>> Function() _environment;
@@ -71,6 +77,7 @@ class LocalAgyRuntime implements AgyRuntime, AgyCredentialSync {
     required String geminiDir,
   })?
   probeCredential;
+  final Future<void> Function(String url)? _openUrlOverride;
 
   String? _lastCredentialFingerprint;
   String? _lastCredentialAccount;
@@ -249,16 +256,20 @@ class LocalAgyRuntime implements AgyRuntime, AgyCredentialSync {
     return transport;
   }
 
-  Future<AgyProcessTransport> _launch(String cwd) async {
+  Future<AgyProcessTransport> _launch(
+    String cwd, {
+    Map<String, String>? environment,
+    List<String> extraArguments = const [],
+  }) async {
     await registry.reaped;
     final executable = await _executable();
     await Directory(home).create(recursive: true);
     try {
       final process = await Process.start(
         executable,
-        _acpArguments,
+        [..._acpArguments, ...extraArguments],
         workingDirectory: cwd,
-        environment: await _runEnvironment(),
+        environment: environment ?? await _runEnvironment(),
         includeParentEnvironment: Platform.isWindows,
       );
       return AgyProcessTransport(process);
@@ -520,11 +531,17 @@ class LocalAgyRuntime implements AgyRuntime, AgyCredentialSync {
 
   /// Runs [use] on an agy of its own, initialized, and ends it.
   Future<T> _session<T>(
-    Future<T> Function(AcpConnection connection) use,
-  ) async {
+    Future<T> Function(AcpConnection connection) use, {
+    Map<String, String>? environment,
+    List<String> extraArguments = const [],
+  }) async {
     dropSpare();
     await Directory(home).create(recursive: true);
-    final transport = await _launch(home);
+    final transport = await _launch(
+      home,
+      environment: environment,
+      extraArguments: extraArguments,
+    );
     final connection = _query(transport);
     try {
       await connection.request('initialize', agyHello).timeout(_wait);
@@ -535,22 +552,49 @@ class LocalAgyRuntime implements AgyRuntime, AgyCredentialSync {
   }
 
   @override
-  Future<void> signIn({Future<void>? cancel}) => _session((connection) async {
-    // Given up: its agy ended, the browser's sign-in with it.
-    unawaited(cancel?.then((_) => connection.close()));
-    try {
-      await connection
-          .request('authenticate', {'methodId': 'oauth-personal'})
-          .timeout(const Duration(minutes: 10));
-    } on TimeoutException {
-      throw const AgyUnavailable('Signing in to Antigravity timed out');
-    } on AcpError catch (error) {
-      throw AgyUnavailable(
-        'Signing in to Antigravity did not finish',
-        detail: error.message,
+  Future<void> signIn({Future<void>? cancel}) async {
+    final baseEnv = await _runEnvironment();
+    final shim = await AgySignInBrowserShim.prepare(baseEnv);
+    AgyOnboardingLogWatcher? logWatcher;
+    if (shim == null &&
+        Platform.isWindows &&
+        isAgyWebSocketOnboardingRegression(await version())) {
+      logWatcher = await AgyOnboardingLogWatcher.start(
+        onUrl: (url) async {
+          if (_openUrlOverride case final open?) {
+            await open(url);
+          } else {
+            await openExternal(url);
+          }
+        },
       );
     }
-  });
+    try {
+      await _session(
+        (connection) async {
+          // Given up: its agy ended, the browser's sign-in with it.
+          unawaited(cancel?.then((_) => connection.close()));
+          try {
+            await connection
+                .request('authenticate', {'methodId': 'oauth-personal'})
+                .timeout(const Duration(minutes: 10));
+          } on TimeoutException {
+            throw const AgyUnavailable('Signing in to Antigravity timed out');
+          } on AcpError catch (error) {
+            throw AgyUnavailable(
+              'Signing in to Antigravity did not finish',
+              detail: error.message,
+            );
+          }
+        },
+        environment: shim?.environment ?? baseEnv,
+        extraArguments: logWatcher?.arguments ?? const [],
+      );
+    } finally {
+      await logWatcher?.dispose();
+      await shim?.dispose();
+    }
+  }
 
   @override
   Future<void> signOut() => _session((connection) async {

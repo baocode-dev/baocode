@@ -12,6 +12,7 @@ import '../acp/agy_models.dart';
 import '../acp/agy_quota.dart';
 import '../acp/agy_release.dart';
 import '../acp/agy_runtime.dart';
+import '../acp/agy_sign_in_browser.dart';
 import '../acp/swarm_watcher.dart';
 import '../claude/claude_environment.dart';
 import '../claude/claude_settings_file.dart';
@@ -666,6 +667,7 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
   Future<AcpProcessTransport> _launch(
     String cwd, {
     Map<String, String>? env,
+    Map<String, String>? processEnvironment,
     bool sync = true,
   }) async {
     final resolvedEnv = env ?? await runEnvironment();
@@ -677,7 +679,7 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
         executable,
         _acpArguments,
         workingDirectory: cwd,
-        environment: resolvedEnv,
+        environment: processEnvironment ?? resolvedEnv,
         includeParentEnvironment: Platform.isWindows,
       );
       _live.add(process);
@@ -858,10 +860,17 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
   Future<T> _session<T>(
     Future<T> Function(AcpConnection connection) use, {
     bool sync = true,
+    Map<String, String>? env,
+    Map<String, String>? processEnvironment,
   }) async {
     dropSpare();
     await Directory(home).create(recursive: true);
-    final transport = await _launch(home, sync: sync);
+    final transport = await _launch(
+      home,
+      env: env,
+      processEnvironment: processEnvironment,
+      sync: sync,
+    );
     final connection = _query(transport);
     try {
       await connection.request('initialize', agyHello).timeout(_wait);
@@ -872,23 +881,36 @@ class ServerAgyRuntime implements AgyRuntime, AgyCredentialSync {
   }
 
   @override
-  Future<void> signIn({Future<void>? cancel}) => _session((connection) async {
-    unawaited(cancel?.then((_) => connection.close()));
+  Future<void> signIn({Future<void>? cancel}) async {
+    final baseEnv = await runEnvironment();
+    final shim = await AgySignInBrowserShim.prepare(baseEnv);
     try {
-      await connection
-          .request('authenticate', {'methodId': 'oauth-personal'})
-          .timeout(const Duration(minutes: 10));
-      clearSignedOut(managed.root);
-      _lastTokenHash = _readTargetTokenMeta(home)?.hash;
-    } on TimeoutException {
-      throw const AgyUnavailable('Signing in to Antigravity timed out');
-    } on AcpError catch (error) {
-      throw AgyUnavailable(
-        'Signing in to Antigravity did not finish',
-        detail: error.message,
+      await _session(
+        (connection) async {
+          unawaited(cancel?.then((_) => connection.close()));
+          try {
+            await connection
+                .request('authenticate', {'methodId': 'oauth-personal'})
+                .timeout(const Duration(minutes: 10));
+            clearSignedOut(managed.root);
+            _lastTokenHash = _readTargetTokenMeta(home)?.hash;
+          } on TimeoutException {
+            throw const AgyUnavailable('Signing in to Antigravity timed out');
+          } on AcpError catch (error) {
+            throw AgyUnavailable(
+              'Signing in to Antigravity did not finish',
+              detail: error.message,
+            );
+          }
+        },
+        sync: false,
+        env: baseEnv,
+        processEnvironment: shim?.environment,
       );
+    } finally {
+      await shim?.dispose();
     }
-  }, sync: false);
+  }
 
   @override
   Future<void> signOut() => _session((connection) async {
