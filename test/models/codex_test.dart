@@ -514,6 +514,21 @@ void main() {
       );
     });
 
+    test('Persistent preserves instructions and reasoning options', () {
+      final request = prepareCodexRequest({
+        'instructions': 'Be brief.',
+        'reasoning': const {'effort': 'persistent', 'summary': 'detailed'},
+      });
+      expect(request['reasoning'], {
+        'effort': 'disabled',
+        'summary': 'detailed',
+      });
+      final instructions = request['instructions'] as String;
+      expect(instructions, startsWith('Be brief.'));
+      expect(instructions, contains('<persistent_mode>'));
+      expect(prepareCodexRequest(request)['instructions'], instructions);
+    });
+
     test('reasoning items are dropped for another account', () {
       final request = <String, Object?>{
         'input': [
@@ -1761,6 +1776,33 @@ void main() {
         expect(body.containsKey('max_output_tokens'), isFalse);
         expect(accounts.usage('cx', 'a')!.primary!.usedPercent, 12);
         expect(errors.last, isNull);
+      });
+
+      test('Persistent applies only to the selected request', () async {
+        openai.reply = (path, _, _) => switch (path) {
+          '/oauth/token' => tokens('access-a'),
+          _ => (200, const {'content-type': 'text/event-stream'}, _stream),
+        };
+
+        for (final (suffix, tier) in const [
+          ('persistent', null),
+          ('persistent;fast', 'priority'),
+        ]) {
+          final answer = await ask(model: 'gpt-6.3-astra($suffix)');
+          expect(answer.status, 200);
+          final sent = openai.to('/backend-api/codex/responses').last;
+          final body = jsonDecode(sent.body) as Map;
+          expect(body['model'], 'gpt-6.3-astra');
+          expect(body['reasoning'], {'effort': 'disabled', 'summary': 'auto'});
+          expect(body['instructions'], contains('<persistent_mode>'));
+          expect(body['service_tier'], tier);
+        }
+
+        expect((await ask(model: 'gpt-6.3-astra(max)')).status, 200);
+        final sent = openai.to('/backend-api/codex/responses').last;
+        final body = jsonDecode(sent.body) as Map;
+        expect(body['reasoning'], containsPair('effort', 'max'));
+        expect(body['instructions'], isEmpty);
       });
 
       test('per-request Fast reaches Codex unless overridden', () async {
