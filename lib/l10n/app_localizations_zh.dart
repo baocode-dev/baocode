@@ -14570,6 +14570,26 @@ class AppLocalizationsZh extends AppLocalizations {
   String get claudeSettingsGuardReview => '查看并恢复';
 
   @override
+  String get claudeSettingsGuardReviewEnv => '查看详情';
+
+  @override
+  String get claudeSettingsGuardEnvTitle => '本机 / 系统环境变量';
+
+  @override
+  String get claudeSettingsGuardEnvNote =>
+      '以上变量来自系统或终端环境（如 Windows 用户/系统环境变量或 shell 配置文件），BaoCode 无法自动移除，请手动删除后重启 BaoCode。';
+
+  @override
+  String claudeSettingsGuardEnvBanner(int count) {
+    return '检测到本机环境变量中存在 $count 项外部接管或覆盖配置，可能干扰 Claude Code 模型或上下文选择。';
+  }
+
+  @override
+  String claudeSettingsGuardBannerBoth(int fileCount, int envCount) {
+    return '检测到 ~/.claude/settings.json 中有 $fileCount 项、本机环境变量中有 $envCount 项外部接管或覆盖配置，可能干扰模型或上下文选择。';
+  }
+
+  @override
   String get remoteFilterConfig => 'Config';
 
   @override

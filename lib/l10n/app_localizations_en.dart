@@ -15415,6 +15415,34 @@ class AppLocalizationsEn extends AppLocalizations {
   String get claudeSettingsGuardReview => 'Review & Restore';
 
   @override
+  String get claudeSettingsGuardReviewEnv => 'View';
+
+  @override
+  String get claudeSettingsGuardEnvTitle =>
+      'System / shell environment variables';
+
+  @override
+  String get claudeSettingsGuardEnvNote =>
+      'The entries above come from your OS or shell environment (such as Windows user/system environment variables or shell profiles). BaoCode cannot remove them automatically—remove them manually and restart BaoCode.';
+
+  @override
+  String claudeSettingsGuardEnvBanner(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$count external overrides found in system/shell environment variables, which may interfere with Claude Code.',
+      one: '1 external override found in system/shell environment variables, which may interfere with Claude Code.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String claudeSettingsGuardBannerBoth(int fileCount, int envCount) {
+    return '$fileCount in ~/.claude/settings.json and $envCount in system environment variables may interfere with model or context choices.';
+  }
+
+  @override
   String get remoteFilterConfig => 'Config';
 
   @override

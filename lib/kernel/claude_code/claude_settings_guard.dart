@@ -22,19 +22,31 @@ enum ClaudeSettingsOverrideKind {
   behavior,
 }
 
-/// One external takeover or override entry found in `~/.claude/settings.json`.
+/// Where an external takeover or override entry was found.
+enum ClaudeSettingsOverrideSource {
+  /// Written inside `~/.claude/settings.json` (removable by Restore Defaults).
+  settingsFile,
+
+  /// Inherited from the OS / shell environment (must be removed outside
+  /// BaoCode).
+  environment,
+}
+
+/// One external takeover or override entry found in `~/.claude/settings.json`
+/// or the process environment.
 class ClaudeSettingsOverride {
   const ClaudeSettingsOverride({
     required this.name,
     required this.inEnv,
     required this.kind,
     required this.preview,
+    this.source = ClaudeSettingsOverrideSource.settingsFile,
   });
 
-  /// The exact key name as written in the file (top-level or inside `env`).
+  /// The exact key name as written in the file or environment.
   final String name;
 
-  /// Whether this entry lives under the `env` object.
+  /// Whether this entry lives under the `env` object in `settings.json`.
   final bool inEnv;
 
   final ClaudeSettingsOverrideKind kind;
@@ -42,20 +54,29 @@ class ClaudeSettingsOverride {
   /// Redacted display preview of the configured value (never raw secrets).
   final String preview;
 
-  /// Display key, prefixed with `env.` when inside `env`.
-  String get displayKey => inEnv ? 'env.$name' : name;
+  /// Whether this entry comes from `settings.json` or the OS environment.
+  final ClaudeSettingsOverrideSource source;
+
+  /// Display key, prefixed with `env.` when inside `settings.json`'s `env`.
+  String get displayKey =>
+      source == ClaudeSettingsOverrideSource.settingsFile && inEnv
+      ? 'env.$name'
+      : name;
 }
 
-/// Result of auditing `~/.claude/settings.json` for external modifications.
+/// Result of auditing `~/.claude/settings.json` and the process environment
+/// for external modifications.
 class ClaudeSettingsAudit {
   const ClaudeSettingsAudit({
     required this.path,
     required this.overrides,
     required this.signature,
     this.suspectedSource,
+    this.modelConfigFingerprint = '',
   });
 
-  /// Full path to the audited `settings.json` file.
+  /// Full path to the audited `settings.json` file (empty when the file does
+  /// not exist and only environment overrides were found).
   final String path;
 
   /// Detected external takeover / override entries, in stable display order.
@@ -67,6 +88,31 @@ class ClaudeSettingsAudit {
   /// Known external tool inferred from the entries (e.g. `magpie`), if any.
   final String? suspectedSource;
 
+  /// Stable opaque hash of model-affecting settings across `settings.json` and
+  /// the process environment (never contains raw secrets).
+  final String modelConfigFingerprint;
+
+  /// Overrides living in `~/.claude/settings.json` (removable by Restore
+  /// Defaults).
+  List<ClaudeSettingsOverride> get fileOverrides => [
+    for (final item in overrides)
+      if (item.source == ClaudeSettingsOverrideSource.settingsFile) item,
+  ];
+
+  /// Overrides inherited from the OS / shell environment.
+  List<ClaudeSettingsOverride> get environmentOverrides => [
+    for (final item in overrides)
+      if (item.source == ClaudeSettingsOverrideSource.environment) item,
+  ];
+
+  bool get hasFileOverrides => overrides.any(
+    (item) => item.source == ClaudeSettingsOverrideSource.settingsFile,
+  );
+
+  bool get hasEnvironmentOverrides => overrides.any(
+    (item) => item.source == ClaudeSettingsOverrideSource.environment,
+  );
+
   bool get hasOverrides => overrides.isNotEmpty;
 }
 
@@ -77,18 +123,29 @@ class ClaudeSettingsGuard extends ChangeNotifier {
   ClaudeSettingsGuard({
     Future<({String path, String text})?> Function()? readFile,
     Future<String> Function(String path, String cleanedText)? writeWithBackup,
+    Map<String, String> Function()? readEnvironment,
+    this.onModelConfigChanged,
     this.storage,
   }) : _readFile = readFile ?? platform.readClaudeSettingsFile,
        _writeWithBackup =
-           writeWithBackup ?? platform.writeClaudeSettingsWithBackup;
+           writeWithBackup ?? platform.writeClaudeSettingsWithBackup,
+       _readEnvironment =
+           readEnvironment ??
+           (readFile == null
+               ? platform.readProcessEnvironment
+               : _readNoEnvironment);
 
   /// A guard that never touches the disk (default under tests and web).
   ClaudeSettingsGuard.noop()
     : _readFile = _readNothing,
       _writeWithBackup = _writeNothing,
+      _readEnvironment = _readNoEnvironment,
+      onModelConfigChanged = null,
       storage = null;
 
   static Future<({String path, String text})?> _readNothing() async => null;
+
+  static Map<String, String> _readNoEnvironment() => const {};
 
   static Future<String> _writeNothing(String path, String cleanedText) async =>
       '$path.bak';
@@ -103,6 +160,13 @@ class ClaudeSettingsGuard extends ChangeNotifier {
   final Future<({String path, String text})?> Function() _readFile;
   final Future<String> Function(String path, String cleanedText)
   _writeWithBackup;
+  final Map<String, String> Function() _readEnvironment;
+
+  /// Called after [inspect] or [restoreDefaults] with the latest
+  /// [ClaudeSettingsAudit.modelConfigFingerprint], so cached Claude Code models
+  /// can be invalidated and refreshed when settings change.
+  final Future<void> Function(String fingerprint, {required bool restored})?
+  onModelConfigChanged;
 
   /// Persistent storage (wired by `main.dart`).
   GlobalStorage? storage;
@@ -131,14 +195,23 @@ class ClaudeSettingsGuard extends ChangeNotifier {
     return dismissedSignature != current.signature;
   }
 
-  /// Reads and audits `~/.claude/settings.json` without writing anything.
+  /// Reads and audits `~/.claude/settings.json` and the process environment
+  /// without writing anything.
   Future<ClaudeSettingsAudit?> inspect() async {
     final loaded = await _readFile();
-    final next = loaded == null ? null : auditText(loaded.path, loaded.text);
+    final env = _readEnvironment();
+    final full = loaded == null
+        ? auditMap('', const {}, environment: env)
+        : auditText(loaded.path, loaded.text, environment: env);
+    final next = loaded == null && !full.hasOverrides ? null : full;
     final changed =
         _audit?.path != next?.path || _audit?.signature != next?.signature;
     _audit = next;
     if (changed) notifyListeners();
+    await onModelConfigChanged?.call(
+      full.modelConfigFingerprint,
+      restored: false,
+    );
     return next;
   }
 
@@ -157,19 +230,22 @@ class ClaudeSettingsGuard extends ChangeNotifier {
 
   /// Backs up `~/.claude/settings.json` and strips only the detected external
   /// takeover/override fields, preserving all other user settings.
-  /// Returns the backup file path, or null if there was nothing to clean.
+  /// Returns the backup file path, or null if there was nothing in
+  /// `settings.json` to clean.
   Future<String?> restoreDefaults() async {
     if (_restoring) return null;
     _restoring = true;
     notifyListeners();
     try {
       final loaded = await _readFile();
+      final env = _readEnvironment();
       if (loaded == null) {
-        _audit = null;
+        final full = auditMap('', const {}, environment: env);
+        _audit = full.hasOverrides ? full : null;
         return null;
       }
-      final current = auditText(loaded.path, loaded.text);
-      if (!current.hasOverrides) {
+      final current = auditText(loaded.path, loaded.text, environment: env);
+      if (!current.hasFileOverrides) {
         _audit = current;
         return null;
       }
@@ -180,7 +256,12 @@ class ClaudeSettingsGuard extends ChangeNotifier {
       if (targetStorage != null) {
         await targetStorage.set(dismissedSignatureKey, null);
       }
-      _audit = auditText(loaded.path, cleaned);
+      final after = auditText(loaded.path, cleaned, environment: env);
+      _audit = after;
+      await onModelConfigChanged?.call(
+        after.modelConfigFingerprint,
+        restored: true,
+      );
       return backupPath;
     } finally {
       _restoring = false;
@@ -262,27 +343,62 @@ class ClaudeSettingsGuard extends ChangeNotifier {
     ),
   };
 
-  /// Audits raw `settings.json` text (supports JSONC comments/trailing commas).
-  static ClaudeSettingsAudit auditText(String path, String text) {
-    final decoded = parseJsonc(text);
-    if (decoded is! Map) {
-      return ClaudeSettingsAudit(
-        path: path,
-        overrides: const [],
-        signature: '',
-      );
+  /// Matches role model overrides and their display metadata, e.g.
+  /// `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL_NAME`,
+  /// `ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION`,
+  /// `ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION`, etc.
+  static final RegExp _defaultRoleModelEnvPattern = RegExp(
+    r'^ANTHROPIC_DEFAULT_[A-Z0-9_]+_MODEL(?:_(?:NAME|DESCRIPTION))?$',
+  );
+
+  static _EnvRule? _envRuleFor(String key) {
+    final upper = key.toUpperCase();
+    if (_envRules[upper] case final exact?) return exact;
+    if (_defaultRoleModelEnvPattern.hasMatch(upper)) {
+      return const _EnvRule(ClaudeSettingsOverrideKind.model);
     }
-    return auditMap(path, decoded);
+    return null;
   }
 
-  /// Audits a decoded `settings.json` object.
-  static ClaudeSettingsAudit auditMap(String path, Map<Object?, Object?> map) {
+  /// Whether an env variable key can affect the models or capabilities Claude
+  /// Code reports during `initialize`.
+  static bool _affectsModelConfig(String key) {
+    final upper = key.toUpperCase();
+    return upper.startsWith('ANTHROPIC_') ||
+        upper.startsWith('CLAUDE_CODE_') ||
+        upper == 'MAX_THINKING_TOKENS';
+  }
+
+  /// Audits raw `settings.json` text (supports JSONC comments/trailing commas)
+  /// together with optional OS/shell [environment] variables.
+  static ClaudeSettingsAudit auditText(
+    String path,
+    String text, {
+    Map<String, String> environment = const {},
+  }) {
+    final decoded = parseJsonc(text);
+    if (decoded is! Map) {
+      return auditMap(path, const {}, environment: environment);
+    }
+    return auditMap(path, decoded, environment: environment);
+  }
+
+  /// Audits a decoded `settings.json` object together with optional OS/shell
+  /// [environment] variables.
+  static ClaudeSettingsAudit auditMap(
+    String path,
+    Map<Object?, Object?> map, {
+    Map<String, String> environment = const {},
+  }) {
     final overrides = <ClaudeSettingsOverride>[];
     final sigParts = <String>[];
+    final fingerprintParts = <String>[];
     String? suspectedSource;
 
     // Top-level modelPicker takeover (e.g. magpie injecting routing groups).
     if (map['modelPicker'] case final Map picker when picker.isNotEmpty) {
+      final encoded = jsonEncode(picker);
+      fingerprintParts.add('file.modelPicker=$encoded');
       final options = picker['options'];
       if (options is List && options.isNotEmpty) {
         final hasMagpie = options.any(
@@ -301,7 +417,7 @@ class ClaudeSettingsGuard extends ChangeNotifier {
                 : '${options.length} options',
           ),
         );
-        sigParts.add('modelPicker=${jsonEncode(picker)}');
+        sigParts.add('modelPicker=$encoded');
       } else if (options == null) {
         overrides.add(
           const ClaudeSettingsOverride(
@@ -311,12 +427,14 @@ class ClaudeSettingsGuard extends ChangeNotifier {
             preview: '{...}',
           ),
         );
-        sigParts.add('modelPicker=${jsonEncode(picker)}');
+        sigParts.add('modelPicker=$encoded');
       }
     }
 
     // Top-level availableModels takeover.
     if (map['availableModels'] case final List models when models.isNotEmpty) {
+      final encoded = jsonEncode(models);
+      fingerprintParts.add('file.availableModels=$encoded');
       final names = [
         for (final item in models.take(3))
           if (item != null && '$item'.trim().isNotEmpty) '$item'.trim(),
@@ -332,32 +450,30 @@ class ClaudeSettingsGuard extends ChangeNotifier {
               : '${names.join(', ')}$suffix',
         ),
       );
-      sigParts.add('availableModels=${jsonEncode(models)}');
+      sigParts.add('availableModels=$encoded');
     }
 
-    // `env` block takeover & override variables.
+    if (map['model'] case final String model when model.trim().isNotEmpty) {
+      fingerprintParts.add('file.model=${model.trim()}');
+    }
+
+    // `env` block takeover & override variables in `settings.json`.
     if (map['env'] case final Map env) {
       for (final entry in env.entries) {
         final key = entry.key;
         if (key is! String) continue;
-        final rule = _envRules[key.toUpperCase()];
-        if (rule == null) continue;
         final raw = entry.value == null ? '' : '${entry.value}'.trim();
         if (raw.isEmpty) continue;
+        final upper = key.toUpperCase();
+        if (_affectsModelConfig(upper)) {
+          fingerprintParts.add('file.env.$upper=$raw');
+        }
+        final rule = _envRuleFor(key);
+        if (rule == null) continue;
         if (rule.truthyOnly && !_isTruthy(raw)) continue;
 
-        if (key.toUpperCase() == 'ANTHROPIC_BASE_URL') {
-          final uri = Uri.tryParse(raw);
-          if (uri != null &&
-              const {
-                '127.0.0.1',
-                'localhost',
-                '::1',
-                '[::1]',
-              }.contains(uri.host) &&
-              uri.port == 3425) {
-            suspectedSource ??= 'magpie';
-          }
+        if (upper == 'ANTHROPIC_BASE_URL') {
+          if (_isMagpieUrl(raw)) suspectedSource ??= 'magpie';
         }
 
         overrides.add(
@@ -368,24 +484,67 @@ class ClaudeSettingsGuard extends ChangeNotifier {
             preview: rule.secret ? '••••••••' : _truncate(raw),
           ),
         );
-        sigParts.add('env.${key.toUpperCase()}=$raw');
+        sigParts.add('env.$upper=$raw');
       }
     }
 
-    // Stable display order: gateway -> model -> behavior, then key name.
+    // Inherited OS / shell environment takeover & override variables.
+    for (final entry in environment.entries) {
+      final key = entry.key;
+      final raw = entry.value.trim();
+      if (raw.isEmpty) continue;
+      final upper = key.toUpperCase();
+      if (_affectsModelConfig(upper)) {
+        fingerprintParts.add('proc.env.$upper=$raw');
+      }
+      final rule = _envRuleFor(key);
+      if (rule == null) continue;
+      if (rule.truthyOnly && !_isTruthy(raw)) continue;
+
+      if (upper == 'ANTHROPIC_BASE_URL') {
+        if (_isMagpieUrl(raw)) suspectedSource ??= 'magpie';
+      }
+
+      overrides.add(
+        ClaudeSettingsOverride(
+          name: key,
+          inEnv: false,
+          kind: rule.kind,
+          preview: rule.secret ? '••••••••' : _truncate(raw),
+          source: ClaudeSettingsOverrideSource.environment,
+        ),
+      );
+      sigParts.add('procenv.$upper=$raw');
+    }
+
+    // Stable display order: settings file first then environment, then
+    // gateway -> model -> behavior, then key name.
     overrides.sort((a, b) {
+      final bySource = a.source.index.compareTo(b.source.index);
+      if (bySource != 0) return bySource;
       final byKind = a.kind.index.compareTo(b.kind.index);
       if (byKind != 0) return byKind;
       return a.displayKey.compareTo(b.displayKey);
     });
     sigParts.sort();
+    fingerprintParts.sort();
 
     return ClaudeSettingsAudit(
       path: path,
       overrides: List.unmodifiable(overrides),
       signature: sigParts.isEmpty ? '' : _fnv1a64(sigParts.join('\n')),
       suspectedSource: suspectedSource,
+      modelConfigFingerprint: _fnv1a64(
+        fingerprintParts.isEmpty ? 'default' : fingerprintParts.join('\n'),
+      ),
     );
+  }
+
+  static bool _isMagpieUrl(String raw) {
+    final uri = Uri.tryParse(raw);
+    return uri != null &&
+        const {'127.0.0.1', 'localhost', '::1', '[::1]'}.contains(uri.host) &&
+        uri.port == 3425;
   }
 
   /// Removes only the detected takeover/override keys from [text], preserving

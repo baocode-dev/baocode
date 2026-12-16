@@ -108,6 +108,9 @@ class _ClaudeSettingsGuardDialogState
     final audit = widget.audit;
     final warningColor = colors['editorWarning.foreground'];
 
+    final fileOverrides = audit.fileOverrides;
+    final envOverrides = audit.environmentOverrides;
+
     return ModelDialogFrame(
       title: l10n.claudeSettingsGuardTitle,
       maxWidth: 560,
@@ -120,14 +123,15 @@ class _ClaudeSettingsGuardDialogState
           ),
         IdeButton(
           label: l10n.claudeSettingsGuardIgnore,
-          secondary: true,
+          secondary: fileOverrides.isNotEmpty,
           onPressed: _restoring ? null : () => unawaited(_ignore()),
         ),
-        IdeButton(
-          label: l10n.claudeSettingsGuardRestore,
-          spinning: _restoring,
-          onPressed: _restoring ? null : () => unawaited(_restore()),
-        ),
+        if (fileOverrides.isNotEmpty)
+          IdeButton(
+            label: l10n.claudeSettingsGuardRestore,
+            spinning: _restoring,
+            onPressed: _restoring ? null : () => unawaited(_restore()),
+          ),
       ],
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -150,107 +154,27 @@ class _ClaudeSettingsGuardDialogState
             ],
           ),
           const SizedBox(height: 10),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: SettingsColors.card,
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: SettingsColors.stroke),
-            ),
-            child: SelectableText(
-              audit.path,
-              maxLines: 1,
-              style: SettingsText.path.copyWith(
-                fontSize: 11.5,
-                color: SettingsColors.textSecondary,
-              ),
-            ),
-          ),
-          const SizedBox(height: 10),
           Flexible(
-            child: Container(
-              constraints: const BoxConstraints(maxHeight: 210),
-              decoration: BoxDecoration(
-                color: SettingsColors.card,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: SettingsColors.stroke),
-              ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 280),
               child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    for (final (i, item) in audit.overrides.indexed) ...[
-                      if (i > 0)
-                        Divider(
-                          height: 1,
-                          thickness: 1,
-                          color: SettingsColors.divider,
-                        ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 7,
-                        ),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    item.displayKey,
-                                    style: TextStyle(
-                                      fontFamily: AppFonts.mono,
-                                      fontFamilyFallback:
-                                          AppFonts.monoFallbacks,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w500,
-                                      color: SettingsColors.textPrimary,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    item.preview,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontFamily: AppFonts.mono,
-                                      fontFamilyFallback:
-                                          AppFonts.monoFallbacks,
-                                      fontSize: 11,
-                                      color: SettingsColors.textTertiary,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: SettingsColors.hover,
-                                borderRadius: BorderRadius.circular(4),
-                                border: Border.all(
-                                  color: SettingsColors.stroke,
-                                ),
-                              ),
-                              child: Text(
-                                _kindLabel(l10n, item.kind),
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  color: SettingsColors.textSecondary,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                    if (fileOverrides.isNotEmpty) ...[
+                      if (audit.path.isNotEmpty) ...[
+                        _sourceHeader(audit.path, mono: true),
+                        const SizedBox(height: 8),
+                      ],
+                      _overrideList(l10n, fileOverrides),
+                    ],
+                    if (fileOverrides.isNotEmpty && envOverrides.isNotEmpty)
+                      const SizedBox(height: 12),
+                    if (envOverrides.isNotEmpty) ...[
+                      _sourceHeader(l10n.claudeSettingsGuardEnvTitle),
+                      const SizedBox(height: 8),
+                      _overrideList(l10n, envOverrides),
                     ],
                   ],
                 ),
@@ -266,14 +190,26 @@ class _ClaudeSettingsGuardDialogState
               color: SettingsColors.textPrimary,
             ),
           ),
-          const SizedBox(height: 6),
-          Text(
-            l10n.claudeSettingsGuardBackupNote,
-            style: SettingsText.description.copyWith(
-              fontSize: 11.5,
-              color: SettingsColors.textTertiary,
+          if (fileOverrides.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              l10n.claudeSettingsGuardBackupNote,
+              style: SettingsText.description.copyWith(
+                fontSize: 11.5,
+                color: SettingsColors.textTertiary,
+              ),
             ),
-          ),
+          ],
+          if (envOverrides.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              l10n.claudeSettingsGuardEnvNote,
+              style: SettingsText.description.copyWith(
+                fontSize: 11.5,
+                color: SettingsColors.textTertiary,
+              ),
+            ),
+          ],
           if (_error case final error?) ...[
             const SizedBox(height: 10),
             Text(
@@ -287,4 +223,99 @@ class _ClaudeSettingsGuardDialogState
       ),
     );
   }
+
+  Widget _sourceHeader(String text, {bool mono = false}) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+    decoration: BoxDecoration(
+      color: SettingsColors.card,
+      borderRadius: BorderRadius.circular(6),
+      border: Border.all(color: SettingsColors.stroke),
+    ),
+    child: SelectableText(
+      text,
+      maxLines: 1,
+      style: (mono ? SettingsText.path : SettingsText.description).copyWith(
+        fontSize: 11.5,
+        color: SettingsColors.textSecondary,
+      ),
+    ),
+  );
+
+  Widget _overrideList(
+    AppLocalizations l10n,
+    List<ClaudeSettingsOverride> overrides,
+  ) => Container(
+    decoration: BoxDecoration(
+      color: SettingsColors.card,
+      borderRadius: BorderRadius.circular(8),
+      border: Border.all(color: SettingsColors.stroke),
+    ),
+    padding: const EdgeInsets.symmetric(vertical: 4),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final (i, item) in overrides.indexed) ...[
+          if (i > 0)
+            Divider(height: 1, thickness: 1, color: SettingsColors.divider),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item.displayKey,
+                        style: TextStyle(
+                          fontFamily: AppFonts.mono,
+                          fontFamilyFallback: AppFonts.monoFallbacks,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: SettingsColors.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        item.preview,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: AppFonts.mono,
+                          fontFamilyFallback: AppFonts.monoFallbacks,
+                          fontSize: 11,
+                          color: SettingsColors.textTertiary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: SettingsColors.hover,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: SettingsColors.stroke),
+                  ),
+                  child: Text(
+                    _kindLabel(l10n, item.kind),
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      color: SettingsColors.textSecondary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    ),
+  );
 }
