@@ -1140,6 +1140,70 @@ exec "${process.execPath}" run "${fakeScript}" "$@"
     expect(ownAppend).not.toContain("SECRET");
   });
 
+  test("appends skillsDirectory to appendedPrompt when not already present in brief text", async () => {
+    const stagedDir = join(root, "staged-skills");
+    mkdirSync(stagedDir, { recursive: true });
+    const runWithBrief = async (sessionId: string, brief: Record<string, unknown>): Promise<string> => {
+      const { ctx, stream, onStream } = createHostAndSessionCtx({
+        root,
+        cwd,
+        sessionId,
+        brief: brief as unknown as NonNullable<Parameters<typeof createHostAndSessionCtx>[0]["brief"]>,
+      });
+      const runtime = new FakeRuntime(() => new FakeAcpTransport(defaultAgent("ok")));
+      const transport = new AgyTransport(ctx, { runtime, timings: FAST_TIMINGS });
+      await new KernelHarness(transport, stream, onStream).send("hi");
+      transport.close();
+      return (
+        (
+          (
+            runtime.started[0].requests.find((r) => r.method === "session/new")!.params
+              ._meta as Record<string, unknown>
+          ).antigravity as Record<string, unknown>
+        ).systemPrompt as { append: string }
+      ).append;
+    };
+
+    const fromText = await runWithBrief("sd-1", {
+      text: `# Skills\n- deploy: Ship (${join(stagedDir, "deploy", "SKILL.md")})`,
+      files: [],
+      skills: [],
+      skillsDirectory: stagedDir,
+    });
+    expect(fromText).toContain(`Skills directory: ${stagedDir}`);
+
+    const alreadyListed = await runWithBrief("sd-2", {
+      text: `# Skills\nSkills directory: ${stagedDir}\n- deploy: Ship`,
+      files: [],
+      skills: [],
+      skillsDirectory: stagedDir,
+    });
+    expect(alreadyListed.split(stagedDir).length - 1).toBe(1);
+
+    const onlyDir = await runWithBrief("sd-3", {
+      files: [],
+      skills: [],
+      skillsDirectory: stagedDir,
+    });
+    expect(onlyDir).toContain(`# Skills\nSkills directory: ${stagedDir}`);
+
+    const dotAndExt = await runWithBrief("sd-4", {
+      text: `# Skills\n- foo: desc (${join(stagedDir, ".claude", "skills", "foo", "SKILL.md")})\nBackup: ${stagedDir}.bak`,
+      files: [],
+      skills: [],
+      skillsDirectory: stagedDir,
+    });
+    expect(dotAndExt).toContain(`Skills directory: ${stagedDir}`);
+
+    const sentenceEnd = await runWithBrief("sd-5", {
+      text: `Skills live in ${stagedDir}.`,
+      files: [],
+      skills: [],
+      skillsDirectory: stagedDir,
+    });
+    expect(sentenceEnd.split(stagedDir).length - 1).toBe(1);
+  });
+
   test("AskUserQuestion elicitation, permissions, hooks, updatedPermissions, and approvesAll bot mode", async () => {
     let elicitResult: unknown;
     let perm2Result: unknown;

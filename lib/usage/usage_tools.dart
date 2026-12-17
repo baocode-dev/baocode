@@ -376,6 +376,7 @@ abstract final class UsageTools {
       'cacheRead': call.cacheRead,
       'cacheWrite': call.cacheWrite,
       'output': call.output,
+      if (call.reasoning > 0) 'reasoning': call.reasoning,
       'serviceTier': ?call.serviceTier,
       'geo': ?call.geo,
       if (call.serverTools.isNotEmpty) 'serverTools': call.serverTools,
@@ -383,7 +384,9 @@ abstract final class UsageTools {
       'durationMs': call.duration.inMilliseconds,
       if (call.speed case final speed?)
         'outputTokensPerSecond': double.parse(speed.toStringAsFixed(1)),
-      if (price != null) ...{
+      if (call.costUsd case final usd? when usd > 0)
+        'cost': {'USD': double.parse(usd.toStringAsFixed(6))}
+      else if (price != null) ...{
         'cost': {
           price.currency: double.parse(price.cost(call).toStringAsFixed(6)),
         },
@@ -653,6 +656,7 @@ abstract final class UsageTools {
           String,
           ({
             String upstream,
+            String? providerName,
             String model,
             int calls,
             Set<String> tiers,
@@ -665,6 +669,7 @@ abstract final class UsageTools {
       final seen = used[key];
       used[key] = (
         upstream: call.provider,
+        providerName: call.providerName ?? seen?.providerName,
         model: call.model,
         calls: (seen?.calls ?? 0) + 1,
         tiers: {...?seen?.tiers, ?call.serviceTier},
@@ -672,7 +677,7 @@ abstract final class UsageTools {
         tools: {...?seen?.tools, ...call.serverTools.keys},
       );
     }
-    Map<String, Object?> upstreamOf(String id) {
+    Map<String, Object?> upstreamOf(String id, String? providerName) {
       // Claude Code's own: Anthropic's, its prices known here.
       if (id == ClaudePrices.upstream) {
         return {
@@ -684,7 +689,7 @@ abstract final class UsageTools {
       final upstream = upstreams?.provider(id);
       return {
         'upstream': id,
-        'upstreamName': ?upstream?.name,
+        'upstreamName': ?(upstream?.name ?? providerName),
         'baseUrl': ?upstream?.baseUrl,
       };
     }
@@ -715,7 +720,7 @@ abstract final class UsageTools {
         for (final entry in used.values)
           {
             'model': entry.model,
-            ...upstreamOf(entry.upstream),
+            ...upstreamOf(entry.upstream, entry.providerName),
             'calls': entry.calls,
             if (entry.tiers.isNotEmpty) 'serviceTiersSeen': [...entry.tiers],
             if (entry.geos.isNotEmpty) 'geosSeen': [...entry.geos],

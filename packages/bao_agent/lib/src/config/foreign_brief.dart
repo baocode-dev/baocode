@@ -46,6 +46,15 @@ class ForeignBrief {
   });
 
   /// As [foreignAgentBrief] has it, with its arguments.
+  ///
+  /// - [extraSkillDirs]: additional `<skill>/SKILL.md` directories (e.g.
+  ///   enabled plugin skill folders or staged remote skill folders).
+  /// - [includeAgentsMd]: fall back to `AGENTS.md` / `.claude/AGENTS.md` when
+  ///   a folder has neither `CLAUDE.md` nor `.claude/CLAUDE.md`.
+  /// - [includeSyncedSkills]: include
+  ///   `<configDir>/skills/synced/<bucket>/<skill>/SKILL.md`.
+  /// - [includeConditionalRules]: emit path-scoped rules (`paths:`/`globs:`
+  ///   frontmatter) as concise path + glob pointers instead of dropping them.
   factory ForeignBrief.of({
     required Map<String, String> environment,
     required String cwd,
@@ -53,6 +62,10 @@ class ForeignBrief {
     bool readAdditional = false,
     Map<String, Object?> flagSettings = const {},
     bool prepareAutoMemory = true,
+    List<String> extraSkillDirs = const [],
+    bool includeAgentsMd = false,
+    bool includeSyncedSkills = false,
+    bool includeConditionalRules = false,
   }) {
     final paths = AgentPaths.from(environment);
     final settings = AgentSettings(paths: paths, cwd: cwd, flag: flagSettings);
@@ -69,6 +82,7 @@ class ForeignBrief {
       autoMemory: autoMemoryDir == null
           ? null
           : p.join(autoMemoryDir, 'MEMORY.md'),
+      includeAgentsMd: includeAgentsMd,
     );
     String? memoryInstructions;
     if (autoMemoryDir != null) {
@@ -88,6 +102,8 @@ class ForeignBrief {
         cwd: cwd,
         plugins: loadPlugins(paths, settings),
         additional: additional,
+        extraSkillDirs: extraSkillDirs,
+        includeSyncedSkills: includeSyncedSkills,
       ))
         if (command.isSkill &&
             command.modelInvocable &&
@@ -103,6 +119,16 @@ class ForeignBrief {
             path: file.path,
             type: file.type.name,
             text: '## ${file.path} (${file.description})\n\n${file.content}',
+          )
+        else if (includeConditionalRules)
+          (
+            path: file.path,
+            type: file.type.name,
+            text:
+                '## ${file.path} (${file.description}; conditional rule)\n\n'
+                'Applies to: ${file.globs.join(', ')}\n'
+                'Read this file when working on matching files and follow its '
+                'rules.',
           ),
     ];
     final listed = [

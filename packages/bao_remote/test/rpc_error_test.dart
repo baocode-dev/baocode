@@ -47,5 +47,15 @@ void main() {
       expect(thrown, isA<IdeGitException>());
       expect(thrown, isNot(isA<IdeGitUnavailableException>()));
     });
+
+    test('methodNotFound preserves JSON-RPC code on RemoteException', () {
+      final thrown = RpcError.fromJson(
+        const RpcError(RpcError.methodNotFound, 'No such method: x').toJson(),
+      ).toException();
+
+      expect(thrown, isA<RemoteException>());
+      expect((thrown as RemoteException).code, RpcError.methodNotFound);
+      expect(thrown.message, 'No such method: x');
+    });
   });
 }

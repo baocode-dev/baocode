@@ -8,12 +8,16 @@ import 'rpc_peer.dart';
 /// Something the remote host failed at that has no type of its own here:
 /// what it said, and what it was there ([type]).
 class RemoteException implements Exception {
-  const RemoteException(this.message, {this.type});
+  const RemoteException(this.message, {this.type, this.code});
 
   final String message;
 
   /// The failure's type on the remote host (`FileSystemException`, …).
   final String? type;
+
+  /// JSON-RPC error code when returned over the wire (for example
+  /// [RpcError.methodNotFound]), or null when unspecified.
+  final int? code;
 
   @override
   String toString() => message;
@@ -96,8 +100,8 @@ class RpcError {
     FormatException(:final message) => _typed(error, 'format', {
       'message': message,
     }),
-    RemoteException(:final message, :final type) => RpcError(
-      internalError,
+    RemoteException(:final message, :final type, :final code) => RpcError(
+      code ?? internalError,
       message,
       data: {'type': 'remote', 'remoteType': ?type},
     ),
@@ -178,7 +182,11 @@ class RpcError {
       ),
       'reviewUnavailable' => ReviewUnavailable(text()),
       'format' => FormatException(text()),
-      _ => RemoteException(message, type: data['remoteType'] as String?),
+      _ => RemoteException(
+        message,
+        type: data['remoteType'] as String?,
+        code: code,
+      ),
     };
   }
 }

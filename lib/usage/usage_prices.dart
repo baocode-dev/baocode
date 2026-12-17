@@ -702,6 +702,24 @@ class UsageCost {
     (parts[price.currency] ??= UsageCostParts()).addAll(of);
   }
 
+  /// Adds an upstream-reported flat cost without a per-token price breakdown.
+  void addReported(String currency, double amount) {
+    add(currency, amount);
+    (parts[currency] ??= UsageCostParts()).fees += amount;
+  }
+
+  /// Adds [call]: its explicit [UsageCall.costUsd] when positive, else at
+  /// [price] if given, else counted as [unpriced] when it used tokens.
+  void addMeasured(UsageCall call, ModelPrice? price) {
+    if (call.costUsd case final usd? when usd > 0) {
+      addReported('USD', usd);
+    } else if (price != null) {
+      addCall(call, price);
+    } else if (call.total > 0) {
+      unpriced++;
+    }
+  }
+
   void addAll(UsageCost other) {
     for (final MapEntry(:key, :value) in other.byCurrency.entries) {
       add(key, value);
@@ -837,15 +855,23 @@ class UsagePrices extends ChangeNotifier {
   ModelPrice? priceOf(UsageCall call) =>
       of(call.provider, call.model, at: call.at);
 
+  /// What [call] cost: its explicit upstream-reported [UsageCall.costUsd] when
+  /// positive, else priced from [priceOf]; null when unpriced.
+  ({double amount, String currency})? callCost(UsageCall call) {
+    if (call.costUsd case final usd? when usd > 0) {
+      return (amount: usd, currency: 'USD');
+    }
+    if (priceOf(call) case final price?) {
+      return (amount: price.cost(call), currency: price.currency);
+    }
+    return null;
+  }
+
   /// What [calls] cost, by currency.
   UsageCost costOf(Iterable<UsageCall> calls) {
     final cost = UsageCost();
     for (final call in calls) {
-      if (priceOf(call) case final price?) {
-        cost.addCall(call, price);
-      } else if (call.total > 0) {
-        cost.unpriced++;
-      }
+      cost.addMeasured(call, priceOf(call));
     }
     return cost;
   }

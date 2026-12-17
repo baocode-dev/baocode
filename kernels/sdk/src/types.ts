@@ -208,8 +208,13 @@ export interface ImageAttachment {
 export interface TurnUsage {
   inputTokens?: number;
   outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+  reasoningTokens?: number;
+  totalTokens?: number;
   tokensPerSecond?: number;
   costUsd?: number;
+  model?: string;
 }
 
 export interface TurnOutput {

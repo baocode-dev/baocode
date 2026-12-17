@@ -5,7 +5,7 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart'
-    show AgentPaths, ForeignBrief, SessionStore, newUuid;
+    show AgentPaths, ForeignBrief, McpBridge, SessionStore, newUuid;
 import 'package:bao_remote/acp.dart'
     show
         ControlChannel,
@@ -19,12 +19,12 @@ import 'package:path/path.dart' as p;
 import '../../chat/chat_models.dart';
 import '../agent_kernel.dart';
 import '../claude_code/claude_code_transport.dart';
+import '../extension_switches.dart';
 import '../kernel_event.dart';
 import '../kernel_types.dart';
-import 'plugin_channel.dart' show PluginStoreChainSnapshot;
+import 'kernel_plugin_manager.dart';
 import 'plugin_kernel.dart';
-import 'plugin_manifest.dart' show KernelPluginManifest, PluginInstallException;
-import 'plugin_model_ref.dart';
+import 'plugin_mcp_config.dart';
 
 /// Factory creating the underlying [AgentKernel] (typically a [PluginKernel])
 /// for a [PluginClaudeTransport] session.
@@ -64,12 +64,27 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     this.isRemote = false,
     ForeignBrief? brief,
     this._briefLoader,
+    this._mcpServersLoader,
+    this._onFlagSettingsChanged,
     this._environment,
   }) : _mode = launch.permissionMode ?? 'default',
        _model = launch.model == pluginDefaultModelId ? null : launch.model,
        _effort = launch.effort,
        _sdkServers = List<String>.of(launch.sdkServers),
-       _injectedBrief = brief {
+       _injectedBrief = brief,
+       _flagSettings = Map<String, Object?>.of(launch.settings),
+       _disabledServers = {
+         ...McpBridge.disabledServersFromSettings(launch.settings),
+         ...launch.switches.disabledServers,
+       },
+       _disabledTools = _mergeToolSets(
+         McpBridge.disabledToolsFromSettings(launch.settings),
+         launch.switches.disabledTools,
+       ),
+       _deniedRules = {
+         ...McpBridge.deniedRulesFromSettings(launch.settings),
+         ...launch.switches.denyRules,
+       } {
     _loadSyncState();
   }
 
@@ -93,6 +108,9 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     SessionStore? store,
     ForeignBrief? brief,
     Future<Map<String, Object?>?> Function()? briefLoader,
+    Future<List<Map<String, Object?>>> Function()? mcpServersLoader,
+    FutureOr<void> Function(Map<String, Object?> settings)?
+    onFlagSettingsChanged,
     Map<String, String>? environment,
     bool isRemote = false,
   }) async {
@@ -120,6 +138,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       isRemote: isRemote,
       brief: brief,
       briefLoader: briefLoader,
+      mcpServersLoader: mcpServersLoader,
+      onFlagSettingsChanged: onFlagSettingsChanged,
       environment: environment,
     );
   }
@@ -162,6 +182,9 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   final PluginModelsCallback? onModelsChanged;
   final ForeignBrief? _injectedBrief;
   final Future<Map<String, Object?>?> Function()? _briefLoader;
+  final Future<List<Map<String, Object?>>> Function()? _mcpServersLoader;
+  final FutureOr<void> Function(Map<String, Object?> settings)?
+  _onFlagSettingsChanged;
   final Map<String, String>? _environment;
 
   bool get _isClaudeStream =>
@@ -211,7 +234,18 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   final Map<String, McpEndpoint> _mcpEndpoints = {};
   McpHttpServer? _mcpHttpServer;
   Future<McpHttpServer?>? _openingMcpServer;
+  McpBridge? _mcpBridge;
+  Future<McpBridge?>? _openingMcpBridge;
+  Map<String, Object?> _flagSettings;
+  Set<String> _disabledServers;
+  Map<String, Set<String>> _disabledTools;
+  Set<String> _deniedRules;
   Map<String, Object?>? _cachedBriefPayload;
+  Map<String, Object?>? _lastSentBriefPayload;
+  String? _lastSentBriefJson;
+  bool _briefSent = false;
+  bool _briefDirty = false;
+  int _briefGeneration = 0;
   Future<void> _rawMessageChain = Future.value();
 
   List<String> _sdkServers;
@@ -369,6 +403,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         ];
       }
     }
+    if (subtype == 'apply_flag_settings') {
+      final rawSettings = request['settings'] as Map? ?? const {};
+      await _applyFlagSettings(rawSettings.cast<Object?, Object?>());
+      if (_closed) return;
+    }
     if (_isClaudeStream) {
       await _handleRawControl(id, subtype is String ? subtype : '', request);
       return;
@@ -442,7 +481,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           _refuse(id, 'Context usage not reported by $label');
         }
       case 'mcp_status':
-        _respond(id, {'mcpServers': _serializedMcpServers()});
+        final pluginServers = _serializedMcpServers();
+        final bridged = await _bridgedMcpStatuses();
+        if (_closed) return;
+        _respond(id, {'mcpServers': _mergeMcpStatuses(pluginServers, bridged)});
       case 'rename_session':
         final title = '${request['title'] ?? ''}'.trim();
         if (title.isEmpty) {
@@ -594,7 +636,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   Future<void> _runTurn(Map<String, Object?> message) async {
     final uuid = message['uuid'] as String? ?? newUuid();
     final content = _contentOf(message);
-    final turn = _turn = _ActiveTurn(uuid);
+    final turn = _turn = _ActiveTurn(uuid, startCostUsd: _costUsd ?? 0);
     _calls.clear();
     _completedTextItems.clear();
 
@@ -628,19 +670,36 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       sessionFile: sessionFile,
     );
 
+    String? briefNote;
+    if (_briefDirty && _briefSent && !launch.ownPrompt) {
+      final prev = _lastSentBriefPayload;
+      final prevJson = _lastSentBriefJson;
+      final refreshed = await _ensureBriefPayload(markSent: true);
+      if (_closed) {
+        _turn = null;
+        return;
+      }
+      if (refreshed != null && jsonEncode(refreshed) != prevJson) {
+        briefNote = _formatBriefUpdateNote(prev, refreshed);
+      }
+    }
+
     TurnEnded? ended;
-    try {
-      final plugin = _ensurePlugin();
-      final kernelTurn = _buildKernelTurn(
-        uuid,
-        content,
-        plugin: plugin,
-        handoff: handoff,
-      );
-      plugin.send(kernelTurn);
-      ended = await turn.done.future;
-    } on Object catch (error) {
-      turn.error ??= _cleanError(error);
+    if (!turn.cancelled) {
+      try {
+        final plugin = _ensurePlugin();
+        final kernelTurn = _buildKernelTurn(
+          uuid,
+          content,
+          plugin: plugin,
+          handoff: handoff,
+          briefNote: briefNote,
+        );
+        plugin.send(kernelTurn);
+        ended = await turn.done.future;
+      } on Object catch (error) {
+        turn.error ??= _cleanError(error);
+      }
     }
 
     if (_closed) {
@@ -681,6 +740,47 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
 
     _turn = null;
     final usage = ended?.usage;
+    final turnStartCostUsd = turn.startCostUsd;
+    double? turnCostUsd;
+    if (usage?.costUsd case final cost?) {
+      turnCostUsd = cost;
+      if (!turn.statsCostUpdated ||
+          _costUsd == null ||
+          _costUsd! < turnStartCostUsd + turnCostUsd - 1e-12) {
+        _costUsd = turnStartCostUsd + turnCostUsd;
+      }
+    } else if (turn.statsCostUpdated && _costUsd != null) {
+      turnCostUsd = _costUsd! > turnStartCostUsd
+          ? _costUsd! - turnStartCostUsd
+          : (_costUsd! < turnStartCostUsd ? _costUsd! : null);
+    }
+    final hasBreakdown =
+        usage != null &&
+        ((usage.inputTokens ?? 0) > 0 ||
+            (usage.outputTokens ?? 0) > 0 ||
+            (usage.cacheReadTokens ?? 0) > 0 ||
+            (usage.cacheCreationTokens ?? 0) > 0 ||
+            (usage.reasoningTokens ?? 0) > 0);
+    final totalOnlyTokens =
+        !hasBreakdown && usage?.totalTokens != null && usage!.totalTokens! > 0
+        ? usage.totalTokens
+        : null;
+    final activePlugin = _plugin;
+    final usageModel = usage?.model?.trim();
+    final selectedModel = activePlugin is SelectsModel
+        ? (activePlugin as SelectsModel).model.selected?.trim()
+        : null;
+    bool isRealModel(String? id) =>
+        id != null &&
+        id.isNotEmpty &&
+        id != pluginDefaultModelId &&
+        id != 'default' &&
+        id != '<synthetic>';
+    final effectiveModel = isRealModel(usageModel)
+        ? usageModel
+        : (isRealModel(_model)
+              ? _model
+              : (isRealModel(selectedModel) ? selectedModel : null));
     final durationMs =
         ended?.worked?.inMilliseconds ??
         DateTime.now().difference(turn.startedAt).inMilliseconds;
@@ -692,14 +792,17 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       'is_error': error != null,
       'result': ?error,
       'duration_ms': durationMs,
-      'total_cost_usd': ?(usage?.costUsd ?? _costUsd),
+      'total_cost_usd': ?(turnCostUsd != null ? _costUsd : null),
+      'turn_cost_usd': ?turnCostUsd,
       'usage': {
         'input_tokens': usage?.inputTokens ?? 0,
         'output_tokens': usage?.outputTokens ?? 0,
-        'cache_read_input_tokens': 0,
-        'cache_creation_input_tokens': 0,
+        'cache_read_input_tokens': usage?.cacheReadTokens ?? 0,
+        'cache_creation_input_tokens': usage?.cacheCreationTokens ?? 0,
+        'reasoning_tokens': usage?.reasoningTokens ?? 0,
+        'total_tokens': ?totalOnlyTokens,
       },
-      if (_model case final model?)
+      if (effectiveModel case final model?)
         'modelUsage': {
           model: {if (_contextWindow > 0) 'contextWindow': _contextWindow},
         },
@@ -738,10 +841,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     List<Map<String, Object?>> content, {
     required AgentKernel plugin,
     String? handoff,
+    String? briefNote,
   }) {
     final supportsImages = _hasCapability(plugin, KernelCapability.images);
     final texts = <String>[];
-    final notes = <String>[?handoff];
+    final notes = <String>[?handoff, ?briefNote];
     final images = <ImageAttachment>[];
     int? pendingImageNumber;
 
@@ -838,7 +942,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         ..handoffDir = isRemote ? null : handoffDir
         ..mcpServersProvider = _ensureMcpServers
         ..sdkServersProvider = (() => List<String>.unmodifiable(_sdkServers))
-        ..briefProvider = _ensureBriefPayload
+        ..briefProvider = (() => _ensureBriefPayload(markSent: true))
         ..launchOptions = _buildLaunchOptions()
         ..onMcpCall = _handleMcpCall
         ..onStoreNote = _handleStoreNote
@@ -859,6 +963,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     final plugin = _plugin;
     _plugin = null;
     _pluginControlIds.clear();
+    _briefSent = false;
+    _briefDirty = false;
+    _lastSentBriefPayload = null;
+    _lastSentBriefJson = null;
     if (_remoteSessionId == null) _syncedUuid = null;
     if (plugin is WatchesEdits) (plugin as WatchesEdits).editWatch = null;
     plugin?.dispose();
@@ -1082,7 +1190,13 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     switch (event) {
       case KernelInfoChanged():
         _onPluginInfoChanged();
-      case TurnStarted():
+      case TurnStarted(:final turnId):
+        final turn = _turn;
+        if (turn != null && turn.id == turnId) {
+          turn
+            ..startCostUsd = _costUsd ?? 0
+            ..statsCostUpdated = false;
+        }
         _emit({'type': 'system', 'subtype': 'status', 'status': 'requesting'});
       case ActivityReported(:final activity):
         final status = switch (activity?.kind) {
@@ -1119,10 +1233,33 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           'title': title,
         });
       case UsageReported(:final usage):
-        if (usage.window > 0) _contextWindow = usage.window;
-        _contextUsed = usage.used;
+        final nextWindow = usage.window > 0 ? usage.window : _contextWindow;
+        final nextUsed = usage.used;
+        final changed = nextWindow != _contextWindow || nextUsed != _contextUsed;
+        _contextWindow = nextWindow;
+        _contextUsed = nextUsed;
+        if (_contextWindow > 0 && changed) {
+          _emit({
+            'type': 'system',
+            'subtype': 'context_usage',
+            'usage': {
+              'maxTokens': _contextWindow,
+              'totalTokens': _contextUsed,
+              'categories': const <Object?>[],
+            },
+          });
+        }
       case StatsReported(:final stats):
-        if (stats.costUsd case final cost?) _costUsd = cost;
+        if (stats.costUsd case final cost?) {
+          _costUsd = cost;
+          final loading = switch (_plugin) {
+            final LoadsHistory h => h.loadingHistory,
+            _ => false,
+          };
+          if (!loading) {
+            _turn?.statsCostUpdated = true;
+          }
+        }
       case TurnEnded():
         final turn = _turn;
         if (turn != null && turn.id == event.turnId && !turn.done.isCompleted) {
@@ -1862,32 +1999,280 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     );
   }
 
-  Future<List<Map<String, Object?>>> _ensureMcpServers() async {
-    // Never advertise a desktop loopback URL to a remote plugin; remote
-    // plugins receive `sdkServers` and bridge them via their own local server
-    // plus `host/mcpCall`.
-    if (isRemote || _sdkServers.isEmpty || _closed) return const [];
-    final server = await _openMcpServer();
-    if (server == null || _closed) return const [];
-    for (final name in _sdkServers) {
-      _mcpEndpoints.putIfAbsent(
-        name,
-        () => server.serve(
-          Uri.encodeComponent(name),
-          (message) => _handleMcpCall(name, message),
-        ),
+  static const _nonBriefFlagKeys = {
+    'effortLevel',
+    'alwaysThinkingEnabled',
+    'attribution',
+    'useAutoModeDuringPlan',
+  };
+
+  Future<void> _applyFlagSettings(Map<Object?, Object?> raw) async {
+    final settings = <String, Object?>{
+      for (final MapEntry(:key, :value) in raw.entries)
+        if (key is String) key: value,
+    };
+    if (settings.isEmpty) return;
+    _flagSettings = {..._flagSettings, ...settings};
+    final hasPerms = settings.containsKey('permissions');
+    final hasServers = settings.containsKey(ExtensionSwitches.serversKey);
+    final hasTools = settings.containsKey(ExtensionSwitches.toolsKey);
+    if (hasPerms || hasServers || hasTools) {
+      if (hasPerms) {
+        _deniedRules = McpBridge.deniedRulesFromSettings(settings);
+        if (!hasServers) {
+          _disabledServers = <String>{};
+          _flagSettings.remove(ExtensionSwitches.serversKey);
+        }
+        if (!hasTools) {
+          _disabledTools = <String, Set<String>>{};
+          _flagSettings.remove(ExtensionSwitches.toolsKey);
+        }
+      }
+      if (hasServers) {
+        _disabledServers = McpBridge.disabledServersFromSettings(settings);
+      }
+      if (hasTools) {
+        _disabledTools = McpBridge.disabledToolsFromSettings(settings);
+      }
+      _mcpBridge?.updateDisabled(
+        disabledServers: _disabledServers,
+        disabledTools: _disabledTools,
+        deniedRules: _deniedRules,
       );
     }
+    final touchesBrief = settings.keys.any(
+      (key) => !_nonBriefFlagKeys.contains(key),
+    );
+    if (touchesBrief) {
+      _briefGeneration++;
+      _cachedBriefPayload = null;
+      if (_briefSent) _briefDirty = true;
+    }
+    if (_onFlagSettingsChanged case final cb?) {
+      try {
+        await cb(Map<String, Object?>.unmodifiable(_flagSettings));
+      } on Object {
+        // Never block control responses on remote settings-hook failures.
+      }
+    }
+  }
+
+  Future<McpBridge?> _ensureMcpBridge() {
+    if (_closed || isRemote || _mcpServersLoader != null) {
+      return Future.value(null);
+    }
+    if (_mcpBridge case final existing?) return Future.value(existing);
+    return _openingMcpBridge ??= () async {
+      final base = _environment ?? await ClaudeEnvironment.of();
+      if (_closed) return null;
+      final merged = {...base, ...ClaudeEnvironment.stateDirectory(base)};
+      final strict = launch.tools != null && !launch.userServers;
+      final extraServers = strict
+          ? const <String, Map<String, Object?>>{}
+          : enabledPluginMcpServers();
+      final bridge = McpBridge.discover(
+        environment: merged,
+        cwd: launch.cwd,
+        flagSettings: Map<String, Object?>.of(_flagSettings),
+        strictMcpConfig: strict,
+        extraServers: extraServers,
+        additionalRoots: launch.directories,
+        disabledServers: Set<String>.of(_disabledServers),
+        disabledTools: {
+          for (final entry in _disabledTools.entries)
+            entry.key: Set<String>.of(entry.value),
+        },
+        deniedRules: Set<String>.of(_deniedRules),
+      );
+      if (_closed) {
+        await bridge.close().catchError((Object _) {});
+        return null;
+      }
+      // Re-apply in case `apply_flag_settings` arrived while reading env.
+      bridge.updateDisabled(
+        disabledServers: _disabledServers,
+        disabledTools: _disabledTools,
+        deniedRules: _deniedRules,
+      );
+      _mcpBridge = bridge;
+      return bridge;
+    }().whenComplete(() {
+      _openingMcpBridge = null;
+    });
+  }
+
+  static Map<String, Set<String>> _mergeToolSets(
+    Map<String, Set<String>> a,
+    Map<String, Set<String>> b,
+  ) {
+    final out = <String, Set<String>>{
+      for (final entry in a.entries) entry.key: Set<String>.of(entry.value),
+    };
+    for (final entry in b.entries) {
+      (out[entry.key] ??= <String>{}).addAll(entry.value);
+    }
+    return out;
+  }
+
+  Future<List<Map<String, Object?>>> _bridgedMcpStatuses() async {
+    final McpBridge? bridge;
+    try {
+      bridge = await _ensureMcpBridge();
+    } on Object {
+      return const [];
+    }
+    if (bridge == null || _closed) return const [];
     return [
-      for (final name in _sdkServers)
-        if (_mcpEndpoints[name] case final endpoint?)
-          {
-            'name': name,
-            'type': 'http',
-            'url': '${endpoint.url}',
-            'headers': Map<String, String>.of(endpoint.headers),
-          },
+      for (final status in bridge.statuses())
+        if (!_sdkServers.contains(status['name'])) status,
     ];
+  }
+
+  static List<Map<String, Object?>> _mergeMcpStatuses(
+    Object? pluginRaw,
+    List<Map<String, Object?>> bridged,
+  ) {
+    final out = <Map<String, Object?>>[];
+    final indexByName = <String, int>{};
+    if (pluginRaw is List) {
+      for (final item in pluginRaw) {
+        if (item is! Map) continue;
+        final map = <String, Object?>{
+          for (final MapEntry(:key, :value) in item.entries)
+            if (key is String) key: value,
+        };
+        final name = map['name'];
+        if (name is String && name.isNotEmpty) {
+          indexByName[name] = out.length;
+        }
+        out.add(map);
+      }
+    }
+    for (final entry in bridged) {
+      final name = entry['name'];
+      if (name is! String || name.isEmpty) continue;
+      final existingIndex = indexByName[name];
+      if (existingIndex == null) {
+        indexByName[name] = out.length;
+        out.add(entry);
+        continue;
+      }
+      final existing = out[existingIndex];
+      final hostStatus = entry['status'];
+      final pluginStatus = existing['status'];
+      final merged = Map<String, Object?>.of(existing);
+      if (hostStatus == 'disabled' ||
+          hostStatus == 'failed' ||
+          hostStatus == 'needs-auth' ||
+          (pluginStatus == 'pending' && hostStatus == 'connected')) {
+        merged['status'] = hostStatus;
+        if (entry['error'] != null) {
+          merged['error'] = entry['error'];
+        } else {
+          merged.remove('error');
+        }
+      }
+      if ((merged['scope'] == null || '${merged['scope']}'.isEmpty) &&
+          entry['scope'] != null) {
+        merged['scope'] = entry['scope'];
+      }
+      if (merged['serverInfo'] == null && entry['serverInfo'] != null) {
+        merged['serverInfo'] = entry['serverInfo'];
+      }
+      final existingTools = merged['tools'];
+      final hostTools = entry['tools'];
+      if ((existingTools is! List || existingTools.isEmpty) &&
+          hostTools is List &&
+          hostTools.isNotEmpty) {
+        merged['tools'] = hostTools;
+      }
+      if (merged['config'] == null && entry['config'] != null) {
+        merged['config'] = entry['config'];
+      }
+      out[existingIndex] = merged;
+    }
+    return out;
+  }
+
+  static Map<String, Object?> _encodeMcpEndpoint(
+    String name,
+    McpEndpoint endpoint,
+  ) => {
+    'name': name,
+    'type': 'http',
+    'url': '${endpoint.url}',
+    'headers': Map<String, String>.of(endpoint.headers),
+  };
+
+  Future<List<Map<String, Object?>>> _ensureMcpServers() async {
+    if (_closed) return const [];
+    // Never advertise a desktop loopback URL to a remote plugin; remote
+    // plugins receive `sdkServers` and bridge them via their own local server
+    // plus `host/mcpCall`, while remote-host MCPs arrive via `mcpServersLoader`.
+    if (isRemote) {
+      final loader = _mcpServersLoader;
+      if (loader == null) return const [];
+      try {
+        final remote = await loader();
+        if (_closed) return const [];
+        return List<Map<String, Object?>>.of(remote);
+      } on Object {
+        return const [];
+      }
+    }
+    final bridge = await _ensureMcpBridge();
+    if (_closed) return const [];
+    final bridgedNames = bridge == null
+        ? const <String>[]
+        : [
+            for (final name in bridge.enabledServerNames)
+              if (!_sdkServers.contains(name)) name,
+          ];
+    final out = <Map<String, Object?>>[];
+    final seen = <String>{};
+    if (_sdkServers.isNotEmpty || bridgedNames.isNotEmpty) {
+      final server = await _openMcpServer();
+      if (server == null || _closed) return const [];
+      for (final name in _sdkServers) {
+        if (!seen.add(name)) continue;
+        final endpoint = _mcpEndpoints.putIfAbsent(
+          name,
+          () => server.serve(
+            Uri.encodeComponent(name),
+            (message) => _handleMcpCall(name, message),
+          ),
+        );
+        out.add(_encodeMcpEndpoint(name, endpoint));
+      }
+      if (bridge != null) {
+        for (final name in bridgedNames) {
+          if (!seen.add(name)) continue;
+          final endpoint = _mcpEndpoints.putIfAbsent(
+            name,
+            () => server.serve(
+              Uri.encodeComponent(name),
+              (message) => bridge.handleMessage(name, message),
+            ),
+          );
+          out.add(_encodeMcpEndpoint(name, endpoint));
+        }
+      }
+    }
+    if (_mcpServersLoader case final loader?) {
+      try {
+        final extra = await loader();
+        if (_closed) return const [];
+        for (final entry in extra) {
+          final name = entry['name'];
+          if (name is String && name.isNotEmpty && seen.add(name)) {
+            out.add(entry);
+          }
+        }
+      } on Object {
+        // Non-fatal: keep already-resolved SDK endpoints.
+      }
+    }
+    return out;
   }
 
   Future<Map<String, Object?>?> _handleMcpCall(
@@ -1903,41 +2288,157 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     return (response['mcp_response'] as Map?)?.cast<String, Object?>();
   }
 
-  Future<Map<String, Object?>?> _ensureBriefPayload() async {
-    if (_cachedBriefPayload case final cached?) return cached;
-    if (_briefLoader case final loader?) {
-      return _cachedBriefPayload = await loader();
+  Future<Map<String, Object?>?> _ensureBriefPayload({
+    bool markSent = false,
+  }) async {
+    if (_cachedBriefPayload case final cached?) {
+      if (markSent) _recordBriefSent(cached, _briefGeneration);
+      return cached;
     }
-    final ForeignBrief brief;
+    final generation = _briefGeneration;
+    final Map<String, Object?>? payload;
     if (launch.ownPrompt) {
-      brief = const ForeignBrief();
-    } else if (_injectedBrief case final injected?) {
-      brief = injected;
-    } else if (isRemote) {
-      brief = const ForeignBrief();
+      payload = encodeForeignBrief(launch, const ForeignBrief());
+    } else if (_briefLoader case final loader?) {
+      payload = await loader();
     } else {
-      final base = _environment ?? await ClaudeEnvironment.of();
-      final merged = {...base, ...ClaudeEnvironment.stateDirectory(base)};
-      final cwd = launch.cwd;
-      final additional = List<String>.of(launch.directories);
-      final readAdditional = launch.folderInstructions;
-      final flagSettings = Map<String, Object?>.of(launch.settings);
-      brief = await Isolate.run(() {
-        try {
-          return ForeignBrief.of(
-            environment: merged,
-            cwd: cwd,
-            additional: additional,
-            readAdditional: readAdditional,
-            flagSettings: flagSettings,
-            prepareAutoMemory: false,
-          );
-        } on Object {
-          return const ForeignBrief();
-        }
-      });
+      final ForeignBrief brief;
+      if (_injectedBrief case final injected?) {
+        brief = injected;
+      } else if (isRemote) {
+        brief = const ForeignBrief();
+      } else {
+        final base = _environment ?? await ClaudeEnvironment.of();
+        final merged = {...base, ...ClaudeEnvironment.stateDirectory(base)};
+        final cwd = launch.cwd;
+        final additional = List<String>.of(launch.directories);
+        final readAdditional = launch.folderInstructions;
+        final flagSettings = Map<String, Object?>.of(_flagSettings);
+        final extraSkillDirs = <String>[
+          for (final entry
+              in KernelPluginManager.current?.enabledPluginSkillDirs ??
+                  const [])
+            entry.skillsDir,
+        ];
+        brief = await Isolate.run(() {
+          try {
+            return ForeignBrief.of(
+              environment: merged,
+              cwd: cwd,
+              additional: additional,
+              readAdditional: readAdditional,
+              flagSettings: flagSettings,
+              prepareAutoMemory: false,
+              extraSkillDirs: extraSkillDirs,
+              includeAgentsMd: true,
+              includeSyncedSkills: true,
+              includeConditionalRules: true,
+            );
+          } on Object {
+            return const ForeignBrief();
+          }
+        });
+      }
+      payload = encodeForeignBrief(launch, brief);
     }
-    return _cachedBriefPayload = encodeForeignBrief(launch, brief);
+    if (generation == _briefGeneration) {
+      _cachedBriefPayload = payload;
+      if (markSent) _recordBriefSent(payload, generation);
+    } else if (markSent) {
+      _briefSent = true;
+      _briefDirty = true;
+      _lastSentBriefPayload = payload;
+      _lastSentBriefJson = jsonEncode(payload);
+    }
+    return payload;
+  }
+
+  void _recordBriefSent(Map<String, Object?>? payload, int generation) {
+    _briefSent = true;
+    _lastSentBriefPayload = payload;
+    _lastSentBriefJson = jsonEncode(payload);
+    if (generation == _briefGeneration) _briefDirty = false;
+  }
+
+  static String? _formatBriefUpdateNote(
+    Map<String, Object?>? prev,
+    Map<String, Object?> next,
+  ) {
+    Map<String, Map<String, Object?>> byKey(
+      Map<String, Object?>? payload,
+      String field,
+      String keyField,
+    ) {
+      final out = <String, Map<String, Object?>>{};
+      final list = payload?[field];
+      if (list is! List) return out;
+      for (final item in list) {
+        if (item is! Map) continue;
+        final key = item[keyField];
+        if (key is String && key.isNotEmpty) {
+          out[key] = item.cast<String, Object?>();
+        }
+      }
+      return out;
+    }
+
+    final lines = <String>[];
+    final prevSkills = byKey(prev, 'skills', 'name');
+    final nextSkills = byKey(next, 'skills', 'name');
+    final addedSkills = [
+      for (final name in nextSkills.keys)
+        if (!prevSkills.containsKey(name)) nextSkills[name]!,
+    ];
+    final removedSkills = [
+      for (final name in prevSkills.keys)
+        if (!nextSkills.containsKey(name)) name,
+    ];
+    if (addedSkills.isNotEmpty) {
+      lines.add('Newly enabled skills:');
+      for (final skill in addedSkills) {
+        lines.add('${skill['text'] ?? '- ${skill['name']}'}');
+      }
+    }
+    if (removedSkills.isNotEmpty) {
+      lines.add(
+        'Disabled skills (do not invoke or use): ${removedSkills.join(', ')}',
+      );
+    }
+    final prevFiles = byKey(prev, 'files', 'path');
+    final nextFiles = byKey(next, 'files', 'path');
+    for (final MapEntry(key: path, value: file) in nextFiles.entries) {
+      if (prevFiles[path]?['text'] != file['text']) {
+        lines.add('Updated instructions (${file['path']}):\n${file['text']}');
+      }
+    }
+    final removedFiles = [
+      for (final path in prevFiles.keys)
+        if (!nextFiles.containsKey(path)) path,
+    ];
+    if (removedFiles.isNotEmpty) {
+      lines.add('Removed instruction files: ${removedFiles.join(', ')}');
+    }
+    final prevMem = prev?['autoMemoryDir'];
+    final nextMem = next['autoMemoryDir'];
+    if (prevMem != nextMem) {
+      lines.add(
+        nextMem is String && nextMem.isNotEmpty
+            ? 'Auto memory directory is now: $nextMem'
+            : 'Auto memory has been disabled.',
+      );
+    }
+    if (lines.isEmpty) {
+      final nextText = next['text'];
+      if (nextText is String && nextText.isNotEmpty) {
+        lines.add(nextText);
+      } else {
+        return null;
+      }
+    }
+    return '<system-reminder>\n'
+        'Session instructions or enabled skills changed:\n'
+        '${lines.join('\n')}\n'
+        '</system-reminder>';
   }
 
   /// Encodes [brief] alongside [launch] prompt/workspace metadata in Wire
@@ -1958,7 +2459,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         {'path': file.path, 'type': file.type, 'text': file.text},
     ],
     'skills': [for (final skill in brief.skills) _encodeBriefSkill(skill)],
-    'skillsDirectory': ?launch.skillsDirectory,
+    if (!launch.ownPrompt) 'skillsDirectory': ?launch.skillsDirectory,
     'directories': launch.directories,
     'readable': launch.readable,
     'folderInstructions': launch.folderInstructions,
@@ -2086,6 +2587,43 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       }
       final response = await plugin.rawControl(subtype, request, requestId: id);
       if (_closed) return;
+      if (subtype == 'mcp_status') {
+        final bridged = await _bridgedMcpStatuses();
+        if (_closed) return;
+        if (bridged.isNotEmpty) {
+          if (response == null) {
+            _respond(id, {'mcpServers': bridged});
+            return;
+          }
+          if (response['type'] == 'control_response') {
+            final inner = response['response'];
+            if (inner is Map && inner['subtype'] == 'success') {
+              final payload = inner['response'] is Map
+                  ? Map<String, Object?>.of(
+                      (inner['response']! as Map).cast<String, Object?>(),
+                    )
+                  : <String, Object?>{};
+              payload['mcpServers'] = _mergeMcpStatuses(
+                payload['mcpServers'],
+                bridged,
+              );
+              _emit({
+                ...response,
+                'response': {...inner, 'response': payload},
+              });
+              return;
+            }
+          } else {
+            final payload = Map<String, Object?>.of(response);
+            payload['mcpServers'] = _mergeMcpStatuses(
+              payload['mcpServers'],
+              bridged,
+            );
+            _respond(id, payload);
+            return;
+          }
+        }
+      }
       if (response == null) {
         _respond(id);
       } else if (response['type'] == 'control_response') {
@@ -2113,8 +2651,18 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         transcriptFile: transcriptFile,
         sessionFile: sessionFile,
       );
+      Map<String, Object?>? updatedBrief;
+      if (_briefDirty && _briefSent && !launch.ownPrompt) {
+        final prevJson = _lastSentBriefJson;
+        final refreshed = await _ensureBriefPayload(markSent: true);
+        if (_closed) return;
+        if (refreshed != null && jsonEncode(refreshed) != prevJson) {
+          updatedBrief = refreshed;
+        }
+      }
       final forwarded = <String, Object?>{
         ...message,
+        '_brief': ?updatedBrief,
         '_handoff': {
           'syncedUuid': ?_syncedUuid,
           'remoteSessionId': ?_remoteSessionId,
@@ -2265,6 +2813,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     for (final endpoint in endpoints) {
       unawaited(endpoint.close().catchError((Object _) {}));
     }
+    final mcpBridge = _mcpBridge;
+    _mcpBridge = null;
+    if (mcpBridge != null) {
+      unawaited(mcpBridge.close().catchError((Object _) {}));
+    }
     final mcpServer = _mcpHttpServer;
     _mcpHttpServer = null;
     if (mcpServer != null) {
@@ -2284,11 +2837,13 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
 }
 
 class _ActiveTurn {
-  _ActiveTurn(this.id);
+  _ActiveTurn(this.id, {required this.startCostUsd});
 
   final String id;
   final DateTime startedAt = DateTime.now();
   final Completer<TurnEnded?> done = Completer<TurnEnded?>();
+  double startCostUsd;
+  bool statsCostUpdated = false;
   bool cancelled = false;
   String? error;
 }

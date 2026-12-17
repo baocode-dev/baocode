@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   lstatSync,
@@ -27,6 +27,7 @@ import {
   AcpError,
   formatAcpMcpServers,
 } from "@baocode/kernel-acp";
+import { startLocalMcpEndpoint } from "@baocode/kernel-sdk";
 import type {
   AuxiliaryPromptParams,
   CredentialSyncResult,
@@ -35,6 +36,7 @@ import type {
   KernelSession,
   KernelSessionContext,
   KernelTurn,
+  LocalMcpEndpoint,
   McpHttpServerConfig,
   SessionEmitter,
 } from "@baocode/kernel-sdk";
@@ -931,87 +933,6 @@ export class ControlChannel {
   }
 }
 
-// --- Loopback MCP HTTP bridge (for SDK servers not already served by host) ---
-
-interface LocalMcpEndpoint {
-  readonly name: string;
-  readonly url: string;
-  readonly headers: ReadonlyArray<{ name: string; value: string }>;
-  close(): void;
-}
-
-function startLocalMcpEndpoint(
-  name: string,
-  handle: (
-    message: Record<string, unknown>,
-  ) => Promise<Record<string, unknown> | null>,
-): LocalMcpEndpoint {
-  const token = randomBytes(24).toString("hex");
-  const expectedPath = `/mcp/${token}`;
-  const expectedAuth = `Bearer ${token}`;
-
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(req): Promise<Response> {
-      const url = new URL(req.url);
-      if (
-        url.pathname !== expectedPath ||
-        req.headers.get("authorization") !== expectedAuth
-      ) {
-        return new Response(null, { status: 404 });
-      }
-      if (req.method === "DELETE") {
-        return new Response(null, { status: 200 });
-      }
-      if (req.method !== "POST") {
-        return new Response(null, { status: 405 });
-      }
-      let body: unknown;
-      try {
-        body = await req.json();
-      } catch {
-        return new Response(null, { status: 400 });
-      }
-      try {
-        const one = async (msg: Record<string, unknown>) => {
-          const reply = await handle(msg);
-          return msg.id === undefined || msg.id === null ? null : reply;
-        };
-        if (Array.isArray(body)) {
-          const replies: Record<string, unknown>[] = [];
-          for (const item of body) {
-            if (!isRecord(item)) continue;
-            const r = await one(item);
-            if (r !== null) replies.push(r);
-          }
-          if (replies.length === 0) return new Response(null, { status: 202 });
-          return Response.json(replies);
-        }
-        if (!isRecord(body)) return new Response(null, { status: 400 });
-        const reply = await one(body);
-        if (reply === null) return new Response(null, { status: 202 });
-        return Response.json(reply);
-      } catch {
-        return new Response(null, { status: 400 });
-      }
-    },
-  });
-
-  return {
-    name,
-    url: `http://127.0.0.1:${server.port}${expectedPath}`,
-    headers: [{ name: "Authorization", value: expectedAuth }],
-    close() {
-      try {
-        server.stop(true);
-      } catch {
-        // Ignore already-stopped server.
-      }
-    },
-  };
-}
-
 // --- ACP connection wrapper --------------------------------------------------
 
 export interface AcpExitInfo {
@@ -1245,13 +1166,49 @@ type ExtendedForeignBrief = ForeignBrief & {
   text?: string | null;
 };
 
+const BRIEF_DIR_BOUNDARY = /[\s`'",;:)\]}]/;
+
+function mentionsDirectoryPath(text: string, dir: string): boolean {
+  const trimmed = dir.replace(/[\\/]+$/, "") || dir;
+  let idx = text.indexOf(trimmed);
+  while (idx !== -1) {
+    const prev = idx > 0 ? text[idx - 1] : undefined;
+    const prevOk = prev === undefined || /[\s`'"({[:=]/.test(prev);
+    const baseEnd = idx + trimmed.length;
+    let end = baseEnd;
+    while (end < text.length && (text[end] === "/" || text[end] === "\\")) {
+      end++;
+    }
+    const consumedSlash = end > baseEnd;
+    const next = text[end];
+    let nextOk = next === undefined || BRIEF_DIR_BOUNDARY.test(next);
+    if (!nextOk && !consumedSlash && next === ".") {
+      const afterDot = text[end + 1];
+      nextOk = afterDot === undefined || BRIEF_DIR_BOUNDARY.test(afterDot);
+    }
+    if (prevOk && nextOk) {
+      return true;
+    }
+    idx = text.indexOf(trimmed, idx + 1);
+  }
+  return false;
+}
+
 function formatForeignBriefText(brief: ExtendedForeignBrief | undefined): string | null {
   if (!brief) return null;
+  const skillsDir = trimmedString(brief.skillsDirectory);
   // Prefer `brief.text` (from `ForeignBrief.of().text`). Do NOT read
   // `brief.systemPrompt`, which `PluginClaudeTransport.encodeForeignBrief`
   // populates with Claude Code's own base `launch.systemPrompt`.
   const preformatted = nonEmptyString(brief.text);
-  if (preformatted) return preformatted;
+  if (preformatted) {
+    if (!skillsDir || mentionsDirectoryPath(preformatted, skillsDir)) {
+      return preformatted;
+    }
+    return /^# Skills\b/m.test(preformatted)
+      ? `${preformatted}\nSkills directory: ${skillsDir}`
+      : `${preformatted}\n\n# Skills\nSkills directory: ${skillsDir}`;
+  }
   const files = brief.files ?? [];
   const skills = brief.skills ?? [];
   const parts: string[] = [];
@@ -1269,9 +1226,12 @@ function formatForeignBriefText(brief: ExtendedForeignBrief | undefined): string
       [
         "# Skills",
         "Skills are instructions for kinds of tasks, each in a SKILL.md file. Before taking on a task, see whether one fits it: if one does, read its file first and follow it. A \"/<name>\" the user writes is the skill of that name.",
+        ...(skillsDir ? [`Skills directory: ${skillsDir}`] : []),
         ...skills.map((s) => s.text),
       ].join("\n"),
     );
+  } else if (skillsDir) {
+    parts.push(`# Skills\nSkills directory: ${skillsDir}`);
   }
   return parts.length === 0 ? null : parts.join("\n\n");
 }
@@ -4149,12 +4109,7 @@ export class AgyTransport implements KernelSession {
         this.localEndpoints.push(endpoint);
         existingLocal.set(name, endpoint);
       }
-      out.push({
-        type: "http",
-        name: endpoint.name,
-        url: endpoint.url,
-        headers: endpoint.headers,
-      });
+      out.push(...formatAcpMcpServers([endpoint]));
     }
     return out;
   }
@@ -5533,7 +5488,7 @@ export class AgyTransport implements KernelSession {
     this.dropConnection();
     this.kernel.failAll("Antigravity stopped");
     for (const endpoint of this.localEndpoints) {
-      endpoint.close();
+      void endpoint.close();
     }
     this.localEndpoints.length = 0;
     for (const d of this.queuedTurnDone.values()) {

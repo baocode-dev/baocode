@@ -1,6 +1,8 @@
 import {
   defineKernel,
   findExecutable,
+  formatForeignBriefBody,
+  formatForeignBriefReminder,
   parseCliArgs,
   parseUnifiedDiff,
   splitPath,
@@ -8,6 +10,7 @@ import {
   type CommandStatus,
   type FileChangeKind,
   type FileOriginal,
+  type ForeignBrief,
   type HealthCheckResult,
   type InteractionAnswer,
   type KernelCommand,
@@ -21,8 +24,10 @@ import {
   type RpcId,
   type SessionEmitter,
   type SessionRecord,
+  type TurnUsage,
 } from "@baocode/kernel-sdk";
 import { CodexClient } from "./client.ts";
+import { prepareCodexMcpConfig, type CodexMcpConfig } from "./mcp.ts";
 
 const BINARY = "codex";
 const INSTALL_COMMAND = "npm install -g @openai/codex";
@@ -31,6 +36,9 @@ const DEFAULT_CONTEXT_WINDOW = 272_000;
 const VERSION_TIMEOUT_MS = 3_000;
 const CATALOG_TIMEOUT_MS = 10_000;
 const MAX_CATALOG_PAGES = 5;
+const SLASH_COMMAND_PATTERN = /^\/[A-Za-z0-9:_-]+(?:\s|$)/;
+const UNSUPPORTED_INSTRUCTIONS_PATTERN =
+  /unknown field|unrecognized field|invalid param|baseInstructions|developerInstructions/i;
 
 type SandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 type ApprovalPolicy = "untrusted" | "on-request" | "never";
@@ -72,12 +80,110 @@ interface CodexFileUpdateChange {
   kind?: { type?: string };
 }
 
+interface CodexTokenCounts {
+  inputTokens?: number;
+  cachedInputTokens?: number;
+  outputTokens?: number;
+  reasoningOutputTokens?: number;
+  totalTokens?: number;
+}
+
+interface CodexTokenBreakdown {
+  input: number;
+  cachedInput: number;
+  output: number;
+  reasoningOutput: number;
+  hasCached: boolean;
+  hasReasoning: boolean;
+}
+
+function asFiniteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function parseCodexBreakdown(counts: CodexTokenCounts | undefined): CodexTokenBreakdown | null {
+  if (!counts || typeof counts !== "object") return null;
+  const input = asFiniteNumber(counts.inputTokens);
+  const cachedInput = asFiniteNumber(counts.cachedInputTokens);
+  const output = asFiniteNumber(counts.outputTokens);
+  const reasoningOutput = asFiniteNumber(counts.reasoningOutputTokens);
+  if (
+    input === undefined &&
+    cachedInput === undefined &&
+    output === undefined &&
+    reasoningOutput === undefined
+  ) {
+    return null;
+  }
+  return {
+    input: input ?? 0,
+    cachedInput: cachedInput ?? 0,
+    output: output ?? 0,
+    reasoningOutput: reasoningOutput ?? 0,
+    hasCached: cachedInput !== undefined,
+    hasReasoning: reasoningOutput !== undefined,
+  };
+}
+
+function zeroCodexBreakdown(): CodexTokenBreakdown {
+  return {
+    input: 0,
+    cachedInput: 0,
+    output: 0,
+    reasoningOutput: 0,
+    hasCached: false,
+    hasReasoning: false,
+  };
+}
+
+function diffCodexBreakdown(
+  current: CodexTokenBreakdown,
+  baseline: CodexTokenBreakdown,
+): CodexTokenBreakdown | null {
+  if (
+    current.input < baseline.input ||
+    current.cachedInput < baseline.cachedInput ||
+    current.output < baseline.output ||
+    current.reasoningOutput < baseline.reasoningOutput
+  ) {
+    return null;
+  }
+  return {
+    input: current.input - baseline.input,
+    cachedInput: current.cachedInput - baseline.cachedInput,
+    output: current.output - baseline.output,
+    reasoningOutput: current.reasoningOutput - baseline.reasoningOutput,
+    hasCached: current.hasCached || baseline.hasCached,
+    hasReasoning: current.hasReasoning || baseline.hasReasoning,
+  };
+}
+
+function addCodexBreakdown(
+  base: CodexTokenBreakdown | null,
+  step: CodexTokenBreakdown,
+): CodexTokenBreakdown {
+  if (!base) return { ...step };
+  return {
+    input: base.input + step.input,
+    cachedInput: base.cachedInput + step.cachedInput,
+    output: base.output + step.output,
+    reasoningOutput: base.reasoningOutput + step.reasoningOutput,
+    hasCached: base.hasCached || step.hasCached,
+    hasReasoning: base.hasReasoning || step.hasReasoning,
+  };
+}
+
+function codexBreakdownKey(b: CodexTokenBreakdown, totalTokens?: number): string {
+  return `${b.input}:${b.cachedInput}:${b.output}:${b.reasoningOutput}:${totalTokens ?? ""}`;
+}
+
 export const CODEX_CAPABILITIES = [
   "model",
   "mode",
   "effort",
   "commands",
   "context",
+  "usage",
   "rewind",
   "images",
   "catalog",
@@ -347,10 +453,14 @@ async function listCodexThreads(
 class CodexSession implements KernelSession {
   private readonly ctx: KernelSessionContext;
   private client: CodexClient | null = null;
+  private pendingClient: CodexClient | null = null;
+  private mcpConfig: CodexMcpConfig | null = null;
   private connectPromise: Promise<CodexClient> | null = null;
   private threadId: string | null = null;
   private resumed = false;
   private disposed = false;
+  private readonly briefInjectedThreads = new Set<string>();
+  private readonly pendingBriefFallbackThreads = new Set<string>();
 
   private models: KernelOption[] = [...DEFAULT_MODELS];
   private selectedModel: string;
@@ -365,6 +475,11 @@ class CodexSession implements KernelSession {
   private serverTurnId: string | null = null;
   private turnStartedAt: number | null = null;
   private turnResolver: (() => void) | null = null;
+  private lastTotalUsage: CodexTokenBreakdown | null = null;
+  private turnBaselineTotal: CodexTokenBreakdown | null = null;
+  private turnLatestTotal: CodexTokenBreakdown | null = null;
+  private turnLastAccum: CodexTokenBreakdown | null = null;
+  private turnPrevTotalKey: string | null = null;
   private readonly sentTurns = new Set<string>();
   private readonly cancelledTurns = new Set<string>();
 
@@ -452,10 +567,30 @@ class CodexSession implements KernelSession {
     try {
       const client = await this.ensureConnected(emit);
       const threadId = await this.ensureThread(emit);
+      this.turnBaselineTotal = this.lastTotalUsage ? { ...this.lastTotalUsage } : null;
+      this.turnLatestTotal = null;
+      this.turnLastAccum = null;
+      this.turnPrevTotalKey = null;
 
-      const input: Array<Record<string, unknown>> = [
-        { type: "text", text: turn.text, text_elements: [] },
-      ];
+      const input: Array<Record<string, unknown>> = [];
+      let fallbackReminder: string | null = null;
+      if (
+        this.pendingBriefFallbackThreads.has(threadId) &&
+        !this.briefInjectedThreads.has(threadId)
+      ) {
+        this.pendingBriefFallbackThreads.delete(threadId);
+        this.briefInjectedThreads.add(threadId);
+        const brief = this.resolveBrief();
+        fallbackReminder = brief ? formatForeignBriefReminder(brief) : null;
+      }
+      const isSlashCommand = SLASH_COMMAND_PATTERN.test(turn.text.trimStart());
+      if (fallbackReminder && !isSlashCommand) {
+        input.push({ type: "text", text: fallbackReminder, text_elements: [] });
+      }
+      input.push({ type: "text", text: turn.text, text_elements: [] });
+      if (fallbackReminder && isSlashCommand) {
+        input.push({ type: "text", text: fallbackReminder, text_elements: [] });
+      }
       for (const note of turn.notes ?? []) {
         input.push({ type: "text", text: note, text_elements: [] });
       }
@@ -571,6 +706,7 @@ class CodexSession implements KernelSession {
           threadId: this.threadId,
           numTurns: params.turns,
         });
+        this.lastTotalUsage = null;
       } catch (err) {
         this.ctx.host.log("warn", "Codex thread/rollback failed", {
           error: err instanceof Error ? err.message : String(err),
@@ -586,6 +722,9 @@ class CodexSession implements KernelSession {
     await this.stopClient();
     this.threadId = null;
     this.resumed = false;
+    this.lastTotalUsage = null;
+    this.briefInjectedThreads.clear();
+    this.pendingBriefFallbackThreads.clear();
     this.currentEmit.health({ status: "idle" });
   }
 
@@ -594,23 +733,49 @@ class CodexSession implements KernelSession {
     await this.stopClient();
   }
 
+  private resolveBrief(): ForeignBrief | null {
+    const brief = this.ctx.brief;
+    if (!brief) return null;
+    const ownPrompt = brief.ownPrompt ?? this.ctx.workspace?.ownPrompt;
+    return ownPrompt === brief.ownPrompt ? brief : { ...brief, ownPrompt };
+  }
+
+  private async closeMcpConfig(expected?: CodexMcpConfig): Promise<void> {
+    const target = expected ?? this.mcpConfig;
+    if (!target) return;
+    if (this.mcpConfig === target) {
+      this.mcpConfig = null;
+    }
+    await target.close();
+  }
+
   private async stopClient(): Promise<void> {
     if (this.activeTurnId) {
       this.endTurn(this.activeTurnId, true);
     }
     this.connectPromise = null;
     const client = this.client;
+    const pending = this.pendingClient;
     this.client = null;
-    if (client) {
-      await client.close();
+    this.pendingClient = null;
+    try {
+      if (client) {
+        await client.close();
+      }
+      if (pending && pending !== client) {
+        await pending.close();
+      }
+    } finally {
+      await this.closeMcpConfig();
     }
   }
 
   private async ensureConnected(emit: SessionEmitter): Promise<CodexClient> {
+    if (this.disposed) throw new Error("Codex session disposed");
     if (this.client && !this.client.isClosed) return this.client;
     if (this.connectPromise) return this.connectPromise;
 
-    this.connectPromise = (async () => {
+    const promise = (async () => {
       const executable = resolveCodexBinary(this.ctx.host);
       if (!executable) {
         const message = `${BINARY} not found. Install with: ${INSTALL_COMMAND}`;
@@ -619,16 +784,40 @@ class CodexSession implements KernelSession {
       }
 
       emit.health({ status: "starting" });
-      const client = new CodexClient({
-        executable,
-        extraArgs: resolveExtraArgs(this.ctx.host),
-        cwd: this.ctx.cwd,
-        env: this.ctx.host.env,
-        onNotification: (method, params) => this.handleNotification(method, params),
-        onRequest: (id, method, params) => this.handleServerRequest(id, method, params),
-        onExit: (code, stderrTail) => this.handleProcessExit(client, code, stderrTail),
-        onLog: (line) => this.ctx.host.log("debug", line),
-      });
+      await this.closeMcpConfig();
+      if (this.disposed) {
+        throw new Error("Codex session disposed");
+      }
+      const mcpConfig = prepareCodexMcpConfig(this.ctx);
+      let client: CodexClient;
+      try {
+        client = new CodexClient({
+          executable,
+          // Keep all `-c` overrides after `app-server --stdio` (alongside user
+          // extraArgs) so Codex's clap parser never drops pre-subcommand `-c`.
+          extraArgs: [...mcpConfig.args, ...resolveExtraArgs(this.ctx.host)],
+          cwd: this.ctx.cwd,
+          env: { ...this.ctx.host.env, ...mcpConfig.env },
+          onNotification: (method, params) => this.handleNotification(method, params),
+          onRequest: (id, method, params) => this.handleServerRequest(id, method, params),
+          onExit: (code, stderrTail) => this.handleProcessExit(client, code, stderrTail),
+          onLog: (line) => this.ctx.host.log("debug", line),
+        });
+      } catch (err) {
+        await mcpConfig.close();
+        if (!this.disposed) {
+          const message = err instanceof Error ? err.message : String(err);
+          emit.health({ status: "failed", message });
+        }
+        throw err;
+      }
+      if (this.disposed) {
+        await client.close();
+        await mcpConfig.close();
+        throw new Error("Codex session disposed");
+      }
+      this.pendingClient = client;
+      this.mcpConfig = mcpConfig;
 
       try {
         await client.request("initialize", {
@@ -640,22 +829,40 @@ class CodexSession implements KernelSession {
           capabilities: null,
         });
         client.notify("initialized");
+        if (this.disposed || this.pendingClient !== client) {
+          throw new Error("Codex session disposed");
+        }
       } catch (err) {
+        if (this.pendingClient === client) this.pendingClient = null;
+        if (this.client === client) this.client = null;
         await client.close();
-        const message = err instanceof Error ? err.message : String(err);
-        emit.health({ status: "failed", message });
+        await this.closeMcpConfig(mcpConfig);
+        if (!this.disposed) {
+          const message = err instanceof Error ? err.message : String(err);
+          emit.health({ status: "failed", message });
+        }
         throw err;
       }
 
+      this.pendingClient = null;
       this.client = client;
       await this.refreshModels(client, emit);
+      if (this.disposed || this.client !== client) {
+        if (this.client === client) this.client = null;
+        await client.close();
+        await this.closeMcpConfig(mcpConfig);
+        throw new Error("Codex session disposed");
+      }
       emit.health({ status: "ready" });
       return client;
     })().finally(() => {
-      this.connectPromise = null;
+      if (this.connectPromise === promise) {
+        this.connectPromise = null;
+      }
     });
 
-    return this.connectPromise;
+    this.connectPromise = promise;
+    return promise;
   }
 
   private async refreshModels(client: CodexClient, emit: SessionEmitter): Promise<void> {
@@ -742,13 +949,22 @@ class CodexSession implements KernelSession {
         sandbox,
       };
       if (this.ctx.cwd) params.cwd = this.ctx.cwd;
-      const res = (await client.request<{ thread?: { id?: string } }>(
-        "thread/resume",
-        params,
-      )) ?? {};
-      this.threadId = res.thread?.id ?? resumeId;
-      emit.state({ sessionId: this.threadId });
-      return this.threadId;
+      try {
+        const res = (await client.request<{ thread?: { id?: string } }>(
+          "thread/resume",
+          params,
+        )) ?? {};
+        this.threadId = res.thread?.id ?? resumeId;
+        this.briefInjectedThreads.add(this.threadId);
+        emit.state({ sessionId: this.threadId });
+        return this.threadId;
+      } catch (err) {
+        if (this.disposed || client.isClosed) throw err;
+        this.ctx.host.log("warn", "Codex thread/resume failed; starting a new thread", {
+          threadId: resumeId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
 
     const params: Record<string, unknown> = {
@@ -757,15 +973,62 @@ class CodexSession implements KernelSession {
       sandbox,
     };
     if (this.ctx.cwd) params.cwd = this.ctx.cwd;
-    const started = (await client.request<{ thread?: { id?: string } }>(
-      "thread/start",
-      params,
-    )) ?? {};
+
+    const brief = this.resolveBrief();
+    const briefBody = brief ? formatForeignBriefBody(brief) : null;
+    let usedNativeBrief = false;
+    let needsFallbackReminder = false;
+    if (briefBody) {
+      if (brief?.ownPrompt === true) {
+        params.baseInstructions = briefBody;
+      } else {
+        params.developerInstructions = briefBody;
+      }
+      usedNativeBrief = true;
+    }
+
+    let started: { thread?: { id?: string } };
+    try {
+      started = (await client.request<{ thread?: { id?: string } }>(
+        "thread/start",
+        params,
+      )) ?? {};
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (
+        !usedNativeBrief ||
+        this.disposed ||
+        client.isClosed ||
+        !UNSUPPORTED_INSTRUCTIONS_PATTERN.test(message)
+      ) {
+        throw err;
+      }
+      this.ctx.host.log(
+        "warn",
+        "Codex thread/start rejected instructions field; falling back to first-turn reminder",
+        { error: message },
+      );
+      delete params.baseInstructions;
+      delete params.developerInstructions;
+      usedNativeBrief = false;
+      needsFallbackReminder = true;
+      started = (await client.request<{ thread?: { id?: string } }>(
+        "thread/start",
+        params,
+      )) ?? {};
+    }
+
     const id = started.thread?.id;
     if (!id) {
       throw new Error("Codex thread/start did not return a thread id");
     }
     this.threadId = id;
+    this.lastTotalUsage = zeroCodexBreakdown();
+    if (usedNativeBrief) {
+      this.briefInjectedThreads.add(id);
+    } else if (needsFallbackReminder) {
+      this.pendingBriefFallbackThreads.add(id);
+    }
     emit.state({ sessionId: id });
     return id;
   }
@@ -787,8 +1050,13 @@ class CodexSession implements KernelSession {
     code: number | null,
     stderrTail: string,
   ): void {
+    if (this.pendingClient === client) {
+      this.pendingClient = null;
+    }
     if (this.client === client) {
       this.client = null;
+      this.lastTotalUsage = null;
+      void this.closeMcpConfig();
     }
     const detail = stderrTail ? `: ${stderrTail}` : "";
     this.currentEmit.health({
@@ -952,17 +1220,45 @@ class CodexSession implements KernelSession {
       }
       case "thread/tokenUsage/updated": {
         const tokenUsage = params.tokenUsage as
-          | { modelContextWindow?: number | null; last?: { totalTokens?: number } }
+          | {
+              modelContextWindow?: number | null;
+              last?: CodexTokenCounts;
+              total?: CodexTokenCounts;
+            }
           | undefined;
         const used = tokenUsage?.last?.totalTokens;
-        if (typeof used !== "number") return;
-        const window =
-          typeof tokenUsage?.modelContextWindow === "number" &&
-          tokenUsage.modelContextWindow > 0
-            ? tokenUsage.modelContextWindow
-            : this.contextWindow;
-        this.contextWindow = window;
-        this.currentEmit.usage({ window, used });
+        if (typeof used === "number") {
+          const window =
+            typeof tokenUsage?.modelContextWindow === "number" &&
+            tokenUsage.modelContextWindow > 0
+              ? tokenUsage.modelContextWindow
+              : this.contextWindow;
+          this.contextWindow = window;
+          this.currentEmit.usage({ window, used });
+        }
+        const totalBreakdown = parseCodexBreakdown(tokenUsage?.total);
+        const lastBreakdown = parseCodexBreakdown(tokenUsage?.last);
+        const totalKey = totalBreakdown
+          ? codexBreakdownKey(totalBreakdown, tokenUsage?.total?.totalTokens)
+          : null;
+        if (totalBreakdown) {
+          this.lastTotalUsage = totalBreakdown;
+        }
+        const eventTurnId = typeof params.turnId === "string" ? params.turnId : undefined;
+        const matchesActiveTurn =
+          this.activeTurnId !== null &&
+          (!eventTurnId || !this.serverTurnId || eventTurnId === this.serverTurnId);
+        if (matchesActiveTurn) {
+          if (totalBreakdown) {
+            this.turnLatestTotal = totalBreakdown;
+          }
+          if (lastBreakdown && (totalKey === null || totalKey !== this.turnPrevTotalKey)) {
+            this.turnLastAccum = addCodexBreakdown(this.turnLastAccum, lastBreakdown);
+          }
+          if (totalKey !== null) {
+            this.turnPrevTotalKey = totalKey;
+          }
+        }
         return;
       }
       case "thread/name/updated": {
@@ -1201,10 +1497,12 @@ class CodexSession implements KernelSession {
     }
     this.approvals.clear();
 
+    const usage = this.consumeTurnUsage();
     const finishedAt = Date.now();
     this.currentEmit.turnEnded(turnId, {
       interrupted,
       ...(this.turnStartedAt !== null ? { workedMs: finishedAt - this.turnStartedAt } : {}),
+      ...(usage ? { usage } : {}),
       finishedAt,
     });
     this.turnStartedAt = null;
@@ -1212,6 +1510,45 @@ class CodexSession implements KernelSession {
     const resolve = this.turnResolver;
     this.turnResolver = null;
     resolve?.();
+  }
+
+  private consumeTurnUsage(): TurnUsage | undefined {
+    const baseline = this.turnBaselineTotal;
+    const latest = this.turnLatestTotal;
+    const accum = this.turnLastAccum;
+    this.turnBaselineTotal = null;
+    this.turnLatestTotal = null;
+    this.turnLastAccum = null;
+    this.turnPrevTotalKey = null;
+
+    let delta: CodexTokenBreakdown | null = null;
+    if (latest && baseline) {
+      delta = diffCodexBreakdown(latest, baseline);
+    }
+    if (!delta) {
+      delta = accum;
+    }
+    if (
+      !delta ||
+      (delta.input === 0 &&
+        delta.cachedInput === 0 &&
+        delta.output === 0 &&
+        delta.reasoningOutput === 0)
+    ) {
+      return undefined;
+    }
+
+    const usage: TurnUsage = {
+      inputTokens: Math.max(0, delta.input - delta.cachedInput),
+      outputTokens: delta.output,
+    };
+    if (delta.hasCached) usage.cacheReadTokens = delta.cachedInput;
+    if (delta.hasReasoning) usage.reasoningTokens = delta.reasoningOutput;
+    const model = this.selectedModel.trim();
+    if (model && model !== "<synthetic>" && model !== "default") {
+      usage.model = model;
+    }
+    return usage;
   }
 }
 

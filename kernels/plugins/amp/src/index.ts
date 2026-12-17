@@ -1,13 +1,27 @@
 import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
   defineKernel,
   findExecutable,
+  formatForeignBriefReminder,
   parseCliArgs,
+  resolveSessionMcpServers,
   type HealthCheckResult,
   type KernelCapability,
   type KernelHostContext,
   type KernelOption,
   type KernelSession,
   type KernelTurn,
+  type McpHttpServerConfig,
+  type ResolvedMcpEndpoints,
   type SessionEmitter,
   type ToolKind,
   type TurnUsage,
@@ -62,10 +76,145 @@ function asString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+function asNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+}
+
+function normalizeModel(value: unknown): string | undefined {
+  const model = asString(value)?.trim();
+  if (!model || model === "<synthetic>" || model === "default") return undefined;
+  return model;
+}
+
+function setPosixMode(filePath: string, mode: number): void {
+  if (process.platform !== "win32") {
+    chmodSync(filePath, mode);
+  }
+}
+
+function stripJsonc(raw: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === "\"") {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === "\"") {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < raw.length && raw[i] !== "\n") i++;
+      if (i < raw.length) out += "\n";
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < raw.length && !(raw[i] === "*" && raw[i + 1] === "/")) i++;
+      i++;
+      continue;
+    }
+    out += ch;
+  }
+  // Remove trailing commas before closing braces/brackets outside strings.
+  let cleaned = "";
+  inString = false;
+  escaped = false;
+  for (let i = 0; i < out.length; i++) {
+    const ch = out[i];
+    if (inString) {
+      cleaned += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === "\"") {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === "\"") {
+      inString = true;
+      cleaned += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < out.length && /\s/.test(out[j])) j++;
+      if (out[j] === "}" || out[j] === "]") {
+        continue;
+      }
+    }
+    cleaned += ch;
+  }
+  return cleaned;
+}
+
+function parseJsonObject(raw: string): Record<string, unknown> | null {
+  try {
+    return asRecord(JSON.parse(raw)) ?? null;
+  } catch {
+    try {
+      return asRecord(JSON.parse(stripJsonc(raw))) ?? null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+function findDefaultAmpSettingsFile(
+  env: Record<string, string | undefined>,
+): string | null {
+  const dirs: string[] = [];
+  const xdg = asString(env.XDG_CONFIG_HOME)?.trim();
+  if (xdg) dirs.push(join(xdg, "amp"));
+  const home = asString(env.HOME)?.trim() || asString(env.USERPROFILE)?.trim();
+  if (home) {
+    const defaultDir = join(home, ".config", "amp");
+    if (!dirs.includes(defaultDir)) dirs.push(defaultDir);
+  }
+  for (const dir of dirs) {
+    for (const filename of ["settings.json", "settings.jsonc"]) {
+      const candidate = join(dir, filename);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+// Matches `httpMCPServer` in https://ampcode.com/cli-settings.schema.json
+// (`additionalProperties: false`; no `type` property).
+function buildAmpMcpServers(
+  servers: readonly McpHttpServerConfig[],
+): Record<string, Record<string, unknown>> {
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const server of servers) {
+    const entry: Record<string, unknown> = { url: server.url };
+    if (server.headers && Object.keys(server.headers).length > 0) {
+      entry.headers = { ...server.headers };
+    }
+    out[server.name] = entry;
+  }
+  return out;
 }
 
 function truncate(text: string, max: number): string {
@@ -242,8 +391,11 @@ async function readVersion(
   }
 }
 
-function formatPrompt(turn: KernelTurn): string {
+function formatPrompt(turn: KernelTurn, brief?: string): string {
   const parts: string[] = [];
+  if (brief && brief.trim()) {
+    parts.push(brief.trim());
+  }
   if (turn.notes && turn.notes.length > 0) {
     for (const note of turn.notes) {
       if (note.trim()) parts.push(note.trim());
@@ -338,7 +490,109 @@ export default defineKernel({
       (ctx.host.config.dangerouslyAllowAll === true ? "allowAll" : "default");
     let activeProc: ReturnType<typeof Bun.spawn> | null = null;
     let cancelled = false;
+    let disposed = false;
     let statePublished = false;
+    let briefInjected = Boolean(ctx.resume?.id);
+    let sessionCostUsd = 0;
+    let resolvedMcp: ResolvedMcpEndpoints | null = null;
+    let mcpTempDir: string | null = null;
+    let mcpSettingsPath: string | null = null;
+
+    const cleanupMcpFiles = () => {
+      const dir = mcpTempDir;
+      mcpTempDir = null;
+      mcpSettingsPath = null;
+      if (dir) {
+        try {
+          rmSync(dir, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup errors
+        }
+      }
+    };
+
+    const closeMcp = async () => {
+      cleanupMcpFiles();
+      const mcp = resolvedMcp;
+      resolvedMcp = null;
+      if (mcp) {
+        await mcp.close();
+      }
+    };
+
+    const ensureMcpSettingsFile = (): string | null => {
+      if (!resolvedMcp) {
+        resolvedMcp = resolveSessionMcpServers(ctx);
+      }
+      if (resolvedMcp.servers.length === 0) {
+        return null;
+      }
+      if (mcpSettingsPath && existsSync(mcpSettingsPath)) {
+        return mcpSettingsPath;
+      }
+      const configuredSettings = asString(ctx.host.config.settingsFile)?.trim();
+      const sourcePath =
+        configuredSettings || findDefaultAmpSettingsFile(ctx.host.env);
+      let base: Record<string, unknown> = {};
+      if (sourcePath) {
+        try {
+          const raw = readFileSync(sourcePath, "utf8");
+          const parsed = parseJsonObject(raw);
+          if (parsed) {
+            base = parsed;
+          } else {
+            ctx.host.log(
+              "warn",
+              "Ignoring non-object Amp settings file while merging MCP servers",
+              { path: sourcePath },
+            );
+          }
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          if (code !== "ENOENT" || configuredSettings) {
+            ctx.host.log(
+              "warn",
+              "Failed to read Amp settings file while merging MCP servers",
+              {
+                path: sourcePath,
+                error: err instanceof Error ? err.message : String(err),
+              },
+            );
+          }
+        }
+      }
+      const existingMcp = asRecord(base["amp.mcpServers"]) ?? {};
+      const merged: Record<string, unknown> = {
+        ...base,
+        "amp.mcpServers": {
+          ...existingMcp,
+          ...buildAmpMcpServers(resolvedMcp.servers),
+        },
+      };
+      let dir: string | null = null;
+      try {
+        dir = mkdtempSync(join(tmpdir(), "baocode-amp-mcp-"));
+        setPosixMode(dir, 0o700);
+        const filePath = join(dir, "settings.json");
+        writeFileSync(filePath, JSON.stringify(merged, null, 2), {
+          encoding: "utf8",
+          mode: 0o600,
+        });
+        setPosixMode(filePath, 0o600);
+        mcpTempDir = dir;
+        mcpSettingsPath = filePath;
+        return filePath;
+      } catch (err) {
+        if (dir) {
+          try {
+            rmSync(dir, { recursive: true, force: true });
+          } catch {
+            // ignore
+          }
+        }
+        throw err;
+      }
+    };
 
     const publishState = (emit: SessionEmitter) => {
       statePublished = true;
@@ -349,7 +603,7 @@ export default defineKernel({
       });
     };
 
-    const buildArgs = (): string[] => {
+    const buildArgs = (settingsFileOverride: string | null): string[] => {
       const args: string[] = threadId
         ? ["threads", "continue", threadId]
         : [];
@@ -370,7 +624,8 @@ export default defineKernel({
         const visibility = asString(ctx.host.config.visibility)?.trim();
         if (visibility) args.push("--visibility", visibility);
       }
-      const settingsFile = asString(ctx.host.config.settingsFile)?.trim();
+      const settingsFile =
+        settingsFileOverride ?? asString(ctx.host.config.settingsFile)?.trim();
       if (settingsFile) args.push("--settings-file", settingsFile);
       args.push(...parseCliArgs(asString(ctx.host.config.extraArgs)));
       return args;
@@ -428,7 +683,36 @@ export default defineKernel({
         }
 
         emit.activity("waiting", startedAt);
-        const args = buildArgs();
+        let settingsFileOverride: string | null = null;
+        try {
+          settingsFileOverride = ensureMcpSettingsFile();
+        } catch (err) {
+          await closeMcp();
+          const message = err instanceof Error ? err.message : String(err);
+          emit.activity(null);
+          emit.notice(
+            `${turn.id}:error`,
+            "error",
+            `Failed to prepare amp MCP settings: ${message}`,
+          );
+          emit.turnEnded(turn.id, {
+            workedMs: Date.now() - startedAt,
+            finishedAt: Date.now(),
+          });
+          return;
+        }
+        if (disposed) {
+          await closeMcp();
+          emit.activity(null);
+          emit.turnEnded(turn.id, {
+            interrupted: true,
+            workedMs: Date.now() - startedAt,
+            finishedAt: Date.now(),
+          });
+          return;
+        }
+
+        const args = buildArgs(settingsFileOverride);
         const env = buildEnv(ctx.host);
 
         let proc: ReturnType<typeof Bun.spawn>;
@@ -441,6 +725,7 @@ export default defineKernel({
             stderr: "pipe",
           });
         } catch (err) {
+          await closeMcp();
           const message = err instanceof Error ? err.message : String(err);
           emit.activity(null);
           emit.notice(`${turn.id}:error`, "error", `Failed to start amp: ${message}`);
@@ -454,7 +739,12 @@ export default defineKernel({
         activeProc = proc;
 
         // Write prompt over stdin and close it to avoid argv length/flag issues.
-        const prompt = formatPrompt(turn);
+        const includeBrief = !briefInjected && !threadId;
+        const briefReminder =
+          includeBrief && ctx.brief
+            ? formatForeignBriefReminder(ctx.brief)
+            : null;
+        const prompt = formatPrompt(turn, briefReminder ?? undefined);
         try {
           const stdin = proc.stdin;
           if (stdin && typeof stdin !== "number") {
@@ -496,6 +786,7 @@ export default defineKernel({
         let activeThinkingStart = 0;
         let emittedAnyText = false;
         let emittedError = false;
+        let turnModel: string | undefined;
         let usage: TurnUsage | undefined;
         const tools = new Map<string, TrackedTool>();
         const seenToolUses = new Set<string>();
@@ -591,8 +882,14 @@ export default defineKernel({
             return;
           }
 
+          if (type === "system") {
+            turnModel = normalizeModel(obj.model) ?? turnModel;
+            return;
+          }
+
           if (type === "assistant") {
             const message = asRecord(obj.message);
+            turnModel = normalizeModel(message?.model ?? obj.model) ?? turnModel;
             const content = message?.content ?? obj.content;
             if (typeof content === "string") {
               if (activeTextId && content.startsWith(activeTextBuf)) {
@@ -717,30 +1014,50 @@ export default defineKernel({
           if (type === "result") {
             closeThinking();
             closeText();
+            turnModel = normalizeModel(obj.model) ?? turnModel;
             const rawUsage = asRecord(obj.usage);
-            const inputTokens =
-              typeof rawUsage?.input_tokens === "number"
-                ? rawUsage.input_tokens
-                : undefined;
-            const outputTokens =
-              typeof rawUsage?.output_tokens === "number"
-                ? rawUsage.output_tokens
-                : undefined;
+            const outputDetails = asRecord(rawUsage?.output_tokens_details);
+            const inputTokens = asNumber(rawUsage?.input_tokens);
+            const outputTokens = asNumber(rawUsage?.output_tokens);
+            const cacheReadTokens = asNumber(rawUsage?.cache_read_input_tokens);
+            const cacheCreationTokens = asNumber(
+              rawUsage?.cache_creation_input_tokens,
+            );
+            const reasoningTokens =
+              asNumber(rawUsage?.reasoning_tokens) ??
+              asNumber(outputDetails?.reasoning_tokens) ??
+              asNumber(outputDetails?.thinking_tokens);
             const costUsd =
-              typeof obj.total_cost_usd === "number"
-                ? obj.total_cost_usd
-                : typeof obj.cost_usd === "number"
-                  ? obj.cost_usd
-                  : undefined;
+              asNumber(obj.total_cost_usd) ?? asNumber(obj.cost_usd);
             if (
               inputTokens !== undefined ||
               outputTokens !== undefined ||
+              cacheReadTokens !== undefined ||
+              cacheCreationTokens !== undefined ||
+              reasoningTokens !== undefined ||
               costUsd !== undefined
             ) {
-              usage = { inputTokens, outputTokens, costUsd };
-              if (costUsd !== undefined) {
-                emit.stats({ costUsd });
+              const nextUsage: TurnUsage = {};
+              if (inputTokens !== undefined) nextUsage.inputTokens = inputTokens;
+              if (outputTokens !== undefined) {
+                nextUsage.outputTokens = outputTokens;
               }
+              if (cacheReadTokens !== undefined) {
+                nextUsage.cacheReadTokens = cacheReadTokens;
+              }
+              if (cacheCreationTokens !== undefined) {
+                nextUsage.cacheCreationTokens = cacheCreationTokens;
+              }
+              if (reasoningTokens !== undefined) {
+                nextUsage.reasoningTokens = reasoningTokens;
+              }
+              if (costUsd !== undefined) {
+                nextUsage.costUsd = costUsd;
+                sessionCostUsd += costUsd;
+                emit.stats({ costUsd: sessionCostUsd });
+              }
+              if (turnModel !== undefined) nextUsage.model = turnModel;
+              usage = nextUsage;
             }
             const isError =
               obj.is_error === true || asString(obj.subtype) === "error";
@@ -777,6 +1094,12 @@ export default defineKernel({
         ]);
         const exitCode = await proc.exited;
         if (activeProc === proc) activeProc = null;
+        if (includeBrief && (exitCode === 0 || threadId !== null)) {
+          briefInjected = true;
+        }
+        if (disposed) {
+          await closeMcp();
+        }
 
         closeThinking();
         closeText();
@@ -809,12 +1132,14 @@ export default defineKernel({
         }
       },
 
-      dispose() {
+      async dispose() {
+        disposed = true;
         cancelled = true;
         if (activeProc) {
           terminateProcess(activeProc);
           activeProc = null;
         }
+        await closeMcp();
       },
     };
   },

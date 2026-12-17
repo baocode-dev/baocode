@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../config/extensions.dart';
+import '../config/paths.dart';
 import '../config/settings.dart';
 import '../engine/session.dart';
 import '../hooks/hooks.dart';
@@ -106,13 +108,24 @@ class McpManager {
     int fallbackMs,
   ) => Duration(milliseconds: asInt(env[name]) ?? fallbackMs);
 
-  /// The servers set up for the session, as Claude Code finds them: the
-  /// user's, the project's (`.mcp.json`), this folder's own in
-  /// `~/.claude.json`, the plugins', the host's.
-  Map<String, McpServer> configured() {
+  /// Discovers the MCP servers configured for [cwd]: user (`~/.claude.json`),
+  /// project (`.mcp.json`, excluding `disabledMcpjsonServers`), local
+  /// (`~/.claude.json` `projects[cwd]`), flag (`flagSettings['mcpServers']`),
+  /// installed Claude [plugins] (`plugin:<name>:<key>`), [extraServers] (such
+  /// as enabled BaoCode plugins' validated `manifest.mcpServers`), and
+  /// [sdkServers]. When [strictMcpConfig] is true, only flag and [sdkServers]
+  /// are included.
+  static Map<String, McpServer> discoverConfigured({
+    required AgentPaths paths,
+    required String cwd,
+    required AgentSettings settings,
+    required List<Plugin> plugins,
+    List<String> sdkServers = const [],
+    bool strictMcpConfig = false,
+    Map<String, Map<String, Object?>> extraServers = const {},
+    String extraScope = 'plugin',
+  }) {
     final found = <String, McpServer>{};
-    final claudeJson = AgentSettings.readJson(session.paths.claudeJson);
-    final project = asMap(asMap(claudeJson['projects'])[session.cwd]);
     void add(String scope, Map<String, Object?> servers) {
       for (final MapEntry(key: name, value: config) in servers.entries) {
         if (config is! Map) continue;
@@ -124,12 +137,9 @@ class McpManager {
       }
     }
 
-    if (session.options.strictMcpConfig) {
-      add(
-        'flag',
-        asMap(session.settings.layer(SettingsSource.flag)['mcpServers']),
-      );
-      for (final name in session.sdkServers) {
+    if (strictMcpConfig) {
+      add('flag', asMap(settings.layer(SettingsSource.flag)['mcpServers']));
+      for (final name in sdkServers) {
         found[name] = McpServer(
           name: name,
           scope: 'sdk',
@@ -138,28 +148,28 @@ class McpManager {
       }
       return found;
     }
+    final claudeJson = AgentSettings.readJson(paths.claudeJson);
+    final project = asMap(asMap(claudeJson['projects'])[cwd]);
     add('user', asMap(claudeJson['mcpServers']));
-    final mcpJson = AgentSettings.readJson(p.join(session.cwd, '.mcp.json'));
+    final mcpJson = AgentSettings.readJson(p.join(cwd, '.mcp.json'));
     final rejected = {
       ...asList(project['disabledMcpjsonServers']).whereType<String>(),
-      ...asList(session.settings['disabledMcpjsonServers']).whereType<String>(),
+      ...asList(settings['disabledMcpjsonServers']).whereType<String>(),
     };
     add('project', {
       for (final MapEntry(:key, :value) in asMap(mcpJson['mcpServers']).entries)
         if (!rejected.contains(key)) key: value,
     });
     add('local', asMap(project['mcpServers']));
-    add(
-      'flag',
-      asMap(session.settings.layer(SettingsSource.flag)['mcpServers']),
-    );
-    for (final plugin in session.plugins) {
+    add('flag', asMap(settings.layer(SettingsSource.flag)['mcpServers']));
+    for (final plugin in plugins) {
       add('plugin', {
         for (final MapEntry(:key, :value) in plugin.mcpServers.entries)
           'plugin:${plugin.name}:$key': value,
       });
     }
-    for (final name in session.sdkServers) {
+    add(extraScope, extraServers);
+    for (final name in sdkServers) {
       found[name] = McpServer(
         name: name,
         scope: 'sdk',
@@ -169,11 +179,129 @@ class McpManager {
     return found;
   }
 
-  Set<String> get _disabled {
-    final claudeJson = AgentSettings.readJson(session.paths.claudeJson);
-    final project = asMap(asMap(claudeJson['projects'])[session.cwd]);
+  /// Names listed in `~/.claude.json` `projects[cwd].disabledMcpServers`.
+  static Set<String> disabledServerNames(AgentPaths paths, String cwd) {
+    final claudeJson = AgentSettings.readJson(paths.claudeJson);
+    final project = asMap(asMap(claudeJson['projects'])[cwd]);
     return {...asList(project['disabledMcpServers']).whereType<String>()};
   }
+
+  /// Subprocess environment for MCP servers: [base] overlaid with
+  /// [settings] `env`, withholding provider API keys introduced by [settings]
+  /// (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`).
+  static Map<String, String> commandEnvironmentFor(
+    Map<String, String> base,
+    AgentSettings settings,
+  ) => caseFoldedEnvironment({
+    ...base,
+    for (final MapEntry(:key, :value) in settings.env.entries)
+      if ((key != 'ANTHROPIC_API_KEY' && key != 'ANTHROPIC_AUTH_TOKEN') ||
+          base[key] == value)
+        key: value,
+    'CLAUDECODE': '1',
+    'CLAUDE_CODE_ENTRYPOINT': 'baocode-dart',
+    'GIT_EDITOR': 'true',
+  });
+
+  /// Creates the [McpTransport] for [server].
+  static McpTransport createTransport(
+    McpServer server, {
+    required Map<String, String> environment,
+    required Map<String, String> commandEnvironment,
+    required String cwd,
+    McpOAuth? oauth,
+    Future<Map<String, Object?>> Function(
+      String subtype,
+      Map<String, Object?> fields,
+    )?
+    hostRequest,
+  }) {
+    final config = server.config;
+    Map<String, String> strings(Object? map) => {
+      for (final MapEntry(:key, :value) in asMap(map).entries)
+        if (value != null) key: expandEnv('$value', environment),
+    };
+    Uri requireHttpUrl() {
+      final url = server.urlIn(environment);
+      if (url == null ||
+          (url.scheme != 'http' && url.scheme != 'https') ||
+          url.host.isEmpty) {
+        throw const JsonRpcError('Invalid MCP server URL');
+      }
+      return url;
+    }
+
+    switch (server.type) {
+      case 'sdk':
+        if (hostRequest == null) {
+          throw const JsonRpcError('SDK MCP transport is unavailable');
+        }
+        return SdkTransport(
+          asString(config['name']) ?? server.name,
+          hostRequest,
+        );
+      case 'http' || 'streamable-http':
+        final url = requireHttpUrl();
+        return StreamableHttpTransport(
+          url,
+          headers: strings(config['headers']),
+          environment: environment,
+          auth: oauth == null
+              ? null
+              : () => oauth.headers(McpOAuth.keyOf(server.name, url)),
+        );
+      case 'sse':
+        final url = requireHttpUrl();
+        return SseTransport(
+          url,
+          headers: strings(config['headers']),
+          environment: environment,
+          auth: oauth == null
+              ? null
+              : () => oauth.headers(McpOAuth.keyOf(server.name, url)),
+        );
+      default:
+        final command = asString(config['command']);
+        if (command == null || command.trim().isEmpty) {
+          throw const JsonRpcError('No command to run');
+        }
+        final rawCwd = asText(config['cwd']);
+        final workingDirectory = rawCwd == null
+            ? cwd
+            : p.normalize(
+                p.isAbsolute(expandEnv(rawCwd, environment))
+                    ? expandEnv(rawCwd, environment)
+                    : p.join(cwd, expandEnv(rawCwd, environment)),
+              );
+        return StdioTransport(
+          command: expandEnv(command, environment),
+          arguments: [
+            for (final arg in asList(config['args']))
+              expandEnv('$arg', environment),
+          ],
+          environment: caseFoldedEnvironment({
+            ...commandEnvironment,
+            ...strings(config['env']),
+          }),
+          workingDirectory: workingDirectory,
+        );
+    }
+  }
+
+  /// The servers set up for the session, as Claude Code finds them: the
+  /// user's, the project's (`.mcp.json`), this folder's own in
+  /// `~/.claude.json`, the plugins', the host's.
+  Map<String, McpServer> configured() => discoverConfigured(
+    paths: session.paths,
+    cwd: session.cwd,
+    settings: session.settings,
+    plugins: session.plugins,
+    sdkServers: session.sdkServers,
+    strictMcpConfig: session.options.strictMcpConfig,
+  );
+
+  Set<String> get _disabled =>
+      disabledServerNames(session.paths, session.cwd);
 
   /// Connects every server set up, at once; returns when each has
   /// connected or failed.
@@ -268,51 +396,14 @@ class McpManager {
     onToolsChanged?.call();
   }
 
-  McpTransport _transport(McpServer server) {
-    final config = server.config;
-    final env = session.environment;
-    Map<String, String> strings(Object? map) => {
-      for (final MapEntry(:key, :value) in asMap(map).entries)
-        if (value != null) key: expandEnv('$value', env),
-    };
-    switch (server.type) {
-      case 'sdk':
-        return SdkTransport(
-          asString(config['name']) ?? server.name,
-          session.hostRequest,
-        );
-      case 'http' || 'streamable-http':
-        final url = server.urlIn(env)!;
-        return StreamableHttpTransport(
-          url,
-          headers: strings(config['headers']),
-          environment: env,
-          auth: () => oauth.headers(McpOAuth.keyOf(server.name, url)),
-        );
-      case 'sse':
-        final url = server.urlIn(env)!;
-        return SseTransport(
-          url,
-          headers: strings(config['headers']),
-          environment: env,
-          auth: () => oauth.headers(McpOAuth.keyOf(server.name, url)),
-        );
-      default:
-        final command = asString(config['command']);
-        if (command == null) throw const JsonRpcError('No command to run');
-        return StdioTransport(
-          command: expandEnv(command, env),
-          arguments: [
-            for (final arg in asList(config['args'])) expandEnv('$arg', env),
-          ],
-          environment: caseFoldedEnvironment({
-            ...session.commandEnvironment,
-            ...strings(config['env']),
-          }),
-          workingDirectory: session.cwd,
-        );
-    }
-  }
+  McpTransport _transport(McpServer server) => createTransport(
+    server,
+    environment: session.environment,
+    commandEnvironment: session.commandEnvironment,
+    cwd: session.cwd,
+    oauth: oauth,
+    hostRequest: session.hostRequest,
+  );
 
   /// [text] with `${VAR}` and `${VAR:-default}` filled in from [env].
   static String expandEnv(String text, Map<String, String> env) =>

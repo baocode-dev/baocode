@@ -1025,7 +1025,7 @@ class ClaudeCodeKernel
       _usage = switch (plugin) {
         // Claude-stream plugins (such as Antigravity) bypass the local proxy:
         // record turn, subagent, and swarm worker calls directly.
-        (:final record, modelId: _)
+        (:final record, modelId: final selectedModel)
             when record.id == 'antigravity' ||
                 record.manifest.protocolMode ==
                     KernelPluginManifest.claudeStreamProtocolMode =>
@@ -1034,8 +1034,32 @@ class ClaudeCodeKernel
             session: () => _sessionId,
             provider: record.id,
             providerName: record.manifest.label,
+            protocol: record.id == 'antigravity' ? 'agy' : 'claude-stream',
+            initialModel: selectedModel == pluginDefaultModelId
+                ? null
+                : selectedModel,
+            fallbackModel: record.id == 'antigravity'
+                ? 'antigravity'
+                : record.id,
+            recordEmptyFailures: record.id == 'antigravity',
             effort: effort,
           ),
+        // Events-mode plugins (native ACP and custom CLI plugins) also bypass
+        // the local proxy: record one call per turn from `result` without
+        // double-counting `assistant` / `stream_event` messages.
+        (:final record, modelId: final selectedModel) => AgyUsageMeter(
+          record: (call, {trace}) => UsageLedger.current.record(call),
+          session: () => _sessionId,
+          provider: record.id,
+          providerName: record.manifest.label,
+          protocol: 'plugin',
+          initialModel: selectedModel == pluginDefaultModelId
+              ? null
+              : selectedModel,
+          fallbackModel: record.id,
+          recordEmptyFailures: false,
+          effort: effort,
+        ),
         null when custom == null => ClaudeUsageMeter(
           record: (call, {trace}) =>
               UsageLedger.current.record(call, trace: trace),
@@ -1584,11 +1608,21 @@ class ClaudeCodeKernel
       );
     } else if (usage != null && usage.tokensPerSecond == null) {
       // Counted by the result alone: timed as it streamed all the same.
+      final hasBreakdown =
+          usage.inputTokens != null ||
+          usage.outputTokens != null ||
+          usage.cacheReadTokens != null ||
+          usage.cacheCreationTokens != null;
       usage = TurnUsage(
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
+        cacheReadTokens: usage.cacheReadTokens,
+        cacheCreationTokens: usage.cacheCreationTokens,
+        reasoningTokens: usage.reasoningTokens,
+        totalTokens: hasBreakdown ? null : usage.totalTokens,
         tokensPerSecond: _translator.averageSpeed ?? _translator.estimatedSpeed,
         costUsd: usage.costUsd,
+        model: usage.model,
       );
     }
     for (final MapEntry(key: id, value: permission) in _permissions.entries) {
@@ -2813,6 +2847,12 @@ class ClaudeCodeKernel
       turnCost = _cost! >= before ? _cost! - before : _cost;
       _reportStats();
     }
+    if (_onPlugin) {
+      if (message['turn_cost_usd'] case final num cost
+          when cost.isFinite && cost >= 0) {
+        turnCost = cost.toDouble();
+      }
+    }
     var pluginSignInNeeded = false;
     if (message['is_error'] == true && message['result'] is String) {
       final error = message['result'] as String;
@@ -2859,13 +2899,8 @@ class ClaudeCodeKernel
       // Its tokens as the result counts them, for when none streamed (its
       // API time is the session's, too coarse for a speed).
       usage: switch (message['usage']) {
-        final Map<Object?, Object?> usage => TurnUsage(
-          inputTokens: [
-            'input_tokens',
-            'cache_creation_input_tokens',
-            'cache_read_input_tokens',
-          ].fold<int>(0, (sum, key) => sum + (claudeInt(usage[key]) ?? 0)),
-          outputTokens: claudeInt(usage['output_tokens']),
+        final Map<Object?, Object?> usage => _turnUsageFromResult(
+          usage,
           costUsd: turnCost,
         ),
         _ => TurnUsage(costUsd: turnCost),
@@ -2878,6 +2913,31 @@ class ClaudeCodeKernel
     } else {
       unawaited(_refreshContext(completed: _custom == null || _onPlugin));
     }
+  }
+
+  TurnUsage _turnUsageFromResult(
+    Map<Object?, Object?> usage, {
+    double? costUsd,
+  }) {
+    final input = [
+      'input_tokens',
+      'cache_creation_input_tokens',
+      'cache_read_input_tokens',
+    ].fold<int>(0, (sum, key) => sum + (claudeInt(usage[key]) ?? 0));
+    final output = claudeInt(usage['output_tokens']);
+    // Preserve total-only plugin usage for turn display without mis-attributing
+    // the count as input/output breakdown tokens.
+    final totalOnly = switch (claudeInt(usage['total_tokens'])) {
+      final int n when _onPlugin && n > 0 && input == 0 && (output ?? 0) == 0 =>
+        n,
+      _ => null,
+    };
+    return TurnUsage(
+      inputTokens: totalOnly != null ? null : input,
+      outputTokens: totalOnly != null ? null : output,
+      totalTokens: totalOnly,
+      costUsd: costUsd,
+    );
   }
 
   // --- Goal ------------------------------------------------------------------------

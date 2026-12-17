@@ -180,4 +180,211 @@ void main() {
     expect(subCall.model, 'claude-sonnet-5-5-medium');
     expect((subCall.input, subCall.cacheRead, subCall.output), (1200, 8000, 300));
   });
+
+  group('plugin mode', () {
+    late AgyUsageMeter pluginMeter;
+
+    setUp(() {
+      pluginMeter = AgyUsageMeter(
+        record: (call, {trace}) => kept.add(call),
+        session: () => 'ps1',
+        provider: 'codex',
+        providerName: 'Codex',
+        protocol: 'plugin',
+        initialModel: 'gpt-5.4',
+        fallbackModel: 'codex',
+        recordEmptyFailures: false,
+        effort: 'medium',
+        clock: () => now,
+      );
+    });
+
+    test('normalizes model ids, updates effort on init, ignores assistant usage', () {
+      pluginMeter.receive({
+        'type': 'system',
+        'subtype': 'init',
+        'model': '@plugin:codex/claude-sonnet-4-6-20250514[1m]',
+        'effort': 'high',
+      });
+      pluginMeter.requested();
+      // Assistant message usage must be ignored so nothing is double-counted.
+      pluginMeter.receive({
+        'type': 'assistant',
+        'message': {
+          'id': 'm1',
+          'usage': {'input_tokens': 999, 'output_tokens': 999},
+        },
+      });
+      now = now.add(const Duration(milliseconds: 250));
+      pluginMeter.receive({
+        'type': 'stream_event',
+        'event': {'type': 'content_block_delta'},
+      });
+      now = now.add(const Duration(milliseconds: 750));
+      pluginMeter.receive({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'usage': {
+          'input_tokens': 100,
+          'output_tokens': 40,
+          'cache_read_input_tokens': 250,
+          'cache_creation_input_tokens': 10,
+          'reasoning_tokens': 15,
+        },
+        'modelUsage': {
+          '@plugin:codex/claude-sonnet-4-6-20250514': {'contextWindow': 200000},
+        },
+        'turn_cost_usd': 0.015,
+        'total_cost_usd': 0.015,
+      });
+
+      final call = kept.single;
+      expect(call.provider, 'codex');
+      expect(call.providerName, 'Codex');
+      expect(call.protocol, 'plugin');
+      expect(call.model, 'claude-sonnet-4-6');
+      expect(call.effort, 'high');
+      expect(call.firstToken, const Duration(milliseconds: 250));
+      expect(call.duration, const Duration(seconds: 1));
+      expect(call.input, 100);
+      expect(call.output, 40);
+      expect(call.cacheRead, 250);
+      expect(call.cacheWrite, 10);
+      expect(call.reasoning, 15);
+      expect(call.costUsd, 0.015);
+    });
+
+    test('falls back to provider id when model is default or null', () {
+      pluginMeter.receive({
+        'type': 'system',
+        'subtype': 'init',
+        'model': 'default',
+      });
+      pluginMeter.requested();
+      pluginMeter.receive({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'duration_ms': 320,
+        'usage': {'input_tokens': 0, 'output_tokens': 0, 'cache_read_input_tokens': 500},
+        'modelUsage': {'default': const <String, Object?>{}},
+      });
+      final call = kept.single;
+      expect(call.model, 'codex');
+      expect(call.cacheRead, 500);
+      expect(call.duration, const Duration(milliseconds: 320));
+      expect(call.costUsd, isNull);
+    });
+
+    test('skips 0-usage failed/cancelled turns, keeps non-empty cancelled or cost-only turns', () {
+      pluginMeter.requested();
+      pluginMeter.receive({
+        'type': 'result',
+        'subtype': 'error_during_execution',
+        'is_error': true,
+        'result': 'CLI failed',
+        'usage': {'input_tokens': 0, 'output_tokens': 0},
+      });
+      pluginMeter.requested();
+      pluginMeter.receive({
+        'type': 'result',
+        'subtype': 'error_during_execution',
+        'is_error': false,
+        'usage': {'input_tokens': 0, 'output_tokens': 0},
+      });
+      expect(kept, isEmpty);
+
+      // Cancelled turn that still reported partial usage is recorded as 499.
+      pluginMeter.requested();
+      pluginMeter.receive({
+        'type': 'result',
+        'subtype': 'error_during_execution',
+        'is_error': false,
+        'usage': {'input_tokens': 50, 'output_tokens': 10},
+      });
+      expect(kept.last.status, UsageCall.cancelledStatus);
+      expect(kept.last.cancelled, isTrue);
+      expect(kept.last.total, 60);
+
+      // Cost-only turn with 0 tokens is recorded.
+      pluginMeter.requested();
+      pluginMeter.receive({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+        'usage': {'input_tokens': 0, 'output_tokens': 0},
+        'turn_cost_usd': 0.04,
+        'total_cost_usd': 0.04,
+      });
+      expect(kept.last.status, 200);
+      expect(kept.last.total, 0);
+      expect(kept.last.costUsd, 0.04);
+    });
+
+    test('handles turn_cost_usd, total_cost_usd delta, resumed baseline, and stale totals', () {
+      // Turn 1 on resumed session: cumulative 1.02, this turn 0.02.
+      pluginMeter.requested();
+      pluginMeter.receive({
+        'type': 'result',
+        'subtype': 'success',
+        'usage': {'input_tokens': 10, 'output_tokens': 5},
+        'total_cost_usd': 1.02,
+        'turn_cost_usd': 0.02,
+      });
+      // Turn 2 with only cumulative total_cost_usd -> delta 0.03.
+      pluginMeter.requested();
+      pluginMeter.receive({
+        'type': 'result',
+        'subtype': 'success',
+        'usage': {'input_tokens': 20, 'output_tokens': 5},
+        'total_cost_usd': 1.05,
+      });
+      // Turn 3 with unchanged stale total_cost_usd -> null (not double-counted).
+      pluginMeter.requested();
+      pluginMeter.receive({
+        'type': 'result',
+        'subtype': 'success',
+        'usage': {'input_tokens': 30, 'output_tokens': 5},
+        'total_cost_usd': 1.05,
+      });
+      expect(kept.map((c) => c.costUsd).toList(), [
+        closeTo(0.02, 1e-12),
+        closeTo(0.03, 1e-12),
+        isNull,
+      ]);
+    });
+
+    test('does not record total_tokens-only payload as input; records cost when positive', () {
+      pluginMeter.requested();
+      pluginMeter.receive({
+        'type': 'result',
+        'subtype': 'success',
+        'usage': {
+          'input_tokens': 0,
+          'output_tokens': 0,
+          'total_tokens': 1234,
+        },
+      });
+      expect(kept, isEmpty);
+
+      pluginMeter.requested();
+      pluginMeter.receive({
+        'type': 'result',
+        'subtype': 'success',
+        'usage': {
+          'input_tokens': 0,
+          'output_tokens': 0,
+          'total_tokens': 1234,
+        },
+        'turn_cost_usd': 0.02,
+        'total_cost_usd': 0.02,
+      });
+      expect(kept, hasLength(1));
+      expect(kept.single.input, 0);
+      expect(kept.single.output, 0);
+      expect(kept.single.total, 0);
+      expect(kept.single.costUsd, 0.02);
+    });
+  });
 }

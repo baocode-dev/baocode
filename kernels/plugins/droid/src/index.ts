@@ -1,13 +1,32 @@
 import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
   defineKernel,
   findExecutable,
+  formatForeignBriefReminder,
   parseCliArgs,
+  resolveSessionMcpServers,
   type HealthCheckResult,
   type KernelCapability,
   type KernelHostContext,
   type KernelOption,
   type KernelSession,
   type KernelTurn,
+  type McpHttpServerConfig,
+  type ResolvedMcpEndpoints,
   type SessionEmitter,
   type ToolKind,
   type TurnUsage,
@@ -87,20 +106,153 @@ function asString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+function asNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
 }
 
+function normalizeModel(value: unknown): string | undefined {
+  const model = asString(value)?.trim();
+  if (!model || model === "<synthetic>" || model === "default") return undefined;
+  return model;
+}
+
+function setPosixMode(filePath: string, mode: number): void {
+  if (process.platform !== "win32") {
+    chmodSync(filePath, mode);
+  }
+}
+
+function resolveOrigHome(env: Record<string, string | undefined>): string {
+  if (process.platform === "win32") {
+    return asString(env.USERPROFILE)?.trim() || asString(env.HOME)?.trim() || "";
+  }
+  return asString(env.HOME)?.trim() || asString(env.USERPROFILE)?.trim() || "";
+}
+
+function linkOrCopyEntry(
+  src: string,
+  dest: string,
+  isDir: boolean,
+  log: KernelHostContext["log"],
+): void {
+  const linkType = isDir
+    ? process.platform === "win32"
+      ? "junction"
+      : "dir"
+    : "file";
+  try {
+    symlinkSync(src, dest, linkType);
+    return;
+  } catch (err) {
+    if (!isDir) {
+      try {
+        copyFileSync(src, dest);
+        return;
+      } catch {
+        // fall through to debug log
+      }
+    }
+    log("debug", "Skipping entry while building Droid HOME overlay", {
+      src,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+function symlinkDirectoryContents(
+  sourceDir: string,
+  targetDir: string,
+  skipName: string,
+  log: KernelHostContext["log"],
+  avoidPath?: string,
+): void {
+  const caseInsensitive =
+    process.platform === "win32" || process.platform === "darwin";
+  const skipLower = skipName.toLowerCase();
+  let entries;
+  try {
+    if (!existsSync(sourceDir) || !statSync(sourceDir).isDirectory()) return;
+    entries = readdirSync(sourceDir, { withFileTypes: true });
+  } catch (err) {
+    log("debug", "Failed to read directory while building Droid HOME overlay", {
+      path: sourceDir,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return;
+  }
+  for (const entry of entries) {
+    if (
+      caseInsensitive
+        ? entry.name.toLowerCase() === skipLower
+        : entry.name === skipName
+    ) {
+      continue;
+    }
+    const src = join(sourceDir, entry.name);
+    if (avoidPath && src === avoidPath) continue;
+    let isDir = entry.isDirectory();
+    if (entry.isSymbolicLink()) {
+      try {
+        isDir = statSync(src).isDirectory();
+      } catch {
+        isDir = false;
+      }
+    }
+    linkOrCopyEntry(src, join(targetDir, entry.name), isDir, log);
+  }
+}
+
+// Matches Factory Droid `mcp.json` schema (`https://docs.factory.com/harness/mcp`).
+function buildDroidMcpServers(
+  servers: readonly McpHttpServerConfig[],
+): Record<string, Record<string, unknown>> {
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const server of servers) {
+    const entry: Record<string, unknown> = {
+      type: "http",
+      url: server.url,
+      disabled: false,
+      oauth: false,
+    };
+    if (server.headers && Object.keys(server.headers).length > 0) {
+      entry.headers = { ...server.headers };
+    }
+    out[server.name] = entry;
+  }
+  return out;
+}
+
 function truncate(text: string, max: number): string {
   return text.length > max ? text.slice(0, max) : text;
 }
 
-function buildEnv(ctx: KernelHostContext): Record<string, string | undefined> {
+function buildEnv(
+  ctx: KernelHostContext,
+  mcpHomeDir?: string | null,
+): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...ctx.env };
   const apiKey = ctx.secrets.apiKey?.trim();
   if (apiKey) env.FACTORY_API_KEY = apiKey;
+  if (mcpHomeDir) {
+    const origHome = resolveOrigHome(ctx.env);
+    if (origHome) {
+      if (!env.XDG_CONFIG_HOME) env.XDG_CONFIG_HOME = join(origHome, ".config");
+      if (!env.XDG_CACHE_HOME) env.XDG_CACHE_HOME = join(origHome, ".cache");
+      if (!env.XDG_DATA_HOME) {
+        env.XDG_DATA_HOME = join(origHome, ".local", "share");
+      }
+    }
+    env.HOME = mcpHomeDir;
+    if (process.platform === "win32") {
+      env.USERPROFILE = mcpHomeDir;
+    }
+  }
   return env;
 }
 
@@ -175,6 +327,9 @@ function classifyTool(
     const desc = asString(input.description) ?? asString(input.prompt) ?? "";
     return { kind: "agent", isTerminal: false, target: desc || name, command };
   }
+  if (lower.includes("mcp")) {
+    return { kind: "mcp", isTerminal: false, target: filePath || name, command };
+  }
   return {
     kind: "other",
     isTerminal: false,
@@ -247,8 +402,11 @@ async function readVersion(
   }
 }
 
-function formatPrompt(turn: KernelTurn): string {
+function formatPrompt(turn: KernelTurn, brief?: string): string {
   const parts: string[] = [];
+  if (brief && brief.trim()) {
+    parts.push(brief.trim());
+  }
   if (turn.notes && turn.notes.length > 0) {
     for (const note of turn.notes) {
       if (note.trim()) parts.push(note.trim());
@@ -355,7 +513,129 @@ export default defineKernel({
       "default";
     let activeProc: ReturnType<typeof Bun.spawn> | null = null;
     let cancelled = false;
+    let disposed = false;
     let statePublished = false;
+    let briefInjected = Boolean(ctx.resume?.id);
+    let sessionCostUsd = 0;
+    let resolvedMcp: ResolvedMcpEndpoints | null = null;
+    let mcpHomeDir: string | null = null;
+
+    const cleanupMcpFiles = () => {
+      const dir = mcpHomeDir;
+      mcpHomeDir = null;
+      if (dir) {
+        try {
+          rmSync(dir, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup errors
+        }
+      }
+    };
+
+    const closeMcp = async () => {
+      cleanupMcpFiles();
+      const mcp = resolvedMcp;
+      resolvedMcp = null;
+      if (mcp) {
+        await mcp.close();
+      }
+    };
+
+    // One-shot `droid exec -o stream-json` has no `--mcp-config` flag, no
+    // `mcpServers` key in `--settings`, and no `FACTORY_HOME` env var; it loads
+    // user MCP servers strictly from `$HOME/.factory/mcp.json`. Build a
+    // session-scoped `0o700` HOME overlay only when MCP servers are present.
+    const ensureMcpHomeOverlay = (): string | null => {
+      if (!resolvedMcp) {
+        resolvedMcp = resolveSessionMcpServers(ctx);
+      }
+      if (resolvedMcp.servers.length === 0) {
+        return null;
+      }
+      if (mcpHomeDir && existsSync(join(mcpHomeDir, ".factory", "mcp.json"))) {
+        return mcpHomeDir;
+      }
+      let tempHome: string | null = null;
+      try {
+        tempHome = mkdtempSync(join(tmpdir(), "baocode-droid-home-"));
+        setPosixMode(tempHome, 0o700);
+        const origHome = resolveOrigHome(ctx.host.env);
+        if (origHome) {
+          symlinkDirectoryContents(
+            origHome,
+            tempHome,
+            ".factory",
+            ctx.host.log,
+            tempHome,
+          );
+        }
+        const factoryDir = join(tempHome, ".factory");
+        mkdirSync(factoryDir, { recursive: true, mode: 0o700 });
+        setPosixMode(factoryDir, 0o700);
+
+        const origFactoryDir = origHome ? join(origHome, ".factory") : "";
+        let base: Record<string, unknown> = {};
+        if (origFactoryDir) {
+          symlinkDirectoryContents(
+            origFactoryDir,
+            factoryDir,
+            "mcp.json",
+            ctx.host.log,
+          );
+          const origMcpPath = join(origFactoryDir, "mcp.json");
+          if (existsSync(origMcpPath)) {
+            try {
+              const parsed = asRecord(
+                JSON.parse(readFileSync(origMcpPath, "utf8")),
+              );
+              if (parsed) {
+                base = parsed;
+              } else {
+                ctx.host.log(
+                  "warn",
+                  "Ignoring non-object Droid mcp.json while merging MCP servers",
+                  { path: origMcpPath },
+                );
+              }
+            } catch (err) {
+              ctx.host.log(
+                "warn",
+                "Failed to read Droid mcp.json while merging MCP servers",
+                {
+                  path: origMcpPath,
+                  error: err instanceof Error ? err.message : String(err),
+                },
+              );
+            }
+          }
+        }
+        const existingServers = asRecord(base.mcpServers) ?? {};
+        const merged: Record<string, unknown> = {
+          ...base,
+          mcpServers: {
+            ...existingServers,
+            ...buildDroidMcpServers(resolvedMcp.servers),
+          },
+        };
+        const outPath = join(factoryDir, "mcp.json");
+        writeFileSync(outPath, JSON.stringify(merged, null, 2), {
+          encoding: "utf8",
+          mode: 0o600,
+        });
+        setPosixMode(outPath, 0o600);
+        mcpHomeDir = tempHome;
+        return tempHome;
+      } catch (err) {
+        if (tempHome) {
+          try {
+            rmSync(tempHome, { recursive: true, force: true });
+          } catch {
+            // ignore
+          }
+        }
+        throw err;
+      }
+    };
 
     const publishState = (emit: SessionEmitter) => {
       statePublished = true;
@@ -473,8 +753,37 @@ export default defineKernel({
         }
 
         emit.activity("waiting", startedAt);
+        let overlayHome: string | null = null;
+        try {
+          overlayHome = ensureMcpHomeOverlay();
+        } catch (err) {
+          await closeMcp();
+          const message = err instanceof Error ? err.message : String(err);
+          emit.activity(null);
+          emit.notice(
+            `${turn.id}:error`,
+            "error",
+            `Failed to prepare droid MCP config: ${message}`,
+          );
+          emit.turnEnded(turn.id, {
+            workedMs: Date.now() - startedAt,
+            finishedAt: Date.now(),
+          });
+          return;
+        }
+        if (disposed) {
+          await closeMcp();
+          emit.activity(null);
+          emit.turnEnded(turn.id, {
+            interrupted: true,
+            workedMs: Date.now() - startedAt,
+            finishedAt: Date.now(),
+          });
+          return;
+        }
+
         const args = buildArgs();
-        const env = buildEnv(ctx.host);
+        const env = buildEnv(ctx.host, overlayHome);
 
         let proc: ReturnType<typeof Bun.spawn>;
         try {
@@ -486,6 +795,7 @@ export default defineKernel({
             stderr: "pipe",
           });
         } catch (err) {
+          await closeMcp();
           const message = err instanceof Error ? err.message : String(err);
           emit.activity(null);
           emit.notice(`${turn.id}:error`, "error", `Failed to start droid: ${message}`);
@@ -499,7 +809,12 @@ export default defineKernel({
         activeProc = proc;
 
         // Pass prompt on stdin (supported by `droid exec` per CLI help).
-        const prompt = formatPrompt(turn);
+        const includeBrief = !briefInjected && !sessionId;
+        const briefReminder =
+          includeBrief && ctx.brief
+            ? formatForeignBriefReminder(ctx.brief)
+            : null;
+        const prompt = formatPrompt(turn, briefReminder ?? undefined);
         try {
           const stdin = proc.stdin;
           if (stdin && typeof stdin !== "number") {
@@ -779,34 +1094,60 @@ export default defineKernel({
             closeText();
             const rawUsage = asRecord(obj.usage);
             const inputTokens =
-              typeof rawUsage?.inputTokens === "number"
-                ? rawUsage.inputTokens
-                : typeof rawUsage?.input_tokens === "number"
-                  ? rawUsage.input_tokens
-                  : undefined;
+              asNumber(rawUsage?.inputTokens) ??
+              asNumber(rawUsage?.input_tokens);
             const outputTokens =
-              typeof rawUsage?.outputTokens === "number"
-                ? rawUsage.outputTokens
-                : typeof rawUsage?.output_tokens === "number"
-                  ? rawUsage.output_tokens
-                  : undefined;
+              asNumber(rawUsage?.outputTokens) ??
+              asNumber(rawUsage?.output_tokens);
+            const cacheReadTokens =
+              asNumber(rawUsage?.cacheReadInputTokens) ??
+              asNumber(rawUsage?.cacheReadTokens) ??
+              asNumber(rawUsage?.cache_read_input_tokens);
+            const cacheCreationTokens =
+              asNumber(rawUsage?.cacheCreationInputTokens) ??
+              asNumber(rawUsage?.cacheCreationTokens) ??
+              asNumber(rawUsage?.cache_creation_input_tokens);
+            const reasoningTokens =
+              asNumber(rawUsage?.thinkingTokens) ??
+              asNumber(rawUsage?.reasoningTokens) ??
+              asNumber(rawUsage?.thoughtTokens) ??
+              asNumber(rawUsage?.thinking_tokens) ??
+              asNumber(rawUsage?.reasoning_tokens);
             const costUsd =
-              typeof rawUsage?.costUsd === "number"
-                ? rawUsage.costUsd
-                : typeof obj.costUsd === "number"
-                  ? obj.costUsd
-                  : typeof obj.cost_usd === "number"
-                    ? obj.cost_usd
-                    : undefined;
+              asNumber(rawUsage?.costUsd) ??
+              asNumber(obj.costUsd) ??
+              asNumber(obj.cost_usd);
             if (
               inputTokens !== undefined ||
               outputTokens !== undefined ||
+              cacheReadTokens !== undefined ||
+              cacheCreationTokens !== undefined ||
+              reasoningTokens !== undefined ||
               costUsd !== undefined
             ) {
-              usage = { inputTokens, outputTokens, costUsd };
-              if (costUsd !== undefined) {
-                emit.stats({ costUsd });
+              const nextUsage: TurnUsage = {};
+              if (inputTokens !== undefined) nextUsage.inputTokens = inputTokens;
+              if (outputTokens !== undefined) {
+                nextUsage.outputTokens = outputTokens;
               }
+              if (cacheReadTokens !== undefined) {
+                nextUsage.cacheReadTokens = cacheReadTokens;
+              }
+              if (cacheCreationTokens !== undefined) {
+                nextUsage.cacheCreationTokens = cacheCreationTokens;
+              }
+              if (reasoningTokens !== undefined) {
+                nextUsage.reasoningTokens = reasoningTokens;
+              }
+              if (costUsd !== undefined) {
+                nextUsage.costUsd = costUsd;
+                sessionCostUsd += costUsd;
+                emit.stats({ costUsd: sessionCostUsd });
+              }
+              const model =
+                normalizeModel(obj.model) ?? normalizeModel(selectedModel);
+              if (model !== undefined) nextUsage.model = model;
+              usage = nextUsage;
             }
             const isError = obj.isError === true || obj.is_error === true;
             const finalText = asString(obj.finalText) ?? asString(obj.text);
@@ -844,6 +1185,12 @@ export default defineKernel({
         ]);
         const exitCode = await proc.exited;
         if (activeProc === proc) activeProc = null;
+        if (includeBrief && (exitCode === 0 || sessionId !== null)) {
+          briefInjected = true;
+        }
+        if (disposed) {
+          await closeMcp();
+        }
 
         closeThinking();
         closeText();
@@ -876,12 +1223,14 @@ export default defineKernel({
         }
       },
 
-      dispose() {
+      async dispose() {
+        disposed = true;
         cancelled = true;
         if (activeProc) {
           terminateProcess(activeProc);
           activeProc = null;
         }
+        await closeMcp();
       },
     };
   },

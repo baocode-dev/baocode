@@ -1,13 +1,31 @@
 import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
   defineKernel,
   findExecutable,
+  formatForeignBriefReminder,
   parseCliArgs,
+  resolveSessionMcpServers,
   type HealthCheckResult,
   type KernelCapability,
   type KernelHostContext,
   type KernelOption,
   type KernelSession,
   type KernelTurn,
+  type McpHttpServerConfig,
+  type ResolvedMcpEndpoints,
   type SessionEmitter,
   type SessionRecord,
 } from "@baocode/kernel-sdk";
@@ -67,13 +85,111 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+function setPosixMode(filePath: string, mode: number): void {
+  if (process.platform !== "win32") {
+    chmodSync(filePath, mode);
+  }
+}
+
+// Crush expands `mcp.<name>.url` and `mcp.<name>.headers` via its embedded
+// shell (`internal/config/config.go`); escape shell expansion metacharacters.
+function escapeCrushShellValue(value: string): string {
+  return value.replace(/[\\$`]/g, "\\$&");
+}
+
+// Matches `config.GlobalConfig()` + `home.Config()` in `charmbracelet/crush`.
+function resolveUserCrushConfigDir(
+  env: Record<string, string | undefined>,
+): string | null {
+  const explicit = asString(env.CRUSH_GLOBAL_CONFIG)?.trim();
+  if (explicit) return explicit;
+  const xdg = asString(env.XDG_CONFIG_HOME)?.trim();
+  if (xdg) return join(xdg, "crush");
+  const home = asString(env.HOME)?.trim() || asString(env.USERPROFILE)?.trim();
+  if (home) return join(home, ".config", "crush");
+  return null;
+}
+
+// Matches `config.MCPConfig` in `charmbracelet/crush` (`internal/config/config.go`).
+// `sessionless: true` skips the SEP-2575 `subscriptions/listen` stream against
+// BaoCode's stateless loopback HTTP MCP endpoints (ignored by older Crush).
+function buildCrushMcpServers(
+  servers: readonly McpHttpServerConfig[],
+): Record<string, Record<string, unknown>> {
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const server of servers) {
+    const entry: Record<string, unknown> = {
+      type: "http",
+      url: escapeCrushShellValue(server.url),
+      sessionless: true,
+    };
+    if (server.headers && Object.keys(server.headers).length > 0) {
+      const headers: Record<string, string> = {};
+      for (const [key, value] of Object.entries(server.headers)) {
+        headers[key] = escapeCrushShellValue(value);
+      }
+      entry.headers = headers;
+    }
+    out[server.name] = entry;
+  }
+  return out;
+}
+
+function linkOrCopyEntry(
+  src: string,
+  dest: string,
+  isDir: boolean,
+  log: KernelHostContext["log"],
+): void {
+  const linkType = isDir
+    ? process.platform === "win32"
+      ? "junction"
+      : "dir"
+    : "file";
+  try {
+    symlinkSync(src, dest, linkType);
+    return;
+  } catch (err) {
+    if (!isDir) {
+      try {
+        copyFileSync(src, dest);
+        return;
+      } catch {
+        // fall through to debug log
+      }
+    }
+    log("debug", "Skipping Crush config entry while building MCP overlay", {
+      src,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+function hasHostFlag(args: readonly string[]): boolean {
+  for (const arg of args) {
+    if (arg === "--") break;
+    if (
+      arg === "--host" ||
+      arg === "-H" ||
+      arg.startsWith("--host=") ||
+      (arg.startsWith("-H") && arg.length > 2)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function resolveBinary(ctx: KernelHostContext): string | null {
   const configuredPath = asString(ctx.config.binaryPath);
   return findExecutable(BINARY, { configuredPath, env: ctx.env });
 }
 
-function formatPrompt(turn: KernelTurn): string {
+function formatPrompt(turn: KernelTurn, brief?: string): string {
   const parts: string[] = [];
+  if (brief && brief.trim()) {
+    parts.push(brief.trim());
+  }
   if (turn.notes && turn.notes.length > 0) {
     for (const note of turn.notes) {
       if (note.trim()) parts.push(note.trim());
@@ -264,7 +380,144 @@ export default defineKernel({
       "default";
     let activeProc: ReturnType<typeof Bun.spawn> | null = null;
     let cancelled = false;
+    let disposed = false;
     let statePublished = false;
+    let briefInjected = Boolean(ctx.resume?.id);
+    let resolvedMcp: ResolvedMcpEndpoints | null = null;
+    let mcpConfigDir: string | null = null;
+    let localOverlayActive = false;
+
+    const cleanupMcpFiles = () => {
+      const dir = mcpConfigDir;
+      mcpConfigDir = null;
+      if (dir) {
+        try {
+          rmSync(dir, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup errors
+        }
+      }
+    };
+
+    const closeMcp = async () => {
+      cleanupMcpFiles();
+      const mcp = resolvedMcp;
+      resolvedMcp = null;
+      if (mcp) {
+        await mcp.close();
+      }
+    };
+
+    const ensureMcpConfigDir = (): string | null => {
+      if (!resolvedMcp) {
+        resolvedMcp = resolveSessionMcpServers(ctx);
+      }
+      if (resolvedMcp.servers.length === 0) {
+        return null;
+      }
+      if (mcpConfigDir && existsSync(join(mcpConfigDir, "crush.json"))) {
+        return mcpConfigDir;
+      }
+      let dir: string | null = null;
+      try {
+        dir = mkdtempSync(join(tmpdir(), "baocode-crush-mcp-"));
+        setPosixMode(dir, 0o700);
+        const userDir = resolveUserCrushConfigDir(ctx.host.env);
+        let base: Record<string, unknown> = {};
+        if (userDir && existsSync(userDir)) {
+          try {
+            if (statSync(userDir).isDirectory()) {
+              const caseInsensitive =
+                process.platform === "win32" || process.platform === "darwin";
+              let matchedUserJsonPath: string | null = null;
+              for (const entry of readdirSync(userDir, { withFileTypes: true })) {
+                const isCrushJson = caseInsensitive
+                  ? entry.name.toLowerCase() === "crush.json"
+                  : entry.name === "crush.json";
+                if (isCrushJson) {
+                  if (!matchedUserJsonPath || entry.name === "crush.json") {
+                    matchedUserJsonPath = join(userDir, entry.name);
+                  }
+                  continue;
+                }
+                const src = join(userDir, entry.name);
+                if (src === dir) continue;
+                let isDir = entry.isDirectory();
+                if (entry.isSymbolicLink()) {
+                  try {
+                    isDir = statSync(src).isDirectory();
+                  } catch {
+                    isDir = false;
+                  }
+                }
+                linkOrCopyEntry(src, join(dir, entry.name), isDir, ctx.host.log);
+              }
+              if (matchedUserJsonPath && existsSync(matchedUserJsonPath)) {
+                try {
+                  const parsed = asRecord(
+                    JSON.parse(readFileSync(matchedUserJsonPath, "utf8")),
+                  );
+                  if (parsed) {
+                    base = parsed;
+                  } else {
+                    ctx.host.log(
+                      "warn",
+                      "Ignoring non-object Crush config while merging MCP servers",
+                      { path: matchedUserJsonPath },
+                    );
+                  }
+                } catch (err) {
+                  ctx.host.log(
+                    "warn",
+                    "Failed to read Crush config while merging MCP servers",
+                    {
+                      path: matchedUserJsonPath,
+                      error: err instanceof Error ? err.message : String(err),
+                    },
+                  );
+                }
+              }
+            }
+          } catch (err) {
+            ctx.host.log(
+              "debug",
+              "Failed to inspect user Crush config directory",
+              {
+                path: userDir,
+                error: err instanceof Error ? err.message : String(err),
+              },
+            );
+          }
+        }
+        const existingMcp = asRecord(base.mcp) ?? {};
+        const merged: Record<string, unknown> = {
+          ...base,
+          mcp: {
+            ...existingMcp,
+            ...buildCrushMcpServers(resolvedMcp.servers),
+          },
+        };
+        const outPath = join(dir, "crush.json");
+        // Use exclusive create (`wx`) so we can never write through a pre-existing symlink.
+        writeFileSync(outPath, JSON.stringify(merged, null, 2), {
+          encoding: "utf8",
+          mode: 0o600,
+          flag: "wx",
+        });
+        setPosixMode(outPath, 0o600);
+        mcpConfigDir = dir;
+        return dir;
+      } catch (err) {
+        if (dir) {
+          try {
+            rmSync(dir, { recursive: true, force: true });
+          } catch {
+            // ignore
+          }
+        }
+        throw err;
+      }
+    };
 
     const publishState = (emit: SessionEmitter) => {
       statePublished = true;
@@ -313,20 +566,32 @@ export default defineKernel({
       return { args, useStdin };
     };
 
+    const sessionEnv = (
+      forceLocal: boolean,
+    ): Record<string, string | undefined> => {
+      const env: Record<string, string | undefined> = { ...ctx.host.env };
+      if (forceLocal) {
+        env.CRUSH_CLIENT_SERVER = "false";
+      }
+      return env;
+    };
+
     const captureLatestSessionId = async (
       executable: string,
       emit: SessionEmitter,
+      forceLocal: boolean,
     ) => {
       const res = await runQuick(
         executable,
         ["session", "last", "--json", ...globalFlags(ctx.host, ctx.cwd)],
-        { ...ctx.host.env },
+        sessionEnv(forceLocal),
         ctx.cwd,
       );
       if (!res.ok) return;
       try {
         const rec = asRecord(JSON.parse(res.stdout));
-        const id = asString(rec?.uuid)?.trim() || asString(rec?.id)?.trim();
+        const meta = asRecord(rec?.meta) ?? rec;
+        const id = asString(meta?.uuid)?.trim() || asString(meta?.id)?.trim();
         if (id && id !== sessionId) {
           sessionId = id;
           emit.state({ sessionId });
@@ -383,7 +648,7 @@ export default defineKernel({
             "--json",
             ...globalFlags(ctx.host, ctx.cwd),
           ],
-          { ...ctx.host.env },
+          sessionEnv(localOverlayActive),
           ctx.cwd,
         );
         if (!res.ok) {
@@ -421,19 +686,63 @@ export default defineKernel({
         }
 
         emit.activity("waiting", startedAt);
-        const prompt = formatPrompt(turn);
+        let mcpDir: string | null = null;
+        try {
+          mcpDir = ensureMcpConfigDir();
+        } catch (err) {
+          await closeMcp();
+          const message = err instanceof Error ? err.message : String(err);
+          emit.activity(null);
+          emit.notice(
+            `${turn.id}:error`,
+            "error",
+            `Failed to prepare crush MCP config: ${message}`,
+          );
+          emit.turnEnded(turn.id, {
+            workedMs: Date.now() - startedAt,
+            finishedAt: Date.now(),
+          });
+          return;
+        }
+        if (disposed) {
+          await closeMcp();
+          emit.activity(null);
+          emit.turnEnded(turn.id, {
+            interrupted: true,
+            workedMs: Date.now() - startedAt,
+            finishedAt: Date.now(),
+          });
+          return;
+        }
+
+        const includeBrief = !briefInjected && !sessionId && !hadCompletedTurn;
+        const briefReminder =
+          includeBrief && ctx.brief
+            ? formatForeignBriefReminder(ctx.brief)
+            : null;
+        const prompt = formatPrompt(turn, briefReminder ?? undefined);
         const { args, useStdin } = buildRunArgs(prompt);
+        // Force local execution so `crush run` (and follow-up `session last` /
+        // `session rename`) loads the overlay instead of attaching to an
+        // already-running shared Crush server (`clean.go`).
+        const forceLocal = Boolean(mcpDir && !hasHostFlag(args));
+        localOverlayActive = forceLocal;
+        const env = sessionEnv(forceLocal);
+        if (mcpDir) {
+          env.CRUSH_GLOBAL_CONFIG = mcpDir;
+        }
 
         let proc: ReturnType<typeof Bun.spawn>;
         try {
           proc = Bun.spawn([executable, ...args], {
             cwd: ctx.cwd,
-            env: { ...ctx.host.env },
+            env,
             stdin: useStdin ? "pipe" : "ignore",
             stdout: "pipe",
             stderr: "pipe",
           });
         } catch (err) {
+          await closeMcp();
           const message = err instanceof Error ? err.message : String(err);
           emit.activity(null);
           emit.notice(
@@ -532,9 +841,13 @@ export default defineKernel({
           );
         } else if (!cancelled) {
           hadCompletedTurn = true;
+          if (includeBrief) briefInjected = true;
           if (!sessionId) {
-            await captureLatestSessionId(executable, emit);
+            await captureLatestSessionId(executable, emit, forceLocal);
           }
+        }
+        if (disposed) {
+          await closeMcp();
         }
 
         const finishedAt = Date.now();
@@ -552,12 +865,14 @@ export default defineKernel({
         }
       },
 
-      dispose() {
+      async dispose() {
+        disposed = true;
         cancelled = true;
         if (activeProc) {
           terminateProcess(activeProc);
           activeProc = null;
         }
+        await closeMcp();
       },
     };
   },

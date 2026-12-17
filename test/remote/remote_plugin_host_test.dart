@@ -8,8 +8,13 @@ import 'dart:io';
 import 'package:bao_remote/client.dart';
 import 'package:bao_remote/local.dart' show ClaudeEnvironment, machinePlatform;
 import 'package:bao_remote/server.dart';
+import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
+import 'package:baocode/kernel/extension_switches.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
+import 'package:baocode/kernel/plugins/plugin_kernel.dart';
+import 'package:baocode/kernel/plugins/plugin_process.dart';
 import 'package:baocode/kernel/plugins/plugin_runtime_assets.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/network/network_proxy_io.dart';
@@ -151,6 +156,7 @@ class _FakePluginManager extends KernelPluginManager {
 
 class _RemoteLink {
   _RemoteLink({
+    required this.serverPeer,
     required this.plugins,
     required this.streams,
     required this.client,
@@ -158,6 +164,7 @@ class _RemoteLink {
     required this.sentRequests,
   });
 
+  final RpcPeer serverPeer;
   final ServerPlugins plugins;
   final ServerStreams streams;
   final RemoteClient client;
@@ -212,6 +219,7 @@ Future<_RemoteLink> _openPluginLink(
   );
   await client.initialize();
   return _RemoteLink(
+    serverPeer: serverPeer,
     plugins: plugins,
     streams: streams,
     client: client,
@@ -1146,4 +1154,882 @@ for await (const line of rl) {
       await errSub.cancel();
     },
   );
+
+  group('startTransport', () {
+    Future<Map<String, Object?>> sendControl(
+      ClaudeCodeTransport transport,
+      String subtype, [
+      Map<String, Object?> extra = const {},
+    ]) async {
+      final id = 'req-${DateTime.now().microsecondsSinceEpoch}';
+      final future = transport.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response'] as Map?)?['request_id'] == id,
+      );
+      transport.write({
+        'type': 'control_request',
+        'request_id': id,
+        'request': {'subtype': subtype, ...extra},
+      });
+      return future.timeout(const Duration(seconds: 5));
+    }
+
+    PluginProcess createMockPluginProcess({
+      required List<Map<String, Object?>> capturedCreates,
+    }) {
+      return PluginProcess(
+        pluginId: 'demo',
+        pluginDir: pluginDir.path,
+        entryPath: 'src/index.ts',
+        pluginDataDir: p.join(localDataDir.path, 'pdata'),
+        logsDir: p.join(localDataDir.path, 'logs'),
+        channelFactory: (_) async {
+          final out = StreamController<String>.broadcast();
+          final err = StreamController<String>.broadcast();
+          final exitCode = Completer<int>();
+          return _InlineChannel(
+            stdoutLines: out.stream,
+            stderrLines: err.stream,
+            exitCode: exitCode.future,
+            onWrite: (line) {
+              final msg = jsonDecode(line) as Map<String, Object?>;
+              final reqId = msg['id'];
+              if (reqId == null) return;
+              switch (msg['method']) {
+                case 'initialize':
+                  out.add(
+                    jsonEncode({
+                      'jsonrpc': '2.0',
+                      'id': reqId,
+                      'result': {'protocolVersion': 2, 'capabilities': const []},
+                    }),
+                  );
+                case 'session/create':
+                  final params = (msg['params'] as Map).cast<String, Object?>();
+                  capturedCreates.add(params);
+                  out.add(
+                    jsonEncode({
+                      'jsonrpc': '2.0',
+                      'id': reqId,
+                      'result': {'sessionId': 'remote-s1'},
+                    }),
+                  );
+                case 'session/send':
+                  final params = (msg['params'] as Map).cast<String, Object?>();
+                  final turn = (params['turn'] as Map).cast<String, Object?>();
+                  out.add(
+                    jsonEncode({
+                      'jsonrpc': '2.0',
+                      'id': reqId,
+                      'result': <String, Object?>{},
+                    }),
+                  );
+                  out.add(
+                    jsonEncode({
+                      'jsonrpc': '2.0',
+                      'method': 'session/event',
+                      'params': {
+                        'instanceId': params['instanceId'],
+                        'event': {
+                          'type': 'turnEnded',
+                          'turnId': turn['id'],
+                        },
+                      },
+                    }),
+                  );
+                default:
+                  out.add(
+                    jsonEncode({
+                      'jsonrpc': '2.0',
+                      'id': reqId,
+                      'result': <String, Object?>{},
+                    }),
+                  );
+              }
+            },
+            onClose: () async {
+              if (!exitCode.isCompleted) exitCode.complete(0);
+              if (!out.isClosed) await out.close();
+              if (!err.isClosed) await err.close();
+            },
+          );
+        },
+      );
+    }
+
+    Future<Map<String, Object?>> postMcp(
+      Map<String, Object?> entry,
+      Map<String, Object?> message,
+    ) async {
+      final client = HttpClient();
+      try {
+        final req = await client.postUrl(Uri.parse(entry['url']! as String));
+        req.headers.contentType = ContentType.json;
+        final headers = (entry['headers'] as Map).cast<String, String>();
+        for (final h in headers.entries) {
+          req.headers.set(h.key, h.value);
+        }
+        final bytes = utf8.encode(jsonEncode(message));
+        req.contentLength = bytes.length;
+        req.add(bytes);
+        final resp = await req.close();
+        expect(resp.statusCode, HttpStatus.ok);
+        return jsonDecode(await utf8.decodeStream(resp))
+            as Map<String, Object?>;
+      } finally {
+        client.close(force: true);
+      }
+    }
+
+    test(
+      'wires remote brief, remote HTTP MCP bridge, secret stripping, dynamic flag updates, and close cleanup',
+      () async {
+        final remoteHome = Directory(p.join(tempRoot.path, 'rhome'))
+          ..createSync();
+        final remoteProj = Directory(p.join(remoteHome.path, 'proj'))
+          ..createSync();
+        final stagedRoot = Directory(p.join(remoteHome.path, 'staged'))
+          ..createSync();
+        (File(p.join(remoteHome.path, '.claude', 'CLAUDE.md'))
+              ..parent.createSync(recursive: true))
+            .writeAsStringSync('REMOTE_USER_MEM');
+        File(
+          p.join(remoteProj.path, 'CLAUDE.md'),
+        ).writeAsStringSync('REMOTE_PROJ_MEM');
+        (File(p.join(remoteHome.path, '.claude', 'skills', 'r-sk', 'SKILL.md'))
+              ..parent.createSync(recursive: true))
+            .writeAsStringSync(
+              '---\nname: r-sk\ndescription: Remote skill\n---\nBody\n',
+            );
+        (File(p.join(stagedRoot.path, '.claude', 'skills', 'l-sk', 'SKILL.md'))
+              ..parent.createSync(recursive: true))
+            .writeAsStringSync(
+              '---\nname: l-sk\ndescription: Staged local skill\n---\nBody\n',
+            );
+
+        // Upstream HTTP MCP server on the remote side.
+        final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => upstream.close(force: true));
+        upstream.listen((req) async {
+          final msg =
+              jsonDecode(await utf8.decodeStream(req)) as Map<String, Object?>;
+          final id = msg['id'];
+          if (id == null) {
+            req.response.statusCode = HttpStatus.accepted;
+            await req.response.close();
+            return;
+          }
+          final reply = switch (msg['method']) {
+            'initialize' => {
+              'jsonrpc': '2.0',
+              'id': id,
+              'result': {
+                'protocolVersion': '2025-06-18',
+                'capabilities': {'tools': <String, Object?>{}},
+              },
+            },
+            'tools/list' => {
+              'jsonrpc': '2.0',
+              'id': id,
+              'result': {
+                'tools': [
+                  {'name': 'ping'},
+                  {'name': 'danger'},
+                ],
+              },
+            },
+            _ => {
+              'jsonrpc': '2.0',
+              'id': id,
+              'result': {'ok': true},
+            },
+          };
+          final bytes = utf8.encode(jsonEncode(reply));
+          req.response.headers
+            ..contentType = ContentType.json
+            ..contentLength = bytes.length;
+          req.response.add(bytes);
+          await req.response.close();
+        });
+        File(p.join(remoteHome.path, '.claude.json')).writeAsStringSync(
+          jsonEncode({
+            'mcpServers': {
+              'rmcp': {
+                'type': 'http',
+                'url': 'http://127.0.0.1:${upstream.port}/mcp',
+              },
+              'baocode': {
+                'type': 'http',
+                'url': 'http://127.0.0.1:${upstream.port}/mcp',
+              },
+              'off-srv': {
+                'type': 'http',
+                'url': 'http://127.0.0.1:${upstream.port}/mcp',
+              },
+            },
+          }),
+        );
+
+        final link = await _openPluginLink(
+          remoteDataDir.path,
+          env: {'HOME': remoteHome.path},
+        );
+        addTearDown(link.close);
+        final hosts = SshHosts(
+          connect: (target, {onProgress}) async =>
+              SshConnection.over(target, link.client, ended: link.close),
+        );
+        final capturedCreates = <Map<String, Object?>>[];
+        final mockProcess = createMockPluginProcess(
+          capturedCreates: capturedCreates,
+        );
+        addTearDown(mockProcess.stop);
+        PluginKernel? createdKernel;
+        final pluginHost = RemotePluginHost(
+          hosts: hosts,
+          manager: () => manager,
+          runtimeAssets: runtimeAssets,
+          dataDir: localDataDir.path,
+          sessionFactory: (id, ctx, {remoteHost}) {
+            return createdKernel = PluginKernel(
+              descriptor: KernelDescriptor(
+                id: id,
+                label: 'Demo',
+                description: 'Demo',
+                icon: Icons.hub,
+                create: (_) => throw UnimplementedError(),
+              ),
+              context: ctx,
+              process: mockProcess,
+            );
+          },
+        );
+        addTearDown(pluginHost.dispose);
+
+        final transport = await pluginHost.startTransport(
+          'dev',
+          'demo',
+          ClaudeLaunch(
+            cwd: remoteProj.path,
+            skillsDirectory: stagedRoot.path,
+            instructions: 'EXTRA_INSTR',
+            sdkServers: const ['baocode'],
+            env: const {'ANTHROPIC_API_KEY': 'sk-secret-must-strip'},
+            switches: const ExtensionSwitches(
+              disabledServers: {'off-srv'},
+              disabledTools: {
+                'rmcp': {'danger'},
+              },
+            ),
+          ),
+        );
+        expect(transport, isNotNull);
+
+        await sendControl(transport!, 'initialize', {
+          'sdkMcpServers': const ['baocode'],
+        });
+        final resultDone = transport.messages.firstWhere(
+          (m) => m['type'] == 'result',
+        );
+        transport.write({
+          'type': 'user',
+          'uuid': 'u1',
+          'message': {'role': 'user', 'content': 'hi'},
+        });
+        await resultDone.timeout(const Duration(seconds: 5));
+
+        expect(capturedCreates, hasLength(1));
+        final create = capturedCreates.single;
+        final brief = (create['brief'] as Map).cast<String, Object?>();
+        expect(brief['text'], contains('REMOTE_USER_MEM'));
+        expect(brief['text'], contains('REMOTE_PROJ_MEM'));
+        expect(brief['instructions'], 'EXTRA_INSTR');
+        expect(brief['skillsDirectory'], stagedRoot.path);
+        final skillNames = (brief['skills'] as List)
+            .map((s) => (s as Map)['name'] as String)
+            .toSet();
+        expect(skillNames, containsAll(['r-sk', 'l-sk']));
+
+        // Secret was stripped from plugin.brief and plugin.mcpOpen payloads.
+        for (final req in link.sentRequests) {
+          if (req['method'] == RemoteProtocol.pluginBrief ||
+              req['method'] == RemoteProtocol.pluginMcpOpen) {
+            expect(jsonEncode(req), isNot(contains('sk-secret-must-strip')));
+          }
+        }
+
+        // `baocode` stays in sdkServers; only enabled `rmcp` is in mcpServers.
+        expect(create['sdkServers'], ['baocode']);
+        final mcpServers = (create['mcpServers'] as List)
+            .cast<Map<Object?, Object?>>();
+        expect(mcpServers.map((m) => m['name']).toList(), ['rmcp']);
+        final rmcp = mcpServers.single.cast<String, Object?>();
+        final listed = await postMcp(rmcp, {
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': 'tools/list',
+        });
+        expect(
+          ((listed['result'] as Map)['tools'] as List)
+              .map((t) => (t as Map)['name'])
+              .toList(),
+          ['ping'],
+        );
+
+        // effortLevel-only apply_flag_settings does not send mcpUpdateSwitches.
+        final updatesBefore = link.sentMethods
+            .where((m) => m == RemoteProtocol.pluginMcpUpdateSwitches)
+            .length;
+        await sendControl(transport, 'apply_flag_settings', {
+          'settings': {'effortLevel': 'high'},
+        });
+        expect(
+          link.sentMethods
+              .where((m) => m == RemoteProtocol.pluginMcpUpdateSwitches)
+              .length,
+          updatesBefore,
+        );
+
+        // Updating permissions + skillOverrides updates remote MCP bridge and
+        // causes subsequent brief reload to fetch updated brief.
+        await sendControl(transport, 'apply_flag_settings', {
+          'settings': {
+            'permissions': {
+              'allow': const <String>[],
+              'deny': const ['mcp__rmcp'],
+            },
+            'skillOverrides': const {'r-sk': 'off'},
+          },
+        });
+        expect(
+          link.sentMethods
+              .where((m) => m == RemoteProtocol.pluginMcpUpdateSwitches)
+              .length,
+          updatesBefore + 1,
+        );
+        final blocked = await postMcp(rmcp, {
+          'jsonrpc': '2.0',
+          'id': 2,
+          'method': 'tools/list',
+        });
+        expect((blocked['error'] as Map)['code'], -32000);
+
+        final refreshedBrief =
+            await createdKernel!.briefProvider!() as Map<String, Object?>;
+        final refreshedSkills = (refreshedBrief['skills'] as List)
+            .map((s) => (s as Map)['name'] as String)
+            .toSet();
+        expect(refreshedSkills, isNot(contains('r-sk')));
+        expect(refreshedSkills, contains('l-sk'));
+
+        // Closing the transport sends plugin.mcpClose and closes the server.
+        transport.close();
+        await transport.exited.timeout(const Duration(seconds: 5));
+        // Wait briefly for the unawaited closeMcpSession RPC to complete.
+        final deadline = DateTime.now().add(const Duration(seconds: 3));
+        while (DateTime.now().isBefore(deadline) &&
+            !link.sentMethods.contains(RemoteProtocol.pluginMcpClose)) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        expect(link.sentMethods, contains(RemoteProtocol.pluginMcpClose));
+        await expectLater(
+          () => postMcp(rmcp, {
+            'jsonrpc': '2.0',
+            'id': 3,
+            'method': 'tools/list',
+          }),
+          throwsA(isA<SocketException>()),
+        );
+      },
+    );
+
+    test(
+      'honors ownPrompt, strict mode, dispose cleanup, and old-server fallback',
+      () async {
+        final remoteHome = Directory(p.join(tempRoot.path, 'rhome2'))
+          ..createSync();
+        final remoteProj = Directory(p.join(remoteHome.path, 'proj'))
+          ..createSync();
+        File(
+          p.join(remoteProj.path, 'CLAUDE.md'),
+        ).writeAsStringSync('SHOULD_BE_SKIPPED');
+        File(p.join(remoteHome.path, '.claude.json')).writeAsStringSync(
+          jsonEncode({
+            'mcpServers': {
+              'user-srv': {'type': 'http', 'url': 'http://127.0.0.1:1/mcp'},
+            },
+          }),
+        );
+
+        final link = await _openPluginLink(
+          remoteDataDir.path,
+          env: {'HOME': remoteHome.path},
+        );
+        addTearDown(link.close);
+        final hosts = SshHosts(
+          connect: (target, {onProgress}) async =>
+              SshConnection.over(target, link.client, ended: link.close),
+        );
+        final creates = <Map<String, Object?>>[];
+        final mockProcess = createMockPluginProcess(capturedCreates: creates);
+        addTearDown(mockProcess.stop);
+        final pluginHost = RemotePluginHost(
+          hosts: hosts,
+          manager: () => manager,
+          runtimeAssets: runtimeAssets,
+          dataDir: localDataDir.path,
+          sessionFactory: (id, ctx, {remoteHost}) => PluginKernel(
+            descriptor: KernelDescriptor(
+              id: id,
+              label: 'Demo',
+              description: 'Demo',
+              icon: Icons.hub,
+              create: (_) => throw UnimplementedError(),
+            ),
+            context: ctx,
+            process: mockProcess,
+          ),
+        );
+        addTearDown(pluginHost.dispose);
+
+        // ownPrompt + strict mode (tools set, userServers false).
+        final strictTransport = await pluginHost.startTransport(
+          'dev',
+          'demo',
+          ClaudeLaunch(
+            cwd: remoteProj.path,
+            ownPrompt: true,
+            instructions: 'BOT_ONLY',
+            tools: const ['Read'],
+            userServers: false,
+          ),
+        );
+        final done1 = strictTransport!.messages.firstWhere(
+          (m) => m['type'] == 'result',
+        );
+        strictTransport.write({
+          'type': 'user',
+          'uuid': 'u1',
+          'message': {'role': 'user', 'content': 'go'},
+        });
+        await done1.timeout(const Duration(seconds: 5));
+        expect(link.sentMethods, isNot(contains(RemoteProtocol.pluginBrief)));
+        final strictBrief =
+            (creates.last['brief'] as Map).cast<String, Object?>();
+        expect(strictBrief['ownPrompt'], isTrue);
+        expect(strictBrief['files'], isEmpty);
+        expect(strictBrief['skills'], isEmpty);
+        expect(creates.last['mcpServers'], isNull);
+        strictTransport.close();
+        await strictTransport.exited;
+
+        // Open a normal session, then dispose('dev') closes its remote MCP.
+        link.sentMethods.clear();
+        final openTransport = await pluginHost.startTransport(
+          'dev',
+          'demo',
+          ClaudeLaunch(cwd: remoteProj.path),
+        );
+        final done2 = openTransport!.messages.firstWhere(
+          (m) => m['type'] == 'result',
+        );
+        openTransport.write({
+          'type': 'user',
+          'uuid': 'u2',
+          'message': {'role': 'user', 'content': 'go'},
+        });
+        await done2.timeout(const Duration(seconds: 5));
+        expect((creates.last['mcpServers'] as List), hasLength(1));
+        await pluginHost.dispose('dev');
+        expect(link.sentMethods, contains(RemoteProtocol.pluginMcpClose));
+        openTransport.close();
+        await openTransport.exited;
+
+        // Older server missing plugin.brief / plugin.mcp* falls back cleanly
+        // without failing startup and caches unsupported status per connection.
+        link.serverPeer.handlers.remove(RemoteProtocol.pluginBrief);
+        link.serverPeer.handlers.remove(RemoteProtocol.pluginMcpOpen);
+        link.serverPeer.handlers.remove(RemoteProtocol.pluginMcpUpdateSwitches);
+        link.serverPeer.handlers.remove(RemoteProtocol.pluginMcpClose);
+        link.sentMethods.clear();
+
+        PluginKernel? legacyKernel;
+        final legacyHost = RemotePluginHost(
+          hosts: hosts,
+          manager: () => manager,
+          runtimeAssets: runtimeAssets,
+          dataDir: localDataDir.path,
+          sessionFactory: (id, ctx, {remoteHost}) => legacyKernel = PluginKernel(
+            descriptor: KernelDescriptor(
+              id: id,
+              label: 'Demo',
+              description: 'Demo',
+              icon: Icons.hub,
+              create: (_) => throw UnimplementedError(),
+            ),
+            context: ctx,
+            process: mockProcess,
+          ),
+        );
+        addTearDown(legacyHost.dispose);
+        final legacyTransport = await legacyHost.startTransport(
+          'dev',
+          'demo',
+          ClaudeLaunch(cwd: remoteProj.path),
+        );
+        final done3 = legacyTransport!.messages.firstWhere(
+          (m) => m['type'] == 'result',
+        );
+        legacyTransport.write({
+          'type': 'user',
+          'uuid': 'u3',
+          'message': {'role': 'user', 'content': 'go'},
+        });
+        await done3.timeout(const Duration(seconds: 5));
+        final legacyBrief =
+            (creates.last['brief'] as Map).cast<String, Object?>();
+        expect(legacyBrief['files'], isEmpty);
+        expect(legacyBrief['skills'], isEmpty);
+        expect(creates.last['mcpServers'], isNull);
+
+        // Re-invoking loaders does not re-issue unsupported RPCs on same client.
+        await sendControl(legacyTransport, 'apply_flag_settings', {
+          'settings': {
+            'skillOverrides': const {'x': 'off'},
+            'permissions': {
+              'deny': const ['mcp__user-srv'],
+            },
+          },
+        });
+        await legacyKernel!.briefProvider!();
+        await legacyKernel!.mcpServersProvider!();
+        expect(
+          link.sentMethods.where((m) => m == RemoteProtocol.pluginBrief).length,
+          1,
+        );
+        expect(
+          link.sentMethods
+              .where((m) => m == RemoteProtocol.pluginMcpOpen)
+              .length,
+          1,
+        );
+        expect(
+          link.sentMethods
+              .where((m) => m == RemoteProtocol.pluginMcpUpdateSwitches)
+              .length,
+          0,
+        );
+        legacyTransport.close();
+        await legacyTransport.exited;
+      },
+    );
+
+    test(
+      'preserves initial launch.settings disabledMcp* across subsequent pushSwitches and unions switches.denyRules',
+      () async {
+        final remoteHome = Directory(p.join(tempRoot.path, 'rhome3'))
+          ..createSync();
+        final remoteProj = Directory(p.join(remoteHome.path, 'proj'))
+          ..createSync();
+        final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => upstream.close(force: true));
+        upstream.listen((req) async {
+          final msg =
+              jsonDecode(await utf8.decodeStream(req)) as Map<String, Object?>;
+          final id = msg['id'];
+          if (id == null) {
+            req.response.statusCode = HttpStatus.accepted;
+            await req.response.close();
+            return;
+          }
+          final reply = switch (msg['method']) {
+            'initialize' => {
+              'jsonrpc': '2.0',
+              'id': id,
+              'result': {
+                'protocolVersion': '2025-06-18',
+                'capabilities': {'tools': <String, Object?>{}},
+              },
+            },
+            'tools/list' => {
+              'jsonrpc': '2.0',
+              'id': id,
+              'result': {
+                'tools': [
+                  {'name': 'ok'},
+                  {'name': 'danger'},
+                ],
+              },
+            },
+            _ => {
+              'jsonrpc': '2.0',
+              'id': id,
+              'result': {'ok': true},
+            },
+          };
+          final bytes = utf8.encode(jsonEncode(reply));
+          req.response.headers
+            ..contentType = ContentType.json
+            ..contentLength = bytes.length;
+          req.response.add(bytes);
+          await req.response.close();
+        });
+        final url = 'http://127.0.0.1:${upstream.port}/mcp';
+        File(p.join(remoteHome.path, '.claude.json')).writeAsStringSync(
+          jsonEncode({
+            'mcpServers': {
+              'rmcp': {'type': 'http', 'url': url},
+              'cfg-off': {'type': 'http', 'url': url},
+              'sw-off': {'type': 'http', 'url': url},
+            },
+          }),
+        );
+
+        final link = await _openPluginLink(
+          remoteDataDir.path,
+          env: {'HOME': remoteHome.path},
+        );
+        addTearDown(link.close);
+        final hosts = SshHosts(
+          connect: (target, {onProgress}) async =>
+              SshConnection.over(target, link.client, ended: link.close),
+        );
+        final mockProcess = createMockPluginProcess(capturedCreates: []);
+        addTearDown(mockProcess.stop);
+        PluginKernel? kernel;
+        final pluginHost = RemotePluginHost(
+          hosts: hosts,
+          manager: () => manager,
+          runtimeAssets: runtimeAssets,
+          dataDir: localDataDir.path,
+          sessionFactory: (id, ctx, {remoteHost}) => kernel = PluginKernel(
+            descriptor: KernelDescriptor(
+              id: id,
+              label: 'Demo',
+              description: 'Demo',
+              icon: Icons.hub,
+              create: (_) => throw UnimplementedError(),
+            ),
+            context: ctx,
+            process: mockProcess,
+          ),
+        );
+        addTearDown(pluginHost.dispose);
+
+        // Provide claudeCode.disabledMcp* via launch.settings AND a server via
+        // switches while omitting permissions.deny from settings to verify
+        // switches.denyRules is unioned in.
+        final launch = _LaunchWithCustomSettings(
+          cwd: remoteProj.path,
+          switches: const ExtensionSwitches(disabledServers: {'sw-off'}),
+          customSettings: const {
+            ExtensionSwitches.serversKey: ['cfg-off'],
+            ExtensionSwitches.toolsKey: {
+              'rmcp': ['danger'],
+            },
+          },
+        );
+        final transport = (await pluginHost.startTransport(
+          'dev',
+          'demo',
+          launch,
+        ))!;
+        final done = transport.messages.firstWhere(
+          (m) => m['type'] == 'result',
+        );
+        transport.write({
+          'type': 'user',
+          'uuid': 'u1',
+          'message': {'role': 'user', 'content': 'go'},
+        });
+        await done.timeout(const Duration(seconds: 5));
+
+        final openReq = link.sentRequests.lastWhere(
+          (r) => r['method'] == RemoteProtocol.pluginMcpOpen,
+        );
+        final openParams = (openReq['params'] as Map).cast<String, Object?>();
+        expect(
+          openParams['disabledServers'],
+          unorderedEquals(['cfg-off', 'sw-off']),
+        );
+        expect(openParams['disabledTools'], {
+          'rmcp': ['danger'],
+        });
+        expect(openParams['deniedRules'], contains('mcp__sw-off'));
+
+        // A second mcpServersProvider() call triggers pushSwitches; neither
+        // cfg-off nor rmcp's `danger` tool may be silently re-enabled.
+        final reloaded = await kernel!.mcpServersProvider!();
+        expect(reloaded.map((s) => s['name']).toList(), ['rmcp']);
+        final toolsResp = await postMcp(reloaded.single, {
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': 'tools/list',
+        });
+        expect(
+          ((toolsResp['result'] as Map)['tools'] as List)
+              .map((t) => (t as Map)['name'])
+              .toList(),
+          ['ok'],
+        );
+
+        transport.close();
+        await transport.exited;
+      },
+    );
+
+    test(
+      'closes MCP session immediately if dispose(host) runs while pluginMcpOpen is in flight',
+      () async {
+        final remoteHome = Directory(p.join(tempRoot.path, 'rhome4'))
+          ..createSync();
+        final remoteProj = Directory(p.join(remoteHome.path, 'proj'))
+          ..createSync();
+        File(p.join(remoteHome.path, '.claude.json')).writeAsStringSync(
+          jsonEncode({
+            'mcpServers': {
+              'srv': {'type': 'http', 'url': 'http://127.0.0.1:1/mcp'},
+            },
+          }),
+        );
+
+        final link = await _openPluginLink(
+          remoteDataDir.path,
+          env: {'HOME': remoteHome.path},
+        );
+        addTearDown(link.close);
+        final originalOpen =
+            link.serverPeer.handlers[RemoteProtocol.pluginMcpOpen]!;
+        final openStarted = Completer<void>();
+        final releaseOpen = Completer<void>();
+        Map<String, Object?>? openedEntry;
+        link.serverPeer.handlers[RemoteProtocol.pluginMcpOpen] =
+            (params, call) async {
+              final result = await originalOpen(params, call);
+              if (result is Map) {
+                final servers = result['servers'] as List?;
+                if (servers != null && servers.isNotEmpty) {
+                  openedEntry = (servers.first as Map).cast<String, Object?>();
+                }
+              }
+              if (!openStarted.isCompleted) openStarted.complete();
+              await releaseOpen.future;
+              return result;
+            };
+
+        final hosts = SshHosts(
+          connect: (target, {onProgress}) async =>
+              SshConnection.over(target, link.client, ended: link.close),
+        );
+        final mockProcess = createMockPluginProcess(capturedCreates: []);
+        addTearDown(mockProcess.stop);
+        PluginKernel? kernel;
+        final pluginHost = RemotePluginHost(
+          hosts: hosts,
+          manager: () => manager,
+          runtimeAssets: runtimeAssets,
+          dataDir: localDataDir.path,
+          sessionFactory: (id, ctx, {remoteHost}) => kernel = PluginKernel(
+            descriptor: KernelDescriptor(
+              id: id,
+              label: 'Demo',
+              description: 'Demo',
+              icon: Icons.hub,
+              create: (_) => throw UnimplementedError(),
+            ),
+            context: ctx,
+            process: mockProcess,
+          ),
+        );
+        addTearDown(pluginHost.dispose);
+
+        final transport = (await pluginHost.startTransport(
+          'dev',
+          'demo',
+          ClaudeLaunch(cwd: remoteProj.path),
+        ))!;
+        final done = transport.messages.firstWhere(
+          (m) => m['type'] == 'result',
+        );
+        transport.write({
+          'type': 'user',
+          'uuid': 'u1',
+          'message': {'role': 'user', 'content': 'go'},
+        });
+        await openStarted.future.timeout(const Duration(seconds: 5));
+        expect(openedEntry, isNotNull);
+
+        // Dispose host while pluginMcpOpen response is still blocked and peer
+        // remains open.
+        await pluginHost.dispose('dev');
+        expect(link.client.peer.isClosed, isFalse);
+
+        // Now allow pluginMcpOpen to resolve; RemotePluginHost must close it
+        // immediately rather than registering/leaking it.
+        releaseOpen.complete();
+        await done.timeout(const Duration(seconds: 5));
+        expect(kernel, isNotNull);
+
+        final deadline = DateTime.now().add(const Duration(seconds: 3));
+        while (DateTime.now().isBefore(deadline) &&
+            !link.sentMethods.contains(RemoteProtocol.pluginMcpClose)) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        expect(link.sentMethods, contains(RemoteProtocol.pluginMcpClose));
+        await expectLater(
+          () => postMcp(openedEntry!, {
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'tools/list',
+          }),
+          throwsA(isA<SocketException>()),
+        );
+
+        transport.close();
+        await transport.exited;
+      },
+    );
+  });
+}
+
+class _LaunchWithCustomSettings extends ClaudeLaunch {
+  const _LaunchWithCustomSettings({
+    required super.cwd,
+    super.switches,
+    required this.customSettings,
+  });
+
+  final Map<String, Object?> customSettings;
+
+  @override
+  Map<String, Object?> get settings => customSettings;
+}
+
+class _InlineChannel implements PluginTransportChannel {
+  _InlineChannel({
+    required this.stdoutLines,
+    required this.stderrLines,
+    required this.exitCode,
+    required this.onWrite,
+    required this.onClose,
+  });
+
+  @override
+  final Stream<String> stdoutLines;
+
+  @override
+  final Stream<String> stderrLines;
+
+  @override
+  final Future<int> exitCode;
+
+  final void Function(String line) onWrite;
+  final Future<void> Function() onClose;
+
+  @override
+  void writeLine(String line) => onWrite(line);
+
+  @override
+  Future<void> close() => onClose();
 }

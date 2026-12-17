@@ -81,16 +81,33 @@ class TurnUsage {
   const TurnUsage({
     this.inputTokens,
     this.outputTokens,
+    this.cacheReadTokens,
+    this.cacheCreationTokens,
+    this.reasoningTokens,
+    this._totalTokens,
     this.tokensPerSecond,
     this.costUsd,
+    this.model,
   });
 
   /// Tokens the model read, all its requests together, the prompt cache's
-  /// among them.
+  /// among them (or uncached input alone when [cacheReadTokens] /
+  /// [cacheCreationTokens] are reported separately by a plugin).
   final int? inputTokens;
 
-  /// Tokens it wrote, all its requests together.
+  /// Tokens it wrote, all its requests together (including [reasoningTokens]).
   final int? outputTokens;
+
+  /// Prompt tokens read from the cache, when reported separately.
+  final int? cacheReadTokens;
+
+  /// Prompt tokens written to the cache, when reported separately.
+  final int? cacheCreationTokens;
+
+  /// Of [outputTokens], the reasoning/thought tokens, when reported.
+  final int? reasoningTokens;
+
+  final int? _totalTokens;
 
   /// How fast it wrote, while it did.
   final double? tokensPerSecond;
@@ -98,26 +115,46 @@ class TurnUsage {
   /// What the turn cost, in dollars.
   final double? costUsd;
 
-  /// Read and written, when either is known.
-  int? get totalTokens => inputTokens == null && outputTokens == null
-      ? null
-      : (inputTokens ?? 0) + (outputTokens ?? 0);
+  /// Model id that served the turn, when reported.
+  final String? model;
+
+  /// Read and written, when any token count is known.
+  int? get totalTokens =>
+      _totalTokens ??
+      (inputTokens == null &&
+              outputTokens == null &&
+              cacheReadTokens == null &&
+              cacheCreationTokens == null
+          ? null
+          : (inputTokens ?? 0) +
+                (cacheReadTokens ?? 0) +
+                (cacheCreationTokens ?? 0) +
+                (outputTokens ?? 0));
+
+  static int? _sumInt(int? a, int? b) =>
+      a == null && b == null ? null : (a ?? 0) + (b ?? 0);
 
   /// Combines two usage summaries from sequential sub-turns of the same prompt.
   static TurnUsage? merge(TurnUsage? first, TurnUsage? second) {
     if (first == null) return second;
     if (second == null) return first;
     return TurnUsage(
-      inputTokens: first.inputTokens == null && second.inputTokens == null
+      inputTokens: _sumInt(first.inputTokens, second.inputTokens),
+      outputTokens: _sumInt(first.outputTokens, second.outputTokens),
+      cacheReadTokens: _sumInt(first.cacheReadTokens, second.cacheReadTokens),
+      cacheCreationTokens: _sumInt(
+        first.cacheCreationTokens,
+        second.cacheCreationTokens,
+      ),
+      reasoningTokens: _sumInt(first.reasoningTokens, second.reasoningTokens),
+      totalTokens: first._totalTokens == null && second._totalTokens == null
           ? null
-          : (first.inputTokens ?? 0) + (second.inputTokens ?? 0),
-      outputTokens: first.outputTokens == null && second.outputTokens == null
-          ? null
-          : (first.outputTokens ?? 0) + (second.outputTokens ?? 0),
+          : _sumInt(first.totalTokens, second.totalTokens),
       tokensPerSecond: second.tokensPerSecond ?? first.tokensPerSecond,
       costUsd: first.costUsd == null && second.costUsd == null
           ? null
           : (first.costUsd ?? 0) + (second.costUsd ?? 0),
+      model: second.model ?? first.model,
     );
   }
 }

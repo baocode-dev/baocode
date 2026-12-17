@@ -494,7 +494,7 @@ abstract final class PluginEventCodec {
   static ContextUsage? decodeContextUsage(Object? raw) {
     final map = _map(raw);
     if (map == null) return null;
-    final window = _int(map['window']);
+    final window = _int(map['window'] ?? map['size'] ?? map['contextWindow']);
     final used = _int(map['used']);
     if (window == null && used == null) return null;
     return ContextUsage(
@@ -516,7 +516,7 @@ abstract final class PluginEventCodec {
     final map = _map(raw);
     if (map == null) return null;
     return UsageStats(
-      costUsd: _double(map['costUsd']),
+      costUsd: _decodeCostUsd(map['costUsd'] ?? map['cost_usd'] ?? map['cost']),
       limits: decodeRateLimits(map['limits']),
       limitsState: _named(
         LimitsState.values,
@@ -884,12 +884,72 @@ abstract final class PluginEventCodec {
   static TurnUsage? _decodeTurnUsage(Object? raw) {
     final map = _map(raw);
     if (map == null) return null;
+    int? count(Object? value) => switch (_int(value)) {
+      final n? when n >= 0 => n,
+      _ => null,
+    };
+    final speed = switch (_double(
+      map['tokensPerSecond'] ?? map['tokens_per_second'] ?? map['speed'],
+    )) {
+      final n? when n.isFinite && n >= 0 => n,
+      _ => null,
+    };
+    final model = switch (_optional(map, 'model')?.trim()) {
+      final String m when m.isNotEmpty => m,
+      _ => null,
+    };
     return TurnUsage(
-      inputTokens: _int(map['inputTokens'] ?? map['in']),
-      outputTokens: _int(map['outputTokens'] ?? map['out']),
-      tokensPerSecond: _double(map['tokensPerSecond'] ?? map['speed']),
-      costUsd: _double(map['costUsd'] ?? map['cost']),
+      inputTokens: count(map['inputTokens'] ?? map['input_tokens'] ?? map['in']),
+      outputTokens: count(
+        map['outputTokens'] ?? map['output_tokens'] ?? map['out'],
+      ),
+      cacheReadTokens: count(
+        map['cacheReadTokens'] ??
+            map['cache_read_tokens'] ??
+            map['cachedReadTokens'] ??
+            map['cache_read_input_tokens'] ??
+            map['cacheRead'],
+      ),
+      cacheCreationTokens: count(
+        map['cacheCreationTokens'] ??
+            map['cache_creation_tokens'] ??
+            map['cachedWriteTokens'] ??
+            map['cacheWriteTokens'] ??
+            map['cache_creation_input_tokens'] ??
+            map['cacheWrite'],
+      ),
+      reasoningTokens: count(
+        map['reasoningTokens'] ??
+            map['reasoning_tokens'] ??
+            map['thoughtTokens'] ??
+            map['thought_tokens'] ??
+            map['thinkingTokens'] ??
+            map['thinking_tokens'] ??
+            map['reasoningOutputTokens'],
+      ),
+      totalTokens: count(map['totalTokens'] ?? map['total_tokens']),
+      tokensPerSecond: speed,
+      costUsd: _decodeCostUsd(
+        map['costUsd'] ?? map['cost_usd'] ?? map['totalCostUsd'] ?? map['cost'],
+      ),
+      model: model,
     );
+  }
+
+  static double? _decodeCostUsd(Object? raw) {
+    if (raw is num) {
+      final value = raw.toDouble();
+      return value.isFinite && value >= 0 ? value : null;
+    }
+    final map = _map(raw);
+    if (map == null) return null;
+    final amount = _double(map['amount'] ?? map['total']);
+    if (amount == null || !amount.isFinite || amount < 0) return null;
+    final currency = _optional(map, 'currency')?.trim().toUpperCase();
+    if (currency != null && currency.isNotEmpty && currency != 'USD') {
+      return null;
+    }
+    return amount;
   }
 
   static TurnOutput? _decodeTurnOutput(Object? raw) {

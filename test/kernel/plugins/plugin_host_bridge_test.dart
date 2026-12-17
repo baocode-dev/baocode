@@ -1,0 +1,1224 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:bao_agent/bao_agent.dart' show ForeignBrief, SessionStore;
+import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
+import 'package:baocode/kernel/extension_switches.dart';
+import 'package:baocode/kernel/kernel_event.dart';
+import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
+import 'package:baocode/kernel/plugins/kernel_plugin_manager_io.dart';
+import 'package:baocode/kernel/plugins/plugin_claude_transport.dart';
+import 'package:baocode/kernel/plugins/plugin_kernel.dart';
+import 'package:baocode/kernel/plugins/plugin_mcp_config.dart';
+import 'package:baocode/kernel/plugins/plugin_process.dart';
+import 'package:baocode/kernel/plugins/plugin_runtime_assets.dart';
+import 'package:baocode/models/secret_store.dart';
+import 'package:flutter/material.dart' show Icons;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+class _RealHttpOverrides extends HttpOverrides {}
+
+class _FakeRuntimeAssets implements PluginRuntimeAssets {
+  @override
+  Future<KernelHostRuntimePaths?> ensureExtracted() async => null;
+
+  @override
+  Future<List<CatalogEntry>> loadCatalog() async => const [];
+
+  @override
+  Future<String?> ensureCatalogIcons() async => null;
+
+  @override
+  Future<void> extractBundledPlugin(String id, String destDir) async {}
+}
+
+class _MockChannel implements PluginTransportChannel {
+  _MockChannel({this.onFrame});
+
+  final FutureOr<void> Function(_MockChannel ch, Map<String, Object?> msg)?
+  onFrame;
+  final StreamController<String> _stdout = StreamController<String>();
+  final StreamController<String> _stderr = StreamController<String>();
+  final Completer<int> _exit = Completer<int>();
+
+  @override
+  Stream<String> get stdoutLines => _stdout.stream;
+
+  @override
+  Stream<String> get stderrLines => _stderr.stream;
+
+  @override
+  Future<int> get exitCode => _exit.future;
+
+  void sendResult(Object id, Object? result) {
+    if (!_stdout.isClosed) {
+      _stdout.add(jsonEncode({'jsonrpc': '2.0', 'id': id, 'result': result}));
+    }
+  }
+
+  void sendNotification(String method, Object? params) {
+    if (!_stdout.isClosed) {
+      _stdout.add(
+        jsonEncode({'jsonrpc': '2.0', 'method': method, 'params': params}),
+      );
+    }
+  }
+
+  @override
+  void writeLine(String line) {
+    final decoded = jsonDecode(line) as Map<String, Object?>;
+    onFrame?.call(this, decoded);
+  }
+
+  @override
+  Future<void> close() async {
+    if (!_stdout.isClosed) await _stdout.close();
+    if (!_stderr.isClosed) await _stderr.close();
+    if (!_exit.isCompleted) _exit.complete(0);
+  }
+}
+
+class _SettingsOverrideLaunch extends ClaudeLaunch {
+  const _SettingsOverrideLaunch({
+    required super.cwd,
+    required this.extraSettings,
+  });
+
+  final Map<String, Object?> extraSettings;
+
+  @override
+  Map<String, Object?> get settings => {...super.settings, ...extraSettings};
+}
+
+class _FakeUsageKernel
+    with KernelEventSource
+    implements AgentKernel, SelectsModel, LoadsHistory {
+  _FakeUsageKernel(this.context, {required this.onSend, String? initialModel}) {
+    _model = LocalChoice(
+      [
+        if (initialModel != null)
+          KernelOption(initialModel, initialModel, Icons.hub_outlined, ''),
+      ],
+      selected: initialModel,
+    );
+  }
+
+  final KernelContext context;
+  final void Function(_FakeUsageKernel k, KernelTurn turn) onSend;
+  late final LocalChoice _model;
+
+  @override
+  bool loadingHistory = false;
+
+  @override
+  bool get hasEarlierHistory => false;
+
+  @override
+  bool get loadingEarlier => false;
+
+  @override
+  Future<void> loadEarlier() async {}
+
+  @override
+  Future<List<({String promptUuid, int occurrences})>> searchEarlier(
+    RegExp pattern,
+  ) async => const [];
+
+  @override
+  Future<void> loadUntil(String promptUuid) async {}
+
+  @override
+  KernelDescriptor get descriptor => KernelDescriptor(
+    id: 'demo',
+    label: 'Demo',
+    icon: Icons.hub_outlined,
+    description: 'Demo',
+    create: (_) => throw UnimplementedError(),
+  );
+
+  @override
+  KernelHealth get health => KernelHealth.ready;
+
+  @override
+  String? get sessionId => 'rem-1';
+
+  @override
+  Future<void> get stopped async {}
+
+  @override
+  KernelChoiceSource get model => _model;
+
+  void push(KernelEvent event) => emit(event);
+
+  @override
+  void prepare() {}
+
+  @override
+  void send(KernelTurn turn) => onSend(this, turn);
+
+  @override
+  void answer(String requestId, InteractionAnswer answer) {}
+
+  @override
+  void cancel() {}
+
+  @override
+  void restart() {}
+
+  @override
+  void release() {}
+
+  @override
+  void dispose() => closeEvents();
+}
+
+Future<Map<String, Object?>> _postJson(
+  String url,
+  String? auth,
+  Map<String, Object?> body, {
+  int expectedStatus = 200,
+}) async {
+  final client = HttpClient();
+  try {
+    final req = await client.postUrl(Uri.parse(url));
+    if (auth != null) req.headers.set(HttpHeaders.authorizationHeader, auth);
+    req.headers.contentType = ContentType.json;
+    req.write(jsonEncode(body));
+    final resp = await req.close();
+    expect(resp.statusCode, expectedStatus);
+    final text = await utf8.decodeStream(resp);
+    return text.isEmpty ? const {} : (jsonDecode(text) as Map).cast();
+  } finally {
+    client.close(force: true);
+  }
+}
+
+void main() {
+  group('sanitizePluginMcpConfig & enabledPluginMcpServers', () {
+    late Directory temp;
+
+    setUp(() {
+      temp = Directory.systemTemp.createTempSync('plg-mcp-cfg-');
+    });
+
+    tearDown(() => temp.deleteSync(recursive: true));
+
+    test('expands plugin root and rejects traversal, escaping symlinks, sdk, and file URLs', () {
+      final pkg = Directory(p.join(temp.path, 'pkg'))..createSync();
+      final outside = File(p.join(temp.path, 'outside.js'))..writeAsStringSync('');
+      File(p.join(pkg.path, 'bin', 'srv.js'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('');
+      final realPkg = pkg.resolveSymbolicLinksSync();
+      if (!Platform.isWindows) {
+        Link(p.join(pkg.path, 'bin', 'escape.js')).createSync(outside.path);
+      }
+
+      final ok = sanitizePluginMcpConfig(
+        {
+          'command': 'node',
+          'args': [r'${CLAUDE_PLUGIN_ROOT}/bin/srv.js', r'--cfg=${BAOCODE_PLUGIN_ROOT}/cfg.json'],
+          'cwd': '.',
+        },
+        packageRoot: realPkg,
+      );
+      expect(ok, isNotNull);
+      expect(ok!['command'], 'node');
+      expect((ok['args']! as List).first, p.join(realPkg, 'bin', 'srv.js'));
+      expect((ok['args']! as List).last, '--cfg=${p.join(realPkg, 'cfg.json')}');
+      expect(ok['cwd'], realPkg);
+
+      expect(
+        sanitizePluginMcpConfig(
+          {'command': '../outside.js'},
+          packageRoot: realPkg,
+        ),
+        isNull,
+      );
+      expect(
+        sanitizePluginMcpConfig(
+          {'command': 'node', 'args': [r'${CLAUDE_PLUGIN_ROOT}/../outside.js']},
+          packageRoot: realPkg,
+        ),
+        isNull,
+      );
+      expect(
+        sanitizePluginMcpConfig(
+          {'command': 'node', 'args': [r'--cfg=${CLAUDE_PLUGIN_ROOT}/../../etc/passwd']},
+          packageRoot: realPkg,
+        ),
+        isNull,
+      );
+      expect(
+        sanitizePluginMcpConfig(
+          {'command': 'node', 'cwd': '../outside'},
+          packageRoot: realPkg,
+        ),
+        isNull,
+      );
+      if (!Platform.isWindows) {
+        expect(
+          sanitizePluginMcpConfig(
+            {'command': './bin/escape.js'},
+            packageRoot: realPkg,
+          ),
+          isNull,
+        );
+      }
+      expect(
+        sanitizePluginMcpConfig(
+          {'type': 'http', 'url': 'file:///etc/passwd'},
+          packageRoot: realPkg,
+        ),
+        isNull,
+      );
+      expect(
+        sanitizePluginMcpConfig(
+          {'type': 'sdk', 'name': 'baocode'},
+          packageRoot: realPkg,
+        ),
+        isNull,
+      );
+    });
+  });
+
+  group('PluginClaudeTransport host MCP bridge, brief & usage', () {
+    late Directory temp;
+    late String home;
+    late String configDir;
+    late String cwd;
+    late Map<String, String> env;
+    KernelPluginManager? prevManager;
+
+    void writeJson(String path, Map<String, Object?> data) {
+      final f = File(path);
+      f.parent.createSync(recursive: true);
+      f.writeAsStringSync(jsonEncode(data));
+    }
+
+    setUp(() {
+      prevManager = KernelPluginManager.current;
+      KernelPluginManager.current = null;
+      temp = Directory.systemTemp.createTempSync('plg-host-bridge-');
+      home = p.join(temp.path, 'home');
+      configDir = p.join(home, '.claude');
+      cwd = p.join(temp.path, 'cwd');
+      Directory(cwd).createSync(recursive: true);
+      Directory(configDir).createSync(recursive: true);
+      env = {
+        'HOME': home,
+        'CLAUDE_CONFIG_DIR': configDir,
+        'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1',
+      };
+    });
+
+    tearDown(() async {
+      KernelPluginManager.current = prevManager;
+      await temp.delete(recursive: true);
+    });
+
+    PluginProcess makeProcess(
+      FutureOr<void> Function(_MockChannel ch, Map<String, Object?> msg) onFrame,
+    ) => PluginProcess(
+      pluginId: 'test-plg',
+      pluginDir: temp.path,
+      entryPath: 'src/index.ts',
+      pluginDataDir: p.join(temp.path, 'data'),
+      logsDir: p.join(temp.path, 'logs'),
+      channelFactory: (_) async => _MockChannel(onFrame: onFrame),
+    );
+
+    PluginKernel makeKernel(KernelContext ctx, PluginProcess process) =>
+        PluginKernel(
+          descriptor: KernelDescriptor(
+            id: 'test-plg',
+            label: 'TestPlg',
+            icon: Icons.hub_outlined,
+            description: 'Test',
+            create: (_) => throw UnimplementedError(),
+          ),
+          context: ctx,
+          process: process,
+          instanceId: 'inst-1',
+        );
+
+    test('bridges user HTTP + colon-named plugin MCP alongside baocode SDK, enforces switches, augments mcp_status, and closes cleanly', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final upstreamDeleted = <String>[];
+        final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => upstream.close(force: true));
+        upstream.listen((req) async {
+          if (req.method == 'DELETE') {
+            upstreamDeleted.add(req.uri.path);
+            req.response.statusCode = 200;
+            await req.response.close();
+            return;
+          }
+          final body = jsonDecode(await utf8.decodeStream(req)) as Map;
+          if (body['method'] == 'notifications/initialized') {
+            req.response.statusCode = 202;
+            await req.response.close();
+            return;
+          }
+          req.response.headers.contentType = ContentType.json;
+          req.response.headers.set('mcp-session-id', 's-${req.uri.path}');
+          final result = switch (body['method']) {
+            'initialize' => {
+              'protocolVersion': '2025-06-18',
+              'serverInfo': {'name': req.uri.path},
+            },
+            'tools/list' => {
+              'tools': [
+                {'name': 'allow_me'},
+                {'name': 'block_me'},
+              ],
+            },
+            'tools/call' => {
+              'content': [{'type': 'text', 'text': 'ok:${req.uri.path}'}],
+            },
+            _ => <String, Object?>{},
+          };
+          req.response.write(jsonEncode({'jsonrpc': '2.0', 'id': body['id'], 'result': result}));
+          await req.response.close();
+        });
+
+        writeJson(p.join(home, '.claude.json'), {
+          'mcpServers': {
+            'user-http': {'type': 'http', 'url': 'http://127.0.0.1:${upstream.port}/user'},
+            'off-srv': {'type': 'http', 'url': 'http://127.0.0.1:${upstream.port}/off'},
+            'plugin:demo:db': {'type': 'http', 'url': 'http://127.0.0.1:${upstream.port}/db'},
+          },
+        });
+
+        Map<String, Object?>? createParams;
+        final process = makeProcess((ch, msg) {
+          final id = msg['id'];
+          if (id == null) return;
+          switch (msg['method']) {
+            case 'initialize':
+              ch.sendResult(id, {'protocolVersion': 2});
+            case 'session/create':
+              createParams = (msg['params']! as Map).cast<String, Object?>();
+              ch.sendResult(id, {'ok': true});
+            case 'session/rawControl':
+              final params = (msg['params']! as Map).cast<String, Object?>();
+              if (params['subtype'] == 'mcp_status') {
+                // Antigravity returns empty mcpServers; host augments with bridged ones.
+                ch.sendResult(id, {'mcpServers': const <Object?>[]});
+              } else {
+                ch.sendResult(id, const <String, Object?>{});
+              }
+            case 'session/dispose':
+            case 'shutdown':
+              ch.sendResult(id, {'ok': true});
+          }
+        });
+        addTearDown(process.stop);
+
+        final launch = ClaudeLaunch(
+          cwd: cwd,
+          sdkServers: const ['baocode'],
+          switches: const ExtensionSwitches(
+            disabledServers: {'off-srv'},
+            disabledTools: {'user-http': {'block_me'}},
+          ),
+        );
+        final flagUpdates = <Map<String, Object?>>[];
+        final transport = await PluginClaudeTransport.start(
+          launch,
+          pluginId: 'test-plg',
+          label: 'TestPlg',
+          protocolMode: 'claude-stream',
+          store: SessionStore(sessionId: 's1', cwd: cwd),
+          environment: env,
+          brief: const ForeignBrief(),
+          onFlagSettingsChanged: flagUpdates.add,
+          createKernel: (ctx) => makeKernel(ctx, process),
+        );
+        addTearDown(transport.close);
+
+        final responses = <String, Map<String, Object?>>{};
+        final sdkCalls = <String>[];
+        final sub = transport.messages.listen((msg) {
+          if (msg['type'] == 'control_response') {
+            final r = (msg['response']! as Map).cast<String, Object?>();
+            responses[r['request_id']! as String] = r;
+          } else if (msg['type'] == 'control_request') {
+            final req = (msg['request']! as Map).cast<String, Object?>();
+            if (req['subtype'] == 'mcp_message') {
+              sdkCalls.add(req['server_name']! as String);
+              transport.write({
+                'type': 'control_response',
+                'response': {
+                  'subtype': 'success',
+                  'request_id': msg['request_id'],
+                  'response': {
+                    'mcp_response': {
+                      'jsonrpc': '2.0',
+                      'id': (req['message']! as Map)['id'],
+                      'result': {'tools': ['sdk_tool']},
+                    },
+                  },
+                },
+              });
+            }
+          }
+        });
+        addTearDown(sub.cancel);
+
+        Future<Map<String, Object?>> control(
+          String id,
+          String subtype, [
+          Map<String, Object?> extra = const {},
+        ]) async {
+          transport.write({
+            'type': 'control_request',
+            'request_id': id,
+            'request': {'subtype': subtype, ...extra},
+          });
+          for (var i = 0; i < 100 && !responses.containsKey(id); i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          return (responses.remove(id)!['response']! as Map).cast();
+        }
+
+        await control('c1', 'initialize', {'sdkMcpServers': ['baocode']});
+        final servers = (createParams!['mcpServers']! as List)
+            .cast<Map<String, Object?>>();
+        final byName = {for (final s in servers) s['name']! as String: s};
+        expect(byName.keys, unorderedEquals(['baocode', 'user-http', 'plugin:demo:db']));
+
+        // Wrong bearer rejected.
+        await _postJson(
+          byName['user-http']!['url']! as String,
+          'Bearer wrong',
+          {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'},
+          expectedStatus: 404,
+        );
+
+        // baocode SDK stays routed via mcp_message.
+        final sdkResp = await _postJson(
+          byName['baocode']!['url']! as String,
+          (byName['baocode']!['headers']! as Map)['Authorization']! as String,
+          {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'},
+        );
+        expect(sdkCalls, ['baocode']);
+        expect((sdkResp['result']! as Map)['tools'], ['sdk_tool']);
+
+        // user-http filters block_me and calls allow_me.
+        final userUrl = byName['user-http']!['url']! as String;
+        final userAuth =
+            (byName['user-http']!['headers']! as Map)['Authorization']! as String;
+        final listed = await _postJson(userUrl, userAuth, {
+          'jsonrpc': '2.0',
+          'id': 2,
+          'method': 'tools/list',
+        });
+        expect(((listed['result']! as Map)['tools']! as List).map((t) => (t as Map)['name']), ['allow_me']);
+        final blocked = await _postJson(userUrl, userAuth, {
+          'jsonrpc': '2.0',
+          'id': 3,
+          'method': 'tools/call',
+          'params': {'name': 'block_me'},
+        });
+        expect((blocked['error']! as Map)['code'], -32000);
+
+        // Colon-named plugin MCP round-trips cleanly over McpHttpServer.
+        final dbUrl = byName['plugin:demo:db']!['url']! as String;
+        final dbAuth =
+            (byName['plugin:demo:db']!['headers']! as Map)['Authorization']! as String;
+        final dbCall = await _postJson(dbUrl, dbAuth, {
+          'jsonrpc': '2.0',
+          'id': 4,
+          'method': 'tools/call',
+          'params': {'name': 'allow_me'},
+        });
+        expect((((dbCall['result']! as Map)['content']! as List).single as Map)['text'], 'ok:/db');
+
+        // claude-stream mcp_status is augmented with host-bridged servers (including disabled).
+        final status = await control('c2', 'mcp_status');
+        final statusList = (status['mcpServers']! as List).cast<Map<String, Object?>>();
+        final statusByName = {for (final s in statusList) s['name']: s['status']};
+        expect(statusByName['user-http'], 'connected');
+        expect(statusByName['plugin:demo:db'], 'connected');
+        expect(statusByName['off-srv'], 'disabled');
+
+        // Mid-session apply_flag_settings disables user-http via denyRules & invokes hook.
+        await control('c3', 'apply_flag_settings', {
+          'settings': launch.switchSettings(
+            const ExtensionSwitches(disabledServers: {'off-srv', 'user-http'}),
+            whole: true,
+          ),
+        });
+        expect(flagUpdates, isNotEmpty);
+        final deniedAfter = await _postJson(userUrl, userAuth, {
+          'jsonrpc': '2.0',
+          'id': 5,
+          'method': 'tools/list',
+        });
+        expect((deniedAfter['error']! as Map)['code'], -32000);
+
+        transport.close();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(upstreamDeleted, containsAll(['/user', '/db']));
+      }, _RealHttpOverrides());
+    });
+
+    test('strict mode omits user MCPs unless userServers is true, and remote mcpServersLoader works without exposing desktop sdkServers', () async {
+      writeJson(p.join(home, '.claude.json'), {
+        'mcpServers': {
+          'user-srv': {'command': 'u'},
+        },
+      });
+      Map<String, Object?>? strictParams;
+      final p1 = makeProcess((ch, msg) {
+        final id = msg['id'];
+        if (id == null) return;
+        if (msg['method'] == 'initialize') ch.sendResult(id, {'protocolVersion': 2});
+        if (msg['method'] == 'session/create') {
+          strictParams = (msg['params']! as Map).cast();
+          ch.sendResult(id, {'ok': true});
+        }
+        if (msg['method'] == 'session/rawControl' || msg['method'] == 'session/dispose' || msg['method'] == 'shutdown') {
+          ch.sendResult(id, const <String, Object?>{});
+        }
+      });
+      addTearDown(p1.stop);
+      final t1 = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: cwd, sdkServers: const ['baocode'], tools: const [], userServers: false),
+        pluginId: 'test-plg',
+        label: 'TestPlg',
+        protocolMode: 'claude-stream',
+        store: SessionStore(sessionId: 's-strict', cwd: cwd),
+        environment: env,
+        brief: const ForeignBrief(),
+        createKernel: (ctx) => makeKernel(ctx, p1),
+      );
+      addTearDown(t1.close);
+      t1.write({'type': 'control_request', 'request_id': 'i1', 'request': {'subtype': 'initialize'}});
+      for (var i = 0; i < 50 && strictParams == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(
+        (strictParams!['mcpServers']! as List).map((s) => (s as Map)['name']),
+        ['baocode'],
+      );
+
+      // Remote with mcpServersLoader and ownPrompt suppressing briefLoader.
+      var briefLoaderCalls = 0;
+      Map<String, Object?>? remoteParams;
+      final p2 = makeProcess((ch, msg) {
+        final id = msg['id'];
+        if (id == null) return;
+        if (msg['method'] == 'initialize') ch.sendResult(id, {'protocolVersion': 2});
+        if (msg['method'] == 'session/create') {
+          remoteParams = (msg['params']! as Map).cast();
+          ch.sendResult(id, {'ok': true});
+        }
+        if (msg['method'] == 'session/rawControl' || msg['method'] == 'session/dispose' || msg['method'] == 'shutdown') {
+          ch.sendResult(id, const <String, Object?>{});
+        }
+      });
+      addTearDown(p2.stop);
+      final t2 = await PluginClaudeTransport.start(
+        const ClaudeLaunch(
+          cwd: '/remote/repo',
+          sdkServers: ['baocode'],
+          ownPrompt: true,
+          instructions: 'Only this',
+        ),
+        pluginId: 'test-plg',
+        label: 'TestPlg',
+        protocolMode: 'claude-stream',
+        isRemote: true,
+        store: SessionStore(sessionId: 's-rem', cwd: '/remote/repo'),
+        briefLoader: () async {
+          briefLoaderCalls++;
+          return {'text': 'SHOULD_NOT_BE_CALLED'};
+        },
+        mcpServersLoader: () async => [
+          {
+            'name': 'remote-db',
+            'type': 'http',
+            'url': 'http://127.0.0.1:43210/mcp/tok/remote-db',
+            'headers': {'Authorization': 'Bearer tok'},
+          },
+        ],
+        createKernel: (ctx) => makeKernel(ctx, p2),
+      );
+      addTearDown(t2.close);
+      t2.write({'type': 'control_request', 'request_id': 'i2', 'request': {'subtype': 'initialize'}});
+      for (var i = 0; i < 50 && remoteParams == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(briefLoaderCalls, 0);
+      expect(remoteParams!['sdkServers'], ['baocode']);
+      expect(
+        (remoteParams!['mcpServers']! as List).map((s) => (s as Map)['name']),
+        ['remote-db'],
+      );
+      final brief = remoteParams!['brief']! as Map<String, Object?>;
+      expect(brief['ownPrompt'], isTrue);
+      expect(brief['files'], isEmpty);
+      expect(brief['skills'], isEmpty);
+    });
+
+    test('local ForeignBrief includes AGENTS.md, synced, plugin skillsDir, conditional rules, and invalidates on apply_flag_settings', () async {
+      // Install a real enabled plugin with bundled skillsDir via IoKernelPluginManager.
+      final pkg = Directory(p.join(temp.path, 'skill-pkg'))..createSync();
+      File(p.join(pkg.path, 'src', 'index.ts'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('export default {};');
+      File(p.join(pkg.path, 'skills', 'bundled-skill', 'SKILL.md'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('---\ndescription: Bundled skill\n---\nBody');
+      writeJson(p.join(pkg.path, 'package.json'), {
+        'name': 'skill-pkg',
+        'version': '0.1.0',
+        'main': './src/index.ts',
+        'baocode': {
+          'type': 'kernel',
+          'apiVersion': 2,
+          'id': 'skill-pkg',
+          'label': 'Skill Pkg',
+          'skillsDir': './skills',
+        },
+      });
+      final manager = IoKernelPluginManager(
+        secrets: MemorySecretStore(),
+        kernelsDir: p.join(temp.path, 'kernels'),
+        dataDir: p.join(temp.path, 'pdata'),
+        logsDir: p.join(temp.path, 'plogs'),
+        runtimeAssets: _FakeRuntimeAssets(),
+      );
+      await manager.initialize();
+      await manager.install(LocalPluginSource(pkg.path, link: true));
+      KernelPluginManager.current = manager;
+      addTearDown(() async {
+        KernelPluginManager.current = null;
+        await manager.disposeAll();
+        manager.dispose();
+      });
+
+      File(p.join(cwd, 'AGENTS.md')).writeAsStringSync('Use AGENTS rules.');
+      File(p.join(configDir, 'skills', 'synced', 'b1', 'sync-s', 'SKILL.md'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('---\ndescription: Synced\n---\nBody');
+      File(p.join(cwd, '.claude', 'rules', 'cond.md'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('---\npaths:\n  - "lib/**"\n---\nHIDDEN_BODY');
+
+      Map<String, Object?>? createParams;
+      final rawMessages = <Map<String, Object?>>[];
+      final proc = makeProcess((ch, msg) {
+        final id = msg['id'];
+        if (id == null) return;
+        switch (msg['method']) {
+          case 'initialize':
+            ch.sendResult(id, {'protocolVersion': 2});
+          case 'session/create':
+            createParams = (msg['params']! as Map).cast();
+            ch.sendResult(id, {'ok': true});
+          case 'session/rawControl':
+            ch.sendResult(id, const <String, Object?>{});
+          case 'session/rawMessage':
+            final params = (msg['params']! as Map).cast<String, Object?>();
+            rawMessages.add((params['message']! as Map).cast<String, Object?>());
+            ch.sendResult(id, const <String, Object?>{});
+          case 'session/dispose':
+          case 'shutdown':
+            ch.sendResult(id, {'ok': true});
+        }
+      });
+      addTearDown(proc.stop);
+
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: cwd),
+        pluginId: 'test-plg',
+        label: 'TestPlg',
+        protocolMode: 'claude-stream',
+        store: SessionStore(sessionId: 's-brief', cwd: cwd),
+        environment: env,
+        createKernel: (ctx) => makeKernel(ctx, proc),
+      );
+      addTearDown(transport.close);
+
+      final doneIds = <String>{};
+      final sub = transport.messages.listen((m) {
+        if (m['type'] == 'control_response') {
+          doneIds.add((m['response']! as Map)['request_id']! as String);
+        }
+      });
+      addTearDown(sub.cancel);
+
+      transport.write({'type': 'control_request', 'request_id': 'init', 'request': {'subtype': 'initialize'}});
+      for (var i = 0; i < 100 && !doneIds.contains('init'); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      final initialBrief = createParams!['brief']! as Map<String, Object?>;
+      expect(initialBrief['text'], contains('Use AGENTS rules.'));
+      expect(initialBrief['text'], contains('lib/**'));
+      expect(initialBrief['text'], isNot(contains('HIDDEN_BODY')));
+      expect(
+        (initialBrief['skills']! as List).map((s) => (s as Map)['name']),
+        unorderedEquals(['bundled-skill', 'sync-s']),
+      );
+
+      // Effort-only change does NOT attach _brief.
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'eff',
+        'request': {'subtype': 'apply_flag_settings', 'settings': {'effortLevel': 'high'}},
+      });
+      for (var i = 0; i < 50 && !doneIds.contains('eff'); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      transport.write({'type': 'user', 'uuid': 'u1', 'message': {'role': 'user', 'content': 'hi'}});
+      for (var i = 0; i < 50 && rawMessages.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(rawMessages.single.containsKey('_brief'), isFalse);
+
+      // skillOverrides invalidates cached brief and attaches updated _brief.
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'sw',
+        'request': {
+          'subtype': 'apply_flag_settings',
+          'settings': {'skillOverrides': {'sync-s': 'off'}},
+        },
+      });
+      for (var i = 0; i < 50 && !doneIds.contains('sw'); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      transport.write({'type': 'user', 'uuid': 'u2', 'message': {'role': 'user', 'content': 'next'}});
+      for (var i = 0; i < 100 && rawMessages.length < 2; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      final updated = rawMessages[1]['_brief']! as Map<String, Object?>;
+      expect(
+        (updated['skills']! as List).map((s) => (s as Map)['name']),
+        ['bundled-skill'],
+      );
+    });
+
+    test('events mode emits brief-change reminder note on skill toggle and forwards usage contract', () async {
+      File(p.join(configDir, 'skills', 'alpha', 'SKILL.md'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('---\ndescription: Alpha\n---\nBody');
+      writeJson(p.join(home, '.claude.json'), {
+        'mcpServers': {
+          'host-only': {'command': 'h'},
+        },
+      });
+
+      final sentTurns = <Map<String, Object?>>[];
+      var turnNum = 0;
+      final proc = makeProcess((ch, msg) {
+        final id = msg['id'];
+        if (id == null) return;
+        switch (msg['method']) {
+          case 'initialize':
+            ch.sendResult(id, {'protocolVersion': 2});
+          case 'session/create':
+            ch.sendResult(id, {
+              'capabilities': ['mcp'],
+              'mcpServers': [
+                {'name': 'plugin-only', 'status': 'connected'},
+              ],
+            });
+          case 'session/send':
+            final turn = ((msg['params']! as Map)['turn']! as Map).cast<String, Object?>();
+            sentTurns.add(turn);
+            turnNum++;
+            ch.sendResult(id, {'ok': true});
+            ch.sendNotification('session/event', {
+              'instanceId': 'inst-1',
+              'event': {'type': 'turnEnded', 'turnId': turn['id']},
+            });
+          case 'session/dispose':
+          case 'shutdown':
+            ch.sendResult(id, {'ok': true});
+        }
+      });
+      addTearDown(proc.stop);
+
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: cwd),
+        pluginId: 'test-plg',
+        label: 'TestPlg',
+        store: SessionStore(sessionId: 's-evt', cwd: cwd),
+        environment: env,
+        createKernel: (ctx) => makeKernel(ctx, proc),
+      );
+      addTearDown(transport.close);
+
+      final emitted = <Map<String, Object?>>[];
+      final sub = transport.messages.listen(emitted.add);
+      addTearDown(sub.cancel);
+
+      transport.write({'type': 'user', 'uuid': 't1', 'message': {'role': 'user', 'content': 'first'}});
+      for (var i = 0; i < 100 && turnNum < 1; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect((sentTurns[0]['notes'] as List? ?? const []), isEmpty);
+
+      // mcp_status merges plugin-reported and host-bridged servers.
+      transport.write({'type': 'control_request', 'request_id': 'ms', 'request': {'subtype': 'mcp_status'}});
+      for (var i = 0; i < 50 && !emitted.any((m) => (m['response'] as Map?)?['request_id'] == 'ms'); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      final msResp = emitted.firstWhere((m) => (m['response'] as Map?)?['request_id'] == 'ms');
+      final msList = (((msResp['response']! as Map)['response']! as Map)['mcpServers']! as List)
+          .cast<Map<String, Object?>>();
+      expect(msList.map((s) => s['name']), unorderedEquals(['plugin-only', 'host-only']));
+
+      // Disable skill 'alpha' -> turn 2 gets concise brief-change note.
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'sw',
+        'request': {'subtype': 'apply_flag_settings', 'settings': {'skillOverrides': {'alpha': 'off'}}},
+      });
+      for (var i = 0; i < 50 && !emitted.any((m) => (m['response'] as Map?)?['request_id'] == 'sw'); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      transport.write({'type': 'user', 'uuid': 't2', 'message': {'role': 'user', 'content': 'second'}});
+      for (var i = 0; i < 100 && turnNum < 2; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      final notes = (sentTurns[1]['notes']! as List).cast<String>();
+      expect(notes.any((n) => n.contains('<system-reminder>') && n.contains('alpha')), isTrue);
+    });
+
+    test('emits unified TurnUsage, turn_cost_usd delta, effectiveModel, and live context_usage without double-counting', () async {
+      var turn = 0;
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: cwd),
+        pluginId: 'demo',
+        label: 'Demo',
+        store: SessionStore(sessionId: 's-use', cwd: cwd),
+        environment: env,
+        brief: const ForeignBrief(),
+        createKernel: (ctx) => _FakeUsageKernel(
+          ctx,
+          initialModel: 'selected-model',
+          onSend: (k, t) {
+            turn++;
+            if (turn == 1) {
+              k.push(UsageReported(k.nextSeq, const ContextUsage(used: 1200, window: 128000)));
+              // Duplicate unchanged snapshot should not emit twice.
+              k.push(UsageReported(k.nextSeq, const ContextUsage(used: 1200, window: 128000)));
+              k.push(
+                ItemCompleted(
+                  k.nextSeq,
+                  'a1',
+                  item: const AssistantTextItem('hi'),
+                ),
+              );
+              k.push(
+                TurnEnded(
+                  k.nextSeq,
+                  t.id,
+                  usage: const TurnUsage(
+                    inputTokens: 100,
+                    outputTokens: 50,
+                    cacheReadTokens: 400,
+                    cacheCreationTokens: 25,
+                    reasoningTokens: 20,
+                    costUsd: 0.015,
+                    model: 'actual-model',
+                  ),
+                ),
+              );
+            } else if (turn == 2) {
+              // Cumulative stats delta: 0.015 -> 0.040 => delta 0.025.
+              k.push(StatsReported(k.nextSeq, const UsageStats(costUsd: 0.040)));
+              k.push(
+                TurnEnded(
+                  k.nextSeq,
+                  t.id,
+                  usage: const TurnUsage(
+                    inputTokens: 10,
+                    outputTokens: 5,
+                    model: '<synthetic>',
+                  ),
+                ),
+              );
+            } else {
+              // No cost update: total_cost_usd and turn_cost_usd must be omitted.
+              k.push(TurnEnded(k.nextSeq, t.id));
+            }
+          },
+        ),
+      );
+      addTearDown(transport.close);
+
+      final emitted = <Map<String, Object?>>[];
+      final sub = transport.messages.listen(emitted.add);
+      addTearDown(sub.cancel);
+
+      Future<Map<String, Object?>> run(String id) async {
+        final fut = transport.messages.firstWhere((m) => m['type'] == 'result');
+        transport.write({'type': 'user', 'uuid': id, 'message': {'role': 'user', 'content': id}});
+        return fut;
+      }
+
+      final r1 = await run('u1');
+      final ctxEvents = emitted
+          .where((m) => m['type'] == 'system' && m['subtype'] == 'context_usage')
+          .toList();
+      expect(ctxEvents, hasLength(1));
+      expect((ctxEvents.single['usage']! as Map)['totalTokens'], 1200);
+      expect((ctxEvents.single['usage']! as Map)['maxTokens'], 128000);
+
+      final assistant = emitted.firstWhere((m) => m['type'] == 'assistant');
+      expect((assistant['message']! as Map)['usage'], {'input_tokens': 0, 'output_tokens': 0});
+
+      expect(r1['usage'], {
+        'input_tokens': 100,
+        'output_tokens': 50,
+        'cache_read_input_tokens': 400,
+        'cache_creation_input_tokens': 25,
+        'reasoning_tokens': 20,
+      });
+      expect(r1['turn_cost_usd'], closeTo(0.015, 1e-12));
+      expect(r1['total_cost_usd'], closeTo(0.015, 1e-12));
+      expect(r1['modelUsage'], {'actual-model': {'contextWindow': 128000}});
+
+      final r2 = await run('u2');
+      expect(r2['turn_cost_usd'], closeTo(0.025, 1e-12));
+      expect(r2['total_cost_usd'], closeTo(0.040, 1e-12));
+      // <synthetic> ignored -> falls back to SelectsModel.model.selected.
+      expect(r2['modelUsage'], {'selected-model': {'contextWindow': 128000}});
+
+      final r3 = await run('u3');
+      expect(r3.containsKey('turn_cost_usd'), isFalse);
+      expect(r3.containsKey('total_cost_usd'), isFalse);
+      expect((r3['usage']! as Map).containsKey('total_tokens'), isFalse);
+    });
+
+    test('preserves initial launch.settings disabledMcp*, strips stale keys on permissions update, and gates ownPrompt skillsDirectory', () async {
+      final own = PluginClaudeTransport.encodeForeignBrief(
+        const ClaudeLaunch(
+          cwd: '/repo',
+          ownPrompt: true,
+          skillsDirectory: '/tmp/staged-skills',
+        ),
+        const ForeignBrief(),
+      );
+      expect(own.containsKey('skillsDirectory'), isFalse);
+      final normal = PluginClaudeTransport.encodeForeignBrief(
+        const ClaudeLaunch(
+          cwd: '/repo',
+          ownPrompt: false,
+          skillsDirectory: '/tmp/staged-skills',
+        ),
+        const ForeignBrief(),
+      );
+      expect(normal['skillsDirectory'], '/tmp/staged-skills');
+
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => upstream.close(force: true));
+        upstream.listen((req) async {
+          final body = jsonDecode(await utf8.decodeStream(req)) as Map;
+          if (body['method'] == 'notifications/initialized') {
+            req.response.statusCode = 202;
+            await req.response.close();
+            return;
+          }
+          req.response.headers.contentType = ContentType.json;
+          final result = switch (body['method']) {
+            'initialize' => {'protocolVersion': '2025-06-18'},
+            'tools/list' => {
+              'tools': [{'name': 'keep'}, {'name': 'hide_from_settings'}],
+            },
+            _ => <String, Object?>{},
+          };
+          req.response.write(jsonEncode({'jsonrpc': '2.0', 'id': body['id'], 'result': result}));
+          await req.response.close();
+        });
+
+        writeJson(p.join(home, '.claude.json'), {
+          'mcpServers': {
+            'disabled-via-settings': {'type': 'http', 'url': 'http://127.0.0.1:${upstream.port}/off'},
+            'active-srv': {'type': 'http', 'url': 'http://127.0.0.1:${upstream.port}/on'},
+          },
+        });
+
+        Map<String, Object?>? createParams;
+        final proc = makeProcess((ch, msg) {
+          final id = msg['id'];
+          if (id == null) return;
+          switch (msg['method']) {
+            case 'initialize':
+              ch.sendResult(id, {'protocolVersion': 2});
+            case 'session/create':
+              createParams = (msg['params']! as Map).cast();
+              ch.sendResult(id, {'ok': true});
+            case 'session/rawControl':
+            case 'session/dispose':
+            case 'shutdown':
+              ch.sendResult(id, const <String, Object?>{});
+          }
+        });
+        addTearDown(proc.stop);
+
+        final flagSnapshots = <Map<String, Object?>>[];
+        final transport = await PluginClaudeTransport.start(
+          _SettingsOverrideLaunch(
+            cwd: cwd,
+            extraSettings: {
+              ExtensionSwitches.serversKey: ['disabled-via-settings'],
+              ExtensionSwitches.toolsKey: {
+                'active-srv': ['hide_from_settings'],
+              },
+            },
+          ),
+          pluginId: 'test-plg',
+          label: 'TestPlg',
+          protocolMode: 'claude-stream',
+          store: SessionStore(sessionId: 's-cfg', cwd: cwd),
+          environment: env,
+          brief: const ForeignBrief(),
+          onFlagSettingsChanged: flagSnapshots.add,
+          createKernel: (ctx) => makeKernel(ctx, proc),
+        );
+        addTearDown(transport.close);
+
+        final doneIds = <String>{};
+        final sub = transport.messages.listen((m) {
+          if (m['type'] == 'control_response') {
+            doneIds.add((m['response']! as Map)['request_id']! as String);
+          }
+        });
+        addTearDown(sub.cancel);
+
+        Future<void> ctrl(String id, String subtype, [Map<String, Object?> extra = const {}]) async {
+          transport.write({
+            'type': 'control_request',
+            'request_id': id,
+            'request': {'subtype': subtype, ...extra},
+          });
+          for (var i = 0; i < 100 && !doneIds.contains(id); i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+        }
+
+        await ctrl('i1', 'initialize');
+        final servers = (createParams!['mcpServers']! as List).cast<Map<String, Object?>>();
+        expect(servers.map((s) => s['name']), ['active-srv']);
+        final url = servers.single['url']! as String;
+        final auth = (servers.single['headers']! as Map)['Authorization']! as String;
+        final listedBefore = await _postJson(url, auth, {
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': 'tools/list',
+        });
+        expect(
+          ((listedBefore['result']! as Map)['tools']! as List).map((t) => (t as Map)['name']),
+          ['keep'],
+        );
+
+        // Permissions-only update clears disabled servers/tools AND strips stale keys from merged settings.
+        await ctrl('s1', 'apply_flag_settings', {
+          'settings': {'permissions': {'deny': <String>[]}},
+        });
+        expect(flagSnapshots.single.containsKey(ExtensionSwitches.serversKey), isFalse);
+        expect(flagSnapshots.single.containsKey(ExtensionSwitches.toolsKey), isFalse);
+        final listedAfter = await _postJson(url, auth, {
+          'jsonrpc': '2.0',
+          'id': 2,
+          'method': 'tools/list',
+        });
+        expect(
+          ((listedAfter['result']! as Map)['tools']! as List).map((t) => (t as Map)['name']),
+          ['keep', 'hide_from_settings'],
+        );
+      }, _RealHttpOverrides());
+    });
+
+    test('does not bill resumed session replay stats and forwards totalTokens-only TurnUsage', () async {
+      var turn = 0;
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: cwd),
+        pluginId: 'demo',
+        label: 'Demo',
+        store: SessionStore(sessionId: 's-res', cwd: cwd),
+        environment: env,
+        brief: const ForeignBrief(),
+        createKernel: (ctx) => _FakeUsageKernel(
+          ctx,
+          onSend: (k, t) {
+            turn++;
+            if (turn == 1) {
+              // History replay during loadingHistory before TurnStarted; turn interrupted.
+              k.loadingHistory = true;
+              k.push(StatsReported(k.nextSeq, const UsageStats(costUsd: 5.0)));
+              k.loadingHistory = false;
+              k.push(TurnEnded(k.nextSeq, t.id, interrupted: true));
+            } else if (turn == 2) {
+              // Pre-TurnStarted stats replay establishes baseline 5.0; no cost in turn 2.
+              k.push(StatsReported(k.nextSeq, const UsageStats(costUsd: 5.0)));
+              k.push(TurnStarted(k.nextSeq, t.id));
+              k.push(
+                TurnEnded(
+                  k.nextSeq,
+                  t.id,
+                  usage: const TurnUsage(inputTokens: 10, outputTokens: 5),
+                ),
+              );
+            } else if (turn == 3) {
+              k.push(TurnStarted(k.nextSeq, t.id));
+              k.push(StatsReported(k.nextSeq, const UsageStats(costUsd: 5.25)));
+              k.push(TurnEnded(k.nextSeq, t.id));
+            } else {
+              k.push(TurnStarted(k.nextSeq, t.id));
+              k.push(
+                TurnEnded(
+                  k.nextSeq,
+                  t.id,
+                  usage: const TurnUsage(totalTokens: 777),
+                ),
+              );
+            }
+          },
+        ),
+      );
+      addTearDown(transport.close);
+
+      Future<Map<String, Object?>> run(String id) {
+        final fut = transport.messages.firstWhere((m) => m['type'] == 'result');
+        transport.write({'type': 'user', 'uuid': id, 'message': {'role': 'user', 'content': id}});
+        return fut;
+      }
+
+      final r1 = await run('t1');
+      expect(r1.containsKey('turn_cost_usd'), isFalse);
+      expect(r1.containsKey('total_cost_usd'), isFalse);
+
+      final r2 = await run('t2');
+      expect(r2.containsKey('turn_cost_usd'), isFalse);
+      expect(r2.containsKey('total_cost_usd'), isFalse);
+
+      final r3 = await run('t3');
+      expect(r3['turn_cost_usd'], closeTo(0.25, 1e-12));
+      expect(r3['total_cost_usd'], closeTo(5.25, 1e-12));
+
+      final r4 = await run('t4');
+      expect(r4['usage'], {
+        'input_tokens': 0,
+        'output_tokens': 0,
+        'cache_read_input_tokens': 0,
+        'cache_creation_input_tokens': 0,
+        'reasoning_tokens': 0,
+        'total_tokens': 777,
+      });
+    });
+  });
+}

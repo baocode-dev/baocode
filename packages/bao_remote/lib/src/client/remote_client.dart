@@ -1152,6 +1152,145 @@ class RemoteClient {
   Future<void> pluginClose(int streamId) =>
       _call<void>(RemoteProtocol.pluginClose, {'streamId': streamId});
 
+  /// Computes the remote `ForeignBrief` payload (`{text?, autoMemoryDir?, files,
+  /// skills}`) for [cwd] on the host, or `null` if the remote server does not
+  /// implement [RemoteProtocol.pluginBrief].
+  Future<Map<String, Object?>?> pluginBrief({
+    required String cwd,
+    List<String> additional = const [],
+    bool readAdditional = false,
+    Map<String, Object?> flagSettings = const {},
+    String? skillsDirectory,
+    bool ownPrompt = false,
+  }) async {
+    try {
+      return _map(
+        await peer.request(RemoteProtocol.pluginBrief, {
+          'cwd': cwd,
+          if (additional.isNotEmpty) 'additional': additional,
+          if (readAdditional) 'readAdditional': true,
+          if (flagSettings.isNotEmpty) 'flagSettings': flagSettings,
+          if (skillsDirectory != null && skillsDirectory.isNotEmpty)
+            'skillsDirectory': skillsDirectory,
+          if (ownPrompt) 'ownPrompt': true,
+        }),
+      );
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
+  /// Opens (or replaces) a remote loopback HTTP MCP bridge session for [cwd],
+  /// returning its session id (null when no servers are configured) and active
+  /// HTTP endpoint descriptors, or `null` if the remote server does not
+  /// implement [RemoteProtocol.pluginMcpOpen].
+  Future<({String? sessionId, List<Map<String, Object?>> servers})?>
+  pluginMcpOpen({
+    String? sessionId,
+    required String cwd,
+    List<String> additional = const [],
+    Map<String, Object?> flagSettings = const {},
+    bool strict = false,
+    Set<String> disabledServers = const {},
+    Map<String, Set<String>> disabledTools = const {},
+    Set<String>? deniedRules,
+    List<String> excludeServers = const [],
+  }) async {
+    try {
+      final result = _map(
+        await peer.request(RemoteProtocol.pluginMcpOpen, {
+          if (sessionId != null && sessionId.isNotEmpty) 'sessionId': sessionId,
+          'cwd': cwd,
+          if (additional.isNotEmpty) 'additional': additional,
+          if (flagSettings.isNotEmpty) 'flagSettings': flagSettings,
+          if (strict) 'strict': true,
+          if (disabledServers.isNotEmpty)
+            'disabledServers': disabledServers.toList(),
+          if (disabledTools.isNotEmpty)
+            'disabledTools': {
+              for (final entry in disabledTools.entries)
+                if (entry.value.isNotEmpty) entry.key: entry.value.toList(),
+            },
+          if (deniedRules != null) 'deniedRules': deniedRules.toList(),
+          if (excludeServers.isNotEmpty) 'excludeServers': excludeServers,
+        }),
+      );
+      return (
+        sessionId: result['sessionId'] as String?,
+        servers: _mapList(result['servers']),
+      );
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
+  /// Updates the active MCP disable filters for [sessionId], returning whether
+  /// the session exists and its current enabled HTTP endpoint descriptors, or
+  /// `null` if the remote server does not implement
+  /// [RemoteProtocol.pluginMcpUpdateSwitches].
+  Future<({bool found, List<Map<String, Object?>> servers})?>
+  pluginMcpUpdateSwitches({
+    required String sessionId,
+    Map<String, Object?>? flagSettings,
+    Set<String>? disabledServers,
+    Map<String, Set<String>>? disabledTools,
+    Set<String>? deniedRules,
+  }) async {
+    try {
+      final result = _map(
+        await peer.request(RemoteProtocol.pluginMcpUpdateSwitches, {
+          'sessionId': sessionId,
+          'flagSettings': ?flagSettings,
+          if (disabledServers != null)
+            'disabledServers': disabledServers.toList(),
+          if (disabledTools != null)
+            'disabledTools': {
+              for (final entry in disabledTools.entries)
+                if (entry.value.isNotEmpty) entry.key: entry.value.toList(),
+            },
+          if (deniedRules != null) 'deniedRules': deniedRules.toList(),
+        }),
+      );
+      return (
+        found: result['found'] != false,
+        servers: _mapList(result['servers']),
+      );
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
+  /// Closes the remote MCP bridge session [sessionId] and all of its upstream
+  /// connections. Silently ignored when the server does not implement
+  /// [RemoteProtocol.pluginMcpClose].
+  Future<void> pluginMcpClose(String sessionId) async {
+    try {
+      await _call<void>(RemoteProtocol.pluginMcpClose, {
+        'sessionId': sessionId,
+      });
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return;
+      rethrow;
+    }
+  }
+
+  static bool _isMethodNotFound(Object error) =>
+      (error is RemoteException &&
+          (error.code == RpcError.methodNotFound ||
+              error.message.startsWith('No such method:'))) ||
+      (error is RpcError && error.code == RpcError.methodNotFound);
+
+  static List<Map<String, Object?>> _mapList(Object? raw) => switch (raw) {
+    final List list => [
+      for (final item in list)
+        if (item is Map) item.cast<String, Object?>(),
+    ],
+    _ => const [],
+  };
+
   // --- Review ----------------------------------------------------------------
 
   /// The review store of the files there.

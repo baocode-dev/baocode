@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -261,5 +269,529 @@ process.stdin.on("end", () => process.exit(0));
     const setModelCmd = log.find((r) => r.type === "set_model");
     expect(setModelCmd).toMatchObject({ provider: "openai", modelId: "gpt-5" });
     expect(log.some((r) => r.type === "abort")).toBe(true);
+  });
+
+  test("injects ctx.brief once via --append-system-prompt / --system-prompt (ownPrompt), skips resume, and falls back if switch_session fails", async () => {
+    const sampleBrief = {
+      systemPrompt: "Follow workspace rules.",
+      appendedSystemPrompt: "Appended guidance.",
+      instructions: "Keep patches small.",
+      autoMemoryDir: "/tmp/pi-mem",
+      files: [{ path: "/repo/CLAUDE.md", type: "project", text: "Always write tests." }],
+      skills: [{ name: "deploy", description: "Deploy app", text: "", path: "/skills/deploy/SKILL.md" }],
+      skillsDirectory: "/skills",
+    };
+
+    const runCase = async (opts: {
+      name: string;
+      brief?: typeof sampleBrief & { ownPrompt?: boolean };
+      resume?: { id: string; title: string; updatedAt: number; cwd: string; path?: string };
+      failSwitch?: boolean;
+      sessionCost?: number;
+      turns: string[];
+    }) => {
+      const dir = makeTempDir();
+      const logFile = join(dir, `${opts.name}.jsonl`);
+      const events: KernelEvent[] = [];
+      const fake = makeFakeCli(
+        dir,
+        `
+import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
+const argv = process.argv.slice(2);
+const readFlagFile = (flag) => {
+  const idx = argv.indexOf(flag);
+  if (idx === -1 || idx + 1 >= argv.length) return null;
+  const p = argv[idx + 1];
+  return existsSync(p) ? { path: p, mode: statSync(p).mode & 0o777, content: readFileSync(p, "utf8") } : { path: p, missing: true };
+};
+appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({
+  argv,
+  appendPrompt: readFlagFile("--append-system-prompt"),
+  systemPrompt: readFlagFile("--system-prompt"),
+}) + "\\n");
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf("\\n")) !== -1) {
+    const line = buf.slice(0, nl);
+    buf = buf.slice(nl + 1);
+    if (!line.trim()) continue;
+    const cmd = JSON.parse(line);
+    appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(cmd) + "\\n");
+    if (cmd.type === "switch_session") {
+      if (${JSON.stringify(Boolean(opts.failSwitch))}) {
+        send({ id: cmd.id, type: "response", command: "switch_session", success: false, error: "not found" });
+      } else {
+        send({ id: cmd.id, type: "response", command: "switch_session", success: true, data: { cancelled: false } });
+      }
+    } else if (cmd.type === "get_state") {
+      send({ id: cmd.id, type: "response", command: "get_state", success: true, data: { sessionId: "pi-1" } });
+    } else if (cmd.type === "get_session_stats") {
+      const cost = ${JSON.stringify(opts.sessionCost ?? null)};
+      send({ id: cmd.id, type: "response", command: "get_session_stats", success: true, data: cost !== null ? { cost } : {} });
+    } else if (cmd.type === "prompt") {
+      send({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+      send({ type: "agent_settled", aborted: false });
+    } else {
+      send({ id: cmd.id, type: "response", command: cmd.type, success: true, data: {} });
+    }
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`,
+      );
+
+      const emit = createSessionEmitter((e) => events.push(e), () => {});
+      const session = await kernel.createSession({
+        instanceId: `inst-${opts.name}`,
+        cwd: dir,
+        settings: {},
+        resume: opts.resume,
+        brief: opts.brief,
+        mcpServers: [],
+        sdkServers: [],
+        host: makeHost(dir, { binaryPath: fake }),
+        emit,
+        async beforeEdit() {},
+        async afterEdit() {},
+      } as never);
+      await session.prepare?.(emit);
+      const eventsAfterPrepare = [...events];
+      for (let i = 0; i < opts.turns.length; i++) {
+        await session.send({ id: `t-${i + 1}`, text: opts.turns[i] }, emit);
+      }
+      await session.dispose?.();
+      const log = readFileSync(logFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l));
+      return { log, eventsAfterPrepare };
+    };
+
+    // 1. New session: uses --append-system-prompt temp file (0600), not repeated in prompts, cleaned up on dispose.
+    const { log: newLog } = await runCase({ name: "new", brief: sampleBrief, turns: ["first", "second"] });
+    expect(newLog[0].appendPrompt).not.toBeNull();
+    expect(newLog[0].systemPrompt).toBeNull();
+    expect(newLog[0].appendPrompt.content).toContain("Follow workspace rules.");
+    expect(newLog[0].appendPrompt.content).toContain("Always write tests.");
+    expect(newLog[0].appendPrompt.content).toContain("/skills");
+    if (process.platform !== "win32") {
+      expect(newLog[0].appendPrompt.mode).toBe(0o600);
+    }
+    expect(existsSync(newLog[0].appendPrompt.path)).toBe(false);
+    expect(existsSync(dirname(newLog[0].appendPrompt.path))).toBe(false);
+    const newPrompts = newLog.filter((r) => r.type === "prompt");
+    expect(newPrompts.map((p) => p.message)).toEqual(["first", "second"]);
+
+    // 2. ownPrompt: uses --system-prompt temp file with only systemPrompt/instructions.
+    const { log: ownLog } = await runCase({
+      name: "own",
+      brief: { ...sampleBrief, ownPrompt: true },
+      turns: ["hi"],
+    });
+    expect(ownLog[0].appendPrompt).toBeNull();
+    expect(ownLog[0].systemPrompt).not.toBeNull();
+    expect(ownLog[0].systemPrompt.content).toContain("Follow workspace rules.");
+    expect(ownLog[0].systemPrompt.content).toContain("Keep patches small.");
+    expect(ownLog[0].systemPrompt.content).not.toContain("Always write tests.");
+    expect(ownLog[0].systemPrompt.content).not.toContain("/skills");
+    expect(existsSync(ownLog[0].systemPrompt.path)).toBe(false);
+
+    // 3. Resumed session (with path): skips brief file, does not inject reminder, and refreshes baseline stats immediately after switch_session.
+    const { log: resumeLog, eventsAfterPrepare: resumeEvents } = await runCase({
+      name: "resume",
+      brief: sampleBrief,
+      resume: { id: "old", title: "Old", updatedAt: 0, cwd: "/repo", path: "/tmp/old.jsonl" },
+      sessionCost: 5.0,
+      turns: ["continue"],
+    });
+    expect(resumeLog[0].appendPrompt).toBeNull();
+    expect(resumeLog[0].systemPrompt).toBeNull();
+    expect(resumeLog.filter((r) => r.type === "prompt").map((p) => p.message)).toEqual(["continue"]);
+    expect(resumeEvents.some((e) => e.type === "stats" && e.stats.costUsd === 5.0)).toBe(true);
+
+    // 4. id-only resume (no path, as sent by PluginClaudeTransport): Pi starts fresh, so ctx.brief MUST still be passed.
+    const { log: idOnlyLog } = await runCase({
+      name: "id-only",
+      brief: sampleBrief,
+      resume: { id: "old-id-only", title: "Old", updatedAt: 0, cwd: "/repo" },
+      turns: ["fresh"],
+    });
+    expect(idOnlyLog[0].appendPrompt).not.toBeNull();
+    expect(idOnlyLog[0].appendPrompt.content).toContain("Always write tests.");
+    expect(idOnlyLog.some((r) => r.type === "switch_session")).toBe(false);
+    expect(idOnlyLog.filter((r) => r.type === "prompt").map((p) => p.message)).toEqual(["fresh"]);
+
+    // 5. Failed switch_session falls back to injecting <system-reminder> once on first prompt (keeping slash command first).
+    const { log: failSwitchLog, eventsAfterPrepare: failSwitchEvents } = await runCase({
+      name: "switch-fail",
+      brief: sampleBrief,
+      resume: { id: "old", title: "Old", updatedAt: 0, cwd: "/repo", path: "/tmp/missing.jsonl" },
+      failSwitch: true,
+      sessionCost: 5.0,
+      turns: ["/help", "second"],
+    });
+    expect(failSwitchLog[0].appendPrompt).toBeNull();
+    expect(failSwitchEvents.some((e) => e.type === "stats")).toBe(false);
+    const failPrompts = failSwitchLog.filter((r) => r.type === "prompt");
+    expect(failPrompts[0].message.startsWith("/help\n\n<system-reminder>")).toBe(true);
+    expect(failPrompts[0].message).toContain("Always write tests.");
+    expect(failPrompts[1].message).toBe("second");
+  });
+
+  test("bridges ctx.mcpServers and remote sdkServers via 0600 Pi extension end-to-end and cleans up on dispose", async () => {
+    const dir = makeTempDir();
+    const logFile = join(dir, "mcp.jsonl");
+    const dbToken = "pi_db_secret_token_abcdef12";
+    const tenantSecret = "pi_tenant_secret_value";
+    const receivedSdk: Array<{ server: string; message: Record<string, unknown>; instanceId?: string }> = [];
+    let deleteCalled = false;
+
+    const dbServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        if (req.headers.get("authorization") !== `Bearer ${dbToken}`) {
+          return new Response("unauthorized", { status: 401 });
+        }
+        if (req.headers.get("x-tenant") !== tenantSecret) {
+          return new Response("missing tenant", { status: 403 });
+        }
+        if (req.method === "DELETE") {
+          deleteCalled = true;
+          return new Response(null, { status: 200 });
+        }
+        const body = (await req.json()) as { id?: unknown; method?: string; params?: Record<string, unknown> };
+        if (body.method === "initialize") {
+          return Response.json(
+            {
+              jsonrpc: "2.0",
+              id: body.id,
+              result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "db", version: "1.0" } },
+            },
+            { headers: { "Mcp-Session-Id": "sess-db-1" } },
+          );
+        }
+        if (body.method === "notifications/initialized") {
+          return new Response(null, { status: 202 });
+        }
+        if (body.method === "tools/list") {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              tools: [
+                {
+                  name: "run_query",
+                  description: "Execute a SQL query",
+                  inputSchema: { type: "object", properties: { sql: { type: "string" } }, required: ["sql"] },
+                },
+                {
+                  name: "fail_tool",
+                  description: "Always returns an MCP error",
+                  inputSchema: { type: "object" },
+                },
+              ],
+            },
+          });
+        }
+        if (body.method === "tools/call") {
+          const toolName = body.params?.name;
+          if (toolName === "fail_tool") {
+            return Response.json({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: { isError: true, content: [{ type: "text", text: "boom from mcp" }] },
+            });
+          }
+          // Return SSE response to verify text/event-stream parsing too.
+          const args = (body.params?.arguments ?? {}) as { sql?: string };
+          const payload = JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              content: [{ type: "text", text: `rows for: ${args.sql} (sid=${req.headers.get("mcp-session-id")})` }],
+            },
+          });
+          return new Response(`event: message\ndata: ${payload}\n\n`, {
+            headers: { "Content-Type": "text/event-stream" },
+          });
+        }
+        return Response.json({ jsonrpc: "2.0", id: body.id, error: { code: -32601, message: "unknown" } });
+      },
+    });
+
+    try {
+      const fake = makeFakeCli(
+        dir,
+        `
+import { appendFileSync, readFileSync, statSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+const argv = process.argv.slice(2);
+const extIdx = argv.indexOf("--extension");
+const extPath = extIdx >= 0 ? argv[extIdx + 1] : null;
+const extSource = extPath ? readFileSync(extPath, "utf8") : "";
+const extMode = extPath ? statSync(extPath).mode & 0o777 : null;
+const mcpEnv = {};
+for (const [k, v] of Object.entries(process.env)) {
+  if (k.startsWith("BAOCODE_MCP_") && typeof v === "string") mcpEnv[k] = v;
+}
+
+const registered = [];
+const handlers = {};
+const piApi = {
+  registerTool(def) { registered.push(def); },
+  on(event, fn) { (handlers[event] ??= []).push(fn); },
+};
+
+const mod = await import(pathToFileURL(extPath).href);
+await mod.default(piApi);
+
+const queryTool = registered.find((t) => t.name === "mcp__plugin_bdop_db__run_query");
+const failTool = registered.find((t) => t.name === "mcp__plugin_bdop_db__fail_tool");
+const sdkTool = registered.find((t) => t.name === "mcp__baocode__echo");
+
+const queryResult = queryTool ? await queryTool.execute("c1", { sql: "SELECT 1" }) : null;
+let failError = null;
+if (failTool) {
+  try { await failTool.execute("c2", {}); } catch (e) { failError = e.message; }
+}
+const sdkResult = sdkTool ? await sdkTool.execute("c3", { msg: "hello sdk" }) : null;
+
+for (const fn of handlers.session_shutdown ?? []) {
+  await fn();
+}
+
+const urlMatch = extSource.match(/http:\\/\\/127\\.0\\.0\\.1:\\d+\\/mcp\\/[^"]+\\/baocode/);
+appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({
+  argv,
+  extPath,
+  extMode,
+  extSource,
+  mcpEnv,
+  sdkUrl: urlMatch ? urlMatch[0] : null,
+  toolNames: registered.map((t) => t.name),
+  querySnippet: queryTool?.promptSnippet,
+  queryResult,
+  failError,
+  sdkResult,
+}) + "\\n");
+
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf("\\n")) !== -1) {
+    const line = buf.slice(0, nl);
+    buf = buf.slice(nl + 1);
+    if (!line.trim()) continue;
+    const cmd = JSON.parse(line);
+    if (cmd.type === "get_state") {
+      send({ id: cmd.id, type: "response", command: "get_state", success: true, data: { sessionId: "pi-mcp" } });
+    } else if (cmd.type === "prompt") {
+      send({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+      send({ type: "tool_execution_start", toolCallId: "tc-m", toolName: "mcp__plugin_bdop_db__read_query", args: { sql: "SELECT 1" } });
+      send({ type: "tool_execution_end", toolCallId: "tc-m", toolName: "mcp__plugin_bdop_db__read_query", result: { content: [{ type: "text", text: "ok" }] }, isError: false });
+      send({ type: "agent_settled", aborted: false });
+    } else {
+      send({ id: cmd.id, type: "response", command: cmd.type, success: true, data: {} });
+    }
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`,
+      );
+
+      const events: KernelEvent[] = [];
+      const emit = createSessionEmitter((e) => events.push(e), () => {});
+      const host = {
+        ...makeHost(dir, { binaryPath: fake, noSession: true }),
+        async mcpCall(server: string, message: Record<string, unknown>, instanceId?: string) {
+          receivedSdk.push({ server, message, instanceId });
+          if (message.method === "initialize") {
+            return { jsonrpc: "2.0", id: message.id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} } } };
+          }
+          if (message.method === "notifications/initialized") return null;
+          if (message.method === "tools/list") {
+            return {
+              jsonrpc: "2.0",
+              id: message.id,
+              result: {
+                tools: [{ name: "echo", description: "Echo message", inputSchema: { type: "object", properties: { msg: { type: "string" } } } }],
+              },
+            };
+          }
+          if (message.method === "tools/call") {
+            const args = (message.params as { arguments?: { msg?: string } })?.arguments;
+            return {
+              jsonrpc: "2.0",
+              id: message.id,
+              result: { content: [{ type: "text", text: `echo:${args?.msg}` }] },
+            };
+          }
+          return null;
+        },
+      };
+
+      const session = await kernel.createSession({
+        instanceId: "inst-pi-mcp",
+        cwd: dir,
+        settings: {},
+        mcpServers: [
+          {
+            name: "plugin:bdop:db",
+            type: "http",
+            url: `http://127.0.0.1:${dbServer.port}/mcp`,
+            headers: { Authorization: `Bearer ${dbToken}`, "X-Tenant": tenantSecret },
+          },
+          {
+            name: "unreachable",
+            type: "http",
+            url: "http://127.0.0.1:1/mcp",
+          },
+        ],
+        sdkServers: ["baocode"],
+        host,
+        emit,
+        async beforeEdit() {},
+        async afterEdit() {},
+      } as never);
+
+      await session.send({ id: "t1", text: "use mcp" }, emit);
+
+      const record = JSON.parse(readFileSync(logFile, "utf8").trim());
+      if (process.platform !== "win32") {
+        expect(record.extMode).toBe(0o600);
+        expect(statSync(dirname(record.extPath)).mode & 0o777).toBe(0o700);
+      }
+
+      // Neither argv nor the extension source contains the raw bearer token or header secret.
+      const argvStr = record.argv.join(" ");
+      expect(argvStr).not.toContain(dbToken);
+      expect(argvStr).not.toContain(tenantSecret);
+      for (const secretVal of Object.values(record.mcpEnv as Record<string, string>)) {
+        expect(argvStr).not.toContain(secretVal);
+      }
+      expect(record.extSource).not.toContain(dbToken);
+      expect(record.extSource).not.toContain(tenantSecret);
+
+      // Tools discovered deterministically across healthy HTTP server + remote sdkServer, ignoring unreachable server.
+      expect(record.toolNames).toEqual([
+        "mcp__plugin_bdop_db__run_query",
+        "mcp__plugin_bdop_db__fail_tool",
+        "mcp__baocode__echo",
+      ]);
+      expect(record.querySnippet).toContain("[MCP plugin:bdop:db]");
+      expect(record.queryResult).toEqual({
+        content: [{ type: "text", text: "rows for: SELECT 1 (sid=sess-db-1)" }],
+        details: { server: "plugin:bdop:db", tool: "run_query" },
+      });
+      expect(record.failError).toBe("boom from mcp");
+      expect(record.sdkResult).toEqual({
+        content: [{ type: "text", text: "echo:hello sdk" }],
+        details: { server: "baocode", tool: "echo" },
+      });
+      expect(deleteCalled).toBe(true);
+      expect(receivedSdk.some((c) => c.server === "baocode" && c.instanceId === "inst-pi-mcp" && c.message.method === "tools/call")).toBe(true);
+
+      // MCP tool events are classified as kind "mcp" instead of "read".
+      const mcpToolEvent = events.find((e) => e.type === "itemCompleted" && e.item?.t === "tool" && e.item.tool === "mcp__plugin_bdop_db__read_query");
+      expect(mcpToolEvent?.type === "itemCompleted" && mcpToolEvent.item?.t === "tool" && mcpToolEvent.item.kind).toBe("mcp");
+
+      // Dispose removes the temp extension directory and closes the SDK loopback endpoint.
+      await session.dispose?.();
+      expect(existsSync(record.extPath)).toBe(false);
+      expect(existsSync(dirname(record.extPath))).toBe(false);
+      expect(record.sdkUrl).toBeTruthy();
+      await expect(fetch(record.sdkUrl, { method: "POST", body: "{}" })).rejects.toThrow();
+    } finally {
+      dbServer.stop(true);
+    }
+  });
+
+  test("accumulates TurnUsage across multiple assistant messages without double-counting and flushes missing message_end", async () => {
+    const dir = makeTempDir();
+    const fake = makeFakeCli(
+      dir,
+      `
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf("\\n")) !== -1) {
+    const line = buf.slice(0, nl);
+    buf = buf.slice(nl + 1);
+    if (!line.trim()) continue;
+    const cmd = JSON.parse(line);
+    if (cmd.type === "get_state") {
+      send({ id: cmd.id, type: "response", command: "get_state", success: true, data: { sessionId: "pi-u" } });
+    } else if (cmd.type === "prompt") {
+      send({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+      if (cmd.message === "multi") {
+        // Message 1: streaming update superseded by message_end usage (no double-count).
+        send({ type: "message_start", message: { role: "assistant" } });
+        send({ type: "message_update", usage: { input: 100, output: 10, cost: { total: 0.005 } }, assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "a" } });
+        send({ type: "message_end", message: { role: "assistant", model: "claude-sonnet-4", content: [], usage: { input: 100, output: 25, cacheRead: 20, cacheWrite: 5, cost: { total: 0.01 } } } });
+        // Message 2: usage via record.message.usage, committed on message_end.
+        send({ type: "message_start", message: { role: "assistant" } });
+        send({ type: "message_update", message: { model: "claude-sonnet-4", usage: { input: 150, output: 40, cacheRead: 30, cacheWrite: 0, cost: { total: 0.02 } } }, assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "b" } });
+        send({ type: "message_end", message: { role: "assistant", content: [] } });
+      } else {
+        // Streaming update with no message_end at all is flushed on turnEnded.
+        send({ type: "message_start", message: { role: "assistant" } });
+        send({ type: "message_update", usage: { input: 12, output: 6, cost: { total: 0.001 } }, assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "c" } });
+      }
+      send({ type: "agent_settled", aborted: false });
+    } else {
+      send({ id: cmd.id, type: "response", command: cmd.type, success: true, data: {} });
+    }
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`,
+    );
+
+    const events: KernelEvent[] = [];
+    const emit = createSessionEmitter((e) => events.push(e), () => {});
+    const session = await kernel.createSession({
+      instanceId: "inst-pi-u",
+      cwd: dir,
+      settings: {},
+      mcpServers: [],
+      sdkServers: [],
+      host: makeHost(dir, { binaryPath: fake, noSession: true }),
+      emit,
+      async beforeEdit() {},
+      async afterEdit() {},
+    } as never);
+
+    await session.send({ id: "u1", text: "multi" }, emit);
+    await session.send({ id: "u2", text: "no-end" }, emit);
+    await session.dispose?.();
+
+    const end1 = events.find((e) => e.type === "turnEnded" && e.turnId === "u1");
+    expect(end1 && end1.type === "turnEnded" && end1.usage).toEqual({
+      inputTokens: 250,
+      outputTokens: 65,
+      cacheReadTokens: 50,
+      cacheCreationTokens: 5,
+      costUsd: 0.03,
+      model: "claude-sonnet-4",
+    });
+
+    const end2 = events.find((e) => e.type === "turnEnded" && e.turnId === "u2");
+    expect(end2 && end2.type === "turnEnded" && end2.usage).toEqual({
+      inputTokens: 12,
+      outputTokens: 6,
+      costUsd: 0.001,
+    });
   });
 });

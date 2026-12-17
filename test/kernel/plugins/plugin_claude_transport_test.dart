@@ -985,6 +985,10 @@ void main() {
         pluginId: 'demo',
         label: 'Demo',
         store: store,
+        environment: {
+          'HOME': temp.path,
+          'CLAUDE_CONFIG_DIR': p.join(temp.path, '.claude'),
+        },
         createKernel: (ctx) {
           fake = _FakePluginKernel(
             ctx,

@@ -102,11 +102,7 @@ class UsageTotals {
   /// out of [cacheHitRate]'s denominator so they are not counted as misses.
   void add(UsageCall call, [ModelPrice? price, bool? cacheReported]) {
     calls++;
-    if (price != null) {
-      cost.addCall(call, price);
-    } else if (call.total > 0) {
-      cost.unpriced++;
-    }
+    cost.addMeasured(call, price);
     if (call.failed) failed++;
     input += call.input;
     output += call.output;
@@ -483,10 +479,8 @@ List<UsageCost?> turnCostsOf(
     }
     final turnIndex = starts[cursor].$1;
     final price = priced.priceOf(call);
-    if (price != null) {
-      (result[turnIndex] ??= UsageCost()).addCall(call, price);
-    } else if (call.total > 0) {
-      (result[turnIndex] ??= UsageCost()).unpriced++;
+    if ((call.costUsd ?? 0) > 0 || price != null || call.total > 0) {
+      (result[turnIndex] ??= UsageCost()).addMeasured(call, price);
     }
   }
   return result;

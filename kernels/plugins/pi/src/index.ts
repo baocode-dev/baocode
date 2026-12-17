@@ -1,7 +1,13 @@
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   defineKernel,
   findExecutable,
+  formatForeignBriefBody,
+  formatForeignBriefReminder,
   parseCliArgs,
+  type ForeignBrief,
   type HealthCheckResult,
   type KernelCapability,
   type KernelCommand,
@@ -13,6 +19,7 @@ import {
   type ToolKind,
   type TurnUsage,
 } from "@baocode/kernel-sdk";
+import { preparePiMcpBridge, type PiMcpBridgeConfig } from "./mcp-bridge.ts";
 
 const BINARY = "pi";
 const INSTALL_COMMAND =
@@ -24,6 +31,13 @@ const REQUEST_TIMEOUT_MS = 15_000;
 const SHUTDOWN_GRACE_MS = 1500;
 const MAX_STDERR_CHARS = 16 * 1024;
 const MAX_OUTPUT_CHARS = 64 * 1024;
+const SLASH_COMMAND_PATTERN = /^\/[A-Za-z0-9:_-]+(?:\s|$)/;
+
+interface SessionResources {
+  tempDir: string | null;
+  mcpBridge: PiMcpBridgeConfig | null;
+  closePromise: Promise<void> | null;
+}
 
 export const PI_CAPABILITIES: readonly KernelCapability[] = [
   "model",
@@ -86,6 +100,7 @@ interface ActiveTurn {
   thinkingBlocks: Map<number, ThinkingBlockState>;
   tools: Map<string, ToolState>;
   usage?: TurnUsage;
+  currentMessageUsage?: TurnUsage;
   expectSettled: boolean;
   promptAccepted: boolean;
   sawAgentEnd: boolean;
@@ -114,19 +129,126 @@ function truncate(text: string, max: number): string {
   return text.length > max ? text.slice(0, max) : text;
 }
 
+function parsePiUsage(raw: Record<string, unknown>, model?: string): TurnUsage | undefined {
+  const inputTokens = asNumber(raw.input);
+  const outputTokens = asNumber(raw.output);
+  const cacheReadTokens = asNumber(raw.cacheRead);
+  const cacheCreationTokens = asNumber(raw.cacheWrite);
+  const costRec = asRecord(raw.cost);
+  const costUsd = asNumber(costRec?.total);
+  if (
+    inputTokens === undefined &&
+    outputTokens === undefined &&
+    cacheReadTokens === undefined &&
+    cacheCreationTokens === undefined &&
+    costUsd === undefined
+  ) {
+    return undefined;
+  }
+  const usage: TurnUsage = {};
+  if (inputTokens !== undefined) usage.inputTokens = inputTokens;
+  if (outputTokens !== undefined) usage.outputTokens = outputTokens;
+  if (cacheReadTokens !== undefined) usage.cacheReadTokens = cacheReadTokens;
+  if (cacheCreationTokens !== undefined) usage.cacheCreationTokens = cacheCreationTokens;
+  if (costUsd !== undefined) usage.costUsd = costUsd;
+  const trimmedModel = model?.trim();
+  if (trimmedModel && trimmedModel !== "<synthetic>" && trimmedModel !== "default") {
+    usage.model = trimmedModel;
+  }
+  return usage;
+}
+
+function sumOptional(a: number | undefined, b: number | undefined): number | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return a + b;
+}
+
+function addTurnUsage(base: TurnUsage | undefined, delta: TurnUsage): TurnUsage {
+  const next: TurnUsage = {};
+  const inputTokens = sumOptional(base?.inputTokens, delta.inputTokens);
+  const outputTokens = sumOptional(base?.outputTokens, delta.outputTokens);
+  const cacheReadTokens = sumOptional(base?.cacheReadTokens, delta.cacheReadTokens);
+  const cacheCreationTokens = sumOptional(base?.cacheCreationTokens, delta.cacheCreationTokens);
+  const costUsd = sumOptional(base?.costUsd, delta.costUsd);
+  const model = delta.model ?? base?.model;
+  if (inputTokens !== undefined) next.inputTokens = inputTokens;
+  if (outputTokens !== undefined) next.outputTokens = outputTokens;
+  if (cacheReadTokens !== undefined) next.cacheReadTokens = cacheReadTokens;
+  if (cacheCreationTokens !== undefined) next.cacheCreationTokens = cacheCreationTokens;
+  if (costUsd !== undefined) next.costUsd = costUsd;
+  if (model !== undefined) next.model = model;
+  return next;
+}
+
+function commitMessageUsage(turn: ActiveTurn, finalUsage?: TurnUsage): void {
+  const pendingUsage = turn.currentMessageUsage;
+  turn.currentMessageUsage = undefined;
+  let entry = finalUsage ?? pendingUsage;
+  if (finalUsage && !finalUsage.model && pendingUsage?.model) {
+    entry = { ...finalUsage, model: pendingUsage.model };
+  }
+  if (entry) {
+    turn.usage = addTurnUsage(turn.usage, entry);
+  }
+}
+
 function resolveBinary(ctx: KernelHostContext): string | null {
   const configuredPath = asString(ctx.config.binaryPath);
   return findExecutable(BINARY, { configuredPath, env: ctx.env });
 }
 
-function formatPrompt(turn: KernelTurn): string {
+function writePrivateFile(filePath: string, content: string): void {
+  writeFileSync(filePath, content, { encoding: "utf8", mode: 0o600 });
+  if (process.platform !== "win32") {
+    chmodSync(filePath, 0o600);
+  }
+}
+
+function cleanupResources(resources: SessionResources | null): Promise<void> {
+  if (!resources) return Promise.resolve();
+  if (resources.closePromise) return resources.closePromise;
+  const bridge = resources.mcpBridge;
+  resources.mcpBridge = null;
+  const dir = resources.tempDir;
+  resources.tempDir = null;
+  resources.closePromise = (async () => {
+    try {
+      if (bridge) await bridge.close();
+    } catch {
+      // ignore cleanup failures
+    } finally {
+      if (dir) {
+        try {
+          rmSync(dir, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup failures
+        }
+      }
+    }
+  })();
+  return resources.closePromise;
+}
+
+function formatPrompt(turn: KernelTurn, briefReminder?: string | null): string {
+  const trimmedReminder = briefReminder?.trim() ?? "";
+  const isSlashCommand =
+    trimmedReminder.length > 0 && SLASH_COMMAND_PATTERN.test(turn.text.trimStart());
   const parts: string[] = [];
+  if (trimmedReminder && !isSlashCommand) {
+    parts.push(trimmedReminder);
+  }
   if (turn.notes && turn.notes.length > 0) {
     for (const note of turn.notes) {
       if (note.trim()) parts.push(note.trim());
     }
   }
-  parts.push(turn.text);
+  if (isSlashCommand) {
+    parts.unshift(turn.text);
+    parts.push(trimmedReminder);
+  } else {
+    parts.push(turn.text);
+  }
   return parts.join("\n\n");
 }
 
@@ -178,6 +300,9 @@ function classifyTool(
     asString(input.filePath) ??
     "";
 
+  if (lower.startsWith("mcp__")) {
+    return { kind: "mcp", isTerminal: false, target: name, command: "" };
+  }
   if (lower === "bash" || lower === "shell" || lower === "exec") {
     return {
       kind: "command",
@@ -337,7 +462,16 @@ export default defineKernel({
     let currentThinkingLevel: string | null = ctx.settings.effort?.trim() || null;
     let thinkingOptions: KernelOption[] = [];
     let activeTurn: ActiveTurn | null = null;
+    let activeResources: SessionResources | null = null;
+    let pendingBriefFallback: string | null = null;
     const pending = new Map<string, PendingRequest>();
+
+    const resolveBrief = (): ForeignBrief | null => {
+      const brief = ctx.brief;
+      if (!brief) return null;
+      const ownPrompt = brief.ownPrompt ?? ctx.workspace?.ownPrompt;
+      return ownPrompt === brief.ownPrompt ? brief : { ...brief, ownPrompt };
+    };
 
     const writeRecord = (record: Record<string, unknown>): void => {
       const stdin = proc?.stdin;
@@ -469,6 +603,7 @@ export default defineKernel({
       if (type === "message_start") {
         const msg = asRecord(record.message);
         if (asString(msg?.role) === "assistant") {
+          commitMessageUsage(turn);
           closeOpenBlocks(turn);
           turn.messageSeq += 1;
           turn.textBlocks.clear();
@@ -479,14 +614,16 @@ export default defineKernel({
       }
 
       if (type === "message_update") {
-        const rawUsage = asRecord(record.usage);
+        const msg = asRecord(record.message);
+        const rawUsage = asRecord(record.usage) ?? asRecord(msg?.usage);
         if (rawUsage) {
-          const costRec = asRecord(rawUsage.cost);
-          turn.usage = {
-            inputTokens: asNumber(rawUsage.input) ?? turn.usage?.inputTokens,
-            outputTokens: asNumber(rawUsage.output) ?? turn.usage?.outputTokens,
-            costUsd: asNumber(costRec?.total) ?? turn.usage?.costUsd,
-          };
+          const parsed = parsePiUsage(rawUsage, asString(msg?.model));
+          if (parsed) {
+            turn.currentMessageUsage =
+              !parsed.model && turn.currentMessageUsage?.model
+                ? { ...parsed, model: turn.currentMessageUsage.model }
+                : parsed;
+          }
         }
         const ev = asRecord(record.assistantMessageEvent);
         if (!ev) return;
@@ -613,6 +750,11 @@ export default defineKernel({
             }
           }
           closeOpenBlocks(turn);
+          const rawUsage = asRecord(msg?.usage);
+          commitMessageUsage(
+            turn,
+            rawUsage ? parsePiUsage(rawUsage, asString(msg?.model)) : undefined,
+          );
           if (asString(msg?.stopReason) === "error") {
             const errMsg = asString(msg?.errorMessage) ?? "Pi assistant turn failed.";
             turn.emit.notice(
@@ -882,6 +1024,10 @@ export default defineKernel({
         throw new Error(`${BINARY} not found. Install with: ${INSTALL_COMMAND}`);
       }
 
+      const prevResources = activeResources;
+      activeResources = null;
+      await cleanupResources(prevResources);
+
       const args: string[] = ["--mode", "rpc"];
       const provider = asString(ctx.host.config.provider)?.trim();
       const model =
@@ -891,19 +1037,84 @@ export default defineKernel({
       const sessionDir = asString(ctx.host.config.sessionDir)?.trim();
       if (sessionDir) args.push("--session-dir", sessionDir);
       if (ctx.host.config.noSession === true) args.push("--no-session");
-      args.push(...parseCliArgs(asString(ctx.host.config.extraArgs)));
 
-      emit.health({ status: "starting" });
-      stderrBuf = "";
+      const resources: SessionResources = {
+        tempDir: null,
+        mcpBridge: null,
+        closePromise: null,
+      };
+      const ensureTempDir = (): string => {
+        if (!resources.tempDir) {
+          resources.tempDir = mkdtempSync(join(tmpdir(), "baocode-pi-"));
+          if (process.platform !== "win32") {
+            chmodSync(resources.tempDir, 0o700);
+          }
+        }
+        return resources.tempDir;
+      };
 
-      const child = Bun.spawn([executable, ...args], {
-        cwd: ctx.cwd,
-        env: { ...ctx.host.env },
-        stdin: "pipe",
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      proc = child;
+      // Pi only resumes existing sessions via `switch_session` when `ctx.resume.path`
+      // is provided; an `id`-only record (e.g. from PluginClaudeTransport) starts fresh.
+      const isResume = Boolean(ctx.resume?.path);
+      const brief = resolveBrief();
+      pendingBriefFallback = null;
+
+      let child: ReturnType<typeof Bun.spawn>;
+      try {
+        if (!isResume && brief) {
+          const briefBody = formatForeignBriefBody(brief);
+          if (briefBody) {
+            const briefPath = join(ensureTempDir(), "brief.md");
+            writePrivateFile(briefPath, briefBody);
+            args.push(
+              brief.ownPrompt === true ? "--system-prompt" : "--append-system-prompt",
+              briefPath,
+            );
+          }
+        }
+
+        const mcpBridge = preparePiMcpBridge(ctx);
+        let mcpEnv: Record<string, string> = {};
+        if (mcpBridge) {
+          resources.mcpBridge = mcpBridge;
+          mcpEnv = mcpBridge.env;
+          const extPath = join(ensureTempDir(), "mcp-bridge.mjs");
+          writePrivateFile(extPath, mcpBridge.extensionSource);
+          args.push("--extension", extPath);
+        }
+
+        args.push(...parseCliArgs(asString(ctx.host.config.extraArgs)));
+
+        emit.health({ status: "starting" });
+        stderrBuf = "";
+
+        child = Bun.spawn([executable, ...args], {
+          cwd: ctx.cwd,
+          env: { ...ctx.host.env, ...mcpEnv },
+          stdin: "pipe",
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        if (disposed) {
+          try {
+            child.kill();
+          } catch {
+            // ignore
+          }
+          throw new Error("Pi session disposed");
+        }
+        proc = child;
+        activeResources = resources;
+      } catch (err) {
+        await cleanupResources(resources);
+        if (!disposed) {
+          emit.health({
+            status: "failed",
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+        throw err;
+      }
 
       // Strict LF-only framing per Pi RPC docs (do NOT split on U+2028/U+2029).
       void (async () => {
@@ -971,6 +1182,10 @@ export default defineKernel({
           ready = false;
           startPromise = null;
         }
+        if (activeResources === resources) {
+          activeResources = null;
+        }
+        void cleanupResources(resources);
         const detail = stderrBuf.trim();
         const reason = detail
           ? `Pi RPC process exited with code ${code}: ${detail}`
@@ -993,15 +1208,25 @@ export default defineKernel({
       });
 
       if (ctx.resume?.path) {
+        let switched = false;
         try {
-          await sendCommand(
+          const resp = await sendCommand(
             { type: "switch_session", sessionPath: ctx.resume.path },
             5000,
           );
+          const data = asRecord(resp.data);
+          switched = resp.success === true && data?.cancelled !== true;
         } catch (err) {
           ctx.host.log("warn", "Failed to switch pi session", {
             error: err instanceof Error ? err.message : String(err),
           });
+        }
+        if (switched) {
+          // Establish baseline cumulative session cost before Turn 1 starts so a
+          // later refreshStats after a failed/cancelled turn isn't billed to Turn 1.
+          await refreshStats(emit);
+        } else if (brief) {
+          pendingBriefFallback = formatForeignBriefReminder(brief);
         }
       }
 
@@ -1023,47 +1248,53 @@ export default defineKernel({
 
     const shutdownProcess = async () => {
       const child = proc;
+      const resources = activeResources;
       proc = null;
+      activeResources = null;
       ready = false;
       startPromise = null;
-      if (!child) return;
       try {
-        const stdin = child.stdin;
-        if (stdin && typeof stdin !== "number") {
-          stdin.end();
-        }
-      } catch {
-        // ignore
-      }
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const raced = await Promise.race([
-        child.exited,
-        new Promise<"timeout">((resolve) => {
-          timer = setTimeout(() => resolve("timeout"), SHUTDOWN_GRACE_MS);
-        }),
-      ]);
-      if (timer) clearTimeout(timer);
-      if (raced === "timeout") {
+        if (!child) return;
         try {
-          child.kill("SIGTERM");
+          const stdin = child.stdin;
+          if (stdin && typeof stdin !== "number") {
+            stdin.end();
+          }
         } catch {
-          return;
+          // ignore
         }
-        let killTimer: ReturnType<typeof setTimeout> | undefined;
-        const raced2 = await Promise.race([
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const raced = await Promise.race([
           child.exited,
           new Promise<"timeout">((resolve) => {
-            killTimer = setTimeout(() => resolve("timeout"), 1000);
+            timer = setTimeout(() => resolve("timeout"), SHUTDOWN_GRACE_MS);
           }),
         ]);
-        if (killTimer) clearTimeout(killTimer);
-        if (raced2 === "timeout") {
+        if (timer) clearTimeout(timer);
+        if (raced === "timeout") {
           try {
-            child.kill("SIGKILL");
+            child.kill("SIGTERM");
           } catch {
-            // ignore
+            return;
+          }
+          let killTimer: ReturnType<typeof setTimeout> | undefined;
+          const raced2 = await Promise.race([
+            child.exited,
+            new Promise<"timeout">((resolve) => {
+              killTimer = setTimeout(() => resolve("timeout"), 1000);
+            }),
+          ]);
+          if (killTimer) clearTimeout(killTimer);
+          if (raced2 === "timeout") {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              // ignore
+            }
           }
         }
+      } finally {
+        await cleanupResources(resources);
       }
     };
 
@@ -1197,9 +1428,11 @@ export default defineKernel({
         // Install listener before issuing `prompt` so fast completions are never missed.
         activeTurn = turnState;
 
+        const briefReminder = pendingBriefFallback;
+        pendingBriefFallback = null;
         const payload: Record<string, unknown> = {
           type: "prompt",
-          message: formatPrompt(turn),
+          message: formatPrompt(turn, briefReminder),
         };
         if (turn.images && turn.images.length > 0) {
           payload.images = turn.images.map((img) => ({
@@ -1235,6 +1468,7 @@ export default defineKernel({
         }
 
         const aborted = await turnDone;
+        commitMessageUsage(turnState);
         emit.activity(null);
         if (proc && !disposed) {
           await refreshStats(emit);
@@ -1244,7 +1478,7 @@ export default defineKernel({
         emit.turnEnded(turn.id, {
           interrupted: aborted || undefined,
           workedMs: finishedAt - startedAt,
-          usage: turnState.usage,
+          ...(turnState.usage ? { usage: turnState.usage } : {}),
           finishedAt,
         });
       },

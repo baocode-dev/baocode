@@ -111,7 +111,23 @@ export type {
   UserMessageItem,
 } from "./types.ts";
 
+export {
+  formatForeignBriefBody,
+  formatForeignBriefReminder,
+} from "./brief.ts";
 export { createSessionEmitter } from "./emitter.ts";
+export {
+  buildMcpEnvBindings,
+  extractBearerToken,
+  resolveSessionMcpServers,
+  startLocalMcpEndpoint,
+} from "./mcp.ts";
+export type {
+  LocalMcpEndpoint,
+  McpEnvBinding,
+  McpEnvBindingsResult,
+  ResolvedMcpEndpoints,
+} from "./mcp.ts";
 export {
   findExecutable,
   parseCliArgs,

@@ -387,9 +387,9 @@ class _CallRow extends StatelessWidget {
           color: AppColors.textFaint,
         );
 
-  /// What it cost, at its model's price; null unpriced.
-  String? get _cost => switch (UsagePrices.current.priceOf(call)) {
-    final price? => UsagePrices.money(price.cost(call), price.currency),
+  /// What it cost (reported or at its model's price); null unpriced.
+  String? get _cost => switch (UsagePrices.current.callCost(call)) {
+    (:final amount, :final currency) => UsagePrices.money(amount, currency),
     null => null,
   };
 
@@ -796,8 +796,11 @@ class UsageCallDetail extends StatelessWidget {
       ),
       (
         l10n.ustatCost,
-        switch (UsagePrices.current.priceOf(call)) {
-          final price? => UsagePrices.money(price.cost(call), price.currency),
+        switch (UsagePrices.current.callCost(call)) {
+          (:final amount, :final currency) => UsagePrices.money(
+            amount,
+            currency,
+          ),
           null => null,
         },
       ),
@@ -993,19 +996,21 @@ class UsageCallBar extends StatelessWidget {
     final faint = UsageText.faint.copyWith(
       fontFeatures: const [FontFeature.tabularFigures()],
     );
-    final price = UsagePrices.current.priceOf(call);
+    final reported = (call.costUsd ?? 0) > 0;
+    final price = reported ? null : UsagePrices.current.priceOf(call);
+    final cost = UsagePrices.current.callCost(call);
     return IdeHover(
       followMouse: true,
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (price != null)
+          if (cost != null)
             Padding(
               padding: const EdgeInsets.only(bottom: 2),
               child: Text(
                 '${l10n.ustatCost}  '
-                '${UsagePrices.money(price.cost(call), price.currency)}',
+                '${UsagePrices.money(cost.amount, cost.currency)}',
                 style: number,
               ),
             ),

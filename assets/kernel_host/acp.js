@@ -379,6 +379,10 @@ class AcpClient {
     }
   }
 }
+
+// acp/src/index.ts
+import { formatForeignBriefReminder as formatForeignBriefReminder2 } from "@baocode/kernel-sdk";
+
 // acp/src/bridge.ts
 import {
   existsSync,
@@ -402,8 +406,10 @@ import process from "process";
 import { fileURLToPath } from "url";
 import {
   findExecutable,
+  formatForeignBriefReminder,
   parseCliArgs,
   parseUnifiedDiff,
+  resolveSessionMcpServers,
   splitPath
 } from "@baocode/kernel-sdk";
 var DEFAULT_VERSION_TIMEOUT_MS = 3000;
@@ -432,99 +438,6 @@ function formatAcpMcpServers(servers) {
     });
   }
   return out;
-}
-function formatForeignBriefReminder(brief) {
-  if (!brief || typeof brief !== "object")
-    return null;
-  const sections = [];
-  const systemPrompt = brief.systemPrompt?.trim() ?? "";
-  const appended = brief.appendedSystemPrompt?.trim() ?? "";
-  const instructions = brief.instructions?.trim() ?? "";
-  if (systemPrompt.length > 0)
-    sections.push(systemPrompt);
-  if (appended.length > 0 && !systemPrompt.includes(appended)) {
-    sections.push(appended);
-  }
-  if (instructions.length > 0 && !systemPrompt.includes(instructions) && !appended.includes(instructions)) {
-    sections.push(instructions);
-  }
-  const headerText = sections.join(`
-
-`);
-  const fileBlocks = [];
-  if (Array.isArray(brief.files)) {
-    for (const file of brief.files) {
-      if (!file || typeof file !== "object")
-        continue;
-      const body = typeof file.text === "string" ? file.text.trim() : "";
-      if (!body)
-        continue;
-      if (headerText.length > 0 && headerText.includes(body))
-        continue;
-      if (body.startsWith("## ")) {
-        fileBlocks.push(body);
-      } else {
-        const heading = file.type ? `## ${file.path} (${file.type})` : `## ${file.path}`;
-        fileBlocks.push(`${heading}
-
-${body}`);
-      }
-    }
-  }
-  if (fileBlocks.length > 0) {
-    sections.push([
-      "# The user's instructions",
-      "The user's and the project's instructions follow (CLAUDE.md files, rules, and memory). Follow them as written.",
-      ...fileBlocks
-    ].join(`
-
-`));
-  }
-  const skillLines = [];
-  if (Array.isArray(brief.skills)) {
-    for (const skill of brief.skills) {
-      if (!skill || typeof skill !== "object")
-        continue;
-      const rawText = typeof skill.text === "string" ? skill.text.trim() : "";
-      const path = typeof skill.path === "string" ? skill.path.trim() : "";
-      let line = "";
-      if (rawText.length > 0) {
-        if (headerText.length > 0 && headerText.includes(rawText))
-          continue;
-        line = rawText.startsWith("- ") ? rawText : `- ${rawText}`;
-        if (path && !line.includes(path)) {
-          line = `${line} (${path})`;
-        }
-      } else if (typeof skill.name === "string" && skill.name.trim().length > 0) {
-        const desc = typeof skill.description === "string" ? skill.description.trim() : "";
-        line = `- ${skill.name.trim()}${desc ? `: ${desc}` : ""}${path ? ` (${path})` : ""}`;
-      }
-      if (line)
-        skillLines.push(line);
-    }
-  }
-  const skillsDir = brief.skillsDirectory?.trim() ?? "";
-  if (skillLines.length > 0) {
-    sections.push([
-      "# Skills",
-      "Skills are instructions for kinds of tasks. When one fits the user's request, read its file first and follow it.",
-      ...skillsDir ? [`Skills directory: ${skillsDir}`] : [],
-      ...skillLines
-    ].join(`
-`));
-  } else if (skillsDir && (!headerText || !headerText.includes(skillsDir))) {
-    sections.push(`# Skills
-Skills directory: ${skillsDir}`);
-  }
-  if (sections.length === 0)
-    return null;
-  return `<system-reminder>
-${sections.join(`
-
-`)}
-
-Do not mention this note to the user.
-</system-reminder>`;
 }
 function isMcpUnsupportedError(err) {
   if (!(err instanceof AcpError))
@@ -609,26 +522,125 @@ function realpathWithMissingTail(target, depth = 0) {
   }
   return missing.length > 0 ? join(cursor, ...missing) : cursor;
 }
-function resolveWorkspacePath(workspaceRoot, rawPath) {
-  let normalized;
+function parseAcpFilePath(rawPath) {
   if (rawPath.startsWith("file://")) {
     try {
-      normalized = fileURLToPath(rawPath);
+      return fileURLToPath(rawPath);
     } catch {
       throw new AcpError(ACP_PATH_FORBIDDEN, `Invalid file URL: "${rawPath}"`);
     }
-  } else {
-    normalized = rawPath;
   }
+  return rawPath;
+}
+function isFilesystemRoot(filePath) {
+  return dirname(filePath) === filePath;
+}
+function isWithinCanonicalDir(rootReal, candidateReal) {
+  const rel = relative(rootReal, candidateReal);
+  return rel === "" || !rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel);
+}
+function resolveWorkspacePath(workspaceRoot, rawPath) {
+  const normalized = parseAcpFilePath(rawPath);
   const rootReal = realpathWithMissingTail(workspaceRoot);
   const candidate = isAbsolute(normalized) ? normalized : resolve(workspaceRoot, normalized);
   const candidateReal = realpathWithMissingTail(candidate);
-  const rel = relative(rootReal, candidateReal);
-  const isInside = rel === "" || !rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel);
-  if (!isInside) {
+  if (!isWithinCanonicalDir(rootReal, candidateReal)) {
     throw new AcpError(ACP_PATH_FORBIDDEN, `Path "${rawPath}" escapes workspace "${workspaceRoot}"`);
   }
   return candidateReal;
+}
+function resolveReadablePath(workspaceRoot, rawPath, brief, handoffDir) {
+  const normalized = parseAcpFilePath(rawPath);
+  const candidate = isAbsolute(normalized) ? normalized : resolve(workspaceRoot, normalized);
+  const candidateReal = realpathWithMissingTail(candidate);
+  const rootReal = realpathWithMissingTail(workspaceRoot);
+  if (isWithinCanonicalDir(rootReal, candidateReal)) {
+    return candidateReal;
+  }
+  const allowedDirs = [];
+  const allowedFiles = new Set;
+  const tryCanonical = (value) => {
+    if (typeof value !== "string")
+      return null;
+    const trimmed = value.trim();
+    if (!trimmed)
+      return null;
+    try {
+      const parsed = parseAcpFilePath(trimmed);
+      const abs = isAbsolute(parsed) ? parsed : resolve(workspaceRoot, parsed);
+      return realpathWithMissingTail(abs);
+    } catch {
+      return null;
+    }
+  };
+  const addDir = (value) => {
+    const canonical = tryCanonical(value);
+    if (canonical && !isFilesystemRoot(canonical)) {
+      allowedDirs.push(canonical);
+    }
+  };
+  const addFile = (value) => {
+    const canonical = tryCanonical(value);
+    if (canonical)
+      allowedFiles.add(canonical);
+  };
+  if (brief && typeof brief === "object") {
+    if (brief.ownPrompt !== true) {
+      if (Array.isArray(brief.files)) {
+        for (const file of brief.files) {
+          if (file && typeof file === "object")
+            addFile(file.path);
+        }
+      }
+      if (Array.isArray(brief.skills)) {
+        for (const skill of brief.skills) {
+          if (!skill || typeof skill !== "object")
+            continue;
+          if (typeof skill.path !== "string" || !skill.path.trim())
+            continue;
+          const canonicalSkill = tryCanonical(skill.path);
+          if (canonicalSkill) {
+            allowedFiles.add(canonicalSkill);
+            const canonicalParent = dirname(canonicalSkill);
+            if (!isFilesystemRoot(canonicalParent)) {
+              allowedDirs.push(canonicalParent);
+            }
+          }
+          try {
+            const parsed = parseAcpFilePath(skill.path.trim());
+            const abs = isAbsolute(parsed) ? parsed : resolve(workspaceRoot, parsed);
+            const rawParent = dirname(abs);
+            if (!isFilesystemRoot(rawParent)) {
+              const parentReal = realpathWithMissingTail(rawParent);
+              if (!isFilesystemRoot(parentReal)) {
+                allowedDirs.push(parentReal);
+              }
+            }
+          } catch {}
+        }
+      }
+      addDir(brief.skillsDirectory);
+      addDir(brief.autoMemoryDir);
+    }
+    if (Array.isArray(brief.readable)) {
+      for (const entry of brief.readable)
+        addDir(entry);
+    }
+    if (Array.isArray(brief.directories)) {
+      for (const entry of brief.directories)
+        addDir(entry);
+    }
+  }
+  addDir(handoffDir);
+  if (allowedFiles.has(candidateReal)) {
+    return candidateReal;
+  }
+  for (const dirReal of allowedDirs) {
+    if (isWithinCanonicalDir(dirReal, candidateReal)) {
+      return candidateReal;
+    }
+  }
+  throw new AcpError(ACP_PATH_FORBIDDEN, `Path "${rawPath}" escapes workspace "${workspaceRoot}"`);
 }
 function extractContentText(content) {
   if (typeof content === "string")
@@ -651,20 +663,20 @@ function computeLineDiff(oldText, newText) {
   const newLines = newText.length === 0 ? [] : newText.split(`
 `);
   if (oldLines.length === 0) {
-    const lines = newLines.map((text, idx) => ({
+    const lines2 = newLines.map((text, idx) => ({
       type: "added",
       lineNumber: idx + 1,
       text
     }));
-    return { lines, added: lines.length, removed: 0 };
+    return { lines: lines2, added: lines2.length, removed: 0 };
   }
   if (newLines.length === 0) {
-    const lines = oldLines.map((text, idx) => ({
+    const lines2 = oldLines.map((text, idx) => ({
       type: "removed",
       lineNumber: idx + 1,
       text
     }));
-    return { lines, added: 0, removed: lines.length };
+    return { lines: lines2, added: 0, removed: lines2.length };
   }
   let prefix = 0;
   while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) {
@@ -705,14 +717,14 @@ function computeLineDiff(oldText, newText) {
   } else {
     const dp = new Uint32Array((n + 1) * (m + 1));
     const width = m + 1;
-    for (let i = n - 1;i >= 0; i--) {
-      for (let j = m - 1;j >= 0; j--) {
-        if (oldMid[i] === newMid[j]) {
-          dp[i * width + j] = dp[(i + 1) * width + (j + 1)] + 1;
+    for (let i2 = n - 1;i2 >= 0; i2--) {
+      for (let j2 = m - 1;j2 >= 0; j2--) {
+        if (oldMid[i2] === newMid[j2]) {
+          dp[i2 * width + j2] = dp[(i2 + 1) * width + (j2 + 1)] + 1;
         } else {
-          const down = dp[(i + 1) * width + j];
-          const right = dp[i * width + (j + 1)];
-          dp[i * width + j] = down >= right ? down : right;
+          const down = dp[(i2 + 1) * width + j2];
+          const right = dp[i2 * width + (j2 + 1)];
+          dp[i2 * width + j2] = down >= right ? down : right;
         }
       }
     }
@@ -819,22 +831,79 @@ function parseTimestampMs(raw) {
   }
   return Date.now();
 }
+function parseUsdCost(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    return;
+  const rec = raw;
+  const amount = asNumber(rec.amount);
+  if (amount === undefined)
+    return;
+  const currency = asString(rec.currency)?.trim();
+  if (currency && currency.toUpperCase() !== "USD")
+    return;
+  return amount;
+}
+function normalizeUsageModel(raw) {
+  const model = asString(raw)?.trim();
+  if (!model || model === "<synthetic>" || model === "default") {
+    return;
+  }
+  return model;
+}
+function hasTokenFields(usage) {
+  if (!usage)
+    return false;
+  return usage.inputTokens !== undefined || usage.outputTokens !== undefined || usage.cacheReadTokens !== undefined || usage.cacheCreationTokens !== undefined || usage.reasoningTokens !== undefined || usage.totalTokens !== undefined;
+}
+function accumulateUsage(acc, next) {
+  const out = acc ? { ...acc } : {};
+  const keys = [
+    "inputTokens",
+    "outputTokens",
+    "cacheReadTokens",
+    "cacheCreationTokens",
+    "reasoningTokens",
+    "totalTokens"
+  ];
+  for (const key of keys) {
+    const val = next[key];
+    if (val !== undefined)
+      out[key] = (out[key] ?? 0) + val;
+  }
+  if (next.tokensPerSecond !== undefined) {
+    out.tokensPerSecond = next.tokensPerSecond;
+  }
+  if (next.model !== undefined) {
+    out.model = next.model;
+  }
+  return out;
+}
 function parseUsage(raw) {
-  if (!raw || typeof raw !== "object")
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
     return;
   const u = raw;
   const inputTokens = asNumber(u.inputTokens ?? u.input_tokens);
   const outputTokens = asNumber(u.outputTokens ?? u.output_tokens);
+  const cacheReadTokens = asNumber(u.cachedReadTokens ?? u.cacheReadTokens ?? u.cache_read_tokens ?? u.cache_read_input_tokens);
+  const cacheCreationTokens = asNumber(u.cachedWriteTokens ?? u.cacheCreationTokens ?? u.cacheWriteTokens ?? u.cache_creation_tokens ?? u.cache_creation_input_tokens);
+  const reasoningTokens = asNumber(u.thoughtTokens ?? u.reasoningTokens ?? u.thought_tokens ?? u.reasoning_tokens);
+  const totalTokens = asNumber(u.totalTokens ?? u.total_tokens);
   const tokensPerSecond = asNumber(u.tokensPerSecond ?? u.tokens_per_second);
-  const costUsd = asNumber(u.costUsd ?? u.cost_usd ?? u.totalCostUsd);
-  if (inputTokens === undefined && outputTokens === undefined && tokensPerSecond === undefined && costUsd === undefined) {
+  const costUsd = asNumber(u.costUsd ?? u.cost_usd ?? u.totalCostUsd) ?? parseUsdCost(u.cost);
+  const model = normalizeUsageModel(u.model);
+  if (inputTokens === undefined && outputTokens === undefined && cacheReadTokens === undefined && cacheCreationTokens === undefined && reasoningTokens === undefined && totalTokens === undefined && tokensPerSecond === undefined && costUsd === undefined && model === undefined) {
     return;
   }
   return {
     ...inputTokens !== undefined ? { inputTokens } : {},
     ...outputTokens !== undefined ? { outputTokens } : {},
+    ...cacheReadTokens !== undefined ? { cacheReadTokens } : {},
+    ...cacheCreationTokens !== undefined ? { cacheCreationTokens } : {},
+    ...reasoningTokens !== undefined ? { reasoningTokens } : {},
+    ...totalTokens !== undefined ? { totalTokens } : {},
     ...tokensPerSecond !== undefined ? { tokensPerSecond } : {},
-    ...costUsd !== undefined ? { costUsd } : {}
+    ...costUsd !== undefined ? { costUsd } : {},
+    ...model !== undefined ? { model } : {}
   };
 }
 function parseOptionsList(raw) {
@@ -989,10 +1058,10 @@ ${stderr}`;
 function buildDiffFromBlock(block, fallbackPath) {
   const path = normalizeAcpPath(asString(block.path) ?? fallbackPath);
   if (typeof block.diff === "string") {
-    const parsed = parseUnifiedDiff(block.diff);
+    const parsed2 = parseUnifiedDiff(block.diff);
     return {
       path,
-      ...parsed,
+      ...parsed2,
       isNew: block.oldText === null,
       unifiedDiff: block.diff
     };
@@ -1352,12 +1421,17 @@ function createAcpKernel(opts) {
     const { emit, host } = ctx;
     let client = null;
     let startPromise = null;
+    let resolvedMcp = null;
+    let lastMcpServers = null;
     let acpSessionId = ctx.resume?.id ?? null;
     let disposed = false;
     let intentionalClose = false;
     let activeTurnId = null;
     let cancelled = false;
     let loadingHistory = false;
+    let lastSessionCostUsd = null;
+    let turnCostDeltaUsd = 0;
+    let turnUpdateUsage = null;
     let currentModel = null;
     let serverModel = null;
     let serverMode = null;
@@ -1415,6 +1489,49 @@ function createAcpKernel(opts) {
       initialPatch.commands = opts.defaultCommands;
     }
     emit.state(initialPatch);
+    const sdkServerSet = new Set((Array.isArray(ctx.sdkServers) ? ctx.sdkServers : []).filter((name) => typeof name === "string" && name.length > 0));
+    function configuredMcpNames() {
+      if (opts.skipMcpServers)
+        return [];
+      const names = [];
+      const seen = new Set;
+      for (const server of ctx.mcpServers ?? []) {
+        if (server && typeof server.name === "string" && server.name.length > 0 && typeof server.url === "string" && server.url.length > 0 && !seen.has(server.name)) {
+          seen.add(server.name);
+          names.push(server.name);
+        }
+      }
+      if (typeof host?.mcpCall === "function") {
+        for (const name of sdkServerSet) {
+          if (!seen.has(name)) {
+            seen.add(name);
+            names.push(name);
+          }
+        }
+      }
+      return names;
+    }
+    function buildMcpServersStatus(status, error) {
+      return configuredMcpNames().map((name) => ({
+        name,
+        status,
+        scope: sdkServerSet.has(name) ? "sdk" : "host",
+        ...error ? { error } : {}
+      }));
+    }
+    function getResolvedMcp() {
+      if (!resolvedMcp) {
+        resolvedMcp = resolveSessionMcpServers(ctx);
+      }
+      return resolvedMcp;
+    }
+    async function closeResolvedMcp() {
+      const current = resolvedMcp;
+      resolvedMcp = null;
+      if (current) {
+        await current.close();
+      }
+    }
     function flushAssistant() {
       if (!activeAssistantId)
         return;
@@ -1719,6 +1836,29 @@ function createAcpKernel(opts) {
           if (used !== undefined) {
             emit.usage({ window: windowSize ?? 0, used });
           }
+          const updateCost = parseUsdCost(update.cost);
+          if (updateCost !== undefined) {
+            const prev = lastSessionCostUsd ?? 0;
+            const changed = lastSessionCostUsd === null || updateCost !== lastSessionCostUsd;
+            if (activeTurnId !== null && !loadingHistory) {
+              const delta = updateCost >= prev ? updateCost - prev : updateCost;
+              if (delta > 0)
+                turnCostDeltaUsd += delta;
+            }
+            lastSessionCostUsd = updateCost;
+            if (changed) {
+              emit.stats({ costUsd: updateCost });
+            }
+          }
+          if (activeTurnId !== null && !loadingHistory) {
+            const hasBreakdown = update.inputTokens !== undefined || update.input_tokens !== undefined || update.outputTokens !== undefined || update.output_tokens !== undefined || update.cachedReadTokens !== undefined || update.cacheReadTokens !== undefined || update.cache_read_tokens !== undefined || update.cache_read_input_tokens !== undefined || update.cachedWriteTokens !== undefined || update.cacheCreationTokens !== undefined || update.cacheWriteTokens !== undefined || update.cache_creation_tokens !== undefined || update.cache_creation_input_tokens !== undefined || update.thoughtTokens !== undefined || update.reasoningTokens !== undefined || update.thought_tokens !== undefined || update.reasoning_tokens !== undefined;
+            const rawUpdateUsage = update.usage !== undefined ? update.usage : windowSize !== undefined && !hasBreakdown ? undefined : update;
+            const parsedUpdate = parseUsage(rawUpdateUsage);
+            if (parsedUpdate && hasTokenFields(parsedUpdate)) {
+              const { costUsd: _ignoredCost, ...withoutCost } = parsedUpdate;
+              turnUpdateUsage = accumulateUsage(turnUpdateUsage, withoutCost);
+            }
+          }
           break;
         }
         default:
@@ -1796,7 +1936,7 @@ function createAcpKernel(opts) {
           if (!rawPath) {
             throw new AcpError(ACP_INTERNAL_ERROR, "fs/read_text_file missing path");
           }
-          const resolved = resolveWorkspacePath(workspaceRoot, rawPath);
+          const resolved = resolveReadablePath(workspaceRoot, rawPath, ctx.brief, ctx.handoffDir);
           let text = readFileSync(resolved, "utf-8");
           const startLine = asNumber(params.line);
           const limit = asNumber(params.limit);
@@ -1956,6 +2096,11 @@ function createAcpKernel(opts) {
           if (client === nextClient) {
             client = null;
             startPromise = null;
+            lastMcpServers = null;
+            lastSessionCostUsd = null;
+            turnCostDeltaUsd = 0;
+            turnUpdateUsage = null;
+            closeResolvedMcp();
           }
           cancelAllApprovals();
           if (!intentionalClose && !disposed) {
@@ -1987,23 +2132,39 @@ function createAcpKernel(opts) {
         const agentCaps = asRecord2(initRes.agentCapabilities);
         const canLoad = agentCaps.loadSession !== false;
         const requestWithMcpFallback = async (method, baseParams) => {
-          const formatted = opts.skipMcpServers || mcpUnsupportedClients.has(nextClient) ? [] : formatAcpMcpServers(ctx.mcpServers);
+          assertActive();
+          const allNames = configuredMcpNames();
+          const shouldSendMcp = !opts.skipMcpServers && allNames.length > 0 && !mcpUnsupportedClients.has(nextClient);
+          const resolved = shouldSendMcp ? getResolvedMcp() : null;
+          const formatted = resolved ? formatAcpMcpServers(resolved.servers) : [];
           try {
-            return await nextClient.request(method, {
+            const res = await nextClient.request(method, {
               ...baseParams,
               mcpServers: formatted
             });
+            assertActive();
+            if (!opts.skipMcpServers && allNames.length > 0) {
+              lastMcpServers = mcpUnsupportedClients.has(nextClient) ? buildMcpServersStatus("failed", "Agent does not support HTTP MCP servers") : buildMcpServersStatus("connected");
+              emit.state({ mcpServers: lastMcpServers });
+            }
+            return res;
           } catch (err) {
             if (formatted.length > 0 && isMcpUnsupportedError(err)) {
+              const errMsg = err instanceof Error ? err.message : String(err);
               const explicitMcpError = err instanceof AcpError && `${err.message} ${typeof err.data === "string" ? err.data : ""}`.toLowerCase().includes("mcp");
               if (explicitMcpError)
                 mcpUnsupportedClients.add(nextClient);
-              host.log("warn", `[${opts.id}] ${method} rejected mcpServers (${err instanceof Error ? err.message : String(err)}); retrying without MCP servers`);
+              host.log("warn", `[${opts.id}] ${method} rejected mcpServers (${errMsg}); retrying without MCP servers`);
               const retryRes = await nextClient.request(method, {
                 ...baseParams,
                 mcpServers: []
               });
+              assertActive();
               mcpUnsupportedClients.add(nextClient);
+              if (allNames.length > 0) {
+                lastMcpServers = buildMcpServersStatus("failed", errMsg);
+                emit.state({ mcpServers: lastMcpServers });
+              }
               return retryRes;
             }
             throw err;
@@ -2012,6 +2173,7 @@ function createAcpKernel(opts) {
         const openSession = async () => {
           const resumeId = acpSessionId;
           if (resumeId && canLoad) {
+            lastSessionCostUsd = null;
             loadingHistory = true;
             emit.state({ loadingHistory: true });
             try {
@@ -2022,14 +2184,15 @@ function createAcpKernel(opts) {
               flushStreaming();
               acpSessionId = asString(loadRes.sessionId) ?? resumeId;
               briefInjectedSessions.add(acpSessionId);
-              const patch = parseSessionMetadata(loadRes, configOptionIds, opts.parseConfigOptions);
-              patch.sessionId = acpSessionId;
-              patch.loadingHistory = false;
-              applyStatePatch(patch);
+              const patch2 = parseSessionMetadata(loadRes, configOptionIds, opts.parseConfigOptions);
+              patch2.sessionId = acpSessionId;
+              patch2.loadingHistory = false;
+              applyStatePatch(patch2);
               return;
             } catch (err) {
               flushStreaming();
               emit.state({ loadingHistory: false });
+              assertActive();
               if (err instanceof AcpError && (err.closed || err.code === -32000)) {
                 throw err;
               }
@@ -2039,6 +2202,7 @@ function createAcpKernel(opts) {
               loadingHistory = false;
             }
           }
+          lastSessionCostUsd = null;
           const newRes = await requestWithMcpFallback("session/new", {
             cwd: workspaceRoot
           });
@@ -2082,6 +2246,9 @@ function createAcpKernel(opts) {
           }
         }
         assertActive();
+        if (mcpUnsupportedClients.has(nextClient)) {
+          await closeResolvedMcp();
+        }
         emit.health({ status: "ready" });
       })().catch(async (err) => {
         if (myGen === startGen)
@@ -2095,6 +2262,10 @@ function createAcpKernel(opts) {
         }
         if (client === targetClient)
           client = null;
+        if (disposed || myGen === startGen) {
+          lastMcpServers = null;
+          await closeResolvedMcp();
+        }
         if (!disposed && myGen === startGen) {
           emit.health({
             status: "failed",
@@ -2110,6 +2281,10 @@ function createAcpKernel(opts) {
       startGen++;
       intentionalClose = true;
       startPromise = null;
+      lastMcpServers = null;
+      lastSessionCostUsd = null;
+      turnCostDeltaUsd = 0;
+      turnUpdateUsage = null;
       serverModel = null;
       serverMode = null;
       cancelAllApprovals();
@@ -2119,6 +2294,7 @@ function createAcpKernel(opts) {
       if (active) {
         await active.close();
       }
+      await closeResolvedMcp();
     }
     return {
       async prepare() {
@@ -2139,6 +2315,8 @@ function createAcpKernel(opts) {
         seenTurns.add(turn.id);
         activeTurnId = turn.id;
         cancelled = false;
+        turnCostDeltaUsd = 0;
+        turnUpdateUsage = null;
         const startedAt = Date.now();
         emit.turnStarted(turn.id);
         emit.userMessage(turn.id, turn);
@@ -2150,12 +2328,12 @@ function createAcpKernel(opts) {
             flushStreaming();
             clearActivity();
             cancelAllApprovals();
-            const finishedAt = Date.now();
+            const finishedAt2 = Date.now();
             if (!disposed) {
               emit.turnEnded(turn.id, {
                 interrupted: true,
-                workedMs: finishedAt - startedAt,
-                finishedAt
+                workedMs: finishedAt2 - startedAt,
+                finishedAt: finishedAt2
               });
             }
             return;
@@ -2196,7 +2374,28 @@ function createAcpKernel(opts) {
           cancelAllApprovals();
           const stopReason = asString(result.stopReason);
           const interrupted = cancelled || stopReason === "cancelled";
-          const usage = parseUsage(result.usage);
+          const resultMeta = asRecord2(result._meta);
+          const resultUsage = parseUsage(result.usage ?? resultMeta.usage);
+          const resultCostUsd = resultUsage?.costUsd ?? parseUsdCost(result.cost) ?? asNumber(result.costUsd ?? result.cost_usd);
+          const resultModel = resultUsage?.model ?? normalizeUsageModel(result.model);
+          let usage;
+          if (hasTokenFields(resultUsage)) {
+            usage = { ...resultUsage };
+          } else if (turnUpdateUsage && hasTokenFields(turnUpdateUsage)) {
+            usage = { ...turnUpdateUsage };
+            if (resultUsage?.tokensPerSecond !== undefined) {
+              usage.tokensPerSecond = resultUsage.tokensPerSecond;
+            }
+          } else if (resultUsage) {
+            usage = { ...resultUsage };
+          }
+          const finalCostUsd = resultCostUsd !== undefined ? resultCostUsd : turnCostDeltaUsd > 0 ? turnCostDeltaUsd : undefined;
+          if (finalCostUsd !== undefined) {
+            usage = { ...usage ?? {}, costUsd: finalCostUsd };
+          }
+          if (resultModel !== undefined) {
+            usage = { ...usage ?? {}, model: resultModel };
+          }
           const finishedAt = Date.now();
           emit.turnEnded(turn.id, {
             interrupted,
@@ -2219,8 +2418,11 @@ function createAcpKernel(opts) {
             finishedAt
           });
         } finally {
-          if (activeTurnId === turn.id)
+          if (activeTurnId === turn.id) {
             activeTurnId = null;
+            turnCostDeltaUsd = 0;
+            turnUpdateUsage = null;
+          }
         }
       },
       async cancel() {
@@ -2264,6 +2466,14 @@ function createAcpKernel(opts) {
         }
         await applySettingToServer(client, acpSessionId, normalizedKind, id);
       },
+      mcp(params) {
+        if (params.action === "refresh") {
+          const servers = lastMcpServers !== null ? lastMcpServers : buildMcpServersStatus("pending");
+          emit.state({ mcpServers: servers });
+          return { servers };
+        }
+        return { ok: false };
+      },
       async dispose() {
         disposed = true;
         await stopClient();
@@ -2278,14 +2488,14 @@ function createAcpKernel(opts) {
   };
 }
 export {
-  ACP_CLOSED_CODE,
-  ACP_INTERNAL_ERROR,
-  ACP_INVALID_PARAMS,
-  ACP_METHOD_NOT_FOUND,
-  ACP_TIMEOUT_CODE,
-  AcpClient,
-  AcpError,
-  createAcpKernel,
+  formatForeignBriefReminder2 as formatForeignBriefReminder,
   formatAcpMcpServers,
-  formatForeignBriefReminder
+  createAcpKernel,
+  AcpError,
+  AcpClient,
+  ACP_TIMEOUT_CODE,
+  ACP_METHOD_NOT_FOUND,
+  ACP_INVALID_PARAMS,
+  ACP_INTERNAL_ERROR,
+  ACP_CLOSED_CODE
 };

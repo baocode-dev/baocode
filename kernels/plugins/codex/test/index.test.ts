@@ -47,7 +47,16 @@ function makeHost(overrides: Partial<KernelHostContext> = {}): KernelHostContext
   };
 }
 
-function writeFakeCodex(dir: string, logFile: string, options?: { failModelList?: boolean }): string {
+function writeFakeCodex(
+  dir: string,
+  logFile: string,
+  options?: {
+    failModelList?: boolean;
+    failResume?: boolean;
+    rejectInstructions?: boolean;
+    autoCompleteTurns?: boolean;
+  },
+): string {
   const scriptPath = join(dir, "fake-codex");
   const bunPath = process.execPath;
   const code = `#!${bunPath}
@@ -56,13 +65,20 @@ import { appendFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const logFile = ${JSON.stringify(logFile)};
 const failModelList = ${JSON.stringify(Boolean(options?.failModelList))};
+const failResume = ${JSON.stringify(Boolean(options?.failResume))};
+const rejectInstructions = ${JSON.stringify(Boolean(options?.rejectInstructions))};
+const autoCompleteTurns = ${JSON.stringify(Boolean(options?.autoCompleteTurns))};
 
 if (args.includes("--version")) {
   console.log("codex-cli 0.145.0-mock");
   process.exit(0);
 }
 
-appendFileSync(logFile, JSON.stringify({ argv: args }) + "\\n");
+const mcpEnv: Record<string, string> = {};
+for (const [k, v] of Object.entries(process.env)) {
+  if (k.startsWith("BAOCODE_MCP_") && typeof v === "string") mcpEnv[k] = v;
+}
+appendFileSync(logFile, JSON.stringify({ argv: args, mcpEnv }) + "\\n");
 
 function send(msg: unknown) {
   process.stdout.write(JSON.stringify(msg) + "\\n");
@@ -204,10 +220,25 @@ while (true) {
         }
         break;
       case "thread/start":
-        send({ id: msg.id, result: { thread: { id: "thr-1" } } });
+        if (
+          rejectInstructions &&
+          (msg.params?.developerInstructions !== undefined ||
+            msg.params?.baseInstructions !== undefined)
+        ) {
+          send({
+            id: msg.id,
+            error: { code: -32602, message: "Invalid params: unknown field developerInstructions" },
+          });
+        } else {
+          send({ id: msg.id, result: { thread: { id: "thr-1" } } });
+        }
         break;
       case "thread/resume":
-        send({ id: msg.id, result: { thread: { id: msg.params.threadId } } });
+        if (failResume) {
+          send({ id: msg.id, error: { code: -32004, message: "thread not found" } });
+        } else {
+          send({ id: msg.id, result: { thread: { id: msg.params.threadId } } });
+        }
         break;
       case "thread/list":
         send({
@@ -233,6 +264,11 @@ while (true) {
         send({ id: msg.id, result: { turn: { id: turnId } } });
         send({ method: "turn/started", params: { threadId: msg.params.threadId, turn: { id: turnId } } });
         if (text === "hang") {
+          break;
+        }
+        if (autoCompleteTurns) {
+          send({ method: "item/completed", params: { item: { id: "msg-" + activeTurnId, type: "agentMessage", text: "ok" } } });
+          send({ method: "turn/completed", params: { threadId: msg.params.threadId, turn: { id: turnId, status: "completed" } } });
           break;
         }
         send({ method: "item/started", params: { item: { id: "r-1", type: "reasoning" } } });
@@ -463,5 +499,471 @@ describe("@baocode/kernel-codex", () => {
     expect(logged.some((m) => m.method === "thread/resume" && m.params.threadId === "thr-a")).toBe(
       true,
     );
+  });
+
+  test("injects ctx.brief on new thread, respects ownPrompt, skips resume, and falls back when resume or instructions fail", async () => {
+    const sampleBrief = {
+      systemPrompt: "Follow workspace rules.",
+      appendedSystemPrompt: "Appended guidance.",
+      instructions: "Keep patches small.",
+      autoMemoryDir: "/tmp/baocode-mem",
+      files: [{ path: "/repo/CLAUDE.md", type: "project", text: "Always write tests." }],
+      skills: [{ name: "deploy", description: "Deploy app", text: "", path: "/skills/deploy/SKILL.md" }],
+      skillsDirectory: "/skills",
+    };
+
+    const runCase = async (opts: {
+      name: string;
+      brief?: typeof sampleBrief & { ownPrompt?: boolean };
+      resume?: { id: string; title: string; updatedAt: number; cwd: string };
+      failResume?: boolean;
+      rejectInstructions?: boolean;
+      turns: string[];
+    }) => {
+      const dir = makeTempDir();
+      const logFile = join(dir, `${opts.name}.jsonl`);
+      const fake = writeFakeCodex(dir, logFile, {
+        failModelList: true,
+        autoCompleteTurns: true,
+        failResume: opts.failResume,
+        rejectInstructions: opts.rejectInstructions,
+      });
+      const emit = createSessionEmitter(() => {}, () => {});
+      const session = await plugin.createSession({
+        instanceId: `inst-${opts.name}`,
+        cwd: dir,
+        settings: {},
+        resume: opts.resume,
+        brief: opts.brief,
+        mcpServers: [],
+        sdkServers: [],
+        host: makeHost({ config: { binaryPath: fake } }),
+        emit,
+        async beforeEdit() {},
+        async afterEdit() {},
+      } as never);
+      for (let i = 0; i < opts.turns.length; i++) {
+        await session.send({ id: `t-${i + 1}`, text: opts.turns[i] }, emit);
+      }
+      await session.dispose!();
+      return readFileSync(logFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l));
+    };
+
+    // 1. New thread: native developerInstructions, not duplicated in turn/start input.
+    const newLog = await runCase({ name: "new", brief: sampleBrief, turns: ["first", "second"] });
+    const newStart = newLog.find((m) => m.method === "thread/start");
+    expect(newStart.params.developerInstructions).toContain("Follow workspace rules.");
+    expect(newStart.params.developerInstructions).toContain("Always write tests.");
+    expect(newStart.params.developerInstructions).toContain("/skills");
+    expect(newStart.params.developerInstructions).toContain("/tmp/baocode-mem");
+    expect(newStart.params.baseInstructions).toBeUndefined();
+    const newTurns = newLog.filter((m) => m.method === "turn/start");
+    expect(newTurns[0].params.input).toEqual([{ type: "text", text: "first", text_elements: [] }]);
+    expect(newTurns[1].params.input).toEqual([{ type: "text", text: "second", text_elements: [] }]);
+
+    // 2. ownPrompt: uses baseInstructions with only systemPrompt/instructions.
+    const ownLog = await runCase({
+      name: "own",
+      brief: { ...sampleBrief, ownPrompt: true },
+      turns: ["summarize"],
+    });
+    const ownStart = ownLog.find((m) => m.method === "thread/start");
+    expect(ownStart.params.baseInstructions).toContain("Follow workspace rules.");
+    expect(ownStart.params.baseInstructions).toContain("Keep patches small.");
+    expect(ownStart.params.baseInstructions).not.toContain("Always write tests.");
+    expect(ownStart.params.baseInstructions).not.toContain("Appended guidance.");
+    expect(ownStart.params.baseInstructions).not.toContain("/skills");
+    expect(ownStart.params.developerInstructions).toBeUndefined();
+
+    // 3. Resumed thread: no instructions sent and no <system-reminder>.
+    const resumeLog = await runCase({
+      name: "resume",
+      brief: sampleBrief,
+      resume: { id: "thr-old", title: "Old", updatedAt: 0, cwd: "/repo" },
+      turns: ["continue"],
+    });
+    const resumeCall = resumeLog.find((m) => m.method === "thread/resume");
+    expect(resumeCall.params.threadId).toBe("thr-old");
+    expect(resumeCall.params.developerInstructions).toBeUndefined();
+    expect(resumeCall.params.baseInstructions).toBeUndefined();
+    expect(resumeLog.some((m) => m.method === "thread/start")).toBe(false);
+    const resumeTurn = resumeLog.find((m) => m.method === "turn/start");
+    expect(resumeTurn.params.input).toEqual([{ type: "text", text: "continue", text_elements: [] }]);
+
+    // 4. Failed thread/resume falls back to thread/start WITH developerInstructions.
+    const fallbackResumeLog = await runCase({
+      name: "resume-fail",
+      brief: sampleBrief,
+      resume: { id: "thr-missing", title: "Missing", updatedAt: 0, cwd: "/repo" },
+      failResume: true,
+      turns: ["hi"],
+    });
+    const fallbackStart = fallbackResumeLog.find((m) => m.method === "thread/start");
+    expect(fallbackStart.params.developerInstructions).toContain("Always write tests.");
+
+    // 5. Rejected developerInstructions falls back to first-turn <system-reminder>, keeping slash command first and deduping on turn 2.
+    const rejectLog = await runCase({
+      name: "reject-instr",
+      brief: sampleBrief,
+      rejectInstructions: true,
+      turns: ["/review please", "follow up"],
+    });
+    const starts = rejectLog.filter((m) => m.method === "thread/start");
+    expect(starts.length).toBe(2);
+    expect(starts[0].params.developerInstructions).toBeDefined();
+    expect(starts[1].params.developerInstructions).toBeUndefined();
+    const rejectTurns = rejectLog.filter((m) => m.method === "turn/start");
+    expect(rejectTurns[0].params.input[0].text).toBe("/review please");
+    expect(rejectTurns[0].params.input[1].text).toContain("<system-reminder>");
+    expect(rejectTurns[0].params.input[1].text).toContain("Always write tests.");
+    expect(rejectTurns[1].params.input).toEqual([{ type: "text", text: "follow up", text_elements: [] }]);
+  });
+
+  test("forwards ctx.mcpServers and remote sdkServers via -c without leaking tokens in argv, and cleans up on dispose", async () => {
+    const dir = makeTempDir();
+    const logFile = join(dir, "mcp.jsonl");
+    const fake = writeFakeCodex(dir, logFile, { failModelList: true, autoCompleteTurns: true });
+    const receivedMcp: Array<{ server: string; message: Record<string, unknown>; instanceId?: string }> = [];
+    const seenStubAuth: string[] = [];
+
+    const stubToken = "stub_bearer_secret_9876543210";
+    const stubServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname !== `/mcp/${stubToken}/plugin%3Abdop%3Adb`) {
+          return new Response(null, { status: 404 });
+        }
+        const auth = req.headers.get("authorization") ?? "";
+        seenStubAuth.push(auth);
+        if (auth !== `Bearer ${stubToken}`) return new Response(null, { status: 401 });
+        const body = (await req.json()) as { id?: unknown };
+        return Response.json({
+          jsonrpc: "2.0",
+          id: body.id ?? 1,
+          result: { ok: true, tenant: req.headers.get("x-tenant") },
+        });
+      },
+    });
+
+    try {
+      const host = makeHost({
+        config: { binaryPath: fake, extraArgs: "-c model_reasoning_summary=auto" },
+        async mcpCall(server: string, message: Record<string, unknown>, instanceId?: string) {
+          receivedMcp.push({ server, message, instanceId });
+          return {
+            jsonrpc: "2.0",
+            id: message.id,
+            result: { tools: [{ name: "ping" }] },
+          };
+        },
+      } as Partial<KernelHostContext>);
+
+      const emit = createSessionEmitter(() => {}, () => {});
+      const session = await plugin.createSession({
+        instanceId: "inst-mcp",
+        cwd: dir,
+        settings: {},
+        mcpServers: [
+          {
+            name: "plugin:bdop:db",
+            type: "http",
+            url: `http://127.0.0.1:${stubServer.port}/mcp/${stubToken}/plugin%3Abdop%3Adb`,
+            headers: {
+              Authorization: `Bearer ${stubToken}`,
+              "X-Tenant": "acme-secret-tenant",
+            },
+          },
+          {
+            name: "plugin_bdop_db",
+            type: "http",
+            url: "http://127.0.0.1:44444/mcp",
+            headers: { Authorization: "Bearer plain_url_token_123456" },
+          },
+        ],
+        sdkServers: ["baocode"],
+        host,
+        emit,
+        async beforeEdit() {},
+        async afterEdit() {},
+      } as never);
+
+      await session.prepare!(emit);
+      const firstEntry = JSON.parse(readFileSync(logFile, "utf8").trim().split("\n")[0]);
+      const argv: string[] = firstEntry.argv;
+      const mcpEnv: Record<string, string> = firstEntry.mcpEnv;
+
+      // All `-c` flags come after `app-server --stdio` and before user `extraArgs`.
+      expect(argv.slice(0, 2)).toEqual(["app-server", "--stdio"]);
+      expect(argv.slice(-2)).toEqual(["-c", "model_reasoning_summary=auto"]);
+
+      const argvJoined = argv.join(" ");
+      // No bearer token or custom header secret leaked in argv (even though URL embedded stubToken and sdkServer embedded its token!).
+      expect(argvJoined).not.toContain(stubToken);
+      expect(argvJoined).not.toContain("plain_url_token_123456");
+      expect(argvJoined).not.toContain("acme-secret-tenant");
+      for (const secretVal of Object.values(mcpEnv)) {
+        expect(argvJoined).not.toContain(secretVal);
+      }
+
+      const overrides: Record<string, string> = {};
+      for (let i = 0; i < argv.length - 1; i++) {
+        if (argv[i] === "-c" && argv[i + 1].startsWith("mcp_servers.")) {
+          const eq = argv[i + 1].indexOf("=");
+          overrides[argv[i + 1].slice("mcp_servers.".length, eq)] = argv[i + 1].slice(eq + 1);
+        }
+      }
+
+      // Exact valid name `plugin_bdop_db` kept; colliding `plugin:bdop:db` sanitized to `plugin_bdop_db_2`.
+      expect(Object.keys(overrides).sort()).toEqual(["baocode", "plugin_bdop_db", "plugin_bdop_db_2"]);
+      expect(overrides.plugin_bdop_db).toContain('url = "http://127.0.0.1:44444/mcp"');
+
+      const extractField = (table: string, field: string) => {
+        const m = new RegExp(`${field}\\s*=\\s*"([^"]+)"`).exec(table);
+        return m?.[1];
+      };
+
+      // Relayed `plugin:bdop:db` uses the sanitized key in its path (no `%3A`), rejects
+      // missing auth, and forwards valid auth + headers to stubServer.
+      const pluginUrl = extractField(overrides.plugin_bdop_db_2, "url")!;
+      expect(new URL(pluginUrl).pathname).toBe("/mcp/0/plugin_bdop_db_2");
+      const pluginEnvVar = extractField(overrides.plugin_bdop_db_2, "bearer_token_env_var")!;
+      expect(mcpEnv[pluginEnvVar]).toBe(stubToken);
+      expect((await fetch(pluginUrl, { method: "POST", body: "{}" })).status).toBe(404);
+      const pluginRes = await fetch(pluginUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${mcpEnv[pluginEnvVar]}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/list" }),
+      });
+      expect(pluginRes.status).toBe(200);
+      expect(await pluginRes.json()).toEqual({
+        jsonrpc: "2.0",
+        id: 7,
+        result: { ok: true, tenant: "acme-secret-tenant" },
+      });
+      expect(seenStubAuth).toEqual([`Bearer ${stubToken}`]);
+
+      // Remote `sdkServers: ["baocode"]` bridges through host.mcpCall via the token-free relay.
+      const baoUrl = extractField(overrides.baocode, "url")!;
+      const baoEnvVar = extractField(overrides.baocode, "bearer_token_env_var")!;
+      expect(mcpEnv[baoEnvVar]).toBeTruthy();
+      expect(baoUrl).not.toContain(mcpEnv[baoEnvVar]);
+      const baoRes = await fetch(baoUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${mcpEnv[baoEnvVar]}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/list", params: {} }),
+      });
+      expect(baoRes.status).toBe(200);
+      expect(await baoRes.json()).toEqual({
+        jsonrpc: "2.0",
+        id: 9,
+        result: { tools: [{ name: "ping" }] },
+      });
+      expect(receivedMcp).toEqual([
+        {
+          server: "baocode",
+          message: { jsonrpc: "2.0", id: 9, method: "tools/list", params: {} },
+          instanceId: "inst-mcp",
+        },
+      ]);
+
+      // When upstream is down, the relay returns 502 without leaking stubToken / targetUrl.
+      const stubPort = stubServer.port;
+      stubServer.stop(true);
+      const downRes = await fetch(pluginUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${mcpEnv[pluginEnvVar]}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 10, method: "tools/list" }),
+      });
+      expect(downRes.status).toBe(502);
+      const downBody = await downRes.text();
+      expect(downBody).toContain("upstream request failed");
+      expect(downBody).not.toContain(stubToken);
+      expect(downBody).not.toContain(`127.0.0.1:${stubPort}`);
+
+      // Dispose shuts down both the relay and the local SDK loopback endpoint.
+      await session.dispose!();
+      await expect(fetch(baoUrl, { method: "POST", body: "{}" })).rejects.toThrow();
+      await expect(fetch(pluginUrl, { method: "POST", body: "{}" })).rejects.toThrow();
+    } finally {
+      stubServer.stop(true);
+    }
+  });
+
+  test("emits per-turn normalized TurnUsage deltas (including resumed baseline fallback and duplicate suppression)", async () => {
+    const dir = makeTempDir();
+    const fake = join(dir, "fake-codex-usage");
+    writeFileSync(
+      fake,
+      `#!${process.execPath}
+const send = (m: unknown) => process.stdout.write(JSON.stringify(m) + "\\n");
+const reader = Bun.stdin.stream().getReader();
+const dec = new TextDecoder();
+let buf = "";
+let turnIdx = 0;
+while (true) {
+  const { value, done } = await reader.read();
+  if (done) break;
+  buf += dec.decode(value, { stream: true });
+  let nl;
+  while ((nl = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === "initialize") send({ id: msg.id, result: {} });
+    else if (msg.method === "model/list") send({ id: msg.id, result: { data: [] } });
+    else if (msg.method === "thread/resume") send({ id: msg.id, result: { thread: { id: msg.params.threadId } } });
+    else if (msg.method === "turn/start") {
+      const n = ++turnIdx;
+      const tid = "srv-" + n;
+      send({ id: msg.id, result: { turn: { id: tid } } });
+      if (n === 1) {
+        // Resumed thread without prior baseline: total includes pre-resume 10000 input; duplicate notification emitted.
+        const payload = {
+          threadId: msg.params.threadId,
+          turnId: tid,
+          tokenUsage: {
+            modelContextWindow: 200000,
+            last: { inputTokens: 500, cachedInputTokens: 200, outputTokens: 80, reasoningOutputTokens: 30, totalTokens: 580 },
+            total: { inputTokens: 10500, cachedInputTokens: 4200, outputTokens: 2080, reasoningOutputTokens: 530, totalTokens: 12580 },
+          },
+        };
+        send({ method: "thread/tokenUsage/updated", params: payload });
+        send({ method: "thread/tokenUsage/updated", params: payload });
+      } else if (n === 2) {
+        // Second turn: baseline is now 10500; two steps accumulate via total delta even if step 1 last wasn't delivered.
+        send({
+          method: "thread/tokenUsage/updated",
+          params: {
+            threadId: msg.params.threadId,
+            turnId: tid,
+            tokenUsage: {
+              modelContextWindow: 200000,
+              last: { inputTokens: 400, cachedInputTokens: 100, outputTokens: 50, reasoningOutputTokens: 10, totalTokens: 450 },
+              total: { inputTokens: 11200, cachedInputTokens: 4500, outputTokens: 2200, reasoningOutputTokens: 560, totalTokens: 13400 },
+            },
+          },
+        });
+      }
+      send({ method: "turn/completed", params: { threadId: msg.params.threadId, turn: { id: tid, status: "completed" } } });
+    }
+  }
+}
+`,
+      "utf8",
+    );
+    chmodSync(fake, 0o755);
+
+    const events: KernelEvent[] = [];
+    const emit = createSessionEmitter((e) => events.push(e), () => {});
+    const session = await plugin.createSession({
+      instanceId: "inst-usage",
+      cwd: dir,
+      resume: { id: "thr-resumed", title: "Resumed", updatedAt: 0, cwd: dir },
+      settings: { model: "gpt-5.5-codex" },
+      mcpServers: [],
+      sdkServers: [],
+      host: makeHost({ config: { binaryPath: fake } }),
+      emit,
+      async beforeEdit() {},
+      async afterEdit() {},
+    } as never);
+
+    await session.send({ id: "u-1", text: "one" }, emit);
+    await session.send({ id: "u-2", text: "two" }, emit);
+    await session.dispose!();
+
+    const end1 = events.find((e) => e.type === "turnEnded" && e.turnId === "u-1");
+    expect(end1 && end1.type === "turnEnded" && end1.usage).toEqual({
+      inputTokens: 300,
+      outputTokens: 80,
+      cacheReadTokens: 200,
+      reasoningTokens: 30,
+      model: "gpt-5.5-codex",
+    });
+
+    const end2 = events.find((e) => e.type === "turnEnded" && e.turnId === "u-2");
+    expect(end2 && end2.type === "turnEnded" && end2.usage).toEqual({
+      inputTokens: 400,
+      outputTokens: 120,
+      cacheReadTokens: 300,
+      reasoningTokens: 30,
+      model: "gpt-5.5-codex",
+    });
+  });
+
+  test("dispose cancels pending initialize promptly and closes child and MCP endpoint", async () => {
+    const dir = makeTempDir();
+    const readyFile = join(dir, "init-seen");
+    const fake = join(dir, "fake-codex-slow-init");
+    writeFileSync(
+      fake,
+      `#!${process.execPath}
+import { writeFileSync } from "node:fs";
+const reader = Bun.stdin.stream().getReader();
+const dec = new TextDecoder();
+let buf = "";
+while (true) {
+  const { value, done } = await reader.read();
+  if (done) break;
+  buf += dec.decode(value, { stream: true });
+  if (buf.includes("initialize")) {
+    writeFileSync(${JSON.stringify(readyFile)}, JSON.stringify(process.argv.slice(2)));
+    await new Promise(() => {});
+  }
+}
+`,
+      "utf8",
+    );
+    chmodSync(fake, 0o755);
+
+    const emit = createSessionEmitter(() => {}, () => {});
+    const session = await plugin.createSession({
+      instanceId: "inst-slow-init",
+      cwd: dir,
+      settings: {},
+      mcpServers: [],
+      sdkServers: ["baocode"],
+      host: makeHost({
+        config: { binaryPath: fake },
+        async mcpCall() {
+          return { jsonrpc: "2.0", id: 1, result: {} };
+        },
+      } as Partial<KernelHostContext>),
+      emit,
+      async beforeEdit() {},
+      async afterEdit() {},
+    } as never);
+
+    const started = Date.now();
+    const preparePromise = session.prepare!(emit);
+    while (!existsSync(readyFile) && Date.now() - started < 3000) {
+      await Bun.sleep(10);
+    }
+    expect(existsSync(readyFile)).toBe(true);
+
+    const argv = JSON.parse(readFileSync(readyFile, "utf8")) as string[];
+    const cfg = argv.find((a) => a.startsWith("mcp_servers.baocode="))!;
+    const relayUrl = /url\s*=\s*"([^"]+)"/.exec(cfg)![1];
+
+    const disposeStart = Date.now();
+    await session.dispose!();
+    await preparePromise;
+    expect(Date.now() - disposeStart).toBeLessThan(3000);
+    await expect(fetch(relayUrl, { method: "POST", body: "{}" })).rejects.toThrow();
   });
 });

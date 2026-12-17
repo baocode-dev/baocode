@@ -1012,6 +1012,10 @@ void main() {
         legacyKernelIds: const ['antigravity-acp'],
         handoffDir: p.join(temp.path, 'handoff'),
         store: resumed,
+        environment: {
+          'HOME': temp.path,
+          'CLAUDE_CONFIG_DIR': p.join(temp.path, '.claude'),
+        },
         brief: const ForeignBrief(
           text: 'Brief body',
           files: [(path: '/CLAUDE.md', type: 'project', text: 'Be brief')],
@@ -1218,6 +1222,10 @@ void main() {
         label: 'AgyCtl',
         protocolMode: 'claude-stream',
         store: store,
+        environment: {
+          'HOME': temp.path,
+          'CLAUDE_CONFIG_DIR': p.join(temp.path, '.claude'),
+        },
         brief: const ForeignBrief(),
         createKernel: (ctx) => PluginKernel(
           descriptor: KernelDescriptor(
@@ -1622,6 +1630,10 @@ void main() {
         pluginId: 'evt',
         label: 'Evt',
         store: store,
+        environment: {
+          'HOME': temp.path,
+          'CLAUDE_CONFIG_DIR': p.join(temp.path, '.claude'),
+        },
         brief: const ForeignBrief(),
         createKernel: (ctx) => PluginKernel(
           descriptor: KernelDescriptor(

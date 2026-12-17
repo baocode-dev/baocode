@@ -8,7 +8,7 @@ Each kernel plugin is a standalone standard npm package. Bun executes TypeScript
 
 | Path | Package | Role |
 | --- | --- | --- |
-| `sdk/` | `@baocode/kernel-sdk` | Types, `defineKernel`, `createSessionEmitter`, and CLI/diff helpers. |
+| `sdk/` | `@baocode/kernel-sdk` | Types, `defineKernel`, `createSessionEmitter`, `ForeignBrief` formatters, MCP loopback bridge helpers, and CLI/diff utilities. |
 | `acp/` | `@baocode/kernel-acp` | Stdio JSON-RPC 2.0 `AcpClient` and `createAcpKernel` bridge. |
 | `host/` | `@baocode/kernel-host` | Bun stdio JSON-RPC 2.0 runner (`src/runner.ts`) launched by BaoCode. |
 | `plugins/<id>/` | `@baocode/kernel-<id>` | Official agent kernel plugins. |
@@ -143,9 +143,9 @@ export default createAcpKernel({
 `createAcpKernel` handles:
 - Lifecycle (`initialize`, optional `authenticate`, `session/new`, `session/load`, `session/list`, `session/prompt`, `session/cancel`, `session/set_mode`, `session/set_model`, `session/set_config_option`).
 - `session/update` translation (`agent_message_chunk`, `agent_thought_chunk`, `user_message_chunk`, `tool_call`, `tool_call_update`, `plan`, `available_commands_update`, `current_mode_update`, `config_option_update`, `session_info_update`, `usage_update`).
-- Server-initiated requests (`session/request_permission`, workspace-confined `fs/read_text_file` and `fs/write_text_file` with `beforeEdit`/`afterEdit` hooks, and `terminal/*` backed by `Bun.spawn`).
+- Server-initiated requests (`session/request_permission`, `fs/read_text_file` confined to the workspace root plus canonicalized read-only paths from `ctx.brief` and `ctx.handoffDir`, workspace-confined `fs/write_text_file` with `beforeEdit`/`afterEdit` hooks, and workspace-confined `terminal/*` backed by `Bun.spawn`).
 - `checkHealth` executable lookup, `--version` probing, and optional `checkAuth`.
-- **Wire Protocol v2 pass-through**: forwards host `ctx.mcpServers` (encoded via `formatAcpMcpServers` as `{ type, name, url, headers: [{ name, value }] }`) in `session/new` and `session/load`, retrying once with `[]` and remembering per `AcpClient` when an agent rejects MCP servers (`skipMcpServers: true` opts out). On the first prompt of a new ACP session, injects a concise `<system-reminder>` built with `formatForeignBriefReminder(ctx.brief)` containing user instructions, `CLAUDE.md`/rule files, and skill summaries/paths — deduplicated per ACP session and skipped when resuming via `session/load` (`skipBriefInjection: true` opts out).
+- **Wire Protocol v2 pass-through**: resolves `ctx.mcpServers` plus loopback HTTP bridges for any `ctx.sdkServers` not already served by the host via `resolveSessionMcpServers` from `@baocode/kernel-sdk` (encoded via `formatAcpMcpServers` as `{ type, name, url, headers: [{ name, value }] }`), forwards them in `session/new` and `session/load`, retries once with `[]` and remembers per `AcpClient` when an agent rejects MCP servers (`skipMcpServers: true` opts out), reports server status via `mcpServers` state patches / `session/mcp` `refresh`, and closes local endpoints on `release` / `dispose` / exit. On the first prompt of a new ACP session, injects a concise `<system-reminder>` built with `formatForeignBriefReminder(ctx.brief)` (from `@baocode/kernel-sdk`, also re-exported by `@baocode/kernel-acp`) containing user instructions, `CLAUDE.md`/rule files, auto-memory guidance, and skill summaries/paths — respecting `ownPrompt`, deduplicated per ACP session, and skipped when resuming via `session/load` (`skipBriefInjection: true` opts out).
 
 ## Wire Protocol v2 Summary
 

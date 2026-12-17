@@ -322,5 +322,148 @@ void main() {
         expect(patch.fallbackModel, isNull);
       },
     );
+
+    test(
+      'decodes extended TurnUsage, ContextUsage, and UsageStats fields and aliases',
+      () {
+        final camel =
+            PluginEventCodec.decodeEvent({
+                  'type': 'turnEnded',
+                  'turnId': 't1',
+                  'workedMs': 450,
+                  'usage': {
+                    'inputTokens': 100,
+                    'outputTokens': 50,
+                    'cacheReadTokens': 400,
+                    'cacheCreationTokens': 25,
+                    'reasoningTokens': 30,
+                    'tokensPerSecond': 42.5,
+                    'costUsd': 0.0125,
+                    'model': '  gpt-5.4  ',
+                  },
+                }, 1)!
+                as TurnEnded;
+        final u1 = camel.usage!;
+        expect(u1.inputTokens, 100);
+        expect(u1.outputTokens, 50);
+        expect(u1.cacheReadTokens, 400);
+        expect(u1.cacheCreationTokens, 25);
+        expect(u1.reasoningTokens, 30);
+        expect(u1.totalTokens, 575);
+        expect(u1.tokensPerSecond, 42.5);
+        expect(u1.costUsd, 0.0125);
+        expect(u1.model, 'gpt-5.4');
+
+        // ACP / snake_case aliases and structured USD cost object.
+        final acp =
+            PluginEventCodec.decodeEvent({
+                  'type': 'turnEnded',
+                  'turnId': 't2',
+                  'usage': {
+                    'input_tokens': 10,
+                    'output_tokens': 20,
+                    'cachedReadTokens': 30,
+                    'cachedWriteTokens': 5,
+                    'thoughtTokens': 12,
+                    'total_tokens': 65,
+                    'tokens_per_second': 15,
+                    'cost': {'amount': 0.005, 'currency': 'usd'},
+                  },
+                }, 2)!
+                as TurnEnded;
+        final u2 = acp.usage!;
+        expect(u2.inputTokens, 10);
+        expect(u2.outputTokens, 20);
+        expect(u2.cacheReadTokens, 30);
+        expect(u2.cacheCreationTokens, 5);
+        expect(u2.reasoningTokens, 12);
+        expect(u2.totalTokens, 65);
+        expect(u2.tokensPerSecond, 15.0);
+        expect(u2.costUsd, 0.005);
+
+        // Anthropic / Pi / Codex aliases and cost.total fallback.
+        final alt =
+            PluginEventCodec.decodeEvent({
+                  'type': 'turnEnded',
+                  'turnId': 't3',
+                  'usage': {
+                    'in': 7,
+                    'out': 3,
+                    'cache_read_input_tokens': 11,
+                    'cache_creation_input_tokens': 2,
+                    'reasoningOutputTokens': 1,
+                    'cost': {'total': 0.02},
+                    'model': '   ',
+                  },
+                }, 3)!
+                as TurnEnded;
+        expect(alt.usage!.inputTokens, 7);
+        expect(alt.usage!.outputTokens, 3);
+        expect(alt.usage!.cacheReadTokens, 11);
+        expect(alt.usage!.cacheCreationTokens, 2);
+        expect(alt.usage!.reasoningTokens, 1);
+        expect(alt.usage!.costUsd, 0.02);
+        expect(alt.usage!.model, isNull);
+
+        // Non-USD currency and negative/non-finite values are dropped safely.
+        final nonUsd =
+            PluginEventCodec.decodeEvent({
+                  'type': 'turnEnded',
+                  'turnId': 't4',
+                  'usage': {
+                    'inputTokens': -5,
+                    'outputTokens': 10,
+                    'cost': {'amount': 1.5, 'currency': 'EUR'},
+                    'tokensPerSecond': double.nan,
+                  },
+                }, 4)!
+                as TurnEnded;
+        expect(nonUsd.usage!.inputTokens, isNull);
+        expect(nonUsd.usage!.outputTokens, 10);
+        expect(nonUsd.usage!.costUsd, isNull);
+        expect(nonUsd.usage!.tokensPerSecond, isNull);
+
+        // Explicit totalTokens without breakdown.
+        final totalOnly =
+            PluginEventCodec.decodeEvent({
+                  'type': 'turnEnded',
+                  'turnId': 't5',
+                  'usage': {'totalTokens': 999},
+                }, 5)!
+                as TurnEnded;
+        expect(totalOnly.usage!.totalTokens, 999);
+
+        // ContextUsage window aliases (ACP `size`, `contextWindow`).
+        final ctxSize = PluginEventCodec.decodeContextUsage({
+          'size': 128000,
+          'used': 4200,
+        })!;
+        expect(ctxSize.window, 128000);
+        expect(ctxSize.used, 4200);
+        final ctxWin = PluginEventCodec.decodeContextUsage({
+          'contextWindow': 200000,
+          'used': 1000,
+        })!;
+        expect(ctxWin.window, 200000);
+
+        // UsageStats cost_usd / structured cost aliases.
+        expect(
+          PluginEventCodec.decodeUsageStats({'cost_usd': 0.15})!.costUsd,
+          0.15,
+        );
+        expect(
+          PluginEventCodec.decodeUsageStats({
+            'cost': {'amount': 0.3, 'currency': 'USD'},
+          })!.costUsd,
+          0.3,
+        );
+        expect(
+          PluginEventCodec.decodeUsageStats({
+            'cost': {'amount': 2.0, 'currency': 'CNY'},
+          })!.costUsd,
+          isNull,
+        );
+      },
+    );
   });
 }

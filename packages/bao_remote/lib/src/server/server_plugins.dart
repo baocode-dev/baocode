@@ -4,9 +4,12 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
 
+import 'package:bao_agent/bao_agent.dart' show ForeignBrief, McpBridge;
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:path/path.dart' as p;
 
+import '../acp/mcp_endpoint.dart';
+import '../acp/mcp_http_server.dart';
 import '../claude/claude_environment.dart';
 import '../lsp/install/archive.dart' show makeExecutable, unpackDownload;
 import '../lsp/install/install_io.dart'
@@ -41,7 +44,8 @@ class ServerPlugins {
     this.shutdownGrace = const Duration(seconds: 2),
     this.installDepsTimeout = const Duration(minutes: 5),
     this.staleUploadAge = const Duration(hours: 1),
-  }) : platform = platform ?? machinePlatform(),
+  }) : _peer = peer,
+       platform = platform ?? machinePlatform(),
        _baseEnvironment = baseEnvironment ?? ClaudeEnvironment.of,
        _releaseBaseUrl = releaseBaseUrl.endsWith('/')
            ? releaseBaseUrl.substring(0, releaseBaseUrl.length - 1)
@@ -66,6 +70,15 @@ class ServerPlugins {
         _write(paramsOf(params));
     handlers[RemoteProtocol.pluginClose] = (params, _) =>
         _close(paramsOf(params));
+    handlers[RemoteProtocol.pluginBrief] = (params, _) =>
+        _brief(paramsOf(params));
+    handlers[RemoteProtocol.pluginMcpOpen] = (params, _) =>
+        _mcpOpen(paramsOf(params));
+    handlers[RemoteProtocol.pluginMcpUpdateSwitches] = (params, _) =>
+        _mcpUpdateSwitches(paramsOf(params));
+    handlers[RemoteProtocol.pluginMcpClose] = (params, _) =>
+        _mcpClose(paramsOf(params));
+    unawaited(peer.done.then((_) => _closeAllMcpSessions()));
   }
 
   /// Default pinned Bun release version for managed remote execution.
@@ -105,6 +118,7 @@ class ServerPlugins {
   static final _sha512Pattern = RegExp(r'^[A-Fa-f0-9]{128}$');
   static final _shaLinePattern = RegExp(r'^([A-Fa-f0-9]{64})\s+\*?(.+)$');
 
+  final RpcPeer _peer;
   final ServerStreams _streams;
   final String dataDir;
   final RemotePlatform platform;
@@ -123,6 +137,7 @@ class ServerPlugins {
 
   final Map<String, _PendingUpload> _uploads = {};
   final Map<int, _LivePluginProcess> _live = {};
+  final Map<String, _RemoteMcpSession> _mcpSessions = {};
   final Set<HttpClient> _activeHttpClients = {};
   final math.Random _random = math.Random.secure();
   Future<Map<String, Object?>>? _ensuringRuntime;
@@ -805,6 +820,244 @@ class ServerPlugins {
     return const {};
   }
 
+  Future<Map<String, Object?>> _brief(Map<String, Object?> args) async {
+    _checkNotDisposed();
+    if (args['ownPrompt'] == true) {
+      return const {'files': <Object?>[], 'skills': <Object?>[]};
+    }
+    final rawCwd = _validatePathArg(args['cwd'], 'cwd')!;
+    final rawAdditional = _stringListOf(args['additional'], field: 'additional');
+    final readAdditional = args['readAdditional'] == true;
+    final flagSettings = _mapOf(args['flagSettings'], 'flagSettings');
+    final rawSkillsDir = _validatePathArg(
+      args['skillsDirectory'],
+      'skillsDirectory',
+      allowNull: true,
+    );
+
+    final base = await _safeBaseEnvironment();
+    final env = {...base, ...ClaudeEnvironment.stateDirectory(base)};
+    final home = AppPaths.home(env);
+    final cwd = _expandHome(rawCwd, home);
+    final additional = [
+      for (final dir in rawAdditional) _expandHome(dir, home),
+    ];
+    final skillsDir = rawSkillsDir == null
+        ? null
+        : _expandHome(rawSkillsDir, home);
+
+    return Isolate.run(() {
+      try {
+        final extraSkillDirs = <String>[];
+        if (skillsDir != null && skillsDir.isNotEmpty) {
+          final nested = p.join(skillsDir, '.claude', 'skills');
+          if (Directory(nested).existsSync()) {
+            extraSkillDirs.add(nested);
+          } else if (Directory(skillsDir).existsSync()) {
+            extraSkillDirs.add(skillsDir);
+          }
+        }
+        final brief = ForeignBrief.of(
+          environment: env,
+          cwd: cwd,
+          additional: additional,
+          readAdditional: readAdditional,
+          flagSettings: flagSettings,
+          prepareAutoMemory: false,
+          extraSkillDirs: extraSkillDirs,
+          includeAgentsMd: true,
+          includeSyncedSkills: true,
+          includeConditionalRules: true,
+        );
+        return <String, Object?>{
+          if (brief.text != null) 'text': brief.text,
+          if (brief.autoMemoryDir != null) 'autoMemoryDir': brief.autoMemoryDir,
+          'files': [
+            for (final file in brief.files)
+              {'path': file.path, 'type': file.type, 'text': file.text},
+          ],
+          'skills': [
+            for (final skill in brief.skills)
+              {'name': skill.name, 'text': skill.text},
+          ],
+        };
+      } on Object {
+        return const <String, Object?>{
+          'files': <Object?>[],
+          'skills': <Object?>[],
+        };
+      }
+    });
+  }
+
+  Future<Map<String, Object?>> _mcpOpen(Map<String, Object?> args) async {
+    _checkNotDisposed();
+    if (_peer.isClosed) throw const RpcClosed();
+    final rawCwd = _validatePathArg(args['cwd'], 'cwd')!;
+    final rawSessionId = args['sessionId'];
+    final sessionId =
+        rawSessionId == null ||
+            (rawSessionId is String && rawSessionId.isEmpty)
+        ? _nextToken()
+        : _validateSegment(rawSessionId, 'sessionId', pattern: _hashPattern);
+    final rawAdditional = _stringListOf(args['additional'], field: 'additional');
+    final flagSettings = _mapOf(args['flagSettings'], 'flagSettings');
+    final strict = args['strict'] == true;
+    final disabledServers = _stringListOf(
+      args['disabledServers'],
+      field: 'disabledServers',
+    ).where((s) => s.isNotEmpty).toSet();
+    final disabledTools = _stringSetMapOf(
+      args['disabledTools'],
+      'disabledTools',
+    );
+    final deniedRules =
+        args.containsKey('deniedRules') && args['deniedRules'] != null
+        ? _stringListOf(
+            args['deniedRules'],
+            field: 'deniedRules',
+          ).where((s) => s.isNotEmpty).toSet()
+        : null;
+    final excludeServers = _stringListOf(
+      args['excludeServers'],
+      field: 'excludeServers',
+    ).where((s) => s.isNotEmpty).toSet();
+
+    final base = await _safeBaseEnvironment();
+    _checkNotDisposed();
+    if (_peer.isClosed) throw const RpcClosed();
+    final env = {...base, ...ClaudeEnvironment.stateDirectory(base)};
+    final home = AppPaths.home(env);
+    final cwd = _expandHome(rawCwd, home);
+    final additional = [
+      for (final dir in rawAdditional) _expandHome(dir, home),
+    ];
+
+    final previous = _mcpSessions.remove(sessionId);
+    if (previous != null) {
+      await previous.close().catchError((Object _) {});
+      _checkNotDisposed();
+      if (_peer.isClosed) throw const RpcClosed();
+    }
+
+    final bridge = McpBridge.discover(
+      environment: env,
+      cwd: cwd,
+      flagSettings: flagSettings,
+      strictMcpConfig: strict,
+      additionalRoots: additional,
+      disabledServers: disabledServers,
+      disabledTools: disabledTools,
+      deniedRules: deniedRules,
+    );
+    final eligible = bridge.serverNames
+        .where((name) => !excludeServers.contains(name))
+        .toList();
+    if (eligible.isEmpty) {
+      await bridge.close().catchError((Object _) {});
+      return const {'sessionId': null, 'servers': <Object?>[]};
+    }
+
+    final session = _RemoteMcpSession(bridge, excludeServers: excludeServers);
+    final replaced = _mcpSessions.remove(sessionId);
+    _mcpSessions[sessionId] = session;
+    if (replaced != null) {
+      unawaited(replaced.close().catchError((Object _) {}));
+    }
+    final List<Map<String, Object?>> servers;
+    try {
+      servers = await session.endpoints();
+    } on Object {
+      if (identical(_mcpSessions[sessionId], session)) {
+        _mcpSessions.remove(sessionId);
+      }
+      await session.close().catchError((Object _) {});
+      rethrow;
+    }
+    if (_disposed || _peer.isClosed || !identical(_mcpSessions[sessionId], session)) {
+      if (identical(_mcpSessions[sessionId], session)) {
+        _mcpSessions.remove(sessionId);
+      }
+      await session.close().catchError((Object _) {});
+      if (_disposed) _checkNotDisposed();
+      if (_peer.isClosed) throw const RpcClosed();
+      return const {'sessionId': null, 'servers': <Object?>[]};
+    }
+    return {'sessionId': sessionId, 'servers': servers};
+  }
+
+  Future<Map<String, Object?>> _mcpUpdateSwitches(
+    Map<String, Object?> args,
+  ) async {
+    _checkNotDisposed();
+    final sessionId = _validateSegment(
+      args['sessionId'],
+      'sessionId',
+      pattern: _hashPattern,
+    );
+    final session = _mcpSessions[sessionId];
+    if (session == null || session.isClosed) {
+      return const {'found': false, 'servers': <Object?>[]};
+    }
+    if (args.containsKey('flagSettings') && args['flagSettings'] != null) {
+      session.bridge.applyFlagSettings(
+        _mapOf(args['flagSettings'], 'flagSettings'),
+      );
+    }
+    final hasServers =
+        args.containsKey('disabledServers') && args['disabledServers'] != null;
+    final hasTools =
+        args.containsKey('disabledTools') && args['disabledTools'] != null;
+    final hasDenied =
+        args.containsKey('deniedRules') && args['deniedRules'] != null;
+    if (hasServers || hasTools || hasDenied) {
+      session.bridge.updateDisabled(
+        disabledServers: hasServers
+            ? _stringListOf(
+                args['disabledServers'],
+                field: 'disabledServers',
+              ).where((s) => s.isNotEmpty).toSet()
+            : null,
+        disabledTools: hasTools
+            ? _stringSetMapOf(args['disabledTools'], 'disabledTools')
+            : null,
+        deniedRules: hasDenied
+            ? _stringListOf(
+                args['deniedRules'],
+                field: 'deniedRules',
+              ).where((s) => s.isNotEmpty).toSet()
+            : null,
+      );
+    }
+    final servers = await session.endpoints();
+    if (_disposed || !identical(_mcpSessions[sessionId], session)) {
+      return const {'found': false, 'servers': <Object?>[]};
+    }
+    return {'found': true, 'servers': servers};
+  }
+
+  Future<Map<String, Object?>> _mcpClose(Map<String, Object?> args) async {
+    final sessionId = _validateSegment(
+      args['sessionId'],
+      'sessionId',
+      pattern: _hashPattern,
+    );
+    final session = _mcpSessions.remove(sessionId);
+    if (session != null) {
+      await session.close().catchError((Object _) {});
+    }
+    return const {};
+  }
+
+  Future<void> _closeAllMcpSessions() async {
+    if (_mcpSessions.isEmpty) return;
+    final sessions = [..._mcpSessions.values];
+    _mcpSessions.clear();
+    await Future.wait([
+      for (final session in sessions) session.close().catchError((Object _) {}),
+    ]);
+  }
+
   /// Stops all running plugin processes and cleans up in-flight uploads.
   Future<void> dispose() async {
     if (_disposed) return;
@@ -820,6 +1073,7 @@ class ServerPlugins {
     await Future.wait([
       for (final live in processes) live.stop(grace: shutdownGrace),
       for (final upload in uploads) upload.dispose(),
+      _closeAllMcpSessions(),
     ]);
     await _sweepOrphanUploadFiles();
   }
@@ -1410,19 +1664,66 @@ class ServerPlugins {
     _ => const {},
   };
 
-  static List<String> _stringListOf(Object? raw) {
+  static List<String> _stringListOf(
+    Object? raw, {
+    String field = 'extraArgs',
+  }) {
     if (raw == null) return const [];
     if (raw is! List) {
-      throw const FormatException('extraArgs must be a list of strings.');
+      throw FormatException('$field must be a list of strings.');
     }
     final result = <String>[];
     for (final item in raw) {
       if (item is! String || item.contains('\x00')) {
-        throw const FormatException('extraArgs must contain valid strings.');
+        throw FormatException('$field must contain valid strings.');
       }
       result.add(item);
     }
     return result;
+  }
+
+  static Map<String, Object?> _mapOf(Object? raw, String field) {
+    if (raw == null) return const {};
+    if (raw is! Map) {
+      throw FormatException('$field must be an object.');
+    }
+    return {
+      for (final entry in raw.entries)
+        if (entry.key is String) entry.key as String: entry.value,
+    };
+  }
+
+  static Map<String, Set<String>> _stringSetMapOf(Object? raw, String field) {
+    if (raw == null) return const {};
+    if (raw is! Map) {
+      throw FormatException('$field must be an object.');
+    }
+    final out = <String, Set<String>>{};
+    for (final entry in raw.entries) {
+      final key = entry.key;
+      if (key is! String || key.isEmpty) continue;
+      final items = _stringListOf(
+        entry.value,
+        field: '$field.$key',
+      ).where((s) => s.isNotEmpty).toSet();
+      if (items.isNotEmpty) out[key] = items;
+    }
+    return out;
+  }
+
+  static String? _validatePathArg(
+    Object? raw,
+    String field, {
+    bool allowNull = false,
+  }) {
+    if (raw == null) {
+      if (allowNull) return null;
+      throw FormatException('$field must be a non-empty string.');
+    }
+    if (raw is! String || raw.isEmpty || raw.contains('\x00')) {
+      throw FormatException('$field must be a valid path string.');
+    }
+    return raw;
   }
 
   static String _expandHome(String path, String home) {
@@ -1512,6 +1813,87 @@ class ServerPlugins {
       // Best-effort cleanup.
     }
   }
+}
+
+class _RemoteMcpSession {
+  _RemoteMcpSession(this.bridge, {Set<String> excludeServers = const {}})
+    : _excludeServers = Set<String>.unmodifiable(excludeServers);
+
+  final McpBridge bridge;
+  final Set<String> _excludeServers;
+  final Map<String, McpEndpoint> _endpoints = {};
+  McpHttpServer? _server;
+  Future<McpHttpServer?>? _openingServer;
+  Future<void>? _closing;
+  bool _closed = false;
+
+  bool get isClosed => _closed;
+
+  Future<McpHttpServer?> _openServer() {
+    if (_server case final existing?) return Future.value(existing);
+    if (_closed) return Future.value(null);
+    return _openingServer ??= McpHttpServer.open().then(
+      (server) async {
+        _openingServer = null;
+        if (_closed) {
+          await server.close().catchError((Object _) {});
+          return null;
+        }
+        _server = server;
+        return server;
+      },
+      onError: (Object error, StackTrace stack) {
+        _openingServer = null;
+        Error.throwWithStackTrace(error, stack);
+      },
+    );
+  }
+
+  List<String> _enabledNames() => [
+    for (final name in bridge.enabledServerNames)
+      if (!_excludeServers.contains(name)) name,
+  ];
+
+  Future<List<Map<String, Object?>>> endpoints() async {
+    if (_closed || _enabledNames().isEmpty) return const [];
+    final server = await _openServer();
+    if (server == null || _closed) return const [];
+    final enabled = _enabledNames();
+    if (enabled.isEmpty) return const [];
+    for (final name in enabled) {
+      _endpoints.putIfAbsent(
+        name,
+        () => server.serve(
+          Uri.encodeComponent(name),
+          (message) => bridge.handleMessage(name, message),
+        ),
+      );
+    }
+    return [
+      for (final name in enabled)
+        if (_endpoints[name] case final endpoint?)
+          {
+            'name': name,
+            'type': 'http',
+            'url': '${endpoint.url}',
+            'headers': Map<String, String>.of(endpoint.headers),
+          },
+    ];
+  }
+
+  Future<void> close() => _closing ??= () async {
+    _closed = true;
+    final endpoints = List<McpEndpoint>.of(_endpoints.values);
+    _endpoints.clear();
+    final server = _server;
+    _server = null;
+    await Future.wait([
+      for (final endpoint in endpoints)
+        endpoint.close().catchError((Object _) {}),
+      if (server != null) server.close().catchError((Object _) {}),
+      bridge.close().catchError((Object _) {}),
+    ]);
+  }();
 }
 
 class _PendingUpload {

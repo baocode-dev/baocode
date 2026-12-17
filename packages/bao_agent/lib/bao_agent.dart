@@ -14,6 +14,8 @@ export 'src/api/sse.dart' show SseDecoder;
 export 'src/cli/agent_cli.dart' show AgentCommandLine, runAgentCommandLine;
 export 'src/config/foreign_brief.dart' show ForeignBrief, foreignAgentBrief;
 export 'src/config/paths.dart' show AgentPaths;
+export 'src/mcp/mcp_bridge.dart' show McpBridge, McpTransportFactory;
+export 'src/mcp/mcp_manager.dart' show mcpNormalize, mcpToolName;
 export 'src/engine/engine.dart'
     show AgentEngine, BuiltInCommand, builtInCommands, engineVersion;
 export 'src/engine/isolate.dart' show AgentIsolate;
