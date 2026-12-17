@@ -718,30 +718,40 @@ class StashViewState extends State<StashView>
                 final rightPane = currentOpen != null
                     ? _buildDetailPane(currentOpen, showClose: false)
                     : _buildEmptyDetail(l10n);
-                return Stack(
-                  fit: StackFit.expand,
+                // The search and the filters over both panes, the list and
+                // the detail side by side under them.
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        SizedBox(width: width, child: list),
-                        _sash(room, dragging: dragging),
-                        Expanded(child: rightPane),
-                      ],
-                    ),
-                    // The resize cursor wherever the pointer goes while
-                    // dragging; a press there (a drag whose end was lost)
-                    // ends it.
-                    if (dragging)
-                      Positioned.fill(
-                        child: Listener(
-                          behavior: HitTestBehavior.translucent,
-                          onPointerDown: (_) => _endDrag(),
-                          child: const MouseRegion(
-                            cursor: SystemMouseCursors.resizeColumn,
+                    _buildSearchHeader(l10n, 16, divided: true),
+                    Expanded(
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              SizedBox(width: width, child: list),
+                              _sash(room, dragging: dragging),
+                              Expanded(child: rightPane),
+                            ],
                           ),
-                        ),
+                          // The resize cursor wherever the pointer goes while
+                          // dragging; a press there (a drag whose end was
+                          // lost) ends it.
+                          if (dragging)
+                            Positioned.fill(
+                              child: Listener(
+                                behavior: HitTestBehavior.translucent,
+                                onPointerDown: (_) => _endDrag(),
+                                child: const MouseRegion(
+                                  cursor: SystemMouseCursors.resizeColumn,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
+                    ),
                   ],
                 );
               },
@@ -1024,6 +1034,101 @@ class StashViewState extends State<StashView>
     ];
   }
 
+  /// The search, the filters and what goes with them (picked stashes, sync,
+  /// AI results): over both panes where split, over the list alone else.
+  Widget _buildSearchHeader(
+    AppLocalizations l10n,
+    double side, {
+    bool divided = false,
+  }) {
+    final notes = _filtered;
+    final ai = _aiResults != null && _aiQuery == _search.text.trim();
+    return WorkspaceSearchHeader(
+      divided: divided,
+      controller: _query,
+      placeholder: l10n.stashSearchPlaceholder,
+      onSubmit: _search.flush,
+      sideInset: side,
+      searchTrailing: [
+        if (_searching) ...[
+          const SizedBox(width: 8),
+          Builder(
+            builder: (context) => IdeHover(
+              message: l10n.stashAiSearchHint,
+              child: IdeButton(
+                label: l10n.stashAiSearch,
+                icon: Codicons.sparkle,
+                spinning: _aiSearching,
+                secondary: true,
+                onPressed: _aiSearching
+                    ? null
+                    : () => _withModel(context, _aiSearch),
+                onDropdown: (anchor) =>
+                    unawaited(pickActionsModel(context, anchor)),
+                dropdownTooltip: _modelTooltip(l10n),
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(width: 6),
+        SidebarIconButton(
+          icon: Codicons.add,
+          tooltip: l10n.stashNewTooltip,
+          size: 28,
+          onTap: () => unawaited(_new()),
+        ),
+        const SizedBox(width: 2),
+        Builder(
+          builder: (context) => SidebarIconButton(
+            icon: Codicons.ellipsis,
+            tooltip: switch (_controller.forge) {
+              final forge? when forge.syncing => _syncTooltip(l10n, forge),
+              _ => l10n.stashMore,
+            },
+            size: 28,
+            onTap: () => unawaited(_toolbarMenu(context, l10n)),
+          ),
+        ),
+      ],
+      filters: _buildFilters(l10n),
+      below: [
+        if (_picked.length > 1) _buildPickedBar(l10n),
+        ..._syncStatus(l10n),
+        if (ai)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Row(
+              children: [
+                Icon(Codicons.sparkle, size: 13, color: AppColors.textMuted),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    switch (_aiError) {
+                      final error? => l10n.stashAiSearchFailed(error),
+                      null => l10n.stashAiResults(notes.length),
+                    },
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: _aiError == null
+                          ? AppColors.textMuted
+                          : themeColors['errorForeground'],
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _LinkText(
+                  l10n.stashAiClear,
+                  onTap: () => setState(() => _aiResults = null),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _buildList(AppLocalizations l10n, {required bool split}) {
     final notes = _filtered;
     final ai = _aiResults != null && _aiQuery == _search.text.trim();
@@ -1033,93 +1138,7 @@ class StashViewState extends State<StashView>
     Widget buildColumn(double side) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        WorkspaceSearchHeader(
-          controller: _query,
-          placeholder: l10n.stashSearchPlaceholder,
-          onSubmit: _search.flush,
-          sideInset: side,
-          searchTrailing: [
-            if (_searching) ...[
-              const SizedBox(width: 8),
-              Builder(
-                builder: (context) => IdeHover(
-                  message: l10n.stashAiSearchHint,
-                  child: IdeButton(
-                    label: l10n.stashAiSearch,
-                    icon: Codicons.sparkle,
-                    spinning: _aiSearching,
-                    secondary: true,
-                    onPressed: _aiSearching
-                        ? null
-                        : () => _withModel(context, _aiSearch),
-                    onDropdown: (anchor) =>
-                        unawaited(pickActionsModel(context, anchor)),
-                    dropdownTooltip: _modelTooltip(l10n),
-                  ),
-                ),
-              ),
-            ],
-            const SizedBox(width: 6),
-            SidebarIconButton(
-              icon: Codicons.add,
-              tooltip: l10n.stashNewTooltip,
-              size: 28,
-              onTap: () => unawaited(_new()),
-            ),
-            const SizedBox(width: 2),
-            Builder(
-              builder: (context) => SidebarIconButton(
-                icon: Codicons.ellipsis,
-                tooltip: switch (_controller.forge) {
-                  final forge? when forge.syncing => _syncTooltip(l10n, forge),
-                  _ => l10n.stashMore,
-                },
-                size: 28,
-                onTap: () => unawaited(_toolbarMenu(context, l10n)),
-              ),
-            ),
-          ],
-          filters: _buildFilters(l10n),
-          below: [
-            if (_picked.length > 1) _buildPickedBar(l10n),
-            ..._syncStatus(l10n),
-            if (ai)
-              Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: Row(
-                  children: [
-                    Icon(
-                      Codicons.sparkle,
-                      size: 13,
-                      color: AppColors.textMuted,
-                    ),
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        switch (_aiError) {
-                          final error? => l10n.stashAiSearchFailed(error),
-                          null => l10n.stashAiResults(notes.length),
-                        },
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: _aiError == null
-                              ? AppColors.textMuted
-                              : themeColors['errorForeground'],
-                          fontSize: 12,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    _LinkText(
-                      l10n.stashAiClear,
-                      onTap: () => setState(() => _aiResults = null),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
+        if (!split) _buildSearchHeader(l10n, side),
         Expanded(
           child: ScrollEdgeFade(
             fadeLength: 28,

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:baocode/workspace/workspace_page_header.dart'
+    show WorkspaceSearchHeader;
 import 'package:baocode/forge/forge_accounts.dart';
 import 'package:baocode/ide/ide_list.dart' show IdeListColors;
 import 'package:baocode/l10n/l10n.dart';
@@ -363,6 +365,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.listWidth, isNull);
     expect(tester.getTopLeft(sash).dx, closeTo(before, 1));
+    await unmount(tester);
+  });
+
+  testWidgets('the search and the filters head both panes, the list and the '
+      'detail side by side under them', (tester) async {
+    final note = await tester.runAsync(() => store.create(body: 'something'));
+    await pumpView(tester, open: note!.id);
+    final header = tester.getRect(find.byType(WorkspaceSearchHeader));
+    final sash = find.byKey(const ValueKey('stash-sash'));
+    expect(find.byType(WorkspaceSearchHeader), findsOneWidget);
+    expect(header.width, tester.view.physicalSize.width);
+    expect(tester.getTopLeft(sash).dy, greaterThanOrEqualTo(header.bottom));
     await unmount(tester);
   });
 

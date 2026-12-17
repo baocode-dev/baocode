@@ -163,6 +163,7 @@ import 'workbench.dart';
 import 'workspace/editor_launcher.dart';
 import 'workspace/agent_title.dart';
 import 'workspace/main_window.dart';
+import 'workspace/pane_widths.dart';
 import 'workspace/preference_store.dart';
 import 'workspace/window_controls.dart';
 import 'workspace/welcome.dart';
@@ -674,6 +675,8 @@ void followSettingsFiles(SettingsFiles files) {
   ClaudeCodeKernel.modelCache = files.storage;
   // Whether the welcome to setting a model up has shown by itself.
   ModelWelcome.storage = files.storage;
+  // The widths dragged to in Customize and Plugins.
+  PaneWidths.storage = files.storage;
   // Audits `~/.claude/settings.json` and inherited env vars for external
   // takeover/override entries; never modifies the file unless the user
   // explicitly chooses to restore defaults, and keeps the cached Claude Code

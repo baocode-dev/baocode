@@ -35,6 +35,7 @@ import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart';
 import '../workspace/islands.dart';
+import '../workspace/pane_widths.dart';
 import '../workspace/title_bar_double_click.dart';
 import '../workspace/workspace.dart';
 import '../workspace/workspace_page_header.dart';
@@ -170,8 +171,9 @@ class CustomizeViewState extends State<CustomizeView> {
   final GlobalKey _listKey = GlobalKey();
   GlobalKey<_CustomizationEditorState> _editorKey = GlobalKey();
 
-  /// Width of the left list pane when split, as dragged; null for default.
-  double? _listWidth;
+  /// Width of the left list pane when split, as dragged and kept
+  /// ([PaneWidths]); null for default.
+  double? _listWidth = PaneWidths.of(PaneWidths.customizeList);
   ({double x, double width})? _dragStart;
   bool _wide = true;
 
@@ -535,6 +537,7 @@ class CustomizeViewState extends State<CustomizeView> {
   void _endDrag() {
     if (!mounted || _dragStart == null) return;
     setState(() => _dragStart = null);
+    PaneWidths.remember(PaneWidths.customizeList, _listWidth);
   }
 
   Widget _sash(double room, {required bool dragging}) => MouseRegion(
@@ -560,7 +563,10 @@ class CustomizeViewState extends State<CustomizeView> {
       },
       onHorizontalDragEnd: (_) => _endDrag(),
       onHorizontalDragCancel: _endDrag,
-      onDoubleTap: () => setState(() => _listWidth = null),
+      onDoubleTap: () {
+        setState(() => _listWidth = null);
+        PaneWidths.remember(PaneWidths.customizeList, null);
+      },
       child: Container(
         width: _sashWidth,
         alignment: Alignment.centerLeft,
@@ -611,27 +617,38 @@ class CustomizeViewState extends State<CustomizeView> {
                       final rightPane = open != null
                           ? _buildDetail(open, split: true)
                           : _buildEmptyDetail(l10n);
-                      return Stack(
-                        fit: StackFit.expand,
+                      // The search and the filters over both panes, the list
+                      // and the detail side by side under them.
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              SizedBox(width: width, child: list),
-                              _sash(room, dragging: dragging),
-                              Expanded(child: rightPane),
-                            ],
-                          ),
-                          if (dragging)
-                            Positioned.fill(
-                              child: Listener(
-                                behavior: HitTestBehavior.translucent,
-                                onPointerDown: (_) => _endDrag(),
-                                child: const MouseRegion(
-                                  cursor: SystemMouseCursors.resizeColumn,
+                          _buildSearchHeader(l10n, 16, divided: true),
+                          Expanded(
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                Row(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    SizedBox(width: width, child: list),
+                                    _sash(room, dragging: dragging),
+                                    Expanded(child: rightPane),
+                                  ],
                                 ),
-                              ),
+                                if (dragging)
+                                  Positioned.fill(
+                                    child: Listener(
+                                      behavior: HitTestBehavior.translucent,
+                                      onPointerDown: (_) => _endDrag(),
+                                      child: const MouseRegion(
+                                        cursor: SystemMouseCursors.resizeColumn,
+                                      ),
+                                    ),
+                                  ),
+                              ],
                             ),
+                          ),
                         ],
                       );
                     },
@@ -758,8 +775,13 @@ class CustomizeViewState extends State<CustomizeView> {
     ];
   }
 
-  Widget _buildSearchHeader(AppLocalizations l10n, double side) {
+  Widget _buildSearchHeader(
+    AppLocalizations l10n,
+    double side, {
+    bool divided = false,
+  }) {
     return WorkspaceSearchHeader(
+      divided: divided,
       controller: _query,
       placeholder: l10n.customizeSearchPlaceholder,
       onSubmit: _search.flush,
@@ -783,10 +805,11 @@ class CustomizeViewState extends State<CustomizeView> {
   Widget _buildList(AppLocalizations l10n, {required bool split}) {
     final items = _shown;
     final scopes = _scopesFor(_kind);
+    // Split, the search is over both panes ([build]); alone, over the list.
     Widget buildColumn(double side) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildSearchHeader(l10n, side),
+        if (!split) _buildSearchHeader(l10n, side),
         Expanded(
           child: ScrollEdgeFade(
             fadeLength: 28,

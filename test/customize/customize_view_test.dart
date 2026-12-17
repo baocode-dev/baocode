@@ -20,9 +20,13 @@ import 'package:baocode/kernel/extension_switches.dart';
 import 'package:baocode/ide/markdown/markdown_preview.dart';
 import 'package:baocode/keybindings/keybinding_service.dart';
 import 'package:baocode/main.dart';
+import 'package:baocode/settings/user_settings.dart' show GlobalStorage;
 import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/theme/codicons.dart';
+import 'package:baocode/workspace/pane_widths.dart';
 import 'package:baocode/workspace/workspace.dart';
+import 'package:baocode/workspace/workspace_page_header.dart'
+    show WorkspaceSearchHeader;
 
 /// Skills kept in memory, by file.
 class _MemoryStore implements CustomizationStore {
@@ -597,4 +601,79 @@ void main() {
       expect(tester.getTopLeft(sash).dx, closeTo(360, 1));
     },
   );
+
+  testWidgets(
+    'the search and the filters head both panes, and the list width is kept',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final kept = _KeptWidths();
+      PaneWidths.storage = kept;
+      addTearDown(() => PaneWidths.storage = null);
+      final store = _MemoryStore();
+      Future<void> mount() async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: CustomizeView(
+                store: store,
+                projects: const [],
+                onClose: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await mount();
+      final header = tester.getRect(find.byType(WorkspaceSearchHeader));
+      final sash = find.byKey(const ValueKey('customize-sash'));
+      // Across the whole width, over the list and the detail beside it.
+      expect(header.left, 0);
+      expect(header.width, 1200);
+      expect(tester.getTopLeft(sash).dy, greaterThanOrEqualTo(header.bottom));
+      expect(find.byType(WorkspaceSearchHeader), findsOneWidget);
+
+      await tester.drag(sash, const Offset(60, 0));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(kept.values[PaneWidths.customizeList], closeTo(420, 1));
+
+      // Opened again: where it was left.
+      await tester.pumpWidget(const SizedBox());
+      await mount();
+      expect(tester.getTopLeft(sash).dx, closeTo(420, 1));
+
+      // A double click puts it back, and the memory with it.
+      await tester.tap(sash);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tap(sash);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(sash).dx, closeTo(360, 1));
+      expect(kept.values.containsKey(PaneWidths.customizeList), isFalse);
+    },
+  );
+}
+
+/// Global storage in memory.
+class _KeptWidths extends GlobalStorage {
+  _KeptWidths() : super('');
+
+  final Map<String, Object?> values = {};
+
+  @override
+  T? get<T extends Object>(String key) => switch (values[key]) {
+    final T value => value,
+    _ => null,
+  };
+
+  @override
+  Future<void> set(String key, Object? value) async {
+    if (value == null) {
+      values.remove(key);
+    } else {
+      values[key] = value;
+    }
+  }
 }

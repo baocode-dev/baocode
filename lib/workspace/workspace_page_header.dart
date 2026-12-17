@@ -191,8 +191,9 @@ class WorkspaceSearchHeader extends StatelessWidget {
     super.key,
     required this.controller,
     required this.placeholder,
-    required this.filters,
     required this.sideInset,
+    this.filters,
+    this.divided = false,
     this.onSubmit,
     this.searchTrailing = const [],
     this.filterTrailing,
@@ -201,15 +202,29 @@ class WorkspaceSearchHeader extends StatelessWidget {
 
   final TextEditingController controller;
   final String placeholder;
-  final Widget filters;
+
+  /// The filter chips under the search; none when null.
+  final Widget? filters;
   final double sideInset;
+
+  /// A line under the header, over the panes it heads.
+  final bool divided;
   final VoidCallback? onSubmit;
   final List<Widget> searchTrailing;
   final Widget? filterTrailing;
   final List<Widget> below;
 
   @override
-  Widget build(BuildContext context) => Padding(
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      border: divided
+          ? Border(bottom: BorderSide(color: AppColors.partBorder))
+          : null,
+    ),
+    child: _buildPadded(),
+  );
+
+  Widget _buildPadded() => Padding(
     padding: EdgeInsets.fromLTRB(
       sideInset,
       WorkspacePageMetrics.topPadding,
@@ -231,32 +246,34 @@ class WorkspaceSearchHeader extends StatelessWidget {
             for (final widget in searchTrailing) widget,
           ],
         ),
-        const SizedBox(height: WorkspacePageMetrics.searchToFiltersGap),
-        if (filterTrailing case final trailing?)
-          LayoutBuilder(
-            builder: (context, constraints) {
-              if (constraints.maxWidth < 520) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+        if (filters case final filters?) ...[
+          const SizedBox(height: WorkspacePageMetrics.searchToFiltersGap),
+          if (filterTrailing case final trailing?)
+            LayoutBuilder(
+              builder: (context, constraints) {
+                if (constraints.maxWidth < 520) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      filters,
+                      const SizedBox(height: 6),
+                      Align(alignment: Alignment.centerRight, child: trailing),
+                    ],
+                  );
+                }
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    filters,
-                    const SizedBox(height: 6),
-                    Align(alignment: Alignment.centerRight, child: trailing),
+                    Expanded(child: filters),
+                    const SizedBox(width: 8),
+                    trailing,
                   ],
                 );
-              }
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Expanded(child: filters),
-                  const SizedBox(width: 8),
-                  trailing,
-                ],
-              );
-            },
-          )
-        else
-          filters,
+              },
+            )
+          else
+            filters,
+        ],
         ...below,
       ],
     ),

@@ -1,3 +1,7 @@
+import 'package:baocode/settings/user_settings.dart' show GlobalStorage;
+import 'package:baocode/workspace/pane_widths.dart';
+import 'package:baocode/workspace/workspace_page_header.dart'
+    show WorkspaceSearchHeader;
 import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/customize/agent_plugins_pane.dart';
 import 'package:baocode/customize/customization_store.dart';
@@ -252,6 +256,47 @@ void main() {
     addTearDown(() => KernelPluginManager.current = previous);
   });
 
+  testWidgets('the list width dragged to is kept for the next time', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 820);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final kept = <String, double>{};
+    PaneWidths.storage = _KeptWidths(kept);
+    addTearDown(() => PaneWidths.storage = null);
+
+    Future<void> mount() async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: PluginsView(
+              store: _FakeStore(plugins: [_extension('context7')]),
+              manager: _FakePluginManager(
+                installed: [_record('codex', 'Codex')],
+                catalog: const [],
+              ),
+              showTitleBar: false,
+              onClose: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await mount();
+    final sash = find.byKey(const ValueKey('customize-sash'));
+    expect(tester.getTopLeft(sash).dx, closeTo(360, 1));
+    await tester.drag(sash, const Offset(70, 0));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(kept[PaneWidths.pluginsList], closeTo(430, 1));
+
+    await tester.pumpWidget(const SizedBox());
+    await mount();
+    expect(tester.getTopLeft(sash).dx, closeTo(430, 1));
+  });
+
   testWidgets(
     'local PluginsView renders header actions, searches with debounce & clear, opens install modal, and invokes Build with Chat',
     (tester) async {
@@ -291,7 +336,11 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(AgentPluginsPane), findsOneWidget);
-      expect(find.text('Plugins'), findsOneWidget);
+      // The page has no title of its own (the sidebar and the title bar
+      // name it): the search header is the same as Customize's, its actions
+      // beside the search field.
+      expect(find.text('Plugins'), findsNothing);
+      expect(find.byType(WorkspaceSearchHeader), findsOneWidget);
       expect(find.text('Build with Chat'), findsOneWidget);
       // Only the single header Install plugin chip is shown when a plugin is
       // installed (no duplicate inside the Installed section header).
@@ -678,4 +727,26 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+}
+
+/// Global storage in memory.
+class _KeptWidths extends GlobalStorage {
+  _KeptWidths(this.widths) : super('');
+
+  final Map<String, double> widths;
+
+  @override
+  T? get<T extends Object>(String key) => switch (widths[key]) {
+    final T value => value,
+    _ => null,
+  };
+
+  @override
+  Future<void> set(String key, Object? value) async {
+    if (value is num) {
+      widths[key] = value.toDouble();
+    } else {
+      widths.remove(key);
+    }
+  }
 }

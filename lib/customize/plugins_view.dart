@@ -30,6 +30,7 @@ import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart';
 import '../workspace/islands.dart';
+import '../workspace/pane_widths.dart';
 import '../workspace/title_bar_double_click.dart';
 import '../workspace/workspace.dart';
 import '../workspace/workspace_page_header.dart';
@@ -145,7 +146,6 @@ String _extIdentity(Customization item) =>
     '${item.kind.name}\u0000${item.scope.name}\u0000${item.path}\u0000${item.name}';
 
 class PluginsViewState extends State<PluginsView> {
-  static const _headerCompactBreakpoint = 820.0;
   static const _narrowBreakpoint = 720.0;
   static const _defaultList = 360.0;
   static const _minList = 280.0;
@@ -164,7 +164,7 @@ class PluginsViewState extends State<PluginsView> {
   Object? _error;
   int _generation = 0;
   String? _remoteSelectedId;
-  double? _listWidth;
+  double? _listWidth = PaneWidths.of(PaneWidths.pluginsList);
   ({double x, double width})? _dragStart;
   final Set<String> _togglingExtensions = {};
 
@@ -355,6 +355,7 @@ class PluginsViewState extends State<PluginsView> {
   void _endDrag() {
     if (!mounted || _dragStart == null) return;
     setState(() => _dragStart = null);
+    PaneWidths.remember(PaneWidths.pluginsList, _listWidth);
   }
 
   Widget _onIsland(Widget child) => switch (widget.island) {
@@ -442,111 +443,45 @@ class PluginsViewState extends State<PluginsView> {
     );
   }
 
+  /// The same header as Customize's and Stash's: the search across the top
+  /// with the page's actions beside it, a line under it, the list and the
+  /// detail side by side below. On a remote host, whose it is shows where the
+  /// filters would be.
   Widget _buildHeader(AppLocalizations l10n) {
     final canManageLocal = !_isRemote && _effectiveManager != null;
     final createWithChat = canManageLocal ? widget.onCreateWithChat : null;
-
-    Widget buildTitle() => Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(Codicons.extensions, size: 17, color: AppColors.textPrimary),
-        const SizedBox(width: 8),
-        Flexible(
-          child: Text(
-            l10n.sidebarPlugins,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: AppColors.textPrimary,
-              fontSize: 15,
-              fontWeight: FontWeight.w600,
-              letterSpacing: -0.2,
-            ),
-          ),
-        ),
-        if (widget.host case final host?) ...[
-          const SizedBox(width: 10),
-          Flexible(child: _RemoteHostBadge(host: host)),
-        ],
-      ],
-    );
-
-    final actions = <Widget>[
-      if (createWithChat != null)
-        _HeaderChip(
-          label: l10n.pluginsCreateWithChat,
-          icon: Codicons.sparkle,
-          outlined: true,
-          onTap: createWithChat,
-        ),
-      if (canManageLocal)
-        _HeaderChip(
-          label: l10n.pluginsInstallButton,
-          icon: Codicons.add,
-          primary: true,
-          onTap: _openInstallModal,
-        ),
-    ];
-
-    final searchField = WorkspaceSearchField(
+    return WorkspaceSearchHeader(
+      divided: true,
       controller: _query,
       placeholder: l10n.pluginsSearchPlaceholder,
       onSubmit: _search.flush,
-    );
-
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final compact = constraints.maxWidth < _headerCompactBreakpoint;
-        final side = compact ? 16.0 : 20.0;
-        return Container(
-          padding: EdgeInsets.fromLTRB(side, 12, side, 12),
-          decoration: BoxDecoration(
-            border: Border(bottom: BorderSide(color: AppColors.partBorder)),
+      sideInset: 16,
+      searchTrailing: [
+        if (createWithChat != null) ...[
+          const SizedBox(width: 8),
+          _HeaderChip(
+            label: l10n.pluginsCreateWithChat,
+            icon: Codicons.sparkle,
+            outlined: true,
+            onTap: createWithChat,
           ),
-          child: compact
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 8,
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        buildTitle(),
-                        if (actions.isNotEmpty)
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 6,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: actions,
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    searchField,
-                  ],
-                )
-              : Row(
-                  children: [
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: buildTitle(),
-                      ),
-                    ),
-                    const SizedBox(width: 16),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 260),
-                      child: searchField,
-                    ),
-                    for (final chip in actions) ...[
-                      const SizedBox(width: 8),
-                      chip,
-                    ],
-                  ],
-                ),
-        );
+        ],
+        if (canManageLocal) ...[
+          const SizedBox(width: 8),
+          _HeaderChip(
+            label: l10n.pluginsInstallButton,
+            icon: Codicons.add,
+            primary: true,
+            onTap: _openInstallModal,
+          ),
+        ],
+      ],
+      filters: switch (widget.host) {
+        final host? => Align(
+          alignment: Alignment.centerLeft,
+          child: _RemoteHostBadge(host: host),
+        ),
+        null => null,
       },
     );
   }
@@ -562,7 +497,10 @@ class PluginsViewState extends State<PluginsView> {
     selectionToken: _selectionNonce,
     onCreateWithChat: widget.onCreateWithChat,
     listWidth: _listWidth,
-    onListWidthChanged: (width) => setState(() => _listWidth = width),
+    onListWidthChanged: (width) {
+      setState(() => _listWidth = width);
+      PaneWidths.remember(PaneWidths.pluginsList, width);
+    },
     extensionRowBuilder:
         (context, item, {required selected, required onSelect}) =>
             _ExtensionRow(
@@ -841,7 +779,10 @@ class PluginsViewState extends State<PluginsView> {
       },
       onHorizontalDragEnd: (_) => _endDrag(),
       onHorizontalDragCancel: _endDrag,
-      onDoubleTap: () => setState(() => _listWidth = null),
+      onDoubleTap: () {
+        setState(() => _listWidth = null);
+        PaneWidths.remember(PaneWidths.pluginsList, null);
+      },
       child: Container(
         width: _sashWidth,
         alignment: Alignment.centerLeft,
