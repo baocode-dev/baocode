@@ -73,7 +73,23 @@
           {"zh":"超级好用，电脑没有那么卡了！","en":"Super easy to use, and my computer is not so sluggish any more!","name":"匿名","nameEn":"Anonymous","mark":"匿"},
           {"zh":"确实好用，我之前用的终端有时候真的很不方便。","en":"Really good. The terminal I used before was a real pain at times.","name":"QQ 用户","nameEn":"QQ user","img":14,"qq":1},
           {"zh":"用了五分钟就粉了 BaoCode，属实好用，给大佬点赞 👍","en":"Five minutes in and I was a fan. Truly great, hats off 👍","name":"匿名","nameEn":"Anonymous","mark":"匿"},
-          {"zh":"牛逼 Pro Max Ultra","en":"Awesome Pro Max Ultra","name":"匿名","nameEn":"Anonymous","mark":"匿"}
+          {"zh":"牛逼 Pro Max Ultra","en":"Awesome Pro Max Ultra","name":"匿名","nameEn":"Anonymous","mark":"匿"},
+          {"zh":"这么好用，为什么不爆火？","en":"This good — how has it not blown up yet?","name":"QQ 用户","nameEn":"QQ user","img":16,"qq":1},
+          {"zh":"神中神。","en":"God-tier.","name":"匿名","nameEn":"Anonymous","mark":"匿"},
+          {"zh":"比 Cursor 好用多了，还能自定义接入模型，而且确实比 Cursor 轻量。","en":"Way better than Cursor — lets you plug in custom models, and it really is much lighter.","name":"Smile","img":17,"url":"https://xiayh.site/","site":"xiayh.site"},
+          {"zh":"挺快的，轻便好用。","en":"Pretty fast, light, and easy to use.","name":"匿名","nameEn":"Anonymous","mark":"匿"},
+          {"zh":"界面优雅，各处细节绝佳！工具速度和团队处理问题的速度都极快，令人惊叹！强迫症和纠结怪福音，这就是最终答案了！","en":"Elegant UI, impeccable details! Both the app's speed and how fast the team fixes things are astonishing. A blessing for perfectionists — this is the final answer!","name":"We Drink Fun","img":18,"url":"https://wedrink.fun/","site":"wedrink.fun","long":1},
+          {"zh":"大家赶紧用起来吧，太赞了。","en":"Everyone should jump on this — it's awesome.","name":"匿名","nameEn":"Anonymous","mark":"匿"},
+          {"zh":"最好用的工具。","en":"The best tool out there.","name":"MMstarry","img":19,"gh":"MMstarry"},
+          {"zh":"冷启动零点几秒，用了 BaoCode 我直接跟 Cursor 说拜拜了。现在还支持直接调用 agy 做内核，再也不用担心反代反重力 429 了。","en":"Cold starts in fractions of a second — I said goodbye to Cursor right away. Now it even runs Antigravity directly as a kernel, no more proxy 429s.","name":"AwNeko","img":20,"gh":"htxzdfunny","long":1},
+          {"zh":"太好用了！丝滑！","en":"So good! Silky smooth!","name":"匿名","nameEn":"Anonymous","mark":"匿"},
+          {"zh":"一直在用，真的很不错。","en":"Using it every day — really great.","name":"匿名","nameEn":"Anonymous","mark":"匿"},
+          {"zh":"这个 BaoCode 超级好用好看 🤩，超级流畅，对于低配党非常友好 ⚡️，而且还有手机端，可以随时随地 vibe coding 💪。","en":"BaoCode is super nice to use and looks great 🤩 — silky smooth, friendly to low-spec machines ⚡️, plus a mobile app for vibe coding anywhere 💪.","name":"C牛6","mark":"C","long":1},
+          {"zh":"假设未来这个软件买断收费，我也是能接受的。","en":"Even if it ever became a one-time paid app, I'd gladly pay for it.","name":"匿名","nameEn":"Anonymous","mark":"匿"},
+          {"zh":"太牛逼了，宝藏软件。","en":"Seriously awesome — a hidden gem.","name":"匿名","nameEn":"Anonymous","mark":"匿"},
+          {"zh":"已经不想打开其他任何软件了。","en":"I don't even want to open any other app anymore.","name":"QQ 用户","nameEn":"QQ user","img":21,"qq":1},
+          {"zh":"太好用了！","en":"So good to use!","name":"匿名","nameEn":"Anonymous","mark":"匿"},
+          {"zh":"感觉我的本地 AI 放进去都变聪明了。","en":"Feels like even my local AI got smarter inside it.","name":"匿名","nameEn":"Anonymous","mark":"匿"}
       ];
       // A new order on each visit, kept when the language changes.
       for (let i = voices.length - 1; i > 0; i--) {
@@ -87,9 +103,12 @@
           const name = lang === "en" && v.nameEn ? v.nameEn : v.name;
           const av = v.img ? `<img class="voice-av" src="/reviews/${v.img}.webp" alt="" loading="lazy">`
             : `<span class="voice-av">${v.mark === "gh" ? '<iconify-icon icon="simple-icons:github"></iconify-icon>' : v.mark}</span>`;
-          const who = v.gh ? `<a class="voice-name" href="https://github.com/${v.gh}" target="_blank" rel="noopener">${name}</a>` : `<span class="voice-name">${name}</span>`;
+          const who = v.gh ? `<a class="voice-name" href="https://github.com/${v.gh}" target="_blank" rel="noopener">${name}</a>`
+            : v.url ? `<a class="voice-name" href="${v.url}" target="_blank" rel="noopener">${name}</a>`
+            : `<span class="voice-name">${name}</span>`;
           const src = v.gh ? `<span class="voice-src"><iconify-icon icon="simple-icons:github"></iconify-icon>${v.gh}</span>`
-            : v.qq ? `<span class="voice-src"><iconify-icon icon="simple-icons:qq"></iconify-icon>QQ</span>` : "";
+            : v.qq ? `<span class="voice-src"><iconify-icon icon="simple-icons:qq"></iconify-icon>QQ</span>`
+            : v.site ? `<span class="voice-src"><iconify-icon icon="lucide:globe"></iconify-icon>${v.site}</span>` : "";
           return `<figure class="voice${v.long ? " is-long" : ""}" style="margin:0"><div class="voice-who">${av}${who}${src}</div><p>${v[lang]}</p></figure>`;
         };
         const rows = [voices.filter((_, i) => i % 2 === 0), voices.filter((_, i) => i % 2 === 1)];

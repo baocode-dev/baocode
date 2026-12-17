@@ -4,6 +4,9 @@ import 'package:path/path.dart' as p;
 
 import 'claude_environment.dart';
 
+/// Returns the current process environment map.
+Map<String, String> readProcessEnvironment() => Platform.environment;
+
 /// Reads `~/.claude/settings.json` (respecting `CLAUDE_CONFIG_DIR`) as raw
 /// text, or returns null if the file does not exist or cannot be read.
 Future<({String path, String text})?> readClaudeSettingsFile() async {

@@ -9592,6 +9592,28 @@
     }
   },
   "claudeSettingsGuardReview": "Review & Restore",
+  "claudeSettingsGuardReviewEnv": "View",
+  "claudeSettingsGuardEnvTitle": "System / shell environment variables",
+  "claudeSettingsGuardEnvNote": "The entries above come from your OS or shell environment (such as Windows user/system environment variables or shell profiles). BaoCode cannot remove them automatically—remove them manually and restart BaoCode.",
+  "claudeSettingsGuardEnvBanner": "{count, plural, =1{1 external override found in system/shell environment variables, which may interfere with Claude Code.} other{{count} external overrides found in system/shell environment variables, which may interfere with Claude Code.}}",
+  "@claudeSettingsGuardEnvBanner": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "claudeSettingsGuardBannerBoth": "{fileCount} in ~/.claude/settings.json and {envCount} in system environment variables may interfere with model or context choices.",
+  "@claudeSettingsGuardBannerBoth": {
+    "placeholders": {
+      "fileCount": {
+        "type": "int"
+      },
+      "envCount": {
+        "type": "int"
+      }
+    }
+  },
   "remoteFilterConfig": "Config",
   "remoteGitHostsCollapsed": "{count, plural, =1{1 Git host hidden} other{{count} Git hosts hidden}}",
   "@remoteGitHostsCollapsed": {
