@@ -1,0 +1,237 @@
+{
+  "name": "@baocode/kernel-droid",
+  "version": "0.1.0",
+  "description": "BaoCode kernel plugin for Factory Droid CLI (native droid exec stream-json)",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "icon.svg",
+    "icon-dark.svg",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@baocode/kernel-sdk": "^0.1.0"
+  },
+  "baocode": {
+    "type": "kernel",
+    "apiVersion": 1,
+    "id": "droid",
+    "label": "Factory Droid",
+    "description": {
+      "en": "Factory Droid coding agent CLI via native `droid exec` stream-json protocol",
+      "zh": "基于原生 `droid exec` stream-json 协议的 Factory Droid 编程智能体 CLI",
+      "vi": "Tác nhân lập trình Factory Droid CLI qua giao thức `droid exec` stream-json gốc"
+    },
+    "icon": {
+      "svg": "./icon.svg",
+      "svgDark": "./icon-dark.svg"
+    },
+    "entry": "./src/index.ts",
+    "capabilities": [
+      "model",
+      "permission",
+      "effort",
+      "usage"
+    ],
+    "platforms": [
+      "macos",
+      "windows",
+      "linux"
+    ],
+    "supportsRemote": true,
+    "cli": {
+      "binary": "droid",
+      "installCommand": "curl -fsSL https://app.factory.ai/cli | sh",
+      "homepage": "https://docs.factory.ai/cli/getting-started/overview",
+      "loginHint": {
+        "en": "Run `droid` in a terminal to sign in via browser, or set FACTORY_API_KEY.",
+        "zh": "在终端中运行 `droid` 通过浏览器登录，或设置 FACTORY_API_KEY。",
+        "vi": "Chạy `droid` trong terminal để đăng nhập qua trình duyệt, hoặc đặt FACTORY_API_KEY."
+      }
+    },
+    "configSchema": {
+      "binaryPath": {
+        "type": "string",
+        "title": {
+          "en": "CLI path",
+          "zh": "CLI 路径",
+          "vi": "Đường dẫn CLI"
+        },
+        "description": {
+          "en": "Optional path to the droid executable. Defaults to searching PATH.",
+          "zh": "可选的 droid 可执行文件路径。默认在 PATH 中查找。",
+          "vi": "Đường dẫn tùy chọn tới tệp thực thi droid. Mặc định tìm trong PATH."
+        },
+        "pathKind": "file"
+      },
+      "apiKey": {
+        "type": "string",
+        "title": {
+          "en": "Factory API key",
+          "zh": "Factory API 密钥",
+          "vi": "Khóa API Factory"
+        },
+        "description": {
+          "en": "Optional API key passed via FACTORY_API_KEY. Leave blank to use browser login from `droid`.",
+          "zh": "可选 API 密钥，通过 FACTORY_API_KEY 传入。留空则使用 `droid` 的浏览器登录。",
+          "vi": "Khóa API tùy chọn được truyền qua FACTORY_API_KEY. Để trống để dùng phiên đăng nhập trình duyệt từ `droid`."
+        },
+        "secret": true
+      },
+      "model": {
+        "type": "string",
+        "title": {
+          "en": "Default model",
+          "zh": "默认模型",
+          "vi": "Mô hình mặc định"
+        },
+        "description": {
+          "en": "Optional model ID passed via --model (supports `custom:<name>`).",
+          "zh": "可选模型 ID，通过 --model 传入（支持 `custom:<name>`）。",
+          "vi": "ID mô hình tùy chọn được truyền qua --model (hỗ trợ `custom:<name>`)."
+        },
+        "default": "claude-opus-4-7"
+      },
+      "autonomy": {
+        "type": "enum",
+        "title": {
+          "en": "Default autonomy level",
+          "zh": "默认自主权限级别",
+          "vi": "Mức tự chủ mặc định"
+        },
+        "description": {
+          "en": "Controls `droid exec` permissions: read-only (default), low, medium, high, or unsafe.",
+          "zh": "控制 `droid exec` 权限：只读（默认）、低、中、高或不安全。",
+          "vi": "Điều khiển quyền của `droid exec`: chỉ đọc (mặc định), thấp, trung bình, cao hoặc không an toàn."
+        },
+        "enum": [
+          "readonly",
+          "low",
+          "medium",
+          "high",
+          "unsafe"
+        ],
+        "enumLabels": {
+          "readonly": {
+            "en": "Read-only",
+            "zh": "只读",
+            "vi": "Chỉ đọc"
+          },
+          "low": {
+            "en": "Low",
+            "zh": "低",
+            "vi": "Thấp"
+          },
+          "medium": {
+            "en": "Medium",
+            "zh": "中",
+            "vi": "Trung bình"
+          },
+          "high": {
+            "en": "High",
+            "zh": "高",
+            "vi": "Cao"
+          },
+          "unsafe": {
+            "en": "Unsafe (full access)",
+            "zh": "不安全（完全访问）",
+            "vi": "Không an toàn (toàn quyền)"
+          }
+        },
+        "default": "readonly"
+      },
+      "reasoningEffort": {
+        "type": "enum",
+        "title": {
+          "en": "Default reasoning effort",
+          "zh": "默认推理强度",
+          "vi": "Mức suy luận mặc định"
+        },
+        "description": {
+          "en": "Optional reasoning effort passed via --reasoning-effort.",
+          "zh": "可选推理强度，通过 --reasoning-effort 传入。",
+          "vi": "Mức suy luận tùy chọn được truyền qua --reasoning-effort."
+        },
+        "enum": [
+          "",
+          "off",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "enumLabels": {
+          "": {
+            "en": "Default",
+            "zh": "默认",
+            "vi": "Mặc định"
+          },
+          "off": {
+            "en": "Off",
+            "zh": "关闭",
+            "vi": "Tắt"
+          },
+          "low": {
+            "en": "Low",
+            "zh": "低",
+            "vi": "Thấp"
+          },
+          "medium": {
+            "en": "Medium",
+            "zh": "中",
+            "vi": "Trung bình"
+          },
+          "high": {
+            "en": "High",
+            "zh": "高",
+            "vi": "Cao"
+          },
+          "xhigh": {
+            "en": "Extra high",
+            "zh": "极高",
+            "vi": "Rất cao"
+          },
+          "max": {
+            "en": "Max",
+            "zh": "最高",
+            "vi": "Tối đa"
+          }
+        },
+        "default": ""
+      },
+      "useSpec": {
+        "type": "boolean",
+        "title": {
+          "en": "Start in spec mode",
+          "zh": "以规格模式启动",
+          "vi": "Khởi động ở chế độ spec"
+        },
+        "description": {
+          "en": "Pass --use-spec when launching droid exec.",
+          "zh": "启动 droid exec 时传入 --use-spec。",
+          "vi": "Truyền --use-spec khi khởi chạy droid exec."
+        },
+        "default": false
+      },
+      "extraArgs": {
+        "type": "string",
+        "title": {
+          "en": "Extra arguments",
+          "zh": "额外参数",
+          "vi": "Tham số bổ sung"
+        },
+        "description": {
+          "en": "Additional CLI arguments appended to `droid exec`.",
+          "zh": "附加到 `droid exec` 的额外 CLI 参数。",
+          "vi": "Các tham số CLI bổ sung được thêm vào `droid exec`."
+        }
+      }
+    }
+  }
+}

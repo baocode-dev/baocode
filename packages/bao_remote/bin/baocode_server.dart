@@ -45,18 +45,6 @@ Future<void> main(List<String> arguments) async {
       ),
     );
   }
-  if (arguments.firstOrNull == ServerAgy.agyCommand) {
-    exit(
-      await runAgyCommandLine(
-        arguments.sublist(1),
-        input: stdin,
-        output: stdout,
-        errors: stderr,
-        cwd: Directory.current.path,
-        environment: Platform.environment,
-      ),
-    );
-  }
   if (arguments.firstOrNull == ServerCli.cliArgument) {
     final code = await runCodeCommand(
       arguments.sublist(1),
@@ -76,11 +64,6 @@ Future<void> main(List<String> arguments) async {
       ? arguments[at + 1]
       : defaultDataDir;
   Directory(dataDir).createSync(recursive: true);
-  final agyRoot = resolveSharedAgyRoot(
-    serverDataDir: dataDir,
-    defaultServerDataDir: defaultDataDir,
-    environment: Platform.environment,
-  );
   // A key Claude Code is given stays in memory where there is a place for
   // it, not on disk. A session's daemon outlives the login, whose
   // XDG_RUNTIME_DIR systemd removes as the last connection goes: /dev/shm.
@@ -127,7 +110,6 @@ Future<void> main(List<String> arguments) async {
                   serve: (peer) => RemoteServer(
                     peer,
                     dataDir: dataDir,
-                    agyRoot: agyRoot,
                     version: _version,
                     cliExecutable: _cliExecutable,
                     log: say,
@@ -179,7 +161,6 @@ Future<void> main(List<String> arguments) async {
         serve: (peer) => RemoteServer(
           peer,
           dataDir: dataDir,
-          agyRoot: agyRoot,
           version: _version,
           cliExecutable: _cliExecutable,
           log: (message) => stderr.writeln('baocode-server: $message'),
@@ -196,7 +177,6 @@ Future<void> main(List<String> arguments) async {
   final server = RemoteServer(
     peer,
     dataDir: dataDir,
-    agyRoot: agyRoot,
     version: _version,
     cliExecutable: _cliExecutable,
     log: log,

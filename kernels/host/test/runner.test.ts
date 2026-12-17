@@ -1,0 +1,1174 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const RUNNER_TS = resolve(HERE, "..", "src", "runner.ts");
+const SDK_TS = resolve(HERE, "..", "..", "sdk", "src", "index.ts");
+const ACP_TS = resolve(HERE, "..", "..", "acp", "src", "index.ts");
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix = "baocode-host-test-"): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+interface RpcMessage {
+  jsonrpc?: string;
+  id?: string | number | null;
+  method?: string;
+  params?: unknown;
+  result?: unknown;
+  error?: { code: number; message: string; data?: unknown };
+}
+
+class RunnerHarness {
+  readonly proc: ReturnType<typeof Bun.spawn>;
+  readonly notifications: Array<{ method: string; params: unknown }> = [];
+  readonly rawStdoutLines: string[] = [];
+  stderrText = "";
+  private readonly pending = new Map<
+    number,
+    { resolve: (v: unknown) => void; reject: (e: unknown) => void }
+  >();
+  private readonly stdin: {
+    write(d: string | Uint8Array): unknown;
+    flush?(): void;
+    end?(): void;
+  };
+  private nextId = 0;
+  private readonly hostHandler?: (
+    method: string,
+    params: unknown,
+  ) => Promise<unknown> | unknown;
+
+  constructor(opts: {
+    runnerPath?: string;
+    pluginDir: string;
+    entry: string;
+    sdkPath?: string;
+    acpPath?: string;
+    onHostRequest?: (method: string, params: unknown) => Promise<unknown> | unknown;
+  }) {
+    this.hostHandler = opts.onHostRequest;
+    const args = [
+      process.execPath,
+      "run",
+      opts.runnerPath ?? RUNNER_TS,
+      "--plugin",
+      opts.pluginDir,
+      "--entry",
+      opts.entry,
+    ];
+    if (opts.sdkPath) args.push("--sdk", opts.sdkPath);
+    if (opts.acpPath) args.push("--acp", opts.acpPath);
+
+    this.proc = Bun.spawn(args, {
+      cwd: opts.pluginDir,
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    this.stdin = this.proc.stdin as typeof this.stdin;
+
+    void this.readStdout(this.proc.stdout as ReadableStream<Uint8Array>);
+    void this.readStderr(this.proc.stderr as ReadableStream<Uint8Array>);
+  }
+
+  request(method: string, params?: unknown): Promise<unknown> {
+    const id = ++this.nextId;
+    return new Promise((resolvePromise, rejectPromise) => {
+      this.pending.set(id, { resolve: resolvePromise, reject: rejectPromise });
+      this.writeRaw(
+        `${JSON.stringify({ jsonrpc: "2.0", id, method, params: params ?? {} })}\n`,
+      );
+    });
+  }
+
+  notify(method: string, params?: unknown): void {
+    this.writeRaw(
+      `${JSON.stringify({ jsonrpc: "2.0", method, params: params ?? {} })}\n`,
+    );
+  }
+
+  writeRaw(chunk: string | Uint8Array): void {
+    this.stdin.write(chunk);
+    this.stdin.flush?.();
+  }
+
+  closeStdin(): void {
+    this.stdin.end?.();
+  }
+
+  private async readStdout(stream: ReadableStream<Uint8Array>): Promise<void> {
+    const reader = stream.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let idx = buf.indexOf("\n");
+        while (idx !== -1) {
+          const line = buf.slice(0, idx).replace(/\r$/, "");
+          buf = buf.slice(idx + 1);
+          if (line.length > 0) this.onLine(line);
+          idx = buf.indexOf("\n");
+        }
+      }
+      buf += decoder.decode();
+      if (buf.trim().length > 0) this.onLine(buf.trim());
+    } finally {
+      reader.releaseLock();
+      for (const [, p] of this.pending) {
+        p.reject(new Error(`Runner exited prematurely. stderr:\n${this.stderrText}`));
+      }
+      this.pending.clear();
+    }
+  }
+
+  private async readStderr(stream: ReadableStream<Uint8Array>): Promise<void> {
+    const reader = stream.getReader();
+    const decoder = new TextDecoder();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        this.stderrText += decoder.decode(value, { stream: true });
+      }
+      this.stderrText += decoder.decode();
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  private onLine(line: string): void {
+    this.rawStdoutLines.push(line);
+    const msg = JSON.parse(line) as RpcMessage;
+    if (typeof msg.method === "string") {
+      if (msg.id === undefined || msg.id === null) {
+        this.notifications.push({ method: msg.method, params: msg.params });
+      } else {
+        void (async () => {
+          try {
+            const result = this.hostHandler
+              ? await this.hostHandler(msg.method!, msg.params)
+              : { ok: true };
+            this.writeRaw(
+              `${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result })}\n`,
+            );
+          } catch (err) {
+            this.writeRaw(
+              `${JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32603, message: String(err) },
+              })}\n`,
+            );
+          }
+        })();
+      }
+      return;
+    }
+    if (typeof msg.id === "number") {
+      const p = this.pending.get(msg.id);
+      if (!p) return;
+      this.pending.delete(msg.id);
+      if (msg.error) {
+        p.reject(Object.assign(new Error(msg.error.message), { code: msg.error.code }));
+      } else {
+        p.resolve(msg.result);
+      }
+    }
+  }
+}
+
+describe("kernels/host runner", () => {
+  test("loads TypeScript ESM plugin via Bun.plugin, isolates console/stdout, and runs bidirectional RPC", async () => {
+    const dir = makeTempDir();
+    const entry = join(dir, "index.ts");
+    const markerFile = join(dir, "shutdown.txt");
+    writeFileSync(
+      entry,
+      `
+      import { writeFileSync } from "node:fs";
+      import { defineKernel, PROTOCOL_VERSION } from "@baocode/kernel-sdk";
+      import { createAcpKernel } from "@baocode/kernel-acp";
+
+      console.log("noisy-console-log");
+      console.warn("noisy-console-warn");
+      process.stdout.write("noisy-raw-stdout\\n");
+
+      let configUpdates = 0;
+
+      export default defineKernel({
+        capabilities: ["model", "rewind", "queue", "mcp", "catalog", "suggestFiles", "fork"],
+        async initialize(ctx) {
+          ctx.onConfigUpdated(() => { configUpdates++; });
+          ctx.log("info", "initialized", { proto: PROTOCOL_VERSION, hasAcp: typeof createAcpKernel === "function" });
+          return {
+            capabilities: ["model", "rewind", "queue", "mcp", "catalog", "suggestFiles", "fork"],
+            descriptorOverrides: { label: "Custom Label" },
+          };
+        },
+        async shutdown() {
+          writeFileSync(${JSON.stringify(markerFile)}, "shutdown-ok");
+        },
+        async checkHealth() {
+          return { status: "ready", version: "1.2.3" };
+        },
+        catalog: {
+          async projects() {
+            return [{ path: "/proj", sessions: [{ id: "s1", title: "One", updatedAt: 100, cwd: "/proj" }] }];
+          },
+          async moveSessions() { return 2; },
+        },
+        createSession(ctx) {
+          ctx.emit.health({ status: "ready" });
+          return {
+            async send(turn, emit) {
+              emit.turnStarted(turn.id);
+              await ctx.beforeEdit("/proj/a.ts");
+              await ctx.afterEdit("/proj/a.ts");
+              const openedFalse = await ctx.host.openUrl("https://deny.example");
+              const openedTrue = await ctx.host.openUrl("https://allow.example");
+              emit.assistantStart(turn.id + ":r");
+              emit.textDelta(turn.id + ":r", 0, \`echo:\${turn.text}:cfg=\${configUpdates}:o=\${openedFalse}/\${openedTrue}\`);
+              emit.assistantDone(turn.id + ":r");
+              emit.turnEnded(turn.id);
+            },
+            async select(kind, id) {
+              ctx.emit.state({ fallbackModel: kind === "endFallback" && id === "" ? null : id });
+            },
+            async suggestFiles(q) {
+              return [q + ".ts", { path: q + ".md" }];
+            },
+            async rewind() { return true; },
+            async fork({ title }) { return { id: "fork1", title, updatedAt: 200, cwd: "/proj" }; },
+            async cancelQueued() { return true; },
+            async mcp({ action }) {
+              if (action === "authenticate") return "https://auth.example";
+              return [{ name: "fs", status: "connected" }];
+            },
+            async dispose() {},
+          };
+        },
+      });
+      `,
+    );
+
+    const hostCalls: Array<{ method: string; params: unknown }> = [];
+    const harness = new RunnerHarness({
+      pluginDir: dir,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+      onHostRequest(method, params) {
+        hostCalls.push({ method, params });
+        if (method === "host/openUrl") {
+          const url = (params as { url: string }).url;
+          return { opened: url.includes("allow") };
+        }
+        return { ok: true };
+      },
+    });
+
+    const init = (await harness.request("initialize", {
+      protocolVersion: 1,
+      appVersion: "0.9.0",
+      config: { k: "v" },
+      secrets: { token: "shh" },
+      proxyEnv: { HTTP_PROXY: "http://127.0.0.1:8080" },
+    })) as Record<string, unknown>;
+    expect(init.protocolVersion).toBe(2);
+    expect(init.hasCatalog).toBe(true);
+    expect(init.descriptorOverrides).toEqual({ label: "Custom Label" });
+
+    expect(await harness.request("plugin/checkHealth")).toEqual({
+      status: "ready",
+      version: "1.2.3",
+    });
+    expect(await harness.request("plugin/configUpdated", { config: { k: "v2" } })).toEqual({
+      ok: true,
+    });
+    expect(await harness.request("catalog/projects")).toEqual({
+      projects: [{ path: "/proj", sessions: [{ id: "s1", title: "One", updatedAt: 100, cwd: "/proj" }] }],
+    });
+    expect(await harness.request("catalog/sessionsIn", { cwd: "/proj" })).toEqual({
+      sessions: [{ id: "s1", title: "One", updatedAt: 100, cwd: "/proj" }],
+    });
+    expect(await harness.request("catalog/moveSessions", { from: "/a", to: "/b" })).toEqual({
+      moved: 2,
+    });
+
+    await harness.request("session/create", { instanceId: "i1", cwd: "/proj" });
+    await harness.request("session/send", {
+      instanceId: "i1",
+      turn: { id: "t1", text: "hello" },
+    });
+
+    // Empty string id for endFallback
+    expect(
+      await harness.request("session/select", {
+        instanceId: "i1",
+        kind: "endFallback",
+        id: "",
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      await harness.request("session/suggestFiles", { instanceId: "i1", query: "app" }),
+    ).toEqual({ files: ["app.ts", "app.md"] });
+    expect(
+      await harness.request("session/rewind", {
+        instanceId: "i1",
+        itemId: "t1",
+        index: 0,
+        turns: 1,
+      }),
+    ).toEqual({ rewound: true });
+    expect(
+      await harness.request("session/fork", { instanceId: "i1", title: "Branch" }),
+    ).toEqual({ session: { id: "fork1", title: "Branch", updatedAt: 200, cwd: "/proj" } });
+    expect(
+      await harness.request("session/cancelQueued", { instanceId: "i1", turnId: "q1" }),
+    ).toEqual({ cancelled: true });
+    expect(
+      await harness.request("session/mcp", {
+        instanceId: "i1",
+        action: "authenticate",
+        name: "fs",
+      }),
+    ).toEqual({ ok: true, url: "https://auth.example", result: "https://auth.example" });
+    expect(
+      await harness.request("session/mcp", { instanceId: "i1", action: "refresh" }),
+    ).toEqual({
+      ok: true,
+      servers: [{ name: "fs", status: "connected" }],
+      result: [{ name: "fs", status: "connected" }],
+    });
+
+    expect(hostCalls).toEqual([
+      { method: "host/beforeEdit", params: { instanceId: "i1", path: "/proj/a.ts" } },
+      { method: "host/afterEdit", params: { instanceId: "i1", path: "/proj/a.ts" } },
+      { method: "host/openUrl", params: { url: "https://deny.example" } },
+      { method: "host/openUrl", params: { url: "https://allow.example" } },
+    ]);
+
+    const deltaNotif = harness.notifications.find(
+      (n) =>
+        n.method === "session/event" &&
+        (n.params as { event: { type: string } }).event.type === "textDelta",
+    );
+    expect((deltaNotif?.params as { event: { text: string } }).event.text).toBe(
+      "echo:hello:cfg=1:o=false/true",
+    );
+
+    // Every single stdout line must be valid JSON (no leaked logs!)
+    for (const line of harness.rawStdoutLines) {
+      expect(() => JSON.parse(line)).not.toThrow();
+    }
+
+    await harness.request("shutdown");
+    const exitCode = await harness.proc.exited;
+    expect(exitCode).toBe(0);
+    expect(harness.stderrText).toContain("noisy-console-log");
+    expect(harness.stderrText).toContain("noisy-console-warn");
+    expect(harness.stderrText).toContain("noisy-raw-stdout");
+    expect(readFileSync(markerFile, "utf-8")).toBe("shutdown-ok");
+  });
+
+  test("loads plain SDK-less JS ESM plugin and CJS plugin with require(@baocode/kernel-sdk)", async () => {
+    const esmDir = makeTempDir();
+    writeFileSync(
+      join(esmDir, "index.mjs"),
+      `
+      export default {
+        createSession() {
+          return {
+            send(turn, emit) {
+              emit.turnStarted(turn.id);
+              emit.assistantDone(turn.id + ":r", "esm-plain:" + turn.text);
+              emit.turnEnded(turn.id);
+            },
+          };
+        },
+      };
+      `,
+    );
+
+    const esm = new RunnerHarness({
+      pluginDir: esmDir,
+      entry: "./index.mjs",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+    });
+    await esm.request("initialize", {});
+    await esm.request("session/create", { instanceId: "e1" });
+    await esm.request("session/send", { instanceId: "e1", turn: { id: "t1", text: "ok" } });
+    const esmDone = esm.notifications.find(
+      (n) =>
+        n.method === "session/event" &&
+        (n.params as { event: { type: string } }).event.type === "itemCompleted",
+    );
+    expect((esmDone?.params as { event: { item: { text: string } } }).event.item.text).toBe(
+      "esm-plain:ok",
+    );
+    await esm.request("shutdown");
+    expect(await esm.proc.exited).toBe(0);
+
+    const cjsDir = makeTempDir();
+    writeFileSync(
+      join(cjsDir, "index.cjs"),
+      `
+      const { defineKernel, PROTOCOL_VERSION } = require("@baocode/kernel-sdk");
+      module.exports = defineKernel({
+        createSession() {
+          return {
+            send(turn, emit) {
+              emit.turnStarted(turn.id);
+              emit.assistantDone(turn.id + ":r", "cjs-v" + PROTOCOL_VERSION + ":" + turn.text);
+              emit.turnEnded(turn.id);
+            },
+          };
+        },
+      });
+      `,
+    );
+
+    const cjs = new RunnerHarness({
+      pluginDir: cjsDir,
+      entry: "./index.cjs",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+    });
+    await cjs.request("initialize", {});
+    await cjs.request("session/create", { instanceId: "c1" });
+    await cjs.request("session/send", { instanceId: "c1", turn: { id: "t1", text: "hi" } });
+    const cjsDone = cjs.notifications.find(
+      (n) =>
+        n.method === "session/event" &&
+        (n.params as { event: { type: string } }).event.type === "itemCompleted",
+    );
+    expect((cjsDone?.params as { event: { item: { text: string } } }).event.item.text).toBe(
+      "cjs-v2:hi",
+    );
+    await cjs.request("shutdown");
+    expect(await cjs.proc.exited).toBe(0);
+  });
+
+  test("handles chunked UTF-8 lines, large payloads, $/cancel, and stdin EOF cleanup", async () => {
+    const dir = makeTempDir();
+    const disposedMarker = join(dir, "disposed.txt");
+    writeFileSync(
+      join(dir, "index.ts"),
+      `
+      import { writeFileSync } from "node:fs";
+      export default {
+        createSession() {
+          return {
+            async send(turn, emit) {
+              if (turn.text === "slow") {
+                await new Promise((r) => setTimeout(r, 5000));
+                return;
+              }
+              emit.turnStarted(turn.id);
+              emit.assistantDone(turn.id + ":r", "len=" + turn.text.length);
+              emit.turnEnded(turn.id);
+            },
+            async dispose() {
+              writeFileSync(${JSON.stringify(disposedMarker)}, "disposed-on-eof");
+            },
+          };
+        },
+      };
+      `,
+    );
+
+    const harness = new RunnerHarness({
+      pluginDir: dir,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+    });
+
+    // Split a multi-byte UTF-8 initialize frame across arbitrary tiny chunks.
+    const initBytes = new TextEncoder().encode(
+      `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { locale: "zh-CN-你好" } })}\n`,
+    );
+    const initPromise = new Promise<void>((resolveInit) => {
+      const check = setInterval(() => {
+        if (harness.rawStdoutLines.length >= 1) {
+          clearInterval(check);
+          resolveInit();
+        }
+      }, 10);
+    });
+    for (let i = 0; i < initBytes.length; i += 3) {
+      harness.writeRaw(initBytes.slice(i, i + 3));
+    }
+    await initPromise;
+    expect(JSON.parse(harness.rawStdoutLines[0]).result.protocolVersion).toBe(2);
+
+    await harness.request("session/create", { instanceId: "s1" });
+
+    // Large payload (~256 KB)
+    const bigText = "A".repeat(256 * 1024);
+    await harness.request("session/send", {
+      instanceId: "s1",
+      turn: { id: "big", text: bigText },
+    });
+    const bigDone = harness.notifications.find(
+      (n) =>
+        n.method === "session/event" &&
+        (n.params as { event: { id?: string } }).event.id === "big:r",
+    );
+    expect((bigDone?.params as { event: { item: { text: string } } }).event.item.text).toBe(
+      `len=${256 * 1024}`,
+    );
+
+    // $/cancel an in-flight slow request
+    const slowPromise = harness.request("session/send", {
+      instanceId: "s1",
+      turn: { id: "slow", text: "slow" },
+    });
+    // The slow request is id 4 (ids 1..3 used above by harness: wait, harness started at 0, so id 3).
+    harness.notify("$/cancel", { id: 3 });
+    await expect(slowPromise).rejects.toMatchObject({ code: -32800 });
+
+    // Stdin EOF triggers dispose and exits 0
+    harness.closeStdin();
+    expect(await harness.proc.exited).toBe(0);
+    expect(readFileSync(disposedMarker, "utf-8")).toBe("disposed-on-eof");
+  });
+
+  test("returns RPC error on unserializable result and disposes session created during shutdown", async () => {
+    const dir = makeTempDir();
+    const lateDisposed = join(dir, "late-disposed.txt");
+    writeFileSync(
+      join(dir, "index.ts"),
+      `
+      import { writeFileSync } from "node:fs";
+      export default {
+        async checkHealth() {
+          const circular: Record<string, unknown> = {};
+          circular.self = circular;
+          return circular;
+        },
+        async createSession() {
+          await new Promise((r) => setTimeout(r, 40));
+          return {
+            send() {},
+            dispose() {
+              writeFileSync(${JSON.stringify(lateDisposed)}, "disposed-late");
+            },
+          };
+        },
+        async shutdown() {
+          await new Promise((r) => setTimeout(r, 100));
+        },
+      };
+      `,
+    );
+
+    const harness = new RunnerHarness({
+      pluginDir: dir,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+    });
+
+    await harness.request("initialize", {});
+    await expect(harness.request("plugin/checkHealth")).rejects.toMatchObject({
+      code: -32603,
+    });
+
+    // Start async createSession, then trigger shutdown while createSession is still awaiting.
+    const createPromise = harness.request("session/create", { instanceId: "late" });
+    await new Promise((r) => setTimeout(r, 10));
+    const shutdownPromise = harness.request("shutdown");
+    await expect(createPromise).rejects.toMatchObject({ code: -32603 });
+    await shutdownPromise;
+    expect(await harness.proc.exited).toBe(0);
+    expect(readFileSync(lateDisposed, "utf-8")).toBe("disposed-late");
+
+    // Also test BigInt serialization error
+    const dir2 = makeTempDir();
+    writeFileSync(
+      join(dir2, "index.ts"),
+      `
+      export default {
+        async checkHealth() { return { count: 1n }; },
+        createSession() { return { send() {} }; },
+      };
+      `,
+    );
+    const harness2 = new RunnerHarness({
+      pluginDir: dir2,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+    });
+    await harness2.request("initialize", {});
+    await expect(harness2.request("plugin/checkHealth")).rejects.toMatchObject({
+      code: -32603,
+    });
+    await harness2.request("shutdown");
+    expect(await harness2.proc.exited).toBe(0);
+  });
+
+  test("supports all Wire Protocol v2 RPCs, host callbacks, session/stream, and $/cancel AbortSignal", async () => {
+    const dir = makeTempDir();
+    const abortedMarker = join(dir, "aborted.json");
+    const entry = join(dir, "index.ts");
+    writeFileSync(
+      entry,
+      `
+      import { writeFileSync } from "node:fs";
+      import { defineKernel } from "@baocode/kernel-sdk";
+
+      let warmed = false;
+      const forgotten: unknown[] = [];
+      const abortedLog: string[] = [];
+      const recordAbort = (label: string) => {
+        abortedLog.push(label);
+        writeFileSync(${JSON.stringify(abortedMarker)}, JSON.stringify(abortedLog));
+      };
+
+      export default defineKernel({
+        capabilities: [
+          "model",
+          "swarm",
+          "subagents",
+          "quota",
+          "auxiliary",
+          "remote",
+          "auth",
+          "actions",
+          "statusPanel",
+          "skills",
+          "mcpServers",
+          "claudeStream",
+        ],
+        async getStatus(ctx, opts) {
+          return {
+            setupStage: "ready",
+            account: "u***@example.com",
+            version: "1.0.0",
+            latestVersion: opts?.refresh ? "1.1.0" : "1.0.0",
+            cards: [
+              {
+                id: "main",
+                title: { en: "Status", zh: "状态" },
+                subtitle: ctx.hostInfo.hostName ?? "local",
+              },
+            ],
+          };
+        },
+        async runAction(ctx, actionId, params, signal) {
+          if (actionId === "waitCancel") {
+            return await new Promise((resolve) => {
+              signal.addEventListener("abort", () => {
+                recordAbort("action");
+                resolve({ ok: false });
+              });
+            });
+          }
+          ctx.reportActionProgress(actionId, 0.5, { en: "Halfway", zh: "完成一半" });
+          const input = await ctx.promptInput({
+            title: { en: "Code" },
+            secret: true,
+          });
+          const dl = await ctx.downloadAsset({
+            url: "https://example.com/a.tar.gz",
+            destPath: "/remote/a.tar.gz",
+            sha512: "a".repeat(128),
+            allowedPrefixes: ["https://example.com/"],
+          });
+          const lb = await ctx.forwardLoopback(8080);
+          await ctx.closeLoopback(lb.id);
+          const creds = await ctx.readLocalCredentials();
+          const mcpRes = await ctx.mcpCall("srv", { jsonrpc: "2.0", id: 1, method: "ping" });
+          const mcpScopedRes = await ctx.mcpCall("srv", { jsonrpc: "2.0", id: 2, method: "ping" }, "v2-i1");
+          await ctx.setSecret("k1", "v1");
+          const sec = await ctx.getSecret("k1");
+          await ctx.deleteSecret("k1");
+          const secAfter = await ctx.getSecret("k1");
+          ctx.reportQuotaUpdated({ account: "u***@example.com", groups: [] });
+          ctx.reportStatusUpdated({ setupStage: "ready", cards: [] });
+          ctx.reportModelsUpdated({ models: [{ id: "m1", label: "M1" }] });
+          return {
+            ok: true,
+            refreshStatus: true,
+            data: { params, input, dl, lb, creds, mcpRes, mcpScopedRes, sec, secAfter, hostInfo: ctx.hostInfo },
+          };
+        },
+        async getModels(_ctx, opts) {
+          return {
+            models: [{ id: "m1", label: opts?.refresh ? "M1 fresh" : "M1" }],
+            defaultEfforts: [{ id: "medium", label: "Medium" }],
+            account: "u***@example.com",
+          };
+        },
+        async getQuota(_ctx, opts) {
+          return {
+            account: "u***@example.com",
+            updatedAt: opts?.refresh ? 200 : 100,
+            groups: [
+              {
+                name: { en: "Primary" },
+                buckets: [
+                  {
+                    id: "b1",
+                    window: "5h",
+                    name: { en: "5-hour" },
+                    remainingFraction: 0.75,
+                    resetTime: "2026-12-17T00:00:00Z",
+                  },
+                ],
+              },
+            ],
+          };
+        },
+        async auxiliaryPrompt(_ctx, params, signal) {
+          if (params.prompt === "hang") {
+            return await new Promise((resolve) => {
+              signal.addEventListener("abort", () => {
+                recordAbort("aux");
+                resolve({ text: "" });
+              });
+            });
+          }
+          return {
+            text: "aux:" + params.prompt + ":" + (params.model ?? "") + ":" + (params.maxTokens ?? 0),
+            usage: { inputTokens: 10, outputTokens: 5 },
+          };
+        },
+        async forgetSession(_ctx, params) {
+          forgotten.push(params);
+        },
+        async syncCredentials() {
+          return { changed: true, switched: false, account: "u@example.com", fingerprint: "fp1" };
+        },
+        warm() {
+          warmed = true;
+        },
+        async restoreSwarm(_ctx, params) {
+          return { sessionId: params.sessionId, remoteSessionId: params.remoteSessionId, workers: [] };
+        },
+        async readSwarmTranscript(_ctx, params) {
+          return [{ conversationId: params.conversationId, step: 1 }];
+        },
+        async exportLocalCredentials() {
+          return { token: "local-tok", warmed, forgotten };
+        },
+        createSession(ctx) {
+          const configs: Array<[string, unknown]> = [];
+          ctx.emitStream({ type: "system", subtype: "init", session_id: ctx.sessionId });
+          ctx.emit.stream({
+            type: "meta",
+            mcpCount: ctx.mcpServers.length,
+            sdkServers: ctx.sdkServers,
+            briefFiles: ctx.brief?.files.length ?? 0,
+            briefSkills: ctx.brief?.skills.length ?? 0,
+            briefText: ctx.brief?.text,
+            briefAutoMemoryDir: ctx.brief?.autoMemoryDir,
+            persist: ctx.persist,
+            approvesAll: ctx.approvesAll,
+            autocompact: ctx.autocompact,
+            permissionMode: ctx.permissionMode,
+            effort: ctx.effort,
+            thinking: ctx.thinking,
+            model: ctx.model,
+            handoffDir: ctx.handoffDir,
+            isRemote: ctx.hostInfo.isRemote,
+            switches: ctx.switches,
+          });
+          ctx.host.storeNote(ctx.instanceId, { type: "custom-title", customTitle: "Hello" });
+          ctx.host.storeNote(ctx.instanceId, { type: "user", text: "hi" }, "append");
+          return {
+            send() {},
+            async contextUsage() {
+              const chain = await ctx.host.readStoreChain(ctx.instanceId);
+              return { used: chain.chain.length, file: chain.file, leaf: chain.leaf };
+            },
+            async rawControl(subtype, request, requestId) {
+              if (subtype === "void") return;
+              return { subtype, request, requestId, configs };
+            },
+            async rawMessage(message) {
+              ctx.emitStream({ type: "echo", message });
+            },
+            setConfig(key, value) {
+              configs.push([key, value]);
+            },
+          };
+        },
+      });
+      `,
+    );
+
+    const secrets = new Map<string, string>();
+    const harness = new RunnerHarness({
+      pluginDir: dir,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+      onHostRequest(method, params) {
+        const p = (params ?? {}) as Record<string, unknown>;
+        switch (method) {
+          case "host/promptInput":
+            return { value: "otp-123" };
+          case "host/downloadAsset":
+            return { path: p.destPath, size: 1024 };
+          case "host/forwardLoopback":
+            return { localPort: 18080, id: "lb-1" };
+          case "host/closeLoopback":
+            return {};
+          case "host/readLocalCredentials":
+            return { credentials: { refresh: "r1" } };
+          case "host/mcpCall":
+            return {
+              response: {
+                jsonrpc: "2.0",
+                id: (p.message as { id: number }).id,
+                result: { pong: true, instanceId: p.instanceId ?? null, hasInstanceId: "instanceId" in p },
+              },
+            };
+          case "host/getSecret":
+            return { value: secrets.get(String(p.key)) ?? null };
+          case "host/setSecret":
+            secrets.set(String(p.key), String(p.value));
+            return {};
+          case "host/deleteSecret":
+            secrets.delete(String(p.key));
+            return {};
+          case "host/readStoreChain":
+            return {
+              chain: [{ uuid: "u1" }, { uuid: "u2" }],
+              file: "/tmp/s.jsonl",
+              sessionId: "sess-abc",
+              leaf: "u2",
+            };
+          default:
+            return { ok: true };
+        }
+      },
+    });
+
+    // Reject unsupported protocolVersion
+    await expect(
+      harness.request("initialize", { protocolVersion: 99 }),
+    ).rejects.toMatchObject({ code: -32602 });
+
+    const init = (await harness.request("initialize", {
+      protocolVersion: 2,
+      appVersion: "2.0.0",
+      platform: "linux",
+      arch: "x64",
+      hostInfo: {
+        isRemote: true,
+        hostName: "devbox",
+        platform: "linux",
+        arch: "x64",
+      },
+    })) as Record<string, unknown>;
+    expect(init.protocolVersion).toBe(2);
+
+    expect(await harness.request("plugin/warm")).toEqual({ ok: true });
+    expect(
+      await harness.request("plugin/forgetSession", {
+        sessionId: "s1",
+        remoteSessionId: "r1",
+      }),
+    ).toEqual({ ok: true });
+    expect(await harness.request("plugin/status", { refresh: true })).toMatchObject({
+      setupStage: "ready",
+      latestVersion: "1.1.0",
+      cards: [{ id: "main", subtitle: "devbox" }],
+    });
+    expect(await harness.request("plugin/models", { refresh: true })).toMatchObject({
+      models: [{ id: "m1", label: "M1 fresh" }],
+    });
+    expect(await harness.request("plugin/quota", { refresh: true })).toMatchObject({
+      updatedAt: 200,
+    });
+    expect(await harness.request("plugin/syncCredentials")).toEqual({
+      changed: true,
+      switched: false,
+      account: "u@example.com",
+      fingerprint: "fp1",
+    });
+    expect(
+      await harness.request("plugin/restoreSwarm", {
+        sessionId: "s1",
+        remoteSessionId: "r1",
+      }),
+    ).toEqual({
+      snapshot: { sessionId: "s1", remoteSessionId: "r1", workers: [] },
+    });
+    expect(
+      await harness.request("plugin/readSwarmTranscript", { conversationId: "c1" }),
+    ).toEqual({
+      steps: [{ conversationId: "c1", step: 1 }],
+    });
+    expect(await harness.request("plugin/exportLocalCredentials")).toEqual({
+      credentials: {
+        token: "local-tok",
+        warmed: true,
+        forgotten: [{ sessionId: "s1", remoteSessionId: "r1" }],
+      },
+    });
+    expect(
+      await harness.request("plugin/auxiliaryPrompt", {
+        prompt: "summarize",
+        model: "haiku",
+        maxTokens: 64,
+      }),
+    ).toEqual({
+      text: "aux:summarize:haiku:64",
+      usage: { inputTokens: 10, outputTokens: 5 },
+    });
+
+    const actionRes = (await harness.request("plugin/action", {
+      actionId: "signIn",
+      params: { mode: "code" },
+    })) as { ok: boolean; refreshStatus?: boolean; data: Record<string, unknown> };
+    expect(actionRes.ok).toBe(true);
+    expect(actionRes.refreshStatus).toBe(true);
+    expect(actionRes.data).toMatchObject({
+      params: { mode: "code" },
+      input: "otp-123",
+      dl: { path: "/remote/a.tar.gz", size: 1024 },
+      lb: { localPort: 18080, id: "lb-1" },
+      creds: { refresh: "r1" },
+      mcpRes: { jsonrpc: "2.0", id: 1, result: { pong: true, instanceId: null, hasInstanceId: false } },
+      mcpScopedRes: { jsonrpc: "2.0", id: 2, result: { pong: true, instanceId: "v2-i1", hasInstanceId: true } },
+      sec: "v1",
+      secAfter: null,
+      hostInfo: { isRemote: true, hostName: "devbox", platform: "linux", arch: "x64" },
+    });
+
+    // Check push notifications
+    expect(
+      harness.notifications.some(
+        (n) =>
+          n.method === "host/actionProgress" &&
+          (n.params as { actionId: string; progress: number }).actionId === "signIn",
+      ),
+    ).toBe(true);
+    expect(
+      harness.notifications.some(
+        (n) =>
+          n.method === "plugin/quotaUpdated" &&
+          (n.params as { quota: { account: string } }).quota.account === "u***@example.com",
+      ),
+    ).toBe(true);
+    expect(
+      harness.notifications.some(
+        (n) =>
+          n.method === "plugin/statusUpdated" &&
+          (n.params as { status: { setupStage: string } }).status.setupStage === "ready",
+      ),
+    ).toBe(true);
+    expect(
+      harness.notifications.some(
+        (n) =>
+          n.method === "plugin/modelsUpdated" &&
+          (n.params as { result: { models: unknown[] } }).result.models.length === 1,
+      ),
+    ).toBe(true);
+
+    // Session create with full v2 context
+    await harness.request("session/create", {
+      instanceId: "v2-i1",
+      cwd: "/proj",
+      sessionId: "sess-abc",
+      handoffDir: "/tmp/handoff",
+      mcpServers: [
+        {
+          name: "baocode",
+          type: "http",
+          url: "http://127.0.0.1:9999/mcp",
+          headers: { Authorization: "Bearer tok" },
+        },
+      ],
+      sdkServers: ["baocode"],
+      brief: {
+        instructions: "Follow rules",
+        text: "# Preformatted brief",
+        autoMemoryDir: "/tmp/memory/proj",
+        files: [{ path: "CLAUDE.md", type: "project", text: "Be concise" }],
+        skills: [{ name: "deploy", text: "- deploy: ship it", path: "/s/SKILL.md" }],
+      },
+      switches: { fast: true },
+      persist: true,
+      approvesAll: true,
+      autocompact: 0.8,
+      permissionMode: "bypassPermissions",
+      effort: "high",
+      thinking: true,
+      model: "m1",
+    });
+
+    const streams = harness.notifications
+      .filter((n) => n.method === "session/stream")
+      .map((n) => n.params as { instanceId: string; message: Record<string, unknown> });
+    expect(streams[0]).toEqual({
+      instanceId: "v2-i1",
+      message: { type: "system", subtype: "init", session_id: "sess-abc" },
+    });
+    expect(streams[1]).toEqual({
+      instanceId: "v2-i1",
+      message: {
+        type: "meta",
+        mcpCount: 1,
+        sdkServers: ["baocode"],
+        briefFiles: 1,
+        briefSkills: 1,
+        briefText: "# Preformatted brief",
+        briefAutoMemoryDir: "/tmp/memory/proj",
+        persist: true,
+        approvesAll: true,
+        autocompact: 0.8,
+        permissionMode: "bypassPermissions",
+        effort: "high",
+        thinking: true,
+        model: "m1",
+        handoffDir: "/tmp/handoff",
+        isRemote: true,
+        switches: { fast: true },
+      },
+    });
+
+    const storeNotes = harness.notifications
+      .filter((n) => n.method === "host/storeNote")
+      .map((n) => n.params);
+    expect(storeNotes).toEqual([
+      { instanceId: "v2-i1", op: "note", entry: { type: "custom-title", customTitle: "Hello" } },
+      { instanceId: "v2-i1", op: "append", entry: { type: "user", text: "hi" } },
+    ]);
+
+    expect(
+      await harness.request("session/contextUsage", { instanceId: "v2-i1" }),
+    ).toEqual({
+      usage: { used: 2, file: "/tmp/s.jsonl", leaf: "u2" },
+    });
+    expect(
+      await harness.request("session/setConfig", {
+        instanceId: "v2-i1",
+        key: "theme",
+        value: "dark",
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      await harness.request("session/rawControl", {
+        instanceId: "v2-i1",
+        subtype: "get_settings",
+        request: { include: true },
+        requestId: "req-9",
+      }),
+    ).toEqual({
+      response: {
+        subtype: "get_settings",
+        request: { include: true },
+        requestId: "req-9",
+        configs: [["theme", "dark"]],
+      },
+    });
+    expect(
+      await harness.request("session/rawControl", {
+        instanceId: "v2-i1",
+        subtype: "void",
+      }),
+    ).toEqual({ response: null });
+    expect(
+      await harness.request("session/rawMessage", {
+        instanceId: "v2-i1",
+        message: { type: "user", text: "ping" },
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      harness.notifications.some(
+        (n) =>
+          n.method === "session/stream" &&
+          (n.params as { message: { type: string } }).message.type === "echo",
+      ),
+    ).toBe(true);
+
+    // $/cancel triggers AbortSignal for both plugin/action and plugin/auxiliaryPrompt
+    const actionCancelPromise = harness.request("plugin/action", {
+      actionId: "waitCancel",
+    });
+    const actionCancelId = (harness as unknown as { nextId: number }).nextId;
+    const auxCancelPromise = harness.request("plugin/auxiliaryPrompt", {
+      prompt: "hang",
+    });
+    const auxCancelId = (harness as unknown as { nextId: number }).nextId;
+    await new Promise((r) => setTimeout(r, 30));
+    harness.notify("$/cancel", { id: actionCancelId });
+    harness.notify("$/cancel", { id: auxCancelId });
+    await expect(actionCancelPromise).rejects.toMatchObject({ code: -32800 });
+    await expect(auxCancelPromise).rejects.toMatchObject({ code: -32800 });
+    await new Promise((r) => setTimeout(r, 30));
+    const aborted = JSON.parse(readFileSync(abortedMarker, "utf-8")) as string[];
+    expect(aborted.sort()).toEqual(["action", "aux"]);
+
+    // Verify v1 backward-compat defaults on a minimal plugin
+    const v1Dir = makeTempDir();
+    writeFileSync(
+      join(v1Dir, "index.mjs"),
+      `export default {
+        createSession(ctx) {
+          ctx.emit.state({ sessionId: "mcp=" + ctx.mcpServers.length + ",sdk=" + ctx.sdkServers.length + ",remote=" + ctx.hostInfo.isRemote });
+          return { send() {} };
+        },
+      };`,
+    );
+    const v1 = new RunnerHarness({
+      pluginDir: v1Dir,
+      entry: "./index.mjs",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+    });
+    await v1.request("initialize", { protocolVersion: 1 });
+    await expect(v1.request("plugin/status")).rejects.toMatchObject({ code: -32601 });
+    await expect(v1.request("plugin/models")).rejects.toMatchObject({ code: -32601 });
+    await expect(v1.request("plugin/quota")).rejects.toMatchObject({ code: -32601 });
+    await expect(v1.request("plugin/action", { actionId: "x" })).rejects.toMatchObject({ code: -32601 });
+    await expect(v1.request("plugin/auxiliaryPrompt", { prompt: "hi" })).rejects.toMatchObject({ code: -32601 });
+    expect(await v1.request("plugin/warm")).toEqual({ ok: true });
+    expect(await v1.request("plugin/syncCredentials")).toEqual({ changed: false });
+    expect(await v1.request("plugin/forgetSession", { sessionId: "s" })).toEqual({ ok: true });
+    expect(await v1.request("plugin/restoreSwarm", { sessionId: "s" })).toEqual({ snapshot: null });
+    expect(await v1.request("plugin/readSwarmTranscript", { conversationId: "c" })).toEqual({ steps: [] });
+    expect(await v1.request("plugin/exportLocalCredentials")).toEqual({ credentials: null });
+    await v1.request("session/create", { instanceId: "min" });
+    expect(await v1.request("session/contextUsage", { instanceId: "min" })).toEqual({ usage: null });
+    expect(await v1.request("session/setConfig", { instanceId: "min", key: "k", value: 1 })).toEqual({ ok: true });
+    await expect(v1.request("session/rawControl", { instanceId: "min", subtype: "x" })).rejects.toMatchObject({ code: -32601 });
+    await expect(v1.request("session/rawMessage", { instanceId: "min", message: {} })).rejects.toMatchObject({ code: -32601 });
+    expect(
+      v1.notifications.some(
+        (n) =>
+          n.method === "session/state" &&
+          (n.params as { state: { sessionId?: string } }).state.sessionId === "mcp=0,sdk=0,remote=false",
+      ),
+    ).toBe(true);
+
+    await v1.request("shutdown");
+    expect(await v1.proc.exited).toBe(0);
+    await harness.request("shutdown");
+    expect(await harness.proc.exited).toBe(0);
+  });
+});

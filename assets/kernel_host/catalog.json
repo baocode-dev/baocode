@@ -1,0 +1,735 @@
+[
+  {
+    "id": "codex",
+    "name": "@baocode/kernel-codex",
+    "label": "Codex",
+    "description": {
+      "en": "OpenAI Codex coding agent over native app-server JSON-RPC",
+      "zh": "基于原生 app-server JSON-RPC 的 OpenAI Codex 编程智能体",
+      "vi": "Tác nhân lập trình OpenAI Codex qua JSON-RPC app-server gốc"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "source": "bundled:codex",
+    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/codex",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "codex",
+      "installCommand": "npm install -g @openai/codex",
+      "homepage": "https://github.com/openai/codex",
+      "loginHint": {
+        "en": "Run `codex login` in a terminal.",
+        "zh": "在终端中运行 `codex login` 登录。",
+        "vi": "Chạy `codex login` trong terminal để đăng nhập."
+      }
+    },
+    "tier": "1",
+    "protocol": "codex-app-server",
+    "capabilities": [
+      "model",
+      "mode",
+      "effort",
+      "commands",
+      "context",
+      "rewind",
+      "images",
+      "catalog"
+    ]
+  },
+  {
+    "id": "gemini",
+    "name": "@baocode/kernel-gemini",
+    "label": "Gemini CLI",
+    "description": {
+      "en": "Google Gemini CLI coding agent over ACP",
+      "zh": "基于 ACP 的 Google Gemini CLI 编程智能体",
+      "vi": "Tác nhân lập trình Google Gemini CLI qua ACP"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "source": "bundled:gemini",
+    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/gemini",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "gemini",
+      "installCommand": "npm install -g @google/gemini-cli",
+      "homepage": "https://github.com/google-gemini/gemini-cli",
+      "loginHint": {
+        "en": "Run `gemini` in a terminal to sign in with Google, or set GEMINI_API_KEY.",
+        "zh": "在终端中运行 `gemini` 使用 Google 账号登录，或设置 GEMINI_API_KEY。",
+        "vi": "Chạy `gemini` trong terminal để đăng nhập bằng Google, hoặc đặt GEMINI_API_KEY."
+      }
+    },
+    "tier": "1",
+    "protocol": "acp",
+    "capabilities": [
+      "model",
+      "mode",
+      "commands",
+      "context",
+      "images",
+      "watchEdits",
+      "catalog"
+    ]
+  },
+  {
+    "id": "antigravity",
+    "name": "@baocode/kernel-antigravity",
+    "version": "0.1.0",
+    "label": "Antigravity",
+    "description": {
+      "en": "Google's official Antigravity CLI coding agent over ACP with managed updates, quota tracking, swarm, and remote support",
+      "zh": "Google 官方 Antigravity CLI 编程助手（基于 ACP），支持自动更新、用量查询、协作与远程主机运行",
+      "vi": "Trợ lý lập trình Google Antigravity CLI chính thức qua ACP với cập nhật tự động, theo dõi hạn mức, cộng tác và hỗ trợ máy chủ từ xa"
+    },
+    "icon": {
+      "image": "./icon.png"
+    },
+    "source": "bundled:antigravity",
+    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/antigravity",
+    "bundled": true,
+    "supportsRemote": true,
+    "tier": "1",
+    "protocol": "acp",
+    "protocolMode": "claude-stream",
+    "legacyKernelIds": [
+      "antigravity-acp"
+    ],
+    "capabilities": [
+      "model",
+      "mode",
+      "permission",
+      "effort",
+      "commands",
+      "context",
+      "usage",
+      "backgroundTasks",
+      "queue",
+      "watchEdits",
+      "images",
+      "mcp",
+      "startPlans",
+      "swarm",
+      "subagents",
+      "quota",
+      "auxiliary",
+      "remote",
+      "auth",
+      "actions",
+      "statusPanel",
+      "claudeStream"
+    ]
+  },
+  {
+    "id": "opencode",
+    "name": "@baocode/kernel-opencode",
+    "label": "OpenCode",
+    "description": {
+      "en": "OpenCode open-source coding agent over ACP",
+      "zh": "基于 ACP 的 OpenCode 开源编程智能体",
+      "vi": "Tác nhân lập trình mã nguồn mở OpenCode qua ACP"
+    },
+    "icon": {
+      "svg": "./icon.svg",
+      "svgDark": "./icon-dark.svg"
+    },
+    "source": "bundled:opencode",
+    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/opencode",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "opencode",
+      "installCommand": "curl -fsSL https://opencode.ai/install | bash",
+      "homepage": "https://opencode.ai",
+      "loginHint": {
+        "en": "Run `opencode` in a terminal to connect an LLM provider.",
+        "zh": "在终端中运行 `opencode` 以连接模型提供商。",
+        "vi": "Chạy `opencode` trong terminal để kết nối nhà cung cấp LLM."
+      }
+    },
+    "tier": "1",
+    "protocol": "acp",
+    "capabilities": [
+      "model",
+      "mode",
+      "commands",
+      "context",
+      "images",
+      "watchEdits",
+      "catalog"
+    ]
+  },
+  {
+    "id": "copilot",
+    "name": "@baocode/kernel-copilot",
+    "label": "GitHub Copilot",
+    "description": {
+      "en": "GitHub Copilot CLI coding agent over ACP",
+      "zh": "基于 ACP 的 GitHub Copilot CLI 编程智能体",
+      "vi": "Tác nhân lập trình GitHub Copilot CLI qua ACP"
+    },
+    "icon": {
+      "svg": "./icon.svg",
+      "svgDark": "./icon-dark.svg"
+    },
+    "source": "bundled:copilot",
+    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/copilot",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "copilot",
+      "installCommand": "npm install -g @github/copilot",
+      "homepage": "https://github.com/github/copilot-cli",
+      "loginHint": {
+        "en": "Run `copilot` and execute `/login`, or set a GitHub token (COPILOT_GITHUB_TOKEN).",
+        "zh": "运行 `copilot` 并执行 `/login`，或设置 GitHub 令牌（COPILOT_GITHUB_TOKEN）。",
+        "vi": "Chạy `copilot` và thực hiện `/login`, hoặc đặt token GitHub (COPILOT_GITHUB_TOKEN)."
+      }
+    },
+    "tier": "1",
+    "protocol": "acp",
+    "capabilities": [
+      "model",
+      "mode",
+      "commands",
+      "context",
+      "images",
+      "watchEdits",
+      "catalog"
+    ]
+  },
+  {
+    "id": "cursor",
+    "name": "@baocode/kernel-cursor",
+    "label": "Cursor Agent",
+    "description": {
+      "en": "Cursor CLI coding agent over ACP",
+      "zh": "基于 ACP 的 Cursor CLI 编程智能体",
+      "vi": "Tác nhân lập trình Cursor CLI qua ACP"
+    },
+    "icon": {
+      "svg": "./icon.svg",
+      "svgDark": "./icon-dark.svg"
+    },
+    "source": "bundled:cursor",
+    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/cursor",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "agent",
+      "alternates": [
+        "cursor-agent"
+      ],
+      "installCommand": "curl https://cursor.com/install -fsS | bash",
+      "homepage": "https://cursor.com/cli",
+      "loginHint": {
+        "en": "Run `agent login` (or `cursor-agent login`), or set CURSOR_API_KEY.",
+        "zh": "运行 `agent login`（或 `cursor-agent login`），或设置 CURSOR_API_KEY。",
+        "vi": "Chạy `agent login` (hoặc `cursor-agent login`), hoặc đặt CURSOR_API_KEY."
+      }
+    },
+    "tier": "1",
+    "protocol": "acp",
+    "capabilities": [
+      "model",
+      "mode",
+      "commands",
+      "context",
+      "images",
+      "watchEdits",
+      "catalog"
+    ]
+  },
+  {
+    "id": "cline",
+    "name": "@baocode/kernel-cline",
+    "label": "Cline",
+    "description": {
+      "en": "Cline CLI coding agent over ACP",
+      "zh": "基于 ACP 的 Cline CLI 编程智能体",
+      "vi": "Tác nhân lập trình Cline CLI qua ACP"
+    },
+    "icon": {
+      "svg": "./icon.svg",
+      "svgDark": "./icon-dark.svg"
+    },
+    "source": "bundled:cline",
+    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/cline",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "cline",
+      "installCommand": "npm install -g cline",
+      "homepage": "https://cline.bot",
+      "loginHint": {
+        "en": "Run `cline auth` in a terminal to sign in or configure a provider.",
+        "zh": "在终端中运行 `cline auth` 登录或配置提供商。",
+        "vi": "Chạy `cline auth` trong terminal để đăng nhập hoặc cấu hình nhà cung cấp."
+      }
+    },
+    "tier": "1",
+    "protocol": "acp",
+    "capabilities": [
+      "model",
+      "mode",
+      "commands",
+      "context",
+      "images",
+      "watchEdits",
+      "catalog"
+    ]
+  },
+  {
+    "id": "kiro",
+    "name": "@baocode/kernel-kiro",
+    "label": "Kiro",
+    "description": {
+      "en": "Kiro CLI coding agent over ACP",
+      "zh": "基于 ACP 的 Kiro CLI 编程智能体",
+      "vi": "Tác nhân lập trình Kiro CLI qua ACP"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "source": "bundled:kiro",
+    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/kiro",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "kiro-cli",
+      "installCommand": "curl -fsSL https://cli.kiro.dev/install | bash",
+      "homepage": "https://kiro.dev",
+      "loginHint": {
+        "en": "Run `kiro-cli login` in a terminal to authenticate.",
+        "zh": "在终端中运行 `kiro-cli login` 完成身份验证。",
+        "vi": "Chạy `kiro-cli login` trong terminal để xác thực."
+      }
+    },
+    "tier": "1",
+    "protocol": "acp",
+    "capabilities": [
+      "model",
+      "mode",
+      "commands",
+      "context",
+      "images",
+      "watchEdits",
+      "catalog"
+    ]
+  },
+  {
+    "id": "goose",
+    "name": "@baocode/kernel-goose",
+    "label": "Goose",
+    "description": {
+      "en": "Goose open-source coding agent over ACP",
+      "zh": "基于 ACP 的 Goose 开源编程智能体",
+      "vi": "Tác nhân lập trình mã nguồn mở Goose qua ACP"
+    },
+    "icon": {
+      "svg": "./icon.svg",
+      "svgDark": "./icon-dark.svg"
+    },
+    "source": "bundled:goose",
+    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/goose",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "goose",
+      "installCommand": "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash",
+      "homepage": "https://goose-docs.ai",
+      "loginHint": {
+        "en": "Run `goose configure` in a terminal to choose a provider and model.",
+        "zh": "在终端中运行 `goose configure` 选择提供商和模型。",
+        "vi": "Chạy `goose configure` trong terminal để chọn nhà cung cấp và mô hình."
+      }
+    },
+    "tier": "1",
+    "protocol": "acp",
+    "capabilities": [
+      "model",
+      "mode",
+      "commands",
+      "context",
+      "images",
+      "watchEdits",
+      "catalog"
+    ]
+  },
+  {
+    "id": "acp-generic",
+    "name": "@baocode/kernel-acp-generic",
+    "label": {
+      "en": "Custom ACP",
+      "zh": "自定义 ACP",
+      "vi": "ACP tùy chỉnh"
+    },
+    "description": {
+      "en": "Connect any Agent Client Protocol (ACP) CLI by configuring its command",
+      "zh": "通过配置启动命令连接任意支持 Agent Client Protocol (ACP) 的 CLI",
+      "vi": "Kết nối bất kỳ CLI nào hỗ trợ Agent Client Protocol (ACP) bằng cách cấu hình lệnh khởi chạy"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "source": "bundled:acp-generic",
+    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/acp-generic",
+    "bundled": true,
+    "supportsRemote": true,
+    "tier": "1",
+    "protocol": "acp",
+    "capabilities": [
+      "model",
+      "mode",
+      "effort",
+      "commands",
+      "context",
+      "images",
+      "watchEdits",
+      "catalog"
+    ]
+  },
+  {
+    "id": "qwen-code",
+    "name": "@baocode/kernel-qwen-code",
+    "label": "Qwen Code",
+    "description": {
+      "en": "Qwen Code CLI coding agent over ACP",
+      "zh": "基于 ACP 的 Qwen Code CLI 编程智能体",
+      "vi": "Tác nhân lập trình Qwen Code CLI qua ACP"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "source": "bundled:qwen-code",
+    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/qwen-code",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "qwen",
+      "installCommand": "npm install -g @qwen-code/qwen-code",
+      "homepage": "https://github.com/QwenLM/qwen-code",
+      "loginHint": {
+        "en": "Run `qwen` in a terminal to sign in with Qwen OAuth, or configure your model provider API key.",
+        "zh": "在终端中运行 `qwen` 通过 Qwen OAuth 登录，或配置模型提供商的 API 密钥。",
+        "vi": "Chạy `qwen` trong terminal để đăng nhập bằng Qwen OAuth, hoặc cấu hình khóa API nhà cung cấp mô hình."
+      }
+    },
+    "tier": "2",
+    "protocol": "acp",
+    "capabilities": [
+      "model",
+      "mode",
+      "commands",
+      "context",
+      "images",
+      "watchEdits",
+      "catalog"
+    ]
+  },
+  {
+    "id": "kimi",
+    "name": "@baocode/kernel-kimi",
+    "label": "Kimi CLI",
+    "description": {
+      "en": "Moonshot AI Kimi Code CLI coding agent over ACP",
+      "zh": "基于 ACP 的月之暗面 Kimi Code CLI 编程智能体",
+      "vi": "Tác nhân lập trình Moonshot AI Kimi Code CLI qua ACP"
+    },
+    "icon": {
+      "svg": "./icon.svg",
+      "svgDark": "./icon-dark.svg"
+    },
+    "source": "bundled:kimi",
+    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/kimi",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "kimi",
+      "installCommand": "npm install -g @moonshot-ai/kimi-code",
+      "homepage": "https://github.com/MoonshotAI/kimi-code",
+      "loginHint": {
+        "en": "Run `kimi` in a terminal to authenticate, or set KIMI_API_KEY.",
+        "zh": "在终端中运行 `kimi` 完成身份验证，或设置 KIMI_API_KEY。",
+        "vi": "Chạy `kimi` trong terminal để xác thực, hoặc đặt KIMI_API_KEY."
+      }
+    },
+    "tier": "2",
+    "protocol": "acp",
+    "capabilities": [
+      "model",
+      "mode",
+      "commands",
+      "context",
+      "images",
+      "watchEdits",
+      "catalog"
+    ]
+  },
+  {
+    "id": "amp",
+    "name": "@baocode/kernel-amp",
+    "label": "Amp",
+    "description": {
+      "en": "Amp coding agent CLI via native execute stream-json protocol",
+      "zh": "基于原生 execute stream-json 协议的 Amp 编程智能体 CLI",
+      "vi": "Tác nhân lập trình Amp CLI qua giao thức execute stream-json gốc"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "source": "bundled:amp",
+    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/amp",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "amp",
+      "installCommand": "npm install -g @ampcode/cli",
+      "homepage": "https://ampcode.com/",
+      "loginHint": {
+        "en": "Run `amp login` in a terminal, or set AMP_API_KEY in plugin settings.",
+        "zh": "在终端中运行 `amp login`，或在插件设置中填写 AMP_API_KEY。",
+        "vi": "Chạy `amp login` trong terminal, hoặc đặt AMP_API_KEY trong cài đặt plugin."
+      }
+    },
+    "tier": "2",
+    "protocol": "amp-stream-json",
+    "capabilities": [
+      "mode",
+      "permission",
+      "usage"
+    ]
+  },
+  {
+    "id": "droid",
+    "name": "@baocode/kernel-droid",
+    "label": "Factory Droid",
+    "description": {
+      "en": "Factory Droid coding agent CLI via native `droid exec` stream-json protocol",
+      "zh": "基于原生 `droid exec` stream-json 协议的 Factory Droid 编程智能体 CLI",
+      "vi": "Tác nhân lập trình Factory Droid CLI qua giao thức `droid exec` stream-json gốc"
+    },
+    "icon": {
+      "svg": "./icon.svg",
+      "svgDark": "./icon-dark.svg"
+    },
+    "source": "bundled:droid",
+    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/droid",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "droid",
+      "installCommand": "curl -fsSL https://app.factory.ai/cli | sh",
+      "homepage": "https://docs.factory.ai/cli/getting-started/overview",
+      "loginHint": {
+        "en": "Run `droid` in a terminal to sign in via browser, or set FACTORY_API_KEY.",
+        "zh": "在终端中运行 `droid` 通过浏览器登录，或设置 FACTORY_API_KEY。",
+        "vi": "Chạy `droid` trong terminal để đăng nhập qua trình duyệt, hoặc đặt FACTORY_API_KEY."
+      }
+    },
+    "tier": "2",
+    "protocol": "droid-stream-json",
+    "capabilities": [
+      "model",
+      "permission",
+      "effort",
+      "usage"
+    ]
+  },
+  {
+    "id": "auggie",
+    "name": "@baocode/kernel-auggie",
+    "label": "Auggie",
+    "description": {
+      "en": "Augment Code CLI coding agent over ACP",
+      "zh": "基于 ACP 的 Augment Code CLI 编程智能体",
+      "vi": "Tác nhân lập trình Augment Code CLI qua ACP"
+    },
+    "icon": {
+      "svg": "./icon.svg",
+      "svgDark": "./icon-dark.svg"
+    },
+    "source": "bundled:auggie",
+    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/auggie",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "auggie",
+      "installCommand": "npm install -g @augmentcode/auggie",
+      "homepage": "https://augmentcode.com",
+      "loginHint": {
+        "en": "Run `auggie login` (or `auggie auth login` on v1.x) in a terminal, or configure AUGMENT_SESSION_AUTH.",
+        "zh": "在终端中运行 `auggie login`（v1.x 请运行 `auggie auth login`），或配置 AUGMENT_SESSION_AUTH。",
+        "vi": "Chạy `auggie login` (hoặc `auggie auth login` trên v1.x) trong terminal, hoặc cấu hình AUGMENT_SESSION_AUTH."
+      }
+    },
+    "tier": "2",
+    "protocol": "acp",
+    "capabilities": [
+      "model",
+      "mode",
+      "commands",
+      "context",
+      "images",
+      "watchEdits",
+      "catalog"
+    ]
+  },
+  {
+    "id": "kilocode",
+    "name": "@baocode/kernel-kilocode",
+    "label": "Kilo Code",
+    "description": {
+      "en": "Kilo Code CLI coding agent over ACP",
+      "zh": "基于 ACP 的 Kilo Code CLI 编程智能体",
+      "vi": "Tác nhân lập trình Kilo Code CLI qua ACP"
+    },
+    "icon": {
+      "svg": "./icon.svg",
+      "svgDark": "./icon-dark.svg"
+    },
+    "source": "bundled:kilocode",
+    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/kilocode",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "kilo",
+      "alternates": [
+        "kilocode"
+      ],
+      "installCommand": "npm install -g @kilocode/cli",
+      "homepage": "https://kilo.ai",
+      "loginHint": {
+        "en": "Run `kilo` in a terminal to sign in or configure your provider credentials.",
+        "zh": "在终端中运行 `kilo` 登录或配置提供商凭据。",
+        "vi": "Chạy `kilo` trong terminal để đăng nhập hoặc cấu hình thông tin xác thực nhà cung cấp."
+      }
+    },
+    "tier": "2",
+    "protocol": "acp",
+    "capabilities": [
+      "model",
+      "mode",
+      "commands",
+      "context",
+      "images",
+      "watchEdits",
+      "catalog"
+    ]
+  },
+  {
+    "id": "pi",
+    "name": "@baocode/kernel-pi",
+    "label": "Pi",
+    "description": {
+      "en": "Pi coding agent CLI via native `--mode rpc` JSONL protocol",
+      "zh": "基于原生 `--mode rpc` JSONL 协议的 Pi 编程智能体 CLI",
+      "vi": "Tác nhân lập trình Pi CLI qua giao thức JSONL `--mode rpc` gốc"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "source": "bundled:pi",
+    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/pi",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "pi",
+      "installCommand": "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+      "homepage": "https://pi.dev",
+      "loginHint": {
+        "en": "Run `pi` in a terminal to configure a provider/API key, or export your provider API key env var.",
+        "zh": "在终端中运行 `pi` 配置提供商或 API 密钥，或导出对应的提供商 API 密钥环境变量。",
+        "vi": "Chạy `pi` trong terminal để cấu hình nhà cung cấp/khóa API, hoặc xuất biến môi trường khóa API của nhà cung cấp."
+      }
+    },
+    "tier": "2",
+    "protocol": "pi-rpc",
+    "capabilities": [
+      "model",
+      "effort",
+      "commands",
+      "context",
+      "usage",
+      "images",
+      "rename"
+    ]
+  },
+  {
+    "id": "mistral-vibe",
+    "name": "@baocode/kernel-mistral-vibe",
+    "label": "Mistral Vibe",
+    "description": {
+      "en": "Mistral Vibe coding agent over ACP (vibe-acp)",
+      "zh": "基于 ACP（vibe-acp）的 Mistral Vibe 编程智能体",
+      "vi": "Tác nhân lập trình Mistral Vibe qua ACP (vibe-acp)"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "source": "bundled:mistral-vibe",
+    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/mistral-vibe",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "vibe-acp",
+      "installCommand": "uv tool install --python 3.14 mistral-vibe",
+      "homepage": "https://github.com/mistralai/mistral-vibe",
+      "loginHint": {
+        "en": "Run `vibe` in a terminal to complete setup, or set MISTRAL_API_KEY.",
+        "zh": "在终端中运行 `vibe` 完成初始化配置，或设置 MISTRAL_API_KEY。",
+        "vi": "Chạy `vibe` trong terminal để hoàn tất thiết lập, hoặc đặt MISTRAL_API_KEY."
+      }
+    },
+    "tier": "2",
+    "protocol": "acp",
+    "capabilities": [
+      "model",
+      "mode",
+      "commands",
+      "context",
+      "images",
+      "watchEdits",
+      "catalog"
+    ]
+  },
+  {
+    "id": "crush",
+    "name": "@baocode/kernel-crush",
+    "label": "Crush",
+    "description": {
+      "en": "Charmbracelet Crush coding agent CLI via native `crush run` headless mode",
+      "zh": "基于原生 `crush run` 无界面模式的 Charmbracelet Crush 编程智能体 CLI",
+      "vi": "Tác nhân lập trình Charmbracelet Crush CLI qua chế độ không giao diện `crush run` gốc"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "source": "bundled:crush",
+    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/crush",
+    "bundled": true,
+    "supportsRemote": true,
+    "cli": {
+      "binary": "crush",
+      "installCommand": "npm install -g @charmland/crush",
+      "homepage": "https://github.com/charmbracelet/crush",
+      "loginHint": {
+        "en": "Run `crush login` (or `crush`) in a terminal to configure your provider API keys.",
+        "zh": "在终端中运行 `crush login`（或 `crush`）配置提供商 API 密钥。",
+        "vi": "Chạy `crush login` (hoặc `crush`) trong terminal để cấu hình khóa API nhà cung cấp."
+      }
+    },
+    "tier": "2",
+    "protocol": "crush-run",
+    "capabilities": [
+      "permission",
+      "effort",
+      "rename",
+      "catalog"
+    ]
+  }
+]

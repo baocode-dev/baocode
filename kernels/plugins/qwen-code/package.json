@@ -1,0 +1,103 @@
+{
+  "name": "@baocode/kernel-qwen-code",
+  "version": "0.1.0",
+  "description": "BaoCode kernel plugin for Qwen Code CLI (ACP)",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "icon.svg",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@baocode/kernel-sdk": "^0.1.0",
+    "@baocode/kernel-acp": "^0.1.0"
+  },
+  "baocode": {
+    "type": "kernel",
+    "apiVersion": 1,
+    "id": "qwen-code",
+    "label": "Qwen Code",
+    "description": {
+      "en": "Qwen Code CLI coding agent over ACP",
+      "zh": "基于 ACP 的 Qwen Code CLI 编程智能体",
+      "vi": "Tác nhân lập trình Qwen Code CLI qua ACP"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "entry": "./src/index.ts",
+    "capabilities": [
+      "model",
+      "mode",
+      "commands",
+      "context",
+      "images",
+      "watchEdits",
+      "catalog"
+    ],
+    "platforms": [
+      "macos",
+      "windows",
+      "linux"
+    ],
+    "supportsRemote": true,
+    "cli": {
+      "binary": "qwen",
+      "installCommand": "npm install -g @qwen-code/qwen-code",
+      "homepage": "https://github.com/QwenLM/qwen-code",
+      "loginHint": {
+        "en": "Run `qwen` in a terminal to sign in with Qwen OAuth, or configure your model provider API key.",
+        "zh": "在终端中运行 `qwen` 通过 Qwen OAuth 登录，或配置模型提供商的 API 密钥。",
+        "vi": "Chạy `qwen` trong terminal để đăng nhập bằng Qwen OAuth, hoặc cấu hình khóa API nhà cung cấp mô hình."
+      }
+    },
+    "configSchema": {
+      "binaryPath": {
+        "type": "string",
+        "title": {
+          "en": "CLI path",
+          "zh": "CLI 路径",
+          "vi": "Đường dẫn CLI"
+        },
+        "description": {
+          "en": "Optional path to the qwen executable. Defaults to searching PATH.",
+          "zh": "可选的 qwen 可执行文件路径。默认在 PATH 中查找。",
+          "vi": "Đường dẫn tùy chọn tới tệp thực thi qwen. Mặc định tìm trong PATH."
+        },
+        "pathKind": "file"
+      },
+      "useLegacyAcpFlag": {
+        "type": "boolean",
+        "title": {
+          "en": "Use legacy --experimental-acp flag",
+          "zh": "使用旧版 --experimental-acp 参数",
+          "vi": "Dùng cờ --experimental-acp cũ"
+        },
+        "description": {
+          "en": "Enable only for older Qwen Code CLI releases that do not yet support --acp.",
+          "zh": "仅在尚未支持 --acp 的旧版 Qwen Code CLI 中启用。",
+          "vi": "Chỉ bật cho các phiên bản Qwen Code CLI cũ chưa hỗ trợ --acp."
+        },
+        "default": false
+      },
+      "extraArgs": {
+        "type": "string",
+        "title": {
+          "en": "Extra arguments",
+          "zh": "额外参数",
+          "vi": "Tham số bổ sung"
+        },
+        "description": {
+          "en": "Additional CLI arguments appended when launching Qwen Code.",
+          "zh": "启动 Qwen Code 时附加的额外 CLI 参数。",
+          "vi": "Các tham số CLI bổ sung được thêm khi khởi chạy Qwen Code."
+        }
+      }
+    }
+  }
+}

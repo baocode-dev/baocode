@@ -163,9 +163,10 @@ void main() {
     expect(find.byType(ChatScreen), findsNothing);
     expect(_inView(find.text('pdf')), findsOneWidget);
     expect(_inView(find.text('Reads PDF files')), findsOneWidget);
-    for (final chip in ['Plugins', 'MCPs', 'Skills', 'Subagents', 'Rules']) {
+    for (final chip in ['MCPs', 'Skills', 'Subagents', 'Rules']) {
       expect(_inView(find.text(chip)), findsOneWidget);
     }
+    expect(_inView(find.text('Plugins')), findsNothing);
 
     // Searching debounces before filtering and keeps the ones that match.
     await tester.enterText(_inView(find.byType(TextField)), 'docx');
@@ -337,10 +338,6 @@ void main() {
     await tester.tap(_inView(find.text('MCPs')));
     await tester.pumpAndSettle();
     expect(_inView(find.textContaining('claude mcp add')), findsWidgets);
-
-    await tester.tap(_inView(find.text('Plugins')));
-    await tester.pumpAndSettle();
-    expect(_inView(find.textContaining('/plugin')), findsWidgets);
 
     await tester.tap(_inView(find.text('Hooks')));
     await tester.pumpAndSettle();

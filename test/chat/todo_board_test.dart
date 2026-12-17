@@ -1,6 +1,5 @@
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/todo_board.dart';
-import 'package:baocode/kernel/antigravity/acp_to_claude.dart' show claudeTodos;
 import 'package:flutter_test/flutter_test.dart';
 
 ToolCallItem _write(
@@ -144,13 +143,13 @@ void main() {
 
   group('ACP', () {
     test('a plan update reads as the same list', () {
-      final input = claudeTodos({
-        'entries': [
+      const input = {
+        'todos': [
           {'content': 'Read', 'status': 'completed'},
           {'content': 'Fix', 'status': 'in_progress'},
           {'content': 'Ship', 'status': 'pending'},
         ],
-      });
+      };
       final board = _board([
         _prompt,
         ToolCallItem(
@@ -172,7 +171,7 @@ void main() {
         kind: ToolKind.todo,
         tool: 'TodoWrite',
         target: '',
-        input: claudeTodos({'entries': const []}),
+        input: const {'todos': <Object?>[]},
       );
       expect(
         _board([

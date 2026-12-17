@@ -8,12 +8,15 @@ import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/claude_code/claude_core_setting.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/settings/user_settings.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../kernel/fake_antigravity_plugin_manager.dart';
 
 import '../kernel_test.dart' show FakeCli;
 
@@ -64,19 +67,6 @@ const _codex = ModelProvider(
   name: 'Codex',
   protocol: ProviderProtocol.codex,
   models: [ProviderModel(id: 'gpt-5')],
-);
-
-const _agy = ModelProvider(
-  id: 'agy',
-  name: 'Antigravity',
-  protocol: ProviderProtocol.agy,
-  models: [
-    ProviderModel(
-      id: 'gemini-4-neon',
-      label: 'Gemini 4 Neon',
-      efforts: ['low', 'medium', 'high'],
-    ),
-  ],
 );
 
 /// A Claude Code kernel over [providers], each start a CLI of its own,
@@ -1093,27 +1083,30 @@ void main() {
     kernel.dispose();
   });
 
-  test('Antigravity ACP models offer no context size choice and use the '
-      'window reported by ACP instead of picked values', () async {
-    await providers.save(_agy);
+  test('Antigravity plugin models offer no context size choice and use the '
+      'window reported by the plugin instead of picked values', () async {
+    final previousPlugins = KernelPluginManager.current;
+    KernelPluginManager.current = FakeAntigravityPluginManager();
+    addTearDown(() => KernelPluginManager.current = previousPlugins);
+    final ref = pluginModelRef('antigravity', 'gemini-4-neon');
     final (:kernel, :launches, :clis, environments: _) = start(providers, {
-      'model': '@agy/gemini-4-neon',
+      'model': ref,
       'context': '400000',
-      modelSettingKey(KernelChoiceKind.context, '@agy/gemini-4-neon'): '400000',
+      modelSettingKey(KernelChoiceKind.context, ref): '400000',
     });
     final contextSize = (kernel as SelectsContextSize).contextSize;
-    expect(contextSize.optionsFor('@agy/gemini-4-neon'), isEmpty);
+    expect(contextSize.optionsFor(ref), isEmpty);
     expect(contextSize.selected, isNull);
-    expect(contextSize.selectedFor('@agy/gemini-4-neon'), isNull);
-    // Before ACP reports its real window, do not fabricate 200K/400K.
+    expect(contextSize.selectedFor(ref), isNull);
+    // Before the plugin reports its real window, do not fabricate 200K/400K.
     expect(kernel.contextWindow, 0);
 
     kernel.prepare();
     await pumpEventQueue();
-    expect(launches.single.agy, isTrue);
+    expect(launches.single.pluginId, 'antigravity');
     expect(launches.single.autocompact, isNull);
 
-    // ACP reports the model's real 1M window.
+    // Plugin reports the model's real 1M window.
     clis.single.push({
       'type': 'system',
       'subtype': 'context_usage',
@@ -1130,8 +1123,8 @@ void main() {
     expect(kernel.contextWindow, 1000000);
     expect(contextSize.selected, isNull);
 
-    // Selecting a context size on an ACP model is ignored and does not restart.
-    contextSize.select('@agy/gemini-4-neon', '400000');
+    // Selecting a context size on a plugin model is ignored and does not restart.
+    contextSize.select(ref, '400000');
     await pumpEventQueue();
     expect(contextSize.selected, isNull);
     kernel.send(const KernelTurn(id: 'u1', text: 'hi'));

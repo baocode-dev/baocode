@@ -1,6 +1,11 @@
 import 'dart:convert';
 
-import 'acp_to_claude.dart' show normalizeAcpPath;
+final _slashedDrive = RegExp(r'^/[A-Za-z]:([/\\]|$)');
+
+/// Strips a URL-style leading `/` before a Windows drive letter
+/// (`/E:/Data/...` -> `E:/Data/...`) emitted by ACP over file URIs on Windows.
+String normalizeAcpPath(String path) =>
+    _slashedDrive.hasMatch(path) ? path.substring(1) : path;
 
 /// Lifecycle state of a member in an Antigravity native swarm.
 enum SwarmMemberStatus {
@@ -912,7 +917,7 @@ class MemberTranscriptSummary {
   final bool isWorking;
   final bool hasTranscript;
 
-  /// True when the transcript file was last written before the current `agy`
+  /// True when the transcript file was last written before the current agent
   /// process started, so the worker cannot still be running in this process.
   final bool stale;
   final String? currentActivity;

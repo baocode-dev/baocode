@@ -29,20 +29,19 @@ enum ProviderProtocol {
   /// Google's Antigravity, signed in with Google accounts (OAuth), not a
   /// key: through the local proxy, as Gemini's Code Assist; on BaoCode's
   /// own core only.
-  antigravity('antigravity'),
-
-  /// Google's Antigravity CLI (`agy`), which BaoCode installs and drives
-  /// over the Agent Client Protocol: its own agent runs the conversation's
-  /// turns on its models, signed in as agy is (see AgyTransport).
-  agy('antigravity-cli');
+  antigravity('antigravity');
 
   const ProviderProtocol(this.id);
 
   /// As settings.json has it.
   final String id;
 
+  /// Legacy persisted protocol ids for the retired Antigravity CLI provider
+  /// (now migrated to the bundled `antigravity` agent plugin).
+  static const legacyAgyIds = {'antigravity-cli', 'agy'};
+
   /// Spoken to through the proxy ([ModelProxy]).
-  bool get proxied => this != anthropic && this != agy;
+  bool get proxied => this != anthropic;
 
   /// Signed in to with accounts ([ModelProvider.accounts]), not a key and
   /// a base URL.
@@ -50,7 +49,7 @@ enum ProviderProtocol {
 
   /// Whether an upstream may be switched to it: Antigravity no longer, as
   /// Google's terms forbid it outside its own tools; those that speak it
-  /// already keep it. Its CLI ([agy]), Google's own tool, may be.
+  /// already keep it.
   bool get selectable => this != antigravity;
 
   /// Those a model may be spoken to at instead of its upstream's
@@ -757,10 +756,8 @@ class ModelProvider {
             '';
 
   /// Whether it has what it is reached with: a base URL, or an account.
-  bool get connected => protocol.usesAccounts
-      ? accounts.isNotEmpty
-      // Antigravity's CLI: reached on this machine, signed in there.
-      : protocol == ProviderProtocol.agy || host.isNotEmpty;
+  bool get connected =>
+      protocol.usesAccounts ? accounts.isNotEmpty : host.isNotEmpty;
 
   ProviderAccount? account(String id) =>
       accounts.where((account) => account.id == id).firstOrNull;
@@ -1009,6 +1006,7 @@ class ModelProvider {
 
   static ModelProvider? fromJson(Object? json) {
     if (json is! Map) return null;
+    if (ProviderProtocol.legacyAgyIds.contains(json['protocol'])) return null;
     final id = json['id'];
     if (id is! String || id.isEmpty || id.contains('/')) return null;
     return ModelProvider(

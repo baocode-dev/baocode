@@ -6699,6 +6699,9 @@ class AppLocalizationsVi extends AppLocalizations {
   String get menuMore => 'Hơn…';
 
   @override
+  String get sidebarPlugins => 'Plugin';
+
+  @override
   String get sidebarSearch => 'Tìm kiếm';
 
   @override
@@ -7450,182 +7453,6 @@ class AppLocalizationsVi extends AppLocalizations {
   String modelsApiKeyError(String error) {
     return 'Không thể lưu khóa: $error';
   }
-
-  @override
-  String get agyCli => 'Antigravity ACP';
-
-  @override
-  String get agyProtocolDescription =>
-      'BaoCode điều khiển Antigravity CLI trên máy này qua ACP (Agent Client Protocol), không thông qua proxy cục bộ.';
-
-  @override
-  String get agyCliDescription =>
-      'Antigravity CLI chính thức của Google, được BaoCode cài đặt và cập nhật. BaoCode giao tiếp với CLI chỉ qua ACP chính thức, tuân thủ chính sách ACP của Google.';
-
-  @override
-  String agyVersion(String version) {
-    return 'Phiên bản $version';
-  }
-
-  @override
-  String get agyNotInstalled => 'Chưa cài đặt';
-
-  @override
-  String agyUpdateAvailable(String version) {
-    return 'Đã có phiên bản $version';
-  }
-
-  @override
-  String get agyInstall => 'Cài đặt';
-
-  @override
-  String get agyUpdate => 'Cập nhật';
-
-  @override
-  String agyInstalling(int percent) {
-    return 'Đang cài đặt… $percent%';
-  }
-
-  @override
-  String get agyAccount => 'Tài khoản Google';
-
-  @override
-  String get agyAccountDescription =>
-      'Thao tác đăng nhập sẽ mở trình duyệt. Phiên đăng nhập dùng chung với agy trong terminal; đăng xuất cũng sẽ đăng xuất khỏi đó.';
-
-  @override
-  String get agySignIn => 'Đăng nhập';
-
-  @override
-  String get agySignOut => 'Đăng xuất';
-
-  @override
-  String get agySigningIn => 'Đang chờ trình duyệt…';
-
-  @override
-  String get agyCheckingAccount => 'Đang kiểm tra tài khoản…';
-
-  @override
-  String agySignedIn(int count) {
-    return 'Đã đăng nhập: $count mô hình';
-  }
-
-  @override
-  String agySignedInAs(String account, int count) {
-    return 'Đã đăng nhập với $account · $count mô hình';
-  }
-
-  @override
-  String get agyNotSignedIn => 'Chưa đăng nhập';
-
-  @override
-  String get agyQuotaTitle => 'Mức sử dụng gói';
-
-  @override
-  String get agyQuotaHowWeCheck => 'Mức sử dụng được kiểm tra thế nào?';
-
-  @override
-  String get agyQuotaHowWeCheckDetail =>
-      'BaoCode dùng Antigravity CLI chính thức, không sửa đổi, để lấy hạn mức. Lệnh cục bộ /usage có sẵn trong CLI không gọi mô hình, không tốn token, không đọc kho khóa, không trích xuất token OAuth và không gọi API nội bộ không được công bố. Kết quả được lưu đệm trên thiết bị và chỉ làm mới khi bạn bấm Làm mới hoặc mở bảng ngữ cảnh; không có kiểm tra nền định kỳ.';
-
-  @override
-  String get agyQuotaNotChecked => 'Chưa kiểm tra hạn mức. Bấm Làm mới để xem.';
-
-  @override
-  String get agyQuotaChecking => 'Đang kiểm tra hạn mức…';
-
-  @override
-  String agyRemoteInstallTitle(String host) {
-    return 'Cài Antigravity CLI trên $host';
-  }
-
-  @override
-  String agyRemoteInstallHint(String host) {
-    return 'Không tìm thấy Antigravity CLI trên $host (~103 MB). Trước tiên hệ thống thử tải trực tiếp trên máy chủ; nếu không kết nối được, hệ thống tải về máy này (lưu đệm theo nền tảng) rồi tải lên.';
-  }
-
-  @override
-  String agyRemoteInstallingTitle(String host) {
-    return 'Đang cài Antigravity CLI trên $host';
-  }
-
-  @override
-  String agyRemoteInstallProbing(String host) {
-    return 'Đang kiểm tra kết nối trực tiếp từ $host…';
-  }
-
-  @override
-  String agyRemoteInstallDirect(String host) {
-    return 'Đang tải trực tiếp trên $host…';
-  }
-
-  @override
-  String agyRemoteInstallDirectProgress(String host, int percent) {
-    return 'Đang tải trực tiếp trên $host… $percent%';
-  }
-
-  @override
-  String agyRemoteInstallLocal(String host) {
-    return '$host không thể kết nối trực tiếp với Google. Đang tải trên máy này…';
-  }
-
-  @override
-  String agyRemoteInstallLocalProgress(String host, int percent) {
-    return '$host không thể kết nối trực tiếp với Google. Đang tải trên máy này… $percent%';
-  }
-
-  @override
-  String agyRemoteInstallUploading(String host, int percent) {
-    return 'Đang chuyển Antigravity CLI tới $host… $percent%';
-  }
-
-  @override
-  String agyRemoteSignInTitle(String host) {
-    return 'Đăng nhập Antigravity trên $host';
-  }
-
-  @override
-  String agyRemoteSignInPrompt(String host) {
-    return 'Antigravity CLI trên $host chưa đăng nhập. Mở trang đăng nhập Google trong trình duyệt để tiếp tục.';
-  }
-
-  @override
-  String get agyRemoteSignInPreparing =>
-      'Đang chuẩn bị liên kết đăng nhập Google…';
-
-  @override
-  String get agyRemoteSignInWaitingBrowser =>
-      'Trang đăng nhập Google đã được mở trong trình duyệt. Đang chờ hoàn tất xác thực…';
-
-  @override
-  String get agyRemoteSignInPasteHint =>
-      'Trang đăng nhập Google đã được mở trong trình duyệt. Hoàn tất xác thực rồi dán mã xác thực hoặc URL callback đầy đủ vào bên dưới.';
-
-  @override
-  String get agyRemoteSignInStart => 'Đăng nhập trong trình duyệt';
-
-  @override
-  String get agyRemoteOpenLink => 'Mở liên kết';
-
-  @override
-  String get agyRemoteCopyLink => 'Sao chép liên kết';
-
-  @override
-  String get agyRemoteLinkCopied => 'Đã sao chép';
-
-  @override
-  String get agyRemoteCodePlaceholder => 'Dán mã xác thực hoặc URL callback';
-
-  @override
-  String get agyRemoteCodeSubmit => 'Hoàn tất đăng nhập';
-
-  @override
-  String agyRemoteErrorTitle(String host) {
-    return 'Antigravity trên $host không khả dụng';
-  }
-
-  @override
-  String get agyRemoteRetry => 'Thử lại';
 
   @override
   String get modelsTest => 'Kiểm tra kết nối';
@@ -8872,31 +8699,6 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String remoteUploadingClaude(String host, int percent) {
     return 'Đang gửi Claude Code tới $host… $percent%';
-  }
-
-  @override
-  String remoteStatusInstallingAgy(String kind, String host, int percent) {
-    return '$kind: $host (đang cài Antigravity CLI $percent%)';
-  }
-
-  @override
-  String remoteStatusInstallingAgyUnsized(String kind, String host) {
-    return '$kind: $host (đang cài Antigravity CLI...)';
-  }
-
-  @override
-  String remoteInstallingAgy(String host) {
-    return 'Đang cài Antigravity CLI trên $host…';
-  }
-
-  @override
-  String remoteInstallingAgyProgress(String host, int percent) {
-    return 'Đang cài Antigravity CLI trên $host… $percent%';
-  }
-
-  @override
-  String remoteUploadingAgy(String host, int percent) {
-    return 'Đang gửi Antigravity CLI tới $host… $percent%';
   }
 
   @override
@@ -15523,4 +15325,473 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get remoteDialogShortcutHint => '↑↓ Chuyển · ↵ Kết nối';
+
+  @override
+  String get modelPickerBuiltin => 'Tích hợp';
+
+  @override
+  String get modelPickerManagePlugins => 'Quản lý plugin…';
+
+  @override
+  String get modelPickerDefaultModel => 'Mặc định';
+
+  @override
+  String get modelPickerLoadingModels => 'Đang tải mô hình…';
+
+  @override
+  String get modelPickerConfigurePlugin => 'Cấu hình plugin…';
+
+  @override
+  String get pluginsInstallButton => 'Cài đặt plugin';
+
+  @override
+  String get pluginsUnsupported =>
+      'Plugin chỉ khả dụng trên ứng dụng máy tính.';
+
+  @override
+  String get pluginsSectionInstalled => 'Đã cài đặt';
+
+  @override
+  String get pluginsSectionExtensions => 'Tiện ích mở rộng Claude Code';
+
+  @override
+  String get pluginsSectionAvailable => 'Có sẵn';
+
+  @override
+  String get pluginsEmptyInstalled => 'Chưa cài đặt plugin nào.';
+
+  @override
+  String get pluginsEmptyDetailTitle => 'Chọn một plugin';
+
+  @override
+  String get pluginsEmptyDetailHint =>
+      'Chọn một plugin từ danh sách để xem hoặc cấu hình, hoặc cài đặt từ GitHub, npm hay thư mục cục bộ.';
+
+  @override
+  String get pluginsCatalogLoading => 'Đang tải danh sách plugin…';
+
+  @override
+  String get pluginsCatalogEmpty => 'Hiện không có plugin nào khả dụng.';
+
+  @override
+  String get pluginsNoMatches => 'Không có plugin nào khớp với tìm kiếm.';
+
+  @override
+  String get pluginsSourceOfficial => 'Chính thức';
+
+  @override
+  String get pluginsSourceGitHub => 'GitHub';
+
+  @override
+  String get pluginsSourceNpm => 'npm';
+
+  @override
+  String get pluginsSourceLocalLink => 'Liên kết cục bộ';
+
+  @override
+  String get pluginsSourceLocal => 'Cục bộ';
+
+  @override
+  String get pluginsCliReady => 'Sẵn sàng';
+
+  @override
+  String get pluginsCliNotFound => 'Không tìm thấy CLI';
+
+  @override
+  String get pluginsCliSectionHeading => 'Trạng thái & thiết lập CLI';
+
+  @override
+  String get pluginsCliInstallLabel => 'Lệnh cài đặt';
+
+  @override
+  String pluginsCliExecutable(String path) {
+    return 'Tệp thực thi: $path';
+  }
+
+  @override
+  String get pluginsCliOpenHomepage => 'Mở trang chủ';
+
+  @override
+  String get pluginsCliLoginHintLabel => 'Đăng nhập';
+
+  @override
+  String get pluginsHealthReady => 'Bình thường';
+
+  @override
+  String get pluginsHealthStarting => 'Đang khởi động';
+
+  @override
+  String get pluginsHealthIdle => 'Nhàn rỗi';
+
+  @override
+  String get pluginsHealthFailed => 'Lỗi';
+
+  @override
+  String pluginsToggleSemantic(String name) {
+    return 'Bật $name';
+  }
+
+  @override
+  String get pluginsConfigHeading => 'Cấu hình';
+
+  @override
+  String get pluginsConfigSaved => 'Đã lưu';
+
+  @override
+  String pluginsConfigInvalidNumber(String field) {
+    return '$field phải là một số hợp lệ.';
+  }
+
+  @override
+  String get pluginsConfigSelectPlaceholder => 'Chọn…';
+
+  @override
+  String get pluginsSecretSavedPlaceholder => 'Đã lưu — để trống để giữ nguyên';
+
+  @override
+  String get pluginsSecretClearedHint => 'Sẽ bị xóa khi lưu';
+
+  @override
+  String get pluginsSecretClear => 'Xóa';
+
+  @override
+  String get pluginsActionCheckStatus => 'Kiểm tra trạng thái';
+
+  @override
+  String get pluginsActionCheckingStatus => 'Đang kiểm tra trạng thái…';
+
+  @override
+  String get pluginsActionReload => 'Tải lại';
+
+  @override
+  String get pluginsActionReloading => 'Đang tải lại…';
+
+  @override
+  String get pluginsActionUpdate => 'Cập nhật';
+
+  @override
+  String get pluginsActionUpdating => 'Đang cập nhật…';
+
+  @override
+  String get pluginsActionLogs => 'Nhật ký';
+
+  @override
+  String get pluginsActionUninstall => 'Gỡ cài đặt';
+
+  @override
+  String get pluginsActionUninstalling => 'Đang gỡ cài đặt…';
+
+  @override
+  String get pluginsCopied => 'Đã sao chép';
+
+  @override
+  String get pluginsProtocolAcp => 'ACP';
+
+  @override
+  String get pluginsProtocolNative => 'Gốc';
+
+  @override
+  String get pluginsCapabilitiesHeading => 'Khả năng';
+
+  @override
+  String get pluginsInstall => 'Cài đặt';
+
+  @override
+  String get pluginsInstalling => 'Đang cài đặt…';
+
+  @override
+  String get pluginsStageRuntime => 'Đang chuẩn bị môi trường chạy…';
+
+  @override
+  String get pluginsStageFetching => 'Đang tải xuống plugin…';
+
+  @override
+  String get pluginsStageExtracting => 'Đang giải nén tệp…';
+
+  @override
+  String get pluginsStageDependencies => 'Đang cài đặt phụ thuộc…';
+
+  @override
+  String get pluginsStageInstalling => 'Đang hoàn tất cài đặt…';
+
+  @override
+  String get pluginsStageDone => 'Hoàn tất';
+
+  @override
+  String get pluginsRuntimeError =>
+      'Không thể chuẩn bị môi trường chạy plugin.';
+
+  @override
+  String get pluginsErrorGeneric => 'Đã xảy ra lỗi. Vui lòng thử lại.';
+
+  @override
+  String get pluginsInstallDialogTitle => 'Cài đặt plugin';
+
+  @override
+  String get pluginsInstallSourceLabel => 'Nguồn plugin';
+
+  @override
+  String get pluginsInstallSourcePlaceholder =>
+      'github:owner/repo, npm:pkg hoặc /path/to/plugin';
+
+  @override
+  String get pluginsInstallSourceHint =>
+      'Hỗ trợ URL GitHub (gồm /tree/<ref>/<subdir>), github:owner/repo[/subdir][#ref], npm:package và thư mục cục bộ.';
+
+  @override
+  String get pluginsInstallBrowseFolder => 'Chọn thư mục…';
+
+  @override
+  String get pluginsConfigBrowseFile => 'Chọn tệp…';
+
+  @override
+  String pluginsInstallSourceSummary(String source) {
+    return 'Nguồn: $source';
+  }
+
+  @override
+  String get pluginsInstallLinkLocal =>
+      'Liên kết thư mục cục bộ (để phát triển)';
+
+  @override
+  String get pluginsInstallUntrustedWarning =>
+      'Plugin này sẽ chạy trên máy tính của bạn với quyền người dùng hiện tại. Các tập lệnh cài đặt tự động đã bị tắt. Chỉ cài đặt plugin từ nguồn bạn tin tưởng.';
+
+  @override
+  String get pluginsInstallTrustCheckbox => 'Tôi tin tưởng nguồn này';
+
+  @override
+  String get pluginsInstallTrustAndInstall => 'Tin tưởng & Cài đặt';
+
+  @override
+  String pluginsLogsTitle(String name) {
+    return 'Nhật ký $name';
+  }
+
+  @override
+  String get pluginsLogsEmpty => 'Chưa có nhật ký nào được ghi cho plugin này.';
+
+  @override
+  String pluginsUninstallTitle(String name) {
+    return 'Gỡ cài đặt $name?';
+  }
+
+  @override
+  String pluginsUninstallBody(String name) {
+    return 'Sẽ gỡ bỏ $name và dừng tiến trình nếu đang chạy.';
+  }
+
+  @override
+  String pluginsUninstallLinkedBody(String name) {
+    return 'Sẽ hủy liên kết $name và dừng tiến trình nếu đang chạy. Thư mục nguồn trên đĩa của bạn sẽ không bị xóa.';
+  }
+
+  @override
+  String get pluginsUninstallDeleteData =>
+      'Đồng thời xóa dữ liệu plugin và cài đặt đã lưu';
+
+  @override
+  String get pluginsClose => 'Đóng Plugin';
+
+  @override
+  String get pluginsCreateWithChat => 'Tạo bằng trò chuyện';
+
+  @override
+  String get pluginsCreatePrompt =>
+      'Giúp tôi xây dựng và kết nối một plugin BaoCode mới cho ';
+
+  @override
+  String get pluginsSearchPlaceholder => 'Tìm plugin…';
+
+  @override
+  String get pluginsRemoteOnlyNote =>
+      'Đang hiển thị tiện ích mở rộng Claude Code trên máy chủ từ xa này. Plugin tác nhân chỉ được quản lý trên máy tính này.';
+
+  @override
+  String get pluginsEmptyWelcomeTitle => 'Mở rộng BaoCode bằng plugin';
+
+  @override
+  String get pluginsEmptyWelcomeBody =>
+      'Chọn một plugin từ danh sách để xem hoặc cài đặt, thêm từ GitHub, npm hay thư mục cục bộ, hoặc tự tạo trong trò chuyện.';
+
+  @override
+  String get pluginsSignIn => 'Đăng nhập';
+
+  @override
+  String get pluginsPromptConfirm => 'Xác nhận';
+
+  @override
+  String get pluginsPromptShowSecret => 'Hiện';
+
+  @override
+  String get pluginsPromptHideSecret => 'Ẩn';
+
+  @override
+  String get pluginsStatusHeading => 'Trạng thái';
+
+  @override
+  String get pluginsStatusLoading => 'Đang tải trạng thái…';
+
+  @override
+  String get pluginsStatusEmpty => 'Chưa có trạng thái nào.';
+
+  @override
+  String pluginsStatusUpdatedAt(String time) {
+    return 'Cập nhật lúc $time';
+  }
+
+  @override
+  String get pluginsQuotaEmpty => 'Chưa có dữ liệu sử dụng.';
+
+  @override
+  String pluginsQuotaRemaining(int percent) {
+    return 'Còn lại $percent%';
+  }
+
+  @override
+  String pluginsQuotaResets(String time) {
+    return 'Đặt lại $time';
+  }
+
+  @override
+  String get pluginsActionsHeading => 'Thao tác';
+
+  @override
+  String get pluginsActionRunning => 'Đang chạy…';
+
+  @override
+  String pluginsActionConfirmTitle(String action) {
+    return 'Xác nhận $action';
+  }
+
+  @override
+  String get pluginsActionCancelled => 'Đã hủy thao tác.';
+
+  @override
+  String get pluginsActionFailed => 'Thao tác thất bại.';
+
+  @override
+  String get pluginsBundledHeading => 'Tích hợp sẵn';
+
+  @override
+  String get pluginsBundledSkills => 'Kỹ năng';
+
+  @override
+  String pluginsBundledMcpServers(int count) {
+    return '$count máy chủ MCP';
+  }
+
+  @override
+  String get pluginsConfigOtherGroup => 'Chung';
+
+  @override
+  String get pluginsRemoteSupported => 'Từ xa';
+
+  @override
+  String get pluginsCapSwarm => 'Đa tác nhân';
+
+  @override
+  String get pluginsCapSubagents => 'Tác nhân phụ';
+
+  @override
+  String get pluginsCapQuota => 'Hạn mức';
+
+  @override
+  String get pluginsCapAuxiliary => 'Lời nhắc phụ';
+
+  @override
+  String get pluginsCapRemote => 'Máy chủ từ xa';
+
+  @override
+  String get pluginsCapAuth => 'Xác thực';
+
+  @override
+  String get pluginsCapActions => 'Thao tác';
+
+  @override
+  String get pluginsCapStatusPanel => 'Bảng trạng thái';
+
+  @override
+  String get pluginsCapSkills => 'Kỹ năng tích hợp';
+
+  @override
+  String get pluginsCapMcpServers => 'Máy chủ MCP tích hợp';
+
+  @override
+  String get pluginsCapClaudeStream => 'Truyền luồng trực tiếp';
+
+  @override
+  String get pluginsCapModel => 'Mô hình';
+
+  @override
+  String get pluginsCapMode => 'Chế độ';
+
+  @override
+  String get pluginsCapPermission => 'Quyền';
+
+  @override
+  String get pluginsCapEffort => 'Mức suy luận';
+
+  @override
+  String get pluginsCapContextSize => 'Độ dài ngữ cảnh';
+
+  @override
+  String get pluginsCapFast => 'Chế độ nhanh';
+
+  @override
+  String get pluginsCapCommands => 'Lệnh gạch chéo';
+
+  @override
+  String get pluginsCapSuggestFiles => 'Đề cập tệp';
+
+  @override
+  String get pluginsCapContext => 'Mức dùng ngữ cảnh';
+
+  @override
+  String get pluginsCapUsage => 'Mức sử dụng';
+
+  @override
+  String get pluginsCapUsageLimit => 'Giới hạn sử dụng';
+
+  @override
+  String get pluginsCapBackgroundTasks => 'Tác vụ nền';
+
+  @override
+  String get pluginsCapQueue => 'Hàng đợi tin nhắn';
+
+  @override
+  String get pluginsCapRevertChanges => 'Hoàn tác thay đổi';
+
+  @override
+  String get pluginsCapWatchEdits => 'Chỉnh sửa tệp';
+
+  @override
+  String get pluginsCapRewind => 'Tua lại';
+
+  @override
+  String get pluginsCapFork => 'Nhân nhánh phiên';
+
+  @override
+  String get pluginsCapRename => 'Đổi tên phiên';
+
+  @override
+  String get pluginsCapImages => 'Hình ảnh';
+
+  @override
+  String get pluginsCapLoadHistory => 'Lịch sử phiên';
+
+  @override
+  String get pluginsCapMcp => 'Máy chủ MCP';
+
+  @override
+  String get pluginsCapConfirmModelSwitch => 'Xác nhận đổi mô hình';
+
+  @override
+  String get pluginsCapModelFallback => 'Mô hình dự phòng';
+
+  @override
+  String get pluginsCapStartPlans => 'Chế độ lập kế hoạch';
+
+  @override
+  String get pluginsCapCatalog => 'Phiên';
 }

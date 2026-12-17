@@ -144,6 +144,9 @@ flutter:
     - assets/network/
     # The demo conversation new users first see (tool/welcome_demo/export_test.dart).
     - assets/welcome/
+    # Bundled Bun kernel host runtime, official plugins archive, and catalog
+    # (tool/bundle_kernel_host.dart).
+    - assets/kernel_host/
     # VS Code TextMate grammars and color themes (tool/generate_textmate_assets.mjs).
 
   # VS Code's icon font (tool/generate_codicons.mjs; lib/theme/codicons.dart).

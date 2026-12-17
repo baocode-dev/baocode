@@ -1,0 +1,1190 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+import { createSessionEmitter } from "@baocode/kernel-sdk";
+import type {
+  KernelEvent,
+  KernelHostContext,
+  KernelSessionContext,
+  KernelStatePatch,
+} from "@baocode/kernel-sdk";
+
+import {
+  AcpClient,
+  createAcpKernel,
+  formatAcpMcpServers,
+  formatForeignBriefReminder,
+} from "../src/index.ts";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix = "baocode-acp-test-"): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+function makeHostCtx(
+  config: Record<string, unknown> = {},
+): {
+  ctx: KernelHostContext;
+  edits: string[];
+} {
+  const edits: string[] = [];
+  const ctx: KernelHostContext = {
+    protocolVersion: 2,
+    appVersion: "1.0.0",
+    platform: process.platform,
+    arch: process.arch,
+    dataDir: tmpdir(),
+    pluginDataDir: tmpdir(),
+    locale: "en",
+    config,
+    secrets: {},
+    proxyEnv: {},
+    env: { ...(process.env as Record<string, string | undefined>) },
+    hostInfo: { isRemote: false, platform: process.platform, arch: process.arch },
+    log() {},
+    async openUrl() {
+      return true;
+    },
+    async beforeEdit(_id, p) {
+      edits.push(`before:${p}`);
+    },
+    async afterEdit(_id, p) {
+      edits.push(`after:${p}`);
+    },
+    onConfigUpdated() {
+      return () => {};
+    },
+    reportActionProgress() {},
+    reportQuotaUpdated() {},
+    reportStatusUpdated() {},
+    reportModelsUpdated() {},
+    async promptInput() {
+      return null;
+    },
+    async downloadAsset(opts) {
+      return { path: opts.destPath };
+    },
+    async forwardLoopback(remotePort) {
+      return { localPort: remotePort, id: "lb" };
+    },
+    async closeLoopback() {},
+    async readLocalCredentials() {
+      return null;
+    },
+    async mcpCall() {
+      return null;
+    },
+    storeNote() {},
+    async readStoreChain() {
+      return { chain: [] };
+    },
+    async getSecret() {
+      return null;
+    },
+    async setSecret() {},
+    async deleteSecret() {},
+  };
+  return { ctx, edits };
+}
+
+function makeSessionCtx(
+  overrides: Partial<KernelSessionContext> &
+    Pick<KernelSessionContext, "instanceId" | "host" | "emit">,
+): KernelSessionContext {
+  return {
+    settings: {},
+    mcpServers: [],
+    sdkServers: [],
+    hostInfo: overrides.host.hostInfo,
+    emitStream() {},
+    beforeEdit: async () => {},
+    afterEdit: async () => {},
+    ...overrides,
+  };
+}
+
+function writeFakeAcpAgent(dir: string): string {
+  const scriptPath = join(dir, "fake-acp.ts");
+  const script = `#!/usr/bin/env bun
+if (process.argv.includes("--version")) {
+  console.log("fake-acp 2.4.0");
+  process.exit(0);
+}
+
+const state = {
+  sessionId: "sess-1",
+  mode: "agent",
+  model: "m1",
+  effort: "medium",
+  activePromptId: null as number | string | null,
+};
+
+let nextReq = 0;
+const pending = new Map<number, { resolve: (v: any) => void; reject: (e: any) => void }>();
+
+function send(obj: unknown) {
+  process.stdout.write(JSON.stringify(obj) + "\\n");
+}
+
+function request(method: string, params: unknown): Promise<any> {
+  const id = ++nextReq;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    send({ jsonrpc: "2.0", id, method, params });
+  });
+}
+
+function update(u: Record<string, unknown>) {
+  send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: state.sessionId, update: u } });
+}
+
+const decoder = new TextDecoder();
+let buf = "";
+process.stdin.on("data", (chunk: Uint8Array) => {
+  buf += decoder.decode(chunk, { stream: true });
+  let idx = buf.indexOf("\\n");
+  while (idx !== -1) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (line) void onMessage(JSON.parse(line));
+    idx = buf.indexOf("\\n");
+  }
+});
+process.stdin.resume();
+
+async function onMessage(msg: any) {
+  if (!msg.method && typeof msg.id === "number") {
+    const p = pending.get(msg.id);
+    if (!p) return;
+    pending.delete(msg.id);
+    if (msg.error) p.reject(msg.error);
+    else p.resolve(msg.result);
+    return;
+  }
+
+  const { id, method, params = {} } = msg;
+  try {
+    if (method === "initialize") {
+      send({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          protocolVersion: 1,
+          agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } },
+        },
+      });
+      return;
+    }
+    if (method === "session/list") {
+      send({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          sessions: [
+            { sessionId: "sess-old", title: "Old chat", cwd: params.cwd ?? "/work", updatedAt: "2026-01-01T00:00:00Z" },
+          ],
+        },
+      });
+      return;
+    }
+    if (method === "session/new") {
+      send({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          sessionId: state.sessionId,
+          modes: {
+            currentModeId: state.mode,
+            availableModes: [
+              { id: "agent", name: "Agent" },
+              { id: "plan", name: "Plan" },
+            ],
+          },
+          models: {
+            currentModelId: state.model,
+            availableModels: [
+              { modelId: "m1", name: "Model 1" },
+              { modelId: "m2", name: "Model 2" },
+            ],
+          },
+          configOptions: [
+            {
+              id: "thought_level",
+              category: "thought_level",
+              currentValue: state.effort,
+              options: [
+                { value: "low", name: "Low" },
+                { value: "medium", name: "Medium" },
+                { value: "high", name: "High" },
+              ],
+            },
+          ],
+        },
+      });
+      return;
+    }
+    if (method === "session/load") {
+      state.sessionId = params.sessionId;
+      update({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "prior q" } });
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "prior a" } });
+      send({ jsonrpc: "2.0", id, result: { sessionId: state.sessionId } });
+      return;
+    }
+    if (method === "session/set_mode") {
+      state.mode = params.modeId;
+      update({ sessionUpdate: "current_mode_update", currentModeId: state.mode });
+      send({ jsonrpc: "2.0", id, result: {} });
+      return;
+    }
+    if (method === "session/set_model") {
+      state.model = params.modelId;
+      send({ jsonrpc: "2.0", id, result: {} });
+      return;
+    }
+    if (method === "session/set_config_option") {
+      state.effort = params.value;
+      send({
+        jsonrpc: "2.0",
+        id,
+        result: {
+          configOptions: [{ id: "thought_level", category: "thought_level", currentValue: state.effort }],
+        },
+      });
+      return;
+    }
+    if (method === "session/cancel") {
+      if (state.activePromptId !== null) {
+        const pid = state.activePromptId;
+        state.activePromptId = null;
+        send({ jsonrpc: "2.0", id: pid, result: { stopReason: "cancelled" } });
+      }
+      return;
+    }
+    if (method === "session/prompt") {
+      const promptText = (params.prompt ?? []).map((b: any) => b.text ?? "[" + b.type + "]").join("|");
+      if (promptText === "hang") {
+        state.activePromptId = id;
+        return;
+      }
+
+      update({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "compact", description: "Compact" }] });
+      update({ sessionUpdate: "session_info_update", title: "Auto Title" });
+      update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "plan..." } });
+      update({ sessionUpdate: "plan", entries: [{ content: "Read", status: "completed" }, { content: "Edit", status: "in_progress" }, { content: "Test", status: "pending" }] });
+
+      // Test fs/read_text_file & path traversal rejection
+      const readRes = await request("fs/read_text_file", { path: "note.txt", line: 1, limit: 1 });
+      let blocked = false;
+      try {
+        await request("fs/read_text_file", { path: "../escape.txt" });
+      } catch {
+        blocked = true;
+      }
+
+      // Test permission request + fs/write_text_file
+      const perm = await request("session/request_permission", {
+        toolCall: { toolCallId: "tc-edit", title: "Edit note.txt", kind: "edit", rawInput: { path: "note.txt" } },
+        options: [
+          { optionId: "allow", name: "Allow", kind: "allow_once" },
+          { optionId: "always", name: "Always", kind: "allow_always" },
+          { optionId: "deny", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      await request("fs/write_text_file", { path: "out.txt", content: "written:" + readRes.content + ":blocked=" + blocked + ":perm=" + perm.outcome.optionId });
+
+      // Test terminal/*
+      const term = await request("terminal/create", { command: process.execPath, args: ["-e", "console.log('term-hi')"] });
+      const exitStatus = await request("terminal/wait_for_exit", { terminalId: term.terminalId });
+      const termOut = await request("terminal/output", { terminalId: term.terminalId });
+      await request("terminal/release", { terminalId: term.terminalId });
+
+      // Test tool_call + diff + execute
+      update({
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-edit",
+        kind: "edit",
+        title: "Edit note.txt",
+        status: "completed",
+        content: [{ type: "diff", path: "note.txt", oldText: "line1\\nline2", newText: "line1\\nline2-mod" }],
+      });
+      update({
+        type: "tool_call",
+        toolCallId: "tc-exec",
+        kind: "execute",
+        title: "Run echo",
+        status: "completed",
+        rawInput: { command: "echo hi" },
+        rawOutput: { output: termOut.output.trim() + ":" + exitStatus.exitCode },
+      });
+
+      // Stream message chunks
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hello " } });
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: promptText + " (" + state.mode + "/" + state.model + "/" + state.effort + ")" } });
+      update({ sessionUpdate: "usage_update", size: 128000, used: 4200 });
+
+      send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 20 } } });
+      return;
+    }
+
+    send({ jsonrpc: "2.0", id, error: { code: -32601, message: "Unknown " + method } });
+  } catch (err) {
+    send({ jsonrpc: "2.0", id, error: { code: -32603, message: String(err) } });
+  }
+}
+`;
+  writeFileSync(scriptPath, script);
+  chmodSync(scriptPath, 0o755);
+  return scriptPath;
+}
+
+describe("@baocode/kernel-acp", () => {
+  test("checkHealth reports missing binary and detects version for fake executable", async () => {
+    const dir = makeTempDir();
+    const missingKernel = createAcpKernel({
+      id: "missing",
+      binary: "definitely-not-installed-xyz-98765",
+      installCommand: "bun add -g fake",
+      loginHint: "fake login",
+    });
+    const { ctx: emptyCtx } = makeHostCtx();
+    const missing = await missingKernel.checkHealth!(emptyCtx);
+    expect(missing.status).toBe("failed");
+    expect(missing.installCommand).toBe("bun add -g fake");
+    expect(missing.loginHint).toBe("fake login");
+
+    const script = writeFakeAcpAgent(dir);
+    const okKernel = createAcpKernel({
+      id: "fake",
+      binary: "fake-acp",
+      resolveLaunch: () => ({ command: process.execPath, args: ["run", script] }),
+      versionArgs: ["--version"],
+    });
+    // Use direct executable via script with bun shebang for version probe
+    const directKernel = createAcpKernel({
+      id: "fake-direct",
+      binary: "fake-acp",
+    });
+    const { ctx: directCtx } = makeHostCtx({ binaryPath: script });
+    // Ensure bun is in PATH for `#!/usr/bin/env bun`
+    directCtx.env.PATH = `${join(process.execPath, "..")}:${directCtx.env.PATH ?? ""}`;
+    const ready = await directKernel.checkHealth!(directCtx);
+    expect(ready).toEqual({ status: "ready", version: "fake-acp 2.4.0" });
+    expect(okKernel).toBeDefined();
+  });
+
+  test("full ACP lifecycle: init, catalog, select, prompt, streaming, diff, approval, fs, terminal, cancel, resume", async () => {
+    const agentDir = makeTempDir("baocode-acp-agent-");
+    const outerDir = makeTempDir("baocode-acp-outer-");
+    const workDir = join(outerDir, "work");
+    mkdirSync(workDir);
+    writeFileSync(join(workDir, "note.txt"), "line1\nline2");
+    writeFileSync(join(outerDir, "escape.txt"), "secret");
+    const script = writeFakeAcpAgent(agentDir);
+
+    const kernel = createAcpKernel({
+      id: "fake",
+      binary: "fake-acp",
+      capabilities: ["model", "mode", "effort", "commands", "context", "images", "watchEdits", "catalog"],
+      resolveLaunch: (_ctx, cwd) => ({
+        command: process.execPath,
+        args: ["run", script],
+        cwd,
+      }),
+    });
+
+    const { ctx: host, edits } = makeHostCtx();
+
+    // Catalog projects & sessionsIn
+    const projects = await kernel.catalog!.projects(host);
+    expect(projects.length).toBe(1);
+    expect(projects[0].sessions[0].id).toBe("sess-old");
+    const inDir = await kernel.catalog!.sessionsIn!(workDir, host);
+    expect(inDir[0].cwd).toBe(workDir);
+
+    // Create & prepare session
+    const events: KernelEvent[] = [];
+    const states: KernelStatePatch[] = [];
+    let sessionRef: ReturnType<typeof kernel.createSession> | null = null;
+    const emit = createSessionEmitter(
+      (event) => {
+        events.push(event);
+        if (event.type === "interactionRequested" && event.request.type === "approval") {
+          const s = sessionRef as { answer?: (id: string, a: unknown) => void };
+          s.answer?.(event.request.id, { type: "approval", decision: "allowAlways" });
+        }
+      },
+      (patch) => states.push(patch),
+    );
+
+    const session = await kernel.createSession(
+      makeSessionCtx({
+        instanceId: "inst-1",
+        cwd: workDir,
+        host,
+        emit,
+        beforeEdit: (p) => host.beforeEdit("inst-1", p),
+        afterEdit: (p) => host.afterEdit("inst-1", p),
+      }),
+    );
+    sessionRef = session;
+
+    await session.prepare!(emit);
+    expect(states.some((s) => s.sessionId === "sess-1")).toBe(true);
+    expect(states.some((s) => s.model?.selected === "m1" && s.model.options?.length === 2)).toBe(true);
+    expect(states.some((s) => s.effort?.selected === "medium")).toBe(true);
+
+    // Select mode, model, effort
+    await session.select!("mode", "plan");
+    await session.select!("model", "m2");
+    await session.select!("effort", "high");
+
+    // Send prompt with note + image
+    await session.send(
+      {
+        id: "turn-1",
+        text: "go",
+        notes: ["ctx-note"],
+        images: [{ data: "AAAA", mediaType: "image/png" }],
+      },
+      emit,
+    );
+
+    // Duplicate turn id is ignored
+    const countBefore = events.length;
+    await session.send({ id: "turn-1", text: "go" }, emit);
+    expect(events.length).toBe(countBefore);
+
+    // Verify fs/write_text_file ran with beforeEdit/afterEdit and blocked traversal
+    const written = readFileSync(join(workDir, "out.txt"), "utf-8");
+    expect(written).toBe("written:line1:blocked=true:perm=always");
+    expect(edits.length).toBe(2);
+    expect(edits[0].startsWith("before:")).toBe(true);
+    expect(edits[1].startsWith("after:")).toBe(true);
+
+    // Verify streaming message deltas & offsets
+    const msgDeltas = events.filter(
+      (e): e is Extract<KernelEvent, { type: "textDelta" }> =>
+        e.type === "textDelta" && e.id.includes(":msg:"),
+    );
+    expect(msgDeltas.map((d) => d.offset)).toEqual([0, 6]);
+    expect(msgDeltas.map((d) => d.text).join("")).toBe(
+      "Hello go|ctx-note|[image] (plan/m2/high)",
+    );
+
+    // Verify thought, plan, diff, fileEdited, terminal, commands, rename, usage, turnEnded
+    expect(events.some((e) => e.type === "itemCompleted" && e.id.includes(":thought:"))).toBe(true);
+    const planEvt = events.find(
+      (e): e is Extract<KernelEvent, { type: "itemUpserted" }> =>
+        e.type === "itemUpserted" && e.item.t === "plan",
+    );
+    expect(planEvt?.item.t === "plan" && planEvt.item.text).toBe(
+      "- [x] Read\n- [-] Edit\n- [ ] Test",
+    );
+    const diffEvt = events.find(
+      (e): e is Extract<KernelEvent, { type: "itemUpserted" }> =>
+        e.type === "itemUpserted" && e.item.t === "diff",
+    );
+    expect(diffEvt?.item.t === "diff" && diffEvt.item.added).toBe(1);
+    expect(diffEvt?.item.t === "diff" && diffEvt.item.removed).toBe(1);
+    expect(events.some((e) => e.type === "fileEdited")).toBe(true);
+    const termEvt = events.find(
+      (e): e is Extract<KernelEvent, { type: "itemUpserted" }> =>
+        e.type === "itemUpserted" && e.item.t === "terminal",
+    );
+    expect(termEvt?.item.t === "terminal" && termEvt.item.output).toBe("term-hi:0");
+    expect(events.some((e) => e.type === "sessionRenamed" && e.title === "Auto Title" && e.automatic)).toBe(true);
+    expect(events.some((e) => e.type === "usage" && e.usage.used === 4200 && e.usage.window === 128000)).toBe(true);
+    expect(states.some((s) => s.commands?.[0]?.name === "compact")).toBe(true);
+
+    const endEvt = events.find(
+      (e): e is Extract<KernelEvent, { type: "turnEnded" }> =>
+        e.type === "turnEnded" && e.turnId === "turn-1",
+    );
+    expect(endEvt?.interrupted).toBe(false);
+    expect(endEvt?.usage).toEqual({ inputTokens: 100, outputTokens: 20 });
+
+    // Cancel an in-flight prompt
+    const hangPromise = session.send({ id: "turn-2", text: "hang" }, emit);
+    await new Promise((r) => setTimeout(r, 80));
+    await session.cancel!();
+    await hangPromise;
+    const cancelEnd = events.find(
+      (e): e is Extract<KernelEvent, { type: "turnEnded" }> =>
+        e.type === "turnEnded" && e.turnId === "turn-2",
+    );
+    expect(cancelEnd?.interrupted).toBe(true);
+
+    await session.dispose!();
+
+    // Resume via session/load
+    const resumeEvents: KernelEvent[] = [];
+    const resumeStates: KernelStatePatch[] = [];
+    const resumeEmit = createSessionEmitter(
+      (e) => resumeEvents.push(e),
+      (s) => resumeStates.push(s),
+    );
+    const resumed = await kernel.createSession(
+      makeSessionCtx({
+        instanceId: "inst-2",
+        cwd: workDir,
+        resume: { id: "sess-old", title: "Old chat", updatedAt: 0, cwd: workDir },
+        host,
+        emit: resumeEmit,
+      }),
+    );
+    await resumed.prepare!(resumeEmit);
+    expect(
+      resumeEvents.some(
+        (e) =>
+          e.type === "itemUpserted" &&
+          e.item.t === "user" &&
+          e.item.text === "prior q",
+      ),
+    ).toBe(true);
+    expect(
+      resumeEvents.some(
+        (e) => e.type === "textDelta" && e.text === "prior a",
+      ),
+    ).toBe(true);
+    await resumed.dispose!();
+  });
+
+  test("rejects live/dangling/loop symlink escapes and malformed or external file:// URLs", async () => {
+    const outerDir = makeTempDir("baocode-acp-sec-");
+    const workDir = join(outerDir, "work");
+    const outsideDir = join(outerDir, "outside");
+    mkdirSync(workDir);
+    mkdirSync(outsideDir);
+    writeFileSync(join(outsideDir, "secret.txt"), "top-secret");
+    writeFileSync(join(workDir, "ok.txt"), "safe");
+
+    symlinkSync(join(outsideDir, "secret.txt"), join(workDir, "live-escape"));
+    symlinkSync(join(outsideDir, "pwned.txt"), join(workDir, "dangling-escape"));
+    symlinkSync(join(workDir, "loop"), join(workDir, "loop"));
+
+    const agentScript = join(outerDir, "sec-agent.ts");
+    const insideUrl = pathToFileURL(join(workDir, "ok.txt")).href;
+    const outsideUrl = pathToFileURL(join(outsideDir, "secret.txt")).href;
+    writeFileSync(
+      agentScript,
+      `
+      let nextReq = 0;
+      const pending = new Map<number, { resolve: (v: any) => void; reject: (e: any) => void }>();
+      const send = (o: unknown) => process.stdout.write(JSON.stringify(o) + "\\n");
+      const req = (method: string, params: unknown) =>
+        new Promise((resolve, reject) => {
+          const id = ++nextReq;
+          pending.set(id, { resolve, reject });
+          send({ jsonrpc: "2.0", id, method, params });
+        });
+      const probe = async (method: string, params: unknown) => {
+        try { return { ok: true, res: await req(method, params) }; }
+        catch (err: any) { return { ok: false, code: err?.code }; }
+      };
+      const dec = new TextDecoder();
+      let buf = "";
+      process.stdin.on("data", (c: Uint8Array) => {
+        buf += dec.decode(c, { stream: true });
+        for (let i = buf.indexOf("\\n"); i !== -1; i = buf.indexOf("\\n")) {
+          const line = buf.slice(0, i).trim();
+          buf = buf.slice(i + 1);
+          if (!line) continue;
+          const msg = JSON.parse(line);
+          if (!msg.method && typeof msg.id === "number") {
+            const p = pending.get(msg.id);
+            pending.delete(msg.id);
+            msg.error ? p?.reject(msg.error) : p?.resolve(msg.result);
+            continue;
+          }
+          if (msg.method === "initialize") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+          } else if (msg.method === "session/new") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s" } });
+          } else if (msg.method === "session/prompt") {
+            void (async () => {
+              const results = {
+                liveRead: await probe("fs/read_text_file", { path: "live-escape" }),
+                liveWrite: await probe("fs/write_text_file", { path: "live-escape", content: "x" }),
+                danglingWrite: await probe("fs/write_text_file", { path: "dangling-escape", content: "x" }),
+                danglingNested: await probe("fs/write_text_file", { path: "dangling-escape/sub", content: "x" }),
+                loopRead: await probe("fs/read_text_file", { path: "loop" }),
+                badUrl: await probe("fs/read_text_file", { path: "file://not a valid url" }),
+                outsideUrl: await probe("fs/read_text_file", { path: ${JSON.stringify(outsideUrl)} }),
+                insideUrl: await probe("fs/read_text_file", { path: ${JSON.stringify(insideUrl)} }),
+              };
+              send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(results) } } },
+              });
+              send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+            })();
+          }
+        }
+      });
+      process.stdin.resume();
+      `,
+    );
+
+    const kernel = createAcpKernel({
+      id: "sec",
+      binary: "sec",
+      resolveLaunch: (_ctx, cwd) => ({ command: process.execPath, args: ["run", agentScript], cwd }),
+    });
+    const { ctx: host } = makeHostCtx();
+    const events: KernelEvent[] = [];
+    const emit = createSessionEmitter((e) => events.push(e), () => {});
+    const session = await kernel.createSession(
+      makeSessionCtx({
+        instanceId: "sec-1",
+        cwd: workDir,
+        host,
+        emit,
+      }),
+    );
+    await session.send({ id: "t1", text: "check" }, emit);
+    await session.dispose!();
+
+    const text = events
+      .filter((e): e is Extract<KernelEvent, { type: "textDelta" }> => e.type === "textDelta")
+      .map((e) => e.text)
+      .join("");
+    const results = JSON.parse(text) as Record<string, { ok: boolean; res?: { content: string } }>;
+    expect(results.liveRead.ok).toBe(false);
+    expect(results.liveWrite.ok).toBe(false);
+    expect(results.danglingWrite.ok).toBe(false);
+    expect(results.danglingNested.ok).toBe(false);
+    expect(results.loopRead.ok).toBe(false);
+    expect(results.badUrl.ok).toBe(false);
+    expect(results.outsideUrl.ok).toBe(false);
+    expect(results.insideUrl).toEqual({ ok: true, res: { content: "safe" } });
+    expect(existsSync(join(outsideDir, "pwned.txt"))).toBe(false);
+    expect(readFileSync(join(outsideDir, "secret.txt"), "utf-8")).toBe("top-secret");
+  });
+
+  test("handles tool_call_update statuses/rawInput, auth retry on session/load, pre-start select, endFallback, and start races", async () => {
+    const dir = makeTempDir("baocode-acp-edge-");
+    const logFile = join(dir, "calls.log");
+    const agentScript = join(dir, "edge-agent.ts");
+    writeFileSync(
+      agentScript,
+      `
+      import { appendFileSync } from "node:fs";
+      let authed = false;
+      const send = (o: unknown) => process.stdout.write(JSON.stringify(o) + "\\n");
+      const upd = (u: Record<string, unknown>) =>
+        send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "resume-99", update: u } });
+      const dec = new TextDecoder();
+      let buf = "";
+      process.stdin.on("data", (c: Uint8Array) => {
+        buf += dec.decode(c, { stream: true });
+        for (let i = buf.indexOf("\\n"); i !== -1; i = buf.indexOf("\\n")) {
+          const line = buf.slice(0, i).trim();
+          buf = buf.slice(i + 1);
+          if (!line) continue;
+          const msg = JSON.parse(line);
+          appendFileSync(${JSON.stringify(logFile)}, msg.method + ":" + JSON.stringify(msg.params ?? {}) + "\\n");
+          if (msg.method === "initialize") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, authMethods: [{ id: "auto", name: "Auto" }], agentCapabilities: { loadSession: true } } });
+          } else if (msg.method === "authenticate") {
+            authed = true;
+            send({ jsonrpc: "2.0", id: msg.id, result: {} });
+          } else if (msg.method === "session/load") {
+            if (!authed) {
+              send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "auth required" } });
+            } else {
+              // Intentionally omit currentModelId/currentModeId
+              send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: msg.params.sessionId } });
+            }
+          } else if (msg.method === "session/set_model" || msg.method === "session/set_mode" || msg.method === "session/set_config_option") {
+            send({ jsonrpc: "2.0", id: msg.id, result: {} });
+          } else if (msg.method === "session/prompt") {
+            upd({ sessionUpdate: "tool_call", toolCallId: "tc1", kind: "execute", status: "in_progress", rawInput: { command: "echo keep" } });
+            // Empty object and array must not overwrite command
+            upd({ sessionUpdate: "tool_call_update", toolCallId: "tc1", status: "in_progress", rawInput: {} });
+            upd({ sessionUpdate: "tool_call_update", toolCallId: "tc1", status: "completed", rawInput: ["bad"] });
+
+            // Diffs in non-completed statuses must NOT emit fileEdited until completed
+            upd({ sessionUpdate: "tool_call", toolCallId: "tc2", kind: "edit", status: "pending", content: [{ type: "diff", path: "a.ts", oldText: "a", newText: "b" }] });
+            upd({ sessionUpdate: "tool_call_update", toolCallId: "tc2", status: "in_progress", content: [{ type: "diff", path: "a.ts", oldText: "a", newText: "b" }] });
+            upd({ sessionUpdate: "tool_call_update", toolCallId: "tc2", status: "completed", content: [{ type: "diff", path: "a.ts", oldText: "a", newText: "c" }] });
+
+            // Failed edit must NOT emit fileEdited
+            upd({ sessionUpdate: "tool_call", toolCallId: "tc3", kind: "edit", status: "failed", content: [{ type: "diff", path: "fail.ts", oldText: "x", newText: "y" }] });
+            send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+          }
+        }
+      });
+      process.stdin.resume();
+      `,
+    );
+
+    const kernel = createAcpKernel({
+      id: "edge",
+      binary: "edge",
+      defaultModels: [{ id: "m1", label: "M1" }, { id: "m2", label: "M2" }],
+      defaultModes: [{ id: "agent", label: "Agent" }, { id: "plan", label: "Plan" }],
+      resolveLaunch: (_ctx, cwd) => ({ command: process.execPath, args: ["run", agentScript], cwd }),
+    });
+    const { ctx: host } = makeHostCtx();
+    const events: KernelEvent[] = [];
+    const emit = createSessionEmitter((e) => events.push(e), () => {});
+    const session = await kernel.createSession(
+      makeSessionCtx({
+        instanceId: "edge-1",
+        cwd: dir,
+        resume: { id: "resume-99", title: "Prev", updatedAt: 0, cwd: dir },
+        settings: { context: "200k", endFallback: "" },
+        host,
+        emit,
+      }),
+    );
+
+    // Optimistic pre-start selects must still propagate to server when session/load omits currentModelId/currentModeId
+    await session.select!("model", "m2");
+    await session.select!("mode", "plan");
+    await session.select!("endFallback", "");
+    await session.send({ id: "t1", text: "go" }, emit);
+    await session.select!("endFallback", "");
+    await session.dispose!();
+
+    const calls = readFileSync(logFile, "utf-8").trim().split("\n");
+    expect(calls.filter((l) => l.startsWith("session/load:")).length).toBe(2);
+    expect(calls.some((l) => l.startsWith("session/new:"))).toBe(false);
+    expect(calls.some((l) => l.includes("session/set_model:") && l.includes('"modelId":"m2"'))).toBe(true);
+    expect(calls.some((l) => l.includes("session/set_mode:") && l.includes('"modeId":"plan"'))).toBe(true);
+    expect(calls.some((l) => l.includes("contextSize"))).toBe(true);
+    expect(calls.some((l) => l.includes("endFallback"))).toBe(false);
+
+    const lastTerm = [...events]
+      .reverse()
+      .find((e): e is Extract<KernelEvent, { type: "itemUpserted" }> => e.type === "itemUpserted" && e.id === "tc1");
+    expect(lastTerm?.item.t === "terminal" && lastTerm.item.command).toBe("echo keep");
+
+    const fileEdits = events.filter((e): e is Extract<KernelEvent, { type: "fileEdited" }> => e.type === "fileEdited");
+    expect(fileEdits.length).toBe(1);
+    expect(fileEdits[0].change.path).toBe("a.ts");
+
+    // Race 1: dispose during resolveLaunch must not spawn
+    let resolveGate!: () => void;
+    let spawnCount = 0;
+    const raceKernel = createAcpKernel({
+      id: "race",
+      binary: "race",
+      async resolveLaunch(_ctx, cwd) {
+        await new Promise<void>((r) => { resolveGate = r; });
+        spawnCount++;
+        return { command: process.execPath, args: ["run", agentScript], cwd };
+      },
+    });
+    const raceEmit = createSessionEmitter(() => {}, () => {});
+    const sDispose = await raceKernel.createSession(
+      makeSessionCtx({
+        instanceId: "r1",
+        cwd: dir,
+        host,
+        emit: raceEmit,
+      }),
+    );
+    const logLenBeforeRace = readFileSync(logFile, "utf-8").length;
+    const prep = sDispose.prepare!(raceEmit);
+    const disp = sDispose.dispose!();
+    resolveGate();
+    await expect(prep).rejects.toThrow();
+    await disp;
+    await new Promise((r) => setTimeout(r, 30));
+    expect(readFileSync(logFile, "utf-8").length).toBe(logLenBeforeRace);
+
+    // Race 2: cancel during ensureStarted must not call session/prompt
+    let gate2!: () => void;
+    const cancelLog = join(dir, "cancel.log");
+    const cancelAgent = join(dir, "cancel-agent.ts");
+    writeFileSync(
+      cancelAgent,
+      `
+      import { appendFileSync } from "node:fs";
+      const send = (o: unknown) => process.stdout.write(JSON.stringify(o) + "\\n");
+      const dec = new TextDecoder();
+      let buf = "";
+      process.stdin.on("data", (c: Uint8Array) => {
+        buf += dec.decode(c, { stream: true });
+        for (let i = buf.indexOf("\\n"); i !== -1; i = buf.indexOf("\\n")) {
+          const line = buf.slice(0, i).trim();
+          buf = buf.slice(i + 1);
+          if (!line) continue;
+          const msg = JSON.parse(line);
+          appendFileSync(${JSON.stringify(cancelLog)}, msg.method + "\\n");
+          if (msg.method === "initialize") send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+          if (msg.method === "session/new") send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s" } });
+          if (msg.method === "session/prompt") send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+        }
+      });
+      process.stdin.resume();
+      `,
+    );
+    const cancelKernel = createAcpKernel({
+      id: "cancel-race",
+      binary: "cancel-race",
+      async resolveLaunch(_ctx, cwd) {
+        await new Promise<void>((r) => { gate2 = r; });
+        return { command: process.execPath, args: ["run", cancelAgent], cwd };
+      },
+    });
+    const cancelEvents: KernelEvent[] = [];
+    const cancelEmit = createSessionEmitter((e) => cancelEvents.push(e), () => {});
+    const sCancel = await cancelKernel.createSession(
+      makeSessionCtx({
+        instanceId: "r2",
+        cwd: dir,
+        host,
+        emit: cancelEmit,
+      }),
+    );
+    const sendPromise = sCancel.send({ id: "t-cancel", text: "hi" }, cancelEmit);
+    await sCancel.cancel!();
+    gate2();
+    await sendPromise;
+    await sCancel.dispose!();
+    const ended = cancelEvents.find((e): e is Extract<KernelEvent, { type: "turnEnded" }> => e.type === "turnEnded");
+    expect(ended?.interrupted).toBe(true);
+    expect(readFileSync(cancelLog, "utf-8")).not.toContain("session/prompt");
+    expect(spawnCount).toBe(1);
+  });
+
+  test("formatAcpMcpServers and formatForeignBriefReminder produce expected output", () => {
+    expect(formatAcpMcpServers([])).toEqual([]);
+    expect(
+      formatAcpMcpServers([
+        {
+          name: "baocode",
+          type: "http",
+          url: "http://127.0.0.1:4321/mcp",
+          headers: { Authorization: "Bearer secret", "X-Test": "1" },
+        },
+        { name: "plain", type: "http", url: "http://127.0.0.1:4322/mcp" },
+      ]),
+    ).toEqual([
+      {
+        type: "http",
+        name: "baocode",
+        url: "http://127.0.0.1:4321/mcp",
+        headers: [
+          { name: "Authorization", value: "Bearer secret" },
+          { name: "X-Test", value: "1" },
+        ],
+      },
+      {
+        type: "http",
+        name: "plain",
+        url: "http://127.0.0.1:4322/mcp",
+        headers: [],
+      },
+    ]);
+
+    expect(formatForeignBriefReminder({ files: [], skills: [] })).toBeNull();
+
+    const reminder = formatForeignBriefReminder({
+      appendedSystemPrompt: "Extra guidance",
+      instructions: "Always run tests",
+      files: [
+        { path: "CLAUDE.md", type: "project", text: "Use strict TS" },
+        { path: "DUP.md", type: "project", text: "Always run tests" },
+      ],
+      skills: [
+        { name: "deploy", description: "Deploy app", text: "", path: "/skills/deploy/SKILL.md" },
+        { name: "lint", text: "- lint: Run linter (/skills/lint/SKILL.md)" },
+      ],
+    });
+    expect(reminder).not.toBeNull();
+    expect(reminder!.startsWith("<system-reminder>\n")).toBe(true);
+    expect(reminder!.endsWith("\n</system-reminder>")).toBe(true);
+    expect(reminder).toContain("Extra guidance");
+    expect(reminder).toContain("Always run tests");
+    expect(reminder).toContain("## CLAUDE.md (project)");
+    expect(reminder).toContain("Use strict TS");
+    expect(reminder).not.toContain("## DUP.md");
+    expect(reminder).toContain("- deploy: Deploy app (/skills/deploy/SKILL.md)");
+    expect(reminder).toContain("- lint: Run linter (/skills/lint/SKILL.md)");
+
+    // Avoid duplicating appendedSystemPrompt / instructions already embedded in systemPrompt
+    const deduped = formatForeignBriefReminder({
+      systemPrompt: "Base appended prompt\n\nCustom workspace rules",
+      appendedSystemPrompt: "Base appended prompt",
+      instructions: "Custom workspace rules",
+      ownPrompt: false,
+      files: [{ path: "CLAUDE.md", type: "project", text: "Custom workspace rules" }],
+      skills: [],
+    })!;
+    expect(deduped.split("Base appended prompt").length - 1).toBe(1);
+    expect(deduped.split("Custom workspace rules").length - 1).toBe(1);
+
+    const ownPromptDeduped = formatForeignBriefReminder({
+      systemPrompt: "Sole bot prompt",
+      instructions: "Sole bot prompt",
+      ownPrompt: true,
+      files: [],
+      skills: [],
+    })!;
+    expect(ownPromptDeduped.split("Sole bot prompt").length - 1).toBe(1);
+
+    // Distinct systemPrompt, appendedSystemPrompt, and instructions are all retained
+    const distinct = formatForeignBriefReminder({
+      systemPrompt: "Sys",
+      appendedSystemPrompt: "App",
+      instructions: "Inst",
+      files: [],
+      skills: [],
+    })!;
+    expect(distinct).toContain("Sys");
+    expect(distinct).toContain("App");
+    expect(distinct).toContain("Inst");
+  });
+
+  test("forwards mcpServers, retries with [] on unsupported MCP error, remembers per client, and injects ForeignBrief once", async () => {
+    const dir = makeTempDir("baocode-acp-v2-");
+    const logFile = join(dir, "v2.log");
+    const agentScript = join(dir, "v2-agent.ts");
+    writeFileSync(
+      agentScript,
+      `
+      import { appendFileSync } from "node:fs";
+      const rejectMcp = process.env.REJECT_MCP === "1";
+      const rejectLoad = process.env.REJECT_LOAD === "1";
+      const send = (o: unknown) => process.stdout.write(JSON.stringify(o) + "\\n");
+      const dec = new TextDecoder();
+      let buf = "";
+      process.stdin.on("data", (c: Uint8Array) => {
+        buf += dec.decode(c, { stream: true });
+        for (let i = buf.indexOf("\\n"); i !== -1; i = buf.indexOf("\\n")) {
+          const line = buf.slice(0, i).trim();
+          buf = buf.slice(i + 1);
+          if (!line) continue;
+          const msg = JSON.parse(line);
+          appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ method: msg.method, params: msg.params }) + "\\n");
+          if (msg.method === "initialize") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+          } else if (msg.method === "session/load") {
+            if (rejectMcp && Array.isArray(msg.params?.mcpServers) && msg.params.mcpServers.length > 0) {
+              send({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "Invalid params: mcpServers unsupported" } });
+            } else if (rejectLoad) {
+              send({ jsonrpc: "2.0", id: msg.id, error: { code: -32004, message: "Session not found" } });
+            } else {
+              send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: msg.params.sessionId } });
+            }
+          } else if (msg.method === "session/new") {
+            if (rejectMcp && Array.isArray(msg.params?.mcpServers) && msg.params.mcpServers.length > 0) {
+              send({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "Invalid params: mcpServers unsupported" } });
+            } else {
+              send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "new-1" } });
+            }
+          } else if (msg.method === "session/prompt") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+          }
+        }
+      });
+      process.stdin.resume();
+      `,
+    );
+
+    const mcpServers = [
+      {
+        name: "app",
+        type: "http" as const,
+        url: "http://127.0.0.1:7777/mcp",
+        headers: { Authorization: "Bearer abc" },
+      },
+    ];
+    const brief = {
+      files: [{ path: "CLAUDE.md", type: "project", text: "Rule A" }],
+      skills: [{ name: "s1", text: "- s1: desc", path: "/s1/SKILL.md" }],
+    };
+
+    const readCalls = () =>
+      readFileSync(logFile, "utf-8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((l) => JSON.parse(l) as { method: string; params: Record<string, unknown> });
+
+    // 1. Happy path: forwards mcpServers + injects brief on first prompt only + keeps slash command first
+    const { ctx: host } = makeHostCtx();
+    const kernel = createAcpKernel({
+      id: "v2",
+      binary: "v2",
+      protocolMode: "events",
+      resolveLaunch: (_ctx, cwd) => ({ command: process.execPath, args: ["run", agentScript], cwd }),
+    });
+    const emit = createSessionEmitter(() => {}, () => {});
+    const s1 = await kernel.createSession(
+      makeSessionCtx({ instanceId: "i1", cwd: dir, host, emit, mcpServers, brief }),
+    );
+    await s1.send({ id: "t1", text: "hello" }, emit);
+    await s1.send({ id: "t2", text: "second" }, emit);
+    await s1.dispose!();
+
+    const calls1 = readCalls();
+    const newCall = calls1.find((c) => c.method === "session/new")!;
+    expect(newCall.params.mcpServers).toEqual([
+      {
+        type: "http",
+        name: "app",
+        url: "http://127.0.0.1:7777/mcp",
+        headers: [{ name: "Authorization", value: "Bearer abc" }],
+      },
+    ]);
+    const prompts1 = calls1.filter((c) => c.method === "session/prompt");
+    expect(prompts1.length).toBe(2);
+    const p1Blocks = prompts1[0].params.prompt as Array<{ type: string; text: string }>;
+    expect(p1Blocks[0].text).toContain("<system-reminder>");
+    expect(p1Blocks[0].text).toContain("Rule A");
+    expect(p1Blocks[1].text).toBe("hello");
+    const p2Blocks = prompts1[1].params.prompt as Array<{ type: string; text: string }>;
+    expect(p2Blocks).toEqual([{ type: "text", text: "second" }]);
+
+    // 2. Fallback when agent rejects mcpServers, remembered across session/load -> session/new on same client
+    writeFileSync(logFile, "");
+    const fallbackKernel = createAcpKernel({
+      id: "v2-fb",
+      binary: "v2-fb",
+      env: () => ({ REJECT_MCP: "1", REJECT_LOAD: "1" }),
+      resolveLaunch: (_ctx, cwd) => ({ command: process.execPath, args: ["run", agentScript], cwd }),
+    });
+    const s2 = await fallbackKernel.createSession(
+      makeSessionCtx({
+        instanceId: "i2",
+        cwd: dir,
+        host,
+        emit,
+        mcpServers,
+        brief,
+        resume: { id: "missing", title: "x", updatedAt: 0, cwd: dir },
+      }),
+    );
+    await s2.send({ id: "t1", text: "/plan build" }, emit);
+    await s2.dispose!();
+
+    const calls2 = readCalls();
+    const loadCalls = calls2.filter((c) => c.method === "session/load");
+    expect(loadCalls.length).toBe(2);
+    expect((loadCalls[0].params.mcpServers as unknown[]).length).toBe(1);
+    expect(loadCalls[1].params.mcpServers).toEqual([]);
+    const newCalls2 = calls2.filter((c) => c.method === "session/new");
+    expect(newCalls2.length).toBe(1);
+    expect(newCalls2[0].params.mcpServers).toEqual([]);
+    // Slash command stays first when brief is injected
+    const slashPrompt = calls2.find((c) => c.method === "session/prompt")!.params
+      .prompt as Array<{ text: string }>;
+    expect(slashPrompt[0].text).toBe("/plan build");
+    expect(slashPrompt[1].text).toContain("<system-reminder>");
+
+    // 3. Resumed session skips brief injection; skipMcpServers & skipBriefInjection opt out
+    writeFileSync(logFile, "");
+    const s3 = await kernel.createSession(
+      makeSessionCtx({
+        instanceId: "i3",
+        cwd: dir,
+        host,
+        emit,
+        mcpServers,
+        brief,
+        resume: { id: "existing-9", title: "x", updatedAt: 0, cwd: dir },
+      }),
+    );
+    await s3.send({ id: "t1", text: "resume-msg" }, emit);
+    await s3.dispose!();
+    const calls3 = readCalls();
+    expect(calls3.find((c) => c.method === "session/prompt")!.params.prompt).toEqual([
+      { type: "text", text: "resume-msg" },
+    ]);
+
+    writeFileSync(logFile, "");
+    const skipKernel = createAcpKernel({
+      id: "v2-skip",
+      binary: "v2-skip",
+      skipBriefInjection: true,
+      skipMcpServers: true,
+      resolveLaunch: (_ctx, cwd) => ({ command: process.execPath, args: ["run", agentScript], cwd }),
+    });
+    const s4 = await skipKernel.createSession(
+      makeSessionCtx({ instanceId: "i4", cwd: dir, host, emit, mcpServers, brief }),
+    );
+    await s4.send({ id: "t1", text: "bare" }, emit);
+    await s4.dispose!();
+    const calls4 = readCalls();
+    expect(calls4.find((c) => c.method === "session/new")!.params.mcpServers).toEqual([]);
+    expect(calls4.find((c) => c.method === "session/prompt")!.params.prompt).toEqual([
+      { type: "text", text: "bare" },
+    ]);
+  });
+
+  test("AcpClient exposes onRawNotification, isClosed, stderrTail, and exited", async () => {
+    const dir = makeTempDir("baocode-acp-client-");
+    const script = join(dir, "raw.ts");
+    writeFileSync(
+      script,
+      `
+      console.error("err-1");
+      console.error("err-2");
+      console.error("err-3");
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "custom/ping", params: { n: 1 } }) + "\\n");
+      process.stdin.on("data", (chunk: Uint8Array) => {
+        const line = new TextDecoder().decode(chunk).trim();
+        if (!line) return;
+        const msg = JSON.parse(line);
+        if (msg.method === "echo") {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "custom/ping", params: { n: 2 } }) + "\\n");
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { ok: true } }) + "\\n");
+        }
+      });
+      process.stdin.resume();
+      `,
+    );
+
+    const optSeen: number[] = [];
+    const subSeen: number[] = [];
+    const client = new AcpClient({
+      command: process.execPath,
+      args: ["run", script],
+      onRawNotification(method, params) {
+        if (method === "custom/ping") optSeen.push(Number(params.n));
+      },
+    });
+    expect(client.isClosed).toBe(false);
+    const unsub = client.onRawNotification((method, params) => {
+      if (method === "custom/ping") subSeen.push(Number(params.n));
+    });
+
+    await new Promise((r) => setTimeout(r, 60));
+    unsub();
+    expect(await client.request("echo")).toEqual({ ok: true });
+    expect(optSeen).toEqual([1, 2]);
+    expect(subSeen).toEqual([1]);
+    expect(client.stderrTail(2)).toBe("err-2\nerr-3");
+    expect(client.stderrTail(0)).toBe("");
+
+    await client.close();
+    expect(client.isClosed).toBe(true);
+    expect(typeof (await client.exited)).toBe("number");
+  });
+});

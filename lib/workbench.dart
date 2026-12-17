@@ -16,6 +16,7 @@ import 'browser/browser_bridge.dart';
 import 'browser/browser_tools.dart';
 import 'browser/browser_welcome.dart';
 import 'images/image_tools.dart';
+import 'kernel/plugins/plugin_tools.dart';
 import 'usage/usage_tools.dart';
 import 'channel/channel_setup.dart';
 import 'channel/channel_gate.dart';
@@ -43,7 +44,10 @@ import 'chat/widgets/hover_scroll_text.dart';
 import 'chat/widgets/undo_toast.dart';
 import 'customize/customization_store.dart';
 import 'customize/customizations.dart';
+import 'customize/customize_opener.dart';
 import 'customize/customize_view.dart';
+import 'customize/plugin_prompt_dialog.dart' show showPluginPromptDialog;
+import 'customize/plugins_view.dart';
 import 'extensions/theme_extensions.dart';
 import 'ide/editor_minimap_setting.dart';
 import 'ide/editor_word_wrap.dart';
@@ -66,8 +70,9 @@ import 'ide/file_service.dart'
         localizedFileError,
         readBytesThrough,
         readFileBytes;
-import 'kernel/antigravity/agy_runtime.dart' show agyLocalBrainDir;
 import 'kernel/claude_code/claude_settings_guard.dart';
+import 'kernel/plugins/kernel_plugin_manager.dart'
+    show KernelPluginManager, PluginPromptRequest;
 import 'ide/ide_agent_edits.dart';
 import 'ide/ide_chat_history.dart';
 import 'ide/ide_chat_title.dart';
@@ -666,6 +671,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     WindowControls.handleWindowEvents(_viewId);
     // What signing in to a host asks, asked here.
     SshHosts.instance.passwords.ask = _askSshPassword;
+    KernelPluginManager.currentChanges.addListener(_syncPluginPromptHandler);
+    _syncPluginPromptHandler();
     // The servers saved with the host picker's form.
     SshHosts.instance.savedServers = () => _workspace.sshServers;
     // Only the currently viewed remote host may pop an interactive sign-in
@@ -694,6 +701,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ImageTools.start();
       // The calls kept and the models' prices, for agents.
       UsageTools.start();
+      // Agent plugins: skill and management tools, for agents.
+      PluginTools.start();
       // Agents on SSH hosts acting on this machine, and the ports
       // forwarded for them.
       LocalTools.start(l10n: () => context.l10n);
@@ -1079,8 +1088,30 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ? showSshPasswordDialog(context, prompt, keepable: keepable)
       : null;
 
+  KernelPluginManager? _pluginPromptManager;
+
+  void _syncPluginPromptHandler() {
+    final next = KernelPluginManager.current;
+    if (identical(_pluginPromptManager, next)) return;
+    if (_pluginPromptManager case final previous?
+        when previous.promptInputHandler == _askPluginPrompt) {
+      previous.promptInputHandler = null;
+    }
+    _pluginPromptManager = next;
+    if (mounted) next?.promptInputHandler = _askPluginPrompt;
+  }
+
+  Future<String?> _askPluginPrompt(PluginPromptRequest request) async =>
+      mounted ? showPluginPromptDialog(context, request) : null;
+
   @override
   void dispose() {
+    KernelPluginManager.currentChanges.removeListener(_syncPluginPromptHandler);
+    if (_pluginPromptManager case final manager?
+        when manager.promptInputHandler == _askPluginPrompt) {
+      manager.promptInputHandler = null;
+    }
+    _pluginPromptManager = null;
     _sessionLinks.dispose();
     ChannelGate.current?.removeListener(_channelGateChanged);
     for (final edits in _ideAgentEdits.values) {
@@ -1285,6 +1316,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           _workspace.paneTabs = !_workspace.paneTabs,
       ChatCommandIds.searchAgents: _searchAgents,
       ChatCommandIds.search: () => unawaited(_openPalette()),
+      if (widget.customizations != null) _pluginsCommand: _showPlugins,
       if (widget.customizations != null) _customizeCommand: _showCustomize,
       if (StashController.current != null) _stashCommand: _showStash,
       if (current != null) ...{
@@ -1552,6 +1584,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   // --- Search and Customize ---------------------------------------------------
 
+  /// Plugins' command, for the palette.
+  static const _pluginsCommand = 'baocode.chat.plugins';
+
   /// Customize's command, for the palette.
   static const _customizeCommand = 'baocode.chat.customize';
 
@@ -1560,23 +1595,78 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   CustomizationKind _customizeKind = CustomizationKind.skills;
   final GlobalKey<CustomizeViewState> _customizeKey = GlobalKey();
 
+  /// The plugins manager shows in place of the chat.
+  bool _pluginsOpen = false;
+  String? _selectedPluginId;
+  final GlobalKey<PluginsViewState> _pluginsKey = GlobalKey();
+
   /// The customizations of each remote host the sidebar has been on.
   final Map<String, CustomizationStore> _hostCustomizations = {};
 
   void _showCustomize([CustomizationKind? kind]) {
+    if (kind == CustomizationKind.plugins) {
+      _showPlugins();
+      return;
+    }
+    if (widget.customizations == null) return;
     _closeDrawer();
-    if (kind != null) _customizeKey.currentState?.show(kind);
+    if (kind != null) {
+      _customizeKey.currentState?.show(kind);
+    }
     setState(() {
       _customizing = true;
       _stashing = false;
+      _pluginsOpen = false;
       if (kind != null) _customizeKind = kind;
     });
   }
 
-  /// The conversations show again, in place of Customize or the stashes.
+  /// Shows the plugins manager, optionally focusing [pluginId].
+  void _showPlugins({String? pluginId}) {
+    if (widget.customizations == null) return;
+    _closeDrawer();
+    _pluginsKey.currentState?.selectPlugin(pluginId);
+    setState(() {
+      _pluginsOpen = true;
+      _customizing = false;
+      _stashing = false;
+      _selectedPluginId = pluginId;
+    });
+  }
+
+  /// Opens a new local chat pre-filled with a prompt to build a custom plugin.
+  void _createPluginWithChat() {
+    final prompt = context.l10n.pluginsCreatePrompt;
+    final current = (_agentThread ?? _workspace.current)?.project;
+    final project = switch (current) {
+      final local?
+          when !RemoteLocation.isRemote(local.path) &&
+              !_workspace.isHidden(local) =>
+        local,
+      _ =>
+        _workspace.sidebarProjectsOn(null).firstOrNull ??
+            _workspace.projects
+                .where((item) => !RemoteLocation.isRemote(item.path))
+                .firstOrNull,
+    };
+    if (project == null) {
+      if (WindowControls.canPickDirectory) unawaited(_openFolder());
+      return;
+    }
+    _closeDrawer();
+    _closeCustomize();
+    final thread = _workspace.create(project: project);
+    final draft = thread.session.draft;
+    if ((draft.content ?? '').trim().isEmpty && draft.pendingMessage == null) {
+      draft.restore(prompt, const []);
+    }
+    _focusChat(thread);
+  }
+
+  /// The conversations show again, in place of Plugins, Customize or the stashes.
   void _closeCustomize() {
-    if (_customizing || _stashing) {
-      setState(() => _customizing = _stashing = false);
+    if (_customizing || _stashing || _pluginsOpen) {
+      setState(() => _customizing = _stashing = _pluginsOpen = false);
     }
   }
 
@@ -1591,7 +1681,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   final GlobalKey<StashViewState> _stashKey = GlobalKey();
 
   /// Something shows in place of the conversations.
-  bool get _replacingChat => _customizing || _stashing;
+  bool get _replacingChat => _customizing || _stashing || _pluginsOpen;
 
   /// Shows the stashes, [id]'s if given.
   void _showStash([int? id]) {
@@ -1601,6 +1691,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     setState(() {
       _stashing = true;
       _customizing = false;
+      _pluginsOpen = false;
       _stashShown = id;
     });
   }
@@ -1712,9 +1803,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       if (command == null) return null;
       return PaletteAction(
         id: id,
-        label: id == _customizeCommand
-            ? l10n.sidebarCustomize
-            : localizedCommandLabel(l10n, id, commandCatalog[id]?.title ?? id),
+        label: switch (id) {
+          _pluginsCommand => l10n.sidebarPlugins,
+          _customizeCommand => l10n.sidebarCustomize,
+          _ => localizedCommandLabel(l10n, id, commandCatalog[id]?.title ?? id),
+        },
         icon: icon,
         keybinding: ChatKeys.keyLabel(id, ChatKeys.chatLayout),
         run: command,
@@ -1723,6 +1816,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
     return [
       ?action(ChatCommandIds.newChat, Codicons.add),
+      ?action(_pluginsCommand, Codicons.extensions),
       ?action(_customizeCommand, Codicons.plug),
       ?action(openSettingsCommandId, Codicons.settingsGear),
       ?action(openKeybindingsCommandId, Codicons.keyboard),
@@ -1775,12 +1869,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         ),
       if (widget.customizations != null)
         for (final kind in CustomizationKind.values)
-          PaletteAction(
-            id: 'customize.${kind.name}',
-            label: '${l10n.customizeTitle}: ${kind.label(l10n)}',
-            icon: kind.icon,
-            run: () => _showCustomize(kind),
-          ),
+          if (kind != CustomizationKind.plugins)
+            PaletteAction(
+              id: 'customize.${kind.name}',
+              label: '${l10n.customizeTitle}: ${kind.label(l10n)}',
+              icon: kind.icon,
+              run: () => _showCustomize(kind),
+            ),
     ];
   }
 
@@ -3134,15 +3229,24 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             ],
           ),
         );
-        // The model picker's Manage Models… opens the settings.
+        // The side panel explorer's uploads and downloads show their
+        // progress in the window's toasts.
+        final scoped = IdeNotificationsScope(
+          notifications: _notifications,
+          child: SessionLinks(host: _sessionLinks, child: content),
+        );
+        // The model picker's Manage Models… opens the settings; Manage Plugins…
+        // opens Plugins when customizations are mounted.
         return SettingsOpener(
           open: (section) => unawaited(openSettings(section)),
-          // The side panel explorer's uploads and downloads show their
-          // progress in the window's toasts.
-          child: IdeNotificationsScope(
-            notifications: _notifications,
-            child: SessionLinks(host: _sessionLinks, child: content),
-          ),
+          child: widget.customizations == null
+              ? scoped
+              : CustomizeOpener(
+                  open: (kind, {pluginId}) => kind == CustomizationKind.plugins
+                      ? _showPlugins(pluginId: pluginId)
+                      : _showCustomize(kind),
+                  child: scoped,
+                ),
         );
       },
     );
@@ -3601,6 +3705,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         final tips? when _main => FeatureTipsEntry(controller: tips),
         _ => null,
       },
+      onPlugins: agent != null || widget.customizations == null
+          ? null
+          : () => _pluginsOpen ? _closeCustomize() : _showPlugins(),
+      pluginsOpen: _pluginsOpen,
       onCustomize: agent != null || widget.customizations == null
           ? null
           : () => _customizing ? _closeCustomize() : _showCustomize(),
@@ -4830,8 +4938,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   static List<String> _shownImageRoots(String location, p.Context paths) {
     final host = ProjectHost.of(location);
     if (host is LocalHost) {
+      final dataPath = DataDirectory.current.path;
       return [
-        if (agyLocalBrainDir() case final brain? when brain.isNotEmpty) brain,
+        if (!kIsWeb && dataPath.isNotEmpty)
+          paths.join(
+            dataPath,
+            'antigravity',
+            'home',
+            'antigravity-cli',
+            'brain',
+          ),
         DataDirectory.current.imagesDir,
         ...tempFolderRoots,
       ];
@@ -5005,6 +5121,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       };
 
   Widget _buildGrid({required bool showToggle}) {
+    if (_pluginsOpen) {
+      if (widget.customizations case final store?) {
+        return _footless(_buildPlugins(store, showToggle: showToggle));
+      }
+    }
     if (_stashing) {
       if (StashController.current case final stash?) {
         return _footless(_buildStash(stash, showToggle: showToggle));
@@ -5081,6 +5202,34 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       leading: null,
       titleBarInset: 12.0,
       onOpenFile: (path) => _openIdeFiles([path], local: host == null),
+      island: AppColors.conversationSurface,
+    );
+  }
+
+  /// Plugins, in place of the conversations, under the window's title bar.
+  Widget _buildPlugins(CustomizationStore store, {required bool showToggle}) {
+    final host = _workspace.sidebarHost;
+    final projects = _workspace.sidebarProjectsOn(host);
+    final project = _paletteProject;
+    return PluginsView(
+      key: _pluginsKey,
+      store: host == null
+          ? store
+          : _hostCustomizations[host] ??= CustomizationStore(
+              disk: RemoteCustomizationDisk(SshHosts.instance[host]),
+            ),
+      host: host == null ? null : _workspace.hostLabel(host),
+      projects: projects,
+      project: project != null && projects.contains(project)
+          ? project
+          : projects.firstOrNull,
+      pluginId: _selectedPluginId,
+      onClose: _closeCustomize,
+      onOpenFile: (path) => _openIdeFiles([path], local: host == null),
+      onCreateWithChat: host == null ? _createPluginWithChat : null,
+      showTitleBar: false,
+      leading: null,
+      titleBarInset: 12.0,
       island: AppColors.conversationSurface,
     );
   }

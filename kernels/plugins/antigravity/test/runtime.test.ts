@@ -1,0 +1,1915 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import {
+  type DownloadAssetOptions,
+  type KernelHostContext,
+  type LocalizedText,
+  type ModelListResult,
+  type PluginQuotaSnapshot,
+  type PluginStatusPanel,
+  type PromptInputOptions,
+  resolveLocalized,
+} from "@baocode/kernel-sdk";
+import {
+  AgyAccountCache,
+  AgyOnboardingLogWatcher,
+  AgyQuotaCache,
+  AgySignInBrowserShim,
+  agyQuotaLimitedUntil,
+  agyQuotaWindowsFor,
+  antigravityPoolName,
+  extractAgyOnboardingLogUrl,
+  isAgyOnboardingWebSocketMissing,
+  isAgyWebSocketOnboardingRegression,
+  parseAgyAccountFromLog,
+  parseAgyModels,
+  parseAgyOAuthUrl,
+  parseAgyUsageOutput,
+  patchAgyOnboardingUrl,
+  rewriteOAuthRedirectPort,
+  runAgyModels,
+  runAgyQuota,
+  runHeadlessRemoteSignIn,
+  splitAntigravityId,
+  withAgyGeminiHome,
+} from "../src/cli.ts";
+import { agyContextUsage, agyTokens } from "../src/context.ts";
+import {
+  COMPANION_TOKEN_RELATIVE,
+  PRIMARY_TOKEN_RELATIVE,
+  SIGNED_OUT_MARKER_NAME,
+  applyRemoteLocalCredentials,
+  buildProcessEnvironment,
+  clearSignedOut,
+  exportLocalCredentials,
+  extractJwtEmail,
+  markSignedOut,
+  maskEmail,
+  parseAgyCredentialJson,
+  parseMacOsKeychainMdat,
+  syncUserFileTokens,
+  usesFileTokenStorage,
+} from "../src/credentials.ts";
+import {
+  AgyRelease,
+  AgyUnavailable,
+  DEFAULT_DOWNLOADS_PREFIX,
+  DEFAULT_RELEASE_FEED,
+  ManagedAgy,
+  adoptLegacyAgyRoot,
+  isAllowedDownloadUrl,
+  parseReleaseManifest,
+  targetOf,
+  verifySha512,
+} from "../src/release.ts";
+import { AgyRuntimeManager } from "../src/runtime.ts";
+import {
+  buildAgyQuotaSnapshot,
+  buildAgyStatusPanel,
+  toModelListResult,
+} from "../src/status.ts";
+
+const PLUGIN_DIR = path.resolve(import.meta.dir, "..");
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix = "baocode-agy-test-"): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function sha512(data: string | Uint8Array): string {
+  return createHash("sha512").update(data).digest("hex");
+}
+
+function makeFakeJwt(payload: Record<string, unknown>): string {
+  const encode = (obj: unknown) =>
+    Buffer.from(JSON.stringify(obj), "utf8")
+      .toString("base64")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+  return `${encode({ alg: "RS256", typ: "JWT" })}.${encode(payload)}.sig`;
+}
+
+function writeExecutable(filePath: string, body: string): void {
+  mkdirSync(path.dirname(filePath), { recursive: true });
+  writeFileSync(filePath, body, "utf8");
+  chmodSync(filePath, 0o755);
+}
+
+interface MockHostRecorder {
+  ctx: KernelHostContext;
+  statuses: PluginStatusPanel[];
+  quotas: Array<PluginQuotaSnapshot | null>;
+  models: ModelListResult[];
+  openedUrls: string[];
+  progress: Array<{ actionId: string; progress: number | null }>;
+  forwarded: number[];
+  closedForwards: string[];
+  downloadAssets: DownloadAssetOptions[];
+}
+
+function createMockHost(opts: {
+  dataDir: string;
+  homeDir: string;
+  isRemote?: boolean;
+  hostName?: string;
+  config?: Record<string, unknown>;
+  downloadAsset?: (
+    req: DownloadAssetOptions,
+  ) => Promise<{ path: string; size?: number }>;
+  forwardLoopback?: (
+    port: number,
+  ) => Promise<{ localPort: number; id: string }>;
+  promptInput?: (req: PromptInputOptions) => Promise<string | null>;
+  readLocalCredentials?: () => Promise<Record<string, unknown> | null>;
+}): MockHostRecorder {
+  const statuses: PluginStatusPanel[] = [];
+  const quotas: Array<PluginQuotaSnapshot | null> = [];
+  const models: ModelListResult[] = [];
+  const openedUrls: string[] = [];
+  const progress: Array<{ actionId: string; progress: number | null }> = [];
+  const forwarded: number[] = [];
+  const closedForwards: string[] = [];
+  const downloadAssets: DownloadAssetOptions[] = [];
+
+  const ctx: KernelHostContext = {
+    protocolVersion: 2,
+    appVersion: "1.0.0-test",
+    platform: process.platform,
+    arch: process.arch,
+    dataDir: opts.dataDir,
+    pluginDataDir: path.join(opts.dataDir, "plugins", "antigravity"),
+    locale: "en",
+    config: opts.config ?? {},
+    secrets: {},
+    proxyEnv: {},
+    env: {
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      HOME: opts.homeDir,
+      BAOCODE_AGY_IGNORE_SYSTEM: "1",
+      BAOCODE_AGY_SKIP_LEGACY_ADOPT: "1",
+    },
+    hostInfo: {
+      isRemote: opts.isRemote ?? false,
+      hostName: opts.hostName,
+      platform: process.platform,
+      arch: process.arch,
+    },
+    log: () => {},
+    openUrl: async (url) => {
+      openedUrls.push(url);
+      return true;
+    },
+    beforeEdit: async () => {},
+    afterEdit: async () => {},
+    onConfigUpdated: () => () => {},
+    reportActionProgress: (actionId, value) => {
+      progress.push({ actionId, progress: value });
+    },
+    reportQuotaUpdated: (quota) => {
+      quotas.push(quota);
+    },
+    reportStatusUpdated: (status) => {
+      statuses.push(status);
+    },
+    reportModelsUpdated: (result) => {
+      models.push(result);
+    },
+    promptInput: async (req) => (opts.promptInput ? opts.promptInput(req) : null),
+    downloadAsset: async (req) => {
+      downloadAssets.push(req);
+      if (opts.downloadAsset) return opts.downloadAsset(req);
+      throw new Error("downloadAsset not stubbed");
+    },
+    forwardLoopback: async (port) => {
+      forwarded.push(port);
+      if (opts.forwardLoopback) return opts.forwardLoopback(port);
+      return { localPort: port + 100, id: `fwd-${port}` };
+    },
+    closeLoopback: async (id) => {
+      closedForwards.push(id);
+    },
+    readLocalCredentials: async () =>
+      opts.readLocalCredentials ? opts.readLocalCredentials() : null,
+    mcpCall: async () => null,
+    storeNote: () => {},
+    readStoreChain: async () => ({ chain: [] }),
+    getSecret: async () => null,
+    setSecret: async () => {},
+    deleteSecret: async () => {},
+  };
+
+  return {
+    ctx,
+    statuses,
+    quotas,
+    models,
+    openedUrls,
+    progress,
+    forwarded,
+    closedForwards,
+    downloadAssets,
+  };
+}
+
+const FORBIDDEN_COPY = /\bbun\b|内核|\bkernel\b|--ignore-scripts/i;
+
+function assertTrilingualClean(text: LocalizedText | undefined, label: string) {
+  expect(text, `${label} missing`).toBeDefined();
+  if (typeof text === "object" && text !== null) {
+    for (const lang of ["en", "zh", "vi"]) {
+      const value = text[lang];
+      expect(typeof value === "string" && value.trim().length > 0, `${label}.${lang}`).toBe(true);
+      expect(FORBIDDEN_COPY.test(value!), `${label}.${lang} forbidden: ${value}`).toBe(false);
+    }
+  } else if (typeof text === "string") {
+    expect(FORBIDDEN_COPY.test(text), `${label} forbidden: ${text}`).toBe(false);
+  }
+}
+
+// --- 1. Manifest & README ----------------------------------------------------
+
+describe("package.json manifest", () => {
+  test("declares Protocol v2, zero runtime deps, icon.png, and clean trilingual copy", () => {
+    const pkg = JSON.parse(
+      readFileSync(path.join(PLUGIN_DIR, "package.json"), "utf8"),
+    ) as Record<string, unknown>;
+    expect(pkg.name).toBe("@baocode/kernel-antigravity");
+    expect(pkg.version).toBe("0.1.0");
+    expect(pkg.type).toBe("module");
+    expect(pkg.license).toBe("GPL-3.0-only");
+    expect(pkg.main).toBe("./src/index.ts");
+    expect(pkg.exports).toEqual({ ".": "./src/index.ts" });
+    expect(pkg.files).toEqual(["src", "icon.png", "README.md"]);
+    expect(pkg.dependencies).toBeUndefined();
+    expect(pkg.peerDependencies).toEqual({
+      "@baocode/kernel-sdk": "^0.1.0",
+      "@baocode/kernel-acp": "^0.1.0",
+    });
+
+    const baocode = pkg.baocode as Record<string, unknown>;
+    expect(baocode.type).toBe("kernel");
+    expect(baocode.apiVersion).toBe(2);
+    expect(baocode.id).toBe("antigravity");
+    expect(baocode.legacyKernelIds).toEqual(["antigravity-acp"]);
+    expect(baocode.protocolMode).toBe("claude-stream");
+    expect(baocode.supportsRemote).toBe(true);
+    expect(baocode.label).toBe("Antigravity");
+    expect(baocode.icon).toEqual({ image: "./icon.png" });
+    expect(existsSync(path.join(PLUGIN_DIR, "icon.png"))).toBe(true);
+    expect(baocode.entry).toBe("./src/index.ts");
+    expect(baocode.platforms).toEqual(["macos", "windows", "linux"]);
+    expect(baocode.capabilities).toEqual([
+      "model",
+      "mode",
+      "permission",
+      "effort",
+      "commands",
+      "context",
+      "usage",
+      "backgroundTasks",
+      "queue",
+      "watchEdits",
+      "images",
+      "mcp",
+      "startPlans",
+      "swarm",
+      "subagents",
+      "quota",
+      "auxiliary",
+      "remote",
+      "auth",
+      "actions",
+      "statusPanel",
+      "claudeStream",
+    ]);
+
+    assertTrilingualClean(baocode.description as LocalizedText, "description");
+    const schema = baocode.configSchema as Record<string, Record<string, unknown>>;
+    expect(schema.binaryPath?.type).toBe("string");
+    expect(schema.binaryPath?.pathKind).toBe("file");
+    assertTrilingualClean(schema.binaryPath?.title as LocalizedText, "binaryPath.title");
+    assertTrilingualClean(
+      schema.binaryPath?.description as LocalizedText,
+      "binaryPath.description",
+    );
+    expect(schema.autoWarm?.type).toBe("boolean");
+    expect(schema.autoWarm?.default).toBe(true);
+    assertTrilingualClean(schema.autoWarm?.title as LocalizedText, "autoWarm.title");
+    assertTrilingualClean(
+      schema.autoWarm?.description as LocalizedText,
+      "autoWarm.description",
+    );
+  });
+});
+
+// --- 2. Release updater & ManagedAgy -----------------------------------------
+
+describe("release & ManagedAgy", () => {
+  test("preserves exact Google feed/prefix constants and target mapping", () => {
+    expect(DEFAULT_RELEASE_FEED).toBe(
+      "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests",
+    );
+    expect(DEFAULT_DOWNLOADS_PREFIX).toBe(
+      "https://storage.googleapis.com/antigravity-public/antigravity-cli/",
+    );
+    expect(targetOf("linux", "x64")).toBe("linux_amd64");
+    expect(targetOf("linux", "arm64")).toBe("linux_arm64");
+    expect(targetOf("darwin", "arm64")).toBe("darwin_arm64");
+    expect(targetOf("macos", "x64")).toBe("darwin_amd64");
+    expect(targetOf("win32", "x64")).toBe("windows_amd64");
+    expect(targetOf("win", "arm64")).toBe("windows_arm64");
+  });
+
+  test("enforces manifest validation and download prefix allowlist", () => {
+    const goodSha = sha512("payload").toUpperCase();
+    const prefix = DEFAULT_DOWNLOADS_PREFIX;
+    const valid = parseReleaseManifest(
+      JSON.stringify({
+        version: "1.5.40",
+        url: `${prefix}1.5.40/antigravity.tar.gz`,
+        sha512: goodSha,
+      }),
+      "darwin_arm64",
+      [prefix],
+    );
+    expect(valid.sha512).toBe(goodSha.toLowerCase());
+    expect(valid.version).toBe("1.5.40");
+
+    expect(isAllowedDownloadUrl(`${prefix}../evil`, [prefix])).toBe(false);
+    expect(
+      isAllowedDownloadUrl("https://evil.example.com/antigravity", [prefix]),
+    ).toBe(false);
+    expect(() =>
+      parseReleaseManifest(
+        JSON.stringify({
+          version: "../1.0.0",
+          url: `${prefix}a`,
+          sha512: goodSha,
+        }),
+        "darwin_arm64",
+        [prefix],
+      ),
+    ).toThrow(AgyUnavailable);
+    expect(() =>
+      parseReleaseManifest(
+        JSON.stringify({
+          version: "1.0.0",
+          url: `${prefix}a`,
+          sha512: "deadbeef",
+        }),
+        "darwin_arm64",
+        [prefix],
+      ),
+    ).toThrow(AgyUnavailable);
+  });
+
+  test("downloads with streaming SHA-512, rejects mismatch & off-allowlist redirect", async () => {
+    const dir = makeTempDir();
+    const payload = Buffer.from("hello-antigravity-binary-contents");
+    const goodSha = sha512(payload);
+    const server = http.createServer((req, res) => {
+      if (req.url === "/manifests/linux_amd64.json") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            version: "1.6.0",
+            url: `${baseUrl}/dl/agy-1.6.0`,
+            sha512: goodSha,
+          }),
+        );
+      } else if (req.url === "/dl/agy-1.6.0") {
+        res.writeHead(200, { "content-length": String(payload.length) });
+        res.end(payload);
+      } else if (req.url === "/dl/redirect-bad") {
+        res.writeHead(302, { location: "https://evil.example.com/bin" });
+        res.end();
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const release = new AgyRelease({
+        feed: `${baseUrl}/manifests`,
+        downloadsPrefix: `${baseUrl}/dl/`,
+      });
+      const build = await release.latest("linux_amd64");
+      expect(build.version).toBe("1.6.0");
+
+      const dest = path.join(dir, "part");
+      let lastReceived = 0;
+      await release.download(build, dest, {
+        onProgress: (r) => {
+          lastReceived = r;
+        },
+      });
+      expect(lastReceived).toBe(payload.length);
+      expect(await verifySha512(dest, goodSha)).toBe(true);
+
+      const badDest = path.join(dir, "bad");
+      await expect(
+        release.download(
+          { ...build, sha512: "0".repeat(128) },
+          badDest,
+        ),
+      ).rejects.toThrow("checksum");
+      expect(existsSync(badDest)).toBe(false);
+
+      const redirDest = path.join(dir, "redir");
+      await expect(
+        release.download(
+          { ...build, url: `${baseUrl}/dl/redirect-bad` },
+          redirDest,
+        ),
+      ).rejects.toThrow(AgyUnavailable);
+      expect(existsSync(redirDest)).toBe(false);
+    } finally {
+      server.close();
+    }
+  });
+
+  test("installs tar.gz atomically, prunes previous, rejects path traversal, and adopts legacy root", async () => {
+    const dir = makeTempDir();
+    const root = path.join(dir, "antigravity");
+    const managed = new ManagedAgy(root);
+
+    // Raw binary v1.0.0
+    const raw1 = path.join(dir, "raw1");
+    writeFileSync(raw1, "#!/bin/sh\necho v1\n");
+    const exe1 = await managed.installArchive(
+      {
+        version: "1.0.0",
+        target: "darwin_arm64",
+        url: "https://example.com/antigravity",
+        sha512: sha512("x"),
+      },
+      raw1,
+    );
+    expect(existsSync(exe1)).toBe(true);
+    expect(await managed.version()).toBe("1.0.0");
+    expect((statSync(exe1).mode & 0o111) !== 0).toBe(true);
+
+    // .tar.gz v1.1.0 prunes v1.0.0
+    const stageSrc = path.join(dir, "src");
+    mkdirSync(stageSrc);
+    writeFileSync(path.join(stageSrc, "antigravity"), "#!/bin/sh\necho v2\n");
+    const tgz = path.join(dir, "agy.tar.gz");
+    Bun.spawnSync(["tar", "-czf", tgz, "-C", stageSrc, "antigravity"]);
+    const exe2 = await managed.installArchive(
+      {
+        version: "1.1.0",
+        target: "darwin_arm64",
+        url: "https://example.com/antigravity.tar.gz",
+        sha512: sha512("y"),
+      },
+      tgz,
+      { prunePrevious: true },
+    );
+    expect(await managed.version()).toBe("1.1.0");
+    expect(readFileSync(exe2, "utf8")).toContain("echo v2");
+    expect(existsSync(path.join(managed.binDir, "1.0.0"))).toBe(false);
+
+    // Traversal tar.gz (via python3 tarfile for portability)
+    const evilTgz = path.join(dir, "evil.tar.gz");
+    const evilSymTgz = path.join(dir, "evil-sym.tar.gz");
+    const zipPath = path.join(dir, "agy.zip");
+    const py = Bun.spawnSync([
+      "python3",
+      "-c",
+      `import tarfile, zipfile, io
+with tarfile.open(${JSON.stringify(evilTgz)}, "w:gz") as tf:
+    info = tarfile.TarInfo("../escape")
+    data = b"pwn"
+    info.size = len(data)
+    tf.addfile(info, io.BytesIO(data))
+with tarfile.open(${JSON.stringify(evilSymTgz)}, "w:gz") as tf:
+    info = tarfile.TarInfo("antigravity")
+    info.type = tarfile.SYMTYPE
+    info.linkname = "/etc/passwd"
+    tf.addfile(info)
+with zipfile.ZipFile(${JSON.stringify(zipPath)}, "w") as zf:
+    zf.writestr("antigravity", "#!/bin/sh\\necho v-zip\\n")`,
+    ]);
+    if (py.exitCode === 0) {
+      await expect(
+        managed.installArchive(
+          {
+            version: "1.2.0",
+            target: "darwin_arm64",
+            url: "https://example.com/evil.tar.gz",
+            sha512: sha512("z"),
+          },
+          evilTgz,
+        ),
+      ).rejects.toThrow("unsafe path");
+      await expect(
+        managed.installArchive(
+          {
+            version: "1.2.1",
+            target: "darwin_arm64",
+            url: "https://example.com/evil-sym.tar.gz",
+            sha512: sha512("z2"),
+          },
+          evilSymTgz,
+        ),
+      ).rejects.toThrow("unsafe symlink");
+      expect(await managed.version()).toBe("1.1.0");
+
+      const exeZip = await managed.installArchive(
+        {
+          version: "1.3.0",
+          target: "darwin_arm64",
+          url: "https://example.com/agy.zip",
+          sha512: sha512("zip"),
+        },
+        zipPath,
+        { prunePrevious: false },
+      );
+      expect(await managed.version()).toBe("1.3.0");
+      expect(readFileSync(exeZip, "utf8")).toContain("echo v-zip");
+      expect(existsSync(path.join(managed.binDir, "1.1.0"))).toBe(true);
+    }
+
+    // deleteSession respects length and safety guards
+    const brainSession = path.join(managed.brainDir, "abcd1234-session");
+    mkdirSync(brainSession, { recursive: true });
+    writeFileSync(path.join(brainSession, "note.md"), "hi");
+    const otherSession = path.join(managed.brainDir, "ffff9999-keep");
+    mkdirSync(otherSession, { recursive: true });
+    await managed.deleteSession("short");
+    await managed.deleteSession("../abcd1234");
+    await managed.deleteSession("abcd1234-session");
+    expect(existsSync(brainSession)).toBe(false);
+    expect(existsSync(otherSession)).toBe(true);
+
+    // adoptLegacyAgyRoot copies missing entries without overwriting existing ones
+    const legacy = path.join(dir, "legacy");
+    const target = path.join(dir, "target");
+    mkdirSync(path.join(legacy, "bin"), { recursive: true });
+    mkdirSync(path.join(legacy, "home"), { recursive: true });
+    writeFileSync(path.join(legacy, "bin", "current"), "1.0.0");
+    writeFileSync(path.join(legacy, "home", "state.json"), "legacy");
+    writeFileSync(path.join(legacy, "account_cache.json"), '{"old":true}');
+    mkdirSync(path.join(target, "home"), { recursive: true });
+    writeFileSync(path.join(target, "home", "state.json"), "existing");
+    adoptLegacyAgyRoot({ legacyRoot: legacy, targetRoot: target });
+    expect(readFileSync(path.join(target, "bin", "current"), "utf8")).toBe("1.0.0");
+    expect(readFileSync(path.join(target, "home", "state.json"), "utf8")).toBe("existing");
+    expect(readFileSync(path.join(target, "account_cache.json"), "utf8")).toBe('{"old":true}');
+  });
+});
+
+// --- 3. Credentials ----------------------------------------------------------
+
+describe("credentials", () => {
+  test("maskEmail, extractJwtEmail, parseAgyCredentialJson, parseMacOsKeychainMdat", () => {
+    expect(maskEmail("bob@gmail.com")).toBe("b***@gmail.com");
+    expect(maskEmail("abcd@gmail.com")).toBe("a***d@gmail.com");
+    expect(maskEmail("alice.smith@gmail.com")).toBe("al***th@gmail.com");
+    expect(maskEmail("not-an-email")).toBe("not-an-email");
+
+    const jwt = makeFakeJwt({ email: "cockpit@example.com" });
+    expect(extractJwtEmail(jwt)).toBe("cockpit@example.com");
+    expect(extractJwtEmail("not.a.jwt")).toBeNull();
+    expect(extractJwtEmail(null)).toBeNull();
+
+    const a1 = parseAgyCredentialJson(
+      Buffer.from(
+        JSON.stringify({
+          id_token_email: "alice@example.com",
+          token: { access_token: "tok1", refresh_token: "refA" },
+        }),
+      ),
+    );
+    const a2 = parseAgyCredentialJson(
+      Buffer.from(
+        JSON.stringify({
+          id_token_email: "alice@example.com",
+          token: { access_token: "tok2-refreshed", refresh_token: "refA" },
+        }),
+      ),
+    );
+    const b = parseAgyCredentialJson(
+      Buffer.from(
+        JSON.stringify({
+          id_token: jwt,
+          token: { refresh_token: "refB" },
+        }),
+      ),
+    );
+    expect(a1.email).toBe("alice@example.com");
+    expect(a1.fingerprint).toBe(a2.fingerprint);
+    expect(b.email).toBe("cockpit@example.com");
+    expect(b.fingerprint).not.toBe(a1.fingerprint);
+
+    const mdatOut = `keychain: "/tmp/login.keychain"\n    "mdat"<timedate>=0x32303236  "20260401120000Z\\000"\n`;
+    expect(parseMacOsKeychainMdat(mdatOut)).toBe("20260401120000Z");
+    expect(parseMacOsKeychainMdat("no match")).toBeNull();
+  });
+
+  test("syncUserFileTokens seeds, detects switch, falls back to jetski, respects .signed-out", () => {
+    const dir = makeTempDir();
+    const home = path.join(dir, "home");
+    const root = path.join(dir, "agy");
+    const geminiDir = path.join(root, "home");
+    const env = { HOME: home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" };
+
+    expect(usesFileTokenStorage(env, false)).toBe(true);
+    expect(usesFileTokenStorage(env, true)).toBe(false);
+    expect(usesFileTokenStorage({ HOME: home, SSH_CONNECTION: "1" }, false)).toBe(true);
+
+    // Fallback to jetski-standalone-oauth-token when primary is missing
+    const jetskiPath = path.join(home, ".gemini", COMPANION_TOKEN_RELATIVE);
+    mkdirSync(path.dirname(jetskiPath), { recursive: true });
+    writeFileSync(
+      jetskiPath,
+      JSON.stringify({
+        id_token_email: "alice@example.com",
+        token: { refresh_token: "r1" },
+      }),
+    );
+    const t0 = new Date(Date.now() - 10_000);
+    utimesSync(jetskiPath, t0, t0);
+
+    const seeded = syncUserFileTokens({ environment: env, geminiDir, root, isWindows: false });
+    expect(seeded.changed).toBe(true);
+    expect(seeded.switched).toBe(false);
+    expect(seeded.account).toBe("alice@example.com");
+
+    const targetToken = path.join(geminiDir, ...PRIMARY_TOKEN_RELATIVE.split("/"));
+    expect(statSync(targetToken).mode & 0o777).toBe(0o600);
+    expect(
+      syncUserFileTokens({ environment: env, geminiDir, root, isWindows: false }).changed,
+    ).toBe(false);
+
+    // Mark signed out: same account must not re-import
+    markSignedOut({ environment: env, root, geminiDir, isWindows: false });
+    rmSync(targetToken);
+    expect(existsSync(path.join(root, SIGNED_OUT_MARKER_NAME))).toBe(true);
+    const t1 = new Date(Date.now() + 2_000);
+    utimesSync(jetskiPath, t1, t1);
+    expect(
+      syncUserFileTokens({ environment: env, geminiDir, root, isWindows: false }).changed,
+    ).toBe(false);
+
+    // Newer different account clears marker and imports
+    const primarySrc = path.join(home, ".gemini", ...PRIMARY_TOKEN_RELATIVE.split("/"));
+    mkdirSync(path.dirname(primarySrc), { recursive: true });
+    writeFileSync(
+      primarySrc,
+      JSON.stringify({
+        id_token_email: "bob@example.com",
+        token: { refresh_token: "r2" },
+      }),
+    );
+    const t2 = new Date(Date.now() + 5_000);
+    utimesSync(primarySrc, t2, t2);
+    const switched = syncUserFileTokens({ environment: env, geminiDir, root, isWindows: false });
+    expect(switched.changed).toBe(true);
+    expect(switched.account).toBe("bob@example.com");
+    expect(existsSync(path.join(root, SIGNED_OUT_MARKER_NAME))).toBe(false);
+    clearSignedOut(root);
+  });
+
+  test("buildProcessEnvironment & exportLocalCredentials/applyRemoteLocalCredentials round-trip", async () => {
+    const linuxHeadless = buildProcessEnvironment({ HOME: "/tmp/h" }, {}, { isLinux: true });
+    expect(linuxHeadless.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+    expect(linuxHeadless.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
+
+    const linuxGui = buildProcessEnvironment(
+      { HOME: "/tmp/h", DISPLAY: ":0" },
+      {},
+      { isLinux: true },
+    );
+    expect(linuxGui.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined();
+
+    const dir = makeTempDir();
+    const srcHome = path.join(dir, "src");
+    const srcGemini = path.join(srcHome, "gemini");
+    const srcToken = path.join(srcGemini, ...PRIMARY_TOKEN_RELATIVE.split("/"));
+    mkdirSync(path.dirname(srcToken), { recursive: true });
+    writeFileSync(
+      srcToken,
+      JSON.stringify({
+        id_token_email: "sync@example.com",
+        token: { refresh_token: "r-sync" },
+      }),
+    );
+    const exported = await exportLocalCredentials({
+      environment: { HOME: srcHome },
+      geminiDir: srcGemini,
+      platform: "linux",
+    });
+    expect(exported).not.toBeNull();
+    expect(exported!.account).toBe("sync@example.com");
+
+    const dstRoot = path.join(dir, "dst");
+    const dstGemini = path.join(dstRoot, "home");
+    const applied = applyRemoteLocalCredentials({
+      payload: exported,
+      geminiDir: dstGemini,
+      root: dstRoot,
+      isWindows: false,
+    });
+    expect(applied.changed).toBe(true);
+    expect(applied.account).toBe("sync@example.com");
+  });
+});
+
+// --- 4. CLI (models, quota, OAuth, shim) -------------------------------------
+
+describe("cli", () => {
+  test("parseAgyModels, parseAgyAccountFromLog, and account_cache.json round-trip", async () => {
+    const out = [
+      "gemini-3-flash-high\tGemini 3 Flash (High)",
+      "gemini-3-flash-low\tGemini 3 Flash (Low)",
+      "claude-sonnet-4\tClaude Sonnet 4",
+      "solo-high\tSolo High",
+    ].join("\n");
+    const models = parseAgyModels(out);
+    expect(models).toEqual([
+      { id: "gemini-3-flash", label: "Gemini 3 Flash", efforts: ["low", "high"] },
+      { id: "claude-sonnet-4", label: "Claude Sonnet 4", efforts: [] },
+      { id: "solo-high", label: "Solo High", efforts: [] },
+    ]);
+
+    expect(
+      parseAgyAccountFromLog(
+        "info applyAuthResult: email=first@example.com,\napplyAuthResult: email=last@example.com.",
+      ),
+    ).toBe("last@example.com");
+    expect(
+      parseAgyAccountFromLog("oauth authenticated successfully as user@example.com!"),
+    ).toBe("user@example.com!");
+    expect(
+      parseAgyAccountFromLog("oauth authenticated successfully as user@example.com."),
+    ).toBe("user@example.com");
+
+    const dir = makeTempDir();
+    const cache = new AgyAccountCache(dir);
+    await cache.write({ models, account: "last@example.com" });
+    const raw = JSON.parse(readFileSync(cache.filePath, "utf8")) as Record<string, unknown>;
+    expect(raw.version).toBe(1);
+    expect(raw.account).toBe("last@example.com");
+    expect((raw.models as Array<Record<string, unknown>>)[1]).toEqual({
+      id: "claude-sonnet-4",
+      label: "Claude Sonnet 4",
+    });
+    expect(cache.readSync()).toEqual({ models, account: "last@example.com" });
+    await cache.clear();
+    expect(cache.readSync()).toBeNull();
+  });
+
+  test("withAgyGeminiHome and runAgyModels / runAgyQuota via stub scripts", async () => {
+    const dir = makeTempDir();
+    const geminiDir = path.join(dir, "gemini");
+    const fakeHome = path.join(dir, "user-home");
+    mkdirSync(geminiDir, { recursive: true });
+    mkdirSync(fakeHome, { recursive: true });
+
+    let capturedHome = "";
+    await withAgyGeminiHome({
+      environment: { HOME: fakeHome, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" },
+      geminiDir,
+      isWindows: false,
+      action: async (env) => {
+        capturedHome = env.HOME!;
+        expect(env.XDG_CONFIG_HOME).toBe(path.join(fakeHome, ".config"));
+        expect(existsSync(path.join(capturedHome, ".gemini"))).toBe(true);
+      },
+    });
+    expect(existsSync(capturedHome)).toBe(false);
+
+    const agyBin = path.join(dir, "fake-agy");
+    writeExecutable(
+      agyBin,
+      `#!/bin/sh
+if [ "$AGY_CLI_DISABLE_AUTO_UPDATE" != "true" ]; then
+  echo "missing disable flag" >&2
+  exit 2
+fi
+if [ "$1" = "--log-file" ]; then
+  LOG="$2"
+  echo "applyAuthResult: email=dev@example.com" > "$LOG"
+  shift 2
+fi
+if [ "$1" = "models" ]; then
+  printf "gemini-2.5-pro\\tGemini 2.5 Pro\\n"
+  exit 0
+fi
+if [ "$1" = "--print" ] && [ "$2" = "/usage" ]; then
+  echo "Starting..."
+  echo '{"status":"OK","command":{"data":{"groups":[{"name":"Gemini Models","description":"Includes: Gemini 2.5 Pro","buckets":[{"id":"b2","window":"weekly","name":"Weekly","remaining_fraction":0.75,"reset_time":"2026-12-25T00:00:00Z"},{"id":"b1","window":"5h","name":"5h","remaining_fraction":0.25,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}'
+  exit 0
+fi
+exit 1
+`,
+    );
+
+    const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: fakeHome };
+    const listed = await runAgyModels({
+      executable: agyBin,
+      environment: env,
+      geminiDir,
+    });
+    expect(listed.account).toBe("dev@example.com");
+    expect(listed.models).toEqual([
+      { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", efforts: [] },
+    ]);
+
+    const quota = await runAgyQuota({
+      executable: agyBin,
+      environment: env,
+      geminiDir,
+    });
+    expect(quota.groups.length).toBe(1);
+    expect(quota.groups[0]!.buckets.map((b) => b.window)).toEqual(["5h", "weekly"]);
+    expect(quota.groups[0]!.buckets[0]!.resetTime).toBeNull();
+    expect(quota.groups[0]!.buckets[1]!.remainingFraction).toBe(0.75);
+
+    const qCache = new AgyQuotaCache(dir);
+    await qCache.write(quota);
+    const roundTripped = qCache.readSync();
+    expect(roundTripped).not.toBeNull();
+    expect(roundTripped!.groups[0]!.buckets[1]!.resetTime?.toISOString()).toBe(
+      "2026-12-25T00:00:00.000Z",
+    );
+
+    // Quota windows helper
+    expect(antigravityPoolName("Claude and GPT models")).toBe("Claude & GPT");
+    expect(splitAntigravityId("gemini-3-flash-high")).toEqual(["gemini-3-flash", "high"]);
+    const wins = agyQuotaWindowsFor(quota, "gemini-2.5-pro", listed.models);
+    expect(wins.map((w) => w.minutes)).toEqual([300, 10080]);
+    expect(
+      agyQuotaLimitedUntil(
+        [{ usedPercent: 100, minutes: 300, resetsAt: new Date("2026-12-20T00:00:00Z"), name: "Gemini" }],
+        new Date("2026-12-16T00:00:00Z"),
+      )?.toISOString(),
+    ).toBe("2026-12-20T00:00:00.000Z");
+
+    // Sign-in error parsing
+    expect(() =>
+      parseAgyUsageOutput(JSON.stringify({ status: "ERROR", error: "Authentication required" })),
+    ).toThrow(AgyUnavailable);
+
+    // runAgyModels retries with plain `['models']` if `--log-file` is unsupported
+    const noLogBin = path.join(dir, "fake-agy-nolog");
+    writeExecutable(
+      noLogBin,
+      `#!/bin/sh
+if [ "$1" = "--log-file" ]; then
+  echo "unknown flag: --log-file" >&2
+  exit 2
+fi
+if [ "$1" = "models" ]; then
+  printf "gemini-2.5-flash\\tGemini 2.5 Flash\\n"
+  exit 0
+fi
+exit 1
+`,
+    );
+    const fallbackListed = await runAgyModels({
+      executable: noLogBin,
+      environment: env,
+      geminiDir,
+    });
+    expect(fallbackListed).toEqual({
+      models: [{ id: "gemini-2.5-flash", label: "Gemini 2.5 Flash", efforts: [] }],
+      account: null,
+    });
+  });
+
+  test("parseAgyOAuthUrl, rewriteOAuthRedirectPort, useWebSocket=false shim, and log watcher", async () => {
+    const line =
+      "Visit \x1b[34mhttps://accounts.google.com/o/oauth2/auth?client_id=abc&redirect_uri=http%3A%2F%2F127.0.0.1%3A51121%2Fcb\x1b[0m.";
+    const parsed = parseAgyOAuthUrl(line);
+    expect(parsed).toEqual({
+      url: "https://accounts.google.com/o/oauth2/auth?client_id=abc&redirect_uri=http%3A%2F%2F127.0.0.1%3A51121%2Fcb",
+      callbackPort: 51121,
+      needsCode: false,
+    });
+    const rewritten = rewriteOAuthRedirectPort(parsed!.url, 52222);
+    expect(new URL(rewritten).searchParams.get("redirect_uri")).toBe(
+      "http://127.0.0.1:52222/cb",
+    );
+    expect(rewriteOAuthRedirectPort(parsed!.url, 51121)).toBe(parsed!.url);
+
+    const oob = parseAgyOAuthUrl(
+      "https://accounts.google.com/o/oauth2/auth?client_id=abc&redirect_uri=urn:ietf:wg:oauth:2.0:oob",
+    );
+    expect(oob?.callbackPort).toBeNull();
+    expect(oob?.needsCode).toBe(true);
+    expect(parseAgyOAuthUrl("https://example.com/docs")).toBeNull();
+
+    expect(
+      patchAgyOnboardingUrl(
+        "http://127.0.0.1:4321/onboarding?login=true&acpOnboarding=1#step",
+      ),
+    ).toBe(
+      "http://127.0.0.1:4321/onboarding?login=true&acpOnboarding=1&useWebSocket=false#step",
+    );
+    expect(
+      patchAgyOnboardingUrl(
+        "http://127.0.0.1:4321/onboarding?acpOnboarding=1&useWebSocket=true",
+      ),
+    ).toBeNull();
+    expect(
+      extractAgyOnboardingLogUrl(
+        "2026 INFO Opening browser for Google sign-in: http://localhost:9000/onboarding?acpOnboarding=1",
+      ),
+    ).toBe("http://localhost:9000/onboarding?acpOnboarding=1&useWebSocket=false");
+
+    expect(isAgyWebSocketOnboardingRegression("1.5.31")).toBe(false);
+    expect(isAgyWebSocketOnboardingRegression("1.5.32")).toBe(true);
+    expect(isAgyWebSocketOnboardingRegression("1.6.0")).toBe(true);
+    expect(isAgyWebSocketOnboardingRegression(null)).toBe(true);
+
+    // Execute generated POSIX shim script against a fake launcher
+    const dir = makeTempDir();
+    const fakeBin = path.join(dir, "bin");
+    const logOut = path.join(dir, "opened.txt");
+    writeExecutable(
+      path.join(fakeBin, "fake-open"),
+      `#!/bin/sh\necho "$1" >> ${JSON.stringify(logOut)}\n`,
+    );
+    const shim = await AgySignInBrowserShim.prepare(
+      { PATH: `${fakeBin}:${process.env.PATH ?? "/usr/bin:/bin"}` },
+      { parent: dir, launcher: "fake-open" },
+    );
+    expect(shim).not.toBeNull();
+    Bun.spawnSync(
+      ["fake-open", "http://127.0.0.1:8080/onboarding?acpOnboarding=1"],
+      { env: shim!.environment },
+    );
+    Bun.spawnSync(["fake-open", "https://accounts.google.com/o/oauth2"], {
+      env: shim!.environment,
+    });
+    const lines = readFileSync(logOut, "utf8").trim().split("\n");
+    expect(lines).toEqual([
+      "http://127.0.0.1:8080/onboarding?acpOnboarding=1&useWebSocket=false",
+      "https://accounts.google.com/o/oauth2",
+    ]);
+    await shim!.dispose();
+    expect(existsSync(shim!.directory)).toBe(false);
+
+    // Log watcher + WebSocket missing probe
+    const seen: string[] = [];
+    const watcher = await AgyOnboardingLogWatcher.start({
+      onUrl: (u) => {
+        seen.push(u);
+      },
+      isWebSocketMissing: async () => true,
+      pollIntervalMs: 15,
+      openDelayMs: 0,
+      parent: dir,
+    });
+    expect(watcher).not.toBeNull();
+    writeFileSync(
+      watcher!.logFile,
+      "Opening browser for Google sign-in: http://127.0.0.1:7777/onboarding?acpOnboarding=1\n",
+    );
+    await new Promise((r) => setTimeout(r, 80));
+    expect(seen).toEqual([
+      "http://127.0.0.1:7777/onboarding?acpOnboarding=1&useWebSocket=false",
+    ]);
+    await watcher!.dispose();
+
+    const wsServer = http.createServer((req, res) => {
+      if (req.url === "/connect-websocket") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end("<html>spa</html>");
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+    await new Promise<void>((r) => wsServer.listen(0, "127.0.0.1", r));
+    const wsPort = (wsServer.address() as { port: number }).port;
+    try {
+      expect(
+        await isAgyOnboardingWebSocketMissing(`http://127.0.0.1:${wsPort}/onboarding`),
+      ).toBe(true);
+    } finally {
+      wsServer.close();
+    }
+  });
+
+  test("runHeadlessRemoteSignIn handles loopback forwarding, manual code, and abort", async () => {
+    const dir = makeTempDir();
+    const geminiDir = path.join(dir, "gemini");
+    const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir };
+
+    // Loopback port forwarding
+    const loopBin = path.join(dir, "agy-loop");
+    writeExecutable(
+      loopBin,
+      `#!/bin/sh
+echo "https://accounts.google.com/o/oauth2/auth?client_id=c&redirect_uri=http%3A%2F%2F127.0.0.1%3A44111%2Fcb"
+sleep 0.1
+exit 0
+`,
+    );
+    const opened: string[] = [];
+    const closed: string[] = [];
+    await runHeadlessRemoteSignIn({
+      executable: loopBin,
+      geminiDir,
+      environment: env,
+      openUrl: async (u) => {
+        opened.push(u);
+      },
+      forwardLoopback: async (port) => ({ localPort: port + 5, id: "t1" }),
+      closeLoopback: async (id) => {
+        closed.push(id);
+      },
+    });
+    expect(new URL(opened[0]!).searchParams.get("redirect_uri")).toBe(
+      "http://127.0.0.1:44116/cb",
+    );
+    expect(closed).toEqual(["t1"]);
+
+    // Manual auth code via promptInput
+    const codeBin = path.join(dir, "agy-code");
+    writeExecutable(
+      codeBin,
+      `#!/bin/sh
+echo "https://accounts.google.com/o/oauth2/auth?client_id=c&redirect_uri=urn:ietf:wg:oauth:2.0:oob"
+read line
+if [ "$line" = "secret-code-123" ]; then exit 0; fi
+exit 3
+`,
+    );
+    await runHeadlessRemoteSignIn({
+      executable: codeBin,
+      geminiDir,
+      environment: env,
+      openUrl: async () => {},
+      promptInput: async () => "  secret-code-123  ",
+    });
+
+    // Cancellation closes loopback
+    const hangBin = path.join(dir, "agy-hang");
+    writeExecutable(
+      hangBin,
+      `#!/bin/sh
+echo "https://accounts.google.com/o/oauth2/auth?client_id=c&redirect_uri=http%3A%2F%2F127.0.0.1%3A44112%2Fcb"
+sleep 10
+`,
+    );
+    const ac = new AbortController();
+    const closedCancel: string[] = [];
+    const promise = runHeadlessRemoteSignIn({
+      executable: hangBin,
+      geminiDir,
+      environment: env,
+      signal: ac.signal,
+      openUrl: async () => {
+        ac.abort();
+      },
+      forwardLoopback: async (port) => ({ localPort: port, id: "t-cancel" }),
+      closeLoopback: async (id) => {
+        closedCancel.push(id);
+      },
+    });
+    await expect(promise).rejects.toThrow("cancelled");
+    expect(closedCancel).toEqual(["t-cancel"]);
+  });
+});
+
+// --- 5. Context usage --------------------------------------------------------
+
+describe("context", () => {
+  test("agyTokens handles ASCII, CJK, and surrogate-pair emoji", () => {
+    expect(agyTokens("")).toBe(0);
+    expect(agyTokens("abcd")).toBe(1);
+    expect(agyTokens("你好")).toBe(2);
+    expect(agyTokens("🚀")).toBe(1);
+    expect(agyTokens("abcd你🚀")).toBe(3);
+  });
+
+  test("agyContextUsage estimates breakdown and scales down when exceeding used", () => {
+    const usage = agyContextUsage({
+      used: 1000,
+      size: 10_000,
+      handedOff: 50,
+      brief: {
+        files: [{ path: "CLAUDE.md", type: "file", text: "a".repeat(400) }],
+        skills: [{ name: "test", text: "b".repeat(200) }],
+      },
+      chain: [
+        { type: "user", message: { content: "ignored other kernel prompt" } },
+        { type: "assistant", message: { id: "msg_claude_1", content: [{ type: "text", text: "x".repeat(400) }] } },
+        {
+          type: "user",
+          message: {
+            content: [
+              { type: "text", text: "a".repeat(40) },
+              { type: "tool_result", tool_use_id: "toolu_agy_1", content: "r".repeat(80) },
+            ],
+          },
+        },
+        {
+          type: "assistant",
+          message: {
+            id: "msg_agy_1",
+            content: [
+              { type: "text", text: "t".repeat(120) },
+              { type: "tool_use", id: "toolu_agy_1", name: "Read", input: { path: "foo.ts" } },
+            ],
+          },
+        },
+      ],
+    });
+    expect(usage.totalTokens).toBe(1000);
+    expect(usage.percentage).toBe(10);
+    expect(usage.isAutoCompactEnabled).toBe(false);
+    expect(usage.memoryFiles[0]?.tokens).toBe(100);
+    expect(usage.skills.skillFrontmatter[0]?.tokens).toBe(50);
+    expect(usage.messageBreakdown.userMessageTokens).toBe(60);
+    expect(usage.messageBreakdown.assistantMessageTokens).toBe(30);
+    expect(usage.messageBreakdown.toolResultTokens).toBe(20);
+
+    // Compacted case: image (1600) + text exceeds room (200 - 100 = 100)
+    const scaled = agyContextUsage({
+      used: 200,
+      size: 1000,
+      brief: {
+        files: [{ path: "CLAUDE.md", type: "file", text: "a".repeat(400) }],
+        skills: [],
+      },
+      chain: [
+        { type: "user", message: { content: [{ type: "image" }] } },
+        { type: "assistant", message: { id: "msg_agy_2", content: [{ type: "text", text: "ok" }] } },
+      ],
+    });
+    const usedSum = scaled.categories
+      .filter((c) => c.kind === "used")
+      .reduce((acc, c) => acc + c.tokens, 0);
+    expect(usedSum).toBe(200);
+    expect(scaled.messageBreakdown.userMessageTokens).toBeLessThanOrEqual(100);
+  });
+});
+
+// --- 6. AgyRuntimeManager ----------------------------------------------------
+
+describe("AgyRuntimeManager", () => {
+  test("remote install probes direct download and falls back to downloadAsset on timeout", async () => {
+    const dir = makeTempDir();
+    const dataDir = path.join(dir, "data");
+    const homeDir = path.join(dir, "home");
+    mkdirSync(dataDir);
+    mkdirSync(homeDir);
+
+    const payload = Buffer.from("#!/bin/sh\necho 1.9.0\n");
+    const expectedSha = sha512(payload);
+    const localArchive = path.join(dir, "cached-bin");
+    writeFileSync(localArchive, payload);
+
+    const server = http.createServer((req, _res) => {
+      if (req.url === "/manifests/darwin_arm64.json") {
+        _res.writeHead(200, { "content-type": "application/json" });
+        _res.end(
+          JSON.stringify({
+            version: "1.9.0",
+            url: `${baseUrl}/dl/antigravity`,
+            sha512: expectedSha,
+          }),
+        );
+      } else {
+        // Intentionally stall to trigger fast probe timeout.
+      }
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      const returnedPaths: string[] = [];
+      const host = createMockHost({
+        dataDir,
+        homeDir,
+        isRemote: true,
+        hostName: "gpu-box",
+        downloadAsset: async (req) => {
+          expect(path.isAbsolute(req.destPath)).toBe(false);
+          expect(req.destPath.startsWith("antigravity/")).toBe(true);
+          expect(req.destPath.includes("\\")).toBe(false);
+          expect(path.basename(req.destPath).startsWith("-")).toBe(false);
+          const resolved = path.join(dataDir, "kernels", "assets", req.destPath);
+          mkdirSync(path.dirname(resolved), { recursive: true });
+          copyFileSync(localArchive, resolved);
+          returnedPaths.push(resolved);
+          return { path: resolved, size: payload.length };
+        },
+      });
+      const runtime = new AgyRuntimeManager(host.ctx, {
+        platform: "darwin",
+        arch: "arm64",
+        feed: `${baseUrl}/manifests`,
+        downloadsPrefix: `${baseUrl}/dl/`,
+        remoteProbeTimeoutMs: 120,
+        adoptLegacy: false,
+      });
+
+      const build = await runtime.install();
+      expect(build.version).toBe("1.9.0");
+      expect(host.downloadAssets.length).toBe(1);
+      expect(host.downloadAssets[0]!.sha512).toBe(expectedSha);
+      expect(host.downloadAssets[0]!.allowedPrefixes).toEqual([`${baseUrl}/dl/`]);
+      expect(await runtime.version()).toBe("1.9.0");
+      expect(runtime.root).toBe(path.join(dataDir, "antigravity"));
+      for (const p of returnedPaths) {
+        expect(existsSync(p)).toBe(false);
+      }
+      await runtime.stopAll();
+    } finally {
+      server.close();
+    }
+  });
+
+  test("warm(), dropSpare(), start(), maxLiveProcesses eviction, and signIn cancellation", async () => {
+    const dir = makeTempDir();
+    const dataDir = path.join(dir, "data");
+    const homeDir = path.join(dir, "home");
+    const workDir = path.join(dir, "work");
+    mkdirSync(dataDir);
+    mkdirSync(homeDir);
+    mkdirSync(workDir);
+
+    const fakeAgy = path.join(dir, "fake-acp");
+    writeExecutable(
+      fakeAgy,
+      `#!${process.execPath}
+const decoder = new TextDecoder();
+let buf = "";
+for await (const chunk of Bun.stdin.stream()) {
+  buf += decoder.decode(chunk, { stream: true });
+  let idx;
+  while ((idx = buf.indexOf("\\n")) !== -1) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === "initialize") {
+      console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }));
+    } else if (msg.method === "session/list") {
+      console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessions: [] } }));
+    } else if (msg.method === "authenticate") {
+      // Hold open until cancelled.
+    } else if (msg.method === "logout") {
+      console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }));
+    }
+  }
+}
+`,
+    );
+
+    const host = createMockHost({ dataDir, homeDir });
+    const runtime = new AgyRuntimeManager(host.ctx, {
+      binaryPath: fakeAgy,
+      autoWarm: false,
+      maxLiveProcesses: 1,
+      adoptLegacy: false,
+      probeCredential: async () => null,
+    });
+
+    try {
+      await runtime.warmAndWait();
+      expect(runtime.hasSpare).toBe(true);
+      const t1 = await runtime.start(workDir);
+      expect(runtime.hasSpare).toBe(false);
+      expect(runtime.liveCount).toBe(1);
+
+      // Re-warm and dropSpare
+      await runtime.warmAndWait();
+      expect(runtime.hasSpare).toBe(true);
+      runtime.dropSpare();
+      expect(runtime.hasSpare).toBe(false);
+
+      // Evict idle t1 when starting t2 under maxLiveProcesses = 1
+      t1.idle = true;
+      const t2 = await runtime.start(workDir);
+      expect(t2.pid).not.toBe(t1.pid);
+      expect(t1.ended).toBe(true);
+      await t2.close();
+
+      // signIn cancellation
+      const ac = new AbortController();
+      setTimeout(() => ac.abort(), 80);
+      await expect(runtime.signIn(ac.signal)).rejects.toThrow("cancelled");
+    } finally {
+      await runtime.stopAll();
+    }
+  });
+
+  test("models/quota caching, cooldown, credential switch, and host notifications", async () => {
+    const dir = makeTempDir();
+    const dataDir = path.join(dir, "data");
+    const homeDir = path.join(dir, "home");
+    mkdirSync(dataDir);
+    mkdirSync(homeDir);
+
+    const fakeBin = path.join(dir, "agy");
+    writeExecutable(fakeBin, "#!/bin/sh\necho 1.5.40\n");
+
+    let nowMs = 1_000_000;
+    let modelCalls = 0;
+    let quotaCalls = 0;
+    let currentCred = { fingerprint: "fp-alice", email: "alice@example.com" };
+
+    const host = createMockHost({ dataDir, homeDir });
+    const runtime = new AgyRuntimeManager(host.ctx, {
+      binaryPath: fakeBin,
+      autoWarm: false,
+      adoptLegacy: false,
+      quotaMaxAgeMs: 60_000,
+      now: () => new Date(nowMs),
+      probeCredential: async () => currentCred,
+      runModels: async () => {
+        modelCalls++;
+        return {
+          models: [{ id: "gemini-3", label: "Gemini 3", efforts: ["low", "high"] }],
+          account: currentCred.email,
+        };
+      },
+      runQuota: async () => {
+        quotaCalls++;
+        return {
+          fetchedAt: new Date(nowMs),
+          description: null,
+          groups: [
+            {
+              name: "Gemini Models",
+              description: null,
+              buckets: [
+                {
+                  id: "g-5h",
+                  window: "5h",
+                  name: "5h",
+                  remainingFraction: 0.5,
+                  resetTime: null,
+                  description: null,
+                },
+              ],
+            },
+          ],
+        };
+      },
+    });
+
+    await runtime.models();
+    await runtime.models();
+    expect(modelCalls).toBe(1);
+    expect(host.models.length).toBe(1);
+
+    await runtime.quota();
+    await runtime.quota();
+    expect(quotaCalls).toBe(1);
+    nowMs += 61_000;
+    await runtime.quota();
+    expect(quotaCalls).toBe(2);
+    expect(host.quotas.at(-1)?.groups.length).toBe(1);
+
+    // Switch account -> clears caches and reports null quota
+    currentCred = { fingerprint: "fp-bob", email: "bob@example.com" };
+    const syncRes = await runtime.syncCredentials();
+    expect(syncRes.changed).toBe(true);
+    expect(syncRes.switched).toBe(true);
+    expect(runtime.cachedModels).toBeNull();
+    expect(runtime.cachedQuota).toBeNull();
+    expect(host.quotas.at(-1)).toBeNull();
+  });
+
+  test("remote syncCredentials seeds from readLocalCredentials and signOut writes .signed-out", async () => {
+    const dir = makeTempDir();
+    const dataDir = path.join(dir, "data");
+    const homeDir = path.join(dir, "home");
+    mkdirSync(dataDir);
+    mkdirSync(homeDir);
+
+    const fakeAgy = path.join(dir, "fake-remote-acp");
+    writeExecutable(
+      fakeAgy,
+      `#!${process.execPath}
+const decoder = new TextDecoder();
+let buf = "";
+for await (const chunk of Bun.stdin.stream()) {
+  buf += decoder.decode(chunk, { stream: true });
+  let idx;
+  while ((idx = buf.indexOf("\\n")) !== -1) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }));
+  }
+}
+`,
+    );
+
+    const tokenJson = JSON.stringify({
+      id_token_email: "remote@example.com",
+      token: { refresh_token: "r-remote" },
+    });
+    const host = createMockHost({
+      dataDir,
+      homeDir,
+      isRemote: true,
+      hostName: "ssh-1",
+      readLocalCredentials: async () => ({
+        version: 1,
+        format: "antigravity-oauth-token",
+        tokenBase64: Buffer.from(tokenJson, "utf8").toString("base64"),
+        modifiedAt: Date.now() - 1000,
+      }),
+    });
+    host.ctx.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "1";
+
+    const runtime = new AgyRuntimeManager(host.ctx, {
+      binaryPath: fakeAgy,
+      autoWarm: false,
+      adoptLegacy: false,
+    });
+    const seeded = await runtime.syncCredentials();
+    expect(seeded.changed).toBe(true);
+    expect(seeded.switched).toBe(false);
+    expect(seeded.account).toBe("remote@example.com");
+
+    await runtime.signOut();
+    expect(existsSync(path.join(runtime.root, SIGNED_OUT_MARKER_NAME))).toBe(true);
+    await runtime.stopAll();
+  });
+
+  test("adoptLegacyAgyRoot guards (FLUTTER_TEST, BAOCODE_AGY_SKIP_LEGACY_ADOPT, non-default dataDir)", () => {
+    const setupFakeHome = () => {
+      const dir = makeTempDir();
+      const fakeHome = path.join(dir, "home");
+      const legacyDir = path.join(fakeHome, ".baocode-server", "data", "antigravity");
+      mkdirSync(path.join(legacyDir, "bin"), { recursive: true });
+      writeFileSync(path.join(legacyDir, "bin", "current"), "1.0.0");
+      writeFileSync(path.join(legacyDir, "account_cache.json"), '{"version":1,"models":[]}');
+      return { dir, fakeHome, legacyDir };
+    };
+
+    // 1. Custom/temp dataDir never adopts even without skip env var
+    {
+      const { dir, fakeHome, legacyDir } = setupFakeHome();
+      const customDataDir = path.join(dir, "custom-data");
+      mkdirSync(customDataDir);
+      const host = createMockHost({ dataDir: customDataDir, homeDir: fakeHome });
+      delete host.ctx.env.BAOCODE_AGY_SKIP_LEGACY_ADOPT;
+      const rt = new AgyRuntimeManager(host.ctx, { platform: "linux", arch: "x64" });
+      expect(rt.root).toBe(path.join(customDataDir, "antigravity"));
+      expect(existsSync(path.join(rt.root, "account_cache.json"))).toBe(false);
+      expect(existsSync(path.join(legacyDir, "account_cache.json"))).toBe(true);
+    }
+
+    // 2. Default GUI dataDir with FLUTTER_TEST in ctx.env does NOT adopt
+    {
+      const { fakeHome, legacyDir } = setupFakeHome();
+      const defaultGui = path.join(fakeHome, ".config", "baocode");
+      const host = createMockHost({ dataDir: defaultGui, homeDir: fakeHome });
+      delete host.ctx.env.BAOCODE_AGY_SKIP_LEGACY_ADOPT;
+      host.ctx.env.FLUTTER_TEST = "true";
+      const rt = new AgyRuntimeManager(host.ctx, { platform: "linux", arch: "x64" });
+      expect(existsSync(path.join(rt.root, "account_cache.json"))).toBe(false);
+      expect(existsSync(path.join(legacyDir, "account_cache.json"))).toBe(true);
+    }
+
+    // 3. Default GUI dataDir with FLUTTER_TEST in process.env does NOT adopt
+    {
+      const { fakeHome, legacyDir } = setupFakeHome();
+      const defaultGui = path.join(fakeHome, ".config", "baocode");
+      const host = createMockHost({ dataDir: defaultGui, homeDir: fakeHome });
+      delete host.ctx.env.BAOCODE_AGY_SKIP_LEGACY_ADOPT;
+      const prev = process.env.FLUTTER_TEST;
+      process.env.FLUTTER_TEST = "true";
+      try {
+        const rt = new AgyRuntimeManager(host.ctx, { platform: "linux", arch: "x64" });
+        expect(existsSync(path.join(rt.root, "account_cache.json"))).toBe(false);
+        expect(existsSync(path.join(legacyDir, "account_cache.json"))).toBe(true);
+      } finally {
+        if (prev === undefined) delete process.env.FLUTTER_TEST;
+        else process.env.FLUTTER_TEST = prev;
+      }
+    }
+
+    // 4. Default GUI dataDir with BAOCODE_AGY_SKIP_LEGACY_ADOPT=1 does NOT adopt
+    {
+      const { fakeHome, legacyDir } = setupFakeHome();
+      const defaultGui = path.join(fakeHome, ".config", "baocode");
+      const host = createMockHost({ dataDir: defaultGui, homeDir: fakeHome });
+      host.ctx.env.BAOCODE_AGY_SKIP_LEGACY_ADOPT = "1";
+      const rt = new AgyRuntimeManager(host.ctx, { platform: "linux", arch: "x64" });
+      expect(existsSync(path.join(rt.root, "account_cache.json"))).toBe(false);
+      expect(existsSync(path.join(legacyDir, "account_cache.json"))).toBe(true);
+    }
+
+    // 5. Default GUI dataDir with no guard DOES adopt once
+    {
+      const { fakeHome } = setupFakeHome();
+      const defaultGui = path.join(fakeHome, ".config", "baocode");
+      const host = createMockHost({ dataDir: defaultGui, homeDir: fakeHome });
+      delete host.ctx.env.BAOCODE_AGY_SKIP_LEGACY_ADOPT;
+      const rt = new AgyRuntimeManager(host.ctx, { platform: "linux", arch: "x64" });
+      expect(rt.root).toBe(path.join(defaultGui, "antigravity"));
+      expect(existsSync(path.join(rt.root, "account_cache.json"))).toBe(true);
+      expect(readFileSync(path.join(rt.root, "bin", "current"), "utf8")).toBe("1.0.0");
+    }
+  });
+
+  test("remote default server dataDir uses shared GUI root, relative destPath for manifest+binary, and always unlinks dl.path", async () => {
+    const dir = makeTempDir();
+    const fakeHome = path.join(dir, "home");
+    const defaultServerData = path.join(fakeHome, ".baocode-server", "data");
+    const legacyAgy = path.join(defaultServerData, "antigravity");
+    mkdirSync(legacyAgy, { recursive: true });
+    writeFileSync(path.join(legacyAgy, "legacy.txt"), "from-server");
+
+    // Custom remote dataDir stays isolated and does not touch fakeHome
+    const customData = path.join(dir, "custom-server");
+    mkdirSync(customData);
+    const customHost = createMockHost({
+      dataDir: customData,
+      homeDir: fakeHome,
+      isRemote: true,
+    });
+    delete customHost.ctx.env.BAOCODE_AGY_SKIP_LEGACY_ADOPT;
+    const customRt = new AgyRuntimeManager(customHost.ctx, {
+      platform: "linux",
+      arch: "x64",
+    });
+    expect(customRt.root).toBe(path.join(customData, "antigravity"));
+    expect(existsSync(path.join(fakeHome, ".config"))).toBe(false);
+    expect(existsSync(path.join(legacyAgy, "legacy.txt"))).toBe(true);
+
+    // Default remote server dataDir shares <guiDataDir>/antigravity and adopts legacy
+    const payload = Buffer.from("#!/bin/sh\necho 2.0.0\n");
+    const goodSha = sha512(payload);
+    const stagedDir = path.join(dir, "server-staged");
+    mkdirSync(stagedDir);
+    const createdPaths: string[] = [];
+
+    const host = createMockHost({
+      dataDir: defaultServerData,
+      homeDir: fakeHome,
+      isRemote: true,
+      hostName: "linux-box",
+      downloadAsset: async (req) => {
+        expect(path.isAbsolute(req.destPath)).toBe(false);
+        expect(req.destPath.startsWith("antigravity/")).toBe(true);
+        // Simulate server resolving to a distinct path (e.g. symlinked realDataDir)
+        const out = path.join(stagedDir, path.basename(req.destPath));
+        if (req.url.endsWith(".json")) {
+          writeFileSync(
+            out,
+            JSON.stringify({
+              version: "2.0.0",
+              url: "http://127.0.0.1:1/dl/2.0.0/antigravity",
+              sha512: goodSha,
+            }),
+          );
+        } else {
+          writeFileSync(out, payload);
+        }
+        createdPaths.push(out);
+        return { path: out };
+      },
+    });
+    delete host.ctx.env.BAOCODE_AGY_SKIP_LEGACY_ADOPT;
+
+    const rt = new AgyRuntimeManager(host.ctx, {
+      platform: "linux",
+      arch: "x64",
+      // Point at closed local port so both manifest & download fail directly and fall back
+      feed: "http://127.0.0.1:1/manifests",
+      downloadsPrefix: "http://127.0.0.1:1/dl/",
+      remoteProbeTimeoutMs: 100,
+      systemCandidates: () => [],
+    });
+    expect(rt.root).toBe(path.join(fakeHome, ".config", "baocode", "antigravity"));
+    expect(existsSync(path.join(rt.root, "legacy.txt"))).toBe(true);
+
+    const build = await rt.install();
+    expect(build.version).toBe("2.0.0");
+    expect(createdPaths.length).toBe(2);
+    for (const p of createdPaths) {
+      expect(existsSync(p)).toBe(false);
+    }
+    expect(await rt.managed.version()).toBe("2.0.0");
+
+    // Checksum mismatch from downloadAsset still unlinks dl.path
+    const badOut = path.join(stagedDir, "bad-part");
+    const hostBad = createMockHost({
+      dataDir: path.join(dir, "bad-data"),
+      homeDir: fakeHome,
+      isRemote: true,
+      downloadAsset: async (req) => {
+        if (req.url.endsWith(".json")) {
+          const m = path.join(stagedDir, "m-bad.json");
+          writeFileSync(
+            m,
+            JSON.stringify({
+              version: "2.1.0",
+              url: "http://127.0.0.1:1/dl/2.1.0/antigravity",
+              sha512: "a".repeat(128),
+            }),
+          );
+          return { path: m };
+        }
+        writeFileSync(badOut, "corrupted");
+        return { path: badOut };
+      },
+    });
+    const rtBad = new AgyRuntimeManager(hostBad.ctx, {
+      platform: "linux",
+      arch: "x64",
+      feed: "http://127.0.0.1:1/manifests",
+      downloadsPrefix: "http://127.0.0.1:1/dl/",
+      remoteProbeTimeoutMs: 100,
+      adoptLegacy: false,
+    });
+    await expect(rtBad.install()).rejects.toThrow("checksum");
+    expect(existsSync(badOut)).toBe(false);
+    expect(existsSync(path.join(stagedDir, "m-bad.json"))).toBe(false);
+  });
+
+  test("extractTarGzSafely fails closed when tar -tvzf returns non-zero", async () => {
+    const dir = makeTempDir();
+    const fakeBin = path.join(dir, "fake-bin");
+    writeExecutable(
+      path.join(fakeBin, "tar"),
+      `#!/bin/sh
+if [ "$1" = "-tzf" ]; then
+  echo "antigravity"
+  exit 0
+fi
+if [ "$1" = "-tvzf" ]; then
+  echo "simulated verbose listing error" >&2
+  exit 1
+fi
+exit 0
+`,
+    );
+    const dummyArchive = path.join(dir, "dummy.tar.gz");
+    writeFileSync(dummyArchive, "not-actually-extracted");
+    const managed = new ManagedAgy(path.join(dir, "agy"));
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${fakeBin}:${prevPath ?? ""}`;
+    try {
+      await expect(
+        managed.installArchive(
+          {
+            version: "1.0.0",
+            target: "darwin_arm64",
+            url: "https://example.com/dummy.tar.gz",
+            sha512: sha512("x"),
+          },
+          dummyArchive,
+        ),
+      ).rejects.toThrow("could not be unpacked");
+      expect(await managed.version()).toBeNull();
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
+    }
+  });
+
+  test("signIn triggers best-effort models({ refresh: true }) and tolerates transient refresh errors", async () => {
+    const dir = makeTempDir();
+    const dataDir = path.join(dir, "data");
+    const homeDir = path.join(dir, "home");
+    mkdirSync(dataDir);
+    mkdirSync(homeDir);
+
+    const okAgy = path.join(dir, "ok-acp");
+    writeExecutable(
+      okAgy,
+      `#!${process.execPath}
+const decoder = new TextDecoder();
+let buf = "";
+for await (const chunk of Bun.stdin.stream()) {
+  buf += decoder.decode(chunk, { stream: true });
+  let idx;
+  while ((idx = buf.indexOf("\\n")) !== -1) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }));
+  }
+}
+`,
+    );
+
+    const host = createMockHost({ dataDir, homeDir });
+    let refreshCount = 0;
+    const rt = new AgyRuntimeManager(host.ctx, {
+      binaryPath: okAgy,
+      autoWarm: false,
+      adoptLegacy: false,
+      probeCredential: async () => null,
+      runModels: async () => {
+        refreshCount++;
+        return {
+          models: [
+            { id: "gemini-3", label: "Gemini 3", efforts: [] },
+            { id: "claude-4", label: "Claude 4", efforts: [] },
+          ],
+          account: "signed@example.com",
+        };
+      },
+    });
+    await rt.signIn();
+    expect(refreshCount).toBe(1);
+    expect(rt.cachedModels?.length).toBe(2);
+    expect(rt.statusState.modelsCount).toBe(2);
+    expect(rt.statusState.signedIn).toBe(true);
+    expect(host.models.length).toBe(1);
+
+    // Transient failure during post-signIn refresh must not fail signIn or set error
+    const rtErr = new AgyRuntimeManager(host.ctx, {
+      binaryPath: okAgy,
+      autoWarm: false,
+      adoptLegacy: false,
+      probeCredential: async () => null,
+      runModels: async () => {
+        throw new AgyUnavailable("Temporary network hiccup");
+      },
+    });
+    await rtErr.signIn();
+    expect(rtErr.statusState.signedIn).toBe(true);
+    expect(rtErr.statusState.error).toBeNull();
+
+    // Remote signIn also triggers best-effort models refresh
+    const remoteBin = path.join(dir, "remote-login");
+    writeExecutable(remoteBin, "#!/bin/sh\nexit 0\n");
+    const remoteHost = createMockHost({
+      dataDir: path.join(dir, "r-data"),
+      homeDir,
+      isRemote: true,
+    });
+    let remoteRefresh = 0;
+    const rtRemote = new AgyRuntimeManager(remoteHost.ctx, {
+      binaryPath: remoteBin,
+      autoWarm: false,
+      adoptLegacy: false,
+      runModels: async () => {
+        remoteRefresh++;
+        return {
+          models: [{ id: "gemini-3", label: "Gemini 3", efforts: [] }],
+          account: "remote-signed@example.com",
+        };
+      },
+    });
+    await rtRemote.signIn();
+    expect(remoteRefresh).toBe(1);
+    expect(remoteHost.models.length).toBe(1);
+    expect(rtRemote.statusState.modelsCount).toBe(1);
+  });
+});
+
+// --- 7. Status panel (en / zh / vi) ------------------------------------------
+
+describe("status panel", () => {
+  test("produces accurate setupStages, masked email, quota groups, and clean trilingual copy", () => {
+    const quota = {
+      fetchedAt: new Date("2026-12-16T12:00:00Z"),
+      description: null,
+      groups: [
+        {
+          name: "Gemini Models",
+          description: null,
+          buckets: [
+            {
+              id: "g5",
+              window: "5h",
+              name: "5h",
+              remainingFraction: 0.4,
+              resetTime: new Date("2026-12-16T17:00:00Z"),
+              description: null,
+            },
+            {
+              id: "gw",
+              window: "weekly",
+              name: "weekly",
+              remainingFraction: 0.8,
+              resetTime: null,
+              description: null,
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(buildAgyStatusPanel({ version: null, checked: false }).setupStage).toBe("checking");
+    expect(buildAgyStatusPanel({ version: null, checked: true }).setupStage).toBe("needsInstall");
+    expect(
+      buildAgyStatusPanel({ version: null, installing: true, installProgress: 0.5 }).setupStage,
+    ).toBe("installing");
+    expect(
+      buildAgyStatusPanel({ version: "1.5.40", checked: true, signedIn: false }).setupStage,
+    ).toBe("needsSignIn");
+    expect(
+      buildAgyStatusPanel({ version: "1.5.40", checked: true, signingIn: true }).setupStage,
+    ).toBe("signingIn");
+    expect(
+      buildAgyStatusPanel({ version: null, checked: true, error: "Network error" }).setupStage,
+    ).toBe("error");
+
+    const ready = buildAgyStatusPanel({
+      version: "1.5.40",
+      latestVersion: "1.6.0",
+      checked: true,
+      signedIn: true,
+      account: "alice.smith@gmail.com",
+      modelsCount: 3,
+      quota,
+    });
+    expect(ready.setupStage).toBe("ready");
+    expect(ready.account).toBe("al***th@gmail.com");
+    expect(ready.cards.map((c) => c.id)).toEqual(["cli", "account", "quota"]);
+    expect(ready.cards[0]!.actions?.map((a) => a.id)).toEqual(["update"]);
+    expect(ready.cards[1]!.actions?.map((a) => a.id)).toEqual([
+      "refreshModels",
+      "syncCredentials",
+      "signOut",
+    ]);
+    expect(ready.cards[2]!.quotaGroups?.length).toBe(1);
+    const b5 = ready.cards[2]!.quotaGroups![0]!.buckets[0]!;
+    expect(resolveLocalized(b5.name, "en")).toBe("5 hours");
+    expect(resolveLocalized(b5.name, "zh")).toBe("5 小时");
+    expect(resolveLocalized(b5.name, "vi")).toBe("5 giờ");
+
+    const snap = buildAgyQuotaSnapshot(quota, "alice.smith@gmail.com");
+    expect(snap.account).toBe("al***th@gmail.com");
+    expect(snap.updatedAt).toBe(quota.fetchedAt.getTime());
+
+    const list = toModelListResult(
+      [{ id: "m1", label: "M1", efforts: ["low", "high"] }],
+      "alice@example.com",
+    );
+    expect(list.effortsByModel?.m1?.map((e) => e.id)).toEqual(["low", "high"]);
+
+    // Verify zero forbidden strings across all rendered panels & locales
+    const panels = [
+      buildAgyStatusPanel({ version: null, checked: false }),
+      buildAgyStatusPanel({ version: null, checked: true, isRemote: true, hostName: "dev" }),
+      buildAgyStatusPanel({ version: null, installing: true, installProgress: 0.42 }),
+      buildAgyStatusPanel({ version: "1.5.40", checked: true, signedIn: false }),
+      buildAgyStatusPanel({ version: "1.5.40", checked: true, signingIn: true }),
+      ready,
+      buildAgyStatusPanel({ version: null, checked: true, error: "offline" }),
+    ];
+    for (const panel of panels) {
+      for (const locale of ["en", "zh", "vi"]) {
+        if (panel.setupMessage) {
+          expect(FORBIDDEN_COPY.test(resolveLocalized(panel.setupMessage, locale))).toBe(false);
+        }
+        for (const card of panel.cards) {
+          expect(FORBIDDEN_COPY.test(resolveLocalized(card.title, locale))).toBe(false);
+          if (card.subtitle) {
+            expect(FORBIDDEN_COPY.test(resolveLocalized(card.subtitle, locale))).toBe(false);
+          }
+          for (const row of card.rows ?? []) {
+            expect(FORBIDDEN_COPY.test(resolveLocalized(row.label, locale))).toBe(false);
+            expect(FORBIDDEN_COPY.test(resolveLocalized(row.value, locale))).toBe(false);
+          }
+          for (const action of card.actions ?? []) {
+            expect(FORBIDDEN_COPY.test(resolveLocalized(action.label, locale))).toBe(false);
+          }
+        }
+      }
+    }
+  });
+});

@@ -3,24 +3,131 @@ import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_core_setting.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
+import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
+import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/remote/remote_location.dart';
 import 'package:baocode/remote/ssh_host.dart';
 import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
+import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
+
+class _FakePluginManager extends KernelPluginManager {
+  _FakePluginManager(this.installed, this._models);
+
+  @override
+  final List<InstalledPluginRecord> installed;
+  final Map<String, List<KernelOption>> _models;
+
+  @override
+  List<CatalogEntry> get catalog => const [];
+  @override
+  Map<String, PluginCliProbe> get cliProbes => const {};
+  @override
+  bool get initialized => true;
+  @override
+  BunRuntime get bun => BunRuntime.instance;
+  @override
+  List<KernelOption> cachedModelsOf(String pluginId, {String? host}) =>
+      _models[pluginId] ?? const [];
+  @override
+  Future<void> initialize() async {}
+  @override
+  Future<InstalledPluginRecord> install(
+    PluginSource source, {
+    void Function(String stage, double? progress)? onProgress,
+  }) => throw UnimplementedError();
+  @override
+  Future<InstalledPluginRecord> update(
+    String id, {
+    void Function(String stage, double? progress)? onProgress,
+  }) => throw UnimplementedError();
+  @override
+  Future<void> uninstall(String id, {bool deleteData = false}) async {}
+  @override
+  Future<void> setEnabled(String id, bool enabled) async {}
+  @override
+  Future<void> reload(String id) async {}
+  @override
+  Map<String, Object?> configOf(String id) => const {};
+  @override
+  Future<Map<String, String>> secretsOf(String id) async => const {};
+  @override
+  Future<void> updateConfig(String id, Map<String, Object?> values) async {}
+  @override
+  Future<PluginHealthCheck> checkHealth(String id) async =>
+      const PluginHealthCheck(status: KernelHealthStatus.ready);
+  @override
+  Future<void> probeClis() async {}
+  @override
+  Future<String> readLogs(String id) async => '';
+  @override
+  String? installDirOf(String id) => null;
+  @override
+  Future<void> disposeAll() async {}
+}
 
 void main() {
   late ClaudeCore Function() previousCore;
   late SshHosts previousHosts;
+  late KernelPluginManager? previousPlugins;
 
-  final agyProvider = ModelProvider(
-    id: 'agy',
-    name: 'Antigravity',
-    protocol: ProviderProtocol.agy,
-    models: const [ProviderModel(id: 'gemini-3-pro', label: 'Gemini 3 Pro')],
+  final agyPluginModel = pluginModelRef('antigravity', 'gemini-3-pro');
+  final agyGroup = pluginGroupId('antigravity');
+  final localOnlyGroup = pluginGroupId('local-only');
+  final antigravityRecord = InstalledPluginRecord(
+    id: 'antigravity',
+    name: '@baocode/kernel-antigravity',
+    version: '0.1.0',
+    source: 'bundled:antigravity',
+    enabled: true,
+    installedAt: DateTime.utc(2026),
+    manifest: const KernelPluginManifest(
+      id: 'antigravity',
+      name: '@baocode/kernel-antigravity',
+      version: '0.1.0',
+      label: 'Antigravity',
+      description: 'Antigravity plugin',
+      entry: './src/index.ts',
+      apiVersion: 2,
+      protocolMode: KernelPluginManifest.claudeStreamProtocolMode,
+      supportsRemote: true,
+      legacyKernelIds: ['antigravity-acp'],
+      capabilities: {
+        KernelCapability.model,
+        KernelCapability.mode,
+        KernelCapability.effort,
+        KernelCapability.remote,
+        KernelCapability.claudeStream,
+      },
+      platforms: [],
+      configSchema: [],
+      hasRuntimeDependencies: false,
+    ),
+  );
+  final localOnlyRecord = InstalledPluginRecord(
+    id: 'local-only',
+    name: '@baocode/kernel-local-only',
+    version: '0.1.0',
+    source: 'bundled:local-only',
+    enabled: true,
+    installedAt: DateTime.utc(2026),
+    manifest: const KernelPluginManifest(
+      id: 'local-only',
+      name: '@baocode/kernel-local-only',
+      version: '0.1.0',
+      label: 'Local Only',
+      description: 'Local only plugin',
+      entry: './src/index.ts',
+      supportsRemote: false,
+      capabilities: {KernelCapability.model},
+      platforms: [],
+      configSchema: [],
+      hasRuntimeDependencies: false,
+    ),
   );
   final antigravityApiProvider = ModelProvider(
     id: 'ag-api',
@@ -39,6 +146,15 @@ void main() {
   setUp(() {
     previousCore = ClaudeCore.current;
     previousHosts = SshHosts.instance;
+    previousPlugins = KernelPluginManager.current;
+    KernelPluginManager.current = _FakePluginManager(
+      [antigravityRecord, localOnlyRecord],
+      const {
+        'antigravity': [
+          KernelOption('gemini-3-pro', 'Gemini 3 Pro', Icons.hub_outlined, ''),
+        ],
+      },
+    );
     // Simulate a local computer without Claude CLI (local core is built-in).
     ClaudeCore.current = () => ClaudeCore.builtin;
     SshHosts.instance = SshHosts()
@@ -55,6 +171,7 @@ void main() {
   tearDown(() {
     ClaudeCore.current = previousCore;
     SshHosts.instance = previousHosts;
+    KernelPluginManager.current = previousPlugins;
   });
 
   ClaudeCodeKernel makeKernel({
@@ -71,7 +188,7 @@ void main() {
   test('SSH host on Automatic/CLI keeps Claude Code builtin models, Plan mode, '
       'and Approve for me while also offering Antigravity ACP', () {
     final providers = ModelProviders.memory(
-      providers: [agyProvider, antigravityApiProvider],
+      providers: [antigravityApiProvider],
     );
     final kernel = makeKernel(
       cwd: RemoteLocation.of('dev', '/home/me/app'),
@@ -85,10 +202,12 @@ void main() {
       kernel.model.options.any((o) => o.group?.id == builtinProviderId),
       isTrue,
     );
-    // Both Antigravity ACP and API upstreams are available on SSH.
+    // Remote-capable Antigravity plugin and API upstreams are available on SSH;
+    // plugins with supportsRemote == false are hidden on SSH.
+    expect(kernel.model.options.any((o) => o.group?.id == agyGroup), isTrue);
     expect(
-      kernel.model.options.any((o) => o.group?.id == agyProvider.id),
-      isTrue,
+      kernel.model.options.any((o) => o.group?.id == localOnlyGroup),
+      isFalse,
     );
     expect(
       kernel.model.options.any((o) => o.group?.id == antigravityApiProvider.id),
@@ -99,19 +218,17 @@ void main() {
     expect(kernel.permission.options.map((o) => o.id), contains('auto'));
   });
 
-  test('SSH project preserves a remembered Antigravity ACP model and still '
+  test('SSH project preserves a remembered Antigravity plugin model and still '
       'offers remote Claude Code with Plan and auto mode', () {
-    final providers = ModelProviders.memory(providers: [agyProvider]);
+    final providers = ModelProviders.memory();
     final kernel = makeKernel(
       cwd: RemoteLocation.of('cli-host', '/home/me/app'),
       providers: providers,
-      settings: {
-        KernelChoiceKind.model.name: modelRef(agyProvider.id, 'gemini-3-pro'),
-      },
+      settings: {KernelChoiceKind.model.name: agyPluginModel},
     );
     addTearDown(kernel.dispose);
 
-    expect(kernel.model.selected, modelRef(agyProvider.id, 'gemini-3-pro'));
+    expect(kernel.model.selected, agyPluginModel);
     expect(
       kernel.model.options.any((o) => o.group?.id == builtinProviderId),
       isTrue,
@@ -126,10 +243,8 @@ void main() {
   });
 
   test('SSH host forced to built-in core does not offer remote Claude Code '
-      'and offers Antigravity ACP alongside custom API models', () {
-    final providers = ModelProviders.memory(
-      providers: [agyProvider, customApiProvider],
-    );
+      'and offers Antigravity plugin alongside custom API models', () {
+    final providers = ModelProviders.memory(providers: [customApiProvider]);
     final kernel = makeKernel(
       cwd: RemoteLocation.of('builtin-host', '/home/me/app'),
       providers: providers,
@@ -140,39 +255,39 @@ void main() {
       kernel.model.options.any((o) => o.group?.id == builtinProviderId),
       isFalse,
     );
-    expect(
-      kernel.model.options.any((o) => o.group?.id == agyProvider.id),
-      isTrue,
-    );
+    expect(kernel.model.options.any((o) => o.group?.id == agyGroup), isTrue);
     expect(
       kernel.model.options.any((o) => o.group?.id == customApiProvider.id),
       isTrue,
     );
-    expect(kernel.model.selected, modelRef(agyProvider.id, 'gemini-3-pro'));
+    expect(
+      kernel.model.selected,
+      modelRef(customApiProvider.id, 'deepseek-chat'),
+    );
     expect(kernel.permission.options.map((o) => o.id), isNot(contains('auto')));
   });
 
-  test('SSH host forced to built-in core with only Antigravity ACP selects '
-      'Antigravity ACP', () {
-    final providers = ModelProviders.memory(providers: [agyProvider]);
+  test('SSH host forced to built-in core with only Antigravity plugin selects '
+      'Antigravity plugin', () {
+    final providers = ModelProviders.memory();
     final kernel = makeKernel(
       cwd: RemoteLocation.of('builtin-host', '/home/me/app'),
       providers: providers,
     );
     addTearDown(kernel.dispose);
 
-    expect(kernel.model.selected, modelRef(agyProvider.id, 'gemini-3-pro'));
+    expect(kernel.model.selected, agyPluginModel);
     expect(kernel.model.options, isNotEmpty);
   });
 
   test(
-    'local project on built-in core still uses Antigravity ACP normally',
+    'local project on built-in core still uses Antigravity plugin normally',
     () {
-      final providers = ModelProviders.memory(providers: [agyProvider]);
+      final providers = ModelProviders.memory();
       final kernel = makeKernel(cwd: '/Users/me/app', providers: providers);
       addTearDown(kernel.dispose);
 
-      expect(kernel.model.selected, modelRef(agyProvider.id, 'gemini-3-pro'));
+      expect(kernel.model.selected, agyPluginModel);
       expect(kernel.mode.options.map((o) => o.id), contains('plan'));
     },
   );
@@ -180,7 +295,7 @@ void main() {
   test('hiding local Claude Code hides it on local projects only, keeping SSH '
       'Claude Code offered and selected', () async {
     ClaudeCore.current = () => ClaudeCore.cli;
-    final providers = ModelProviders.memory(providers: [agyProvider]);
+    final providers = ModelProviders.memory();
     await providers.setBuiltinHidden(true);
 
     final local = makeKernel(cwd: '/Users/me/app', providers: providers);
@@ -189,7 +304,7 @@ void main() {
       local.model.options.any((o) => o.group?.id == builtinProviderId),
       isFalse,
     );
-    expect(local.model.selected, modelRef(agyProvider.id, 'gemini-3-pro'));
+    expect(local.model.selected, agyPluginModel);
 
     final remote = makeKernel(
       cwd: RemoteLocation.of('dev', '/home/me/app'),
@@ -208,9 +323,7 @@ void main() {
     () async {
       ClaudeCore.current = () => ClaudeCore.cli;
       final previousProviders = ModelProviders.current;
-      final providers = ModelProviders.memory(
-        providers: [agyProvider, customApiProvider],
-      );
+      final providers = ModelProviders.memory(providers: [customApiProvider]);
       await providers.setBuiltinHidden(true);
       ModelProviders.current = providers;
       addTearDown(() => ModelProviders.current = previousProviders);
@@ -246,13 +359,9 @@ void main() {
       await workspace.load();
       addTearDown(workspace.dispose);
 
-      // Local project selects Antigravity ACP (and switches to DeepSeek so the
-      // change is recorded in local _settings).
+      // Local project starts on DeepSeek (custom API) and can switch to
+      // Antigravity plugin so the change is recorded in local _settings.
       final localThread = workspace.startAgent(localProject);
-      expect(
-        localThread.session.models?.selected.id,
-        modelRef(agyProvider.id, 'gemini-3-pro'),
-      );
       localThread.session.models!.onSelected(
         localThread.session.models!.options.firstWhere(
           (o) => o.id == modelRef(customApiProvider.id, 'deepseek-chat'),
@@ -268,11 +377,11 @@ void main() {
       final devThread = workspace.startAgent(remoteDev);
       expect(devThread.session.models?.selected.id, 'default');
 
-      // Picking Antigravity ACP on `dev` remembers it for `dev` only, without
-      // touching local or another SSH host (`cli-host`).
+      // Picking Antigravity plugin on `dev` remembers it for `dev` only,
+      // without touching local or another SSH host (`cli-host`).
       devThread.session.models!.onSelected(
         devThread.session.models!.options.firstWhere(
-          (o) => o.id == modelRef(agyProvider.id, 'gemini-3-pro'),
+          (o) => o.id == agyPluginModel,
         ),
       );
       await pumpEventQueue();
@@ -291,7 +400,7 @@ void main() {
       );
       expect(
         reloaded.startAgent(remoteDev).session.models?.selected.id,
-        modelRef(agyProvider.id, 'gemini-3-pro'),
+        agyPluginModel,
       );
       expect(
         reloaded.startAgent(remoteCli).session.models?.selected.id,

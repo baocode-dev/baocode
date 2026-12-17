@@ -1,0 +1,104 @@
+{
+  "name": "@baocode/kernel-antigravity",
+  "version": "0.1.0",
+  "description": "BaoCode kernel plugin for Google Antigravity CLI (ACP)",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "icon.png",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@baocode/kernel-sdk": "^0.1.0",
+    "@baocode/kernel-acp": "^0.1.0"
+  },
+  "baocode": {
+    "type": "kernel",
+    "apiVersion": 2,
+    "id": "antigravity",
+    "legacyKernelIds": [
+      "antigravity-acp"
+    ],
+    "protocolMode": "claude-stream",
+    "supportsRemote": true,
+    "label": "Antigravity",
+    "description": {
+      "en": "Google's official Antigravity CLI coding agent over ACP with managed updates, quota tracking, swarm, and remote support",
+      "zh": "Google 官方 Antigravity CLI 编程助手（基于 ACP），支持自动更新、用量查询、协作与远程主机运行",
+      "vi": "Trợ lý lập trình Google Antigravity CLI chính thức qua ACP với cập nhật tự động, theo dõi hạn mức, cộng tác và hỗ trợ máy chủ từ xa"
+    },
+    "icon": {
+      "image": "./icon.png"
+    },
+    "entry": "./src/index.ts",
+    "capabilities": [
+      "model",
+      "mode",
+      "permission",
+      "effort",
+      "commands",
+      "context",
+      "usage",
+      "backgroundTasks",
+      "queue",
+      "watchEdits",
+      "images",
+      "mcp",
+      "startPlans",
+      "swarm",
+      "subagents",
+      "quota",
+      "auxiliary",
+      "remote",
+      "auth",
+      "actions",
+      "statusPanel",
+      "claudeStream"
+    ],
+    "platforms": [
+      "macos",
+      "windows",
+      "linux"
+    ],
+    "configSchema": {
+      "binaryPath": {
+        "type": "string",
+        "title": {
+          "en": "CLI path",
+          "zh": "CLI 路径",
+          "vi": "Đường dẫn CLI"
+        },
+        "description": {
+          "en": "Optional path to a custom Antigravity CLI executable. Leave blank to use the managed installation.",
+          "zh": "可选的自定义 Antigravity CLI 可执行文件路径。留空则使用自动管理的版本。",
+          "vi": "Đường dẫn tùy chọn tới tệp thực thi Antigravity CLI. Để trống để dùng bản được quản lý tự động."
+        },
+        "placeholder": {
+          "en": "Leave blank for managed installation",
+          "zh": "留空以使用自动管理版本",
+          "vi": "Để trống để dùng bản quản lý tự động"
+        },
+        "pathKind": "file"
+      },
+      "autoWarm": {
+        "type": "boolean",
+        "title": {
+          "en": "Pre-warm background process",
+          "zh": "后台预热进程",
+          "vi": "Khởi động sẵn tiến trình nền"
+        },
+        "description": {
+          "en": "Keep one idle Antigravity CLI process ready so new conversations start faster.",
+          "zh": "在后台保留一个空闲的 Antigravity CLI 进程，加快新对话的启动速度。",
+          "vi": "Giữ sẵn một tiến trình Antigravity CLI nhàn rỗi để các cuộc trò chuyện mới bắt đầu nhanh hơn."
+        },
+        "default": true
+      }
+    }
+  }
+}

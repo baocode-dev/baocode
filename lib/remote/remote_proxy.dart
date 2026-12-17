@@ -6,7 +6,7 @@ import '../network/network_proxy_io.dart';
 import '../network/proxy_settings.dart';
 
 /// Required loopback entries in `NO_PROXY` / `no_proxy` so remote processes
-/// (such as `agy` calling a local `McpHttpServer` on the remote host) never
+/// (such as a plugin calling a local `McpHttpServer` on the remote host) never
 /// route remote-loopback traffic back through a proxy.
 const _requiredNoProxy = ['127.0.0.1', 'localhost', '::1'];
 

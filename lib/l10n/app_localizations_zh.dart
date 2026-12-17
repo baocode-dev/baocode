@@ -6266,6 +6266,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get menuMore => '更多…';
 
   @override
+  String get sidebarPlugins => '插件';
+
+  @override
   String get sidebarSearch => '搜索';
 
   @override
@@ -6980,180 +6983,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String modelsApiKeyError(String error) {
     return 'Key 保存失败：$error';
   }
-
-  @override
-  String get agyCli => 'Antigravity ACP';
-
-  @override
-  String get agyProtocolDescription =>
-      'BaoCode 通过 ACP（Agent Client Protocol）驱动本机的 Antigravity CLI，不经本地代理。';
-
-  @override
-  String get agyCliDescription =>
-      'Google 官方的 Antigravity CLI，由 BaoCode 安装并保持最新。BaoCode 只通过官方 ACP 和它通信，完全符合官方 ACP 策略，不会导致封号。';
-
-  @override
-  String agyVersion(String version) {
-    return '版本 $version';
-  }
-
-  @override
-  String get agyNotInstalled => '未安装';
-
-  @override
-  String agyUpdateAvailable(String version) {
-    return '有新版本 $version';
-  }
-
-  @override
-  String get agyInstall => '安装';
-
-  @override
-  String get agyUpdate => '更新';
-
-  @override
-  String agyInstalling(int percent) {
-    return '正在安装… $percent%';
-  }
-
-  @override
-  String get agyAccount => 'Google 账号';
-
-  @override
-  String get agyAccountDescription =>
-      '登录会打开浏览器。登录状态和终端里的 agy 共用：退出登录时终端那边也会退出。';
-
-  @override
-  String get agySignIn => '登录';
-
-  @override
-  String get agySignOut => '退出登录';
-
-  @override
-  String get agySigningIn => '等待浏览器完成登录…';
-
-  @override
-  String get agyCheckingAccount => '正在检查账号状态…';
-
-  @override
-  String agySignedIn(int count) {
-    return '已登录：$count 个模型';
-  }
-
-  @override
-  String agySignedInAs(String account, int count) {
-    return '已登录：$account · $count 个模型';
-  }
-
-  @override
-  String get agyNotSignedIn => '未登录';
-
-  @override
-  String get agyQuotaTitle => '套餐用量';
-
-  @override
-  String get agyQuotaHowWeCheck => '我们怎么查询的用量？';
-
-  @override
-  String get agyQuotaHowWeCheckDetail =>
-      'BaoCode 通过运行官方未修改的 Antigravity CLI 命令查询配额。该命令只执行 CLI 内置的本地 /usage 指令，不触发模型推理、不消耗 token；不会读取系统钥匙串或提取 OAuth 令牌，也不调用未公开的内部接口。查询结果会缓存在本地，仅在你点击刷新或打开上下文窗口面板时按需更新，不做后台轮询。';
-
-  @override
-  String get agyQuotaNotChecked => '尚未查询额度，点击刷新获取当前用量。';
-
-  @override
-  String get agyQuotaChecking => '正在获取额度…';
-
-  @override
-  String agyRemoteInstallTitle(String host) {
-    return '在 $host 上安装 Antigravity CLI';
-  }
-
-  @override
-  String agyRemoteInstallHint(String host) {
-    return '未在 $host 上检测到 Antigravity CLI（约 103 MB）。安装时会先尝试由服务器直连下载，无法直连时自动改为本机下载（同架构复用缓存）并分块上传。';
-  }
-
-  @override
-  String agyRemoteInstallingTitle(String host) {
-    return '正在 $host 上安装 Antigravity CLI';
-  }
-
-  @override
-  String agyRemoteInstallProbing(String host) {
-    return '正在探测 $host 直连下载…';
-  }
-
-  @override
-  String agyRemoteInstallDirect(String host) {
-    return '正在 $host 上直连下载…';
-  }
-
-  @override
-  String agyRemoteInstallDirectProgress(String host, int percent) {
-    return '正在 $host 上直连下载… $percent%';
-  }
-
-  @override
-  String agyRemoteInstallLocal(String host) {
-    return '$host 无法直连 Google，正在本机下载…';
-  }
-
-  @override
-  String agyRemoteInstallLocalProgress(String host, int percent) {
-    return '$host 无法直连 Google，正在本机下载… $percent%';
-  }
-
-  @override
-  String agyRemoteInstallUploading(String host, int percent) {
-    return '正在将 Antigravity CLI 传到 $host… $percent%';
-  }
-
-  @override
-  String agyRemoteSignInTitle(String host) {
-    return '在 $host 上登录 Antigravity';
-  }
-
-  @override
-  String agyRemoteSignInPrompt(String host) {
-    return '$host 上的 Antigravity CLI 尚未登录。在浏览器中完成 Google 授权后即可继续对话。';
-  }
-
-  @override
-  String get agyRemoteSignInPreparing => '正在准备 Google 登录链接…';
-
-  @override
-  String get agyRemoteSignInWaitingBrowser => '已在浏览器中打开 Google 登录页，等待授权完成…';
-
-  @override
-  String get agyRemoteSignInPasteHint =>
-      '已在浏览器中打开 Google 登录页。完成授权后，请将页面显示的授权码或完整回调链接粘贴到下方。';
-
-  @override
-  String get agyRemoteSignInStart => '去浏览器登录';
-
-  @override
-  String get agyRemoteOpenLink => '打开链接';
-
-  @override
-  String get agyRemoteCopyLink => '复制链接';
-
-  @override
-  String get agyRemoteLinkCopied => '已复制';
-
-  @override
-  String get agyRemoteCodePlaceholder => '粘贴授权码或回调链接';
-
-  @override
-  String get agyRemoteCodeSubmit => '完成登录';
-
-  @override
-  String agyRemoteErrorTitle(String host) {
-    return '$host 上的 Antigravity 暂不可用';
-  }
-
-  @override
-  String get agyRemoteRetry => '重试';
 
   @override
   String get modelsTest => '测试连接';
@@ -8335,31 +8164,6 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String remoteUploadingClaude(String host, int percent) {
     return '正在把 Claude Code 传到 $host… $percent%';
-  }
-
-  @override
-  String remoteStatusInstallingAgy(String kind, String host, int percent) {
-    return '$kind: $host（正在安装 Antigravity CLI $percent%）';
-  }
-
-  @override
-  String remoteStatusInstallingAgyUnsized(String kind, String host) {
-    return '$kind: $host（正在安装 Antigravity CLI...）';
-  }
-
-  @override
-  String remoteInstallingAgy(String host) {
-    return '正在 $host 上安装 Antigravity CLI…';
-  }
-
-  @override
-  String remoteInstallingAgyProgress(String host, int percent) {
-    return '正在 $host 上安装 Antigravity CLI… $percent%';
-  }
-
-  @override
-  String remoteUploadingAgy(String host, int percent) {
-    return '正在把 Antigravity CLI 传到 $host… $percent%';
   }
 
   @override
@@ -14594,4 +14398,468 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get remoteDialogShortcutHint => '↑↓ 切换 · ↵ 连接';
+
+  @override
+  String get modelPickerBuiltin => '内置';
+
+  @override
+  String get modelPickerManagePlugins => '管理插件…';
+
+  @override
+  String get modelPickerDefaultModel => '默认';
+
+  @override
+  String get modelPickerLoadingModels => '正在加载模型…';
+
+  @override
+  String get modelPickerConfigurePlugin => '配置插件…';
+
+  @override
+  String get pluginsInstallButton => '安装插件';
+
+  @override
+  String get pluginsUnsupported => '插件仅在桌面端应用中可用。';
+
+  @override
+  String get pluginsSectionInstalled => '已安装';
+
+  @override
+  String get pluginsSectionExtensions => 'Claude Code 扩展';
+
+  @override
+  String get pluginsSectionAvailable => '可安装';
+
+  @override
+  String get pluginsEmptyInstalled => '尚未安装插件。';
+
+  @override
+  String get pluginsEmptyDetailTitle => '选择一个插件';
+
+  @override
+  String get pluginsEmptyDetailHint =>
+      '从列表中选择一个插件进行查看或配置，或从 GitHub、npm 或本地文件夹安装。';
+
+  @override
+  String get pluginsCatalogLoading => '正在加载可安装插件…';
+
+  @override
+  String get pluginsCatalogEmpty => '暂无可安装的插件。';
+
+  @override
+  String get pluginsNoMatches => '没有匹配搜索条件的插件。';
+
+  @override
+  String get pluginsSourceOfficial => '官方';
+
+  @override
+  String get pluginsSourceGitHub => 'GitHub';
+
+  @override
+  String get pluginsSourceNpm => 'npm';
+
+  @override
+  String get pluginsSourceLocalLink => '本地链接';
+
+  @override
+  String get pluginsSourceLocal => '本地';
+
+  @override
+  String get pluginsCliReady => '就绪';
+
+  @override
+  String get pluginsCliNotFound => '未找到 CLI';
+
+  @override
+  String get pluginsCliSectionHeading => 'CLI 状态与设置';
+
+  @override
+  String get pluginsCliInstallLabel => '安装命令';
+
+  @override
+  String pluginsCliExecutable(String path) {
+    return '可执行文件：$path';
+  }
+
+  @override
+  String get pluginsCliOpenHomepage => '打开主页';
+
+  @override
+  String get pluginsCliLoginHintLabel => '登录提示';
+
+  @override
+  String get pluginsHealthReady => '正常';
+
+  @override
+  String get pluginsHealthStarting => '启动中';
+
+  @override
+  String get pluginsHealthIdle => '空闲';
+
+  @override
+  String get pluginsHealthFailed => '异常';
+
+  @override
+  String pluginsToggleSemantic(String name) {
+    return '启用 $name';
+  }
+
+  @override
+  String get pluginsConfigHeading => '配置';
+
+  @override
+  String get pluginsConfigSaved => '已保存';
+
+  @override
+  String pluginsConfigInvalidNumber(String field) {
+    return '$field 必须是有效的数字。';
+  }
+
+  @override
+  String get pluginsConfigSelectPlaceholder => '请选择…';
+
+  @override
+  String get pluginsSecretSavedPlaceholder => '已保存 — 留空则保持不变';
+
+  @override
+  String get pluginsSecretClearedHint => '保存后将清除';
+
+  @override
+  String get pluginsSecretClear => '清除';
+
+  @override
+  String get pluginsActionCheckStatus => '检查状态';
+
+  @override
+  String get pluginsActionCheckingStatus => '正在检查状态…';
+
+  @override
+  String get pluginsActionReload => '重载';
+
+  @override
+  String get pluginsActionReloading => '正在重载…';
+
+  @override
+  String get pluginsActionUpdate => '更新';
+
+  @override
+  String get pluginsActionUpdating => '正在更新…';
+
+  @override
+  String get pluginsActionLogs => '日志';
+
+  @override
+  String get pluginsActionUninstall => '卸载';
+
+  @override
+  String get pluginsActionUninstalling => '正在卸载…';
+
+  @override
+  String get pluginsCopied => '已复制';
+
+  @override
+  String get pluginsProtocolAcp => 'ACP';
+
+  @override
+  String get pluginsProtocolNative => '原生';
+
+  @override
+  String get pluginsCapabilitiesHeading => '能力';
+
+  @override
+  String get pluginsInstall => '安装';
+
+  @override
+  String get pluginsInstalling => '正在安装…';
+
+  @override
+  String get pluginsStageRuntime => '正在准备运行环境…';
+
+  @override
+  String get pluginsStageFetching => '正在下载插件…';
+
+  @override
+  String get pluginsStageExtracting => '正在解压文件…';
+
+  @override
+  String get pluginsStageDependencies => '正在安装依赖…';
+
+  @override
+  String get pluginsStageInstalling => '正在完成安装…';
+
+  @override
+  String get pluginsStageDone => '完成';
+
+  @override
+  String get pluginsRuntimeError => '无法准备插件运行环境。';
+
+  @override
+  String get pluginsErrorGeneric => '操作失败，请重试。';
+
+  @override
+  String get pluginsInstallDialogTitle => '安装插件';
+
+  @override
+  String get pluginsInstallSourceLabel => '插件来源';
+
+  @override
+  String get pluginsInstallSourcePlaceholder =>
+      'github:owner/repo、npm:pkg 或 /path/to/plugin';
+
+  @override
+  String get pluginsInstallSourceHint =>
+      '支持 GitHub URL（含 /tree/<ref>/<subdir>）、github:owner/repo[/subdir][#ref]、npm:package 以及本地文件夹。';
+
+  @override
+  String get pluginsInstallBrowseFolder => '选择文件夹…';
+
+  @override
+  String get pluginsConfigBrowseFile => '选择文件…';
+
+  @override
+  String pluginsInstallSourceSummary(String source) {
+    return '来源：$source';
+  }
+
+  @override
+  String get pluginsInstallLinkLocal => '链接本地文件夹（用于开发）';
+
+  @override
+  String get pluginsInstallUntrustedWarning =>
+      '此插件将以你当前的用户权限在你的计算机上运行。已禁用自动安装脚本。请仅安装来自可信来源的插件。';
+
+  @override
+  String get pluginsInstallTrustCheckbox => '我信任此来源';
+
+  @override
+  String get pluginsInstallTrustAndInstall => '信任并安装';
+
+  @override
+  String pluginsLogsTitle(String name) {
+    return '$name 日志';
+  }
+
+  @override
+  String get pluginsLogsEmpty => '该插件暂无日志记录。';
+
+  @override
+  String pluginsUninstallTitle(String name) {
+    return '卸载 $name？';
+  }
+
+  @override
+  String pluginsUninstallBody(String name) {
+    return '将移除 $name，若其进程正在运行则会先停止。';
+  }
+
+  @override
+  String pluginsUninstallLinkedBody(String name) {
+    return '将取消链接 $name，若其进程正在运行则会先停止。不会删除你磁盘上的源目录。';
+  }
+
+  @override
+  String get pluginsUninstallDeleteData => '同时删除插件数据与已保存的设置';
+
+  @override
+  String get pluginsClose => '关闭插件';
+
+  @override
+  String get pluginsCreateWithChat => '在对话中创建';
+
+  @override
+  String get pluginsCreatePrompt => '帮我开发并接入一个新的 BaoCode 插件，目标 Agent 是：';
+
+  @override
+  String get pluginsSearchPlaceholder => '搜索插件…';
+
+  @override
+  String get pluginsRemoteOnlyNote =>
+      '当前显示此远程主机上的 Claude Code 扩展。Agent 插件仅在本机管理。';
+
+  @override
+  String get pluginsEmptyWelcomeTitle => '用插件扩展 BaoCode';
+
+  @override
+  String get pluginsEmptyWelcomeBody =>
+      '从列表中选择一个插件进行查看或安装，也可以从 GitHub、npm 或本地文件夹安装，或在对话中创建你自己的插件。';
+
+  @override
+  String get pluginsSignIn => '登录';
+
+  @override
+  String get pluginsPromptConfirm => '确认';
+
+  @override
+  String get pluginsPromptShowSecret => '显示';
+
+  @override
+  String get pluginsPromptHideSecret => '隐藏';
+
+  @override
+  String get pluginsStatusHeading => '状态';
+
+  @override
+  String get pluginsStatusLoading => '正在加载状态…';
+
+  @override
+  String get pluginsStatusEmpty => '暂无状态信息。';
+
+  @override
+  String pluginsStatusUpdatedAt(String time) {
+    return '更新于 $time';
+  }
+
+  @override
+  String get pluginsQuotaEmpty => '暂无用量数据。';
+
+  @override
+  String pluginsQuotaRemaining(int percent) {
+    return '剩余 $percent%';
+  }
+
+  @override
+  String pluginsQuotaResets(String time) {
+    return '$time 重置';
+  }
+
+  @override
+  String get pluginsActionsHeading => '操作';
+
+  @override
+  String get pluginsActionRunning => '正在执行…';
+
+  @override
+  String pluginsActionConfirmTitle(String action) {
+    return '确认$action';
+  }
+
+  @override
+  String get pluginsActionCancelled => '操作已取消。';
+
+  @override
+  String get pluginsActionFailed => '操作失败。';
+
+  @override
+  String get pluginsBundledHeading => '内置资源';
+
+  @override
+  String get pluginsBundledSkills => '技能';
+
+  @override
+  String pluginsBundledMcpServers(int count) {
+    return '$count 个 MCP 服务器';
+  }
+
+  @override
+  String get pluginsConfigOtherGroup => '常规';
+
+  @override
+  String get pluginsRemoteSupported => '支持远程';
+
+  @override
+  String get pluginsCapSwarm => '多 Agent 协作';
+
+  @override
+  String get pluginsCapSubagents => '子 Agent';
+
+  @override
+  String get pluginsCapQuota => '配额';
+
+  @override
+  String get pluginsCapAuxiliary => '辅助提示';
+
+  @override
+  String get pluginsCapRemote => '远程主机';
+
+  @override
+  String get pluginsCapAuth => '身份验证';
+
+  @override
+  String get pluginsCapActions => '操作';
+
+  @override
+  String get pluginsCapStatusPanel => '状态面板';
+
+  @override
+  String get pluginsCapSkills => '内置技能';
+
+  @override
+  String get pluginsCapMcpServers => '内置 MCP 服务器';
+
+  @override
+  String get pluginsCapClaudeStream => '流式透传';
+
+  @override
+  String get pluginsCapModel => '模型';
+
+  @override
+  String get pluginsCapMode => '模式';
+
+  @override
+  String get pluginsCapPermission => '权限';
+
+  @override
+  String get pluginsCapEffort => '推理强度';
+
+  @override
+  String get pluginsCapContextSize => '上下文长度';
+
+  @override
+  String get pluginsCapFast => '快速模式';
+
+  @override
+  String get pluginsCapCommands => '斜杠命令';
+
+  @override
+  String get pluginsCapSuggestFiles => '文件引用';
+
+  @override
+  String get pluginsCapContext => '上下文用量';
+
+  @override
+  String get pluginsCapUsage => '用量';
+
+  @override
+  String get pluginsCapUsageLimit => '用量限额';
+
+  @override
+  String get pluginsCapBackgroundTasks => '后台任务';
+
+  @override
+  String get pluginsCapQueue => '消息队列';
+
+  @override
+  String get pluginsCapRevertChanges => '撤销更改';
+
+  @override
+  String get pluginsCapWatchEdits => '文件编辑';
+
+  @override
+  String get pluginsCapRewind => '回退';
+
+  @override
+  String get pluginsCapFork => '分支会话';
+
+  @override
+  String get pluginsCapRename => '重命名会话';
+
+  @override
+  String get pluginsCapImages => '图片';
+
+  @override
+  String get pluginsCapLoadHistory => '会话历史';
+
+  @override
+  String get pluginsCapMcp => 'MCP 服务器';
+
+  @override
+  String get pluginsCapConfirmModelSwitch => '切换模型提示';
+
+  @override
+  String get pluginsCapModelFallback => '模型回退';
+
+  @override
+  String get pluginsCapStartPlans => '计划模式';
+
+  @override
+  String get pluginsCapCatalog => '会话列表';
 }

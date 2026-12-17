@@ -145,6 +145,15 @@ class ClaudeSessions {
     return Isolate.run(() => _delete(id, config, temp));
   }
 
+  /// Plugin session ids recorded in [id]'s transcript markers, keyed by
+  /// plugin id (with legacy `antigravity-session` and `antigravity-acp`
+  /// normalized to `'antigravity'`).
+  Future<Map<String, Set<String>>> linkedPluginSessions(String id) async {
+    _checkId(id);
+    final config = await _config();
+    return Isolate.run(() => _linkedPluginSessions(id, config));
+  }
+
   /// The projects with sessions, the most recently talked in first.
   ///
   /// One listing at a time: asked again meanwhile (each remote project of a
@@ -603,6 +612,67 @@ void _delete(String id, String config, String temp) {
       // Gone meanwhile or held.
     }
   }
+}
+
+/// Scans `<config>/projects/*/<id>.jsonl` for plugin session markers without
+/// loading an entire transcript into memory at once.
+Future<Map<String, Set<String>>> _linkedPluginSessions(
+  String id,
+  String config,
+) async {
+  final linked = <String, Set<String>>{};
+  final projects = Directory('$config/projects');
+  if (!projects.existsSync()) return linked;
+  final List<Directory> dirs;
+  try {
+    dirs = projects.listSync().whereType<Directory>().toList();
+  } on FileSystemException {
+    return linked;
+  }
+  for (final project in dirs) {
+    final path = p.join(project.path, '$id.jsonl');
+    if (FileSystemEntity.typeSync(path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      continue;
+    }
+    try {
+      final lines = File(path)
+          .openRead()
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter());
+      await for (final line in lines) {
+        if (!line.contains('"antigravity-session"') &&
+            !line.contains('"kernel-session"')) {
+          continue;
+        }
+        try {
+          switch (jsonDecode(line)) {
+            case {
+                  'type': 'antigravity-session',
+                  'agySessionId': final String remoteId,
+                }
+                when remoteId.isNotEmpty:
+              (linked['antigravity'] ??= <String>{}).add(remoteId);
+            case {
+                  'type': 'kernel-session',
+                  'kernelId': final String kernelId,
+                  'remoteSessionId': final String remoteId,
+                }
+                when kernelId.isNotEmpty && remoteId.isNotEmpty:
+              final pluginId = kernelId == 'antigravity-acp'
+                  ? 'antigravity'
+                  : kernelId;
+              (linked[pluginId] ??= <String>{}).add(remoteId);
+          }
+        } on FormatException {
+          // Cut short: no id in it.
+        }
+      }
+    } on FileSystemException {
+      continue;
+    }
+  }
+  return linked;
 }
 
 // Mirrors magpie's internal/bridgesid: six checksum bytes, not a UUID prefix.

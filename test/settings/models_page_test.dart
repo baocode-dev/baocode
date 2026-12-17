@@ -1195,32 +1195,6 @@ void main() {
     expect(find.text('Add Upstream'), findsWidgets);
   });
 
-  testWidgets('an Antigravity upstream is deleted in the header, no advanced '
-      'or duplicate', (tester) async {
-    await providers.save(
-      const ModelProvider(
-        id: 'agy',
-        name: 'Antigravity',
-        protocol: ProviderProtocol.agy,
-      ),
-    );
-    await pump(tester);
-    await tester.tap(find.text('Antigravity'));
-    await tester.pumpAndSettle();
-    expect(find.text('Advanced'), findsNothing);
-    expect(find.text('Duplicate Upstream'), findsNothing);
-    expect(find.text('Delete Upstream'), findsOneWidget);
-    expect(
-      tester.getTopLeft(find.text('Delete Upstream')).dy,
-      lessThan(tester.getTopLeft(find.text('Connection')).dy),
-    );
-    await tester.tap(find.text('Delete Upstream'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete'));
-    await tester.pumpAndSettle();
-    expect(providers.providers, isEmpty);
-  });
-
   testWidgets('an upstream duplicated from the header: its models, settings '
       'and key, opened in its place (#177, #429)', (tester) async {
     await providers.save(

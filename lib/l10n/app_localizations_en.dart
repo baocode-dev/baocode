@@ -6654,6 +6654,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get menuMore => 'More…';
 
   @override
+  String get sidebarPlugins => 'Plugins';
+
+  @override
   String get sidebarSearch => 'Search';
 
   @override
@@ -7405,183 +7408,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String modelsApiKeyError(String error) {
     return 'The key could not be kept: $error';
   }
-
-  @override
-  String get agyCli => 'Antigravity ACP';
-
-  @override
-  String get agyProtocolDescription =>
-      'BaoCode drives the Antigravity CLI on this machine over ACP, the Agent Client Protocol: not through the local proxy.';
-
-  @override
-  String get agyCliDescription =>
-      'Google\'s own Antigravity CLI, which BaoCode installs and keeps up to date. BaoCode talks to it only over its official ACP, entirely within Google\'s ACP policy: no risk of an account ban.';
-
-  @override
-  String agyVersion(String version) {
-    return 'Version $version';
-  }
-
-  @override
-  String get agyNotInstalled => 'Not installed';
-
-  @override
-  String agyUpdateAvailable(String version) {
-    return 'Version $version is out';
-  }
-
-  @override
-  String get agyInstall => 'Install';
-
-  @override
-  String get agyUpdate => 'Update';
-
-  @override
-  String agyInstalling(int percent) {
-    return 'Installing… $percent%';
-  }
-
-  @override
-  String get agyAccount => 'Google Account';
-
-  @override
-  String get agyAccountDescription =>
-      'Signing in opens the browser. The sign-in is the terminal\'s agy\'s too: signing out signs it out as well.';
-
-  @override
-  String get agySignIn => 'Sign In';
-
-  @override
-  String get agySignOut => 'Sign Out';
-
-  @override
-  String get agySigningIn => 'Waiting for the browser…';
-
-  @override
-  String get agyCheckingAccount => 'Checking account…';
-
-  @override
-  String agySignedIn(int count) {
-    return 'Signed in: $count models';
-  }
-
-  @override
-  String agySignedInAs(String account, int count) {
-    return 'Signed in as $account · $count models';
-  }
-
-  @override
-  String get agyNotSignedIn => 'Not signed in';
-
-  @override
-  String get agyQuotaTitle => 'Plan usage';
-
-  @override
-  String get agyQuotaHowWeCheck => 'How do we check usage?';
-
-  @override
-  String get agyQuotaHowWeCheckDetail =>
-      'BaoCode runs the official unmodified Antigravity CLI command to fetch your quota. It executes the CLI\'s built-in local /usage command with zero model calls or token cost, never reads your keychain or extracts OAuth tokens, and never calls undocumented internal APIs. Results are cached locally and refreshed only on demand when you click Refresh or open the context panel—no background polling.';
-
-  @override
-  String get agyQuotaNotChecked =>
-      'Quota has not been checked yet. Click Refresh to fetch.';
-
-  @override
-  String get agyQuotaChecking => 'Checking quota…';
-
-  @override
-  String agyRemoteInstallTitle(String host) {
-    return 'Install Antigravity CLI on $host';
-  }
-
-  @override
-  String agyRemoteInstallHint(String host) {
-    return 'Antigravity CLI was not found on $host (~103 MB). It tries a direct download on the host first, and falls back to downloading here (cached per platform) and uploading if unreachable.';
-  }
-
-  @override
-  String agyRemoteInstallingTitle(String host) {
-    return 'Installing Antigravity CLI on $host';
-  }
-
-  @override
-  String agyRemoteInstallProbing(String host) {
-    return 'Checking direct connection from $host…';
-  }
-
-  @override
-  String agyRemoteInstallDirect(String host) {
-    return 'Downloading directly on $host…';
-  }
-
-  @override
-  String agyRemoteInstallDirectProgress(String host, int percent) {
-    return 'Downloading directly on $host… $percent%';
-  }
-
-  @override
-  String agyRemoteInstallLocal(String host) {
-    return '$host could not reach Google directly. Downloading on this machine…';
-  }
-
-  @override
-  String agyRemoteInstallLocalProgress(String host, int percent) {
-    return '$host could not reach Google directly. Downloading on this machine… $percent%';
-  }
-
-  @override
-  String agyRemoteInstallUploading(String host, int percent) {
-    return 'Transferring Antigravity CLI to $host… $percent%';
-  }
-
-  @override
-  String agyRemoteSignInTitle(String host) {
-    return 'Sign in to Antigravity on $host';
-  }
-
-  @override
-  String agyRemoteSignInPrompt(String host) {
-    return 'Antigravity CLI on $host is not signed in yet. Open Google sign-in in your browser to continue.';
-  }
-
-  @override
-  String get agyRemoteSignInPreparing => 'Preparing Google sign-in link…';
-
-  @override
-  String get agyRemoteSignInWaitingBrowser =>
-      'Google sign-in has been opened in your browser. Waiting for authorization to finish…';
-
-  @override
-  String get agyRemoteSignInPasteHint =>
-      'Google sign-in has been opened in your browser. Complete authorization, then paste the authorization code or full callback URL below.';
-
-  @override
-  String get agyRemoteSignInStart => 'Sign In in Browser';
-
-  @override
-  String get agyRemoteOpenLink => 'Open Link';
-
-  @override
-  String get agyRemoteCopyLink => 'Copy Link';
-
-  @override
-  String get agyRemoteLinkCopied => 'Copied';
-
-  @override
-  String get agyRemoteCodePlaceholder =>
-      'Paste authorization code or callback URL';
-
-  @override
-  String get agyRemoteCodeSubmit => 'Finish Sign In';
-
-  @override
-  String agyRemoteErrorTitle(String host) {
-    return 'Antigravity on $host is unavailable';
-  }
-
-  @override
-  String get agyRemoteRetry => 'Retry';
 
   @override
   String get modelsTest => 'Test Connection';
@@ -8821,31 +8647,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String remoteUploadingClaude(String host, int percent) {
     return 'Sending Claude Code to $host… $percent%';
-  }
-
-  @override
-  String remoteStatusInstallingAgy(String kind, String host, int percent) {
-    return '$kind: $host (installing Antigravity CLI $percent%)';
-  }
-
-  @override
-  String remoteStatusInstallingAgyUnsized(String kind, String host) {
-    return '$kind: $host (installing Antigravity CLI...)';
-  }
-
-  @override
-  String remoteInstallingAgy(String host) {
-    return 'Installing Antigravity CLI on $host…';
-  }
-
-  @override
-  String remoteInstallingAgyProgress(String host, int percent) {
-    return 'Installing Antigravity CLI on $host… $percent%';
-  }
-
-  @override
-  String remoteUploadingAgy(String host, int percent) {
-    return 'Sending Antigravity CLI to $host… $percent%';
   }
 
   @override
@@ -15447,4 +15248,478 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get remoteDialogShortcutHint => '↑↓ Switch · ↵ Connect';
+
+  @override
+  String get modelPickerBuiltin => 'Built-in';
+
+  @override
+  String get modelPickerManagePlugins => 'Manage Plugins…';
+
+  @override
+  String get modelPickerDefaultModel => 'Default';
+
+  @override
+  String get modelPickerLoadingModels => 'Loading models…';
+
+  @override
+  String get modelPickerConfigurePlugin => 'Configure plugin…';
+
+  @override
+  String get pluginsInstallButton => 'Install plugin';
+
+  @override
+  String get pluginsUnsupported =>
+      'Plugins are only available on the desktop app.';
+
+  @override
+  String get pluginsSectionInstalled => 'Installed';
+
+  @override
+  String get pluginsSectionExtensions => 'Claude Code Extensions';
+
+  @override
+  String get pluginsSectionAvailable => 'Available';
+
+  @override
+  String get pluginsEmptyInstalled => 'No plugins installed yet.';
+
+  @override
+  String get pluginsEmptyDetailTitle => 'Select a plugin';
+
+  @override
+  String get pluginsEmptyDetailHint =>
+      'Pick a plugin from the list to inspect or configure it, or install one from GitHub, npm, or a local folder.';
+
+  @override
+  String get pluginsCatalogLoading => 'Loading available plugins…';
+
+  @override
+  String get pluginsCatalogEmpty => 'No plugins available right now.';
+
+  @override
+  String get pluginsNoMatches => 'No plugins match your search.';
+
+  @override
+  String get pluginsSourceOfficial => 'Official';
+
+  @override
+  String get pluginsSourceGitHub => 'GitHub';
+
+  @override
+  String get pluginsSourceNpm => 'npm';
+
+  @override
+  String get pluginsSourceLocalLink => 'Local link';
+
+  @override
+  String get pluginsSourceLocal => 'Local';
+
+  @override
+  String get pluginsCliReady => 'Ready';
+
+  @override
+  String get pluginsCliNotFound => 'CLI not found';
+
+  @override
+  String get pluginsCliSectionHeading => 'CLI Status & Setup';
+
+  @override
+  String get pluginsCliInstallLabel => 'Install command';
+
+  @override
+  String pluginsCliExecutable(String path) {
+    return 'Executable: $path';
+  }
+
+  @override
+  String get pluginsCliOpenHomepage => 'Open homepage';
+
+  @override
+  String get pluginsCliLoginHintLabel => 'Sign in';
+
+  @override
+  String get pluginsHealthReady => 'Healthy';
+
+  @override
+  String get pluginsHealthStarting => 'Starting';
+
+  @override
+  String get pluginsHealthIdle => 'Idle';
+
+  @override
+  String get pluginsHealthFailed => 'Error';
+
+  @override
+  String pluginsToggleSemantic(String name) {
+    return 'Enable $name';
+  }
+
+  @override
+  String get pluginsConfigHeading => 'Configuration';
+
+  @override
+  String get pluginsConfigSaved => 'Saved';
+
+  @override
+  String pluginsConfigInvalidNumber(String field) {
+    return '$field must be a valid number.';
+  }
+
+  @override
+  String get pluginsConfigSelectPlaceholder => 'Select…';
+
+  @override
+  String get pluginsSecretSavedPlaceholder => 'Saved — leave blank to keep';
+
+  @override
+  String get pluginsSecretClearedHint => 'Will be removed on save';
+
+  @override
+  String get pluginsSecretClear => 'Clear';
+
+  @override
+  String get pluginsActionCheckStatus => 'Check status';
+
+  @override
+  String get pluginsActionCheckingStatus => 'Checking status…';
+
+  @override
+  String get pluginsActionReload => 'Reload';
+
+  @override
+  String get pluginsActionReloading => 'Reloading…';
+
+  @override
+  String get pluginsActionUpdate => 'Update';
+
+  @override
+  String get pluginsActionUpdating => 'Updating…';
+
+  @override
+  String get pluginsActionLogs => 'Logs';
+
+  @override
+  String get pluginsActionUninstall => 'Uninstall';
+
+  @override
+  String get pluginsActionUninstalling => 'Uninstalling…';
+
+  @override
+  String get pluginsCopied => 'Copied';
+
+  @override
+  String get pluginsProtocolAcp => 'ACP';
+
+  @override
+  String get pluginsProtocolNative => 'Native';
+
+  @override
+  String get pluginsCapabilitiesHeading => 'Capabilities';
+
+  @override
+  String get pluginsInstall => 'Install';
+
+  @override
+  String get pluginsInstalling => 'Installing…';
+
+  @override
+  String get pluginsStageRuntime => 'Preparing runtime…';
+
+  @override
+  String get pluginsStageFetching => 'Downloading plugin…';
+
+  @override
+  String get pluginsStageExtracting => 'Extracting files…';
+
+  @override
+  String get pluginsStageDependencies => 'Installing dependencies…';
+
+  @override
+  String get pluginsStageInstalling => 'Finalizing installation…';
+
+  @override
+  String get pluginsStageDone => 'Done';
+
+  @override
+  String get pluginsRuntimeError => 'Plugin runtime could not be prepared.';
+
+  @override
+  String get pluginsErrorGeneric => 'Something went wrong. Please try again.';
+
+  @override
+  String get pluginsInstallDialogTitle => 'Install Plugin';
+
+  @override
+  String get pluginsInstallSourceLabel => 'Plugin source';
+
+  @override
+  String get pluginsInstallSourcePlaceholder =>
+      'github:owner/repo, npm:pkg, or /path/to/plugin';
+
+  @override
+  String get pluginsInstallSourceHint =>
+      'Supports GitHub URLs (including /tree/<ref>/<subdir>), github:owner/repo[/subdir][#ref], npm:package, and local folders.';
+
+  @override
+  String get pluginsInstallBrowseFolder => 'Choose folder…';
+
+  @override
+  String get pluginsConfigBrowseFile => 'Choose file…';
+
+  @override
+  String pluginsInstallSourceSummary(String source) {
+    return 'Source: $source';
+  }
+
+  @override
+  String get pluginsInstallLinkLocal => 'Link local folder (for development)';
+
+  @override
+  String get pluginsInstallUntrustedWarning =>
+      'This plugin will run on your computer with your current user permissions. Automatic install scripts are disabled. Only install plugins from sources you trust.';
+
+  @override
+  String get pluginsInstallTrustCheckbox => 'I trust this source';
+
+  @override
+  String get pluginsInstallTrustAndInstall => 'Trust & Install';
+
+  @override
+  String pluginsLogsTitle(String name) {
+    return '$name Logs';
+  }
+
+  @override
+  String get pluginsLogsEmpty =>
+      'No logs have been recorded for this plugin yet.';
+
+  @override
+  String pluginsUninstallTitle(String name) {
+    return 'Uninstall $name?';
+  }
+
+  @override
+  String pluginsUninstallBody(String name) {
+    return 'Removes $name and stops its running process if active.';
+  }
+
+  @override
+  String pluginsUninstallLinkedBody(String name) {
+    return 'Unlinks $name and stops its running process if active. Your source folder on disk will not be deleted.';
+  }
+
+  @override
+  String get pluginsUninstallDeleteData =>
+      'Also remove plugin data and saved settings';
+
+  @override
+  String get pluginsClose => 'Close Plugins';
+
+  @override
+  String get pluginsCreateWithChat => 'Build with Chat';
+
+  @override
+  String get pluginsCreatePrompt =>
+      'Help me build and connect a new BaoCode plugin for ';
+
+  @override
+  String get pluginsSearchPlaceholder => 'Search plugins…';
+
+  @override
+  String get pluginsRemoteOnlyNote =>
+      'Showing Claude Code extensions on this remote host. Agent plugins are managed on this computer.';
+
+  @override
+  String get pluginsEmptyWelcomeTitle => 'Extend BaoCode with plugins';
+
+  @override
+  String get pluginsEmptyWelcomeBody =>
+      'Pick a plugin from the list to inspect or install it, add one from GitHub, npm, or a local folder, or build your own in chat.';
+
+  @override
+  String get pluginsSignIn => 'Sign in';
+
+  @override
+  String get pluginsPromptConfirm => 'Confirm';
+
+  @override
+  String get pluginsPromptShowSecret => 'Show';
+
+  @override
+  String get pluginsPromptHideSecret => 'Hide';
+
+  @override
+  String get pluginsStatusHeading => 'Status';
+
+  @override
+  String get pluginsStatusLoading => 'Loading status…';
+
+  @override
+  String get pluginsStatusEmpty => 'No status reported yet.';
+
+  @override
+  String pluginsStatusUpdatedAt(String time) {
+    return 'Updated $time';
+  }
+
+  @override
+  String get pluginsQuotaEmpty => 'No usage data yet.';
+
+  @override
+  String pluginsQuotaRemaining(int percent) {
+    return '$percent% left';
+  }
+
+  @override
+  String pluginsQuotaResets(String time) {
+    return 'Resets $time';
+  }
+
+  @override
+  String get pluginsActionsHeading => 'Actions';
+
+  @override
+  String get pluginsActionRunning => 'Running…';
+
+  @override
+  String pluginsActionConfirmTitle(String action) {
+    return 'Confirm $action';
+  }
+
+  @override
+  String get pluginsActionCancelled => 'Action cancelled.';
+
+  @override
+  String get pluginsActionFailed => 'Action failed.';
+
+  @override
+  String get pluginsBundledHeading => 'Included';
+
+  @override
+  String get pluginsBundledSkills => 'Skills';
+
+  @override
+  String pluginsBundledMcpServers(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count MCP servers',
+      one: '1 MCP server',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get pluginsConfigOtherGroup => 'General';
+
+  @override
+  String get pluginsRemoteSupported => 'Remote';
+
+  @override
+  String get pluginsCapSwarm => 'Multi-agent swarm';
+
+  @override
+  String get pluginsCapSubagents => 'Subagents';
+
+  @override
+  String get pluginsCapQuota => 'Quota';
+
+  @override
+  String get pluginsCapAuxiliary => 'Auxiliary prompts';
+
+  @override
+  String get pluginsCapRemote => 'Remote hosts';
+
+  @override
+  String get pluginsCapAuth => 'Authentication';
+
+  @override
+  String get pluginsCapActions => 'Actions';
+
+  @override
+  String get pluginsCapStatusPanel => 'Status panel';
+
+  @override
+  String get pluginsCapSkills => 'Included skills';
+
+  @override
+  String get pluginsCapMcpServers => 'Included MCP servers';
+
+  @override
+  String get pluginsCapClaudeStream => 'Stream passthrough';
+
+  @override
+  String get pluginsCapModel => 'Models';
+
+  @override
+  String get pluginsCapMode => 'Modes';
+
+  @override
+  String get pluginsCapPermission => 'Permissions';
+
+  @override
+  String get pluginsCapEffort => 'Reasoning effort';
+
+  @override
+  String get pluginsCapContextSize => 'Context size';
+
+  @override
+  String get pluginsCapFast => 'Fast mode';
+
+  @override
+  String get pluginsCapCommands => 'Slash commands';
+
+  @override
+  String get pluginsCapSuggestFiles => 'File mentions';
+
+  @override
+  String get pluginsCapContext => 'Context usage';
+
+  @override
+  String get pluginsCapUsage => 'Usage';
+
+  @override
+  String get pluginsCapUsageLimit => 'Usage limits';
+
+  @override
+  String get pluginsCapBackgroundTasks => 'Background tasks';
+
+  @override
+  String get pluginsCapQueue => 'Message queue';
+
+  @override
+  String get pluginsCapRevertChanges => 'Revert changes';
+
+  @override
+  String get pluginsCapWatchEdits => 'File edits';
+
+  @override
+  String get pluginsCapRewind => 'Rewind';
+
+  @override
+  String get pluginsCapFork => 'Fork session';
+
+  @override
+  String get pluginsCapRename => 'Rename session';
+
+  @override
+  String get pluginsCapImages => 'Images';
+
+  @override
+  String get pluginsCapLoadHistory => 'Session history';
+
+  @override
+  String get pluginsCapMcp => 'MCP servers';
+
+  @override
+  String get pluginsCapConfirmModelSwitch => 'Model switch prompt';
+
+  @override
+  String get pluginsCapModelFallback => 'Model fallback';
+
+  @override
+  String get pluginsCapStartPlans => 'Plan mode';
+
+  @override
+  String get pluginsCapCatalog => 'Sessions';
 }

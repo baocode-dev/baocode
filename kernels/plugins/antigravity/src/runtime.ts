@@ -1,0 +1,2115 @@
+import { existsSync, statSync } from "node:fs";
+import { mkdir, readFile, unlink } from "node:fs/promises";
+import path from "node:path";
+import {
+  ACP_CLOSED_CODE,
+  ACP_INTERNAL_ERROR,
+  ACP_METHOD_NOT_FOUND,
+  ACP_TIMEOUT_CODE,
+  AcpError,
+} from "@baocode/kernel-acp";
+import type {
+  DownloadAssetOptions,
+  KernelHostContext,
+  LocalizedText,
+  PluginQuotaSnapshot,
+  PluginStatusPanel,
+  PromptInputOptions,
+} from "@baocode/kernel-sdk";
+import {
+  AgyAccountCache,
+  type AgyModel,
+  type AgyModelsCache,
+  AgyOnboardingLogWatcher,
+  type AgyQuota,
+  AgyQuotaCache,
+  AgySignInBrowserShim,
+  isAgyQuotaEmpty,
+  isAgyWebSocketOnboardingRegression,
+  killProcessBestEffort,
+  runAgyModels,
+  runAgyQuota,
+  runHeadlessRemoteSignIn,
+} from "./cli.ts";
+import {
+  type AgyCredentialSyncResult,
+  type LocalAgyCredential,
+  UNCHANGED_CREDENTIAL_SYNC,
+  applyRemoteLocalCredentials,
+  buildProcessEnvironment,
+  clearSignedOut,
+  exportLocalCredentials,
+  markSignedOut,
+  probeLocalAgyCredential,
+  readTargetTokenMeta,
+  syncUserFileTokens,
+} from "./credentials.ts";
+import {
+  AGY_HELLO,
+  type AgyBuild,
+  AgyRelease,
+  AgyUnavailable,
+  DEFAULT_DOWNLOADS_PREFIX,
+  DEFAULT_RELEASE_FEED,
+  DEFAULT_REMOTE_PROBE_TIMEOUT_MS,
+  ManagedAgy,
+  adoptLegacyAgyRoot,
+  appHome,
+  expandLeadingTilde,
+  isAllowedDownloadUrl,
+  isLinuxPlatform,
+  isRunnableFile,
+  isTarGzPath,
+  isWindowsPlatform,
+  isZipPath,
+  parseReleaseManifest,
+  resolveGuiDataDir,
+  resolveProxyUrl,
+  resolveSharedAgyRoot,
+  runVersionCommand,
+  targetOf,
+  toRecordEnv,
+  verifySha512,
+} from "./release.ts";
+import {
+  type AgyStatusState,
+  buildAgyQuotaSnapshot,
+  buildAgyStatusPanel,
+  toModelListResult,
+} from "./status.ts";
+
+// Re-export core types & helpers for sibling modules (`transport.ts`, `index.ts`).
+export {
+  AGY_EFFORTS,
+  AGY_HELLO,
+  AgyUnavailable,
+  isAgySignInRequired,
+} from "./release.ts";
+export {
+  type AgyCredentialSyncResult,
+  exportLocalCredentials,
+  extractJwtEmail,
+  maskEmail,
+} from "./credentials.ts";
+export type { AgyModel, AgyQuota } from "./cli.ts";
+export type { AgyBuild } from "./release.ts";
+
+// --- Detachable ACP Process Transport & Connection ---------------------------
+
+export interface AcpExit {
+  code: number;
+  stderr: string;
+}
+
+export type AcpRequestHandler = (
+  method: string,
+  params: Record<string, unknown>,
+) => Promise<unknown> | unknown;
+
+export type AcpNotificationHandler = (
+  method: string,
+  params: Record<string, unknown>,
+) => void;
+
+export interface AgyAcpConnectionHandlers {
+  onRequest?: AcpRequestHandler;
+  onNotification?: AcpNotificationHandler;
+  defaultTimeoutMs?: number;
+}
+
+/**
+ * Broadcast NDJSON stdio transport wrapping one `antigravity acp` subprocess.
+ * Matches Dart's `AcpProcessTransport` so {@link AgyRuntimeManager.warm} can
+ * initialize a spare process, detach its temporary {@link AgyAcpConnection},
+ * and hand the live transport to the next {@link AgyRuntimeManager.start} call.
+ */
+export class AgyProcessTransport {
+  private readonly proc: ReturnType<typeof Bun.spawn>;
+  private readonly stdin: {
+    write(data: string | Uint8Array): number | Promise<number>;
+    flush?(): void | Promise<void>;
+    end?(): void | Promise<void>;
+  };
+  private readonly messageListeners = new Set<
+    (message: Record<string, unknown>) => void
+  >();
+  private readonly doneListeners = new Set<() => void>();
+  private readonly stderrRing: string[] = [];
+  private exitCode: number | null = null;
+  private stdoutClosed = false;
+  private closing = false;
+  private finished = false;
+  private closePromise: Promise<void> | null = null;
+  private resolveExited!: (exit: AcpExit) => void;
+
+  readonly exited: Promise<AcpExit>;
+  lastUsed: number = Date.now();
+  idle = false;
+
+  constructor(
+    proc: ReturnType<typeof Bun.spawn>,
+    opts?: { onExit?: (code: number) => void },
+  ) {
+    this.proc = proc;
+    if (!proc.stdin || typeof proc.stdin === "number") {
+      throw new Error("Failed to open piped stdin for Antigravity process");
+    }
+    this.stdin = proc.stdin;
+    this.exited = new Promise<AcpExit>((resolve) => {
+      this.resolveExited = resolve;
+    });
+
+    if (proc.stdout && typeof proc.stdout !== "number") {
+      void this.readStdout(proc.stdout);
+    } else {
+      this.stdoutClosed = true;
+    }
+    if (proc.stderr && typeof proc.stderr !== "number") {
+      void this.readStderr(proc.stderr);
+    }
+    void proc.exited.then((code) => {
+      this.exitCode = code;
+      try {
+        opts?.onExit?.(code);
+      } catch {
+        // Ignore callback errors on exit.
+      }
+      this.tryFinish();
+    });
+  }
+
+  get pid(): number {
+    return this.proc.pid;
+  }
+
+  get ended(): boolean {
+    return this.exitCode !== null || this.closing;
+  }
+
+  get closed(): boolean {
+    return this.ended;
+  }
+
+  getStderrLines(): string[] {
+    return [...this.stderrRing];
+  }
+
+  getStderr(): string {
+    return this.stderrRing.join("\n").trim();
+  }
+
+  stderrTail(maxLines = 40): string {
+    if (maxLines <= 0) return "";
+    return this.stderrRing.slice(-maxLines).join("\n").trim();
+  }
+
+  touch(): void {
+    this.lastUsed = Date.now();
+  }
+
+  onMessage(cb: (message: Record<string, unknown>) => void): () => void {
+    if (this.finished) return () => {};
+    this.messageListeners.add(cb);
+    return () => {
+      this.messageListeners.delete(cb);
+    };
+  }
+
+  onDone(cb: () => void): () => void {
+    if (this.finished) {
+      cb();
+      return () => {};
+    }
+    this.doneListeners.add(cb);
+    return () => {
+      this.doneListeners.delete(cb);
+    };
+  }
+
+  write(message: Record<string, unknown>): void {
+    if (this.exitCode !== null) return;
+    try {
+      this.stdin.write(`${JSON.stringify(message)}\n`);
+      this.stdin.flush?.();
+    } catch {
+      // Closed under us; exit follows.
+    }
+  }
+
+  connect(handlers?: AgyAcpConnectionHandlers): AgyAcpConnection {
+    return new AgyAcpConnection(this, handlers);
+  }
+
+  close(graceMs = 1_500): Promise<void> {
+    if (this.closePromise) return this.closePromise;
+    this.closing = true;
+    this.closePromise = (async () => {
+      try {
+        await this.stdin.end?.();
+      } catch {
+        // Ignore already closed stdin.
+      }
+      if (this.exitCode !== null) return;
+      killProcessBestEffort(this.proc);
+      const wait = (ms: number): Promise<boolean> =>
+        new Promise((resolve) => {
+          if (this.exitCode !== null) {
+            resolve(true);
+            return;
+          }
+          const timer = setTimeout(() => resolve(false), ms);
+          timer.unref?.();
+          void this.proc.exited.then(() => {
+            clearTimeout(timer);
+            resolve(true);
+          });
+        });
+      const exited = await wait(graceMs);
+      if (!exited && this.exitCode === null) {
+        try {
+          this.proc.kill("SIGKILL");
+        } catch {
+          // Ignore.
+        }
+        await wait(500);
+      }
+    })();
+    return this.closePromise;
+  }
+
+  private pushStderr(line: string): void {
+    const clean = line.endsWith("\r") ? line.slice(0, -1) : line;
+    if (!clean) return;
+    this.stderrRing.push(clean);
+    if (this.stderrRing.length > 30) {
+      this.stderrRing.shift();
+    }
+  }
+
+  private handleLine(rawLine: string): void {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    if (trimmed.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const msg = parsed as Record<string, unknown>;
+          for (const listener of [...this.messageListeners]) {
+            try {
+              listener(msg);
+            } catch {
+              // Keep transport alive on handler failure.
+            }
+          }
+          return;
+        }
+      } catch {
+        // Non-JSON line recorded below.
+      }
+    }
+    this.pushStderr(line);
+  }
+
+  private async readStdout(stream: ReadableStream<Uint8Array>): Promise<void> {
+    const reader = stream.getReader();
+    const decoder = new TextDecoder("utf-8", { fatal: false });
+    let buffer = "";
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let idx = buffer.indexOf("\n");
+        while (idx !== -1) {
+          this.handleLine(buffer.slice(0, idx));
+          buffer = buffer.slice(idx + 1);
+          idx = buffer.indexOf("\n");
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.length > 0) this.handleLine(buffer);
+    } catch {
+      // Stream cancelled on kill.
+    } finally {
+      reader.releaseLock();
+      this.stdoutClosed = true;
+      this.tryFinish();
+    }
+  }
+
+  private async readStderr(stream: ReadableStream<Uint8Array>): Promise<void> {
+    const reader = stream.getReader();
+    const decoder = new TextDecoder("utf-8", { fatal: false });
+    let buffer = "";
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let idx = buffer.indexOf("\n");
+        while (idx !== -1) {
+          this.pushStderr(buffer.slice(0, idx));
+          buffer = buffer.slice(idx + 1);
+          idx = buffer.indexOf("\n");
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.length > 0) this.pushStderr(buffer);
+    } catch {
+      // Ignore.
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  private tryFinish(): void {
+    if (this.finished || this.exitCode === null || !this.stdoutClosed) return;
+    this.finished = true;
+    const exit: AcpExit = {
+      code: this.exitCode,
+      stderr: this.stderrRing.join("\n"),
+    };
+    this.resolveExited(exit);
+    for (const listener of [...this.doneListeners]) {
+      try {
+        listener();
+      } catch {
+        // Ignore.
+      }
+    }
+    this.doneListeners.clear();
+    this.messageListeners.clear();
+  }
+}
+
+interface PendingRpc {
+  resolve: (value: Record<string, unknown>) => void;
+  reject: (err: unknown) => void;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * JSON-RPC 2.0 ACP connection attached to an {@link AgyProcessTransport}.
+ * Supports {@link detach} so a warmed process can be handed off cleanly.
+ */
+export class AgyAcpConnection {
+  readonly transport: AgyProcessTransport;
+  private onRequestHandler?: AcpRequestHandler;
+  private onNotificationHandler?: AcpNotificationHandler;
+  private readonly rawNotificationListeners = new Set<AcpNotificationHandler>();
+  private readonly defaultTimeoutMs: number;
+  private readonly pending = new Map<number, PendingRpc>();
+  private readonly unsubMessage: () => void;
+  private readonly unsubDone: () => void;
+  private nextId = 0;
+  private _done = false;
+
+  constructor(
+    transport: AgyProcessTransport,
+    handlers?: AgyAcpConnectionHandlers,
+  ) {
+    this.transport = transport;
+    this.onRequestHandler = handlers?.onRequest;
+    this.onNotificationHandler = handlers?.onNotification;
+    this.defaultTimeoutMs = handlers?.defaultTimeoutMs ?? 0;
+    this.unsubMessage = transport.onMessage((msg) => this.receive(msg));
+    this.unsubDone = transport.onDone(() => this.handleClosed());
+  }
+
+  get done(): boolean {
+    return this._done;
+  }
+
+  get closed(): boolean {
+    return this._done;
+  }
+
+  get isClosed(): boolean {
+    return this._done;
+  }
+
+  get exited(): Promise<AcpExit> {
+    return this.transport.exited;
+  }
+
+  getStderr(): string {
+    return this.transport.getStderr();
+  }
+
+  stderrTail(maxLines = 40): string {
+    return this.transport.stderrTail(maxLines);
+  }
+
+  setHandlers(handlers: {
+    onRequest?: AcpRequestHandler;
+    onNotification?: AcpNotificationHandler;
+  }): void {
+    if ("onRequest" in handlers) this.onRequestHandler = handlers.onRequest;
+    if ("onNotification" in handlers) {
+      this.onNotificationHandler = handlers.onNotification;
+    }
+  }
+
+  onRawNotification(cb: AcpNotificationHandler): () => void {
+    this.rawNotificationListeners.add(cb);
+    return () => {
+      this.rawNotificationListeners.delete(cb);
+    };
+  }
+
+  request<T extends Record<string, unknown> = Record<string, unknown>>(
+    method: string,
+    params: Record<string, unknown> = {},
+    opts?: { timeoutMs?: number },
+  ): Promise<T> {
+    if (this._done) {
+      return Promise.reject(new AcpError(ACP_CLOSED_CODE, "Agent stopped"));
+    }
+    this.transport.touch();
+    const id = ++this.nextId;
+    const timeoutMs =
+      opts?.timeoutMs !== undefined ? opts.timeoutMs : this.defaultTimeoutMs;
+    return new Promise<T>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          this.pending.delete(id);
+          reject(
+            new AcpError(
+              ACP_TIMEOUT_CODE,
+              `ACP request "${method}" timed out after ${timeoutMs}ms`,
+            ),
+          );
+        }, timeoutMs);
+        timer.unref?.();
+      }
+      this.pending.set(id, {
+        resolve: resolve as (value: Record<string, unknown>) => void,
+        reject,
+        timer,
+      });
+      this.transport.write({ jsonrpc: "2.0", id, method, params });
+    });
+  }
+
+  notify(method: string, params: Record<string, unknown> = {}): void {
+    if (this._done) return;
+    this.transport.touch();
+    this.transport.write({ jsonrpc: "2.0", method, params });
+  }
+
+  /** Detaches from `transport` without closing the underlying subprocess. */
+  detach(): void {
+    if (this._done) return;
+    this._done = true;
+    this.unsubMessage();
+    this.unsubDone();
+    this.rawNotificationListeners.clear();
+    const err = new AcpError(ACP_CLOSED_CODE, "Connection detached");
+    for (const entry of this.pending.values()) {
+      if (entry.timer !== undefined) clearTimeout(entry.timer);
+      entry.reject(err);
+    }
+    this.pending.clear();
+  }
+
+  close(graceMs?: number): Promise<void> {
+    this.handleClosed();
+    return this.transport.close(graceMs);
+  }
+
+  private receive(message: Record<string, unknown>): void {
+    const method = message.method;
+    const id = message.id;
+    const rawParams = message.params;
+    const params =
+      rawParams && typeof rawParams === "object" && !Array.isArray(rawParams)
+        ? (rawParams as Record<string, unknown>)
+        : {};
+    if (typeof method === "string") {
+      if (id === undefined || id === null) {
+        this.onNotificationHandler?.(method, params);
+        for (const listener of [...this.rawNotificationListeners]) {
+          listener(method, params);
+        }
+      } else if (typeof id === "string" || typeof id === "number") {
+        void this.answer(id, method, params);
+      }
+      return;
+    }
+    if (typeof id !== "number") return;
+    const entry = this.pending.get(id);
+    if (!entry) return;
+    this.pending.delete(id);
+    if (entry.timer !== undefined) clearTimeout(entry.timer);
+    const rawError = message.error;
+    if (rawError && typeof rawError === "object" && !Array.isArray(rawError)) {
+      const errObj = rawError as Record<string, unknown>;
+      const code =
+        typeof errObj.code === "number" ? errObj.code : ACP_INTERNAL_ERROR;
+      const msg =
+        typeof errObj.message === "string" ? errObj.message : "Error";
+      entry.reject(new AcpError(code, msg, errObj.data));
+      return;
+    }
+    const rawResult = message.result;
+    entry.resolve(
+      rawResult && typeof rawResult === "object" && !Array.isArray(rawResult)
+        ? (rawResult as Record<string, unknown>)
+        : {},
+    );
+  }
+
+  private async answer(
+    id: string | number,
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<void> {
+    let reply: Record<string, unknown>;
+    if (!this.onRequestHandler) {
+      reply = {
+        error: {
+          code: ACP_METHOD_NOT_FOUND,
+          message: `Method not found: ${method}`,
+        },
+      };
+    } else {
+      try {
+        reply = { result: (await this.onRequestHandler(method, params)) ?? null };
+      } catch (error) {
+        if (error instanceof AcpError) {
+          reply = {
+            error: {
+              code: error.code,
+              message: error.message,
+              ...(error.data !== undefined ? { data: error.data } : {}),
+            },
+          };
+        } else {
+          reply = {
+            error: {
+              code: ACP_INTERNAL_ERROR,
+              message: error instanceof Error ? error.message : String(error),
+            },
+          };
+        }
+      }
+    }
+    if (this._done) return;
+    this.transport.write({ jsonrpc: "2.0", id, ...reply });
+  }
+
+  private handleClosed(): void {
+    if (this._done) return;
+    this._done = true;
+    this.unsubMessage();
+    this.unsubDone();
+    this.rawNotificationListeners.clear();
+    const err = new AcpError(ACP_CLOSED_CODE, "Agent stopped");
+    for (const entry of this.pending.values()) {
+      if (entry.timer !== undefined) clearTimeout(entry.timer);
+      entry.reject(err);
+    }
+    this.pending.clear();
+  }
+}
+
+// --- Runtime Manager ---------------------------------------------------------
+
+export type RunModelsFn = typeof runAgyModels;
+export type RunQuotaFn = typeof runAgyQuota;
+export type ProbeCredentialFn = (opts: {
+  environment: Record<string, string>;
+  geminiDir: string;
+}) => Promise<LocalAgyCredential | null>;
+
+export interface AgyRuntimeOptions {
+  /** Override `<dataDir>/antigravity` root (primarily for tests). */
+  root?: string;
+  isRemote?: boolean;
+  hostName?: string;
+  platform?: string;
+  arch?: string;
+  environment?: () =>
+    | Promise<Record<string, string | undefined>>
+    | Record<string, string | undefined>;
+  release?: AgyRelease;
+  feed?: string;
+  downloadsPrefix?: string;
+  remoteProbeTimeoutMs?: number;
+  spareForMs?: number;
+  waitMs?: number;
+  signInTimeoutMs?: number;
+  quotaMaxAgeMs?: number;
+  /** Maximum live `agy acp` processes (`0` = unlimited). */
+  maxLiveProcesses?: number;
+  /** Whether to adopt legacy `~/.baocode-server/data/antigravity` on first access. */
+  adoptLegacy?: boolean;
+  /** Override system binary candidate paths (tests). */
+  systemCandidates?: (environment: Record<string, string>) => string[];
+  runModels?: RunModelsFn;
+  runQuota?: RunQuotaFn;
+  probeCredential?: ProbeCredentialFn;
+  openUrl?: (url: string) => Promise<boolean | void>;
+  promptInput?: (opts: PromptInputOptions) => Promise<string | null>;
+  forwardLoopback?: (
+    remotePort: number,
+  ) => Promise<{ localPort: number; id: string }>;
+  closeLoopback?: (id: string) => Promise<void>;
+  downloadAsset?: (
+    opts: DownloadAssetOptions,
+  ) => Promise<{ path: string; size?: number }>;
+  readLocalCredentials?: () => Promise<Record<string, unknown> | null>;
+  now?: () => Date;
+  binaryPath?: string;
+  autoWarm?: boolean;
+}
+
+/**
+ * Unified Antigravity CLI runtime manager porting both `LocalAgyRuntime` and
+ * `ServerAgyRuntime` (release download + remote 4s probe fallback, spare
+ * pre-warming, LRU live-process cap, credential sync, models/quota caches,
+ * local & headless remote OAuth sign-in, and status panel reporting).
+ */
+export class AgyRuntimeManager {
+  static readonly defaultFeed = DEFAULT_RELEASE_FEED;
+  static readonly defaultDownloadsPrefix = DEFAULT_DOWNLOADS_PREFIX;
+  static readonly defaultQuotaMaxAgeMs = 60_000;
+  static readonly defaultSpareForMs = 10 * 60_000;
+  static readonly defaultWaitMs = 60_000;
+  static readonly defaultSignInTimeoutMs = 10 * 60_000;
+
+  private static readonly adoptedTargets = new Set<string>();
+
+  private readonly ctx: KernelHostContext;
+  private readonly options: AgyRuntimeOptions;
+
+  readonly root: string;
+  readonly managed: ManagedAgy;
+
+  private readonly live = new Set<AgyProcessTransport>();
+  private spare: AgyProcessTransport | null = null;
+  private spareTimer: ReturnType<typeof setTimeout> | null = null;
+  private spareGeneration = 0;
+  private warmInFlight: Promise<void> | null = null;
+  private activeRemoteSignInProc: ReturnType<typeof Bun.spawn> | null = null;
+
+  private cacheLoaded = false;
+  private modelsCache: AgyModelsCache | null = null;
+  private quotaCache: AgyQuota | null = null;
+  private modelsInFlight: Promise<AgyModel[]> | null = null;
+  private quotaInFlight: Promise<AgyQuota> | null = null;
+  private syncInFlight: Promise<AgyCredentialSyncResult> | null = null;
+  private installInFlight: Promise<AgyBuild> | null = null;
+
+  private lastCredentialFingerprint: string | null = null;
+  private lastCredentialAccount: string | null = null;
+  private effectiveFingerprint: string | null = null;
+  private lastTokenHash: string | null = null;
+
+  // Status tracking for `buildAgyStatusPanel`.
+  private _version: string | null = null;
+  private _latestVersion: string | null = null;
+  private _checked = false;
+  private _installing = false;
+  private _installProgress: number | null = null;
+  private _installMessage: LocalizedText | null = null;
+  private _signedIn: boolean | null = null;
+  private _signingIn = false;
+  private _refreshingModels = false;
+  private _refreshingQuota = false;
+  private _checkingUpdate = false;
+  private _syncingCredentials = false;
+  private _error: string | null = null;
+  private _quotaError: string | null = null;
+
+  constructor(ctx: KernelHostContext, options: AgyRuntimeOptions = {}) {
+    this.ctx = ctx;
+    this.options = options;
+    this.root = this.resolveRoot();
+    this.managed = new ManagedAgy(this.root, {
+      platform: this.platform,
+      systemCandidates: options.systemCandidates,
+    });
+  }
+
+  private resolveRoot(): string {
+    if (this.options.root) return this.options.root;
+    const win = isWindowsPlatform(this.platform);
+    const skipAdopt =
+      this.options.adoptLegacy === false ||
+      this.ctx.env.BAOCODE_AGY_SKIP_LEGACY_ADOPT === "1" ||
+      process.env.BAOCODE_AGY_SKIP_LEGACY_ADOPT === "1" ||
+      this.ctx.env.FLUTTER_TEST !== undefined ||
+      process.env.FLUTTER_TEST !== undefined;
+    const userHome = appHome(this.ctx.env, win).trim();
+    const resolvedDataDir = path.normalize(path.resolve(this.ctx.dataDir));
+
+    if (this.isRemote) {
+      if (userHome.length > 0) {
+        const defaultServerDataDir = path.normalize(
+          path.resolve(path.join(userHome, ".baocode-server", "data")),
+        );
+        if (resolvedDataDir === defaultServerDataDir) {
+          const sharedRoot = resolveSharedAgyRoot({
+            serverDataDir: this.ctx.dataDir,
+            defaultServerDataDir,
+            environment: this.ctx.env,
+            platform: this.platform,
+            adopt: false,
+          });
+          if (!skipAdopt && !AgyRuntimeManager.adoptedTargets.has(sharedRoot)) {
+            AgyRuntimeManager.adoptedTargets.add(sharedRoot);
+            adoptLegacyAgyRoot({
+              legacyRoot: path.join(this.ctx.dataDir, "antigravity"),
+              targetRoot: sharedRoot,
+              isWindows: win,
+            });
+          }
+          return sharedRoot;
+        }
+      }
+      return path.join(this.ctx.dataDir, "antigravity");
+    }
+
+    const dir = path.join(this.ctx.dataDir, "antigravity");
+    if (
+      !skipAdopt &&
+      userHome.length > 0 &&
+      !AgyRuntimeManager.adoptedTargets.has(dir)
+    ) {
+      const defaultGuiDataDir = resolveGuiDataDir(
+        this.ctx.env,
+        this.platform,
+      ).trim();
+      if (
+        defaultGuiDataDir.length > 0 &&
+        resolvedDataDir === path.normalize(path.resolve(defaultGuiDataDir))
+      ) {
+        AgyRuntimeManager.adoptedTargets.add(dir);
+        adoptLegacyAgyRoot({
+          legacyRoot: path.join(userHome, ".baocode-server", "data", "antigravity"),
+          targetRoot: dir,
+          isWindows: win,
+        });
+      }
+    }
+    return dir;
+  }
+
+  get home(): string {
+    return this.managed.home;
+  }
+
+  get binDir(): string {
+    return this.managed.binDir;
+  }
+
+  get brainDir(): string {
+    return this.managed.brainDir;
+  }
+
+  get platform(): string {
+    return (
+      this.options.platform ??
+      this.ctx.hostInfo?.platform ??
+      this.ctx.platform ??
+      process.platform
+    );
+  }
+
+  get arch(): string {
+    return (
+      this.options.arch ??
+      this.ctx.hostInfo?.arch ??
+      this.ctx.arch ??
+      process.arch
+    );
+  }
+
+  get target(): string {
+    return targetOf(this.platform, this.arch);
+  }
+
+  get isRemote(): boolean {
+    return this.options.isRemote ?? this.ctx.hostInfo?.isRemote ?? false;
+  }
+
+  get hostName(): string | undefined {
+    return this.options.hostName ?? this.ctx.hostInfo?.hostName;
+  }
+
+  get isWindows(): boolean {
+    return isWindowsPlatform(this.platform);
+  }
+
+  get isLinux(): boolean {
+    return isLinuxPlatform(this.platform);
+  }
+
+  get maxLiveProcesses(): number {
+    return this.options.maxLiveProcesses ?? 0;
+  }
+
+  get autoWarm(): boolean {
+    if (this.options.autoWarm !== undefined) return this.options.autoWarm;
+    const raw = this.ctx.config.autoWarm;
+    return raw === undefined ? true : Boolean(raw);
+  }
+
+  get binaryPathOverride(): string | null {
+    const raw = this.options.binaryPath ?? this.ctx.config.binaryPath;
+    if (typeof raw !== "string") return null;
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+
+  get acpArguments(): string[] {
+    return ["acp", "--disable-telemetry", "--gemini-dir", this.home];
+  }
+
+  get liveCount(): number {
+    return this.live.size;
+  }
+
+  get hasSpare(): boolean {
+    return this.spare !== null && !this.spare.ended;
+  }
+
+  private get waitMs(): number {
+    return this.options.waitMs ?? AgyRuntimeManager.defaultWaitMs;
+  }
+
+  private get spareForMs(): number {
+    return this.options.spareForMs ?? AgyRuntimeManager.defaultSpareForMs;
+  }
+
+  private get signInTimeoutMs(): number {
+    return (
+      this.options.signInTimeoutMs ?? AgyRuntimeManager.defaultSignInTimeoutMs
+    );
+  }
+
+  private get quotaMaxAgeMs(): number {
+    return this.options.quotaMaxAgeMs ?? AgyRuntimeManager.defaultQuotaMaxAgeMs;
+  }
+
+  private get remoteProbeTimeoutMs(): number {
+    return this.options.remoteProbeTimeoutMs ?? DEFAULT_REMOTE_PROBE_TIMEOUT_MS;
+  }
+
+  private now(): Date {
+    return this.options.now ? this.options.now() : new Date();
+  }
+
+  private createRelease(probeTimeoutMs?: number): AgyRelease {
+    if (this.options.release) return this.options.release;
+    const proxyUrl = resolveProxyUrl(this.ctx.proxyEnv);
+    return new AgyRelease({
+      feed: this.options.feed,
+      downloadsPrefix: this.options.downloadsPrefix,
+      probeTimeoutMs,
+      proxyUrl,
+    });
+  }
+
+  async runEnvironment(): Promise<Record<string, string>> {
+    const base = this.options.environment
+      ? await this.options.environment()
+      : this.ctx.env;
+    return buildProcessEnvironment(toRecordEnv(base), this.ctx.proxyEnv, {
+      isLinux: this.isLinux,
+    });
+  }
+
+  private resolveConfiguredBinary(env: Record<string, string>): string | null {
+    const configured = this.binaryPathOverride;
+    if (!configured) return null;
+    const home = appHome(env, this.isWindows);
+    const expanded = expandLeadingTilde(configured, home);
+    if (expanded.includes("/") || expanded.includes("\\")) {
+      return isRunnableFile(expanded, this.isWindows)
+        ? path.resolve(expanded)
+        : null;
+    }
+    const sep = this.isWindows ? ";" : ":";
+    const pathEnv = env.PATH ?? env.Path ?? env.path ?? "";
+    for (const dir of pathEnv.split(sep)) {
+      const trimmed = dir.trim();
+      if (!trimmed) continue;
+      const candidate = path.join(trimmed, expanded);
+      if (isRunnableFile(candidate, this.isWindows)) {
+        return path.resolve(candidate);
+      }
+      if (this.isWindows && !path.extname(candidate)) {
+        const withExe = `${candidate}.exe`;
+        if (isRunnableFile(withExe, true)) return path.resolve(withExe);
+      }
+    }
+    return null;
+  }
+
+  async resolveExecutable(env?: Record<string, string>): Promise<string> {
+    const resolvedEnv = env ?? (await this.runEnvironment());
+    if (this.binaryPathOverride) {
+      const hit = this.resolveConfiguredBinary(resolvedEnv);
+      if (!hit) {
+        throw new AgyUnavailable(
+          `Configured Antigravity binary was not found: ${this.binaryPathOverride}`,
+          { notInstalled: true },
+        );
+      }
+      return hit;
+    }
+    return this.isRemote
+      ? this.managed.resolveExecutable(resolvedEnv)
+      : this.managed.executable();
+  }
+
+  async version(): Promise<string | null> {
+    const env = await this.runEnvironment();
+    let result: string | null;
+    if (this.binaryPathOverride) {
+      const hit = this.resolveConfiguredBinary(env);
+      if (!hit) {
+        result = null;
+      } else {
+        result = (await runVersionCommand(hit, env)) ?? "custom";
+      }
+    } else if (this.isRemote) {
+      result = await this.managed.resolvedVersion(env);
+    } else {
+      result = await this.managed.version();
+    }
+    this._version = result;
+    this._checked = true;
+    return result;
+  }
+
+  private get downloadAssetFn():
+    | ((opts: DownloadAssetOptions) => Promise<{ path: string; size?: number }>)
+    | undefined {
+    if (this.options.downloadAsset) return this.options.downloadAsset;
+    if (typeof this.ctx.downloadAsset === "function") {
+      return (opts) => this.ctx.downloadAsset(opts);
+    }
+    return undefined;
+  }
+
+  private async fetchLatestBuild(
+    release: AgyRelease,
+    opts?: { signal?: AbortSignal; probeTimeoutMs?: number },
+  ): Promise<AgyBuild> {
+    try {
+      return await release.latest(this.target, opts);
+    } catch (error) {
+      if (
+        !this.isRemote ||
+        opts?.signal?.aborted ||
+        (error instanceof AgyUnavailable &&
+          (error.cancelled || error.invalidFeed)) ||
+        !this.downloadAssetFn
+      ) {
+        throw error;
+      }
+      // Remote host couldn't reach Google's manifest directly; ask desktop host.
+      // Use a relative `destPath` so `ServerPlugins` confines the write under
+      // `<dataDir>/kernels/assets/` even when `root` is the shared GUI dir.
+      const manifestName = `manifest-${this.target}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`;
+      const manifestRel = `antigravity/${manifestName}`;
+      const manifestTmp = path.join(
+        this.ctx.dataDir,
+        "kernels",
+        "assets",
+        "antigravity",
+        manifestName,
+      );
+      let downloadedPath: string | null = null;
+      try {
+        const dl = await this.downloadAssetFn({
+          url: release.manifestUrl(this.target),
+          destPath: manifestRel,
+          allowedPrefixes: [release.manifestAllowedPrefix()],
+        });
+        downloadedPath = dl.path || manifestTmp;
+        const text = await readFile(downloadedPath, "utf8");
+        return parseReleaseManifest(text, this.target, release.allowedPrefixes);
+      } finally {
+        if (downloadedPath) {
+          await unlink(downloadedPath).catch(() => {});
+        }
+        if (downloadedPath !== manifestTmp) {
+          await unlink(manifestTmp).catch(() => {});
+        }
+      }
+    }
+  }
+
+  async latestVersion(signal?: AbortSignal): Promise<string> {
+    this._checkingUpdate = true;
+    this.emitStatus();
+    try {
+      const release = this.createRelease(
+        this.isRemote ? this.remoteProbeTimeoutMs : undefined,
+      );
+      const build = await this.fetchLatestBuild(release, {
+        signal,
+        probeTimeoutMs: this.isRemote ? this.remoteProbeTimeoutMs : undefined,
+      });
+      this._latestVersion = build.version;
+      return build.version;
+    } finally {
+      this._checkingUpdate = false;
+      this.emitStatus();
+    }
+  }
+
+  /**
+   * Downloads and installs the latest build for this host's target.
+   * On remote hosts, probes a direct download with `remoteProbeTimeoutMs`
+   * (default 4s) and falls back to `ctx.downloadAsset` on timeout/network error.
+   */
+  install(
+    onProgress?: (progress: number) => void,
+    signal?: AbortSignal,
+  ): Promise<AgyBuild> {
+    if (this.installInFlight) return this.installInFlight;
+    const task = this.doInstall(onProgress, signal).finally(() => {
+      this.installInFlight = null;
+    });
+    this.installInFlight = task;
+    return task;
+  }
+
+  private async doInstall(
+    onProgress?: (progress: number) => void,
+    signal?: AbortSignal,
+  ): Promise<AgyBuild> {
+    const actionId =
+      this._version ?? this.managed.versionSync() ? "update" : "install";
+    this._installing = true;
+    this._installProgress = 0;
+    this._installMessage = this.isRemote
+      ? {
+          en: "Checking direct connection…",
+          zh: "正在探测直连下载…",
+          vi: "Đang kiểm tra kết nối trực tiếp…",
+        }
+      : {
+          en: "Downloading Antigravity CLI…",
+          zh: "正在下载 Antigravity CLI…",
+          vi: "Đang tải Antigravity CLI…",
+        };
+    this._error = null;
+    this.ctx.reportActionProgress?.(actionId, 0, this._installMessage);
+    this.emitStatus();
+
+    const report = (value: number | null, message?: LocalizedText) => {
+      this._installProgress = value;
+      if (message) this._installMessage = message;
+      this.ctx.reportActionProgress?.(actionId, value, this._installMessage ?? undefined);
+      if (value !== null) onProgress?.(Math.max(0, Math.min(1, value)));
+      this.emitStatus();
+    };
+
+    let uploadedAssetPath: string | null = null;
+    let uploadedAssetTmp: string | null = null;
+    try {
+      const probeMs = this.isRemote ? this.remoteProbeTimeoutMs : undefined;
+      const release = this.createRelease(probeMs);
+      const build = await this.fetchLatestBuild(release, {
+        signal,
+        probeTimeoutMs: probeMs,
+      });
+      const targetExe = this.managed.executableOf(build.version);
+      let partPath = this.managed.partOf(build);
+
+      if (!existsSync(targetExe)) {
+        if (this.isRemote) {
+          let lastPct = -1;
+          try {
+            await release.download(build, partPath, {
+              signal,
+              probeTimeoutMs: probeMs,
+              onProgress: (received, total) => {
+                if (total > 0) {
+                  const frac = Math.max(0, Math.min(1, received / total));
+                  const pct = Math.round(frac * 100);
+                  if (pct !== lastPct) {
+                    lastPct = pct;
+                    report(frac, {
+                      en: `Downloading directly… ${pct}%`,
+                      zh: `正在直连下载… ${pct}%`,
+                      vi: `Đang tải trực tiếp… ${pct}%`,
+                    });
+                  }
+                }
+              },
+            });
+          } catch (error) {
+            const isNonRetryable =
+              signal?.aborted ||
+              (error instanceof AgyUnavailable &&
+                (error.cancelled || error.checksumMismatch || error.invalidFeed));
+            if (
+              isNonRetryable ||
+              !this.downloadAssetFn ||
+              !isAllowedDownloadUrl(build.url, release.allowedPrefixes)
+            ) {
+              throw error;
+            }
+            report(null, {
+              en: "Downloading via desktop and transferring…",
+              zh: "无法直连，正在通过本机下载并传输…",
+              vi: "Không thể tải trực tiếp, đang tải qua máy chính và chuyển lên…",
+            });
+            const ext = isTarGzPath(build.url)
+              ? ".tar.gz"
+              : isZipPath(build.url)
+                ? ".zip"
+                : "";
+            const assetName = `part-${build.version}-${build.target}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
+            const assetRel = `antigravity/${assetName}`;
+            uploadedAssetTmp = path.join(
+              this.ctx.dataDir,
+              "kernels",
+              "assets",
+              "antigravity",
+              assetName,
+            );
+            const uploaded = await this.downloadAssetFn({
+              url: build.url,
+              destPath: assetRel,
+              sha512: build.sha512,
+              allowedPrefixes: [...release.allowedPrefixes],
+            });
+            uploadedAssetPath = uploaded.path || uploadedAssetTmp;
+            partPath = uploadedAssetPath;
+            const valid = await verifySha512(partPath, build.sha512);
+            if (!valid) {
+              throw new AgyUnavailable(
+                "Antigravity’s download did not match its checksum",
+                { checksumMismatch: true },
+              );
+            }
+          }
+        } else {
+          let lastPct = -1;
+          await release.download(build, partPath, {
+            signal,
+            onProgress: (received, total) => {
+              if (total > 0) {
+                const frac = Math.max(0, Math.min(1, received / total));
+                const pct = Math.round(frac * 100);
+                if (pct !== lastPct) {
+                  lastPct = pct;
+                  report(frac, {
+                    en: `Installing… ${pct}%`,
+                    zh: `正在安装… ${pct}%`,
+                    vi: `Đang cài đặt… ${pct}%`,
+                  });
+                }
+              }
+            },
+          });
+        }
+      }
+
+      await this.managed.installArchive(build, partPath, {
+        prunePrevious: this.live.size === 0,
+      });
+      this.dropSpare();
+      this._version = build.version;
+      this._latestVersion = build.version;
+      this._checked = true;
+      report(1);
+      return build;
+    } catch (error) {
+      if (!(error instanceof AgyUnavailable && error.cancelled)) {
+        this._error = error instanceof Error ? error.message : String(error);
+      }
+      throw error;
+    } finally {
+      if (uploadedAssetPath) {
+        await unlink(uploadedAssetPath).catch(() => {});
+      }
+      if (uploadedAssetTmp && uploadedAssetTmp !== uploadedAssetPath) {
+        await unlink(uploadedAssetTmp).catch(() => {});
+      }
+      this._installing = false;
+      this._installProgress = null;
+      this._installMessage = null;
+      this.emitStatus();
+    }
+  }
+
+  // --- Process lifecycle & warm spare ----------------------------------------
+
+  async start(cwd: string): Promise<AgyProcessTransport> {
+    if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
+      throw new AgyUnavailable(`The folder ${cwd} is gone`);
+    }
+    const env = await this.runEnvironment();
+    await this.syncCredentials(env);
+    this.evictIfNeeded();
+    const spare = this.takeSpare();
+    if (spare) {
+      spare.idle = false;
+      spare.touch();
+      if (this.autoWarm) this.warm();
+      return spare;
+    }
+    const transport = await this.launch(cwd, { env, sync: false });
+    if (this.autoWarm) this.warm();
+    return transport;
+  }
+
+  private evictIfNeeded(): void {
+    const limit = this.maxLiveProcesses;
+    if (limit <= 0) return;
+    // Exclude the spare from active process count when counting live conversations.
+    const active = [...this.live].filter(
+      (t) => t !== this.spare && !t.ended,
+    );
+    if (active.length < limit) return;
+    const evictable = active
+      .filter((t) => t.idle)
+      .sort((a, b) => a.lastUsed - b.lastUsed);
+    let liveCount = active.length;
+    for (const victim of evictable) {
+      if (liveCount < limit) break;
+      this.live.delete(victim);
+      void victim.close();
+      liveCount--;
+    }
+  }
+
+  private async launch(
+    cwd: string,
+    opts?: {
+      env?: Record<string, string>;
+      processEnvironment?: Record<string, string>;
+      extraArguments?: string[];
+      sync?: boolean;
+    },
+  ): Promise<AgyProcessTransport> {
+    const resolvedEnv = opts?.env ?? (await this.runEnvironment());
+    if (opts?.sync) await this.syncCredentials(resolvedEnv);
+    const executable = await this.resolveExecutable(resolvedEnv);
+    await mkdir(this.home, { recursive: true });
+    let proc: ReturnType<typeof Bun.spawn>;
+    try {
+      proc = Bun.spawn(
+        [executable, ...this.acpArguments, ...(opts?.extraArguments ?? [])],
+        {
+          cwd,
+          env: opts?.processEnvironment ?? resolvedEnv,
+          stdin: "pipe",
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+    } catch (error) {
+      throw new AgyUnavailable("Antigravity could not start", {
+        detail: `${executable}\n${error instanceof Error ? error.message : String(error)}`,
+        cause: error,
+      });
+    }
+    const transport = new AgyProcessTransport(proc, {
+      onExit: () => {
+        this.live.delete(transport);
+        if (this.spare === transport) {
+          this.spare = null;
+          if (this.spareTimer) {
+            clearTimeout(this.spareTimer);
+            this.spareTimer = null;
+          }
+        }
+      },
+    });
+    this.live.add(transport);
+    return transport;
+  }
+
+  private takeSpare(): AgyProcessTransport | null {
+    if (this.spareTimer) {
+      clearTimeout(this.spareTimer);
+      this.spareTimer = null;
+    }
+    const spare = this.spare;
+    this.spare = null;
+    return spare && !spare.ended ? spare : null;
+  }
+
+  private keepSpare(transport: AgyProcessTransport): void {
+    if (this.spare && !this.spare.ended) {
+      void transport.close();
+      return;
+    }
+    transport.idle = true;
+    this.spare = transport;
+    if (this.spareTimer) clearTimeout(this.spareTimer);
+    this.spareTimer = setTimeout(() => this.dropSpare(), this.spareForMs);
+    this.spareTimer.unref?.();
+  }
+
+  /** Drops any pre-warmed spare `agy acp` process. */
+  dropSpare(): void {
+    this.spareGeneration++;
+    const spare = this.takeSpare();
+    if (spare) void spare.close();
+  }
+
+  /** Boots a spare `agy acp` process in the background for the next `start`. */
+  warm(): void {
+    void this.warmAndWait();
+  }
+
+  /** Awaits the background warm-up (useful in tests). */
+  warmAndWait(): Promise<void> {
+    if (this.warmInFlight) return this.warmInFlight;
+    if (this.spare && !this.spare.ended) return Promise.resolve();
+    const generation = this.spareGeneration;
+    this.warmInFlight = (async () => {
+      try {
+        if ((await this.version()) === null) return;
+        if (generation !== this.spareGeneration) return;
+        await mkdir(this.home, { recursive: true });
+        const transport = await this.launch(this.home, { sync: false });
+        const connection = this.queryConnection(transport);
+        try {
+          await connection.request("initialize", AGY_HELLO, {
+            timeoutMs: this.waitMs,
+          });
+          await connection.request("session/list", {}, {
+            timeoutMs: this.waitMs,
+          });
+        } catch {
+          await connection.close();
+          return;
+        }
+        connection.detach();
+        if (generation !== this.spareGeneration || transport.ended) {
+          await transport.close();
+          return;
+        }
+        this.keepSpare(transport);
+      } catch {
+        // Next start launches its own process.
+      } finally {
+        this.warmInFlight = null;
+      }
+    })();
+    return this.warmInFlight;
+  }
+
+  private queryConnection(transport: AgyProcessTransport): AgyAcpConnection {
+    return new AgyAcpConnection(transport, {
+      onRequest: (method) => {
+        throw new AcpError(ACP_METHOD_NOT_FOUND, `Method not found: ${method}`);
+      },
+      onNotification: () => {},
+    });
+  }
+
+  private async withSession<T>(
+    use: (connection: AgyAcpConnection) => Promise<T>,
+    opts?: {
+      sync?: boolean;
+      env?: Record<string, string>;
+      processEnvironment?: Record<string, string>;
+      extraArguments?: string[];
+    },
+  ): Promise<T> {
+    this.dropSpare();
+    await mkdir(this.home, { recursive: true });
+    const transport = await this.launch(this.home, {
+      env: opts?.env,
+      processEnvironment: opts?.processEnvironment,
+      extraArguments: opts?.extraArguments,
+      sync: opts?.sync ?? false,
+    });
+    const connection = this.queryConnection(transport);
+    try {
+      await connection.request("initialize", AGY_HELLO, {
+        timeoutMs: this.waitMs,
+      });
+      return await use(connection);
+    } finally {
+      await connection.close();
+    }
+  }
+
+  // --- Caches, credentials, models & quota -----------------------------------
+
+  private ensureCacheLoaded(): void {
+    if (this.cacheLoaded) return;
+    this.cacheLoaded = true;
+    this.modelsCache = new AgyAccountCache(this.root).readSync();
+    this.quotaCache = new AgyQuotaCache(this.root).readSync();
+    if (this.modelsCache && this.modelsCache.models.length > 0 && this._signedIn === null) {
+      this._signedIn = true;
+    }
+  }
+
+  get cachedModels(): AgyModel[] | null {
+    this.ensureCacheLoaded();
+    const models = this.modelsCache?.models;
+    return models && models.length > 0 ? models : null;
+  }
+
+  get signedInAccount(): string | null {
+    this.ensureCacheLoaded();
+    return this.modelsCache?.account ?? this.lastCredentialAccount;
+  }
+
+  get cachedQuota(): AgyQuota | null {
+    this.ensureCacheLoaded();
+    const quota = this.quotaCache;
+    return quota && !isAgyQuotaEmpty(quota) ? quota : null;
+  }
+
+  private get readLocalCredentialsFn():
+    | (() => Promise<Record<string, unknown> | null>)
+    | undefined {
+    if (this.options.readLocalCredentials) return this.options.readLocalCredentials;
+    if (typeof this.ctx.readLocalCredentials === "function") {
+      return () => this.ctx.readLocalCredentials();
+    }
+    return undefined;
+  }
+
+  syncCredentials(
+    resolvedEnv?: Record<string, string>,
+  ): Promise<AgyCredentialSyncResult> {
+    if (this.syncInFlight) return this.syncInFlight;
+    this.syncInFlight = this.doSyncCredentials(resolvedEnv).finally(() => {
+      this.syncInFlight = null;
+    });
+    return this.syncInFlight;
+  }
+
+  private async doSyncCredentials(
+    resolvedEnv?: Record<string, string>,
+  ): Promise<AgyCredentialSyncResult> {
+    this.ensureCacheLoaded();
+    this._syncingCredentials = true;
+    const env = resolvedEnv ?? (await this.runEnvironment());
+    try {
+      if (this.isRemote) {
+        return await this.syncRemoteCredentials(env);
+      }
+      return await this.syncLocalCredentials(env);
+    } finally {
+      this._syncingCredentials = false;
+    }
+  }
+
+  private async syncRemoteCredentials(
+    env: Record<string, string>,
+  ): Promise<AgyCredentialSyncResult> {
+    let result = syncUserFileTokens({
+      environment: env,
+      geminiDir: this.home,
+      root: this.root,
+      isWindows: this.isWindows,
+    });
+
+    if (!result.changed && this.readLocalCredentialsFn) {
+      const existing = readTargetTokenMeta(this.home);
+      if (!existing) {
+        try {
+          const payload = await this.readLocalCredentialsFn();
+          const applied = applyRemoteLocalCredentials({
+            payload,
+            geminiDir: this.home,
+            root: this.root,
+            isWindows: this.isWindows,
+          });
+          if (applied.changed) result = applied;
+        } catch {
+          // Best-effort remote credential forwarding.
+        }
+      }
+    }
+
+    const current = readTargetTokenMeta(this.home);
+    if (
+      !result.changed &&
+      this.lastTokenHash !== null &&
+      current !== null &&
+      current.fingerprint !== this.lastTokenHash
+    ) {
+      result = {
+        changed: true,
+        switched: true,
+        account: current.email,
+        fingerprint: current.fingerprint,
+      };
+    } else if (current !== null && !result.fingerprint) {
+      result = {
+        changed: result.changed,
+        switched: result.switched,
+        account: result.account ?? current.email,
+        fingerprint: current.fingerprint,
+      };
+    }
+    if (current !== null) {
+      this.lastTokenHash = current.fingerprint;
+      if (current.email) this.lastCredentialAccount = current.email;
+    }
+    if (result.changed) {
+      this.dropSpare();
+      this.cacheLoaded = true;
+      this.modelsCache = null;
+      this.quotaCache = null;
+      this._signedIn = null;
+      await new AgyAccountCache(this.root).clear();
+      await new AgyQuotaCache(this.root).clear();
+      this.ctx.reportQuotaUpdated?.(null);
+      this.emitStatus();
+    }
+    return result;
+  }
+
+  private async syncLocalCredentials(
+    env: Record<string, string>,
+  ): Promise<AgyCredentialSyncResult> {
+    const probed = await (this.options.probeCredential
+      ? this.options.probeCredential({ environment: env, geminiDir: this.home })
+      : probeLocalAgyCredential({
+          environment: env,
+          geminiDir: this.home,
+          platform: this.platform,
+        }));
+    if (!probed) return UNCHANGED_CREDENTIAL_SYNC;
+
+    const prevProbe = this.lastCredentialFingerprint;
+    const prevAccount = this.lastCredentialAccount ?? this.signedInAccount;
+    this.lastCredentialFingerprint = probed.fingerprint;
+
+    if (prevProbe === null) {
+      const account = probed.email ?? prevAccount;
+      if (account) this.lastCredentialAccount = account;
+      this.effectiveFingerprint ??= probed.email
+        ? probed.fingerprint
+        : account
+          ? `account:${account}`
+          : probed.fingerprint;
+      const staleCache =
+        probed.email !== null &&
+        prevAccount !== null &&
+        probed.email !== prevAccount;
+      if (staleCache) {
+        this.dropSpare();
+        this.cacheLoaded = true;
+        this.modelsCache = null;
+        this.quotaCache = null;
+        this._signedIn = null;
+        await new AgyAccountCache(this.root).clear();
+        await new AgyQuotaCache(this.root).clear();
+        this.ctx.reportQuotaUpdated?.(null);
+        this.emitStatus();
+      }
+      return {
+        changed: staleCache,
+        switched: false,
+        account,
+        fingerprint: this.effectiveFingerprint,
+      };
+    }
+
+    if (probed.fingerprint === prevProbe) {
+      return {
+        changed: false,
+        switched: false,
+        account: probed.email ?? this.lastCredentialAccount ?? this.signedInAccount,
+        fingerprint: this.effectiveFingerprint ?? probed.fingerprint,
+      };
+    }
+
+    let account = probed.email;
+    let refreshedModels = false;
+    if (account === null) {
+      // Metadata-only probe (macOS Keychain mdat without -w): refresh models
+      // once to distinguish a true account switch from an access-token refresh.
+      try {
+        await this.fetchModelsDeduped();
+        account = this.modelsCache?.account ?? null;
+        refreshedModels = true;
+      } catch {
+        // Proceed with switch handling below.
+      }
+      if (prevAccount !== null && account !== null && account === prevAccount) {
+        return {
+          changed: false,
+          switched: false,
+          account,
+          fingerprint: this.effectiveFingerprint,
+        };
+      }
+    }
+
+    this.dropSpare();
+    this.cacheLoaded = true;
+    if (!refreshedModels) {
+      this.modelsCache = null;
+      this._signedIn = null;
+      await new AgyAccountCache(this.root).clear();
+    }
+    this.quotaCache = null;
+    await new AgyQuotaCache(this.root).clear();
+    this.ctx.reportQuotaUpdated?.(null);
+    this.lastCredentialAccount = account;
+    this.effectiveFingerprint = probed.email
+      ? probed.fingerprint
+      : account
+        ? `account:${account}`
+        : probed.fingerprint;
+    this.emitStatus();
+    return {
+      changed: true,
+      switched: true,
+      account,
+      fingerprint: this.effectiveFingerprint,
+    };
+  }
+
+  async models(opts?: { refresh?: boolean }): Promise<AgyModel[]> {
+    this.ensureCacheLoaded();
+    const env = await this.runEnvironment();
+    const synced = (await this.syncCredentials(env)).changed;
+    if (!opts?.refresh && !synced) {
+      const cached = this.modelsCache?.models;
+      if (cached && cached.length > 0) return cached;
+    }
+    return this.fetchModelsDeduped(env);
+  }
+
+  private fetchModelsDeduped(
+    env?: Record<string, string>,
+  ): Promise<AgyModel[]> {
+    if (this.modelsInFlight) return this.modelsInFlight;
+    this.modelsInFlight = this.fetchModels(env).finally(() => {
+      this.modelsInFlight = null;
+    });
+    return this.modelsInFlight;
+  }
+
+  private async fetchModels(
+    preResolvedEnv?: Record<string, string>,
+  ): Promise<AgyModel[]> {
+    const env = preResolvedEnv ?? (await this.runEnvironment());
+    const executable = await this.resolveExecutable(env);
+    this._refreshingModels = true;
+    this._error = null;
+    this.emitStatus();
+    try {
+      const runner = this.options.runModels ?? runAgyModels;
+      const result = await runner({
+        executable,
+        environment: env,
+        geminiDir: this.home,
+        timeoutMs: this.waitMs,
+        isWindows: this.isWindows,
+      });
+      const updated: AgyModelsCache = {
+        models: result.models,
+        account: result.account,
+      };
+      this.cacheLoaded = true;
+      this.modelsCache = updated;
+      if (result.account) this.lastCredentialAccount = result.account;
+      this._signedIn = true;
+      this._error = null;
+      await new AgyAccountCache(this.root).write(updated);
+      this.ctx.reportModelsUpdated?.(
+        toModelListResult(result.models, this.signedInAccount),
+      );
+      this.emitStatus();
+      return result.models;
+    } catch (error) {
+      if (error instanceof AgyUnavailable && error.signIn) {
+        this.cacheLoaded = true;
+        this.modelsCache = null;
+        this.quotaCache = null;
+        this._signedIn = false;
+        this._error = null;
+        this._quotaError = null;
+        await new AgyAccountCache(this.root).clear();
+        await new AgyQuotaCache(this.root).clear();
+        this.ctx.reportQuotaUpdated?.(null);
+      } else {
+        this._error = error instanceof Error ? error.message : String(error);
+      }
+      this.emitStatus();
+      throw error;
+    } finally {
+      this._refreshingModels = false;
+      this.emitStatus();
+    }
+  }
+
+  async quota(opts?: { refresh?: boolean }): Promise<AgyQuota> {
+    this.ensureCacheLoaded();
+    const env = await this.runEnvironment();
+    const synced = (await this.syncCredentials(env)).changed;
+    if (!opts?.refresh && !synced) {
+      const cached = this.quotaCache;
+      if (
+        cached &&
+        !isAgyQuotaEmpty(cached) &&
+        this.now().getTime() - cached.fetchedAt.getTime() < this.quotaMaxAgeMs
+      ) {
+        return cached;
+      }
+    }
+    if (this.quotaInFlight) return this.quotaInFlight;
+    this.quotaInFlight = this.fetchQuota(env).finally(() => {
+      this.quotaInFlight = null;
+    });
+    return this.quotaInFlight;
+  }
+
+  private async fetchQuota(env: Record<string, string>): Promise<AgyQuota> {
+    const executable = await this.resolveExecutable(env);
+    this._refreshingQuota = true;
+    this._quotaError = null;
+    this.emitStatus();
+    try {
+      const runner = this.options.runQuota ?? runAgyQuota;
+      const fetched = await runner({
+        executable,
+        environment: env,
+        geminiDir: this.home,
+        timeoutMs: this.waitMs,
+        isWindows: this.isWindows,
+      });
+      this.cacheLoaded = true;
+      this.quotaCache = fetched;
+      this._quotaError = null;
+      await new AgyQuotaCache(this.root).write(fetched);
+      const snapshot: PluginQuotaSnapshot = buildAgyQuotaSnapshot(
+        fetched,
+        this.signedInAccount,
+      );
+      this.ctx.reportQuotaUpdated?.(snapshot);
+      this.emitStatus();
+      return fetched;
+    } catch (error) {
+      if (error instanceof AgyUnavailable && error.signIn) {
+        this.cacheLoaded = true;
+        this.quotaCache = null;
+        this._signedIn = false;
+        this._quotaError = null;
+        await new AgyQuotaCache(this.root).clear();
+        this.ctx.reportQuotaUpdated?.(null);
+      } else {
+        this._quotaError = error instanceof Error ? error.message : String(error);
+      }
+      this.emitStatus();
+      throw error;
+    } finally {
+      this._refreshingQuota = false;
+      this.emitStatus();
+    }
+  }
+
+  // --- Sign in / sign out ----------------------------------------------------
+
+  async signIn(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      throw new AgyUnavailable("Signing in to Antigravity was cancelled", {
+        cancelled: true,
+      });
+    }
+    this._signingIn = true;
+    this._error = null;
+    this.emitStatus();
+    const baseEnv = await this.runEnvironment();
+    const openUrl =
+      this.options.openUrl ?? ((url: string) => this.ctx.openUrl(url));
+
+    try {
+      if (this.isRemote) {
+        const executable = await this.resolveExecutable(baseEnv);
+        if (this.activeRemoteSignInProc) {
+          killProcessBestEffort(this.activeRemoteSignInProc);
+          this.activeRemoteSignInProc = null;
+        }
+        await runHeadlessRemoteSignIn({
+          executable,
+          geminiDir: this.home,
+          environment: baseEnv,
+          openUrl,
+          promptInput:
+            this.options.promptInput ??
+            (typeof this.ctx.promptInput === "function"
+              ? (opts) => this.ctx.promptInput(opts)
+              : undefined),
+          forwardLoopback:
+            this.options.forwardLoopback ??
+            (typeof this.ctx.forwardLoopback === "function"
+              ? (port) => this.ctx.forwardLoopback(port)
+              : undefined),
+          closeLoopback:
+            this.options.closeLoopback ??
+            (typeof this.ctx.closeLoopback === "function"
+              ? (id) => this.ctx.closeLoopback(id)
+              : undefined),
+          signal,
+          timeoutMs: this.signInTimeoutMs,
+          hostName: this.hostName,
+          onProcess: (proc) => {
+            this.activeRemoteSignInProc = proc;
+          },
+        });
+        clearSignedOut(this.root);
+        const tokenMeta = readTargetTokenMeta(this.home);
+        this.lastTokenHash = tokenMeta?.fingerprint ?? null;
+        if (tokenMeta?.email) this.lastCredentialAccount = tokenMeta.email;
+        this.dropSpare();
+        this._signedIn = true;
+        await this.refreshModelsAfterSignIn(signal);
+        return;
+      }
+
+      // Local interactive ACP authenticate sign-in with useWebSocket=false fix.
+      const shim = await AgySignInBrowserShim.prepare(baseEnv, {
+        platform: this.platform,
+      });
+      let logWatcher: AgyOnboardingLogWatcher | null = null;
+      if (
+        !shim &&
+        this.isWindows &&
+        isAgyWebSocketOnboardingRegression(await this.version())
+      ) {
+        logWatcher = await AgyOnboardingLogWatcher.start({
+          onUrl: (url) => openUrl(url),
+        });
+      }
+      try {
+        await this.withSession(
+          async (connection) => {
+            if (signal?.aborted) {
+              await connection.close();
+              throw new AgyUnavailable(
+                "Signing in to Antigravity was cancelled",
+                { cancelled: true },
+              );
+            }
+            const onAbort = () => {
+              void connection.close();
+            };
+            signal?.addEventListener("abort", onAbort, { once: true });
+            try {
+              await connection.request(
+                "authenticate",
+                { methodId: "oauth-personal" },
+                { timeoutMs: this.signInTimeoutMs },
+              );
+            } catch (error) {
+              if (signal?.aborted) {
+                throw new AgyUnavailable(
+                  "Signing in to Antigravity was cancelled",
+                  { cancelled: true, cause: error },
+                );
+              }
+              if (error instanceof AcpError && error.code === ACP_TIMEOUT_CODE) {
+                throw new AgyUnavailable(
+                  "Signing in to Antigravity timed out",
+                  { cause: error },
+                );
+              }
+              if (error instanceof AcpError) {
+                throw new AgyUnavailable(
+                  "Signing in to Antigravity did not finish",
+                  { detail: error.message, cause: error },
+                );
+              }
+              throw error;
+            } finally {
+              signal?.removeEventListener("abort", onAbort);
+            }
+          },
+          {
+            sync: false,
+            env: baseEnv,
+            processEnvironment: shim?.environment ?? baseEnv,
+            extraArguments: logWatcher?.arguments ?? [],
+          },
+        );
+        clearSignedOut(this.root);
+        const tokenMeta = readTargetTokenMeta(this.home);
+        this.lastTokenHash = tokenMeta?.fingerprint ?? null;
+        if (tokenMeta?.email) this.lastCredentialAccount = tokenMeta.email;
+        this._signedIn = true;
+      } finally {
+        await logWatcher?.dispose();
+        await shim?.dispose();
+      }
+      await this.refreshModelsAfterSignIn(signal);
+    } catch (error) {
+      if (!(error instanceof AgyUnavailable && error.cancelled)) {
+        this._error = error instanceof Error ? error.message : String(error);
+      }
+      throw error;
+    } finally {
+      this._signingIn = false;
+      this.emitStatus();
+    }
+  }
+
+  private async refreshModelsAfterSignIn(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return;
+    try {
+      await this.models({ refresh: true });
+    } catch (error) {
+      if (!(error instanceof AgyUnavailable && error.signIn)) {
+        this._error = null;
+      }
+    }
+  }
+
+  async signOut(): Promise<void> {
+    const env = await this.runEnvironment();
+    await this.withSession(
+      async (connection) => {
+        if (this.isRemote) {
+          try {
+            markSignedOut({
+              environment: env,
+              root: this.root,
+              geminiDir: this.home,
+              isWindows: this.isWindows,
+            });
+          } catch (error) {
+            throw new AgyUnavailable(
+              "Cannot save the Antigravity sign-out state",
+              {
+                detail: error instanceof Error ? error.message : String(error),
+                cause: error,
+              },
+            );
+          }
+        }
+        try {
+          await connection.request("logout", {}, { timeoutMs: this.waitMs });
+        } catch (error) {
+          if (error instanceof AcpError) {
+            throw new AgyUnavailable(
+              "Signing out of Antigravity did not finish",
+              { detail: error.message, cause: error },
+            );
+          }
+          throw error;
+        }
+        this.lastCredentialFingerprint = null;
+        this.lastCredentialAccount = null;
+        this.effectiveFingerprint = null;
+        this.lastTokenHash = null;
+        this.cacheLoaded = true;
+        this.modelsCache = null;
+        this.quotaCache = null;
+        this._signedIn = false;
+        this._error = null;
+        this._quotaError = null;
+        await new AgyAccountCache(this.root).clear();
+        await new AgyQuotaCache(this.root).clear();
+        this.ctx.reportQuotaUpdated?.(null);
+        this.emitStatus();
+      },
+      { sync: false, env },
+    );
+  }
+
+  async exportLocalCredentials(): Promise<Record<string, unknown> | null> {
+    const env = await this.runEnvironment();
+    return exportLocalCredentials({
+      environment: env,
+      geminiDir: this.home,
+      platform: this.platform,
+    });
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    await this.managed.deleteSession(sessionId);
+  }
+
+  async stopAll(): Promise<void> {
+    this.spareGeneration++;
+    if (this.spareTimer) {
+      clearTimeout(this.spareTimer);
+      this.spareTimer = null;
+    }
+    this.spare = null;
+    if (this.activeRemoteSignInProc) {
+      killProcessBestEffort(this.activeRemoteSignInProc);
+      this.activeRemoteSignInProc = null;
+    }
+    const procs = [...this.live];
+    this.live.clear();
+    await Promise.allSettled(procs.map((t) => t.close()));
+  }
+
+  // --- Status panel ----------------------------------------------------------
+
+  get statusState(): AgyStatusState {
+    this.ensureCacheLoaded();
+    return {
+      version: this._version,
+      latestVersion: this._latestVersion,
+      checked: this._checked,
+      installing: this._installing,
+      installProgress: this._installProgress,
+      installMessage: this._installMessage,
+      signedIn: this._signedIn,
+      signingIn: this._signingIn,
+      account: this.signedInAccount,
+      modelsCount: this.modelsCache?.models.length ?? 0,
+      models: this.cachedModels,
+      quota: this.cachedQuota,
+      refreshingModels: this._refreshingModels,
+      refreshingQuota: this._refreshingQuota,
+      checkingUpdate: this._checkingUpdate,
+      syncingCredentials: this._syncingCredentials,
+      error: this._error,
+      quotaError: this._quotaError,
+      isRemote: this.isRemote,
+      hostName: this.hostName,
+      binaryPathOverride: this.binaryPathOverride,
+      now: this.now(),
+    };
+  }
+
+  private emitStatus(): void {
+    this.ctx.reportStatusUpdated?.(buildAgyStatusPanel(this.statusState));
+  }
+
+  async getStatus(opts?: { refresh?: boolean }): Promise<PluginStatusPanel> {
+    this.ensureCacheLoaded();
+    if (!this._checked || opts?.refresh) {
+      const ver = await this.version();
+      if (ver !== null) {
+        try {
+          await this.syncCredentials();
+        } catch {
+          // Best-effort sync before inspecting cached models.
+        }
+        const cached = this.cachedModels;
+        if (cached && cached.length > 0) {
+          this._signedIn = true;
+        }
+      }
+      if (opts?.refresh) {
+        try {
+          await this.latestVersion();
+        } catch {
+          // Offline: keep installed version only.
+        }
+      }
+    }
+    return buildAgyStatusPanel(this.statusState);
+  }
+}

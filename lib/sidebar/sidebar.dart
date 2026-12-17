@@ -212,6 +212,8 @@ class Sidebar extends StatefulWidget {
     this.onOpenFolderOn,
     this.editSshHost,
     this.onOpenSettings,
+    this.onPlugins,
+    this.pluginsOpen = false,
     this.onSearch,
     this.onCustomize,
     this.customizing = false,
@@ -295,6 +297,13 @@ class Sidebar extends StatefulWidget {
 
   /// Opens the settings: the gear at the bottom; none without it.
   final VoidCallback? onOpenSettings;
+
+  /// Shows the plugins manager in place of the chat; no Plugins row
+  /// without it.
+  final VoidCallback? onPlugins;
+
+  /// It shows: the Plugins row is selected.
+  final bool pluginsOpen;
 
   /// Opens the search palette (agents, what was said in them, files,
   /// actions); no Search row without it.
@@ -509,15 +518,19 @@ class _SidebarState extends State<Sidebar>
       _detachDrag(oldWidget.drag);
       _attachDrag(widget.drag);
     }
-    // Customize or the Stash shown: its row is the one picked, not the
-    // conversation picked before it.
-    if (_onPage && !(oldWidget.customizing || oldWidget.stashing)) {
+    // Plugins, Customize or the Stash shown: its row is the one picked, not
+    // the conversation picked before it.
+    if (_onPage &&
+        !(oldWidget.pluginsOpen ||
+            oldWidget.customizing ||
+            oldWidget.stashing)) {
       _listSelection.select(null);
     }
   }
 
-  /// Customize or the Stash is shown in place of the chat.
-  bool get _onPage => widget.customizing || widget.stashing;
+  /// Plugins, Customize or the Stash is shown in place of the chat.
+  bool get _onPage =>
+      widget.pluginsOpen || widget.customizing || widget.stashing;
 
   @override
   void dispose() {
@@ -1324,6 +1337,13 @@ class _SidebarState extends State<Sidebar>
                 },
               ),
             ),
+            if (widget.onPlugins case final plugins?)
+              _NavRow(
+                icon: Codicons.extensions,
+                label: context.l10n.sidebarPlugins,
+                selected: widget.pluginsOpen,
+                onTap: plugins,
+              ),
             if (widget.onSearch case final search?)
               _NavRow(
                 icon: Codicons.search,
@@ -1362,7 +1382,8 @@ class _SidebarState extends State<Sidebar>
                   onTap: stash,
                 ),
               },
-            if (widget.onSearch != null ||
+            if (widget.onPlugins != null ||
+                widget.onSearch != null ||
                 widget.onCustomize != null ||
                 widget.onStash != null)
               const SizedBox(height: 4),

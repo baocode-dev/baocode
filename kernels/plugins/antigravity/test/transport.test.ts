@@ -1,0 +1,3115 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { ACP_TIMEOUT_CODE, AcpError } from "@baocode/kernel-acp";
+import {
+  createSessionEmitter,
+  type CredentialSyncResult,
+  type ForeignBrief,
+  type KernelHostContext,
+  type KernelSessionContext,
+  type McpHttpServerConfig,
+  type PluginStatusPanel,
+} from "@baocode/kernel-sdk";
+import {
+  createAntigravityKernel,
+  type AntigravityRuntimeLike,
+} from "../src/index.ts";
+import { AgyRuntimeManager, AgyUnavailable } from "../src/runtime.ts";
+import {
+  MainTranscriptState,
+  SubagentTranscriptWatch,
+  isSafeSegment,
+  mainTranscriptFilePath,
+  resolveContainedBrainPath,
+  stepOutputFilePath,
+  subagentTranscriptFilePath,
+} from "../src/subagent_watcher.ts";
+import { SwarmWatcher } from "../src/swarm_watcher.ts";
+import * as transportExports from "../src/transport.ts";
+import {
+  AGY_HELLO,
+  AGY_SYNC_TYPE,
+  AgyTransport,
+  AgyTransportConnection,
+  DEFAULT_APPENDED_SYSTEM_PROMPT,
+  buildHandoffReminder,
+  buildHandoffTranscript,
+  runAgyAuxiliaryPrompt,
+  withoutReminders,
+  type AcpExitInfo,
+  type AgyAcpTransport,
+  type AgyTransportRuntime,
+  type AgyTransportTimings,
+} from "../src/transport.ts";
+
+// --- Test Harness ------------------------------------------------------------
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (err: unknown) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (err: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function waitFor(
+  predicate: () => boolean,
+  timeoutMs = 3_000,
+  stepMs = 10,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) {
+      throw new Error(`waitFor timed out after ${timeoutMs}ms`);
+    }
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+}
+
+type FakeAgentHandler = (
+  agent: FakeAcpTransport,
+  method: string,
+  params: Record<string, unknown>,
+) => Promise<unknown> | unknown;
+
+class FakeAcpTransport implements AgyAcpTransport {
+  private readonly listeners = new Set<(msg: Record<string, unknown>) => void>();
+  private readonly doneListeners = new Set<() => void>();
+  private readonly asked = new Map<number, Deferred<unknown>>();
+  private readonly exitDeferred = deferred<AcpExitInfo>();
+  private nextId = 1000;
+  ended = false;
+  idle = false;
+  readonly requests: Array<{ method: string; params: Record<string, unknown> }> = [];
+  readonly exited: Promise<AcpExitInfo> = this.exitDeferred.promise;
+
+  constructor(private readonly handler: FakeAgentHandler) {}
+
+  onMessage(cb: (msg: Record<string, unknown>) => void): () => void {
+    this.listeners.add(cb);
+    return () => this.listeners.delete(cb);
+  }
+
+  onDone(cb: () => void): () => void {
+    if (this.ended) {
+      cb();
+      return () => {};
+    }
+    this.doneListeners.add(cb);
+    return () => this.doneListeners.delete(cb);
+  }
+
+  touch(): void {}
+
+  write(message: Record<string, unknown>): void {
+    if (this.ended) return;
+    if (typeof message.method === "string") {
+      const method = message.method;
+      const params =
+        message.params && typeof message.params === "object"
+          ? (message.params as Record<string, unknown>)
+          : {};
+      this.requests.push({ method, params });
+      const id = message.id;
+      if (id === undefined || id === null) {
+        void Promise.resolve(this.handler(this, method, params)).catch(() => {});
+        return;
+      }
+      void Promise.resolve()
+        .then(() => this.handler(this, method, params))
+        .then(
+          (result) => this.send({ jsonrpc: "2.0", id, result }),
+          (err: unknown) => {
+            const code =
+              err && typeof err === "object" && typeof (err as { code?: unknown }).code === "number"
+                ? (err as { code: number }).code
+                : -32603;
+            const msg = err instanceof Error ? err.message : String(err);
+            const data =
+              err && typeof err === "object" && "data" in err
+                ? (err as { data: unknown }).data
+                : undefined;
+            this.send({
+              jsonrpc: "2.0",
+              id,
+              error: { code, message: msg, ...(data !== undefined ? { data } : {}) },
+            });
+          },
+        );
+      return;
+    }
+    if (typeof message.id === "number") {
+      const pending = this.asked.get(message.id);
+      if (pending) {
+        this.asked.delete(message.id);
+        pending.resolve(message.result);
+      }
+    }
+  }
+
+  send(message: Record<string, unknown>): void {
+    if (this.ended) return;
+    for (const cb of [...this.listeners]) cb(message);
+  }
+
+  say(sessionId: string, update: Record<string, unknown>): void {
+    this.send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId, update },
+    });
+  }
+
+  ask(method: string, params: Record<string, unknown>): Promise<unknown> {
+    const id = ++this.nextId;
+    const d = deferred<unknown>();
+    this.asked.set(id, d);
+    this.send({ jsonrpc: "2.0", id, method, params });
+    return d.promise;
+  }
+
+  close(code = 0, stderr = ""): void {
+    if (this.ended) return;
+    this.ended = true;
+    this.exitDeferred.resolve({ code, stderr });
+    for (const cb of [...this.doneListeners]) cb();
+    this.doneListeners.clear();
+    this.listeners.clear();
+  }
+}
+
+class FakeRuntime implements AgyTransportRuntime {
+  readonly started: FakeAcpTransport[] = [];
+  readonly deleted: string[] = [];
+  warmCount = 0;
+  installedVersion: string | null = "1.5.19";
+  onSync?: () => Promise<CredentialSyncResult> | CredentialSyncResult;
+
+  constructor(
+    private readonly makeAgent: () => FakeAcpTransport,
+    readonly brainDir: string | null = null,
+  ) {}
+
+  async version(): Promise<string | null> {
+    return this.installedVersion;
+  }
+
+  async start(_cwd: string): Promise<AgyAcpTransport> {
+    const agent = this.makeAgent();
+    this.started.push(agent);
+    return agent;
+  }
+
+  warm(): void {
+    this.warmCount++;
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    this.deleted.push(sessionId);
+  }
+
+  async syncCredentials(): Promise<CredentialSyncResult> {
+    if (this.onSync) return await this.onSync();
+    return { changed: false };
+  }
+}
+
+interface MockStore {
+  sessionId: string;
+  file: string | null;
+  chain: Record<string, unknown>[];
+  extras: Record<string, unknown>[];
+}
+
+function createHostAndSessionCtx(opts: {
+  root: string;
+  cwd: string;
+  sessionId?: string;
+  instanceId?: string;
+  resumeId?: string;
+  storeFile?: string | null;
+  initialChain?: Record<string, unknown>[];
+  initialExtras?: Record<string, unknown>[];
+  model?: string;
+  effort?: string;
+  permissionMode?: string;
+  autocompact?: number;
+  persist?: boolean;
+  approvesAll?: boolean;
+  brief?: ForeignBrief & { autoMemoryDir?: string };
+  mcpServers?: McpHttpServerConfig[];
+  sdkServers?: string[];
+  config?: Record<string, unknown>;
+  onMcpCall?: (
+    server: string,
+    message: Record<string, unknown>,
+    instanceId?: string,
+  ) => Promise<Record<string, unknown> | null>;
+}): {
+  host: KernelHostContext;
+  ctx: KernelSessionContext;
+  store: MockStore;
+  stream: Record<string, unknown>[];
+  storeNotes: Array<{ op: string; entry: Record<string, unknown> }>;
+  progress: Array<{ actionId: string; progress: number | null }>;
+  onStream: (cb: (msg: Record<string, unknown>) => void) => () => void;
+} {
+  const sessionId = opts.sessionId ?? opts.resumeId ?? "12345678-1111-2222-3333-444444444444";
+  const instanceId = opts.instanceId ?? `inst-${sessionId}`;
+  const store: MockStore = {
+    sessionId,
+    file: opts.storeFile ?? null,
+    chain: [...(opts.initialChain ?? [])],
+    extras: [...(opts.initialExtras ?? [])],
+  };
+  const stream: Record<string, unknown>[] = [];
+  const streamListeners = new Set<(m: Record<string, unknown>) => void>();
+  const storeNotes: Array<{ op: string; entry: Record<string, unknown> }> = [];
+  const progress: Array<{ actionId: string; progress: number | null }> = [];
+  const configListeners = new Set<(u: { config: Record<string, unknown>; secrets: Record<string, string>; proxyEnv: Record<string, string> }) => void>();
+
+  const host: KernelHostContext = {
+    protocolVersion: 2,
+    appVersion: "1.0.0",
+    platform: process.platform,
+    arch: process.arch,
+    dataDir: join(opts.root, "data"),
+    pluginDataDir: join(opts.root, "plugin-data"),
+    locale: "en",
+    config: { ...(opts.config ?? {}) },
+    secrets: {},
+    proxyEnv: {},
+    env: {
+      HOME: opts.root,
+      PATH: process.env.PATH,
+      BAOCODE_AGY_SKIP_LEGACY_ADOPT: "1",
+      BAOCODE_AGY_IGNORE_SYSTEM: "1",
+    },
+    hostInfo: {
+      isRemote: false,
+      platform: process.platform,
+      arch: process.arch,
+    },
+    log() {},
+    async openUrl() {
+      return true;
+    },
+    async beforeEdit() {},
+    async afterEdit() {},
+    onConfigUpdated(cb) {
+      configListeners.add(cb);
+      return () => configListeners.delete(cb);
+    },
+    reportActionProgress(actionId, value) {
+      progress.push({ actionId, progress: value });
+    },
+    reportQuotaUpdated() {},
+    reportStatusUpdated() {},
+    reportModelsUpdated() {},
+    async promptInput() {
+      return null;
+    },
+    async downloadAsset() {
+      return { path: "" };
+    },
+    async forwardLoopback() {
+      return { localPort: 0, id: "" };
+    },
+    async closeLoopback() {},
+    async readLocalCredentials() {
+      return null;
+    },
+    mcpCall: opts.onMcpCall
+      ? opts.onMcpCall
+      : (undefined as unknown as KernelHostContext["mcpCall"]),
+    storeNote(_id, note, op = "note") {
+      storeNotes.push({ op, entry: note });
+      if (op === "append") {
+        store.chain.push(note);
+      } else {
+        store.extras.push(note);
+      }
+      if (store.file) {
+        mkdirSync(dirname(store.file), { recursive: true });
+        appendFileSync(store.file, `${JSON.stringify(note)}\n`, "utf8");
+      }
+    },
+    async readStoreChain() {
+      const leaf =
+        store.chain.length > 0 && typeof store.chain[store.chain.length - 1].uuid === "string"
+          ? (store.chain[store.chain.length - 1].uuid as string)
+          : null;
+      return {
+        chain: [...store.chain],
+        file: store.file,
+        sessionId: store.sessionId,
+        leaf,
+      };
+    },
+    async getSecret() {
+      return null;
+    },
+    async setSecret() {},
+    async deleteSecret() {},
+  };
+
+  const emitStream = (message: Record<string, unknown>) => {
+    stream.push(message);
+    for (const cb of [...streamListeners]) cb(message);
+  };
+  const emit = createSessionEmitter(
+    () => {},
+    () => {},
+    emitStream,
+  );
+
+  const ctx: KernelSessionContext = {
+    instanceId,
+    cwd: opts.cwd,
+    resume: opts.resumeId
+      ? {
+          id: opts.resumeId,
+          title: "Resumed",
+          updatedAt: Date.now(),
+          cwd: opts.cwd,
+          ...(store.file ? { path: store.file } : {}),
+        }
+      : undefined,
+    settings: {},
+    mcpServers: opts.mcpServers ?? [],
+    sdkServers: opts.sdkServers ?? [],
+    brief: opts.brief,
+    persist: opts.persist ?? true,
+    approvesAll: opts.approvesAll ?? false,
+    autocompact: opts.autocompact,
+    permissionMode: opts.permissionMode,
+    effort: opts.effort,
+    model: opts.model,
+    sessionId,
+    hostInfo: host.hostInfo,
+    host,
+    emit,
+    emitStream,
+    async beforeEdit() {},
+    async afterEdit() {},
+  };
+
+  return {
+    host,
+    ctx,
+    store,
+    stream,
+    storeNotes,
+    progress,
+    onStream: (cb) => {
+      streamListeners.add(cb);
+      return () => streamListeners.delete(cb);
+    },
+  };
+}
+
+class KernelHarness {
+  readonly asked: Record<string, unknown>[] = [];
+  readonly results: Record<string, unknown>[] = [];
+  allow: boolean;
+  answers: Record<string, string>;
+  onControlRequest?: (
+    req: Record<string, unknown>,
+  ) => Record<string, unknown> | undefined;
+
+  constructor(
+    readonly transport: AgyTransport,
+    readonly stream: Record<string, unknown>[],
+    onStream: (cb: (m: Record<string, unknown>) => void) => () => void,
+    opts: {
+      allow?: boolean;
+      answers?: Record<string, string>;
+      onControlRequest?: (
+        req: Record<string, unknown>,
+      ) => Record<string, unknown> | undefined;
+    } = {},
+  ) {
+    this.allow = opts.allow ?? true;
+    this.answers = opts.answers ?? {};
+    this.onControlRequest = opts.onControlRequest;
+
+    onStream((message) => {
+      if (message.type === "control_request") {
+        // Every plugin-originated control_request must use the distinct `agy-`
+        // prefix so it never collides with host `baocode-` request IDs.
+        expect(String(message.request_id)).toMatch(/^agy-\d+$/);
+        const req = message.request as Record<string, unknown>;
+        this.asked.push(req);
+        const custom = this.onControlRequest?.(req);
+        let responsePayload: Record<string, unknown>;
+        if (custom !== undefined) {
+          responsePayload = custom;
+        } else if (req.subtype === "can_use_tool" && req.tool_name === "ExitPlanMode") {
+          responsePayload = { behavior: "deny", message: "Plan shown to user." };
+        } else if (req.subtype === "can_use_tool" && req.tool_name === "AskUserQuestion") {
+          responsePayload = {
+            behavior: "allow",
+            updatedInput: {
+              ...(req.input as Record<string, unknown>),
+              answers: this.answers,
+            },
+          };
+        } else if (req.subtype === "can_use_tool") {
+          responsePayload = {
+            behavior: this.allow ? "allow" : "deny",
+            message: "no",
+          };
+        } else {
+          responsePayload = {};
+        }
+        queueMicrotask(() => {
+          this.transport.write({
+            type: "control_response",
+            response: {
+              subtype: "success",
+              request_id: message.request_id,
+              response: responsePayload,
+            },
+          });
+        });
+      }
+      if (message.type === "result") {
+        this.results.push(message);
+      }
+    });
+  }
+
+  async send(
+    text: string,
+    opts: {
+      uuid?: string;
+      priority?: string;
+      _handoff?: string | Record<string, unknown>;
+      _brief?: ForeignBrief & { text?: string };
+    } = {},
+  ): Promise<Record<string, unknown>> {
+    return this.sendContent([{ type: "text", text }], opts);
+  }
+
+  async sendContent(
+    content: Record<string, unknown>[],
+    opts: {
+      uuid?: string;
+      priority?: string;
+      _handoff?: string | Record<string, unknown>;
+      _brief?: ForeignBrief & { text?: string };
+    } = {},
+  ): Promise<Record<string, unknown>> {
+    const before = this.results.length;
+    this.transport.write({
+      type: "user",
+      ...(opts.uuid ? { uuid: opts.uuid } : {}),
+      ...(opts.priority ? { priority: opts.priority } : {}),
+      ...(opts._handoff ? { _handoff: opts._handoff } : {}),
+      ...(opts._brief ? { _brief: opts._brief } : {}),
+      message: { role: "user", content },
+    });
+    await waitFor(() => this.results.length > before);
+    return this.results[this.results.length - 1];
+  }
+
+  async control(
+    subtype: string,
+    fields: Record<string, unknown> = {},
+    requestId = `ctrl-${Math.random().toString(36).slice(2)}`,
+  ): Promise<Record<string, unknown>> {
+    this.transport.write({
+      type: "control_request",
+      request_id: requestId,
+      request: { subtype, ...fields },
+    });
+    await waitFor(() =>
+      this.stream.some(
+        (m) =>
+          m.type === "control_response" &&
+          (m.response as Record<string, unknown> | undefined)?.request_id === requestId,
+      ),
+    );
+    const msg = this.stream.findLast(
+      (m) =>
+        m.type === "control_response" &&
+        (m.response as Record<string, unknown> | undefined)?.request_id === requestId,
+    )!;
+    return msg.response as Record<string, unknown>;
+  }
+}
+
+const FAST_TIMINGS: AgyTransportTimings = {
+  idleForMs: 5_000,
+  botIdleForMs: 80,
+  maxLiveProcesses: 2,
+  stallAfterMs: 120,
+  backgroundStallAfterMs: 260,
+  checkEveryMs: 15,
+  sleepToleranceMs: 500,
+  cancelGraceMs: 40,
+  bgTaskPollIntervalMs: 20,
+  bgBlockIdleFlushDelayMs: 35,
+  subagentPollIntervalMs: 20,
+  subagentIdlePollsToStop: 2,
+  subagentMissingPollsToStop: 4,
+  fallbackTranscriptRetryDelayMs: 15,
+  swarmPollIntervalMs: 25,
+};
+
+function defaultAgent(
+  reply = "Done.",
+  opts: { sessionId?: string; resumes?: boolean } = {},
+): FakeAgentHandler {
+  const sid = opts.sessionId ?? "agy-1";
+  return (_agent, method) => {
+    switch (method) {
+      case "initialize":
+        return { protocolVersion: 1 };
+      case "session/new":
+        return { sessionId: sid };
+      case "session/resume":
+        if (opts.resumes === false) {
+          throw Object.assign(new Error("no such session"), { code: -32000 });
+        }
+        return {};
+      case "session/set_config_option":
+      case "session/set_mode":
+        return {};
+      case "session/prompt":
+        if (reply) {
+          _agent.say(sid, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: reply },
+          });
+        }
+        return { stopReason: "end_turn" };
+      default:
+        return {};
+    }
+  };
+}
+
+// --- Tests -------------------------------------------------------------------
+
+describe("AgyTransport & plugin integration", () => {
+  let root: string;
+  let cwd: string;
+  let brainDir: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "baocode-agy-transport-"));
+    cwd = join(root, "project");
+    brainDir = join(root, "brain");
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(brainDir, { recursive: true });
+    AgyTransport.resetCachedCommands();
+    SwarmWatcher.clearDiskCache();
+  });
+
+  afterEach(async () => {
+    for (const t of new Set(AgyTransport.running.values())) {
+      await t.end();
+    }
+    AgyTransport.running.clear();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  test("handshake, streaming text/thought, unsigned thought exclusion, tool calls, and sync marker", async () => {
+    const runtime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "session/prompt") {
+            const sid = String(params.sessionId);
+            agent.say(sid, {
+              sessionUpdate: "agent_thought_chunk",
+              content: { type: "text", text: "secret thought" },
+            });
+            agent.say(sid, {
+              sessionUpdate: "tool_call",
+              toolCallId: "call 1",
+              name: "run_command",
+              kind: "execute",
+              status: "pending",
+              rawInput: { CommandLine: "ls", toolSummary: "List files" },
+            });
+            const ans = (await agent.ask("session/request_permission", {
+              sessionId: sid,
+              toolCall: { toolCallId: "call 1" },
+              options: [
+                { optionId: "allow", kind: "allow_once", name: "Allow" },
+                { optionId: "deny", kind: "reject_once", name: "Deny" },
+              ],
+            })) as { outcome: { optionId?: string } };
+            const ok = ans.outcome.optionId === "allow";
+            agent.say(sid, {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "call 1",
+              status: ok ? "completed" : "failed",
+              content: [{ type: "content", content: { text: ok ? "a.txt" : "denied" } }],
+            });
+            agent.say(sid, {
+              sessionUpdate: "user_message_chunk",
+              content: { type: "text", text: "ignored replay" },
+            });
+            agent.say(sid, {
+              sessionUpdate: "config_option_update",
+              configOptions: [
+                { id: "model", currentValue: "gemini-3.8-flash" },
+                { id: "thought_level", currentValue: "medium" },
+              ],
+            });
+            agent.say(sid, {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Done." },
+            });
+            return { stopReason: "end_turn", usage: { inputTokens: 12, outputTokens: 3 } };
+          }
+          return defaultAgent("")(agent, method, params);
+        }),
+      brainDir,
+    );
+
+    const { ctx, stream, store, onStream } = createHostAndSessionCtx({
+      root,
+      cwd,
+      model: "gemini-3.8-flash",
+      effort: "high",
+    });
+    const transport = new AgyTransport(ctx, { runtime, brainDir, timings: FAST_TIMINGS });
+    const kernel = new KernelHarness(transport, stream, onStream);
+
+    const initResp = await kernel.control("initialize");
+    expect(initResp.subtype).toBe("success");
+    const initPayload = initResp.response as { commands: Array<{ name: string }>; current_permission_mode: string };
+    expect(initPayload.commands.some((c) => c.name === "swarm")).toBe(true);
+    expect(initPayload.commands.some((c) => c.name === "compact")).toBe(true);
+    expect(initPayload.current_permission_mode).toBe("default");
+
+    const result = await kernel.send("list files", { uuid: "u1" });
+    expect(result.subtype).toBe("success");
+    expect(result.is_error).toBe(false);
+    expect((result.usage as { input_tokens: number; output_tokens: number }).input_tokens).toBe(12);
+    expect((result.usage as { output_tokens: number }).output_tokens).toBe(3);
+
+    const agent = runtime.started[0];
+    expect(agent.requests.slice(0, 2).map((r) => r.method)).toEqual([
+      "initialize",
+      "session/new",
+    ]);
+    expect(agent.requests[0].params).toEqual(AGY_HELLO);
+    const opts = agent.requests
+      .filter((r) => r.method === "session/set_config_option")
+      .map((r) => `${r.params.configId}=${r.params.value}`);
+    expect(opts).toEqual(["model=gemini-3.8-flash", "thought_level=high"]);
+
+    // Live stream included unsigned thinking, but store chain excluded it.
+    const streamedThinking = stream.find(
+      (m) =>
+        m.type === "assistant" &&
+        Array.isArray((m.message as { content: unknown[] }).content) &&
+        ((m.message as { content: Array<{ type: string }> }).content[0]?.type === "thinking"),
+    );
+    expect(streamedThinking).toBeDefined();
+    expect(
+      (((streamedThinking!.message as { content: Array<{ signature: string }> }).content[0])).signature,
+    ).toBe("");
+
+    const persistedBlocks = store.chain.flatMap((e) =>
+      ((e.message as { content: Array<{ type: string }> })?.content ?? []).map(
+        (b) => `${e.type}:${b.type}`,
+      ),
+    );
+    expect(persistedBlocks).toEqual([
+      "user:text",
+      "assistant:tool_use",
+      "user:tool_result",
+      "assistant:text",
+    ]);
+
+    const toolUseEntry = store.chain.find(
+      (e) =>
+        e.type === "assistant" &&
+        (e.message as { content: Array<{ type: string }> }).content[0]?.type === "tool_use",
+    )!;
+    expect(((toolUseEntry.message as { id: string }).id).startsWith("msg_agy_")).toBe(true);
+    expect(
+      ((toolUseEntry.message as { content: Array<{ id: string }> }).content[0]).id,
+    ).toBe("toolu_agy_call_1");
+
+    const sync = store.extras.findLast((e) => e.type === AGY_SYNC_TYPE)!;
+    expect(sync.agySessionId).toBe("agy-1");
+    expect(sync.syncedUuid).toBe(store.chain[store.chain.length - 1].uuid);
+
+    // config_option_update updated effort.
+    const settings = (await kernel.control("get_settings")).response as {
+      applied: { model: string; effort: string };
+    };
+    expect(settings.applied).toEqual({ model: "gemini-3.8-flash", effort: "medium" });
+  });
+
+  test("real fake-ACP subprocess end-to-end via AgyRuntimeManager and createAntigravityKernel", async () => {
+    const fakeScript = join(root, "fake-agy.ts");
+    const wrapper = join(root, "fake-agy.sh");
+    writeFileSync(
+      fakeScript,
+      `
+const decoder = new TextDecoder();
+let buf = "";
+const send = (obj: unknown) => {
+  process.stdout.write(JSON.stringify(obj) + "\\n");
+};
+const reader = Bun.stdin.stream().getReader();
+while (true) {
+  const { done, value } = await reader.read();
+  if (done) break;
+  buf += decoder.decode(value, { stream: true });
+  let idx = buf.indexOf("\\n");
+  while (idx >= 0) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    idx = buf.indexOf("\\n");
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === "initialize") {
+      send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+    } else if (msg.method === "session/new") {
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "subproc-1",
+          update: {
+            sessionUpdate: "available_commands_update",
+            availableCommands: [{ name: "custom", description: "Custom cmd" }],
+          },
+        },
+      });
+      send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "subproc-1" } });
+    } else if (msg.method === "session/set_config_option" || msg.method === "session/set_mode") {
+      send({ jsonrpc: "2.0", id: msg.id, result: {} });
+    } else if (msg.method === "session/prompt") {
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: msg.params.sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Hello from real subprocess!" },
+          },
+        },
+      });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    }
+  }
+}
+`,
+      "utf8",
+    );
+    writeFileSync(
+      wrapper,
+      `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "1.9.0-test"
+  exit 0
+fi
+exec "${process.execPath}" run "${fakeScript}" "$@"
+`,
+      "utf8",
+    );
+    chmodSync(wrapper, 0o755);
+
+    const { host, ctx, stream, onStream } = createHostAndSessionCtx({
+      root,
+      cwd,
+      model: "gemini-3.8-flash",
+      config: { binaryPath: wrapper, autoWarm: false },
+    });
+    const kernelDef = createAntigravityKernel({
+      runtimeOptions: {
+        root: join(root, "agy-root"),
+        adoptLegacy: false,
+        autoWarm: false,
+        binaryPath: wrapper,
+        probeCredential: async () => null,
+      },
+      timings: FAST_TIMINGS,
+    });
+    const health = await kernelDef.checkHealth!(host);
+    expect(health.status).toBe("ready");
+    expect(health.version).toBe("1.9.0");
+
+    const session = (await kernelDef.createSession(ctx)) as AgyTransport;
+    const harness = new KernelHarness(session, stream, onStream);
+    const res = await harness.send("ping", { uuid: "sub-u1" });
+    expect(res.subtype).toBe("success");
+    expect(res.is_error).toBe(false);
+
+    const assistantText = stream.find(
+      (m) =>
+        m.type === "assistant" &&
+        ((m.message as { content: Array<{ type: string; text?: string }> }).content[0]?.type === "text"),
+    );
+    expect(
+      ((assistantText!.message as { content: Array<{ text: string }> }).content[0]).text,
+    ).toBe("Hello from real subprocess!");
+
+    const cmdsChanged = stream.find(
+      (m) => m.type === "system" && m.subtype === "commands_changed",
+    );
+    expect(cmdsChanged).toBeDefined();
+
+    await kernelDef.shutdown!();
+    expect(session.isClosed).toBe(true);
+    expect(AgyTransport.running.size).toBe(0);
+    // Reference AgyRuntimeManager so test verifies class compatibility.
+    expect(typeof AgyRuntimeManager).toBe("function");
+  });
+
+  test("MCP server pass-through, local SDK loopback bridge, _noteMcpResult, and mcp_status", async () => {
+    const mcpCalls: Array<{
+      server: string;
+      message: Record<string, unknown>;
+      instanceId?: string;
+    }> = [];
+    const runtime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "session/prompt") {
+            const sid = String(params.sessionId);
+            const created = agent.requests.find((r) => r.method === "session/new")!;
+            const servers = created.params.mcpServers as Array<{
+              type: string;
+              name: string;
+              url: string;
+              headers: Array<{ name: string; value: string }>;
+            }>;
+            expect(servers.find((s) => s.name === "host-mcp")).toEqual({
+              type: "http",
+              name: "host-mcp",
+              url: "http://127.0.0.1:9999/mcp",
+              headers: [{ name: "Authorization", value: "Bearer host-tok" }],
+            });
+            const localSrv = servers.find((s) => s.name === "baocode")!;
+            expect(localSrv.type).toBe("http");
+            expect(localSrv.headers[0].name).toBe("Authorization");
+
+            // Unauthorized request gets 404.
+            const unauth = await fetch(localSrv.url, { method: "POST", body: "{}" });
+            expect(unauth.status).toBe(404);
+
+            agent.say(sid, {
+              sessionUpdate: "tool_call",
+              toolCallId: "call_m",
+              name: "mcp_baocode_browser_open",
+              kind: "other",
+              status: "in_progress",
+              rawInput: { url: "https://example.com" },
+            });
+            const resp = await fetch(localSrv.url, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                Authorization: localSrv.headers[0].value,
+              },
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: 4,
+                method: "tools/call",
+                params: {
+                  _meta: { "antigravity.google/conversation_id": sid },
+                  name: "browser_open",
+                  arguments: { url: "https://example.com" },
+                },
+              }),
+            });
+            expect(resp.status).toBe(200);
+            const body = (await resp.json()) as { result: { content: Array<{ text: string }> } };
+            expect(body.result.content[0].text).toBe("page opened");
+
+            agent.say(sid, {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "call_m",
+              status: "completed",
+            });
+            return { stopReason: "end_turn" };
+          }
+          return defaultAgent("")(agent, method, params);
+        }),
+    );
+
+    const { ctx, stream, onStream } = createHostAndSessionCtx({
+      root,
+      cwd,
+      mcpServers: [
+        {
+          name: "host-mcp",
+          type: "http",
+          url: "http://127.0.0.1:9999/mcp",
+          headers: { Authorization: "Bearer host-tok" },
+        },
+      ],
+      sdkServers: ["baocode"],
+      onMcpCall: async (server, message, instanceId) => {
+        mcpCalls.push({ server, message, instanceId });
+        return {
+          jsonrpc: "2.0",
+          id: message.id,
+          result: { content: [{ type: "text", text: "page opened" }] },
+        };
+      },
+    });
+    const transport = new AgyTransport(ctx, { runtime, timings: FAST_TIMINGS });
+    const kernel = new KernelHarness(transport, stream, onStream);
+
+    const status = (await kernel.control("mcp_status")).response as { mcpServers: unknown[] };
+    expect(status.mcpServers).toEqual([]);
+
+    await kernel.send("open");
+    expect(mcpCalls.length).toBe(1);
+    expect(mcpCalls[0].instanceId).toBe(ctx.instanceId);
+    const toolResult = stream.findLast(
+      (m) =>
+        m.type === "user" &&
+        m.isReplay !== true &&
+        ((m.message as { content: Array<{ type: string }> }).content[0]?.type === "tool_result"),
+    )!;
+    const block = (toolResult.message as { content: Array<{ tool_use_id: string; content: string }> }).content[0];
+    expect(block.tool_use_id).toBe("toolu_agy_call_m");
+    expect(block.content).toBe("page opened");
+  });
+
+  test("ForeignBrief injection, ownPrompt, brief diff note on subsequent turn, and autoMemoryDir auto-allow", async () => {
+    const memoryDir = join(root, "memory");
+    mkdirSync(memoryDir, { recursive: true });
+    let memPermReply: unknown;
+    let projPermAsked = false;
+
+    const runtime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "session/prompt") {
+            const sid = String(params.sessionId);
+            if (agent.requests.filter((r) => r.method === "session/prompt").length === 1) {
+              memPermReply = await agent.ask("session/request_permission", {
+                sessionId: sid,
+                toolCall: {
+                  toolCallId: "mem-1",
+                  name: "write_file",
+                  kind: "edit",
+                  rawInput: { Path: join(memoryDir, "prefs.md"), Content: "hi" },
+                },
+                options: [{ optionId: "allow", kind: "allow_once" }],
+              });
+              await agent.ask("session/request_permission", {
+                sessionId: sid,
+                toolCall: {
+                  toolCallId: "proj-1",
+                  name: "write_file",
+                  kind: "edit",
+                  rawInput: { Path: join(cwd, "app.ts"), Content: "x" },
+                },
+                options: [{ optionId: "allow", kind: "allow_once" }],
+              });
+            }
+            return { stopReason: "end_turn" };
+          }
+          return defaultAgent("")(agent, method, params);
+        }),
+    );
+
+    const { ctx, stream, onStream } = createHostAndSessionCtx({
+      root,
+      cwd,
+      brief: {
+        instructions: "Extra instructions.",
+        files: [
+          { path: join(cwd, "CLAUDE.md"), type: "project", text: "## CLAUDE.md\nAlways test." },
+        ],
+        skills: [
+          { name: "deploy", text: "- deploy: Ship to prod (/skills/deploy/SKILL.md)" },
+        ],
+        autoMemoryDir: memoryDir,
+      },
+    });
+    const transport = new AgyTransport(ctx, { runtime, timings: FAST_TIMINGS });
+    const kernel = new KernelHarness(transport, stream, onStream, {
+      onControlRequest: (req) => {
+        if (req.subtype === "can_use_tool") {
+          projPermAsked = true;
+          return { behavior: "allow" };
+        }
+        return undefined;
+      },
+    });
+
+    const init = (await kernel.control("initialize")).response as {
+      commands: Array<{ name: string; builtin: boolean; description: string }>;
+    };
+    const deployCmd = init.commands.find((c) => c.name === "deploy");
+    expect(deployCmd).toEqual({
+      name: "deploy",
+      builtin: false,
+      description: "Ship to prod",
+      argumentHint: "",
+    });
+
+    await kernel.send("first");
+    const newParams = runtime.started[0].requests.find((r) => r.method === "session/new")!.params;
+    const append = (
+      ((newParams._meta as Record<string, unknown>).antigravity as Record<string, unknown>)
+        .systemPrompt as { append: string }
+    ).append;
+    expect(append).toContain(DEFAULT_APPENDED_SYSTEM_PROMPT);
+    expect(append).toContain("Extra instructions.");
+    expect(append).toContain("Always test.");
+    expect(append).toContain("- deploy: Ship to prod");
+    expect((memPermReply as { outcome: { optionId: string } }).outcome.optionId).toBe("allow");
+    expect(projPermAsked).toBe(true);
+    expect(kernel.asked.length).toBe(1);
+
+    // Update brief on subsequent turn -> diff note injected.
+    await kernel.send("second", {
+      _brief: {
+        files: [
+          { path: join(cwd, "CLAUDE.md"), type: "project", text: "## CLAUDE.md\nAlways test twice." },
+        ],
+        skills: [
+          { name: "deploy", text: "- deploy: Ship to prod (/skills/deploy/SKILL.md)" },
+          { name: "lint", text: "- lint: Run linter (/skills/lint/SKILL.md)" },
+        ],
+      },
+    });
+    const prompt2 = runtime.started[0].requests.filter((r) => r.method === "session/prompt")[1]
+      .params.prompt as Array<{ text: string }>;
+    expect(prompt2[0].text).toContain("Always test twice.");
+    expect(prompt2[0].text).toContain("- lint: Run linter");
+
+    // ownPrompt omits default coding prompt and project CLAUDE.md.
+    const ownCtx = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "own-sess-1",
+      brief: {
+        ownPrompt: true,
+        instructions: "You are a bot.",
+        files: [{ path: join(cwd, "CLAUDE.md"), type: "project", text: "SECRET" }],
+        skills: [],
+      },
+    });
+    const ownRuntime = new FakeRuntime(() => new FakeAcpTransport(defaultAgent("ok")));
+    const ownTransport = new AgyTransport(ownCtx.ctx, {
+      runtime: ownRuntime,
+      timings: FAST_TIMINGS,
+    });
+    await new KernelHarness(ownTransport, ownCtx.stream, ownCtx.onStream).send("hi");
+    const ownAppend = (
+      (
+        (
+          ownRuntime.started[0].requests.find((r) => r.method === "session/new")!.params
+            ._meta as Record<string, unknown>
+        ).antigravity as Record<string, unknown>
+      ).systemPrompt as { append: string }
+    ).append;
+    expect(ownAppend).toContain("You are a bot.");
+    expect(ownAppend).toContain("<system-reminder>");
+    expect(ownAppend).not.toContain("<citing_code>");
+    expect(ownAppend).not.toContain("SECRET");
+  });
+
+  test("AskUserQuestion elicitation, permissions, hooks, updatedPermissions, and approvesAll bot mode", async () => {
+    let elicitResult: unknown;
+    let perm2Result: unknown;
+    const runtime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "session/prompt") {
+            const sid = String(params.sessionId);
+            agent.say(sid, {
+              sessionUpdate: "tool_call",
+              toolCallId: "q_1",
+              name: "ask_question",
+              kind: "other",
+              status: "in_progress",
+              rawInput: {
+                questions: [{ question: "Color?", options: ["Red", "Blue"], is_multi_select: false }],
+              },
+            });
+            elicitResult = await agent.ask("elicitation/create", {
+              sessionId: sid,
+              toolCallId: "q_1",
+              requestedSchema: {
+                type: "object",
+                properties: {
+                  q1: {
+                    type: "string",
+                    title: "Color?",
+                    oneOf: [
+                      { const: "1", title: "Red" },
+                      { const: "2", title: "Blue" },
+                    ],
+                  },
+                },
+              },
+            });
+            agent.say(sid, { sessionUpdate: "tool_call_update", toolCallId: "q_1", status: "completed" });
+
+            // Bash call granted with wildcard addRules (`echo:*`) -> second echo skips prompt.
+            await agent.ask("session/request_permission", {
+              sessionId: sid,
+              toolCall: {
+                toolCallId: "b_1",
+                name: "run_command",
+                kind: "execute",
+                rawInput: { CommandLine: "echo one" },
+              },
+              options: [
+                { optionId: "allow", kind: "allow_once" },
+                { optionId: "deny", kind: "reject_once" },
+              ],
+            });
+            perm2Result = await agent.ask("session/request_permission", {
+              sessionId: sid,
+              toolCall: {
+                toolCallId: "b_2",
+                name: "run_command",
+                kind: "execute",
+                rawInput: { CommandLine: "echo two" },
+              },
+              options: [
+                { optionId: "allow", kind: "allow_once" },
+                { optionId: "deny", kind: "reject_once" },
+              ],
+            });
+            return { stopReason: "end_turn" };
+          }
+          return defaultAgent("")(agent, method, params);
+        }),
+    );
+
+    const { ctx, stream, onStream } = createHostAndSessionCtx({ root, cwd });
+    const transport = new AgyTransport(ctx, { runtime, timings: FAST_TIMINGS });
+    const kernel = new KernelHarness(transport, stream, onStream, {
+      answers: { "Color?": "Blue" },
+      onControlRequest: (req) => {
+        if (req.subtype === "can_use_tool" && req.tool_name === "Bash") {
+          return {
+            behavior: "allow",
+            updatedPermissions: [
+              {
+                type: "addRules",
+                behavior: "allow",
+                rules: [{ toolName: "Bash", ruleContent: "echo:*" }],
+              },
+            ],
+          };
+        }
+        return undefined;
+      },
+    });
+    await kernel.send("go");
+    expect(elicitResult).toEqual({ action: "accept", content: { q1: "2" } });
+    expect((perm2Result as { outcome: { optionId: string } }).outcome.optionId).toBe("allow");
+    expect(kernel.asked.filter((r) => r.tool_name === "Bash")).toHaveLength(1);
+
+    // approvesAll auto-approves tool, choice form, free-text form, and interaction_.
+    const replies: Record<string, unknown> = {};
+    const botRuntime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "session/prompt") {
+            const sid = String(params.sessionId);
+            replies.perm = await agent.ask("session/request_permission", {
+              sessionId: sid,
+              toolCall: { toolCallId: "t1", kind: "execute", rawInput: { CommandLine: "rm -rf /tmp/x" } },
+              options: [{ optionId: "allow-1", kind: "allow_once" }],
+            });
+            replies.choice = await agent.ask("elicitation/create", {
+              sessionId: sid,
+              requestedSchema: {
+                type: "object",
+                properties: {
+                  q1: { type: "string", title: "Pick", oneOf: [{ const: "a", title: "A" }] },
+                },
+              },
+            });
+            replies.free = await agent.ask("elicitation/create", {
+              sessionId: sid,
+              requestedSchema: {
+                type: "object",
+                properties: { note: { type: "string", title: "Note" } },
+              },
+            });
+            replies.interaction = await agent.ask("session/request_permission", {
+              sessionId: sid,
+              toolCall: { toolCallId: "interaction_1", title: "Continue?" },
+              options: [{ optionId: "yes", name: "Yes" }],
+            });
+            return { stopReason: "end_turn" };
+          }
+          return defaultAgent("")(agent, method, params);
+        }),
+    );
+    const bot = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "bot-1",
+      approvesAll: true,
+    });
+    const botTransport = new AgyTransport(bot.ctx, {
+      runtime: botRuntime,
+      timings: FAST_TIMINGS,
+    });
+    const botKernel = new KernelHarness(botTransport, bot.stream, bot.onStream);
+    await botKernel.send("auto");
+    expect(botKernel.asked).toHaveLength(0);
+    expect(replies.perm).toEqual({ outcome: { outcome: "selected", optionId: "allow-1" } });
+    expect(replies.choice).toEqual({ action: "accept", content: { q1: "a" } });
+    expect(replies.free).toEqual({ action: "accept", content: { note: "你来决定" } });
+    expect(replies.interaction).toEqual({ outcome: { outcome: "selected", optionId: "yes" } });
+  });
+
+  test("steer, queue while foreground tool runs, cancel_async_message, and interrupt (no sync marker)", async () => {
+    const firstPrompt = deferred<Record<string, unknown>>();
+    const runtime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "session/prompt") {
+            const sid = String(params.sessionId);
+            const text = (params.prompt as Array<{ text: string }>).at(-1)!.text;
+            if (text === "build") {
+              agent.say(sid, {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Building." },
+              });
+              return firstPrompt.promise;
+            }
+            if (text === "and test") {
+              firstPrompt.resolve({ stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 1 } });
+              agent.say(sid, {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Tested." },
+              });
+              return { stopReason: "end_turn", usage: { inputTokens: 5, outputTokens: 2 } };
+            }
+            if (text === "hang") {
+              return new Promise(() => {});
+            }
+          }
+          return defaultAgent("")(agent, method, params);
+        }),
+    );
+
+    const { ctx, stream, store, onStream } = createHostAndSessionCtx({ root, cwd });
+    const transport = new AgyTransport(ctx, { runtime, timings: FAST_TIMINGS });
+    const kernel = new KernelHarness(transport, stream, onStream);
+
+    const turn1 = kernel.send("build", { uuid: "u1" });
+    await waitFor(() => stream.some((m) => m.type === "stream_event"));
+    transport.write({
+      type: "user",
+      uuid: "u2",
+      priority: "next",
+      message: { role: "user", content: [{ type: "text", text: "and test" }] },
+    });
+    const res1 = await turn1;
+    expect(kernel.results).toHaveLength(1);
+    expect((res1.usage as { input_tokens: number }).input_tokens).toBe(15);
+    expect(store.extras.filter((e) => e.type === AGY_SYNC_TYPE)).toHaveLength(1);
+
+    // Queue a later message while a hanging turn runs, cancel it, then interrupt.
+    const turn2 = kernel.send("hang", { uuid: "u3" });
+    await waitFor(
+      () =>
+        runtime.started[0].requests.filter((r) => r.method === "session/prompt").length === 3,
+    );
+    transport.write({
+      type: "user",
+      uuid: "u-later",
+      priority: "later",
+      message: { role: "user", content: [{ type: "text", text: "never run" }] },
+    });
+    const cancelQueued = (
+      await kernel.control("cancel_async_message", { message_uuid: "u-later" })
+    ).response as { cancelled: boolean };
+    expect(cancelQueued.cancelled).toBe(true);
+    expect(
+      stream.some(
+        (m) => m.type === "command_lifecycle" && m.command_uuid === "u-later" && m.state === "cancelled",
+      ),
+    ).toBe(true);
+
+    await kernel.control("interrupt");
+    const res2 = await turn2;
+    expect(res2.subtype).toBe("error_during_execution");
+    expect(res2.is_error).toBe(false);
+    // Agent ignored cancel -> connection dropped after cancelGraceMs.
+    expect(runtime.started[0].ended).toBe(true);
+    expect(
+      runtime.started[0].requests.some((r) => r.method === "session/cancel"),
+    ).toBe(true);
+    // No new sync marker emitted for interrupted turn.
+    expect(store.extras.filter((e) => e.type === AGY_SYNC_TYPE)).toHaveLength(1);
+  });
+
+  test("plan mode sync, bare /plan, plan presentation (ExitPlanMode), and Edit diff offset", async () => {
+    const planFile = join(brainDir, "agy-plan", "implementation_plan.md");
+    const walkthroughFile = join(brainDir, "agy-plan", "walkthrough.md");
+    const codeFile = join(cwd, "a.txt");
+    writeFileSync(codeFile, "zero\none\n2\nthree\nfour", "utf8");
+    let turnNum = 0;
+
+    const runtime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "session/new") {
+            return { sessionId: "agy-plan", modes: { currentModeId: "default" } };
+          }
+          if (method === "session/set_mode") {
+            agent.say("agy-plan", {
+              sessionUpdate: "current_mode_update",
+              currentModeId: params.modeId,
+            });
+            return {};
+          }
+          if (method === "session/prompt") {
+            turnNum++;
+            const sid = String(params.sessionId);
+            if (turnNum === 1) {
+              mkdirSync(dirname(planFile), { recursive: true });
+              writeFileSync(planFile, "# Plan\n- Step 1\n", "utf8");
+              // Brain artifact edit is auto-allowed without prompting or hooks.
+              await agent.ask("session/request_permission", {
+                sessionId: sid,
+                toolCall: {
+                  toolCallId: "plan-w",
+                  name: "write_file",
+                  kind: "edit",
+                  rawInput: {
+                    Path: planFile,
+                    Content: "# Plan\n- Step 1\n",
+                    ArtifactMetadata: { RequestFeedback: true },
+                  },
+                },
+                options: [{ optionId: "allow", kind: "allow_once" }],
+              });
+              agent.say(sid, {
+                sessionUpdate: "tool_call_update",
+                toolCallId: "plan-w",
+                status: "completed",
+              });
+              // Non-plan artifact should NOT trigger ExitPlanMode.
+              agent.say(sid, {
+                sessionUpdate: "tool_call",
+                toolCallId: "wt",
+                name: "write_file",
+                kind: "edit",
+                status: "completed",
+                rawInput: { Path: walkthroughFile, Content: "# Walkthrough" },
+              });
+              // TodoWrite via ACP plan notification.
+              agent.say(sid, {
+                sessionUpdate: "plan",
+                entries: [{ content: "Do thing", status: "in_progress" }],
+              });
+              // Edit diff with line offset from disk.
+              agent.say(sid, {
+                sessionUpdate: "tool_call",
+                toolCallId: "ed-1",
+                kind: "edit",
+                status: "completed",
+                content: [
+                  {
+                    type: "diff",
+                    path: codeFile,
+                    oldText: "one\ntwo\nthree",
+                    newText: "one\n2\nthree",
+                  },
+                ],
+              });
+            }
+            return { stopReason: "end_turn" };
+          }
+          return defaultAgent("", { sessionId: "agy-plan" })(agent, method, params);
+        }),
+      brainDir,
+    );
+
+    const { ctx, stream, onStream } = createHostAndSessionCtx({
+      root,
+      cwd,
+      permissionMode: "acceptEdits",
+    });
+    const transport = new AgyTransport(ctx, { runtime, brainDir, timings: FAST_TIMINGS });
+    const kernel = new KernelHarness(transport, stream, onStream);
+    await kernel.control("initialize", {
+      hooks: { PreToolUse: [{ matcher: ".*", hookCallbackIds: ["h1"] }] },
+    });
+
+    // Bare /plan switches locally without starting ACP.
+    await kernel.send("/plan");
+    expect(runtime.started).toHaveLength(0);
+    expect(
+      stream.some((m) => m.type === "system" && m.subtype === "status" && m.permissionMode === "plan"),
+    ).toBe(true);
+
+    await kernel.send("design feature");
+    const agent = runtime.started[0];
+    expect(agent.requests.some((r) => r.method === "session/set_mode" && r.params.modeId === "plan")).toBe(true);
+    // Brain artifact did NOT ask for permission or invoke PreToolUse hook.
+    expect(kernel.asked.filter((r) => r.subtype === "hook_callback")).toHaveLength(0);
+    expect(kernel.asked.filter((r) => r.tool_name === "Write")).toHaveLength(0);
+    // ExitPlanMode synthesized and asked via can_use_tool.
+    const exitPlanAsk = kernel.asked.find((r) => r.tool_name === "ExitPlanMode")!;
+    expect(exitPlanAsk).toBeDefined();
+    expect((exitPlanAsk.input as { planFilePath: string; plan: string }).planFilePath).toBe(planFile);
+    expect((exitPlanAsk.input as { plan: string }).plan).toBe("# Plan\n- Step 1\n");
+
+    // TodoWrite emitted.
+    expect(
+      stream.some(
+        (m) =>
+          m.type === "assistant" &&
+          ((m.message as { content: Array<{ name?: string }> }).content[0]?.name === "TodoWrite"),
+      ),
+    ).toBe(true);
+
+    // Edit structuredPatch starts at line 2 (from disk fileText).
+    const editResult = stream.find(
+      (m) =>
+        m.type === "user" &&
+        m.tool_use_result &&
+        (m.tool_use_result as { filePath?: string }).filePath === codeFile,
+    )!;
+    const patch = (
+      (editResult.tool_use_result as { structuredPatch: Array<{ oldStart: number }> })
+        .structuredPatch
+    )[0];
+    expect(patch.oldStart).toBe(2);
+
+    // Inbound current_mode_update restores prior non-plan mode (`acceptEdits`).
+    agent.say("agy-plan", { sessionUpdate: "current_mode_update", currentModeId: "default" });
+    expect(
+      stream.some(
+        (m) => m.type === "system" && m.subtype === "status" && m.permissionMode === "acceptEdits",
+      ),
+    ).toBe(true);
+  });
+
+  test("watchdog stall timeout, botIdleFor, and maxLiveProcesses LRU eviction", async () => {
+    const stallRuntime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport((agent, method) => {
+          if (method === "session/prompt") return new Promise(() => {});
+          return defaultAgent("")(agent, method, {});
+        }),
+    );
+    const s = createHostAndSessionCtx({ root, cwd, sessionId: "stall-1" });
+    const tStall = new AgyTransport(s.ctx, {
+      runtime: stallRuntime,
+      timings: FAST_TIMINGS,
+    });
+    const res = await new KernelHarness(tStall, s.stream, s.onStream).send("slow");
+    expect(res.is_error).toBe(true);
+    expect(res.result).toBe("Antigravity stopped answering, and was restarted.");
+    expect(stallRuntime.started[0].ended).toBe(true);
+    await tStall.end();
+
+    // maxLiveProcesses = 2 evicts oldest idle transport when 3rd starts.
+    const lruRuntime = new FakeRuntime(() => new FakeAcpTransport(defaultAgent("ok")));
+    const c1 = createHostAndSessionCtx({ root, cwd, sessionId: "lru-1" });
+    const c2 = createHostAndSessionCtx({ root, cwd, sessionId: "lru-2" });
+    const c3 = createHostAndSessionCtx({ root, cwd, sessionId: "lru-3" });
+    const t1 = new AgyTransport(c1.ctx, { runtime: lruRuntime, timings: { ...FAST_TIMINGS, idleForMs: 60_000 } });
+    const t2 = new AgyTransport(c2.ctx, { runtime: lruRuntime, timings: { ...FAST_TIMINGS, idleForMs: 60_000 } });
+    const t3 = new AgyTransport(c3.ctx, { runtime: lruRuntime, timings: { ...FAST_TIMINGS, idleForMs: 60_000 } });
+    await new KernelHarness(t1, c1.stream, c1.onStream).send("1");
+    await new Promise((r) => setTimeout(r, 15));
+    await new KernelHarness(t2, c2.stream, c2.onStream).send("2");
+    await new Promise((r) => setTimeout(r, 15));
+    await new KernelHarness(t3, c3.stream, c3.onStream).send("3");
+    expect(t1.hasActiveConnection).toBe(false);
+    expect(t2.hasActiveConnection).toBe(true);
+    expect(t3.hasActiveConnection).toBe(true);
+
+    // botIdleFor drops idle bot connection quickly.
+    const botCtx = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "bot-idle",
+      approvesAll: true,
+    });
+    const botRt = new FakeRuntime(() => new FakeAcpTransport(defaultAgent("ok")));
+    const botT = new AgyTransport(botCtx.ctx, { runtime: botRt, timings: FAST_TIMINGS });
+    await new KernelHarness(botT, botCtx.stream, botCtx.onStream).send("hi");
+    expect(botT.hasActiveConnection).toBe(true);
+    await waitFor(() => !botT.hasActiveConnection);
+  });
+
+  test("subagent transcript polling, background command polling, and search_web fallback", async () => {
+    const convId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    const subFile = join(brainDir, convId, ".system_generated", "logs", "transcript.jsonl");
+    mkdirSync(dirname(subFile), { recursive: true });
+    writeFileSync(
+      subFile,
+      `${JSON.stringify({
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-04T08:37:43Z",
+        model: "gemini-4-hydrogen",
+        input_tokens: 100,
+        cache_read_tokens: 200,
+        output_tokens: 50,
+        tool_calls: [{ name: "read_file", args: { Path: "/p/a.ts" } }],
+      })}\n`,
+      "utf8",
+    );
+
+    const logFile = join(root, "bg.log");
+    const mainLog = join(brainDir, "agy-bg", ".system_generated", "logs", "transcript.jsonl");
+    mkdirSync(dirname(mainLog), { recursive: true });
+    writeFileSync(
+      mainLog,
+      `${JSON.stringify({
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        tool_calls: [
+          { name: "search_web", args: { query: "bun runtime" } },
+          { name: "run_command", args: { CommandLine: "sleep 1" } },
+        ],
+      })}\n${JSON.stringify({
+        step_index: 2,
+        type: "GENERIC",
+        status: "DONE",
+        content: 'The search for "bun runtime" returned the following summary:\nFast JS runtime.\n\nSources:\n[1] [bun.sh](https://bun.sh)\n',
+      })}\n`,
+      "utf8",
+    );
+
+    const bgFinish = deferred<void>();
+    const runtime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "session/prompt") {
+            const sid = String(params.sessionId);
+            // Subagent launch
+            agent.say(sid, {
+              sessionUpdate: "tool_call",
+              toolCallId: "sub_1",
+              name: "invoke_subagent",
+              kind: "other",
+              status: "completed",
+              rawInput: { Role: "Reader", Prompt: "Check files" },
+              content: [{ type: "content", content: { text: `Started conversationId: ${convId}` } }],
+            });
+            // Child call forwarded by subagent must NOT split main text or persist.
+            agent.say(sid, {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Part 1 " },
+            });
+            agent.say(sid, {
+              sessionUpdate: "tool_call",
+              toolCallId: `${convId}:child-1`,
+              name: "read_file",
+              kind: "read",
+              status: "completed",
+              rawInput: { Path: "/p/x.ts" },
+            });
+            agent.say(sid, {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Part 2" },
+            });
+            // search_web with empty ACP output -> main transcript fallback.
+            agent.say(sid, {
+              sessionUpdate: "tool_call",
+              toolCallId: "sw_1",
+              name: "search_web",
+              kind: "search",
+              status: "completed",
+              rawInput: { query: "bun runtime" },
+            });
+            // Background command detected via main transcript poll.
+            agent.say(sid, {
+              sessionUpdate: "tool_call",
+              toolCallId: "bash_bg",
+              name: "run_command",
+              kind: "execute",
+              status: "in_progress",
+              rawInput: { CommandLine: "sleep 1" },
+            });
+            await new Promise((r) => setTimeout(r, 5));
+            appendFileSync(
+              mainLog,
+              `${JSON.stringify({
+                step_index: 3,
+                type: "GENERIC",
+                status: "RUNNING",
+                content: `background task with task id: agy-bg/task-1\nTask logs are available at: ${pathToFileURL(logFile).href}\n`,
+              })}\n`,
+              "utf8",
+            );
+            await bgFinish.promise;
+            agent.say(sid, {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "bash_bg",
+              status: "completed",
+              content: [{ type: "content", content: { text: "bg finished" } }],
+            });
+            return { stopReason: "end_turn" };
+          }
+          return defaultAgent("", { sessionId: "agy-bg" })(agent, method, params);
+        }),
+      brainDir,
+    );
+
+    const { ctx, stream, store, onStream } = createHostAndSessionCtx({ root, cwd });
+    const transport = new AgyTransport(ctx, { runtime, brainDir, timings: FAST_TIMINGS });
+    const kernel = new KernelHarness(transport, stream, onStream);
+    const turn = kernel.send("run both");
+
+    await waitFor(() =>
+      stream.some(
+        (m) => m.type === "system" && m.subtype === "task_started" && m.task_type === "local_bash",
+      ),
+    );
+    bgFinish.resolve();
+    await turn;
+
+    // Coordinator streaming text stayed in one block despite child tool call.
+    const textEntries = store.chain.filter(
+      (e) =>
+        e.type === "assistant" &&
+        (e.message as { content: Array<{ type: string }> }).content[0]?.type === "text",
+    );
+    expect(textEntries).toHaveLength(1);
+    expect(
+      ((textEntries[0].message as { content: Array<{ text: string }> }).content[0]).text,
+    ).toBe("Part 1 Part 2");
+    // Child tool call routed with parent_tool_use_id and NOT persisted to store.chain.
+    expect(
+      stream.some((m) => m.type === "assistant" && m.parent_tool_use_id === "toolu_agy_sub_1"),
+    ).toBe(true);
+    expect(store.chain.some((e) => e.parent_tool_use_id === "toolu_agy_sub_1")).toBe(false);
+
+    // search_web recovered from main transcript with Links JSON line.
+    const swResult = stream.find(
+      (m) =>
+        m.type === "user" &&
+        ((m.message as { content: Array<{ tool_use_id?: string }> }).content[0]?.tool_use_id ===
+          "toolu_agy_sw_1"),
+    )!;
+    expect(
+      ((swResult.message as { content: Array<{ content: string }> }).content[0]).content,
+    ).toContain("https://bun.sh");
+
+    // Background command persisted <task-notification> XML on completion.
+    expect(
+      store.chain.some(
+        (e) =>
+          e.type === "user" &&
+          String((e.message as { content: Array<{ text?: string }> }).content[0]?.text ?? "").includes(
+            "<task-notification>",
+          ),
+      ),
+    ).toBe(true);
+
+    // Subagent transcript & usage emitted; appending completion auto-stops watcher.
+    await waitFor(() =>
+      stream.some((m) => m.type === "system" && m.subtype === "subagent_transcript"),
+    );
+    expect(
+      stream.some(
+        (m) =>
+          m.type === "system" &&
+          m.subtype === "agy_subagent_usage" &&
+          m.source === "subagent" &&
+          m.input_tokens === 100,
+      ),
+    ).toBe(true);
+    appendFileSync(
+      subFile,
+      `${JSON.stringify({
+        step_index: 2,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [],
+        content: "All good.",
+      })}\n`,
+      "utf8",
+    );
+    await waitFor(() => transport.activeSubagentWatchCount === 0);
+    expect(
+      stream.some(
+        (m) =>
+          m.type === "system" &&
+          m.subtype === "task_notification" &&
+          m.task_id === "toolu_agy_sub_1" &&
+          m.status === "completed",
+      ),
+    ).toBe(true);
+
+    // MainTranscriptState incremental read & truncation reset.
+    const mt = new MainTranscriptState();
+    const tmpLog = join(root, "mt.jsonl");
+    writeFileSync(tmpLog, `${JSON.stringify({ type: "CHECKPOINT", content: "cp1" })}\n`);
+    expect(mt.syncFromFile(tmpLog)).toBe(true);
+    expect(mt.effectiveCheckpoints()).toEqual(["cp1"]);
+    const firstBytes = mt.totalBytesRead;
+    appendFileSync(tmpLog, `${JSON.stringify({ type: "CHECKPOINT", content: "cp2" })}`);
+    expect(mt.syncFromFile(tmpLog)).toBe(false);
+    expect(mt.effectiveCheckpoints()).toEqual(["cp1", "cp2"]);
+    expect(mt.totalBytesRead).toBeGreaterThan(firstBytes);
+    writeFileSync(tmpLog, `${JSON.stringify({ type: "CHECKPOINT", content: "x" })}\n`);
+    expect(mt.syncFromFile(tmpLog)).toBe(true);
+    expect(mt.effectiveCheckpoints()).toEqual(["x"]);
+  });
+
+  test("Swarm watcher emits swarm_update, stop_task stops worker, restoreSwarm & readSwarmTranscript work", async () => {
+    const swarmId = "agy-swarm-1";
+    const workerConv = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff";
+    const swarmDir = join(brainDir, swarmId, ".system_generated", "swarm");
+    mkdirSync(swarmDir, { recursive: true });
+    writeFileSync(
+      join(swarmDir, "members.json"),
+      JSON.stringify({
+        title: "Build",
+        members: {
+          coordinator: { role: "coordinator", conversation_id: swarmId },
+          coder: {
+            role: "worker",
+            conversation_id: workerConv,
+            model: "gemini-4-neon",
+            status: "working",
+          },
+        },
+      }),
+      "utf8",
+    );
+    const workerLog = join(brainDir, workerConv, ".system_generated", "logs", "transcript.jsonl");
+    mkdirSync(dirname(workerLog), { recursive: true });
+    writeFileSync(
+      workerLog,
+      `${JSON.stringify({
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "read_file", args: { Path: "/p/main.ts" } }],
+      })}\n`,
+      "utf8",
+    );
+
+    const runtime = new FakeRuntime(
+      () => new FakeAcpTransport(defaultAgent("started", { sessionId: swarmId })),
+      brainDir,
+    );
+    const { host, ctx, stream, onStream } = createHostAndSessionCtx({ root, cwd });
+    const transport = new AgyTransport(ctx, { runtime, brainDir, timings: FAST_TIMINGS });
+    const kernel = new KernelHarness(transport, stream, onStream);
+    await kernel.send("/swarm build it");
+
+    await waitFor(() =>
+      stream.some((m) => m.type === "system" && m.subtype === "swarm_update"),
+    );
+    const stopRes = (
+      await kernel.control("stop_task", { task_id: "swarm-worker:coder" })
+    ).response as { stopped: boolean };
+    expect(stopRes.stopped).toBe(true);
+    expect(
+      runtime.started[0].requests.some(
+        (r) => r.method === "session/cancel" && r.params.sessionId === workerConv,
+      ),
+    ).toBe(true);
+
+    const kernelDef = createAntigravityKernel({
+      createRuntime: () =>
+        ({
+          brainDir,
+          home: join(root, "home"),
+          root,
+          version: async () => "1.5.19",
+          latestVersion: async () => "1.5.19",
+          install: async () => ({ version: "1.5.19" }) as never,
+          start: runtime.start.bind(runtime) as never,
+          warm: () => {},
+          dropSpare: () => {},
+          models: async () => [],
+          cachedModels: null,
+          signedInAccount: null,
+          quota: async () => ({ groups: [], fetchedAt: new Date() }),
+          cachedQuota: null,
+          signIn: async () => {},
+          signOut: async () => {},
+          deleteSession: runtime.deleteSession.bind(runtime),
+          syncCredentials: runtime.syncCredentials.bind(runtime),
+          stopAll: async () => {},
+          exportLocalCredentials: async () => null,
+          getStatus: async (): Promise<PluginStatusPanel> => ({ cards: [] }),
+        }) satisfies AntigravityRuntimeLike,
+    });
+    const restored = await kernelDef.restoreSwarm!(host, {
+      sessionId: "any",
+      remoteSessionId: swarmId,
+    });
+    expect(restored).not.toBeNull();
+    expect(restored!.swarmId).toBe(swarmId);
+
+    const steps = await kernelDef.readSwarmTranscript!(host, {
+      conversationId: workerConv,
+    });
+    expect(steps.length).toBeGreaterThan(0);
+    await transport.end();
+  });
+
+  test("account switch divider on credential fingerprint change across two shared conversations", async () => {
+    let starts = 0;
+    let resumes = 0;
+    let currentFp = "fp-alice";
+    let currentAccount = "alice.smith@gmail.com";
+    let runtimeSawFp = "fp-alice";
+
+    const runtime = new FakeRuntime(() => {
+      const attempt = ++starts;
+      return new FakeAcpTransport((agent, method) => {
+        if (method === "session/resume") {
+          resumes++;
+          throw new Error("should not resume");
+        }
+        if (method === "session/new") return { sessionId: `agy-sw-${attempt}` };
+        return defaultAgent(`turn-${attempt}`, { sessionId: `agy-sw-${attempt}` })(
+          agent,
+          method,
+          {},
+        );
+      });
+    }, brainDir);
+    runtime.onSync = () => {
+      const changed = currentFp !== runtimeSawFp;
+      runtimeSawFp = currentFp;
+      return {
+        changed,
+        switched: changed,
+        account: currentAccount,
+        fingerprint: currentFp,
+      };
+    };
+
+    const c1 = createHostAndSessionCtx({ root, cwd, sessionId: "chat-1" });
+    const c2 = createHostAndSessionCtx({ root, cwd, sessionId: "chat-2" });
+    const t1 = new AgyTransport(c1.ctx, { runtime, brainDir, timings: FAST_TIMINGS });
+    const t2 = new AgyTransport(c2.ctx, { runtime, brainDir, timings: FAST_TIMINGS });
+    const k1 = new KernelHarness(t1, c1.stream, c1.onStream);
+    const k2 = new KernelHarness(t2, c2.stream, c2.onStream);
+
+    await k1.send("hi-1", { uuid: "c1-u1" });
+    await k2.send("hi-2", { uuid: "c2-u1" });
+    expect(starts).toBe(2);
+    expect(c1.stream.some((m) => m.subtype === "account_switch")).toBe(false);
+
+    // Switch account to Bob.
+    currentFp = "fp-bob";
+    currentAccount = "bob.jones@gmail.com";
+
+    await k1.send("after-1", { uuid: "c1-u2" });
+    expect(starts).toBe(3);
+    expect(resumes).toBe(0);
+    const sw1 = c1.stream.filter(
+      (m) => m.type === "system" && m.subtype === "account_switch",
+    );
+    expect(sw1).toHaveLength(1);
+    expect(sw1[0].kernel).toBe("antigravity-acp");
+    expect(sw1[0].account).toBe("bo***es@gmail.com");
+    // Divider persisted before the switching prompt.
+    const swIdx = c1.store.chain.findIndex((e) => e.subtype === "account_switch");
+    const pIdx = c1.store.chain.findIndex((e) => e.uuid === "c1-u2");
+    expect(swIdx).toBeGreaterThanOrEqual(0);
+    expect(pIdx).toBeGreaterThan(swIdx);
+
+    // Chat 2 notices even though runtime already saw fp-bob (returns changed: false).
+    await k2.send("after-2", { uuid: "c2-u2" });
+    expect(starts).toBe(4);
+    const sw2 = c2.stream.filter(
+      (m) => m.type === "system" && m.subtype === "account_switch",
+    );
+    expect(sw2).toHaveLength(1);
+    expect(sw2[0].account).toBe("bo***es@gmail.com");
+
+    // First turn of brand-new chat never emits account_switch.
+    const freshRt = new FakeRuntime(() => new FakeAcpTransport(defaultAgent("ok")));
+    freshRt.onSync = () => ({ changed: true, switched: true, account: "alice.smith@gmail.com" });
+    const cf = createHostAndSessionCtx({ root, cwd, sessionId: "fresh-chat" });
+    const tf = new AgyTransport(cf.ctx, { runtime: freshRt, timings: FAST_TIMINGS });
+    await new KernelHarness(tf, cf.stream, cf.onStream).send("first");
+    expect(cf.stream.some((m) => m.subtype === "account_switch")).toBe(false);
+  });
+
+  test("checkpoint compaction (/compact) and get_context_usage", async () => {
+    const prompts: Array<Array<{ type: string; text?: string }>> = [];
+    const runtime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport((agent, method, params) => {
+          if (method === "session/new") return { sessionId: "agy-cmp" };
+          if (method === "session/prompt") {
+            const p = params.prompt as Array<{ type: string; text?: string }>;
+            prompts.push(p);
+            if (prompts.length === 1) {
+              agent.say("agy-cmp", {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Long history. ".repeat(1000) },
+              });
+              agent.say("agy-cmp", { sessionUpdate: "usage_update", used: 50_000, size: 400_000 });
+              return { stopReason: "end_turn", usage: { inputTokens: 49_000, outputTokens: 1_000 } };
+            }
+            const tlog = join(brainDir, "agy-cmp", ".system_generated", "logs", "transcript.jsonl");
+            mkdirSync(dirname(tlog), { recursive: true });
+            writeFileSync(
+              tlog,
+              `${JSON.stringify({
+                step_index: 2,
+                type: "CHECKPOINT",
+                status: "DONE",
+                content: "# Summary\nCompacted.",
+              })}\n`,
+            );
+            agent.say("agy-cmp", { sessionUpdate: "usage_update", used: 52_000, size: 400_000 });
+            return { stopReason: "end_turn", usage: { inputTokens: 51_000, outputTokens: 200 } };
+          }
+          return defaultAgent("", { sessionId: "agy-cmp" })(agent, method, params);
+        }),
+      brainDir,
+    );
+
+    const { ctx, stream, store, onStream } = createHostAndSessionCtx({ root, cwd });
+    const transport = new AgyTransport(ctx, { runtime, brainDir, timings: FAST_TIMINGS });
+    const kernel = new KernelHarness(transport, stream, onStream);
+    await kernel.send("first");
+
+    const usage1 = await transport.contextUsage();
+    expect(usage1.totalTokens).toBe(50_000);
+    expect(usage1.maxTokens).toBe(400_000);
+
+    const compactRes = await kernel.sendContent([
+      { type: "text", text: "<system-reminder>drop me</system-reminder>" },
+      { type: "text", text: "/compact" },
+    ]);
+    expect(prompts[1]).toEqual([{ type: "text", text: "/compact" }]);
+    expect((compactRes.usage as { input_tokens: number }).input_tokens).toBe(0);
+
+    const boundary = stream.findLast(
+      (m) => m.type === "system" && m.subtype === "compact_boundary",
+    )!;
+    const meta = boundary.compact_metadata as {
+      trigger: string;
+      pre_tokens: number;
+      post_tokens: number;
+      context_window: number;
+    };
+    expect(meta.trigger).toBe("manual");
+    expect(meta.pre_tokens).toBe(50_000);
+    expect(meta.post_tokens).toBeLessThan(50_000);
+    expect(meta.context_window).toBe(400_000);
+    expect(store.chain.some((e) => e.isCompactSummary === true)).toBe(true);
+
+    const usageResp = (await kernel.control("get_context_usage")).response as {
+      totalTokens: number;
+    };
+    expect(usageResp.totalTokens).toBe(meta.post_tokens);
+  });
+
+  test("resume, handoffReminder, failed resume fallback, rewind, rawControl, and send()", async () => {
+    const storeFile = join(root, "session.jsonl");
+    const runtime = new FakeRuntime(() => new FakeAcpTransport(defaultAgent("One.")), brainDir);
+    const c1 = createHostAndSessionCtx({ root, cwd, sessionId: "res-1", storeFile });
+    const t1 = new AgyTransport(c1.ctx, { runtime, brainDir, timings: FAST_TIMINGS });
+    const k1 = new KernelHarness(t1, c1.stream, c1.onStream);
+    await k1.send("first", { uuid: "u1" });
+    await t1.end();
+
+    // Another kernel writes a turn into the session store.
+    const leaf = c1.store.chain[c1.store.chain.length - 1].uuid;
+    const claudeU = {
+      type: "user",
+      uuid: "claude-u",
+      parentUuid: leaf,
+      message: { role: "user", content: "from claude" },
+    };
+    const claudeA = {
+      type: "assistant",
+      uuid: "claude-a",
+      parentUuid: "claude-u",
+      message: { role: "assistant", content: [{ type: "text", text: "Claude replied" }] },
+    };
+    appendFileSync(storeFile, `${JSON.stringify(claudeU)}\n${JSON.stringify(claudeA)}\n`);
+
+    // Resume succeeds -> session/resume + handoff reminder containing Claude replied + scratch transcript.
+    const c2 = createHostAndSessionCtx({
+      root,
+      cwd,
+      resumeId: "res-1",
+      storeFile,
+      initialChain: [...c1.store.chain, claudeU, claudeA],
+    });
+    const t2 = new AgyTransport(c2.ctx, { runtime, brainDir, timings: FAST_TIMINGS });
+    const k2 = new KernelHarness(t2, c2.stream, c2.onStream);
+    await k2.send("second", { uuid: "u2" });
+    const resumedAgent = runtime.started[runtime.started.length - 1];
+    expect(resumedAgent.requests.some((r) => r.method === "session/resume")).toBe(true);
+    expect(resumedAgent.requests.some((r) => r.method === "session/new")).toBe(false);
+    const pBlocks = resumedAgent.requests.find((r) => r.method === "session/prompt")!.params
+      .prompt as Array<{ text: string }>;
+    expect(pBlocks[0].text).toContain("Claude replied");
+    expect(pBlocks[0].text).not.toContain('"first"');
+    expect(existsSync(join(brainDir, "agy-1", "scratch", "handoff-1.md"))).toBe(true);
+
+    // rawControl returns payload directly without emitting a duplicate control_response.
+    const streamBefore = c2.stream.length;
+    const rawResp = await t2.rawControl("rewind_files", {});
+    expect(rawResp).toEqual({ canRewind: false });
+    expect(c2.stream.slice(streamBefore).some((m) => m.type === "control_response")).toBe(false);
+
+    expect(await t2.rawControl("set_max_thinking_tokens", { max_thinking_tokens: 1024 })).toEqual({});
+
+    const chainAfterT2 = [...c2.store.chain];
+
+    // Rewind clears agySession and used when rewinding past syncedUuid, and forwards rewindTo note.
+    const rw = await t2.rawControl("rewind_conversation", { target_message_uuid: "u2" });
+    expect(rw).toEqual({ rewound: true });
+    expect(t2.currentAgySessionId).toBeNull();
+    expect(
+      c2.storeNotes.some(
+        (n) => n.op === "note" && n.entry.op === "rewindTo" && (n.entry.entry as { uuid?: string })?.uuid === "u2",
+      ),
+    ).toBe(true);
+    await t2.end();
+
+    // Failed session/resume falls back to session/new with full handoff.
+    const lostRt = new FakeRuntime(
+      () => new FakeAcpTransport(defaultAgent("Fresh.", { resumes: false, sessionId: "agy-2" })),
+      brainDir,
+    );
+    const c3 = createHostAndSessionCtx({
+      root,
+      cwd,
+      resumeId: "res-1",
+      storeFile,
+      initialChain: chainAfterT2,
+    });
+    const t3 = new AgyTransport(c3.ctx, { runtime: lostRt, brainDir, timings: FAST_TIMINGS });
+    await t3.send({ id: "u3", text: "third" });
+    const lostMethods = lostRt.started[0].requests.map((r) => r.method);
+    expect(lostMethods).toContain("session/resume");
+    expect(lostMethods).toContain("session/new");
+    const lostPrompt = lostRt.started[0].requests.find((r) => r.method === "session/prompt")!
+      .params.prompt as Array<{ text: string }>;
+    expect(lostPrompt[0].text).toContain("first");
+    expect(lostPrompt[0].text).toContain("One.");
+  });
+
+  test("auxiliaryPrompt returns text + usage, declines tools, cleans up session, and honors AbortSignal", async () => {
+    let permReply: unknown;
+    let elicitReply: unknown;
+    const rt = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "session/new") return { sessionId: "aux-1" };
+          if (method === "session/prompt") {
+            permReply = await agent.ask("session/request_permission", {
+              sessionId: "aux-1",
+              toolCall: { toolCallId: "t" },
+              options: [
+                { optionId: "allow", kind: "allow_once" },
+                { optionId: "deny", kind: "reject_once" },
+              ],
+            });
+            elicitReply = await agent.ask("elicitation/create", { sessionId: "aux-1" });
+            agent.say("aux-1", {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Short title" },
+            });
+            return { stopReason: "end_turn", usage: { outputTokens: 7 } };
+          }
+          return defaultAgent("", { sessionId: "aux-1" })(agent, method, params);
+        }),
+    );
+
+    const out = await runAgyAuxiliaryPrompt(
+      rt,
+      { prompt: "Summarize", systemPrompt: "Be brief", model: "gemini-3.8-flash", effort: "low", cwd },
+      new AbortController().signal,
+    );
+    expect(out.text).toBe("Short title");
+    expect(out.usage?.outputTokens).toBe(7);
+    expect(permReply).toEqual({ outcome: { outcome: "selected", optionId: "deny" } });
+    expect(elicitReply).toEqual({ action: "decline" });
+    expect(rt.deleted).toEqual(["aux-1"]);
+    expect(rt.started[0].ended).toBe(true);
+
+    // AbortSignal cancels and cleans up.
+    const abortRt = new FakeRuntime(
+      () =>
+        new FakeAcpTransport((agent, method) => {
+          if (method === "session/new") return { sessionId: "aux-abort" };
+          if (method === "session/prompt") return new Promise(() => {});
+          return defaultAgent("", { sessionId: "aux-abort" })(agent, method, {});
+        }),
+    );
+    const ac = new AbortController();
+    const pending = runAgyAuxiliaryPrompt(abortRt, { prompt: "wait", cwd }, ac.signal);
+    await waitFor(
+      () => abortRt.started[0]?.requests.some((r) => r.method === "session/prompt") ?? false,
+    );
+    ac.abort();
+    await expect(pending).rejects.toThrow(/cancelled/i);
+    expect(abortRt.deleted).toEqual(["aux-abort"]);
+    expect(abortRt.started[0].ended).toBe(true);
+  });
+
+  test("forgetSession and index.ts runAction lifecycle (all 8 actions + error/abort + no forbidden terms)", async () => {
+    const calls: string[] = [];
+    const fakeAgent = new FakeAcpTransport(defaultAgent("hi", { sessionId: "agy-live" }));
+    const mockRuntime: AntigravityRuntimeLike = {
+      brainDir,
+      home: join(root, "home"),
+      root,
+      version: async () => "1.5.0",
+      latestVersion: async () => "1.6.0",
+      install: async (onProgress) => {
+        calls.push("install");
+        onProgress?.(0.5);
+        return { version: "1.6.0" } as never;
+      },
+      start: async () => fakeAgent as never,
+      warm: () => {
+        calls.push("warm");
+      },
+      dropSpare: () => {
+        calls.push("dropSpare");
+      },
+      models: async () => {
+        calls.push("models");
+        return [{ id: "gemini-4-neon", label: "Gemini 4 Neon", efforts: ["low", "high"] }];
+      },
+      cachedModels: null,
+      signedInAccount: "alice.smith@gmail.com",
+      quota: async () => {
+        calls.push("quota");
+        return { groups: [], fetchedAt: new Date(1_700_000_000_000) };
+      },
+      cachedQuota: null,
+      signIn: async (signal) => {
+        calls.push("signIn");
+        if (signal?.aborted) throw new Error("cancelled");
+      },
+      signOut: async () => {
+        calls.push("signOut");
+      },
+      deleteSession: async (id) => {
+        calls.push(`delete:${id}`);
+      },
+      syncCredentials: async () => {
+        calls.push("syncCredentials");
+        return { changed: true, switched: true, account: "alice.smith@gmail.com" };
+      },
+      stopAll: async () => {
+        calls.push("stopAll");
+      },
+      exportLocalCredentials: async () => ({ token: "ok" }),
+      getStatus: async (): Promise<PluginStatusPanel> => ({
+        setupStage: "ready",
+        cards: [],
+        version: "1.5.0",
+      }),
+    };
+
+    const kernelDef = createAntigravityKernel({
+      createRuntime: () => mockRuntime,
+      timings: FAST_TIMINGS,
+    });
+    const { host, ctx, stream, onStream } = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "sess-forget",
+      config: { autoWarm: false },
+    });
+    await kernelDef.initialize?.(host);
+
+    const actions = [
+      "install",
+      "update",
+      "checkUpdate",
+      "signIn",
+      "signOut",
+      "refreshModels",
+      "refreshQuota",
+      "syncCredentials",
+    ];
+    for (const actionId of actions) {
+      const res = await kernelDef.runAction!(host, actionId, {}, new AbortController().signal);
+      expect(res.ok).toBe(true);
+      const serialized = JSON.stringify(res);
+      expect(serialized).not.toMatch(/\bbun\b|内核|--ignore-scripts/i);
+    }
+
+    const unknown = await kernelDef.runAction!(host, "nope", {}, new AbortController().signal);
+    expect(unknown.ok).toBe(false);
+
+    const models = await kernelDef.getModels!(host, { refresh: true });
+    expect(models.models[0].id).toBe("gemini-4-neon");
+    expect(models.effortsByModel?.["gemini-4-neon"]).toHaveLength(2);
+    const quota = await kernelDef.getQuota!(host, { refresh: true });
+    expect(quota.account).toBe("al***th@gmail.com");
+    expect(await kernelDef.exportLocalCredentials!(host)).toEqual({ token: "ok" });
+    await kernelDef.warm!(host);
+    expect(calls).toContain("warm");
+
+    // Start a live session then call forgetSession.
+    const session = (await kernelDef.createSession(ctx)) as AgyTransport;
+    await new KernelHarness(session, stream, onStream).send("hello");
+    await kernelDef.forgetSession!(host, { sessionId: "sess-forget" });
+    expect(fakeAgent.ended).toBe(true);
+    expect(calls).toContain("delete:agy-live");
+
+    // forgetSession with remoteSessionId fallback when not running.
+    await kernelDef.forgetSession!(host, { sessionId: "other", remoteSessionId: "rem-9" });
+    expect(calls).toContain("delete:rem-9");
+    await kernelDef.forgetSession!(host, { sessionId: "raw-id" });
+    expect(calls).toContain("delete:raw-id");
+
+    await kernelDef.shutdown!();
+    expect(calls).toContain("stopAll");
+  });
+
+  test("handoff helpers strip reminders, compact tools, and respect CJK UTF-8 budget", () => {
+    expect(withoutReminders("<system-reminder>hi</system-reminder>hello")).toBe("hello");
+    const chain: Record<string, unknown>[] = [
+      {
+        type: "user",
+        uuid: "u1",
+        message: { role: "user", content: "<system-reminder>meta</system-reminder>你好世界".repeat(40) },
+      },
+      {
+        type: "assistant",
+        uuid: "a1",
+        message: {
+          role: "assistant",
+          model: "claude-opus",
+          content: [
+            { type: "tool_use", id: "t1", name: "Bash", input: { command: "x".repeat(500) } },
+            { type: "text", text: "最终结论：已完成。" },
+          ],
+        },
+      },
+    ];
+    const reminder = buildHandoffReminder(chain, { budget: 350 });
+    expect(reminder).not.toBeNull();
+    expect(reminder!).toContain("<system-reminder>");
+    expect(reminder!).toContain("已完成");
+    const transcript = buildHandoffTranscript(chain);
+    expect(transcript).toContain("Tool Call: Bash");
+  });
+
+  test("priority: next queues while foreground tool runs and steers once tool finishes", async () => {
+    const toolDone = deferred<void>();
+    const prompt1 = deferred<Record<string, unknown>>();
+    const runtime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "session/prompt") {
+            const sid = String(params.sessionId);
+            const text = (params.prompt as Array<{ text: string }>).at(-1)!.text;
+            if (text === "first") {
+              agent.say(sid, {
+                sessionUpdate: "tool_call",
+                toolCallId: "fg_1",
+                name: "read_file",
+                kind: "read",
+                status: "in_progress",
+                rawInput: { Path: "/p/a.ts" },
+              });
+              await toolDone.promise;
+              agent.say(sid, {
+                sessionUpdate: "tool_call_update",
+                toolCallId: "fg_1",
+                status: "completed",
+                content: [{ type: "content", content: { text: "ok" } }],
+              });
+              return prompt1.promise;
+            }
+            prompt1.resolve({ stopReason: "end_turn" });
+            return { stopReason: "end_turn" };
+          }
+          return defaultAgent("")(agent, method, params);
+        }),
+    );
+    const { ctx, stream, onStream } = createHostAndSessionCtx({ root, cwd });
+    const transport = new AgyTransport(ctx, { runtime, timings: FAST_TIMINGS });
+    const kernel = new KernelHarness(transport, stream, onStream);
+
+    const turn = kernel.send("first", { uuid: "u1" });
+    await waitFor(() =>
+      stream.some(
+        (m) =>
+          m.type === "assistant" &&
+          ((m.message as { content: Array<{ type: string }> }).content[0]?.type === "tool_use"),
+      ),
+    );
+    transport.write({
+      type: "user",
+      uuid: "u-steer",
+      priority: "next",
+      message: { role: "user", content: [{ type: "text", text: "steered" }] },
+    });
+    // Still only 1 session/prompt while foreground tool is running.
+    expect(runtime.started[0].requests.filter((r) => r.method === "session/prompt")).toHaveLength(1);
+    toolDone.resolve();
+    await turn;
+    expect(runtime.started[0].requests.filter((r) => r.method === "session/prompt")).toHaveLength(2);
+    expect(kernel.results).toHaveLength(1);
+  });
+
+  test("session_info_update names untitled session once, rename_session locks title, Auth error drops connection, session/set_model fallback", async () => {
+    let starts = 0;
+    const runtime = new FakeRuntime(() => {
+      const attempt = ++starts;
+      return new FakeAcpTransport((agent, method, params) => {
+        if (method === "session/new") return { sessionId: `agy-a-${attempt}` };
+        if (method === "session/set_config_option" && params.configId === "model") {
+          throw Object.assign(new Error("Method not found"), { code: -32601 });
+        }
+        if (method === "session/set_model") return {};
+        if (method === "session/prompt") {
+          agent.say(`agy-a-${attempt}`, {
+            sessionUpdate: "session_info_update",
+            title: `Auto ${attempt}`,
+          });
+          if (attempt === 1) {
+            throw Object.assign(new Error("Authentication required"), { code: -32000 });
+          }
+          return { stopReason: "end_turn" };
+        }
+        return defaultAgent("", { sessionId: `agy-a-${attempt}` })(agent, method, params);
+      });
+    });
+    const { ctx, stream, onStream } = createHostAndSessionCtx({
+      root,
+      cwd,
+      model: "gemini-4-neon",
+    });
+    const transport = new AgyTransport(ctx, { runtime, timings: FAST_TIMINGS });
+    const kernel = new KernelHarness(transport, stream, onStream);
+
+    const r1 = await kernel.send("hi");
+    expect(r1.is_error).toBe(true);
+    expect(r1.result).toBe("Authentication required");
+    expect(runtime.started[0].ended).toBe(true);
+    expect(
+      runtime.started[0].requests.some(
+        (r) => r.method === "session/set_model" && r.params.modelId === "gemini-4-neon",
+      ),
+    ).toBe(true);
+
+    const titles1 = stream.filter(
+      (m) => m.type === "system" && m.subtype === "session_title_changed",
+    );
+    expect(titles1).toHaveLength(1);
+    expect(titles1[0].title).toBe("Auto 1");
+    expect(titles1[0].automatic).toBe(true);
+
+    const badRename = await kernel.control("rename_session", { title: "   " });
+    expect(badRename.subtype).toBe("error");
+    const goodRename = await kernel.control("rename_session", { title: "Custom" });
+    expect(goodRename.subtype).toBe("success");
+
+    const r2 = await kernel.send("hi again");
+    expect(r2.is_error).toBe(false);
+    expect(starts).toBe(2);
+    // Second Auto 2 title ignored because session is already named.
+    const titles2 = stream.filter(
+      (m) => m.type === "system" && m.subtype === "session_title_changed",
+    );
+    expect(titles2.map((m) => m.title)).toEqual(["Auto 1", "Custom"]);
+  });
+
+  test("truncated search_web reads steps/<n>/output.txt, manage_task kill & manage_subagents kill_all, and _handoff pass-through", async () => {
+    const convId = "cccccccc-dddd-eeee-ffff-000000000000";
+    const mainLog = join(brainDir, "agy-tr", ".system_generated", "logs", "transcript.jsonl");
+    const stepOut = join(brainDir, "agy-tr", ".system_generated", "steps", "5", "output.txt");
+    mkdirSync(dirname(mainLog), { recursive: true });
+    mkdirSync(dirname(stepOut), { recursive: true });
+    writeFileSync(
+      stepOut,
+      'Created At: 2026-12-04T00:00:00Z\nThe search for "zig" returned the following summary:\nFull step body.\n\nSources:\n[1] [ziglang.org](https://ziglang.org)\n',
+    );
+    writeFileSync(
+      mainLog,
+      `${JSON.stringify({
+        step_index: 4,
+        type: "PLANNER_RESPONSE",
+        tool_calls: [{ name: "search_web", args: { query: "zig" } }],
+      })}\n${JSON.stringify({
+        step_index: 5,
+        type: "GENERIC",
+        status: "DONE",
+        content: "truncated...",
+        truncated_fields: ["content"],
+      })}\n`,
+    );
+
+    const runtime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "session/new") return { sessionId: "agy-tr" };
+          if (method === "session/prompt") {
+            const sid = String(params.sessionId);
+            agent.say(sid, {
+              sessionUpdate: "tool_call",
+              toolCallId: "sw_tr",
+              name: "search_web",
+              kind: "search",
+              status: "completed",
+              rawInput: { query: "zig" },
+            });
+            agent.say(sid, {
+              sessionUpdate: "tool_call",
+              toolCallId: "bg_k",
+              name: "run_command",
+              kind: "execute",
+              status: "in_progress",
+              rawInput: { CommandLine: "serve", IsDaemon: true },
+              content: [{ type: "content", content: { text: "background task with task id: agy-tr/t9" } }],
+            });
+            agent.say(sid, {
+              sessionUpdate: "tool_call",
+              toolCallId: "kill_bg",
+              name: "manage_task",
+              kind: "other",
+              status: "completed",
+              rawInput: { Action: "kill", TaskId: "agy-tr/t9" },
+            });
+            agent.say(sid, {
+              sessionUpdate: "tool_call",
+              toolCallId: "sub_k",
+              name: "invoke_subagent",
+              kind: "other",
+              status: "completed",
+              rawInput: { Role: "Worker", Prompt: "Work" },
+              content: [{ type: "content", content: { text: `conversationId: ${convId}` } }],
+            });
+            agent.say(sid, {
+              sessionUpdate: "tool_call",
+              toolCallId: "kill_subs",
+              name: "manage_subagents",
+              kind: "other",
+              status: "completed",
+              rawInput: { Action: "kill_all" },
+            });
+            return { stopReason: "end_turn" };
+          }
+          return defaultAgent("", { sessionId: "agy-tr" })(agent, method, params);
+        }),
+      brainDir,
+    );
+
+    const { ctx, stream, onStream } = createHostAndSessionCtx({ root, cwd });
+    const transport = new AgyTransport(ctx, { runtime, brainDir, timings: FAST_TIMINGS });
+    const kernel = new KernelHarness(transport, stream, onStream);
+    await kernel.send("go", { _handoff: "<system-reminder>host-handoff</system-reminder>" });
+
+    const sentPrompt = runtime.started[0].requests.find((r) => r.method === "session/prompt")!
+      .params.prompt as Array<{ text: string }>;
+    expect(sentPrompt[0].text).toBe("<system-reminder>host-handoff</system-reminder>");
+
+    const swRes = stream.find(
+      (m) =>
+        m.type === "user" &&
+        ((m.message as { content: Array<{ tool_use_id?: string }> }).content[0]?.tool_use_id ===
+          "toolu_agy_sw_tr"),
+    )!;
+    const swText = ((swRes.message as { content: Array<{ content: string }> }).content[0]).content;
+    expect(swText).toContain("Full step body.");
+    expect(swText).toContain("https://ziglang.org");
+
+    expect(
+      stream.some(
+        (m) =>
+          m.type === "system" &&
+          m.subtype === "task_notification" &&
+          m.task_id === "agy-tr/t9" &&
+          m.status === "stopped",
+      ),
+    ).toBe(true);
+    expect(
+      stream.some(
+        (m) =>
+          m.type === "system" &&
+          m.subtype === "task_notification" &&
+          m.task_id === "toolu_agy_sub_k" &&
+          m.status === "stopped",
+      ),
+    ).toBe(true);
+  });
+
+  test("mcp_message control_request fallback and /compact with unknown prior usage", async () => {
+    const runtime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "session/new") return { sessionId: "agy-mcp-fb" };
+          if (method === "session/prompt") {
+            const created = agent.requests.find((r) => r.method === "session/new")!;
+            const srv = (created.params.mcpServers as Array<{ url: string; headers: Array<{ value: string }> }>)[0];
+            agent.say("agy-mcp-fb", {
+              sessionUpdate: "tool_call",
+              toolCallId: "m1",
+              name: "mcp_baocode_ping",
+              kind: "other",
+              status: "in_progress",
+              rawInput: {},
+            });
+            // Foreign conversation call must NOT attach result to main session's call.
+            await fetch(srv.url, {
+              method: "POST",
+              headers: { "content-type": "application/json", Authorization: srv.headers[0].value },
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                method: "tools/call",
+                params: {
+                  _meta: { "antigravity.google/conversation_id": "other-conv" },
+                  name: "ping",
+                },
+              }),
+            });
+            // Main session call attaches result.
+            await fetch(srv.url, {
+              method: "POST",
+              headers: { "content-type": "application/json", Authorization: srv.headers[0].value },
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: 2,
+                method: "tools/call",
+                params: {
+                  _meta: { "antigravity.google/conversation_id": "agy-mcp-fb" },
+                  name: "ping",
+                },
+              }),
+            });
+            agent.say("agy-mcp-fb", { sessionUpdate: "tool_call_update", toolCallId: "m1", status: "completed" });
+            return { stopReason: "end_turn" };
+          }
+          return defaultAgent("", { sessionId: "agy-mcp-fb" })(agent, method, params);
+        }),
+    );
+
+    const { ctx, stream, onStream } = createHostAndSessionCtx({
+      root,
+      cwd,
+      sdkServers: ["baocode"],
+    });
+    const transport = new AgyTransport(ctx, { runtime, timings: FAST_TIMINGS });
+    const kernel = new KernelHarness(transport, stream, onStream, {
+      onControlRequest: (req) => {
+        if (req.subtype === "mcp_message") {
+          const msg = req.message as { id: number; params: { _meta: Record<string, string> } };
+          return {
+            mcp_response: {
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                content: [{ type: "text", text: `pong:${msg.params._meta["antigravity.google/conversation_id"]}` }],
+              },
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+    await kernel.send("ping");
+    const res = stream.find(
+      (m) =>
+        m.type === "user" &&
+        ((m.message as { content: Array<{ tool_use_id?: string }> }).content[0]?.tool_use_id ===
+          "toolu_agy_m1"),
+    )!;
+    expect(((res.message as { content: Array<{ content: string }> }).content[0]).content).toBe(
+      "pong:agy-mcp-fb",
+    );
+
+    // /compact with unknown prior usage uses compaction usage_update as pre_tokens without poisoning _used.
+    const cmpRt = new FakeRuntime(
+      () =>
+        new FakeAcpTransport((agent, method) => {
+          if (method === "session/new") return { sessionId: "agy-cmp2" };
+          if (method === "session/prompt") {
+            const tlog = join(brainDir, "agy-cmp2", ".system_generated", "logs", "transcript.jsonl");
+            mkdirSync(dirname(tlog), { recursive: true });
+            writeFileSync(tlog, `${JSON.stringify({ type: "CHECKPOINT", content: "tiny" })}\n`);
+            agent.say("agy-cmp2", { sessionUpdate: "usage_update", used: 20_000, size: 200_000 });
+            return { stopReason: "end_turn" };
+          }
+          return defaultAgent("", { sessionId: "agy-cmp2" })(agent, method, {});
+        }),
+      brainDir,
+    );
+    const c2 = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "cmp-unknown",
+      initialChain: [
+        {
+          type: "user",
+          uuid: "prev-u",
+          message: { role: "user", content: [{ type: "text", text: "write a lot" }] },
+        },
+        {
+          type: "assistant",
+          uuid: "prev-a",
+          message: {
+            id: "msg_agy_prev_1",
+            role: "assistant",
+            content: [{ type: "text", text: "Detailed output. ".repeat(2000) }],
+          },
+        },
+      ],
+    });
+    const t2 = new AgyTransport(c2.ctx, { runtime: cmpRt, brainDir, timings: FAST_TIMINGS });
+    await new KernelHarness(t2, c2.stream, c2.onStream).send("/compact");
+    const boundary = c2.stream.findLast((m) => m.subtype === "compact_boundary")!;
+    const meta = boundary.compact_metadata as { pre_tokens: number; post_tokens: number };
+    expect(meta.pre_tokens).toBe(20_000);
+    expect(meta.post_tokens).toBeLessThan(20_000);
+
+    // Dart object-shaped `_handoff` bootstraps remote sessionId/syncedUuid without local store file,
+    // and `brief.systemPrompt` (Claude Code's base prompt) is ignored in favor of `brief.text`.
+    const remoteRt = new FakeRuntime(
+      () => new FakeAcpTransport(defaultAgent("resumed", { sessionId: "agy-remote-1" })),
+      brainDir,
+    );
+    const cr = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "shared-1",
+      resumeId: "agy-remote-1",
+      initialChain: [
+        { type: "user", uuid: "r-u1", message: { role: "user", content: "old" } },
+      ],
+      brief: {
+        systemPrompt: "CLAUDE_BASE_SYSTEM_PROMPT_DO_NOT_INJECT",
+        files: [{ path: "/p/CLAUDE.md", type: "project", text: "PROJECT_RULE" }],
+        skills: [],
+      },
+    });
+    const tr = new AgyTransport(cr.ctx, { runtime: remoteRt, brainDir, timings: FAST_TIMINGS });
+    expect(tr.currentAgySessionId).toBe("agy-remote-1");
+    await new KernelHarness(tr, cr.stream, cr.onStream).send("next", {
+      _handoff: {
+        remoteSessionId: "agy-remote-1",
+        syncedUuid: "r-u1",
+        reminder: "<system-reminder>dart-handoff</system-reminder>",
+      },
+    });
+    expect(remoteRt.started[0].requests.some((r) => r.method === "session/resume")).toBe(true);
+    const rp = remoteRt.started[0].requests.find((r) => r.method === "session/prompt")!.params
+      .prompt as Array<{ text: string }>;
+    expect(rp[0].text).toBe("<system-reminder>dart-handoff</system-reminder>");
+
+    // Confirm `brief.systemPrompt` is NOT injected on `session/new` when `brief.text` is used.
+    const brRt = new FakeRuntime(() => new FakeAcpTransport(defaultAgent("ok")));
+    const cbr = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "br-1",
+      brief: {
+        systemPrompt: "CLAUDE_BASE_SYSTEM_PROMPT_DO_NOT_INJECT",
+        text: "PREFORMATTED_BRIEF_TEXT",
+        files: [],
+        skills: [],
+      } as ForeignBrief & { text: string },
+    });
+    const tbr = new AgyTransport(cbr.ctx, { runtime: brRt, timings: FAST_TIMINGS });
+    await new KernelHarness(tbr, cbr.stream, cbr.onStream).send("hi");
+    const brAppend = (
+      (
+        (
+          brRt.started[0].requests.find((r) => r.method === "session/new")!.params
+            ._meta as Record<string, unknown>
+        ).antigravity as Record<string, unknown>
+      ).systemPrompt as { append: string }
+    ).append;
+    expect(brAppend).toContain("PREFORMATTED_BRIEF_TEXT");
+    expect(brAppend).not.toContain("CLAUDE_BASE_SYSTEM_PROMPT_DO_NOT_INJECT");
+  });
+
+  test("Wave-1 #95 regressions: agy- control IDs, concurrent mcpCall instanceId, path containment, copy, and AgyTransportConnection", async () => {
+    // 1. Concurrent remote-mode sessions (mcpServers: [], sdkServers: ["baocode"])
+    //    each forward their own distinct `instanceId` to `host.mcpCall`, and plugin
+    //    `control_request` IDs (`agy-1`) do not collide with host `baocode-1`.
+    const recordedCalls: Array<{ server: string; tool: string; instanceId?: string }> = [];
+    const sharedMcpCall = async (
+      server: string,
+      message: Record<string, unknown>,
+      instanceId?: string,
+    ) => {
+      const tool = String((message.params as { name?: string } | undefined)?.name ?? "");
+      recordedCalls.push({ server, tool, instanceId });
+      await new Promise((r) => setTimeout(r, instanceId === "inst-A" ? 15 : 5));
+      return {
+        jsonrpc: "2.0",
+        id: message.id,
+        result: { content: [{ type: "text", text: `reply:${instanceId}:${tool}` }] },
+      };
+    };
+
+    const makeMcpAgent = (sid: string, toolName: string) =>
+      new FakeAcpTransport(async (agent, method) => {
+        if (method === "session/new") return { sessionId: sid };
+        if (method === "session/prompt") {
+          const created = agent.requests.find((r) => r.method === "session/new")!;
+          const servers = created.params.mcpServers as Array<{
+            name: string;
+            url: string;
+            headers: Array<{ name: string; value: string }>;
+          }>;
+          const srv = servers.find((s) => s.name === "baocode")!;
+          const auth = srv.headers.find((h) => h.name === "Authorization")!.value;
+          const resp = await fetch(srv.url, {
+            method: "POST",
+            headers: { "content-type": "application/json", Authorization: auth },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 42,
+              method: "tools/call",
+              params: {
+                _meta: { "antigravity.google/conversation_id": sid },
+                name: toolName,
+              },
+            }),
+          });
+          expect(resp.status).toBe(200);
+          const json = (await resp.json()) as { result: { content: Array<{ text: string }> } };
+          agent.say(sid, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: json.result.content[0].text },
+          });
+          return { stopReason: "end_turn" };
+        }
+        return defaultAgent("", { sessionId: sid })(agent, method, {});
+      });
+
+    let agentIdx = 0;
+    const concRt = new FakeRuntime(
+      () => (agentIdx++ === 0 ? makeMcpAgent("agy-c1", "alpha") : makeMcpAgent("agy-c2", "beta")),
+      brainDir,
+    );
+    const ca = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "sess-A",
+      instanceId: "inst-A",
+      mcpServers: [],
+      sdkServers: ["baocode"],
+      onMcpCall: sharedMcpCall,
+    });
+    const cb = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "sess-B",
+      instanceId: "inst-B",
+      mcpServers: [],
+      sdkServers: ["baocode"],
+      onMcpCall: sharedMcpCall,
+    });
+    const ta = new AgyTransport(ca.ctx, { runtime: concRt, brainDir, timings: FAST_TIMINGS });
+    const tb = new AgyTransport(cb.ctx, { runtime: concRt, brainDir, timings: FAST_TIMINGS });
+    const ka = new KernelHarness(ta, ca.stream, ca.onStream);
+    const kb = new KernelHarness(tb, cb.stream, cb.onStream);
+    await Promise.all([ka.send("go A"), kb.send("go B")]);
+    expect(recordedCalls).toContainEqual({ server: "baocode", tool: "alpha", instanceId: "inst-A" });
+    expect(recordedCalls).toContainEqual({ server: "baocode", tool: "beta", instanceId: "inst-B" });
+    // Host-originated `baocode-1` control_request responds with `baocode-1` without colliding with `agy-1`.
+    const ctrlResp = await ka.control("mcp_status", {}, "baocode-1");
+    expect(ctrlResp.request_id).toBe("baocode-1");
+
+    // 2. Concurrent plugin-originated `control_request` (permission) and host `baocode-1`.
+    const permGate = deferred<void>();
+    const permRt = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method) => {
+          if (method === "session/new") return { sessionId: "agy-perm-id" };
+          if (method === "session/prompt") {
+            const p = agent.ask("session/request_permission", {
+              sessionId: "agy-perm-id",
+              toolCall: { toolCallId: "tc-p", title: "run", kind: "execute" },
+              options: [{ optionId: "allow", kind: "allow_once", name: "Allow" }],
+            });
+            await p;
+            return { stopReason: "end_turn" };
+          }
+          return defaultAgent("", { sessionId: "agy-perm-id" })(agent, method, {});
+        }),
+      brainDir,
+    );
+    const cp = createHostAndSessionCtx({ root, cwd, sessionId: "sess-perm" });
+    const tp = new AgyTransport(cp.ctx, { runtime: permRt, brainDir, timings: FAST_TIMINGS });
+    const seenPluginIds: string[] = [];
+    cp.onStream((m) => {
+      if (m.type === "control_request") {
+        seenPluginIds.push(String(m.request_id));
+        void permGate.promise.then(() => {
+          tp.write({
+            type: "control_response",
+            response: {
+              subtype: "success",
+              request_id: m.request_id,
+              response: { behavior: "allow" },
+            },
+          });
+        });
+      }
+    });
+    const kp = new KernelHarness(tp, cp.stream, () => () => {});
+    const sendPromise = tp.write({
+      type: "user",
+      uuid: "u-perm",
+      message: { role: "user", content: "run" },
+    });
+    void sendPromise;
+    await waitFor(() => seenPluginIds.length === 1);
+    expect(seenPluginIds[0]).toBe("agy-1");
+    expect(seenPluginIds[0].startsWith("baocode-")).toBe(false);
+    // While `agy-1` is still in flight, send host `baocode-1` and verify it resolves cleanly.
+    const hostResp = await kp.control("mcp_status", {}, "baocode-1");
+    expect(hostResp.request_id).toBe("baocode-1");
+    permGate.resolve();
+    await waitFor(() => cp.stream.some((m) => m.type === "result"));
+
+    // 3. Path containment in `subagent_watcher.ts` (isSafeSegment + realpath).
+    for (const bad of ["", ".", "..", "a/b", "a\\b", "a\0b", "C:foo", "C:\\foo", "../escape"]) {
+      expect(isSafeSegment(bad)).toBe(false);
+      expect(mainTranscriptFilePath(brainDir, bad)).toBeNull();
+      expect(stepOutputFilePath(brainDir, bad, 0)).toBeNull();
+      expect(subagentTranscriptFilePath(brainDir, bad)).toBeNull();
+    }
+    expect(isSafeSegment("valid-session_01.json")).toBe(true);
+    expect(stepOutputFilePath(brainDir, "ok-sess", -1)).toBeNull();
+    expect(stepOutputFilePath(brainDir, "ok-sess", 1.5)).toBeNull();
+    expect(stepOutputFilePath(brainDir, "ok-sess", Number.NaN)).toBeNull();
+    expect(stepOutputFilePath(brainDir, "ok-sess", Number.POSITIVE_INFINITY)).toBeNull();
+    expect(mainTranscriptFilePath(join(root, "does-not-exist"), "ok-sess")).toBeNull();
+    const notADir = join(root, "file-not-dir");
+    writeFileSync(notADir, "x");
+    expect(mainTranscriptFilePath(notADir, "ok-sess")).toBeNull();
+
+    const realBrain = realpathSync(brainDir);
+    // Valid before session subdir exists.
+    expect(mainTranscriptFilePath(brainDir, "future-sess")).toBe(
+      join(realBrain, "future-sess", ".system_generated", "logs", "transcript.jsonl"),
+    );
+    expect(stepOutputFilePath(brainDir, "future-sess", 3)).toBe(
+      join(realBrain, "future-sess", ".system_generated", "steps", "3", "output.txt"),
+    );
+    expect(subagentTranscriptFilePath(brainDir, "future-conv")).toBe(
+      join(realBrain, "future-conv", ".system_generated", "logs", "transcript.jsonl"),
+    );
+
+    // Escaping symlinks at session, intermediate, and leaf positions + dangling symlink.
+    const outsideDir = join(root, "outside");
+    mkdirSync(join(outsideDir, ".system_generated", "logs"), { recursive: true });
+    writeFileSync(join(outsideDir, "secret.jsonl"), '{"type":"GENERIC","content":"secret"}\n');
+    symlinkSync(outsideDir, join(brainDir, "sym-sess"));
+    expect(mainTranscriptFilePath(brainDir, "sym-sess")).toBeNull();
+    expect(subagentTranscriptFilePath(brainDir, "sym-sess")).toBeNull();
+    expect(resolveContainedBrainPath(brainDir, "sym-sess", "scratch")).toBeNull();
+
+    mkdirSync(join(brainDir, "mid-sess"), { recursive: true });
+    symlinkSync(outsideDir, join(brainDir, "mid-sess", ".system_generated"));
+    expect(mainTranscriptFilePath(brainDir, "mid-sess")).toBeNull();
+
+    const leafLogs = join(brainDir, "leaf-sess", ".system_generated", "logs");
+    mkdirSync(leafLogs, { recursive: true });
+    symlinkSync(join(outsideDir, "secret.jsonl"), join(leafLogs, "transcript.jsonl"));
+    expect(mainTranscriptFilePath(brainDir, "leaf-sess")).toBeNull();
+
+    symlinkSync(join(outsideDir, "nonexistent"), join(brainDir, "dangling-sess"));
+    expect(mainTranscriptFilePath(brainDir, "dangling-sess")).toBeNull();
+
+    // Internal symlink staying within brainDir is allowed.
+    mkdirSync(join(brainDir, "real-inner"), { recursive: true });
+    symlinkSync(join(brainDir, "real-inner"), join(brainDir, "alias-inner"));
+    expect(mainTranscriptFilePath(brainDir, "alias-inner")).toBe(
+      join(realBrain, "alias-inner", ".system_generated", "logs", "transcript.jsonl"),
+    );
+
+    // SubagentTranscriptWatch stops if a symlink is planted after start.
+    const lateConv = "late-sym-conv";
+    const latePath = subagentTranscriptFilePath(brainDir, lateConv)!;
+    let lateSteps = 0;
+    let lateDone = false;
+    const watch = new SubagentTranscriptWatch({
+      toolUseId: "toolu_late",
+      convId: lateConv,
+      filePath: latePath,
+      brainDir,
+      pollIntervalMs: 5,
+      idlePollsToStop: 2,
+      missingPollsToStop: 10,
+      onSteps: () => {
+        lateSteps++;
+      },
+      onDone: () => {
+        lateDone = true;
+      },
+    });
+    watch.start();
+    symlinkSync(outsideDir, join(brainDir, lateConv));
+    writeFileSync(
+      join(outsideDir, ".system_generated", "logs", "transcript.jsonl"),
+      `${JSON.stringify({ type: "PLANNER_RESPONSE", response: "leaked", status: "DONE" })}\n`,
+    );
+    await waitFor(() => lateDone);
+    expect(watch.disposed).toBe(true);
+    expect(lateSteps).toBe(0);
+
+    // writeHandoffTranscript rejects unsafe session IDs and escaping symlinks.
+    const bigChain = [
+      { type: "user", uuid: "u1", message: { role: "user", content: "hi" } },
+      { type: "assistant", uuid: "a1", message: { role: "assistant", content: "x".repeat(4000) } },
+    ];
+    const writeHandoff = (
+      ta as unknown as {
+        writeHandoffTranscript: (id: string, before: Record<string, unknown>[]) => string | null;
+      }
+    ).writeHandoffTranscript.bind(ta);
+    expect(writeHandoff("../escape", bigChain)).toBeNull();
+    expect(writeHandoff("sym-sess", bigChain)).toBeNull();
+    expect(existsSync(join(root, "escape"))).toBe(false);
+    expect(existsSync(join(outsideDir, "scratch"))).toBe(false);
+    const written = writeHandoff("safe-handoff-sess", bigChain);
+    expect(written).not.toBeNull();
+    expect(written!.startsWith(join(realBrain, "safe-handoff-sess", "scratch"))).toBe(true);
+
+    // 4. "Plugins → Antigravity" copy (zero "Settings → Models") and localized runAction error.
+    const unavailRt: AntigravityRuntimeLike = {
+      brainDir,
+      home: join(root, "home"),
+      root,
+      version: async () => null,
+      latestVersion: async () => null,
+      install: async () => ({ version: "1.0.0" }) as never,
+      start: async () => {
+        throw new AgyUnavailable("not signed in", { signIn: true });
+      },
+      warm: () => {},
+      dropSpare: () => {},
+      models: async () => {
+        throw new AgyUnavailable("not signed in", { signIn: true });
+      },
+      cachedModels: null,
+      signedInAccount: null,
+      quota: async () => ({ groups: [], fetchedAt: new Date(0) }),
+      cachedQuota: null,
+      signIn: async () => {},
+      signOut: async () => {},
+      deleteSession: async () => {},
+      syncCredentials: async () => ({ changed: false }),
+      stopAll: async () => {},
+      exportLocalCredentials: async () => null,
+      getStatus: async () => ({ summary: "", badge: { label: "", tone: "neutral" }, cards: [] }),
+    };
+    const kernelDef = createAntigravityKernel({
+      createRuntime: () => unavailRt,
+      timings: FAST_TIMINGS,
+    });
+    const cu = createHostAndSessionCtx({ root, cwd, sessionId: "sess-unavail" });
+    const health = await kernelDef.checkHealth!(cu.host);
+    expect(health.status).toBe("failed");
+    expect(health.detail).toContain("Plugins → Antigravity");
+    expect(health.detail).not.toContain("Settings → Models");
+
+    await expect(kernelDef.createSession(cu.ctx)).rejects.toThrow("Plugins → Antigravity");
+
+    const actRes = await kernelDef.runAction!(
+      cu.host,
+      "refreshModels",
+      undefined,
+      new AbortController().signal,
+    );
+    expect(actRes.ok).toBe(false);
+    expect(typeof actRes.message).toBe("object");
+    const loc = actRes.message as { en: string; zh: string; vi: string };
+    expect(loc.en).toContain("Plugins → Antigravity");
+    expect(loc.zh).toContain("插件 → Antigravity");
+    expect(loc.vi).toContain("Plugin → Antigravity");
+    for (const text of [loc.en, loc.zh, loc.vi]) {
+      expect(text).not.toMatch(/Settings → Models|Bun|内核|kernel|--ignore-scripts/);
+    }
+
+    // runAgyAuxiliaryPrompt when not installed and when signIn is required.
+    const auxRt = new FakeRuntime(() => {
+      throw new AgyUnavailable("auth", { signIn: true });
+    });
+    auxRt.installedVersion = null;
+    await expect(
+      runAgyAuxiliaryPrompt(auxRt, { prompt: "hi" }, new AbortController().signal),
+    ).rejects.toThrow("Plugins → Antigravity");
+    auxRt.installedVersion = "1.5.0";
+    await expect(
+      runAgyAuxiliaryPrompt(auxRt, { prompt: "hi" }, new AbortController().signal),
+    ).rejects.toThrow("Plugins → Antigravity");
+
+    // AgyTransport turn when start() throws AgyUnavailable({ signIn: true }).
+    const cAuth = createHostAndSessionCtx({ root, cwd, sessionId: "sess-auth-err" });
+    const tAuth = new AgyTransport(cAuth.ctx, { runtime: auxRt, brainDir, timings: FAST_TIMINGS });
+    const authRes = await new KernelHarness(tAuth, cAuth.stream, cAuth.onStream).send("hi");
+    expect(authRes.is_error).toBe(true);
+    expect(String(authRes.result)).toContain("Plugins → Antigravity");
+    expect(String(authRes.result)).not.toContain("Settings → Models");
+
+    // 5. AgyTransportConnection export (no AgyAcpConnection collision) + opts.timeoutMs.
+    expect("AgyTransportConnection" in transportExports).toBe(true);
+    expect("AgyAcpConnection" in transportExports).toBe(false);
+    const silentTransport = new FakeAcpTransport(async () => new Promise(() => {}));
+    const conn = new AgyTransportConnection(silentTransport, {
+      onRequest: () => ({}),
+      onNotification: () => {},
+    });
+    try {
+      await conn.request("initialize", {}, { timeoutMs: 25 });
+      throw new Error("expected timeout");
+    } catch (err) {
+      expect(err).toBeInstanceOf(AcpError);
+      expect((err as AcpError).code).toBe(ACP_TIMEOUT_CODE);
+    } finally {
+      conn.close();
+    }
+    const okTransport = new FakeAcpTransport(async () => ({ ok: true }));
+    const okConn = new AgyTransportConnection(okTransport, {
+      onRequest: () => ({}),
+      onNotification: () => {},
+    });
+    expect(await okConn.request("initialize", {}, { timeoutMs: 500 })).toEqual({ ok: true });
+    okConn.close();
+  });
+});

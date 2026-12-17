@@ -89,6 +89,7 @@ class CustomizeView extends StatefulWidget {
     required this.onClose,
     this.project,
     this.kind = CustomizationKind.skills,
+    this.pluginId,
     this.leading,
     this.titleBarInset = 12,
     this.onOpenFile,
@@ -115,6 +116,10 @@ class CustomizeView extends StatefulWidget {
   /// The one shown first; the user's alone when null.
   final Project? project;
   final CustomizationKind kind;
+
+  /// Retained for callers such as `CustomizeSettingsPage`; plugins now live
+  /// in the dedicated `PluginsView`.
+  final String? pluginId;
   final VoidCallback onClose;
 
   /// The title bar's first widget, right of [titleBarInset]: the
@@ -147,7 +152,10 @@ class CustomizeView extends StatefulWidget {
 }
 
 class CustomizeViewState extends State<CustomizeView> {
-  late CustomizationKind _kind = widget.kind;
+  static CustomizationKind _normalizeKind(CustomizationKind kind) =>
+      kind == CustomizationKind.plugins ? CustomizationKind.skills : kind;
+
+  late CustomizationKind _kind = _normalizeKind(widget.kind);
   late Project? _project = widget.project;
   final TextEditingController _query = TextEditingController();
   late final SearchQueryDebouncer _search;
@@ -197,7 +205,7 @@ class CustomizeViewState extends State<CustomizeView> {
       _open = null;
       _items = null;
       _error = null;
-      if (oldWidget.kind != widget.kind) _kind = widget.kind;
+      if (oldWidget.kind != widget.kind) _kind = _normalizeKind(widget.kind);
       unawaited(_load());
     } else if (oldWidget.kind != widget.kind) {
       show(widget.kind);
@@ -222,10 +230,12 @@ class CustomizeViewState extends State<CustomizeView> {
     super.dispose();
   }
 
-  /// Shows [kind]'s list.
-  void show(CustomizationKind kind) {
-    if (kind == _kind) return;
-    unawaited(_switchKind(kind));
+  /// Shows [kind]'s list. Requests for [CustomizationKind.plugins] fall back
+  /// to [CustomizationKind.skills] now that plugins live in `PluginsView`.
+  void show(CustomizationKind kind, {String? pluginId}) {
+    final next = _normalizeKind(kind);
+    if (next == _kind) return;
+    unawaited(_switchKind(next));
   }
 
   Future<void> _switchKind(CustomizationKind kind) async {
@@ -272,6 +282,7 @@ class CustomizeViewState extends State<CustomizeView> {
             kind == CustomizationKind.hooks)
           CustomizationScope.local,
       ],
+      if (kind == CustomizationKind.skills) CustomizationScope.plugin,
     ],
   ];
 
@@ -747,31 +758,35 @@ class CustomizeViewState extends State<CustomizeView> {
     ];
   }
 
+  Widget _buildSearchHeader(AppLocalizations l10n, double side) {
+    return WorkspaceSearchHeader(
+      controller: _query,
+      placeholder: l10n.customizeSearchPlaceholder,
+      onSubmit: _search.flush,
+      sideInset: side,
+      filters: _buildChips(l10n),
+      below: [
+        if (_error case final error?) ...[
+          const SizedBox(height: 10),
+          Text(
+            l10n.customizeLoadFailed('$error'),
+            style: TextStyle(
+              color: themeColors['errorForeground'],
+              fontSize: 12,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   Widget _buildList(AppLocalizations l10n, {required bool split}) {
     final items = _shown;
     final scopes = _scopesFor(_kind);
     Widget buildColumn(double side) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        WorkspaceSearchHeader(
-          controller: _query,
-          placeholder: l10n.customizeSearchPlaceholder,
-          onSubmit: _search.flush,
-          sideInset: side,
-          filters: _buildChips(l10n),
-          below: [
-            if (_error case final error?) ...[
-              const SizedBox(height: 10),
-              Text(
-                l10n.customizeLoadFailed('$error'),
-                style: TextStyle(
-                  color: themeColors['errorForeground'],
-                  fontSize: 12,
-                ),
-              ),
-            ],
-          ],
-        ),
+        _buildSearchHeader(l10n, side),
         Expanded(
           child: ScrollEdgeFade(
             fadeLength: 28,
@@ -852,11 +867,12 @@ class CustomizeViewState extends State<CustomizeView> {
         ),
         Container(width: 1, height: 16, color: AppColors.partBorder),
         for (final kind in CustomizationKind.values)
-          _Chip(
-            selected: kind == _kind,
-            onTap: () => show(kind),
-            child: Text(kind.label(l10n)),
-          ),
+          if (kind != CustomizationKind.plugins)
+            _Chip(
+              selected: kind == _kind,
+              onTap: () => show(kind),
+              child: Text(kind.label(l10n)),
+            ),
       ],
     );
   }
@@ -1135,7 +1151,11 @@ class CustomizeViewState extends State<CustomizeView> {
 
   /// [item]'s actions: its row's, or, [opened], its editor's (less what
   /// opens it).
-  List<SidebarMenuItem> _menu(Customization item, {bool opened = false}) {
+  List<SidebarMenuItem> _menu(
+    Customization item, {
+    bool opened = false,
+    VoidCallback? onOpen,
+  }) {
     final l10n = context.l10n;
     // A remote host's files are neither opened nor shown here.
     final local = widget.store.isLocal;
@@ -1144,7 +1164,7 @@ class CustomizeViewState extends State<CustomizeView> {
         SidebarMenuItem(
           l10n.customizeEdit,
           icon: Icons.edit_outlined,
-          onSelected: () => setState(() => _open = item),
+          onSelected: onOpen ?? () => setState(() => _open = item),
         ),
       if (_probeable(item) && !opened) ...[
         SidebarMenuItem(

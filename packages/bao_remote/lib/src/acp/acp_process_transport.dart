@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'acp_connection.dart';
 
-/// An `agy acp` process, its stdio as an [AcpTransport].
+/// An ACP process, its stdio as an [AcpTransport].
 class AcpProcessTransport implements AcpTransport {
   AcpProcessTransport(this._process, {void Function(int code)? onExit}) {
     _process.stdout

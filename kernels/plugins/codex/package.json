@@ -1,0 +1,161 @@
+{
+  "name": "@baocode/kernel-codex",
+  "version": "0.1.0",
+  "description": "BaoCode kernel plugin for OpenAI Codex CLI (native app-server JSON-RPC)",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "icon.svg",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@baocode/kernel-sdk": "^0.1.0"
+  },
+  "baocode": {
+    "type": "kernel",
+    "apiVersion": 1,
+    "id": "codex",
+    "label": "Codex",
+    "description": {
+      "en": "OpenAI Codex coding agent over native app-server JSON-RPC",
+      "zh": "基于原生 app-server JSON-RPC 的 OpenAI Codex 编程智能体",
+      "vi": "Tác nhân lập trình OpenAI Codex qua JSON-RPC app-server gốc"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "entry": "./src/index.ts",
+    "capabilities": [
+      "model",
+      "mode",
+      "effort",
+      "commands",
+      "context",
+      "rewind",
+      "images",
+      "catalog"
+    ],
+    "platforms": [
+      "macos",
+      "windows",
+      "linux"
+    ],
+    "supportsRemote": true,
+    "cli": {
+      "binary": "codex",
+      "installCommand": "npm install -g @openai/codex",
+      "homepage": "https://github.com/openai/codex",
+      "loginHint": {
+        "en": "Run `codex login` in a terminal.",
+        "zh": "在终端中运行 `codex login` 登录。",
+        "vi": "Chạy `codex login` trong terminal để đăng nhập."
+      }
+    },
+    "configSchema": {
+      "binaryPath": {
+        "type": "string",
+        "title": {
+          "en": "CLI path",
+          "zh": "CLI 路径",
+          "vi": "Đường dẫn CLI"
+        },
+        "description": {
+          "en": "Optional path to the codex executable. Defaults to searching PATH.",
+          "zh": "可选的 codex 可执行文件路径。默认在 PATH 中查找。",
+          "vi": "Đường dẫn tùy chọn tới tệp thực thi codex. Mặc định tìm trong PATH."
+        },
+        "pathKind": "file"
+      },
+      "sandboxMode": {
+        "type": "enum",
+        "title": {
+          "en": "Sandbox mode",
+          "zh": "沙箱模式",
+          "vi": "Chế độ sandbox"
+        },
+        "description": {
+          "en": "Filesystem and execution sandbox applied in Agent mode (Ask mode always uses read-only).",
+          "zh": "Agent 模式下应用的文件系统与执行沙箱（Ask 模式始终使用只读）。",
+          "vi": "Sandbox hệ thống tệp và thực thi áp dụng ở chế độ Agent (chế độ Ask luôn chỉ đọc)."
+        },
+        "enum": [
+          "read-only",
+          "workspace-write",
+          "danger-full-access"
+        ],
+        "enumLabels": {
+          "read-only": {
+            "en": "Read-only",
+            "zh": "只读",
+            "vi": "Chỉ đọc"
+          },
+          "workspace-write": {
+            "en": "Workspace write",
+            "zh": "仅工作区可写",
+            "vi": "Chỉ ghi trong workspace"
+          },
+          "danger-full-access": {
+            "en": "Full access (danger)",
+            "zh": "完全访问（高风险）",
+            "vi": "Toàn quyền truy cập (nguy hiểm)"
+          }
+        },
+        "default": "workspace-write"
+      },
+      "approvalPolicy": {
+        "type": "enum",
+        "title": {
+          "en": "Approval policy",
+          "zh": "审批策略",
+          "vi": "Chính sách phê duyệt"
+        },
+        "description": {
+          "en": "When Codex prompts before executing commands or applying changes in Agent mode.",
+          "zh": "在 Agent 模式下，Codex 执行命令或应用更改前何时提示确认。",
+          "vi": "Thời điểm Codex hỏi xác nhận trước khi chạy lệnh hoặc áp dụng thay đổi ở chế độ Agent."
+        },
+        "enum": [
+          "untrusted",
+          "on-request",
+          "never"
+        ],
+        "enumLabels": {
+          "untrusted": {
+            "en": "Unless trusted",
+            "zh": "非受信任时询问",
+            "vi": "Hỏi khi chưa tin cậy"
+          },
+          "on-request": {
+            "en": "On request",
+            "zh": "按需询问",
+            "vi": "Khi được yêu cầu"
+          },
+          "never": {
+            "en": "Never",
+            "zh": "从不询问",
+            "vi": "Không bao giờ"
+          }
+        },
+        "default": "on-request"
+      },
+      "extraArgs": {
+        "type": "string",
+        "title": {
+          "en": "Extra arguments",
+          "zh": "额外参数",
+          "vi": "Tham số bổ sung"
+        },
+        "description": {
+          "en": "Additional CLI arguments appended after `codex app-server --stdio` (for example `-c model_reasoning_summary=auto`).",
+          "zh": "附加在 `codex app-server --stdio` 之后的额外 CLI 参数（例如 `-c model_reasoning_summary=auto`）。",
+          "vi": "Các tham số CLI bổ sung được thêm sau `codex app-server --stdio` (ví dụ `-c model_reasoning_summary=auto`)."
+        }
+      }
+    }
+  }
+}

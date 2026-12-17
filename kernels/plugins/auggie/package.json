@@ -1,0 +1,146 @@
+{
+  "name": "@baocode/kernel-auggie",
+  "version": "0.1.0",
+  "description": "BaoCode kernel plugin for Auggie CLI (Augment Code, ACP)",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "icon.svg",
+    "icon-dark.svg",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@baocode/kernel-sdk": "^0.1.0",
+    "@baocode/kernel-acp": "^0.1.0"
+  },
+  "baocode": {
+    "type": "kernel",
+    "apiVersion": 1,
+    "id": "auggie",
+    "label": "Auggie",
+    "description": {
+      "en": "Augment Code CLI coding agent over ACP",
+      "zh": "基于 ACP 的 Augment Code CLI 编程智能体",
+      "vi": "Tác nhân lập trình Augment Code CLI qua ACP"
+    },
+    "icon": {
+      "svg": "./icon.svg",
+      "svgDark": "./icon-dark.svg"
+    },
+    "entry": "./src/index.ts",
+    "capabilities": [
+      "model",
+      "mode",
+      "commands",
+      "context",
+      "images",
+      "watchEdits",
+      "catalog"
+    ],
+    "platforms": [
+      "macos",
+      "windows",
+      "linux"
+    ],
+    "supportsRemote": true,
+    "cli": {
+      "binary": "auggie",
+      "installCommand": "npm install -g @augmentcode/auggie",
+      "homepage": "https://augmentcode.com",
+      "loginHint": {
+        "en": "Run `auggie login` (or `auggie auth login` on v1.x) in a terminal, or configure AUGMENT_SESSION_AUTH.",
+        "zh": "在终端中运行 `auggie login`（v1.x 请运行 `auggie auth login`），或配置 AUGMENT_SESSION_AUTH。",
+        "vi": "Chạy `auggie login` (hoặc `auggie auth login` trên v1.x) trong terminal, hoặc cấu hình AUGMENT_SESSION_AUTH."
+      }
+    },
+    "configSchema": {
+      "binaryPath": {
+        "type": "string",
+        "title": {
+          "en": "CLI path",
+          "zh": "CLI 路径",
+          "vi": "Đường dẫn CLI"
+        },
+        "description": {
+          "en": "Optional path to the auggie executable. Defaults to searching PATH.",
+          "zh": "可选的 auggie 可执行文件路径。默认在 PATH 中查找。",
+          "vi": "Đường dẫn tùy chọn tới tệp thực thi auggie. Mặc định tìm trong PATH."
+        },
+        "pathKind": "file"
+      },
+      "model": {
+        "type": "string",
+        "title": {
+          "en": "Default model",
+          "zh": "默认模型",
+          "vi": "Mô hình mặc định"
+        },
+        "description": {
+          "en": "Optional model ID passed via --model when starting Auggie.",
+          "zh": "启动 Auggie 时通过 --model 传入的可选模型 ID。",
+          "vi": "ID mô hình tùy chọn được truyền qua --model khi khởi chạy Auggie."
+        }
+      },
+      "askOnly": {
+        "type": "boolean",
+        "title": {
+          "en": "Ask mode (read-only)",
+          "zh": "问答模式（只读）",
+          "vi": "Chế độ Ask (chỉ đọc)"
+        },
+        "description": {
+          "en": "Pass --ask to restrict Auggie to retrieval and non-editing tools.",
+          "zh": "传入 --ask，将 Auggie 限制为仅使用检索与非编辑工具。",
+          "vi": "Truyền --ask để giới hạn Auggie chỉ dùng các công cụ tra cứu và không chỉnh sửa."
+        },
+        "default": false
+      },
+      "sessionAuth": {
+        "type": "string",
+        "title": {
+          "en": "Session auth JSON",
+          "zh": "会话认证 JSON",
+          "vi": "JSON xác thực phiên"
+        },
+        "description": {
+          "en": "Optional OAuth session payload passed via AUGMENT_SESSION_AUTH.",
+          "zh": "可选 OAuth 会话凭据，通过 AUGMENT_SESSION_AUTH 传入。",
+          "vi": "Dữ liệu phiên OAuth tùy chọn được truyền qua AUGMENT_SESSION_AUTH."
+        },
+        "secret": true
+      },
+      "tokenFile": {
+        "type": "string",
+        "title": {
+          "en": "Token file",
+          "zh": "令牌文件",
+          "vi": "Tệp token"
+        },
+        "description": {
+          "en": "Optional path passed via --augment-token-file.",
+          "zh": "可选路径，通过 --augment-token-file 传入。",
+          "vi": "Đường dẫn tùy chọn được truyền qua --augment-token-file."
+        },
+        "pathKind": "file"
+      },
+      "extraArgs": {
+        "type": "string",
+        "title": {
+          "en": "Extra arguments",
+          "zh": "额外参数",
+          "vi": "Tham số bổ sung"
+        },
+        "description": {
+          "en": "Additional CLI arguments appended when launching Auggie.",
+          "zh": "启动 Auggie 时附加的额外 CLI 参数。",
+          "vi": "Các tham số CLI bổ sung được thêm khi khởi chạy Auggie."
+        }
+      }
+    }
+  }
+}

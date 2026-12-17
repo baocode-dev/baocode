@@ -14,6 +14,8 @@ class CustomizeSettingsPage extends StatelessWidget {
     super.key,
     required this.customizations,
     this.workspace,
+    this.kind = CustomizationKind.skills,
+    this.pluginId,
   });
 
   /// Claude Code's customizations; none where there are no files (the web).
@@ -21,6 +23,13 @@ class CustomizeSettingsPage extends StatelessWidget {
 
   /// The projects whose customizations show beside the user's.
   final Workspace? workspace;
+
+  /// Initial category selected in [CustomizeView].
+  final CustomizationKind kind;
+
+  /// Optional plugin id to pre-select when [kind] is
+  /// [CustomizationKind.plugins].
+  final String? pluginId;
 
   @override
   Widget build(BuildContext context) {
@@ -31,7 +40,8 @@ class CustomizeSettingsPage extends StatelessWidget {
       projects: projects,
       project: projects.firstOrNull,
       showTitleBar: false,
-      kind: CustomizationKind.skills,
+      kind: kind,
+      pluginId: pluginId,
       onClose: () {},
     );
   }

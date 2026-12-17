@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../icons/brand_logos.dart';
+import '../../kernel/plugins/kernel_plugin_manager.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../chat_models.dart';
@@ -55,11 +56,13 @@ class KernelSwitchEndpoint {
   /// Human-readable display name.
   final String name;
 
-  /// Builds the monochrome icon for this endpoint at [size] in [color].
+  /// Builds the icon for this endpoint at [size]. Built-in endpoints tint to
+  /// [color]; plugin endpoints preserve original colors and use [color] as the
+  /// foreground contrast reference for light/dark variants.
   final Widget Function(BuildContext context, double size, Color color)
   iconBuilder;
 
-  Widget buildIcon(BuildContext context, {double size = 13, Color? color}) =>
+  Widget buildIcon(BuildContext context, {double size = 14, Color? color}) =>
       iconBuilder(context, size, color ?? AppColors.text);
 
   /// Claude Code (Anthropic Claude starburst mark).
@@ -82,22 +85,41 @@ class KernelSwitchEndpoint {
     antigravity.id: antigravity,
   };
 
-  /// Looks up a known endpoint by [id], falling back to a neutral generic
-  /// endpoint when an unknown future kernel id is encountered.
-  static KernelSwitchEndpoint resolve(String id, {String? name}) =>
-      known[id] ??
-      KernelSwitchEndpoint.custom(
+  /// Looks up a known endpoint by [id], then any installed or catalog plugin
+  /// via [KernelPluginManager.current], falling back to a neutral generic
+  /// endpoint when an unknown id is encountered.
+  static KernelSwitchEndpoint resolve(String id, {String? name}) {
+    if (known[id] case final endpoint?) return endpoint;
+    if (KernelPluginManager.current?.endpointOf(id) case final plugin?) {
+      final builder = plugin.iconBuilder;
+      return KernelSwitchEndpoint.custom(
         id: id,
-        name: name ?? id,
+        name: name ?? plugin.label,
         iconBuilder: (_, size, color) =>
+            builder?.call(size, color) ??
             Icon(Icons.hub_outlined, size: size, color: color),
       );
+    }
+    if (id == 'antigravity') {
+      return KernelSwitchEndpoint.asset(
+        id: id,
+        name: name ?? 'Antigravity',
+        assetPath: 'assets/provider_logos/antigravity.png',
+      );
+    }
+    return KernelSwitchEndpoint.custom(
+      id: id,
+      name: name ?? id,
+      iconBuilder: (_, size, color) =>
+          Icon(Icons.hub_outlined, size: size, color: color),
+    );
+  }
 }
 
 /// A compact pill shown when a conversation switches between two kernels
 /// (e.g. `上下文已从 [icon] Claude Code 无损转到 [icon] Antigravity ACP`)
-/// or between accounts on the same kernel. All icons are rendered monochrome
-/// to sit quietly inside the text stream.
+/// or between accounts on the same kernel. Built-in icons render monochrome;
+/// plugin icons preserve their original colors via [KernelSwitchEndpoint.buildIcon].
 class KernelSwitchBlock extends StatelessWidget {
   const KernelSwitchBlock({
     super.key,
@@ -203,7 +225,7 @@ class KernelSwitchBlock extends StatelessWidget {
               alignment: PlaceholderAlignment.middle,
               child: Padding(
                 padding: const EdgeInsets.only(right: 5),
-                child: to.buildIcon(context, size: 13, color: emphasisColor),
+                child: to.buildIcon(context, size: 14, color: emphasisColor),
               ),
             ),
             TextSpan(text: custom),
@@ -302,7 +324,7 @@ class KernelSwitchBlock extends StatelessWidget {
   }
 }
 
-/// Inline `[monochrome icon] name` group kept together inside a sentence.
+/// Inline `[icon] name` group kept together inside a sentence.
 class _EndpointSpan extends StatelessWidget {
   const _EndpointSpan({
     required this.endpoint,
@@ -321,7 +343,7 @@ class _EndpointSpan extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        endpoint.buildIcon(context, size: 13, color: iconColor),
+        endpoint.buildIcon(context, size: 14, color: iconColor),
         const SizedBox(width: 4),
         Text(displayName, style: textStyle),
       ],

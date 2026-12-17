@@ -1,9 +1,8 @@
-import 'dart:async';
-
 import 'package:baocode/chat/chat_session.dart';
-import 'package:baocode/kernel/acp/acp_connection.dart';
-import 'package:baocode/kernel/agent_kernel.dart' show KernelChoiceKind;
-import 'package:baocode/kernel/antigravity/agy_runtime.dart';
+import 'package:baocode/kernel/agent_kernel.dart'
+    show KernelCapability, KernelChoiceKind, KernelContext;
+import 'package:baocode/kernel/kernel_types.dart' show KernelOption;
+import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/l10n/app_localizations.dart';
 import 'package:baocode/models/antigravity/antigravity_api.dart';
 import 'package:baocode/models/codex/codex_service.dart';
@@ -17,7 +16,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Session extends ChatSession {
-  _Session(this.model) : super(historyCount: 0);
+  _Session(this.model, {String? cwd})
+    : super(kernelContext: KernelContext(cwd: cwd), historyCount: 0);
 
   String? model;
 
@@ -118,8 +118,7 @@ Future<void> _pump(
   required _Session session,
   required ModelProviders providers,
   required _Codex codex,
-  AgyRuntime? agy,
-  Stream<AgyQuota?>? agyUpdates,
+  KernelPluginManager? plugins,
   Locale locale = const Locale('en'),
 }) async {
   await tester.pumpWidget(
@@ -137,8 +136,7 @@ Future<void> _pump(
               session: session,
               providers: providers,
               codex: codex,
-              agy: agy,
-              agyUpdates: agyUpdates,
+              plugins: plugins,
               branch: const Text('main'),
             ),
           ),
@@ -404,148 +402,229 @@ void main() {
     await _unmount(tester);
   });
 
-  testWidgets('Antigravity ACP: pill shows model pool, panel lists all pools', (
-    tester,
-  ) async {
-    const agyProvider = ModelProvider(
-      id: 'agy',
-      name: 'Antigravity',
-      protocol: ProviderProtocol.agy,
-      models: [
-        ProviderModel(id: 'gemini-4-neon', label: 'Gemini 4 Neon'),
-        ProviderModel(id: 'claude-opus-5-5', label: 'Claude Opus 5.5'),
-      ],
-    );
-    await providers.save(agyProvider);
-    final updates = StreamController<AgyQuota?>.broadcast();
-    addTearDown(updates.close);
-    final runtime = _FakeAgyBarRuntime(
-      account: 'alice.smith@gmail.com',
-      updates: updates,
-      nextQuota: AgyQuota(
-        fetchedAt: DateTime.now(),
+  testWidgets(
+    'plugin model with quota: pill shows model pool, panel lists all pools',
+    (tester) async {
+      final snapshot = PluginQuotaSnapshot(
+        account: 'alice.smith@gmail.com',
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
         groups: [
-          AgyQuotaGroup(
-            name: 'Gemini Models',
-            description: 'Models within this group: Gemini 4 Neon',
+          PluginQuotaGroup(
+            name: const LocalizedText.plain('Gemini Models'),
+            description: const LocalizedText.plain(
+              'Models within this group: Gemini 4 Neon',
+            ),
             buckets: [
-              AgyQuotaBucket(
+              PluginQuotaBucket(
                 id: 'gemini-5h',
                 window: '5h',
-                name: 'Five Hour Limit Remaining',
+                name: const LocalizedText.plain('Five Hour Limit Remaining'),
                 remainingFraction: 0.68,
-                resetTime: DateTime.now().add(const Duration(hours: 2)),
+                resetTime: DateTime.now()
+                    .add(const Duration(hours: 2))
+                    .toUtc()
+                    .toIso8601String(),
               ),
-              AgyQuotaBucket(
+              PluginQuotaBucket(
                 id: 'gemini-weekly',
                 window: 'weekly',
-                name: 'Weekly Limit Remaining',
+                name: const LocalizedText.plain('Weekly Limit Remaining'),
                 remainingFraction: 0.65,
-                resetTime: DateTime.now().add(const Duration(days: 4)),
+                resetTime: DateTime.now()
+                    .add(const Duration(days: 4))
+                    .toUtc()
+                    .toIso8601String(),
               ),
             ],
           ),
-          const AgyQuotaGroup(
-            name: 'Claude and GPT models',
-            description: 'Models within this group: Claude Opus 5.5',
+          const PluginQuotaGroup(
+            name: LocalizedText.plain('Claude and GPT models'),
+            description: LocalizedText.plain(
+              'Models within this group: Claude Opus 5.5',
+            ),
             buckets: [
-              AgyQuotaBucket(
+              PluginQuotaBucket(
                 id: '3p-5h',
                 window: '5h',
-                name: 'Five Hour Limit Remaining',
+                name: LocalizedText.plain('Five Hour Limit Remaining'),
                 remainingFraction: 1.0,
               ),
             ],
           ),
         ],
-      ),
-    );
-    session.select(modelRef('agy', 'gemini-4-neon'));
-    await _pump(
-      tester,
-      session: session,
-      providers: providers,
-      codex: codex,
-      agy: runtime,
-      agyUpdates: updates.stream,
-      locale: const Locale('zh'),
-    );
-    await tester.pump();
-    expect(runtime.calls, [false]);
-    expect(find.text('5 小时 Gemini 剩 68% · 每周 Gemini 剩 65%'), findsOneWidget);
+      );
+      final plugins = _FakePluginBarManager(
+        records: [_quotaPluginRecord('antigravity', 'Antigravity')],
+        cachedModels: {
+          'antigravity': const [
+            KernelOption('gemini-4-neon', 'Gemini 4 Neon', Icons.hub, ''),
+            KernelOption('claude-opus-5-5', 'Claude Opus 5.5', Icons.hub, ''),
+          ],
+        },
+        nextQuota: snapshot,
+      );
+      final remoteSession = _Session(
+        pluginModelRef('antigravity', 'gemini-4-neon'),
+        cwd: 'ssh://dev/repo',
+      );
+      await _pump(
+        tester,
+        session: remoteSession,
+        providers: providers,
+        codex: codex,
+        plugins: plugins,
+        locale: const Locale('zh'),
+      );
+      await tester.pump();
+      expect(plugins.refreshCalls, [
+        (id: 'antigravity', force: false, host: 'dev'),
+      ]);
+      expect(find.text('5 小时 Gemini 剩 68% · 每周 Gemini 剩 65%'), findsOneWidget);
 
-    await tester.tap(find.byIcon(Codicons.dashboard));
-    await tester.pumpAndSettle();
-    expect(find.text('Antigravity'), findsOneWidget);
-    expect(find.text('al***th@gmail.com'), findsOneWidget);
-    expect(find.text('5 小时 Gemini'), findsOneWidget);
-    expect(find.text('每周 Gemini'), findsOneWidget);
-    expect(find.text('5 小时 Claude & GPT'), findsOneWidget);
+      await tester.tap(find.byIcon(Codicons.dashboard));
+      await tester.pumpAndSettle();
+      expect(find.text('Antigravity'), findsOneWidget);
+      expect(find.text('al***th@gmail.com'), findsOneWidget);
+      expect(find.text('5 小时 Gemini'), findsOneWidget);
+      expect(find.text('每周 Gemini'), findsOneWidget);
+      expect(find.text('5 小时 Claude & GPT'), findsOneWidget);
 
-    await tester.tap(find.byIcon(Codicons.refresh));
-    await tester.pump();
-    expect(runtime.calls, [false, true]);
-    await _unmount(tester);
-  });
+      await tester.tap(find.byIcon(Codicons.refresh));
+      await tester.pump();
+      expect(plugins.refreshCalls, [
+        (id: 'antigravity', force: false, host: 'dev'),
+        (id: 'antigravity', force: true, host: 'dev'),
+      ]);
+
+      // Plugin without quota capability renders only the branch.
+      remoteSession.select(pluginModelRef('plain-acp', 'default'));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Codicons.dashboard), findsNothing);
+      await _unmount(tester);
+    },
+  );
 }
 
-class _FakeAgyBarRuntime implements AgyRuntime {
-  _FakeAgyBarRuntime({
-    required this.account,
-    required this.nextQuota,
-    required this.updates,
+InstalledPluginRecord _quotaPluginRecord(String id, String label) =>
+    InstalledPluginRecord(
+      id: id,
+      name: '@baocode/kernel-$id',
+      version: '1.0.0',
+      source: 'bundled:$id',
+      enabled: true,
+      installedAt: DateTime(2026),
+      manifest: KernelPluginManifest(
+        id: id,
+        name: '@baocode/kernel-$id',
+        version: '1.0.0',
+        label: label,
+        description: '$label plugin',
+        entry: 'src/index.ts',
+        capabilities: const {KernelCapability.quota},
+      ),
+    );
+
+class _FakePluginBarManager extends KernelPluginManager {
+  _FakePluginBarManager({
+    required this.records,
+    this.cachedModels = const {},
+    this.nextQuota,
   });
 
-  final String? account;
-  final AgyQuota nextQuota;
-  final StreamController<AgyQuota?> updates;
-  final List<bool> calls = [];
-  AgyQuota? _cached;
+  final List<InstalledPluginRecord> records;
+  final Map<String, List<KernelOption>> cachedModels;
+  final PluginQuotaSnapshot? nextQuota;
+  final Map<String, PluginQuotaSnapshot?> _quotas = {};
+  final _quotaNotifier = ChangeNotifier();
+  final List<({String id, bool force, String? host})> refreshCalls = [];
+
+  String _key(String id, String? host) => '$id\u0000${host ?? ''}';
 
   @override
-  String? get signedInAccount => account;
+  Listenable get quotaChanges => _quotaNotifier;
 
   @override
-  AgyQuota? get cachedQuota => _cached;
+  PluginQuotaSnapshot? quotaOf(String id, {String? host}) =>
+      _quotas[_key(id, host)];
 
   @override
-  Future<AgyQuota> quota({bool refresh = false}) async {
-    calls.add(refresh);
-    _cached = nextQuota;
-    updates.add(nextQuota);
+  List<KernelOption> cachedModelsOf(String pluginId, {String? host}) =>
+      cachedModels[pluginId] ?? const [];
+
+  @override
+  Future<PluginQuotaSnapshot?> refreshPluginQuota(
+    String id, {
+    bool force = false,
+    String? host,
+  }) async {
+    refreshCalls.add((id: id, force: force, host: host));
+    _quotas[_key(id, host)] = nextQuota;
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    _quotaNotifier.notifyListeners();
     return nextQuota;
   }
 
   @override
-  Future<String?> version() async => '1.5.23';
+  List<InstalledPluginRecord> get installed => records;
 
   @override
-  Future<String> latestVersion() async => '1.5.23';
+  List<CatalogEntry> get catalog => const [];
 
   @override
-  Future<void> install({void Function(double progress)? onProgress}) async {}
+  Map<String, PluginCliProbe> get cliProbes => const {};
 
   @override
-  Future<AcpTransport> start(String cwd) => throw UnimplementedError();
+  bool get initialized => true;
 
   @override
-  void warm() {}
+  BunRuntime get bun => BunRuntime.instance;
 
   @override
-  Future<List<AgyModel>> models({bool refresh = false}) async => const [];
+  Future<void> initialize() async {}
 
   @override
-  List<AgyModel>? get cachedModels => null;
+  Future<InstalledPluginRecord> install(
+    PluginSource source, {
+    void Function(String stage, double? progress)? onProgress,
+  }) => throw UnimplementedError();
 
   @override
-  Future<void> signIn({Future<void>? cancel}) async {}
+  Future<InstalledPluginRecord> update(
+    String id, {
+    void Function(String stage, double? progress)? onProgress,
+  }) => throw UnimplementedError();
 
   @override
-  Future<void> signOut() async {}
+  Future<void> uninstall(String id, {bool deleteData = false}) async {}
 
   @override
-  Future<void> deleteSession(String sessionId) async {}
+  Future<void> setEnabled(String id, bool enabled) async {}
 
   @override
-  Future<void> stopAll() async {}
+  Future<void> reload(String id) async {}
+
+  @override
+  Map<String, Object?> configOf(String id) => const {};
+
+  @override
+  Future<Map<String, String>> secretsOf(String id) async => const {};
+
+  @override
+  Future<void> updateConfig(String id, Map<String, Object?> values) async {}
+
+  @override
+  Future<PluginHealthCheck> checkHealth(String id) =>
+      throw UnimplementedError();
+
+  @override
+  Future<void> probeClis() async {}
+
+  @override
+  Future<String> readLogs(String id) async => '';
+
+  @override
+  String? installDirOf(String id) => null;
+
+  @override
+  Future<void> disposeAll() async {}
 }

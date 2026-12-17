@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 
 import '../channel/channel_setup.dart' show ChannelSetup;
 import '../kernel/claude_code/claude_core_setting.dart';
+import '../kernel/plugins/plugin_model_ref.dart'
+    show parsePluginModelRef, pluginModelRef;
 import '../settings/user_settings.dart';
 import 'model_provider.dart';
 import 'secret_store.dart';
@@ -63,6 +65,7 @@ class ModelProviders extends ChangeNotifier {
 
   static const providersKey = 'models.providers';
   static const providersOrderedKey = 'models.providers.ordered';
+  static const legacyAgyProviderIdsKey = 'models.legacyAgyProviderIds';
   static const builtinHiddenKey = 'models.builtin.hidden';
   static const defaultKey = 'models.default';
   static const auxiliaryKey = 'models.auxiliary';
@@ -81,20 +84,173 @@ class ModelProviders extends ChangeNotifier {
 
   List<ModelProvider>? _cache;
   bool? _orderedOverride;
+  Set<String> _migratedAgyIds = const {};
+  bool _sawRawLegacyAgy = false;
+  bool _migrationScheduled = false;
+  bool _migrationAttempted = false;
+  Future<void>? _migrationFuture;
+  bool _disposed = false;
 
   void _changed() {
     _cache = null;
     notifyListeners();
   }
 
+  /// Whether [protocol] identifies the retired Antigravity CLI provider
+  /// (`'antigravity-cli'` or `'agy'`), distinct from the Cloud Code API proxy
+  /// protocol (`'antigravity'`).
+  static bool isLegacyAgyProtocol(Object? protocol) =>
+      ProviderProtocol.legacyAgyIds.contains(protocol);
+
+  /// Legacy Antigravity CLI provider ids detected and migrated to
+  /// `@plugin:antigravity/<model>`.
+  Set<String> get migratedAgyProviderIds {
+    providers;
+    return Set.unmodifiable(_migratedAgyIds);
+  }
+
+  /// Whether any legacy Antigravity CLI provider was detected in settings.
+  bool get hasLegacyAgyProvider {
+    providers;
+    return _migratedAgyIds.isNotEmpty;
+  }
+
+  /// Remaps a saved `@<legacyAgyId>/<model>` reference to
+  /// `@plugin:antigravity/<model>`, returning [ref] unchanged otherwise.
+  String? remapLegacyModelRef(String? ref) {
+    if (ref == null || ref.isEmpty) return ref;
+    final current = providers;
+    if (_migratedAgyIds.isEmpty) return ref;
+    final parsed = parseModelRef(ref);
+    if (parsed == null || !_migratedAgyIds.contains(parsed.provider)) {
+      return ref;
+    }
+    if (current.any((p) => p.id == parsed.provider)) return ref;
+    return pluginModelRef('antigravity', parsed.model);
+  }
+
+  /// Persists removal of legacy Antigravity CLI providers and remapped model
+  /// preferences once. Safe to call repeatedly.
+  Future<void> migrateLegacyAgy() {
+    providers;
+    if (!_sawRawLegacyAgy && _migratedAgyIds.isEmpty) return Future.value();
+    return _migrationFuture ??= _persistLegacyAgyMigration();
+  }
+
+  bool _needsLegacyRefRemap(Set<String> ids) {
+    if (ids.isEmpty) return false;
+    for (final key in const [defaultKey, auxiliaryKey, actionsKey]) {
+      final raw = _read(key);
+      if (raw is! String || raw.isEmpty) continue;
+      final parsed = parseModelRef(raw);
+      if (parsed != null && ids.contains(parsed.provider)) return true;
+    }
+    return false;
+  }
+
+  Future<void> _persistLegacyAgyMigration() async {
+    _migrationAttempted = true;
+    if (_disposed) return;
+    try {
+      final rawProviders = switch (_read(providersKey)) {
+        final List list => list,
+        _ => const <Object?>[],
+      };
+      final keptRaw = <Object?>[];
+      final foundIds = <String>{..._migratedAgyIds};
+      var removedAny = false;
+      for (final entry in rawProviders) {
+        if (entry is Map && isLegacyAgyProtocol(entry['protocol'])) {
+          removedAny = true;
+          if (entry['id'] case final String id
+              when id.isNotEmpty && !id.contains('/')) {
+            foundIds.add(id);
+          }
+        } else {
+          keptRaw.add(entry);
+        }
+      }
+      if (!removedAny && foundIds.isEmpty) return;
+      _migratedAgyIds = foundIds;
+
+      final storedIds = switch (_read(legacyAgyProviderIdsKey)) {
+        final List list => {
+          for (final item in list)
+            if (item is String && item.isNotEmpty) item,
+        },
+        _ => const <String>{},
+      };
+      final sortedIds = foundIds.toList()..sort();
+      final idsChanged =
+          sortedIds.length != storedIds.length ||
+          !sortedIds.every(storedIds.contains);
+      if (idsChanged) {
+        await _write(legacyAgyProviderIdsKey, sortedIds);
+      }
+      if (removedAny) {
+        await _write(providersKey, keptRaw);
+        _sawRawLegacyAgy = false;
+      }
+      for (final key in const [defaultKey, auxiliaryKey, actionsKey]) {
+        final raw = _read(key);
+        if (raw is String && raw.isNotEmpty) {
+          final remapped = remapLegacyModelRef(raw);
+          if (remapped != null && remapped != raw) {
+            await _write(key, remapped);
+          }
+        }
+      }
+    } on Object catch (error) {
+      debugPrint('Legacy Antigravity provider migration failed: $error');
+    } finally {
+      _migrationScheduled = false;
+    }
+  }
+
   /// All of them, in the order they were added (or kept by [reorder]).
-  List<ModelProvider> get providers => _cache ??= [
-    for (final json in switch (_read(providersKey)) {
+  List<ModelProvider> get providers {
+    if (_cache case final cached?) return cached;
+    final storedLegacy = switch (_read(legacyAgyProviderIdsKey)) {
+      final List list => {
+        for (final item in list)
+          if (item is String && item.isNotEmpty) item,
+      },
+      _ => const <String>{},
+    };
+    final migrated = <String>{..._migratedAgyIds, ...storedLegacy};
+    final kept = <ModelProvider>[];
+    var sawRawLegacy = false;
+    final raw = switch (_read(providersKey)) {
       final List list => list,
-      _ => const [],
-    })
-      ?ModelProvider.fromJson(json),
-  ];
+      _ => const <Object?>[],
+    };
+    for (final json in raw) {
+      if (json is Map && isLegacyAgyProtocol(json['protocol'])) {
+        sawRawLegacy = true;
+        if (json['id'] case final String id
+            when id.isNotEmpty && !id.contains('/')) {
+          migrated.add(id);
+        }
+        continue;
+      }
+      if (ModelProvider.fromJson(json) case final provider?) {
+        kept.add(provider);
+      }
+    }
+    _migratedAgyIds = migrated;
+    _sawRawLegacyAgy = sawRawLegacy;
+    _cache = kept;
+    if ((sawRawLegacy || _needsLegacyRefRemap(migrated)) &&
+        !_migrationScheduled &&
+        !_migrationAttempted &&
+        !_disposed) {
+      _migrationScheduled = true;
+      scheduleMicrotask(() {
+        if (!_disposed) unawaited(migrateLegacyAgy());
+      });
+    }
+    return kept;
+  }
 
   /// Whether the user has ordered [providers] themselves: Settings → Models
   /// then keeps this order instead of leading with magpie or a featured site.
@@ -110,17 +266,11 @@ class ModelProviders extends ChangeNotifier {
   ModelProvider? provider(String? id) =>
       providers.where((provider) => provider.id == id).firstOrNull;
 
-  /// Whether [ref] is a model of an Antigravity CLI upstream.
-  bool _onAgy(String? ref) =>
-      provider(parseModelRef(ref)?.provider)?.protocol == ProviderProtocol.agy;
-
   /// Qualified names the CLI can use through the local model proxy.
-  /// Antigravity is only supported by BaoCode's own core; the Antigravity
-  /// CLI is no API, not through the proxy at all.
+  /// Antigravity is only supported by BaoCode's own core.
   List<String> get proxyModelRefs => [
     for (final provider in enabled)
-      if (provider.protocol != ProviderProtocol.antigravity &&
-          provider.protocol != ProviderProtocol.agy)
+      if (provider.protocol != ProviderProtocol.antigravity)
         for (final model in provider.enabledModels)
           if (provider.connected || provider.endpointOf(model) != null)
             modelRef(provider.id, model.id),
@@ -189,15 +339,15 @@ class ModelProviders extends ChangeNotifier {
     final String model
         when model.isNotEmpty &&
             (builtinAvailable || parseModelRef(model) != null) =>
-      model,
+      remapLegacyModelRef(model),
     _ => null,
   };
 
   /// The auxiliary model, as kept: what the app's own small jobs ask
-  /// (agents' titles, commit messages). A [modelRef], or
-  /// [builtinProviderId] for Claude Code's own Haiku; null for automatic.
+  /// (agents' titles, commit messages). A [modelRef], a `@plugin:<id>/<model>`,
+  /// or [builtinProviderId] for Claude Code's own Haiku; null for automatic.
   String? get auxiliaryModel => switch (_read(auxiliaryKey)) {
-    final String model when model.isNotEmpty => model,
+    final String model when model.isNotEmpty => remapLegacyModelRef(model),
     _ => null,
   };
 
@@ -205,17 +355,19 @@ class ModelProviders extends ChangeNotifier {
   /// ([exact]); automatic, [model] (the session's, or new sessions'
   /// default), by its provider's Haiku tier. A null model is Claude
   /// Code's own Haiku; picked while it is not [builtinAvailable], it is
-  /// automatic. The Antigravity CLI's models are not asked (it is no API):
-  /// automatic on one is Claude Code's own.
-  ({String? model, bool exact}) auxiliary(String? model) =>
-      switch (auxiliaryModel) {
-        builtinProviderId when builtinAvailable => (model: null, exact: true),
-        null || builtinProviderId => (
-          model: _onAgy(model) ? null : model,
-          exact: false,
-        ),
-        final String picked => (model: picked, exact: true),
-      };
+  /// automatic. Plugin models are skipped when choosing automatically so
+  /// lightweight jobs stay on Claude Code or an API upstream unless picked.
+  ({String? model, bool exact}) auxiliary(String? model) {
+    final remapped = remapLegacyModelRef(model);
+    return switch (auxiliaryModel) {
+      builtinProviderId when builtinAvailable => (model: null, exact: true),
+      null || builtinProviderId => (
+        model: parsePluginModelRef(remapped) != null ? null : remapped,
+        exact: false,
+      ),
+      final String picked => (model: picked, exact: true),
+    };
+  }
 
   Future<void> setAuxiliaryModel(String? model) => _write(auxiliaryKey, model);
 
@@ -224,7 +376,7 @@ class ModelProviders extends ChangeNotifier {
   /// [modelRef], [builtinProviderId] for Claude Code's own Haiku, or
   /// [followAuxiliary]; null while none is picked (they ask first).
   String? get actionsModel => switch (_read(actionsKey)) {
-    final String model when model.isNotEmpty => model,
+    final String model when model.isNotEmpty => remapLegacyModelRef(model),
     _ => null,
   };
 
@@ -464,6 +616,7 @@ class ModelProviders extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _changes?.removeListener(_changed);
     super.dispose();
   }

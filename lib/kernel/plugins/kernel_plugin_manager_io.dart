@@ -1,0 +1,1830 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:bao_remote/local.dart' show AppPaths, ClaudeEnvironment;
+import 'package:bao_remote/protocol.dart' show RemoteException, RpcCancelled;
+import 'package:flutter/foundation.dart'
+    show ChangeNotifier, Listenable, debugPrint, listEquals;
+import 'package:flutter/material.dart' show Icons;
+import 'package:path/path.dart' as p;
+
+import '../../models/secret_store.dart';
+import '../../platform/data_dir.dart'
+    show DataDirectory, expandDataDirectory, writeFileAtomically;
+import '../../remote/remote_location.dart' show RemoteLocation;
+import '../../settings/user_settings.dart';
+import '../../workspace/editor_launcher.dart' show openExternal;
+import '../agent_kernel.dart';
+import '../kernel_event.dart';
+import '../kernel_types.dart';
+import 'kernel_plugin_manager.dart';
+import 'plugin_event_codec.dart';
+import 'plugin_icon.dart';
+import 'plugin_installer.dart';
+import 'plugin_kernel.dart';
+import 'plugin_process.dart';
+import 'plugin_runtime_assets.dart';
+
+KernelPluginManager createKernelPluginManager({
+  UserSettings? settings,
+  SecretStore? secrets,
+  BunRuntime? bun,
+  String? kernelsDir,
+  String? logsDir,
+  String? dataDir,
+  String? hostDirOverride,
+  String Function()? readLocale,
+}) => IoKernelPluginManager(
+  settings: settings,
+  secrets: secrets,
+  bun: bun,
+  kernelsDir: kernelsDir,
+  logsDir: logsDir,
+  dataDir: dataDir,
+  hostDirOverride: hostDirOverride,
+  readLocale: readLocale,
+);
+
+/// Desktop [KernelPluginManager] storing metadata in
+/// `<kernelsDir>/installed.json`, cached models in
+/// `<kernelsDir>/models-cache.json`, non-secret config in [UserSettings], and
+/// secret fields in [SecretStore].
+class IoKernelPluginManager extends KernelPluginManager {
+  IoKernelPluginManager({
+    this._settings,
+    SecretStore? secrets,
+    BunRuntime? bun,
+    String? kernelsDir,
+    String? logsDir,
+    String? dataDir,
+    String? hostDirOverride,
+    PluginRuntimeAssets? runtimeAssets,
+    PluginInstaller? installer,
+    this._readLocale,
+    Future<Map<String, String>> Function()? environment,
+    Future<bool> Function(Uri url)? onOpenUrl,
+    this._channelFactoryFor,
+    this.modelRefreshTimeout = const Duration(seconds: 5),
+  }) : _secrets = secrets ?? SecretStore.instance,
+       bun = bun ?? BunRuntime.instance,
+       _kernelsDirOverride = kernelsDir,
+       _logsDirOverride = logsDir,
+       _dataDirOverride = dataDir,
+       _environment = environment ?? ClaudeEnvironment.of,
+       _onOpenUrl = onOpenUrl ?? ((uri) => openExternal(uri.toString())) {
+    _assets =
+        runtimeAssets ??
+        createPluginRuntimeAssets(
+          kernelsDir: kernelsDir,
+          hostDirOverride: hostDirOverride,
+        );
+    _installer =
+        installer ??
+        PluginInstaller(
+          kernelsDir: kernelsDirPath,
+          bunRuntime: this.bun,
+          runtimeAssets: _assets,
+          environment: _environment,
+        );
+  }
+
+  final UserSettings? _settings;
+  final SecretStore _secrets;
+  @override
+  final BunRuntime bun;
+  final String? _kernelsDirOverride;
+  final String? _logsDirOverride;
+  final String? _dataDirOverride;
+  final String Function()? _readLocale;
+  final Future<Map<String, String>> Function() _environment;
+  final Future<bool> Function(Uri url) _onOpenUrl;
+  final PluginChannelFactory? Function(String pluginId)? _channelFactoryFor;
+  final Duration modelRefreshTimeout;
+
+  late final PluginRuntimeAssets _assets;
+  late final PluginInstaller _installer;
+
+  final List<InstalledPluginRecord> _installed = [];
+  List<CatalogEntry> _catalog = const [];
+  String? _catalogIconDir;
+  Map<String, PluginCliProbe> _cliProbes = const {};
+  final Map<String, PluginProcess> _processes = {};
+  final Map<(String, String), PluginProcess> _remoteProcesses = {};
+  final Map<String, Set<KernelCapability>> _liveCapabilities = {};
+  final Map<String, Map<String, Object?>> _memoryConfig = {};
+  final Map<String, List<KernelOption>> _cachedModels = {};
+  final Map<String, Map<String, List<KernelOption>>> _cachedEfforts = {};
+  final Set<String> _loadedModels = {};
+  final Set<String> _loadingModels = {};
+  final Map<String, String> _modelLoadErrors = {};
+  final Map<String, Future<void>> _modelRefreshes = {};
+  final Map<String, PluginQuotaSnapshot> _quotas = {};
+  final Set<String> _loadingQuotas = {};
+  final Map<String, String> _quotaErrors = {};
+  final Map<String, Future<PluginQuotaSnapshot?>> _quotaRefreshes = {};
+  final Map<String, PluginStatusPanel> _statuses = {};
+  final Set<String> _loadingStatuses = {};
+  final Map<String, String> _statusErrors = {};
+  final Map<String, Future<PluginStatusPanel?>> _statusRefreshes = {};
+  final Map<String, Map<String, PluginActionProgress>> _actionProgress = {};
+  final _QuotaNotifier _quotaChanges = _QuotaNotifier();
+  Future<void> _cacheWrite = Future.value();
+  Future<void> _quotaCacheWrite = Future.value();
+  bool _initialized = false;
+  bool _disposed = false;
+  Future<void>? _initializing;
+
+  /// Root directory for installed plugins, caches, and runtime host assets.
+  String get kernelsDirPath =>
+      _kernelsDirOverride ?? DataDirectory.current.kernelsDir;
+
+  String get _dataDir =>
+      _dataDirOverride ??
+      (_kernelsDirOverride == null
+          ? DataDirectory.current.path
+          : p.dirname(_kernelsDirOverride));
+
+  /// Directory where cross-kernel handoff transcripts are written.
+  String get handoffDir => p.join(kernelsDirPath, 'handoff');
+
+  String get _logsDir => _logsDirOverride ?? DataDirectory.current.logsDir;
+  File get _installedFile => File(p.join(kernelsDirPath, 'installed.json'));
+  File get _modelsCacheFile =>
+      File(p.join(kernelsDirPath, 'models-cache.json'));
+  File get _quotaCacheFile => File(p.join(kernelsDirPath, 'quota-cache.json'));
+  File get _antigravityMigrationMarker =>
+      File(p.join(kernelsDirPath, '.antigravity-migrated'));
+
+  @override
+  List<InstalledPluginRecord> get installed => List.unmodifiable(_installed);
+
+  @override
+  List<InstalledPluginRecord> get enabledPlugins => [
+    for (final record in _installed)
+      if (record.enabled &&
+          record.manifest.supportsPlatform(Platform.operatingSystem))
+        record,
+  ];
+
+  @override
+  List<CatalogEntry> get catalog => _catalog;
+
+  @override
+  String? get catalogIconDir => _catalogIconDir;
+
+  @override
+  Map<String, PluginCliProbe> get cliProbes => _cliProbes;
+
+  @override
+  bool get initialized => _initialized;
+
+  @override
+  List<KernelOption> cachedModelsOf(String pluginId, {String? host}) =>
+      _cachedModels[_scopeKey(_canonicalId(pluginId), host)] ?? const [];
+
+  @override
+  Map<String, List<KernelOption>> cachedEffortsOf(
+    String pluginId, {
+    String? host,
+  }) => _cachedEfforts[_scopeKey(_canonicalId(pluginId), host)] ?? const {};
+
+  @override
+  bool isLoadingModels(String pluginId, {String? host}) =>
+      _loadingModels.contains(_scopeKey(_canonicalId(pluginId), host));
+
+  @override
+  String? modelLoadError(String pluginId, {String? host}) =>
+      _modelLoadErrors[_scopeKey(_canonicalId(pluginId), host)];
+
+  @override
+  bool hasLoadedModels(String pluginId, {String? host}) =>
+      _loadedModels.contains(_scopeKey(_canonicalId(pluginId), host));
+
+  @override
+  PluginQuotaSnapshot? quotaOf(String id, {String? host}) =>
+      _quotas[_scopeKey(_canonicalId(id), host)];
+
+  @override
+  bool isLoadingQuota(String id, {String? host}) =>
+      _loadingQuotas.contains(_scopeKey(_canonicalId(id), host));
+
+  @override
+  String? quotaError(String id, {String? host}) =>
+      _quotaErrors[_scopeKey(_canonicalId(id), host)];
+
+  @override
+  Listenable get quotaChanges => _quotaChanges;
+
+  @override
+  PluginStatusPanel? statusOf(String id, {String? host}) =>
+      _statuses[_scopeKey(_canonicalId(id), host)];
+
+  @override
+  bool isLoadingStatus(String id, {String? host}) =>
+      _loadingStatuses.contains(_scopeKey(_canonicalId(id), host));
+
+  @override
+  String? statusError(String id, {String? host}) =>
+      _statusErrors[_scopeKey(_canonicalId(id), host)];
+
+  @override
+  PluginActionProgress? actionProgressOf(
+    String id,
+    String actionId, {
+    String? host,
+  }) => _actionProgress[_scopeKey(_canonicalId(id), host)]?[actionId];
+
+  @override
+  List<({String pluginId, String pluginLabel, String skillsDir})>
+  get enabledPluginSkillDirs {
+    final out = <({String pluginId, String pluginLabel, String skillsDir})>[];
+    final locale = _readLocale?.call() ?? 'en';
+    for (final record in enabledPlugins) {
+      final rel = record.manifest.skillsDir;
+      if (rel == null || rel.isEmpty) continue;
+      final pkgDir = _installer.installDirFor(record);
+      try {
+        final resolved = KernelPluginManifest.resolveContainedPath(
+          pkgDir,
+          rel,
+          label: 'skillsDir',
+        );
+        if (FileSystemEntity.isLinkSync(resolved)) continue;
+        final dir = Directory(resolved);
+        if (!dir.existsSync()) continue;
+        final realRoot = Directory(pkgDir).resolveSymbolicLinksSync();
+        final realSkills = dir.resolveSymbolicLinksSync();
+        if (!p.isWithin(realRoot, realSkills)) continue;
+        out.add((
+          pluginId: record.id,
+          pluginLabel: record.manifest.labelFor(locale),
+          skillsDir: realSkills,
+        ));
+      } on Object {
+        // Skip invalid or unreadable bundled skill directories.
+      }
+    }
+    return out;
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _quotaChanges.dispose();
+    super.dispose();
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  void _notifyQuota() {
+    if (_disposed) return;
+    _quotaChanges.notify();
+    notifyListeners();
+  }
+
+  @override
+  Future<void> initialize() =>
+      _initializing ??= _initialize().catchError((Object error, StackTrace st) {
+        _initializing = null;
+        Error.throwWithStackTrace(error, st);
+      });
+
+  Future<void> _initialize() async {
+    await _loadInstalled();
+    await _loadModelsCache();
+    await _loadQuotaCache();
+    _catalog = await _assets.loadCatalog();
+    _catalogIconDir = await _assets.ensureCatalogIcons();
+    _initialized = true;
+    _notify();
+  }
+
+  @override
+  Future<void> ensureLegacyAntigravityMigrated({
+    bool hasLegacyProvider = false,
+  }) async {
+    if (_antigravityMigrationMarker.existsSync()) return;
+    if (_find('antigravity') != null) {
+      await _writeAntigravityMigrationMarker();
+      return;
+    }
+    final hasLegacyDir = Directory(p.join(_dataDir, 'antigravity'))
+        .existsSync();
+    if (!hasLegacyProvider && !hasLegacyDir) return;
+    final catalogEntry = _findCatalog('antigravity');
+    if (catalogEntry == null || !catalogEntry.bundled) return;
+    try {
+      await install(const BundledPluginSource('antigravity'));
+      await _writeAntigravityMigrationMarker();
+    } on Object catch (error) {
+      debugPrint('Could not migrate legacy Antigravity plugin: $error');
+    }
+  }
+
+  Future<void> _writeAntigravityMigrationMarker() async {
+    try {
+      await Directory(kernelsDirPath).create(recursive: true);
+      await writeFileAtomically(
+        _antigravityMigrationMarker,
+        '${DateTime.now().toUtc().toIso8601String()}\n',
+      );
+    } on Object {
+      // Best-effort marker write.
+    }
+  }
+
+  /// Creates a [PluginKernel] session for an installed plugin [pluginId],
+  /// reusing its shared [PluginProcess]. Returns null when [pluginId] is not
+  /// installed.
+  PluginKernel? createSession(
+    String pluginId,
+    KernelContext context, {
+    PluginProcess? process,
+    String? remoteHost,
+  }) {
+    final record = _find(pluginId);
+    if (record == null) return null;
+    final dir = _installer.installDirFor(record);
+    final resolvedProcess =
+        process ??
+        (remoteHost != null && remoteHost.isNotEmpty
+            ? _remoteProcessFor(remoteHost, record)
+            : _processFor(record));
+    late final KernelDescriptor descriptor;
+    descriptor = KernelDescriptor(
+      id: record.id,
+      label: record.manifest.label,
+      icon: Icons.hub_outlined,
+      description: record.manifest.description,
+      iconBuilder: buildPluginIcon(record.manifest.icon, packageDir: dir),
+      create: (ctx) => createSession(
+        record.id,
+        ctx,
+        process: process,
+        remoteHost: remoteHost,
+      )!,
+    );
+    return PluginKernel(
+      descriptor: descriptor,
+      context: context,
+      process: resolvedProcess,
+      initialCapabilities:
+          _liveCapabilities[record.id] ?? record.manifest.capabilities,
+    );
+  }
+
+  @override
+  Future<void> refreshPluginModels(String pluginId, {String? cwd}) {
+    final canonicalId = _canonicalId(pluginId);
+    final (host, _) = _resolveScope(cwd);
+    final key = _scopeKey(canonicalId, host);
+    final existing = _modelRefreshes[key];
+    if (existing != null) return existing;
+    late final Future<void> future;
+    future = _refreshPluginModels(canonicalId, cwd: cwd).whenComplete(() {
+      if (identical(_modelRefreshes[key], future)) {
+        _modelRefreshes.remove(key);
+      }
+    });
+    _modelRefreshes[key] = future;
+    return future;
+  }
+
+  Future<void> _refreshPluginModels(String pluginId, {String? cwd}) async {
+    final record = _find(pluginId);
+    if (record == null || _disposed) return;
+    final (host, scopedCwd) = _resolveScope(cwd);
+    final isRemote = host != null && host.isNotEmpty;
+    if (isRemote && !record.manifest.supportsRemote) return;
+    final canonicalId = record.id;
+    final key = _scopeKey(canonicalId, host);
+
+    _loadingModels.add(key);
+    _modelLoadErrors.remove(key);
+    _notify();
+
+    PluginKernel? kernel;
+    StreamSubscription<KernelEvent>? sub;
+    Timer? timer;
+    Timer? settleTimer;
+    try {
+      if (!isRemote) {
+        await _ensureLocalRuntimeIfNeeded(canonicalId);
+        if (_disposed) return;
+      }
+
+      final process = _processForScope(record, host);
+      if (process == null) return;
+      await process.ensureStarted();
+      if (_disposed) return;
+
+      final shouldTryRpc =
+          process.negotiatedProtocolVersion >= 2 ||
+          record.manifest.capabilities.contains(KernelCapability.auth);
+      if (shouldTryRpc) {
+        try {
+          final rpcResult = await process.getModels(
+            refresh: true,
+            timeout: modelRefreshTimeout,
+          );
+          if (_disposed) return;
+          if (rpcResult != null) {
+            final efforts = rpcResult.allEffortsByModel;
+            if (rpcResult.models.isNotEmpty || efforts.isNotEmpty) {
+              recordPluginModels(
+                canonicalId,
+                rpcResult.models,
+                efforts: efforts,
+                host: host,
+              );
+            } else {
+              _loadedModels.add(key);
+            }
+            return;
+          }
+          if (record.manifest.protocolMode ==
+              KernelPluginManifest.claudeStreamProtocolMode) {
+            _loadedModels.add(key);
+            return;
+          }
+        } on Object catch (error) {
+          if (!_isMethodUnsupported(error)) rethrow;
+          // Plugin does not implement `plugin/models`; fall back to a temp
+          // `session/create` + `prepare()`.
+        }
+      }
+
+      if (record.manifest.protocolMode ==
+          KernelPluginManifest.claudeStreamProtocolMode) {
+        _loadedModels.add(key);
+        return;
+      }
+
+      final String resolvedCwd;
+      if (isRemote) {
+        resolvedCwd = (scopedCwd != null && scopedCwd.trim().isNotEmpty)
+            ? scopedCwd
+            : '/';
+      } else {
+        final env = await _safeEnvironment();
+        final home = AppPaths.home(env);
+        resolvedCwd = (scopedCwd != null && scopedCwd.trim().isNotEmpty)
+            ? scopedCwd
+            : (home.isNotEmpty ? home : Directory.current.path);
+      }
+
+      kernel = createSession(
+        canonicalId,
+        KernelContext(cwd: resolvedCwd),
+        remoteHost: isRemote ? host : null,
+      );
+      if (kernel == null) return;
+
+      final done = Completer<void>();
+      void finish() {
+        if (!done.isCompleted) done.complete();
+      }
+
+      void check() {
+        final k = kernel!;
+        final status = k.health.status;
+        if (status == KernelHealthStatus.failed) {
+          finish();
+        } else if (status == KernelHealthStatus.ready) {
+          if (k.model.options.isNotEmpty) {
+            finish();
+          } else {
+            settleTimer ??= Timer(const Duration(milliseconds: 150), finish);
+          }
+        }
+      }
+
+      sub = kernel.events.listen((event) {
+        if (event is KernelInfoChanged) check();
+      });
+      timer = Timer(modelRefreshTimeout, finish);
+      kernel.prepare();
+      await done.future;
+
+      if (_disposed) return;
+      final models = kernel.model.options;
+      final efforts = kernel.effortOptionsByModel;
+      final failed = kernel.health.status == KernelHealthStatus.failed;
+      if (models.isNotEmpty || efforts.isNotEmpty) {
+        recordPluginModels(canonicalId, models, efforts: efforts, host: host);
+      } else if (failed) {
+        _modelLoadErrors[key] = _sanitizeMessage(
+          kernel.health.message ?? 'Could not load models.',
+        );
+      } else {
+        _loadedModels.add(key);
+      }
+    } on PluginInstallException catch (error) {
+      _modelLoadErrors[key] = _sanitizeMessage(error.message);
+    } on Object catch (error) {
+      _modelLoadErrors[key] = _sanitizeMessage('$error');
+    } finally {
+      timer?.cancel();
+      settleTimer?.cancel();
+      await sub?.cancel();
+      kernel?.dispose();
+      _loadingModels.remove(key);
+      _notify();
+    }
+  }
+
+  @override
+  void recordPluginModels(
+    String pluginId,
+    List<KernelOption> models, {
+    Map<String, List<KernelOption>> efforts = const {},
+    String? host,
+  }) {
+    final canonicalId = _canonicalId(pluginId);
+    final key = _scopeKey(canonicalId, host);
+    final normalizedModels = List<KernelOption>.unmodifiable(models);
+    final normalizedEfforts = Map<String, List<KernelOption>>.unmodifiable({
+      for (final MapEntry(:key, :value) in efforts.entries)
+        if (value.isNotEmpty) key: List<KernelOption>.unmodifiable(value),
+    });
+    final prevModels = _cachedModels[key];
+    final prevEfforts = _cachedEfforts[key];
+    final modelsChanged = !listEquals(prevModels, normalizedModels);
+    final effortsChanged =
+        normalizedEfforts.isNotEmpty &&
+        !_effortMapsEqual(prevEfforts, normalizedEfforts);
+    final wasLoaded = _loadedModels.contains(key);
+    final hadError = _modelLoadErrors.remove(key) != null;
+
+    _loadedModels.add(key);
+    if (modelsChanged) _cachedModels[key] = normalizedModels;
+    if (effortsChanged) _cachedEfforts[key] = normalizedEfforts;
+    if ((modelsChanged || effortsChanged) && (host == null || host.isEmpty)) {
+      _scheduleSaveModelsCache();
+    }
+    if (modelsChanged || effortsChanged || !wasLoaded || hadError) {
+      _notify();
+    }
+  }
+
+  @override
+  Future<InstalledPluginRecord> install(
+    PluginSource source, {
+    void Function(String stage, double? progress)? onProgress,
+  }) async {
+    final result = await _installer.install(
+      source,
+      onProgress: onProgress,
+      beforeReplace: _stopAndDropProcess,
+    );
+    _upsertRecord(result.record);
+    _clearModelState(result.record.id);
+    await _saveInstalled();
+    _notify();
+    return result.record;
+  }
+
+  @override
+  Future<InstalledPluginRecord> update(
+    String id, {
+    void Function(String stage, double? progress)? onProgress,
+  }) async {
+    final existing = _find(id);
+    if (existing == null) {
+      throw PluginInstallException('Plugin "$id" is not installed.');
+    }
+    var source = PluginSource.parse(existing.source);
+    if (source is LocalPluginSource) {
+      source = source.copyWith(link: existing.isLinked);
+    } else if (source is BundledPluginSource) {
+      final catalogEntry = _findCatalog(existing.id);
+      if (catalogEntry?.updateSource case final remote?) {
+        source = PluginSource.parse(remote);
+      }
+    }
+    final result = await _installer.install(
+      source,
+      onProgress: onProgress,
+      beforeReplace: (newId) async {
+        if (newId != id) {
+          throw PluginInstallException(
+            'Refusing to update "$id": package manifest changed id to "$newId".',
+          );
+        }
+        await _stopAndDropProcess(id);
+      },
+      enabled: existing.enabled,
+    );
+    _upsertRecord(result.record);
+    _clearModelState(id);
+    await _saveInstalled();
+    _notify();
+    return result.record;
+  }
+
+  @override
+  Future<void> uninstall(String id, {bool deleteData = false}) async {
+    final existing = _find(id);
+    if (existing == null) return;
+    final canonicalId = existing.id;
+    await _stopAndDropProcess(canonicalId);
+    _liveCapabilities.remove(canonicalId);
+    final removedCache = _clearModelState(canonicalId, includeCache: true);
+    final removedQuota = _quotas.remove(canonicalId) != null;
+    _clearScopedState(canonicalId);
+    await _installer.uninstall(existing, deleteData: deleteData);
+    _installed.removeWhere((record) => record.id == canonicalId);
+    await _saveInstalled();
+    if (removedCache) await _saveModelsCacheNow();
+    if (removedQuota) await _saveQuotaCacheNow();
+    if (canonicalId == 'antigravity') {
+      await _writeAntigravityMigrationMarker();
+    }
+    if (deleteData) {
+      for (final key in existing.manifest.secretKeys) {
+        await _secrets.delete(
+          KernelPluginManager.secretKeyOf(canonicalId, key),
+        );
+      }
+      _memoryConfig.remove(canonicalId);
+      if (_settings case final settings?) {
+        await settings.update(
+          KernelPluginManager.configKeyOf(canonicalId),
+          null,
+        );
+      }
+    }
+    if (removedQuota) {
+      _notifyQuota();
+    } else {
+      _notify();
+    }
+  }
+
+  @override
+  Future<void> setEnabled(String id, bool enabled) async {
+    final index = _installed.indexWhere((record) => record.id == id);
+    if (index < 0) return;
+    final current = _installed[index];
+    if (current.enabled == enabled) return;
+    if (!enabled) {
+      await _stopAndDropProcess(id);
+    }
+    _installed[index] = current.copyWith(enabled: enabled);
+    await _saveInstalled();
+    _notify();
+  }
+
+  @override
+  Future<void> reload(String id) async {
+    final index = _installed.indexWhere((record) => record.id == id);
+    if (index < 0) return;
+    final current = _installed[index];
+    await _stopAndDropProcess(id);
+    _liveCapabilities.remove(id);
+    _clearModelState(id);
+    final dir = _installer.installDirFor(current);
+    final refreshed = _installer.readAndValidateManifest(dir);
+    _installed[index] = current.copyWith(
+      name: refreshed.name,
+      version: refreshed.version,
+      manifest: refreshed,
+    );
+    await _saveInstalled();
+    _notify();
+  }
+
+  @override
+  Map<String, Object?> configOf(String id) {
+    final fromSettings = _settings?[KernelPluginManager.configKeyOf(id)];
+    if (fromSettings is Map) {
+      return {
+        for (final MapEntry(:key, :value) in fromSettings.entries)
+          if (key is String) key: value,
+      };
+    }
+    return Map<String, Object?>.of(_memoryConfig[id] ?? const {});
+  }
+
+  @override
+  Future<Map<String, String>> secretsOf(String id) async {
+    final record = _find(id);
+    if (record == null) return const {};
+    final secrets = <String, String>{};
+    for (final key in record.manifest.secretKeys) {
+      try {
+        final value = await _secrets.read(
+          KernelPluginManager.secretKeyOf(id, key),
+        );
+        if (value != null && value.isNotEmpty) {
+          secrets[key] = value;
+        }
+      } on Object {
+        // Skip unreadable keychain entries; plugin checkHealth surfaces missing keys.
+      }
+    }
+    return secrets;
+  }
+
+  @override
+  Future<void> updateConfig(String id, Map<String, Object?> values) async {
+    final record = _find(id);
+    if (record == null) return;
+    final secretKeys = record.manifest.secretKeys;
+    final nonSecrets = configOf(id)
+      ..removeWhere((key, _) => secretKeys.contains(key));
+    for (final MapEntry(:key, :value) in values.entries) {
+      if (secretKeys.contains(key)) {
+        final secretKey = KernelPluginManager.secretKeyOf(id, key);
+        if (value == null || (value is String && value.isEmpty)) {
+          await _secrets.delete(secretKey);
+        } else {
+          await _secrets.write(secretKey, '$value');
+        }
+      } else if (value == null) {
+        nonSecrets.remove(key);
+      } else {
+        nonSecrets[key] = value;
+      }
+    }
+
+    if (nonSecrets.isEmpty) {
+      _memoryConfig.remove(id);
+    } else {
+      _memoryConfig[id] = nonSecrets;
+    }
+    if (_settings case final settings?) {
+      await settings.update(
+        KernelPluginManager.configKeyOf(id),
+        nonSecrets.isEmpty ? null : nonSecrets,
+      );
+    }
+
+    _loadedModels.removeWhere((key) => _matchesScope(key, record.id));
+    final updatedConfig = configOf(record.id);
+    final runningProcesses = [
+      if (_processes[record.id] case final proc? when proc.isRunning) proc,
+      for (final MapEntry(:key, :value) in _remoteProcesses.entries)
+        if (key.$2 == record.id && value.isRunning) value,
+    ];
+    if (runningProcesses.isNotEmpty) {
+      final secrets = await secretsOf(record.id);
+      await Future.wait([
+        for (final proc in runningProcesses)
+          proc.notifyConfigUpdated(updatedConfig, secrets),
+      ]);
+    }
+    _notify();
+  }
+
+  @override
+  Future<PluginHealthCheck> checkHealth(String id) async {
+    final record = _find(id);
+    if (record == null) {
+      return PluginHealthCheck(
+        status: KernelHealthStatus.failed,
+        message: 'Plugin "$id" is not installed.',
+      );
+    }
+    final process = _processFor(record);
+    try {
+      await _ensureLocalRuntimeIfNeeded(record.id);
+      final result = await process.request(
+        'plugin/checkHealth',
+        null,
+        const Duration(seconds: 15),
+      );
+      return PluginEventCodec.decodeHealthCheck(result);
+    } on PluginInstallException catch (error) {
+      final tail = process.stderrTail(20);
+      final rawDetail = error.detail?.trim();
+      final detail = rawDetail != null && rawDetail.isNotEmpty
+          ? _sanitizeMessage(rawDetail)
+          : (tail.isEmpty ? null : tail);
+      return PluginHealthCheck(
+        status: KernelHealthStatus.failed,
+        message: _sanitizeMessage(error.message),
+        detail: detail,
+        installCommand: record.manifest.cli?.installCommand,
+        loginHint: record.manifest.cli?.loginHint,
+      );
+    } on Object catch (error) {
+      final tail = process.stderrTail(20);
+      return PluginHealthCheck(
+        status: KernelHealthStatus.failed,
+        message: _sanitizeMessage('$error'),
+        detail: tail.isEmpty ? null : tail,
+        installCommand: record.manifest.cli?.installCommand,
+        loginHint: record.manifest.cli?.loginHint,
+      );
+    }
+  }
+
+  @override
+  Future<void> probeClis() async {
+    final specs = <String, PluginCliSpec>{};
+    for (final entry in _catalog) {
+      if (entry.cli case final cli?) specs[entry.id] = cli;
+    }
+    for (final record in _installed) {
+      if (record.manifest.cli case final cli?) specs[record.id] = cli;
+    }
+    if (specs.isEmpty) return;
+
+    final env = await _safeEnvironment();
+    final home = AppPaths.home(env);
+    final searchDirs = _binarySearchDirs(env, home);
+    final next = <String, PluginCliProbe>{};
+    for (final MapEntry(:key, :value) in specs.entries) {
+      final override = _configuredBinaryPath(id: key);
+      final found = _findBinary(
+        value.binary,
+        alternates: value.alternates,
+        configuredPath: override,
+        home: home,
+        searchDirs: searchDirs,
+      );
+      next[key] = PluginCliProbe(
+        binary: value.binary,
+        available: found != null,
+        executable: found,
+      );
+    }
+    _cliProbes = Map.unmodifiable(next);
+    _notify();
+  }
+
+  @override
+  Future<String> readLogs(String id) async {
+    if (!KernelPluginManifest.idPattern.hasMatch(id)) return '';
+    final file = File(p.join(_logsDir, 'kernel-$id.log'));
+    try {
+      if (await file.exists()) {
+        return await file.readAsString();
+      }
+    } on FileSystemException {
+      // Fall back to in-memory ring buffer if present.
+    }
+    return _processes[id]?.recentLogs.join('\n') ?? '';
+  }
+
+  @override
+  String? installDirOf(String id) {
+    final record = _find(id);
+    return record == null ? null : _installer.installDirFor(record);
+  }
+
+  @override
+  Future<PluginQuotaSnapshot?> refreshPluginQuota(
+    String id, {
+    bool force = false,
+    String? host,
+  }) {
+    final record = _find(id);
+    if (record == null || _disposed) return Future.value(null);
+    final canonicalId = record.id;
+    final key = _scopeKey(canonicalId, host);
+    if (!force) {
+      if (_quotaRefreshes[key] case final existing?) return existing;
+    }
+    late final Future<PluginQuotaSnapshot?> future;
+    future = _refreshPluginQuota(record, force: force, host: host).whenComplete(
+      () {
+        if (identical(_quotaRefreshes[key], future)) {
+          _quotaRefreshes.remove(key);
+        }
+      },
+    );
+    _quotaRefreshes[key] = future;
+    return future;
+  }
+
+  Future<PluginQuotaSnapshot?> _refreshPluginQuota(
+    InstalledPluginRecord record, {
+    required bool force,
+    required String? host,
+  }) async {
+    final canonicalId = record.id;
+    final key = _scopeKey(canonicalId, host);
+    final isRemote = host != null && host.isNotEmpty;
+    _loadingQuotas.add(key);
+    _quotaErrors.remove(key);
+    _notifyQuota();
+    try {
+      if (!isRemote) await _ensureLocalRuntimeIfNeeded(canonicalId);
+      final process = _processForScope(record, host);
+      if (process == null) return _quotas[key];
+      final snapshot = await process.getQuota(refresh: force);
+      if (_disposed) return snapshot;
+      if (snapshot != null) {
+        _quotas[key] = snapshot;
+        if (!isRemote) _scheduleSaveQuotaCache();
+      }
+      return snapshot ?? _quotas[key];
+    } on Object catch (error) {
+      if (!_isMethodUnsupported(error) && !_disposed) {
+        _quotaErrors[key] = _sanitizeMessage(
+          error is PluginInstallException ? error.message : '$error',
+        );
+      }
+      return _quotas[key];
+    } finally {
+      _loadingQuotas.remove(key);
+      _notifyQuota();
+    }
+  }
+
+  @override
+  Future<PluginStatusPanel?> refreshPluginStatus(
+    String id, {
+    bool refresh = false,
+    String? host,
+  }) {
+    final record = _find(id);
+    if (record == null || _disposed) return Future.value(null);
+    final key = _scopeKey(record.id, host);
+    if (!refresh) {
+      if (_statusRefreshes[key] case final existing?) return existing;
+    }
+    late final Future<PluginStatusPanel?> future;
+    future = _refreshPluginStatus(record, refresh: refresh, host: host)
+        .whenComplete(() {
+          if (identical(_statusRefreshes[key], future)) {
+            _statusRefreshes.remove(key);
+          }
+        });
+    _statusRefreshes[key] = future;
+    return future;
+  }
+
+  Future<PluginStatusPanel?> _refreshPluginStatus(
+    InstalledPluginRecord record, {
+    required bool refresh,
+    required String? host,
+  }) async {
+    final key = _scopeKey(record.id, host);
+    final isRemote = host != null && host.isNotEmpty;
+    _loadingStatuses.add(key);
+    _statusErrors.remove(key);
+    _notify();
+    try {
+      if (!isRemote) await _ensureLocalRuntimeIfNeeded(record.id);
+      final process = _processForScope(record, host);
+      if (process == null) return _statuses[key];
+      final panel = await process.getStatus(refresh: refresh);
+      if (_disposed) return panel;
+      if (panel != null) _statuses[key] = panel;
+      return panel ?? _statuses[key];
+    } on Object catch (error) {
+      if (!_isMethodUnsupported(error) && !_disposed) {
+        _statusErrors[key] = _sanitizeMessage(
+          error is PluginInstallException ? error.message : '$error',
+        );
+      }
+      return _statuses[key];
+    } finally {
+      _loadingStatuses.remove(key);
+      _notify();
+    }
+  }
+
+  @override
+  Future<PluginActionResult> runPluginAction(
+    String id,
+    String actionId, {
+    Map<String, Object?> params = const {},
+    String? host,
+    Future<void>? cancel,
+  }) async {
+    final record = _find(id);
+    if (record == null) {
+      return PluginActionResult(
+        ok: false,
+        message: LocalizedText.plain('Plugin "$id" is not installed.'),
+      );
+    }
+    final canonicalId = record.id;
+    final key = _scopeKey(canonicalId, host);
+    final isRemote = host != null && host.isNotEmpty;
+    try {
+      if (!isRemote) await _ensureLocalRuntimeIfNeeded(canonicalId);
+      final process = _processForScope(record, host);
+      if (process == null) {
+        return const PluginActionResult(
+          ok: false,
+          message: LocalizedText.plain(
+            'Remote plugins are not configured on this host.',
+          ),
+        );
+      }
+      final result = await process.runAction(
+        actionId,
+        params: params,
+        cancel: cancel,
+      );
+      if (result.openUrl case final rawUrl? when rawUrl.isNotEmpty) {
+        final uri = Uri.tryParse(rawUrl);
+        if (uri != null &&
+            (uri.scheme == 'http' || uri.scheme == 'https') &&
+            uri.host.isNotEmpty) {
+          unawaited(_onOpenUrl(uri).catchError((Object _) => false));
+        }
+      }
+      final followUps = <Future<void>>[
+        if (result.refreshStatus)
+          refreshPluginStatus(
+            canonicalId,
+            refresh: true,
+            host: host,
+          ).then((_) {}, onError: (Object _) {}),
+        if (result.refreshModels)
+          (host != null && host.isNotEmpty
+                  ? _refreshRemotePluginModels(record, host)
+                  : refreshPluginModels(canonicalId))
+              .catchError((Object _) {}),
+        if (result.refreshQuota)
+          refreshPluginQuota(
+            canonicalId,
+            force: true,
+            host: host,
+          ).then((_) {}, onError: (Object _) {}),
+      ];
+      if (followUps.isNotEmpty) {
+        await Future.wait(followUps);
+      }
+      return result;
+    } on RpcCancelled {
+      return const PluginActionResult(
+        ok: false,
+        message: LocalizedText.plain('Cancelled.'),
+      );
+    } on PluginInstallException catch (error) {
+      return PluginActionResult(
+        ok: false,
+        message: LocalizedText.plain(_sanitizeMessage(error.message)),
+      );
+    } on Object catch (error) {
+      return PluginActionResult(
+        ok: false,
+        message: LocalizedText.plain(_sanitizeMessage('$error')),
+      );
+    } finally {
+      final map = _actionProgress[key];
+      if (map != null && map.remove(actionId) != null) {
+        if (map.isEmpty) _actionProgress.remove(key);
+        _notify();
+      }
+    }
+  }
+
+  static (String? host, String? path) _resolveScope(String? cwd) {
+    if (cwd == null || cwd.isEmpty) return (null, cwd);
+    final host = RemoteLocation.hostOf(cwd);
+    if (host == null) return (null, cwd);
+    final path = RemoteLocation.pathOf(cwd);
+    return (host, path.isEmpty ? null : path);
+  }
+
+  @override
+  Future<String?> auxiliaryPrompt(
+    String id, {
+    required String prompt,
+    String? systemPrompt,
+    String? model,
+    String? effort,
+    int? maxTokens,
+    String? cwd,
+    Future<void>? cancel,
+  }) async {
+    final record = _find(id);
+    if (record == null || !record.enabled) return null;
+    final (host, scopedCwd) = _resolveScope(cwd);
+    if (host != null && !record.manifest.supportsRemote) return null;
+    try {
+      if (host == null) await _ensureLocalRuntimeIfNeeded(record.id);
+      final process = _processForScope(record, host);
+      if (process == null) return null;
+      final res = await process.auxiliaryPrompt(
+        prompt: prompt,
+        systemPrompt: systemPrompt,
+        model: model,
+        effort: effort,
+        maxTokens: maxTokens,
+        cwd: scopedCwd,
+        cancel: cancel,
+      );
+      return res?.text;
+    } on RpcCancelled {
+      rethrow;
+    } on Object catch (error) {
+      if (_isMethodUnsupported(error)) return null;
+      return null;
+    }
+  }
+
+  @override
+  Future<void> forgetSession(
+    String id, {
+    required String sessionId,
+    String? remoteSessionId,
+    String? cwd,
+  }) async {
+    final record = _find(id);
+    if (record == null) return;
+    final (host, scopedCwd) = _resolveScope(cwd);
+    if (host != null && !record.manifest.supportsRemote) return;
+    try {
+      if (host == null) await _ensureLocalRuntimeIfNeeded(record.id);
+      final process = _processForScope(record, host);
+      if (process == null) return;
+      await process.forgetSession(
+        sessionId: sessionId,
+        remoteSessionId: remoteSessionId,
+        cwd: scopedCwd,
+      );
+    } on Object {
+      // Best-effort cleanup.
+    }
+  }
+
+  @override
+  Future<Map<String, Object?>?> restoreSwarm(
+    String id, {
+    required String sessionId,
+    String? remoteSessionId,
+    String? cwd,
+  }) async {
+    final record = _find(id);
+    if (record == null) return null;
+    final (host, scopedCwd) = _resolveScope(cwd);
+    if (host != null && !record.manifest.supportsRemote) return null;
+    try {
+      if (host == null) await _ensureLocalRuntimeIfNeeded(record.id);
+      final process = _processForScope(record, host);
+      if (process == null) return null;
+      return await process.restoreSwarm(
+        sessionId: sessionId,
+        remoteSessionId: remoteSessionId,
+        cwd: scopedCwd,
+      );
+    } on Object {
+      return null;
+    }
+  }
+
+  @override
+  Future<List<Map<String, Object?>>> readSwarmTranscript(
+    String id, {
+    required String conversationId,
+    String? cwd,
+  }) async {
+    final record = _find(id);
+    if (record == null) return const [];
+    final (host, scopedCwd) = _resolveScope(cwd);
+    if (host != null && !record.manifest.supportsRemote) return const [];
+    try {
+      if (host == null) await _ensureLocalRuntimeIfNeeded(record.id);
+      final process = _processForScope(record, host);
+      if (process == null) return const [];
+      return await process.readSwarmTranscript(
+        conversationId: conversationId,
+        cwd: scopedCwd,
+      );
+    } on Object {
+      return const [];
+    }
+  }
+
+  @override
+  Future<void> warmPlugin(String id, {String? cwd}) async {
+    final record = _find(id);
+    if (record == null || !record.enabled) return;
+    final (host, scopedCwd) = _resolveScope(cwd);
+    if (host != null && !record.manifest.supportsRemote) return;
+    try {
+      if (host == null) await _ensureLocalRuntimeIfNeeded(record.id);
+      final process = _processForScope(record, host);
+      if (process == null) return;
+      await process.warm(cwd: scopedCwd);
+    } on Object {
+      // Best-effort warmup.
+    }
+  }
+
+  @override
+  Future<Map<String, Object?>?> exportLocalCredentials(String id) async {
+    final record = _find(id);
+    if (record == null) return null;
+    try {
+      await _ensureLocalRuntimeIfNeeded(record.id);
+      return await _processFor(record).exportLocalCredentials();
+    } on Object {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> disposeAll() async {
+    final processes = [..._processes.values, ..._remoteProcesses.values];
+    _processes.clear();
+    _remoteProcesses.clear();
+    await Future.wait([for (final proc in processes) proc.stop()]);
+    try {
+      await remoteBridge?.dispose();
+    } on Object {
+      // Best-effort remote bridge shutdown.
+    }
+    await _cacheWrite;
+    await _quotaCacheWrite;
+  }
+
+  // --- Internals -------------------------------------------------------------
+
+  static String _scopeKey(String id, String? host) =>
+      host == null || host.isEmpty ? id : '$host\x00$id';
+
+  String _canonicalId(String id) => _find(id)?.id ?? id;
+
+  static bool _matchesScope(String key, String canonicalId) =>
+      key == canonicalId || key.endsWith('\x00$canonicalId');
+
+  bool _clearModelState(String canonicalId, {bool includeCache = false}) {
+    bool match(String key) => _matchesScope(key, canonicalId);
+    _loadedModels.removeWhere(match);
+    _modelLoadErrors.removeWhere((k, _) => match(k));
+    if (!includeCache) return false;
+    final removedLocalCache =
+        _cachedModels.containsKey(canonicalId) ||
+        _cachedEfforts.containsKey(canonicalId);
+    _cachedModels.removeWhere((k, _) => match(k));
+    _cachedEfforts.removeWhere((k, _) => match(k));
+    _loadingModels.removeWhere(match);
+    return removedLocalCache;
+  }
+
+  void _clearScopedState(String canonicalId) {
+    bool matches(String key) => _matchesScope(key, canonicalId);
+    _quotas.removeWhere((k, _) => matches(k));
+    _quotaErrors.removeWhere((k, _) => matches(k));
+    _loadingQuotas.removeWhere(matches);
+    _statuses.removeWhere((k, _) => matches(k));
+    _statusErrors.removeWhere((k, _) => matches(k));
+    _loadingStatuses.removeWhere(matches);
+    _actionProgress.removeWhere((k, _) => matches(k));
+  }
+
+  Future<void> _ensureLocalRuntimeIfNeeded(String pluginId) async {
+    if (_channelFactoryFor?.call(pluginId) != null) return;
+    await _ensureRuntime();
+  }
+
+  static final _unsupportedMethodPattern = RegExp(
+    r'no such method|method not (?:found|supported)|not implemented',
+    caseSensitive: false,
+  );
+
+  static bool _isMethodUnsupported(Object error) =>
+      error is RemoteException &&
+      _unsupportedMethodPattern.hasMatch(error.message);
+
+  Future<BunInstall> _ensureRuntime({
+    void Function(double progress)? onProgress,
+  }) async {
+    try {
+      return await bun.ensureInstalled(onProgress: onProgress);
+    } on PluginInstallException {
+      rethrow;
+    } on Object catch (error) {
+      final detail = error is StateError
+          ? error.message
+          : error is UnsupportedError
+          ? error.message
+          : '$error';
+      throw PluginInstallException(
+        'Could not prepare the plugin runtime.',
+        detail: detail,
+      );
+    }
+  }
+
+  static final _bunWordPattern = RegExp(
+    r'(?:^|[^a-z0-9])(?:bunx?(?:$|[^a-z0-9])|--ignore-scripts(?:$|[^a-z0-9-]))',
+    caseSensitive: false,
+  );
+
+  static String _sanitizeMessage(String raw) {
+    final trimmed = raw
+        .replaceFirst(RegExp(r'^Bad state:\s*'), '')
+        .replaceFirst(RegExp(r'^Unsupported operation:\s*'), '')
+        .trim();
+    if (_bunWordPattern.hasMatch(trimmed)) {
+      return 'Could not prepare the plugin runtime.';
+    }
+    return trimmed.isEmpty ? 'Could not complete the operation.' : trimmed;
+  }
+
+  Future<Map<String, String>> _safeEnvironment() async {
+    try {
+      return await _environment();
+    } on Object {
+      return Platform.environment;
+    }
+  }
+
+  InstalledPluginRecord? _find(String id) {
+    for (final record in _installed) {
+      if (record.id == id) return record;
+    }
+    for (final record in _installed) {
+      if (record.manifest.legacyKernelIds.contains(id)) return record;
+    }
+    return null;
+  }
+
+  CatalogEntry? _findCatalog(String id) {
+    for (final entry in _catalog) {
+      if (entry.id == id) return entry;
+    }
+    return null;
+  }
+
+  void _upsertRecord(InstalledPluginRecord record) {
+    final index = _installed.indexWhere((item) => item.id == record.id);
+    if (index >= 0) {
+      _installed[index] = record;
+    } else {
+      _installed.add(record);
+    }
+  }
+
+  Future<void> _loadInstalled() async {
+    _installed.clear();
+    try {
+      if (!await _installedFile.exists()) return;
+      final decoded = jsonDecode(await _installedFile.readAsString());
+      final list = switch (decoded) {
+        final List items => items,
+        {'plugins': final List items} => items,
+        _ => const <Object?>[],
+      };
+      for (final item in list) {
+        if (item is! Map) continue;
+        try {
+          _installed.add(InstalledPluginRecord.fromJson(item));
+        } on FormatException {
+          // Skip malformed entries rather than breaking startup.
+        }
+      }
+    } on Object {
+      // Missing or unreadable installed.json starts empty.
+    }
+  }
+
+  Future<void> _saveInstalled() async {
+    await Directory(kernelsDirPath).create(recursive: true);
+    final payload = {
+      'version': 1,
+      'plugins': [for (final record in _installed) record.toJson()],
+    };
+    await writeFileAtomically(
+      _installedFile,
+      '${const JsonEncoder.withIndent('  ').convert(payload)}\n',
+    );
+  }
+
+  Future<void> _loadModelsCache() async {
+    _cachedModels.clear();
+    _cachedEfforts.clear();
+    _loadedModels.clear();
+    try {
+      if (!await _modelsCacheFile.exists()) return;
+      final decoded = jsonDecode(await _modelsCacheFile.readAsString());
+      if (decoded is! Map) return;
+      final plugins = decoded['plugins'];
+      if (plugins is! Map) return;
+      for (final MapEntry(:key, :value) in plugins.entries) {
+        if (key is! String || key.contains('\x00') || value is! Map) continue;
+        final rawModels = value['models'];
+        final models = <KernelOption>[
+          if (rawModels is List)
+            for (final item in rawModels)
+              ?PluginEventCodec.decodeOption(
+                item,
+                defaultIcon: Icons.hub_outlined,
+              ),
+        ];
+        final efforts = <String, List<KernelOption>>{};
+        final rawEfforts = value['efforts'];
+        if (rawEfforts is Map) {
+          for (final MapEntry(key: modelKey, value: list)
+              in rawEfforts.entries) {
+            if (modelKey is! String || list is! List) continue;
+            final opts = [
+              for (final item in list)
+                ?PluginEventCodec.decodeOption(
+                  item,
+                  defaultIcon: Icons.speed_rounded,
+                ),
+            ];
+            if (opts.isNotEmpty) {
+              efforts[modelKey] = List.unmodifiable(opts);
+            }
+          }
+        }
+        if (models.isNotEmpty) {
+          _cachedModels[key] = List.unmodifiable(models);
+        }
+        if (efforts.isNotEmpty) {
+          _cachedEfforts[key] = Map.unmodifiable(efforts);
+        }
+      }
+    } on Object {
+      // Missing or corrupt cache is ignored and rebuilt lazily.
+    }
+  }
+
+  void _scheduleSaveModelsCache() {
+    _cacheWrite = _cacheWrite.then((_) => _saveModelsCacheNow());
+  }
+
+  Future<void> _saveModelsCacheNow() async {
+    try {
+      final ids = {
+        for (final key in _cachedModels.keys)
+          if (!key.contains('\x00')) key,
+        for (final key in _cachedEfforts.keys)
+          if (!key.contains('\x00')) key,
+      };
+      final plugins = <String, Object?>{
+        for (final id in ids)
+          id: {
+            if (_cachedModels[id] case final models? when models.isNotEmpty)
+              'models': [for (final m in models) _encodeOption(m)],
+            if (_cachedEfforts[id] case final efforts? when efforts.isNotEmpty)
+              'efforts': {
+                for (final MapEntry(:key, :value) in efforts.entries)
+                  key: [for (final o in value) _encodeOption(o)],
+              },
+          },
+      };
+      await Directory(kernelsDirPath).create(recursive: true);
+      final payload = {'version': 1, 'plugins': plugins};
+      await writeFileAtomically(
+        _modelsCacheFile,
+        '${const JsonEncoder.withIndent('  ').convert(payload)}\n',
+      );
+    } on Object {
+      // Best-effort cache persistence.
+    }
+  }
+
+  static Map<String, Object?> _encodeOption(KernelOption option) => {
+    'id': option.id,
+    'label': option.label,
+    if (option.description.isNotEmpty) 'description': option.description,
+    if (option.caution) 'caution': true,
+    if (option.group case final group?)
+      'group': {
+        'id': group.id,
+        'label': group.label,
+        if (group.warning != null) 'warning': group.warning,
+      },
+  };
+
+  static bool _effortMapsEqual(
+    Map<String, List<KernelOption>>? a,
+    Map<String, List<KernelOption>> b,
+  ) {
+    if (a == null || a.length != b.length) return false;
+    for (final MapEntry(:key, :value) in b.entries) {
+      if (!listEquals(a[key], value)) return false;
+    }
+    return true;
+  }
+
+  Future<void> _loadQuotaCache() async {
+    _quotas.clear();
+    try {
+      if (!await _quotaCacheFile.exists()) return;
+      final decoded = jsonDecode(await _quotaCacheFile.readAsString());
+      if (decoded is! Map) return;
+      final plugins = decoded['plugins'];
+      if (plugins is! Map) return;
+      for (final MapEntry(:key, :value) in plugins.entries) {
+        if (key is! String) continue;
+        final snapshot = PluginQuotaSnapshot.tryFromJson(value);
+        if (snapshot != null) _quotas[key] = snapshot;
+      }
+    } on Object {
+      // Missing or corrupt cache is ignored and rebuilt lazily.
+    }
+  }
+
+  void _scheduleSaveQuotaCache() {
+    _quotaCacheWrite = _quotaCacheWrite.then((_) => _saveQuotaCacheNow());
+  }
+
+  Future<void> _saveQuotaCacheNow() async {
+    try {
+      final plugins = <String, Object?>{
+        for (final MapEntry(:key, :value) in _quotas.entries)
+          if (!key.contains('\x00')) key: value.toJson(),
+      };
+      await Directory(kernelsDirPath).create(recursive: true);
+      final payload = {'version': 1, 'plugins': plugins};
+      await writeFileAtomically(
+        _quotaCacheFile,
+        '${const JsonEncoder.withIndent('  ').convert(payload)}\n',
+      );
+    } on Object {
+      // Best-effort cache persistence.
+    }
+  }
+
+  PluginProcess? _processForScope(InstalledPluginRecord record, String? host) {
+    if (host == null || host.isEmpty) return _processFor(record);
+    if (remoteBridge == null) return null;
+    return _remoteProcessFor(host, record);
+  }
+
+  PluginProcess _processFor(InstalledPluginRecord record) {
+    return _processes.putIfAbsent(record.id, () {
+      final dir = _installer.installDirFor(record);
+      final factoryOverride = _channelFactoryFor?.call(record.id);
+      return PluginProcess(
+        pluginId: record.id,
+        pluginDir: dir,
+        entryPath: record.manifest.entry,
+        channelFactory: factoryOverride,
+        resolveBun: factoryOverride == null
+            ? () async => (await _ensureRuntime()).executable
+            : null,
+        resolveRuntime: factoryOverride == null
+            ? () async {
+                final paths = await _assets.ensureExtracted();
+                if (paths == null) {
+                  throw StateError(
+                    'Plugin host runtime assets are missing from this build.',
+                  );
+                }
+                return paths;
+              }
+            : null,
+        dataDir: _dataDir,
+        pluginDataDir: _installer.dataDirFor(record.id),
+        logsDir: _logsDir,
+        readConfig: () => configOf(record.id),
+        readSecrets: () => secretsOf(record.id),
+        readLocale: _readLocale,
+        readEnvironment: _environment,
+        onOpenUrl: _onOpenUrl,
+        onGetSecret: (key) =>
+            _secrets.read(KernelPluginManager.kvSecretKeyOf(record.id, key)),
+        onSetSecret: (key, value) => _secrets.write(
+          KernelPluginManager.kvSecretKeyOf(record.id, key),
+          value,
+        ),
+        onDeleteSecret: (key) =>
+            _secrets.delete(KernelPluginManager.kvSecretKeyOf(record.id, key)),
+        onPromptInput: (request) =>
+            promptInputHandler?.call(request) ?? Future.value(null),
+        onActionProgress: (progress) =>
+            _recordActionProgress(record.id, null, progress),
+        onQuotaUpdated: (snapshot) =>
+            _recordQuotaUpdated(record.id, null, snapshot),
+        onStatusUpdated: (panel) =>
+            _recordStatusUpdated(record.id, null, panel),
+        onModelsUpdated: (result) => recordPluginModels(
+          record.id,
+          result.models,
+          efforts: result.allEffortsByModel,
+        ),
+        onCapabilities: (caps) {
+          _liveCapabilities[record.id] = caps;
+        },
+      );
+    });
+  }
+
+  PluginProcess _remoteProcessFor(String host, InstalledPluginRecord record) {
+    final bridge = remoteBridge;
+    if (bridge == null) {
+      throw StateError('Remote plugins are not configured on this host.');
+    }
+    return _remoteProcesses.putIfAbsent((host, record.id), () {
+      return PluginProcess(
+        pluginId: record.id,
+        pluginDir: '',
+        entryPath: record.manifest.entry,
+        remoteLauncher: () => bridge.openChannel(host, record.id),
+        pluginDataDir: _installer.dataDirFor(record.id),
+        logsDir: _logsDir,
+        readConfig: () => configOf(record.id),
+        readSecrets: () => secretsOf(record.id),
+        readLocale: _readLocale,
+        onOpenUrl: _onOpenUrl,
+        onGetSecret: (key) =>
+            _secrets.read(KernelPluginManager.kvSecretKeyOf(record.id, key)),
+        onSetSecret: (key, value) => _secrets.write(
+          KernelPluginManager.kvSecretKeyOf(record.id, key),
+          value,
+        ),
+        onDeleteSecret: (key) =>
+            _secrets.delete(KernelPluginManager.kvSecretKeyOf(record.id, key)),
+        onPromptInput: (request) =>
+            promptInputHandler?.call(request) ?? Future.value(null),
+        onDownloadAsset: (request) => bridge.downloadAsset(host, request),
+        onForwardLoopback: (port) => bridge.forwardLoopback(host, port),
+        onCloseLoopback: bridge.closeLoopback,
+        onReadLocalCredentials: () => exportLocalCredentials(record.id),
+        onActionProgress: (progress) =>
+            _recordActionProgress(record.id, host, progress),
+        onQuotaUpdated: (snapshot) =>
+            _recordQuotaUpdated(record.id, host, snapshot),
+        onStatusUpdated: (panel) =>
+            _recordStatusUpdated(record.id, host, panel),
+        onModelsUpdated: (result) => recordPluginModels(
+          record.id,
+          result.models,
+          efforts: result.allEffortsByModel,
+          host: host,
+        ),
+        onCapabilities: (caps) {
+          _liveCapabilities[record.id] = caps;
+        },
+      );
+    });
+  }
+
+  Future<void> _refreshRemotePluginModels(
+    InstalledPluginRecord record,
+    String host,
+  ) async {
+    if (_disposed) return;
+    final process = _processForScope(record, host);
+    if (process == null) return;
+    try {
+      await process.ensureStarted();
+      if (_disposed) return;
+      final rpcResult = await process.getModels(
+        refresh: true,
+        timeout: modelRefreshTimeout,
+      );
+      if (_disposed || rpcResult == null) return;
+      final key = _scopeKey(record.id, host);
+      final efforts = rpcResult.allEffortsByModel;
+      if (rpcResult.models.isNotEmpty || efforts.isNotEmpty) {
+        recordPluginModels(
+          record.id,
+          rpcResult.models,
+          efforts: efforts,
+          host: host,
+        );
+      } else {
+        _loadedModels.add(key);
+        _modelLoadErrors.remove(key);
+        _notify();
+      }
+    } on Object {
+      // Best-effort follow-up after remote plugin action.
+    }
+  }
+
+  void _recordActionProgress(
+    String pluginId,
+    String? host,
+    PluginActionProgress progress,
+  ) {
+    if (_disposed) return;
+    final key = _scopeKey(pluginId, host);
+    final map = _actionProgress.putIfAbsent(key, () => {});
+    map[progress.actionId] = progress;
+    _notify();
+  }
+
+  void _recordQuotaUpdated(
+    String pluginId,
+    String? host,
+    PluginQuotaSnapshot? snapshot,
+  ) {
+    if (_disposed) return;
+    final key = _scopeKey(pluginId, host);
+    if (snapshot == null) {
+      _quotas.remove(key);
+    } else {
+      _quotas[key] = snapshot;
+    }
+    _quotaErrors.remove(key);
+    if (host == null || host.isEmpty) _scheduleSaveQuotaCache();
+    _notifyQuota();
+  }
+
+  void _recordStatusUpdated(
+    String pluginId,
+    String? host,
+    PluginStatusPanel panel,
+  ) {
+    if (_disposed) return;
+    final key = _scopeKey(pluginId, host);
+    _statuses[key] = panel;
+    _statusErrors.remove(key);
+    _notify();
+  }
+
+  Future<void> _stopAndDropProcess(String id) async {
+    final toStop = <PluginProcess>[];
+    if (_processes.remove(id) case final local?) {
+      toStop.add(local);
+    }
+    final remoteKeys = [
+      for (final key in _remoteProcesses.keys)
+        if (key.$2 == id) key,
+    ];
+    for (final key in remoteKeys) {
+      if (_remoteProcesses.remove(key) case final remote?) {
+        toStop.add(remote);
+      }
+    }
+    if (toStop.isNotEmpty) {
+      await Future.wait([for (final proc in toStop) proc.stop()]);
+    }
+  }
+
+  String? _configuredBinaryPath({required String? id}) {
+    if (id == null) return null;
+    final cfg = configOf(id);
+    final raw = cfg['binaryPath'] ?? cfg['command'];
+    return raw is String && raw.trim().isNotEmpty ? raw.trim() : null;
+  }
+
+  static List<String> _binarySearchDirs(Map<String, String> env, String home) {
+    final isWindows = Platform.isWindows;
+    final separator = isWindows ? ';' : ':';
+    final pathValue = env['PATH'] ?? env['Path'] ?? '';
+    return [
+      for (final dir in pathValue.split(separator))
+        if (dir.trim().isNotEmpty) dir.trim(),
+      if (isWindows) ...[
+        if (env['APPDATA'] case final appData? when appData.isNotEmpty)
+          p.join(appData, 'npm'),
+        if (home.isNotEmpty) ...[
+          p.join(home, '.bun', 'bin'),
+          p.join(home, '.local', 'bin'),
+          p.join(home, '.cargo', 'bin'),
+        ],
+      ] else ...[
+        if (home.isNotEmpty) ...[
+          '$home/.local/bin',
+          '$home/.bun/bin',
+          '$home/.npm-global/bin',
+          '$home/.cargo/bin',
+        ],
+        '/opt/homebrew/bin',
+        '/usr/local/bin',
+      ],
+    ];
+  }
+
+  static String? _findBinary(
+    String binary, {
+    required List<String> alternates,
+    required String? configuredPath,
+    required String home,
+    required List<String> searchDirs,
+  }) {
+    final names = [binary, ...alternates];
+    final extensions = Platform.isWindows
+        ? const ['', '.exe', '.cmd', '.bat']
+        : const [''];
+    if (configuredPath != null) {
+      final isExplicitPath =
+          configuredPath.contains('/') ||
+          configuredPath.contains('\\') ||
+          configuredPath.startsWith('~');
+      if (isExplicitPath) {
+        final expanded = home.isEmpty
+            ? configuredPath
+            : expandDataDirectory(configuredPath, home);
+        return File(expanded).existsSync() ? expanded : null;
+      }
+      // Treat non-path command names (e.g. `my-acp`) as PATH lookups too.
+      names.insert(0, configuredPath);
+    }
+    for (final name in names) {
+      for (final dir in searchDirs) {
+        for (final ext in extensions) {
+          final candidate = p.join(dir, '$name$ext');
+          if (File(candidate).existsSync()) return candidate;
+        }
+      }
+    }
+    return null;
+  }
+}
+
+class _QuotaNotifier extends ChangeNotifier {
+  void notify() => notifyListeners();
+}

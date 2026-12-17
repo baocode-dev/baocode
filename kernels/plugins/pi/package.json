@@ -1,0 +1,142 @@
+{
+  "name": "@baocode/kernel-pi",
+  "version": "0.1.0",
+  "description": "BaoCode kernel plugin for Pi coding agent (native --mode rpc)",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "icon.svg",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@baocode/kernel-sdk": "^0.1.0"
+  },
+  "baocode": {
+    "type": "kernel",
+    "apiVersion": 1,
+    "id": "pi",
+    "label": "Pi",
+    "description": {
+      "en": "Pi coding agent CLI via native `--mode rpc` JSONL protocol",
+      "zh": "基于原生 `--mode rpc` JSONL 协议的 Pi 编程智能体 CLI",
+      "vi": "Tác nhân lập trình Pi CLI qua giao thức JSONL `--mode rpc` gốc"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "entry": "./src/index.ts",
+    "capabilities": [
+      "model",
+      "effort",
+      "commands",
+      "context",
+      "usage",
+      "images",
+      "rename"
+    ],
+    "platforms": [
+      "macos",
+      "windows",
+      "linux"
+    ],
+    "supportsRemote": true,
+    "cli": {
+      "binary": "pi",
+      "installCommand": "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+      "homepage": "https://pi.dev",
+      "loginHint": {
+        "en": "Run `pi` in a terminal to configure a provider/API key, or export your provider API key env var.",
+        "zh": "在终端中运行 `pi` 配置提供商或 API 密钥，或导出对应的提供商 API 密钥环境变量。",
+        "vi": "Chạy `pi` trong terminal để cấu hình nhà cung cấp/khóa API, hoặc xuất biến môi trường khóa API của nhà cung cấp."
+      }
+    },
+    "configSchema": {
+      "binaryPath": {
+        "type": "string",
+        "title": {
+          "en": "CLI path",
+          "zh": "CLI 路径",
+          "vi": "Đường dẫn CLI"
+        },
+        "description": {
+          "en": "Optional path to the pi executable. Defaults to searching PATH.",
+          "zh": "可选的 pi 可执行文件路径。默认在 PATH 中查找。",
+          "vi": "Đường dẫn tùy chọn tới tệp thực thi pi. Mặc định tìm trong PATH."
+        },
+        "pathKind": "file"
+      },
+      "provider": {
+        "type": "string",
+        "title": {
+          "en": "Default provider",
+          "zh": "默认提供商",
+          "vi": "Nhà cung cấp mặc định"
+        },
+        "description": {
+          "en": "Optional provider name passed via --provider on startup.",
+          "zh": "启动时通过 --provider 传入的可选提供商名称。",
+          "vi": "Tên nhà cung cấp tùy chọn được truyền qua --provider khi khởi động."
+        }
+      },
+      "model": {
+        "type": "string",
+        "title": {
+          "en": "Default model",
+          "zh": "默认模型",
+          "vi": "Mô hình mặc định"
+        },
+        "description": {
+          "en": "Optional model ID passed via --model on startup.",
+          "zh": "启动时通过 --model 传入的可选模型 ID。",
+          "vi": "ID mô hình tùy chọn được truyền qua --model khi khởi động."
+        }
+      },
+      "sessionDir": {
+        "type": "string",
+        "title": {
+          "en": "Session directory",
+          "zh": "会话目录",
+          "vi": "Thư mục phiên"
+        },
+        "description": {
+          "en": "Optional directory passed via --session-dir for storing session JSONL files.",
+          "zh": "可选目录，通过 --session-dir 传入，用于存储会话 JSONL 文件。",
+          "vi": "Thư mục tùy chọn được truyền qua --session-dir để lưu các tệp JSONL phiên."
+        },
+        "pathKind": "directory"
+      },
+      "noSession": {
+        "type": "boolean",
+        "title": {
+          "en": "Ephemeral session (--no-session)",
+          "zh": "临时会话（--no-session）",
+          "vi": "Phiên tạm thời (--no-session)"
+        },
+        "description": {
+          "en": "Disable persisting session files to disk.",
+          "zh": "禁用将会话文件持久化保存到磁盘。",
+          "vi": "Tắt việc lưu tệp phiên xuống ổ đĩa."
+        },
+        "default": false
+      },
+      "extraArgs": {
+        "type": "string",
+        "title": {
+          "en": "Extra arguments",
+          "zh": "额外参数",
+          "vi": "Tham số bổ sung"
+        },
+        "description": {
+          "en": "Additional CLI arguments appended to `pi --mode rpc`.",
+          "zh": "附加到 `pi --mode rpc` 的额外 CLI 参数。",
+          "vi": "Các tham số CLI bổ sung được thêm vào `pi --mode rpc`."
+        }
+      }
+    }
+  }
+}

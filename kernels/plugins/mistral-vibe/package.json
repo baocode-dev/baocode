@@ -1,0 +1,103 @@
+{
+  "name": "@baocode/kernel-mistral-vibe",
+  "version": "0.1.0",
+  "description": "BaoCode kernel plugin for Mistral Vibe CLI (ACP)",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "icon.svg",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@baocode/kernel-sdk": "^0.1.0",
+    "@baocode/kernel-acp": "^0.1.0"
+  },
+  "baocode": {
+    "type": "kernel",
+    "apiVersion": 1,
+    "id": "mistral-vibe",
+    "label": "Mistral Vibe",
+    "description": {
+      "en": "Mistral Vibe coding agent over ACP (vibe-acp)",
+      "zh": "基于 ACP（vibe-acp）的 Mistral Vibe 编程智能体",
+      "vi": "Tác nhân lập trình Mistral Vibe qua ACP (vibe-acp)"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "entry": "./src/index.ts",
+    "capabilities": [
+      "model",
+      "mode",
+      "commands",
+      "context",
+      "images",
+      "watchEdits",
+      "catalog"
+    ],
+    "platforms": [
+      "macos",
+      "windows",
+      "linux"
+    ],
+    "supportsRemote": true,
+    "cli": {
+      "binary": "vibe-acp",
+      "installCommand": "uv tool install --python 3.14 mistral-vibe",
+      "homepage": "https://github.com/mistralai/mistral-vibe",
+      "loginHint": {
+        "en": "Run `vibe` in a terminal to complete setup, or set MISTRAL_API_KEY.",
+        "zh": "在终端中运行 `vibe` 完成初始化配置，或设置 MISTRAL_API_KEY。",
+        "vi": "Chạy `vibe` trong terminal để hoàn tất thiết lập, hoặc đặt MISTRAL_API_KEY."
+      }
+    },
+    "configSchema": {
+      "binaryPath": {
+        "type": "string",
+        "title": {
+          "en": "CLI path",
+          "zh": "CLI 路径",
+          "vi": "Đường dẫn CLI"
+        },
+        "description": {
+          "en": "Optional path to the vibe-acp executable. Defaults to searching PATH.",
+          "zh": "可选的 vibe-acp 可执行文件路径。默认在 PATH 中查找。",
+          "vi": "Đường dẫn tùy chọn tới tệp thực thi vibe-acp. Mặc định tìm trong PATH."
+        },
+        "pathKind": "file"
+      },
+      "apiKey": {
+        "type": "string",
+        "title": {
+          "en": "Mistral API key",
+          "zh": "Mistral API 密钥",
+          "vi": "Khóa API Mistral"
+        },
+        "description": {
+          "en": "Optional API key passed via MISTRAL_API_KEY. Leave blank to use ~/.vibe/config.toml.",
+          "zh": "可选 API 密钥，通过 MISTRAL_API_KEY 传入。留空则使用 ~/.vibe/config.toml。",
+          "vi": "Khóa API tùy chọn được truyền qua MISTRAL_API_KEY. Để trống để dùng ~/.vibe/config.toml."
+        },
+        "secret": true
+      },
+      "extraArgs": {
+        "type": "string",
+        "title": {
+          "en": "Extra arguments",
+          "zh": "额外参数",
+          "vi": "Tham số bổ sung"
+        },
+        "description": {
+          "en": "Additional CLI arguments appended when launching vibe-acp.",
+          "zh": "启动 vibe-acp 时附加的额外 CLI 参数。",
+          "vi": "Các tham số CLI bổ sung được thêm khi khởi chạy vibe-acp."
+        }
+      }
+    }
+  }
+}

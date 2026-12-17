@@ -1,0 +1,1720 @@
+/**
+ * BaoCode kernel plugin host runner.
+ *
+ * Speaks newline-delimited JSON-RPC 2.0 (Wire Protocol v2, backward
+ * compatible with v1) over stdin/stdout,
+ * isolates all accidental stdout/console output to stderr, injects the
+ * bundled `@baocode/kernel-sdk` and `@baocode/kernel-acp` packages via
+ * `Bun.plugin`, and multiplexes kernel sessions by `instanceId`.
+ *
+ * Note: All runtime imports of `@baocode/kernel-sdk` happen dynamically AFTER
+ * `Bun.plugin` is registered so `runner.js` stays runnable when bundled with
+ * `--external @baocode/kernel-sdk --external @baocode/kernel-acp` and no
+ * `node_modules` directory.
+ */
+import { existsSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import process from "node:process";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import type {
+  AuxiliaryPromptParams,
+  ConfigUpdateEvent,
+  DownloadAssetOptions,
+  ForeignBrief,
+  ForeignBriefFile,
+  ForeignBriefSkill,
+  HealthCheckResult,
+  InitializeResult,
+  InteractionAnswer,
+  KernelDefinition,
+  KernelEvent,
+  KernelHostContext,
+  KernelSession,
+  KernelSessionContext,
+  KernelStatePatch,
+  KernelTurn,
+  KernelWorkspace,
+  LocalizedText,
+  LogLevel,
+  McpActionParams,
+  McpHttpServerConfig,
+  ModelListResult,
+  PluginHostInfo,
+  PluginQuotaSnapshot,
+  PluginStatusPanel,
+  PromptInputOptions,
+  RpcId,
+  SessionEmitter,
+  SessionRecord,
+  createSessionEmitter as CreateSessionEmitterFn,
+} from "@baocode/kernel-sdk";
+
+// --- 1. Protect stdout before running any plugin or user code ----------------
+
+const rawStdoutWrite = process.stdout.write.bind(process.stdout);
+const rawStderrWrite = process.stderr.write.bind(process.stderr);
+
+function writeStderr(chunk: string | Uint8Array): boolean {
+  try {
+    return rawStderrWrite(chunk);
+  } catch {
+    return false;
+  }
+}
+
+const redirectStdout: typeof process.stdout.write = (
+  chunk: string | Uint8Array,
+  encodingOrCb?: BufferEncoding | ((err?: Error | null) => void),
+  cb?: (err?: Error | null) => void,
+): boolean => {
+  if (typeof encodingOrCb === "function") {
+    return rawStderrWrite(chunk, encodingOrCb);
+  }
+  if (encodingOrCb !== undefined) {
+    return rawStderrWrite(chunk, encodingOrCb, cb);
+  }
+  return rawStderrWrite(chunk);
+};
+
+process.stdout.write = redirectStdout;
+
+const stderrLog = console.error.bind(console);
+console.log = (...args: unknown[]) => stderrLog(...args);
+console.info = (...args: unknown[]) => stderrLog(...args);
+console.debug = (...args: unknown[]) => stderrLog(...args);
+console.warn = (...args: unknown[]) => stderrLog(...args);
+
+// --- 2. JSON-RPC helpers & CLI parsing ---------------------------------------
+
+const RPC_PARSE_ERROR = -32700;
+const RPC_INVALID_REQUEST = -32600;
+const RPC_METHOD_NOT_FOUND = -32601;
+const RPC_INVALID_PARAMS = -32602;
+const RPC_INTERNAL_ERROR = -32603;
+const RPC_REQUEST_CANCELLED = -32800;
+
+const HOST_REQUEST_TIMEOUT_MS = 30_000;
+const HOST_LOOPBACK_TIMEOUT_MS = 60_000;
+const HOST_LONG_REQUEST_TIMEOUT_MS = 15 * 60_000;
+const HOST_MCP_TIMEOUT_MS = 60 * 60_000;
+
+class RpcMethodError extends Error {
+  constructor(
+    readonly code: number,
+    message: string,
+    readonly data?: unknown,
+  ) {
+    super(message);
+    this.name = "RpcMethodError";
+  }
+}
+
+interface RunnerArgs {
+  pluginDir: string;
+  entry: string;
+  sdkPath?: string;
+  acpPath?: string;
+}
+
+function parseArgs(argv: string[]): RunnerArgs {
+  let pluginDir = "";
+  let entry = "";
+  let sdkPath: string | undefined;
+  let acpPath: string | undefined;
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const next = argv[i + 1];
+    switch (arg) {
+      case "--plugin":
+        if (next === undefined) throw new Error("Missing value for --plugin");
+        pluginDir = next;
+        i++;
+        break;
+      case "--entry":
+        if (next === undefined) throw new Error("Missing value for --entry");
+        entry = next;
+        i++;
+        break;
+      case "--sdk":
+        if (next === undefined) throw new Error("Missing value for --sdk");
+        sdkPath = next;
+        i++;
+        break;
+      case "--acp":
+        if (next === undefined) throw new Error("Missing value for --acp");
+        acpPath = next;
+        i++;
+        break;
+      default:
+        break;
+    }
+  }
+
+  if (!pluginDir) {
+    throw new Error("Required argument --plugin <dir> is missing");
+  }
+  if (!entry) {
+    throw new Error("Required argument --entry <path> is missing");
+  }
+
+  return {
+    pluginDir: resolve(pluginDir),
+    entry,
+    sdkPath: sdkPath ? resolve(sdkPath) : undefined,
+    acpPath: acpPath ? resolve(acpPath) : undefined,
+  };
+}
+
+function firstExisting(candidates: Array<string | undefined>): string | null {
+  for (const candidate of candidates) {
+    if (candidate && existsSync(candidate)) {
+      return resolve(candidate);
+    }
+  }
+  return null;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return {};
+}
+
+function asStringMap(value: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(asRecord(value))) {
+    if (typeof v === "string") out[k] = v;
+  }
+  return out;
+}
+
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === "string");
+}
+
+function compactObject(
+  obj: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) out[k] = v;
+  }
+  return out;
+}
+
+function parseHostInfo(
+  raw: unknown,
+  fallbackPlatform: string,
+  fallbackArch: string,
+): PluginHostInfo {
+  const rec = asRecord(raw);
+  const hostName =
+    typeof rec.hostName === "string" && rec.hostName.length > 0
+      ? rec.hostName
+      : undefined;
+  return {
+    isRemote: rec.isRemote === true,
+    ...(hostName !== undefined ? { hostName } : {}),
+    platform: typeof rec.platform === "string" ? rec.platform : fallbackPlatform,
+    arch: typeof rec.arch === "string" ? rec.arch : fallbackArch,
+  };
+}
+
+function parseMcpServers(raw: unknown): McpHttpServerConfig[] {
+  if (!Array.isArray(raw)) return [];
+  const out: McpHttpServerConfig[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    if (
+      typeof rec.name !== "string" ||
+      rec.name.length === 0 ||
+      rec.type !== "http" ||
+      typeof rec.url !== "string" ||
+      rec.url.length === 0
+    ) {
+      continue;
+    }
+    const headers =
+      rec.headers && typeof rec.headers === "object" && !Array.isArray(rec.headers)
+        ? asStringMap(rec.headers)
+        : undefined;
+    out.push({
+      name: rec.name,
+      type: "http",
+      url: rec.url,
+      ...(headers !== undefined ? { headers } : {}),
+    });
+  }
+  return out;
+}
+
+function parseForeignBrief(raw: unknown): ForeignBrief | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const files: ForeignBriefFile[] = [];
+  if (Array.isArray(rec.files)) {
+    for (const entry of rec.files) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const f = entry as Record<string, unknown>;
+      if (typeof f.path === "string" && typeof f.text === "string") {
+        files.push({
+          path: f.path,
+          type: typeof f.type === "string" ? f.type : "",
+          text: f.text,
+        });
+      }
+    }
+  }
+  const skills: ForeignBriefSkill[] = [];
+  if (Array.isArray(rec.skills)) {
+    for (const entry of rec.skills) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const s = entry as Record<string, unknown>;
+      if (typeof s.name === "string" && typeof s.text === "string") {
+        skills.push({
+          name: s.name,
+          text: s.text,
+          ...(typeof s.description === "string"
+            ? { description: s.description }
+            : {}),
+          ...(typeof s.path === "string" ? { path: s.path } : {}),
+        });
+      }
+    }
+  }
+  return {
+    ...(typeof rec.systemPrompt === "string"
+      ? { systemPrompt: rec.systemPrompt }
+      : {}),
+    ...(typeof rec.instructions === "string"
+      ? { instructions: rec.instructions }
+      : {}),
+    ...(typeof rec.ownPrompt === "boolean" ? { ownPrompt: rec.ownPrompt } : {}),
+    ...(typeof rec.appendedSystemPrompt === "string"
+      ? { appendedSystemPrompt: rec.appendedSystemPrompt }
+      : {}),
+    ...(typeof rec.text === "string" ? { text: rec.text } : {}),
+    ...(typeof rec.autoMemoryDir === "string"
+      ? { autoMemoryDir: rec.autoMemoryDir }
+      : {}),
+    files,
+    skills,
+    ...(typeof rec.skillsDirectory === "string"
+      ? { skillsDirectory: rec.skillsDirectory }
+      : {}),
+    ...(Array.isArray(rec.directories)
+      ? { directories: asStringArray(rec.directories) }
+      : {}),
+    ...(Array.isArray(rec.readable)
+      ? { readable: asStringArray(rec.readable) }
+      : {}),
+    ...(typeof rec.folderInstructions === "boolean"
+      ? { folderInstructions: rec.folderInstructions }
+      : {}),
+  };
+}
+
+function requireString(
+  params: Record<string, unknown>,
+  key: string,
+): string {
+  const value = params[key];
+  if (typeof value !== "string" || value.length === 0) {
+    throw new RpcMethodError(
+      RPC_INVALID_PARAMS,
+      `Missing or invalid string parameter "${key}"`,
+    );
+  }
+  return value;
+}
+
+function idKey(id: RpcId): string {
+  return `${typeof id}:${String(id)}`;
+}
+
+function safeSerialize(value: unknown): string {
+  return JSON.stringify(value);
+}
+
+function writeRawFrame(serialized: string): void {
+  try {
+    rawStdoutWrite(`${serialized}\n`);
+  } catch (err) {
+    writeStderr(`[kernel-host] Failed writing RPC frame: ${String(err)}\n`);
+  }
+}
+
+function writeFrame(message: Record<string, unknown>): void {
+  try {
+    writeRawFrame(safeSerialize(message));
+  } catch (err) {
+    writeStderr(`[kernel-host] Failed serializing RPC frame: ${String(err)}\n`);
+  }
+}
+
+function sendNotification(method: string, params?: unknown): void {
+  const frame: Record<string, unknown> = { jsonrpc: "2.0", method };
+  if (params !== undefined) frame.params = params;
+  writeFrame(frame);
+}
+
+function sendResult(id: RpcId, result: unknown): void {
+  let serialized: string;
+  try {
+    serialized = safeSerialize({ jsonrpc: "2.0", id, result: result ?? null });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    writeStderr(`[kernel-host] Failed serializing RPC result for ${String(id)}: ${msg}\n`);
+    sendError(id, RPC_INTERNAL_ERROR, `Failed to serialize RPC result: ${msg}`);
+    return;
+  }
+  writeRawFrame(serialized);
+}
+
+function sendError(
+  id: RpcId | null,
+  code: number,
+  message: string,
+  data?: unknown,
+): void {
+  const error: Record<string, unknown> = { code, message };
+  if (data !== undefined) error.data = data;
+  try {
+    writeRawFrame(safeSerialize({ jsonrpc: "2.0", id, error }));
+  } catch {
+    writeRawFrame(
+      safeSerialize({ jsonrpc: "2.0", id, error: { code, message } }),
+    );
+  }
+}
+
+function formatError(err: unknown): {
+  code: number;
+  message: string;
+  data?: unknown;
+} {
+  if (err instanceof RpcMethodError) {
+    return { code: err.code, message: err.message, data: err.data };
+  }
+  if (err instanceof Error) {
+    return {
+      code: RPC_INTERNAL_ERROR,
+      message: err.message || err.name,
+      data: {
+        name: err.name,
+        ...(err.stack ? { stack: err.stack } : {}),
+      },
+    };
+  }
+  return { code: RPC_INTERNAL_ERROR, message: String(err) };
+}
+
+// --- 3. Plugin loading & main loop -------------------------------------------
+
+interface SessionEntry {
+  instanceId: string;
+  session: KernelSession;
+  emit: SessionEmitter;
+  activeTurns: Set<string>;
+  createParams: Record<string, unknown>;
+}
+
+interface PendingHostRequest {
+  resolve: (value: unknown) => void;
+  reject: (reason: unknown) => void;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+interface InFlightCall {
+  id: RpcId;
+  cancelled: boolean;
+  controller: AbortController;
+}
+
+async function loadPluginModule(entryPath: string): Promise<KernelDefinition> {
+  const mod = (await import(pathToFileURL(entryPath).href)) as Record<
+    string,
+    unknown
+  >;
+  let candidate: unknown = mod?.default ?? mod;
+  if (
+    candidate &&
+    typeof candidate === "object" &&
+    "default" in candidate &&
+    typeof (candidate as { createSession?: unknown }).createSession !==
+      "function"
+  ) {
+    candidate = (candidate as { default: unknown }).default;
+  }
+  if (
+    !candidate ||
+    typeof candidate !== "object" ||
+    typeof (candidate as KernelDefinition).createSession !== "function"
+  ) {
+    throw new Error(
+      `Plugin entry "${entryPath}" must export an object with a createSession(ctx) function`,
+    );
+  }
+  return candidate as KernelDefinition;
+}
+
+async function main(): Promise<void> {
+  const args = parseArgs(process.argv.slice(2));
+  const runnerDir = dirname(fileURLToPath(import.meta.url));
+
+  const sdkPath = firstExisting([
+    args.sdkPath,
+    join(runnerDir, "sdk.js"),
+    join(runnerDir, "..", "..", "sdk", "src", "index.ts"),
+  ]);
+  const acpPath = firstExisting([
+    args.acpPath,
+    join(runnerDir, "acp.js"),
+    join(runnerDir, "..", "..", "acp", "src", "index.ts"),
+  ]);
+
+  if (!sdkPath) {
+    throw new Error(
+      "Could not locate @baocode/kernel-sdk runtime module (pass --sdk <path>)",
+    );
+  }
+
+  const sdkMod = (await import(pathToFileURL(sdkPath).href)) as Record<
+    string,
+    unknown
+  >;
+  const sdkExports = { ...sdkMod };
+
+  if (typeof Bun !== "undefined" && typeof Bun.plugin === "function") {
+    Bun.plugin({
+      name: "baocode-host-builtins",
+      setup(build) {
+        build.module("@baocode/kernel-sdk", () => ({
+          exports: sdkExports,
+          loader: "object",
+        }));
+      },
+    });
+
+    if (acpPath) {
+      const acpMod = (await import(pathToFileURL(acpPath).href)) as Record<
+        string,
+        unknown
+      >;
+      const acpExports = { ...acpMod };
+      Bun.plugin({
+        name: "baocode-host-acp",
+        setup(build) {
+          build.module("@baocode/kernel-acp", () => ({
+            exports: acpExports,
+            loader: "object",
+          }));
+        },
+      });
+    }
+  }
+
+  const PROTOCOL_VERSION =
+    typeof sdkExports.PROTOCOL_VERSION === "number"
+      ? sdkExports.PROTOCOL_VERSION
+      : 2;
+  const createSessionEmitter =
+    sdkExports.createSessionEmitter as typeof CreateSessionEmitterFn;
+
+  const resolvedEntry = isAbsolute(args.entry)
+    ? args.entry
+    : resolve(args.pluginDir, args.entry);
+
+  if (!existsSync(resolvedEntry)) {
+    throw new Error(`Plugin entry file does not exist: ${resolvedEntry}`);
+  }
+
+  const plugin = await loadPluginModule(resolvedEntry);
+
+  // Bidirectional runner -> host requests
+  let nextHostReqId = 0;
+  const pendingHost = new Map<string, PendingHostRequest>();
+  const inFlight = new Map<string, InFlightCall>();
+  const sessions = new Map<string, SessionEntry>();
+  const configListeners = new Set<(update: ConfigUpdateEvent) => void>();
+  let shuttingDown = false;
+  let teardownPromise: Promise<void> | null = null;
+  let initialized = false;
+
+  function requestHost(
+    method: string,
+    params: unknown,
+    timeoutMs = HOST_REQUEST_TIMEOUT_MS,
+  ): Promise<unknown> {
+    if (shuttingDown) {
+      return Promise.reject(new Error("Runner is shutting down"));
+    }
+    const id = `h-${++nextHostReqId}`;
+    return new Promise((resolvePromise, rejectPromise) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          pendingHost.delete(id);
+          rejectPromise(new Error(`Host request "${method}" timed out`));
+        }, timeoutMs);
+      }
+      pendingHost.set(id, {
+        resolve: resolvePromise,
+        reject: rejectPromise,
+        timer,
+      });
+      writeFrame({ jsonrpc: "2.0", id, method, params });
+    });
+  }
+
+  function rejectPendingHost(reason: string): void {
+    for (const [id, pending] of pendingHost) {
+      if (pending.timer) clearTimeout(pending.timer);
+      pending.reject(new Error(reason));
+      pendingHost.delete(id);
+    }
+  }
+
+  function log(level: LogLevel, message: string, data?: unknown): void {
+    const params: Record<string, unknown> = { level, message };
+    if (data !== undefined) params.data = data;
+    sendNotification("host/log", params);
+  }
+
+  function buildMergedEnv(
+    proxyEnv: Record<string, string>,
+  ): Record<string, string | undefined> {
+    return {
+      ...(process.env as Record<string, string | undefined>),
+      ...proxyEnv,
+    };
+  }
+
+  const hostCtx: KernelHostContext = {
+    protocolVersion: PROTOCOL_VERSION,
+    appVersion: "0.0.0",
+    platform: process.platform,
+    arch: process.arch,
+    dataDir: "",
+    pluginDataDir: "",
+    locale: "en",
+    config: {},
+    secrets: {},
+    proxyEnv: {},
+    env: buildMergedEnv({}),
+    hostInfo: {
+      isRemote: false,
+      platform: process.platform,
+      arch: process.arch,
+    },
+    log,
+    async openUrl(url: string): Promise<boolean> {
+      const result = await requestHost("host/openUrl", { url });
+      if (typeof result === "boolean") return result;
+      if (result && typeof result === "object") {
+        if ("opened" in result) {
+          return Boolean((result as { opened: unknown }).opened);
+        }
+        if ("ok" in result) {
+          return Boolean((result as { ok: unknown }).ok);
+        }
+      }
+      return false;
+    },
+    async beforeEdit(instanceId: string, path: string): Promise<void> {
+      await requestHost("host/beforeEdit", { instanceId, path });
+    },
+    async afterEdit(instanceId: string, path: string): Promise<void> {
+      await requestHost("host/afterEdit", { instanceId, path });
+    },
+    onConfigUpdated(cb: (update: ConfigUpdateEvent) => void): () => void {
+      configListeners.add(cb);
+      return () => {
+        configListeners.delete(cb);
+      };
+    },
+    reportActionProgress(
+      actionId: string,
+      progress: number | null,
+      message?: LocalizedText,
+    ): void {
+      const params: Record<string, unknown> = { actionId, progress };
+      if (message !== undefined) params.message = message;
+      sendNotification("host/actionProgress", params);
+    },
+    reportQuotaUpdated(quota: PluginQuotaSnapshot | null): void {
+      sendNotification("plugin/quotaUpdated", { quota: quota ?? null });
+    },
+    reportStatusUpdated(status: PluginStatusPanel): void {
+      sendNotification("plugin/statusUpdated", { status });
+    },
+    reportModelsUpdated(result: ModelListResult): void {
+      sendNotification("plugin/modelsUpdated", { result });
+    },
+    async promptInput(opts: PromptInputOptions): Promise<string | null> {
+      const result = await requestHost(
+        "host/promptInput",
+        compactObject({ ...opts }),
+        HOST_LONG_REQUEST_TIMEOUT_MS,
+      );
+      if (typeof result === "string") return result;
+      if (result && typeof result === "object" && "value" in result) {
+        const value = (result as { value?: unknown }).value;
+        return typeof value === "string" ? value : null;
+      }
+      return null;
+    },
+    async downloadAsset(
+      opts: DownloadAssetOptions,
+    ): Promise<{ path: string; size?: number }> {
+      const result = await requestHost(
+        "host/downloadAsset",
+        compactObject({ ...opts }),
+        HOST_LONG_REQUEST_TIMEOUT_MS,
+      );
+      const rec = asRecord(result);
+      const path = typeof rec.path === "string" ? rec.path : opts.destPath;
+      const size = typeof rec.size === "number" ? rec.size : undefined;
+      return size !== undefined ? { path, size } : { path };
+    },
+    async forwardLoopback(
+      remotePort: number,
+    ): Promise<{ localPort: number; id: string }> {
+      const result = await requestHost(
+        "host/forwardLoopback",
+        { remotePort },
+        HOST_LOOPBACK_TIMEOUT_MS,
+      );
+      const rec = asRecord(result);
+      if (typeof rec.localPort !== "number" || typeof rec.id !== "string") {
+        throw new Error("Invalid host/forwardLoopback response");
+      }
+      return { localPort: rec.localPort, id: rec.id };
+    },
+    async closeLoopback(id: string): Promise<void> {
+      await requestHost("host/closeLoopback", { id });
+    },
+    async readLocalCredentials(): Promise<Record<string, unknown> | null> {
+      const result = await requestHost("host/readLocalCredentials", {});
+      if (
+        result &&
+        typeof result === "object" &&
+        !Array.isArray(result) &&
+        "credentials" in result
+      ) {
+        const creds = (result as { credentials?: unknown }).credentials;
+        return creds && typeof creds === "object" && !Array.isArray(creds)
+          ? (creds as Record<string, unknown>)
+          : null;
+      }
+      return null;
+    },
+    async mcpCall(
+      server: string,
+      message: Record<string, unknown>,
+      instanceId?: string,
+    ): Promise<Record<string, unknown> | null> {
+      const params: Record<string, unknown> = { server, message };
+      if (typeof instanceId === "string" && instanceId.length > 0) {
+        params.instanceId = instanceId;
+      }
+      const result = await requestHost(
+        "host/mcpCall",
+        params,
+        HOST_MCP_TIMEOUT_MS,
+      );
+      if (
+        result &&
+        typeof result === "object" &&
+        !Array.isArray(result) &&
+        "response" in result
+      ) {
+        const response = (result as { response?: unknown }).response;
+        return response &&
+          typeof response === "object" &&
+          !Array.isArray(response)
+          ? (response as Record<string, unknown>)
+          : null;
+      }
+      return null;
+    },
+    storeNote(
+      instanceId: string,
+      note: Record<string, unknown>,
+      op?: "note" | "append",
+    ): void {
+      sendNotification("host/storeNote", {
+        instanceId,
+        op: op === "append" ? "append" : "note",
+        entry: note,
+      });
+    },
+    async readStoreChain(instanceId: string): Promise<{
+      chain: Record<string, unknown>[];
+      file?: string | null;
+      sessionId?: string | null;
+      leaf?: string | null;
+    }> {
+      const result = await requestHost("host/readStoreChain", { instanceId });
+      const rec = asRecord(result);
+      const chain = Array.isArray(rec.chain)
+        ? (rec.chain.filter(
+            (entry) => entry && typeof entry === "object" && !Array.isArray(entry),
+          ) as Record<string, unknown>[])
+        : [];
+      const out: {
+        chain: Record<string, unknown>[];
+        file?: string | null;
+        sessionId?: string | null;
+        leaf?: string | null;
+      } = { chain };
+      if (typeof rec.file === "string" || rec.file === null) out.file = rec.file;
+      if (typeof rec.sessionId === "string" || rec.sessionId === null) {
+        out.sessionId = rec.sessionId;
+      }
+      if (typeof rec.leaf === "string" || rec.leaf === null) out.leaf = rec.leaf;
+      return out;
+    },
+    async getSecret(key: string): Promise<string | null> {
+      const result = await requestHost("host/getSecret", { key });
+      if (typeof result === "string") return result;
+      if (result && typeof result === "object" && "value" in result) {
+        const value = (result as { value?: unknown }).value;
+        return typeof value === "string" ? value : null;
+      }
+      return null;
+    },
+    async setSecret(key: string, value: string): Promise<void> {
+      await requestHost("host/setSecret", { key, value });
+    },
+    async deleteSecret(key: string): Promise<void> {
+      await requestHost("host/deleteSecret", { key });
+    },
+  };
+
+  function getSession(params: Record<string, unknown>): SessionEntry {
+    const instanceId = requireString(params, "instanceId");
+    const entry = sessions.get(instanceId);
+    if (!entry) {
+      throw new RpcMethodError(
+        RPC_INVALID_PARAMS,
+        `Unknown session instanceId "${instanceId}"`,
+      );
+    }
+    return entry;
+  }
+
+  async function createSessionEntry(
+    instanceId: string,
+    params: Record<string, unknown>,
+  ): Promise<SessionEntry> {
+    const activeTurns = new Set<string>();
+    const emitStream = (message: Record<string, unknown>): void => {
+      sendNotification("session/stream", { instanceId, message });
+    };
+    const emit = createSessionEmitter(
+      (event: KernelEvent) => {
+        if (event.type === "turnStarted") {
+          activeTurns.add(event.turnId);
+        } else if (event.type === "turnEnded") {
+          activeTurns.delete(event.turnId);
+        }
+        sendNotification("session/event", { instanceId, event });
+      },
+      (state: KernelStatePatch) => {
+        sendNotification("session/state", { instanceId, state });
+      },
+      emitStream,
+    );
+
+    const sessionCtx: KernelSessionContext = {
+      instanceId,
+      cwd: typeof params.cwd === "string" ? params.cwd : undefined,
+      resume:
+        params.resume && typeof params.resume === "object"
+          ? (params.resume as SessionRecord)
+          : undefined,
+      settings: asStringMap(params.settings),
+      workspace:
+        params.workspace && typeof params.workspace === "object"
+          ? (params.workspace as KernelWorkspace)
+          : undefined,
+      mcpServers: parseMcpServers(params.mcpServers),
+      sdkServers: asStringArray(params.sdkServers),
+      brief: parseForeignBrief(params.brief),
+      switches:
+        params.switches &&
+        typeof params.switches === "object" &&
+        !Array.isArray(params.switches)
+          ? (params.switches as Record<string, unknown>)
+          : undefined,
+      persist: typeof params.persist === "boolean" ? params.persist : undefined,
+      approvesAll:
+        typeof params.approvesAll === "boolean" ? params.approvesAll : undefined,
+      autocompact:
+        typeof params.autocompact === "number" ? params.autocompact : undefined,
+      permissionMode:
+        typeof params.permissionMode === "string"
+          ? params.permissionMode
+          : undefined,
+      effort: typeof params.effort === "string" ? params.effort : undefined,
+      thinking:
+        typeof params.thinking === "boolean" ? params.thinking : undefined,
+      model: typeof params.model === "string" ? params.model : undefined,
+      sessionId:
+        typeof params.sessionId === "string" ? params.sessionId : undefined,
+      handoffDir:
+        typeof params.handoffDir === "string" ? params.handoffDir : undefined,
+      hostInfo: hostCtx.hostInfo,
+      host: hostCtx,
+      emit,
+      emitStream,
+      beforeEdit: (path: string) => hostCtx.beforeEdit(instanceId, path),
+      afterEdit: (path: string) => hostCtx.afterEdit(instanceId, path),
+    };
+
+    const session = await plugin.createSession(sessionCtx);
+    if (shuttingDown) {
+      try {
+        await session.dispose?.();
+      } catch (err) {
+        writeStderr(
+          `[kernel-host] Error disposing session ${instanceId} during shutdown: ${String(err)}\n`,
+        );
+      }
+      throw new RpcMethodError(RPC_INTERNAL_ERROR, "Runner is shutting down");
+    }
+    const entry: SessionEntry = {
+      instanceId,
+      session,
+      emit,
+      activeTurns,
+      createParams: { ...params },
+    };
+    sessions.set(instanceId, entry);
+    return entry;
+  }
+
+  async function disposeAllSessions(): Promise<void> {
+    const entries = [...sessions.values()];
+    sessions.clear();
+    await Promise.allSettled(
+      entries.map(async (entry) => {
+        try {
+          await entry.session.dispose?.();
+        } catch (err) {
+          writeStderr(
+            `[kernel-host] Error disposing session ${entry.instanceId}: ${String(err)}\n`,
+          );
+        }
+      }),
+    );
+  }
+
+  function abortInFlightCalls(excludeSignal?: AbortSignal): void {
+    for (const call of inFlight.values()) {
+      if (call.controller.signal === excludeSignal) continue;
+      if (!call.controller.signal.aborted) {
+        try {
+          call.controller.abort(new Error("Runner shutting down"));
+        } catch {
+          // Ignore abort listener errors during shutdown.
+        }
+      }
+    }
+  }
+
+  function teardown(excludeSignal?: AbortSignal): Promise<void> {
+    if (teardownPromise) return teardownPromise;
+    shuttingDown = true;
+    teardownPromise = (async () => {
+      abortInFlightCalls(excludeSignal);
+      rejectPendingHost("Runner shutting down");
+      await disposeAllSessions();
+      try {
+        await plugin.shutdown?.();
+      } catch (err) {
+        writeStderr(`[kernel-host] Error during plugin.shutdown: ${String(err)}\n`);
+      }
+    })();
+    return teardownPromise;
+  }
+
+  async function dispatch(
+    method: string,
+    rawParams: unknown,
+    signal: AbortSignal,
+  ): Promise<unknown> {
+    const params = asRecord(rawParams);
+
+    switch (method) {
+      case "initialize": {
+        if (
+          params.protocolVersion !== undefined &&
+          params.protocolVersion !== 1 &&
+          params.protocolVersion !== 2
+        ) {
+          throw new RpcMethodError(
+            RPC_INVALID_PARAMS,
+            `Unsupported protocolVersion: ${String(params.protocolVersion)}`,
+          );
+        }
+        hostCtx.protocolVersion =
+          typeof params.protocolVersion === "number"
+            ? params.protocolVersion
+            : PROTOCOL_VERSION;
+        if (typeof params.appVersion === "string") {
+          hostCtx.appVersion = params.appVersion;
+        }
+        if (typeof params.platform === "string") {
+          hostCtx.platform = params.platform;
+        }
+        if (typeof params.arch === "string") {
+          hostCtx.arch = params.arch;
+        }
+        if (typeof params.dataDir === "string") {
+          hostCtx.dataDir = params.dataDir;
+        }
+        if (typeof params.pluginDataDir === "string") {
+          hostCtx.pluginDataDir = params.pluginDataDir;
+        }
+        if (typeof params.locale === "string") {
+          hostCtx.locale = params.locale;
+        }
+        hostCtx.config = asRecord(params.config);
+        hostCtx.secrets = asStringMap(params.secrets);
+        hostCtx.proxyEnv = asStringMap(params.proxyEnv);
+        hostCtx.env = buildMergedEnv(hostCtx.proxyEnv);
+        hostCtx.hostInfo = parseHostInfo(
+          params.hostInfo,
+          hostCtx.platform,
+          hostCtx.arch,
+        );
+
+        let initResult: InitializeResult | undefined;
+        if (!initialized) {
+          initialized = true;
+          const res = await plugin.initialize?.(hostCtx);
+          if (res && typeof res === "object") {
+            initResult = res;
+          }
+        }
+
+        const capabilities =
+          initResult?.capabilities ?? plugin.capabilities ?? [];
+        const response: Record<string, unknown> = {
+          protocolVersion: PROTOCOL_VERSION,
+          capabilities,
+          hasCatalog: Boolean(plugin.catalog),
+        };
+        if (initResult?.descriptorOverrides) {
+          response.descriptorOverrides = initResult.descriptorOverrides;
+        }
+        return response;
+      }
+
+      case "shutdown": {
+        await teardown(signal);
+        setTimeout(() => process.exit(0), 20);
+        return { ok: true };
+      }
+
+      case "plugin/checkHealth": {
+        if (!plugin.checkHealth) {
+          const ready: HealthCheckResult = { status: "ready" };
+          return ready;
+        }
+        return await plugin.checkHealth(hostCtx);
+      }
+
+      case "plugin/configUpdated": {
+        if ("config" in params) hostCtx.config = asRecord(params.config);
+        if ("secrets" in params) hostCtx.secrets = asStringMap(params.secrets);
+        if ("proxyEnv" in params) {
+          hostCtx.proxyEnv = asStringMap(params.proxyEnv);
+          hostCtx.env = buildMergedEnv(hostCtx.proxyEnv);
+        }
+        const update: ConfigUpdateEvent = {
+          config: hostCtx.config,
+          secrets: hostCtx.secrets,
+          proxyEnv: hostCtx.proxyEnv,
+        };
+        for (const listener of [...configListeners]) {
+          try {
+            listener(update);
+          } catch (err) {
+            log("warn", `onConfigUpdated listener failed: ${String(err)}`);
+          }
+        }
+        return { ok: true };
+      }
+
+      case "plugin/status": {
+        if (!plugin.getStatus) {
+          throw new RpcMethodError(
+            RPC_METHOD_NOT_FOUND,
+            "Method not supported: plugin/status",
+          );
+        }
+        const opts =
+          typeof params.refresh === "boolean"
+            ? { refresh: params.refresh }
+            : undefined;
+        return await plugin.getStatus(hostCtx, opts);
+      }
+
+      case "plugin/action": {
+        if (!plugin.runAction) {
+          throw new RpcMethodError(
+            RPC_METHOD_NOT_FOUND,
+            "Method not supported: plugin/action",
+          );
+        }
+        const actionId = requireString(params, "actionId");
+        const actionParams = asRecord(params.params);
+        return await plugin.runAction(hostCtx, actionId, actionParams, signal);
+      }
+
+      case "plugin/models": {
+        if (!plugin.getModels) {
+          throw new RpcMethodError(
+            RPC_METHOD_NOT_FOUND,
+            "Method not supported: plugin/models",
+          );
+        }
+        const opts =
+          typeof params.refresh === "boolean"
+            ? { refresh: params.refresh }
+            : undefined;
+        return await plugin.getModels(hostCtx, opts);
+      }
+
+      case "plugin/quota": {
+        if (!plugin.getQuota) {
+          throw new RpcMethodError(
+            RPC_METHOD_NOT_FOUND,
+            "Method not supported: plugin/quota",
+          );
+        }
+        const opts =
+          typeof params.refresh === "boolean"
+            ? { refresh: params.refresh }
+            : undefined;
+        return await plugin.getQuota(hostCtx, opts);
+      }
+
+      case "plugin/auxiliaryPrompt": {
+        if (!plugin.auxiliaryPrompt) {
+          throw new RpcMethodError(
+            RPC_METHOD_NOT_FOUND,
+            "Method not supported: plugin/auxiliaryPrompt",
+          );
+        }
+        const prompt = requireString(params, "prompt");
+        const auxParams: AuxiliaryPromptParams = {
+          prompt,
+          ...(typeof params.systemPrompt === "string"
+            ? { systemPrompt: params.systemPrompt }
+            : {}),
+          ...(typeof params.model === "string" ? { model: params.model } : {}),
+          ...(typeof params.effort === "string" ? { effort: params.effort } : {}),
+          ...(typeof params.maxTokens === "number"
+            ? { maxTokens: params.maxTokens }
+            : {}),
+          ...(typeof params.cwd === "string" ? { cwd: params.cwd } : {}),
+        };
+        return await plugin.auxiliaryPrompt(hostCtx, auxParams, signal);
+      }
+
+      case "plugin/forgetSession": {
+        const sessionId = requireString(params, "sessionId");
+        const remoteSessionId =
+          typeof params.remoteSessionId === "string"
+            ? params.remoteSessionId
+            : undefined;
+        await plugin.forgetSession?.(hostCtx, {
+          sessionId,
+          ...(remoteSessionId !== undefined ? { remoteSessionId } : {}),
+        });
+        return { ok: true };
+      }
+
+      case "plugin/syncCredentials": {
+        if (!plugin.syncCredentials) {
+          return { changed: false };
+        }
+        return await plugin.syncCredentials(hostCtx);
+      }
+
+      case "plugin/warm": {
+        await plugin.warm?.(hostCtx);
+        return { ok: true };
+      }
+
+      case "plugin/restoreSwarm": {
+        const sessionId = requireString(params, "sessionId");
+        const remoteSessionId =
+          typeof params.remoteSessionId === "string"
+            ? params.remoteSessionId
+            : undefined;
+        if (!plugin.restoreSwarm) return { snapshot: null };
+        const snapshot = await plugin.restoreSwarm(hostCtx, {
+          sessionId,
+          ...(remoteSessionId !== undefined ? { remoteSessionId } : {}),
+        });
+        return { snapshot: snapshot ?? null };
+      }
+
+      case "plugin/readSwarmTranscript": {
+        const conversationId = requireString(params, "conversationId");
+        if (!plugin.readSwarmTranscript) return { steps: [] };
+        const steps = await plugin.readSwarmTranscript(hostCtx, {
+          conversationId,
+        });
+        return { steps: Array.isArray(steps) ? steps : [] };
+      }
+
+      case "plugin/exportLocalCredentials": {
+        if (!plugin.exportLocalCredentials) return { credentials: null };
+        const credentials = await plugin.exportLocalCredentials(hostCtx);
+        return { credentials: credentials ?? null };
+      }
+
+      // --- Catalog ---
+      case "catalog/projects": {
+        if (!plugin.catalog) return { projects: [] };
+        const projects = await plugin.catalog.projects(hostCtx);
+        return { projects: Array.isArray(projects) ? projects : [] };
+      }
+
+      case "catalog/sessionsIn": {
+        const cwd = requireString(params, "cwd");
+        if (!plugin.catalog) return { sessions: [] };
+        if (plugin.catalog.sessionsIn) {
+          const found = await plugin.catalog.sessionsIn(cwd, hostCtx);
+          return { sessions: Array.isArray(found) ? found : [] };
+        }
+        const projects = await plugin.catalog.projects(hostCtx);
+        const match = projects.find((p) => p.path === cwd);
+        return { sessions: match?.sessions ?? [] };
+      }
+
+      case "catalog/delete": {
+        const id = requireString(params, "id");
+        const cwd = typeof params.cwd === "string" ? params.cwd : undefined;
+        await plugin.catalog?.delete?.(id, hostCtx, cwd);
+        return { ok: true };
+      }
+
+      case "catalog/moveSessions": {
+        const from = requireString(params, "from");
+        const to = requireString(params, "to");
+        if (!plugin.catalog?.moveSessions) return { moved: 0 };
+        const moved = await plugin.catalog.moveSessions(from, to, hostCtx);
+        return { moved: typeof moved === "number" ? moved : 0 };
+      }
+
+      // --- Session lifecycle ---
+      case "session/create": {
+        const instanceId = requireString(params, "instanceId");
+        const existing = sessions.get(instanceId);
+        if (existing) {
+          sessions.delete(instanceId);
+          await existing.session.dispose?.();
+        }
+        await createSessionEntry(instanceId, params);
+        return { ok: true };
+      }
+
+      case "session/prepare": {
+        const entry = getSession(params);
+        await entry.session.prepare?.(entry.emit);
+        return { ok: true };
+      }
+
+      case "session/release": {
+        const entry = getSession(params);
+        await entry.session.release?.();
+        return { ok: true };
+      }
+
+      case "session/dispose": {
+        const instanceId = requireString(params, "instanceId");
+        const entry = sessions.get(instanceId);
+        if (entry) {
+          sessions.delete(instanceId);
+          await entry.session.dispose?.();
+        }
+        return { ok: true };
+      }
+
+      case "session/restart": {
+        const entry = getSession(params);
+        if (entry.session.restart) {
+          await entry.session.restart();
+        } else {
+          sessions.delete(entry.instanceId);
+          await entry.session.dispose?.();
+          await createSessionEntry(entry.instanceId, entry.createParams);
+        }
+        return { ok: true };
+      }
+
+      case "session/send": {
+        const entry = getSession(params);
+        const turnRaw = asRecord(params.turn);
+        const turnId = requireString(turnRaw, "id");
+        const turn: KernelTurn = {
+          id: turnId,
+          text: typeof turnRaw.text === "string" ? turnRaw.text : "",
+          mentions: Array.isArray(turnRaw.mentions)
+            ? (turnRaw.mentions.filter((m) => typeof m === "string") as string[])
+            : undefined,
+          images: Array.isArray(turnRaw.images)
+            ? (turnRaw.images as KernelTurn["images"])
+            : undefined,
+          now: typeof turnRaw.now === "boolean" ? turnRaw.now : undefined,
+          notes: Array.isArray(turnRaw.notes)
+            ? (turnRaw.notes.filter((n) => typeof n === "string") as string[])
+            : undefined,
+        };
+        try {
+          await entry.session.send(turn, entry.emit);
+        } catch (err) {
+          if (entry.activeTurns.has(turnId)) {
+            const msg = err instanceof Error ? err.message : String(err);
+            entry.emit.notice(`${turnId}:error`, "error", msg);
+            entry.emit.turnEnded(turnId, {
+              interrupted: true,
+              finishedAt: Date.now(),
+            });
+          }
+          throw err;
+        }
+        return { ok: true };
+      }
+
+      case "session/cancel": {
+        const entry = getSession(params);
+        await entry.session.cancel?.();
+        return { ok: true };
+      }
+
+      case "session/answer": {
+        const entry = getSession(params);
+        const requestId = requireString(params, "requestId");
+        const answer = asRecord(params.answer) as unknown as InteractionAnswer;
+        await entry.session.answer?.(requestId, answer);
+        return { ok: true };
+      }
+
+      case "session/select": {
+        const entry = getSession(params);
+        const kind = requireString(params, "kind");
+        if (typeof params.id !== "string") {
+          throw new RpcMethodError(
+            RPC_INVALID_PARAMS,
+            'Missing or invalid string parameter "id"',
+          );
+        }
+        const id = params.id;
+        const model =
+          typeof params.model === "string" ? params.model : undefined;
+        await entry.session.select?.(kind, id, model);
+        return { ok: true };
+      }
+
+      case "session/suggestFiles": {
+        const entry = getSession(params);
+        const query = typeof params.query === "string" ? params.query : "";
+        if (!entry.session.suggestFiles) return { files: [] };
+        const items = await entry.session.suggestFiles(query);
+        const files = (Array.isArray(items) ? items : [])
+          .map((item) => (typeof item === "string" ? item : item?.path))
+          .filter((p): p is string => typeof p === "string");
+        return { files };
+      }
+
+      case "session/loadEarlier": {
+        const entry = getSession(params);
+        await entry.session.loadEarlier?.();
+        return { ok: true };
+      }
+
+      case "session/rename": {
+        const entry = getSession(params);
+        const title = requireString(params, "title");
+        await entry.session.rename?.(title);
+        return { ok: true };
+      }
+
+      case "session/rewind": {
+        const entry = getSession(params);
+        const itemId = requireString(params, "itemId");
+        const index = typeof params.index === "number" ? params.index : 0;
+        const turns = typeof params.turns === "number" ? params.turns : 0;
+        const lastSeen =
+          typeof params.lastSeen === "string" ? params.lastSeen : undefined;
+        if (!entry.session.rewind) return { rewound: false };
+        const rewound = await entry.session.rewind({
+          itemId,
+          index,
+          turns,
+          lastSeen,
+        });
+        return { rewound: Boolean(rewound) };
+      }
+
+      case "session/fork": {
+        const entry = getSession(params);
+        const before =
+          typeof params.before === "string" ? params.before : undefined;
+        const title = typeof params.title === "string" ? params.title : "";
+        if (!entry.session.fork) return { session: null };
+        const session = await entry.session.fork({ before, title });
+        return { session: session ?? null };
+      }
+
+      case "session/revertChanges": {
+        const entry = getSession(params);
+        const sinceTurn = requireString(params, "sinceTurn");
+        await entry.session.revertChanges?.(sinceTurn);
+        return { ok: true };
+      }
+
+      case "session/stopTask": {
+        const entry = getSession(params);
+        const taskId = requireString(params, "taskId");
+        await entry.session.stopTask?.(taskId);
+        return { ok: true };
+      }
+
+      case "session/moveToBackground": {
+        const entry = getSession(params);
+        const toolUseId = requireString(params, "toolUseId");
+        await entry.session.moveToBackground?.(toolUseId);
+        return { ok: true };
+      }
+
+      case "session/cancelQueued": {
+        const entry = getSession(params);
+        const turnId = requireString(params, "turnId");
+        if (!entry.session.cancelQueued) return { cancelled: false };
+        const cancelled = await entry.session.cancelQueued(turnId);
+        return { cancelled: Boolean(cancelled) };
+      }
+
+      case "session/sendQueuedNow": {
+        const entry = getSession(params);
+        const turnId = requireString(params, "turnId");
+        await entry.session.sendQueuedNow?.(turnId);
+        return { ok: true };
+      }
+
+      case "session/moveQueued": {
+        const entry = getSession(params);
+        const turnId = requireString(params, "turnId");
+        const index = typeof params.index === "number" ? params.index : 0;
+        await entry.session.moveQueued?.(turnId, index);
+        return { ok: true };
+      }
+
+      case "session/startBuilding": {
+        const entry = getSession(params);
+        await entry.session.startBuilding?.();
+        return { ok: true };
+      }
+
+      case "session/refreshUsage": {
+        const entry = getSession(params);
+        const force = params.force === true;
+        await entry.session.refreshUsage?.(force);
+        return { ok: true };
+      }
+
+      case "session/mcp": {
+        const entry = getSession(params);
+        const action = requireString(params, "action") as McpActionParams["action"];
+        const name = typeof params.name === "string" ? params.name : undefined;
+        const enabled =
+          typeof params.enabled === "boolean" ? params.enabled : undefined;
+        if (!entry.session.mcp) return { ok: true };
+        const result = await entry.session.mcp({ action, name, enabled });
+        if (action === "authenticate") {
+          const url =
+            typeof result === "string"
+              ? result
+              : result &&
+                  typeof result === "object" &&
+                  typeof (result as { url?: unknown }).url === "string"
+                ? (result as { url: string }).url
+                : null;
+          return { ok: true, url, result: result ?? null };
+        }
+        if (Array.isArray(result)) {
+          return { ok: true, servers: result, result };
+        }
+        if (
+          result &&
+          typeof result === "object" &&
+          "servers" in result &&
+          Array.isArray((result as { servers?: unknown }).servers)
+        ) {
+          return {
+            ok: true,
+            servers: (result as { servers: unknown[] }).servers,
+            result,
+          };
+        }
+        return { ok: true, result: result ?? null };
+      }
+
+      case "session/contextUsage": {
+        const entry = getSession(params);
+        if (!entry.session.contextUsage) return { usage: null };
+        const usage = await entry.session.contextUsage();
+        return { usage: usage ?? null };
+      }
+
+      case "session/rawControl": {
+        const entry = getSession(params);
+        const subtype = requireString(params, "subtype");
+        const request = asRecord(params.request);
+        const requestId =
+          typeof params.requestId === "string" ? params.requestId : undefined;
+        if (!entry.session.rawControl) {
+          throw new RpcMethodError(
+            RPC_METHOD_NOT_FOUND,
+            "Method not supported: session/rawControl",
+          );
+        }
+        const response = await entry.session.rawControl(
+          subtype,
+          request,
+          requestId,
+        );
+        return { response: response ?? null };
+      }
+
+      case "session/rawMessage": {
+        const entry = getSession(params);
+        if (
+          !params.message ||
+          typeof params.message !== "object" ||
+          Array.isArray(params.message)
+        ) {
+          throw new RpcMethodError(
+            RPC_INVALID_PARAMS,
+            'Missing or invalid object parameter "message"',
+          );
+        }
+        if (!entry.session.rawMessage) {
+          throw new RpcMethodError(
+            RPC_METHOD_NOT_FOUND,
+            "Method not supported: session/rawMessage",
+          );
+        }
+        await entry.session.rawMessage(params.message as Record<string, unknown>);
+        return { ok: true };
+      }
+
+      case "session/setConfig": {
+        const entry = getSession(params);
+        const key = requireString(params, "key");
+        await entry.session.setConfig?.(key, params.value);
+        return { ok: true };
+      }
+
+      default:
+        throw new RpcMethodError(
+          RPC_METHOD_NOT_FOUND,
+          `Method not found: ${method}`,
+        );
+    }
+  }
+
+  function handleCancel(rawParams: unknown): void {
+    const params = asRecord(rawParams);
+    const id = params.id;
+    if (typeof id !== "string" && typeof id !== "number") return;
+    const key = idKey(id);
+    const call = inFlight.get(key);
+    if (!call || call.cancelled) return;
+    call.cancelled = true;
+    inFlight.delete(key);
+    try {
+      call.controller.abort(
+        new RpcMethodError(RPC_REQUEST_CANCELLED, "Request cancelled"),
+      );
+    } catch {
+      // Ignore abort listener errors.
+    }
+    sendError(id, RPC_REQUEST_CANCELLED, "Request cancelled");
+  }
+
+  async function handleRequest(
+    id: RpcId,
+    method: string,
+    params: unknown,
+  ): Promise<void> {
+    const key = idKey(id);
+    const call: InFlightCall = {
+      id,
+      cancelled: false,
+      controller: new AbortController(),
+    };
+    inFlight.set(key, call);
+    try {
+      const result = await dispatch(method, params, call.controller.signal);
+      if (!call.cancelled) {
+        sendResult(id, result);
+      }
+    } catch (err) {
+      if (!call.cancelled) {
+        const formatted = formatError(err);
+        sendError(id, formatted.code, formatted.message, formatted.data);
+      }
+    } finally {
+      if (inFlight.get(key) === call) {
+        inFlight.delete(key);
+      }
+    }
+  }
+
+  function handleLine(rawLine: string): void {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (line.trim().length === 0) return;
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch (err) {
+      sendError(null, RPC_PARSE_ERROR, `Parse error: ${String(err)}`);
+      return;
+    }
+
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      sendError(null, RPC_INVALID_REQUEST, "Invalid JSON-RPC message");
+      return;
+    }
+
+    const msg = parsed as Record<string, unknown>;
+    const method = msg.method;
+    const id = msg.id;
+
+    // Response to a runner -> host request
+    if (typeof method !== "string") {
+      if (typeof id !== "string" && typeof id !== "number") return;
+      const pending = pendingHost.get(String(id));
+      if (!pending) return;
+      pendingHost.delete(String(id));
+      if (pending.timer) clearTimeout(pending.timer);
+      if (msg.error && typeof msg.error === "object") {
+        const errObj = msg.error as Record<string, unknown>;
+        const code =
+          typeof errObj.code === "number" ? errObj.code : RPC_INTERNAL_ERROR;
+        const message =
+          typeof errObj.message === "string"
+            ? errObj.message
+            : "Host RPC error";
+        pending.reject(new RpcMethodError(code, message, errObj.data));
+      } else {
+        pending.resolve(msg.result);
+      }
+      return;
+    }
+
+    // Notification from host
+    if (id === undefined || id === null) {
+      if (method === "$/cancel") {
+        handleCancel(msg.params);
+      } else {
+        void dispatch(method, msg.params, new AbortController().signal).catch(
+          (err) => {
+            log("warn", `Notification "${method}" failed: ${String(err)}`);
+          },
+        );
+      }
+      return;
+    }
+
+    if (typeof id !== "string" && typeof id !== "number") {
+      sendError(null, RPC_INVALID_REQUEST, "Invalid JSON-RPC id");
+      return;
+    }
+
+    // Request from host (dispatched concurrently)
+    void handleRequest(id, method, msg.params);
+  }
+
+  let exitScheduled = false;
+  async function handleExitSignal(): Promise<void> {
+    if (exitScheduled) return;
+    exitScheduled = true;
+    await teardown();
+    process.exit(0);
+  }
+
+  process.on("SIGTERM", () => {
+    void handleExitSignal();
+  });
+  process.on("SIGINT", () => {
+    void handleExitSignal();
+  });
+  process.on("unhandledRejection", (reason) => {
+    const msg = reason instanceof Error ? reason.stack ?? reason.message : String(reason);
+    writeStderr(`[kernel-host] Unhandled rejection: ${msg}\n`);
+    log("error", "Unhandled promise rejection in plugin", { message: msg });
+  });
+  process.on("uncaughtException", (err) => {
+    const msg = err.stack ?? err.message;
+    writeStderr(`[kernel-host] Uncaught exception: ${msg}\n`);
+    log("error", "Uncaught exception in plugin", { message: msg });
+  });
+
+  // Stream NDJSON from stdin with arbitrary chunk splitting & large-line support
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let stdinClosed = false;
+
+  const onStdinEnded = () => {
+    if (stdinClosed) return;
+    stdinClosed = true;
+    buffer += decoder.decode();
+    if (buffer.length > 0) {
+      const remaining = buffer;
+      buffer = "";
+      handleLine(remaining);
+    }
+    void handleExitSignal();
+  };
+
+  process.stdin.on("data", (chunk: Uint8Array | string) => {
+    const text =
+      typeof chunk === "string"
+        ? chunk
+        : decoder.decode(chunk, { stream: true });
+    buffer += text;
+    let newlineIndex = buffer.indexOf("\n");
+    while (newlineIndex !== -1) {
+      const line = buffer.slice(0, newlineIndex);
+      buffer = buffer.slice(newlineIndex + 1);
+      handleLine(line);
+      newlineIndex = buffer.indexOf("\n");
+    }
+  });
+  process.stdin.on("end", onStdinEnded);
+  process.stdin.on("close", onStdinEnded);
+  process.stdin.resume();
+}
+
+main().catch((err) => {
+  const msg = err instanceof Error ? err.stack ?? err.message : String(err);
+  writeStderr(`[kernel-host] Fatal startup error: ${msg}\n`);
+  process.exit(1);
+});

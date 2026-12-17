@@ -124,6 +124,14 @@ class DataDirectory {
   /// (`publisher.name-version/`, `extensions.json`).
   String get extensionsDir => p.join(path, 'extensions');
 
+  /// Installed kernel plugins, their extracted runtime host, and staging data
+  /// (see lib/kernel/plugins/).
+  String get kernelsDir => p.join(path, 'kernels');
+
+  /// Managed Bun runtime used to execute kernel plugins when no system Bun
+  /// executable is configured or found.
+  String get bunDir => p.join(path, 'tools', 'bun');
+
   /// What the browser's bridge keeps (see lib/browser/): `connected`, the
   /// mark that a browser has connected once.
   String get browserDir => p.join(path, 'browser');
@@ -153,6 +161,8 @@ class DataDirectory {
     'workspaces',
     'logs',
     'extensions',
+    'kernels',
+    'tools',
     'browser',
     'images',
     // Where the providers' keys are kept where the system has no keychain

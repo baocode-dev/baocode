@@ -8,6 +8,7 @@ import '../../swarm/swarm_model.dart';
 import '../kernel_event.dart';
 import '../kernel_types.dart';
 import '../output_meter.dart';
+import '../plugins/kernel_plugin_manager.dart' show KernelPluginManager;
 import 'claude_goal.dart';
 import 'claude_numbers.dart';
 import 'claude_sdk_tools.dart';
@@ -53,8 +54,24 @@ class ClaudeTranslator {
   /// Stable kernel endpoint id for Claude Code (CLI and built-in engine).
   static const claudeCodeKernelId = 'claude-code';
 
-  /// Stable kernel endpoint id for Antigravity ACP (`agy acp`).
+  /// Stable kernel endpoint id for legacy Antigravity ACP turns.
   static const antigravityKernelId = 'antigravity-acp';
+
+  /// Canonical kernel id used when comparing turns for switch pills, so
+  /// resuming a legacy `'antigravity-acp'` session on the `'antigravity'`
+  /// plugin does not emit a spurious switch pill.
+  static String canonicalKernelId(String id) {
+    if (KernelPluginManager.current?.findByKernelId(id) case final record?) {
+      return record.id;
+    }
+    if (id == antigravityKernelId) return 'antigravity';
+    return id;
+  }
+
+  /// Whether [a] and [b] refer to the same logical kernel (accounting for
+  /// migrated legacy kernel ids).
+  static bool sameKernel(String a, String b) =>
+      a == b || canonicalKernelId(a) == canonicalKernelId(b);
 
   /// Stable item id for the [KernelSwitchItem] shown right before [promptId].
   static String kernelSwitchItemId(String promptId) =>
@@ -254,7 +271,7 @@ class ClaudeTranslator {
     _firstPromptKernel ??= (promptId: promptId, kernelId: kernel);
     final previous = _lastKernel;
     if (previous != null &&
-        previous != kernel &&
+        !sameKernel(previous, kernel) &&
         _emittedSwitchPrompts.add(promptId)) {
       _put(
         kernelSwitchItemId(promptId),
@@ -2733,7 +2750,7 @@ class ClaudeTranslator {
             from.isNotEmpty &&
             to != null &&
             to.isNotEmpty &&
-            from != to) {
+            !sameKernel(from, to)) {
           final promptId = _string(message['prompt_uuid']);
           final id = promptId != null ? kernelSwitchItemId(promptId) : uuid;
           if (promptId != null) _emittedSwitchPrompts.add(promptId);

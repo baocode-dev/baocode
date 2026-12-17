@@ -4,8 +4,8 @@ import 'package:bao_remote/local.dart';
 import 'package:path/path.dart' as p;
 
 import '../../platform/data_dir.dart';
-import '../antigravity/agy_transport_io.dart';
 import '../agent_kernel.dart';
+import '../plugins/kernel_plugin_manager.dart' show KernelPluginManager;
 
 /// Claude Code's own record of its sessions on this machine (see
 /// [ClaudeSessions]).
@@ -35,17 +35,45 @@ class ClaudeStorage implements SessionCatalog, MovesSessions {
 
   @override
   Future<void> delete(String id) async {
-    // What Antigravity kept of it, if it ran there: its process ended,
-    // its files gone with the conversation's.
-    try {
-      await AgyTransport.forget(
-        id,
-        configDir ?? await ClaudeEnvironment.configDir(),
-      );
-    } on Object {
-      // The conversation goes all the same.
+    final sessions = _sessions;
+    // What any plugin (e.g. Antigravity) kept of it, if it ran there: its
+    // process ended and its backend session files gone with the conversation's.
+    final manager = KernelPluginManager.current;
+    if (manager != null) {
+      try {
+        final linked = await sessions.linkedPluginSessions(id);
+        await forgetLinkedPlugins(manager, id, linked);
+      } on Object {
+        // The conversation goes all the same.
+      }
     }
-    await _sessions.delete(id);
+    await sessions.delete(id);
+  }
+
+  /// Tells each plugin recorded in [linked] to drop backend state for
+  /// [sessionId]. Errors are ignored per session so one failing plugin does not
+  /// skip the rest or fail conversation deletion.
+  static Future<void> forgetLinkedPlugins(
+    KernelPluginManager manager,
+    String sessionId,
+    Map<String, Iterable<String>> linked, {
+    String? cwd,
+  }) async {
+    for (final MapEntry(key: pluginId, value: remoteIds) in linked.entries) {
+      for (final remoteId in remoteIds) {
+        if (remoteId.isEmpty) continue;
+        try {
+          await manager.forgetSession(
+            pluginId,
+            sessionId: sessionId,
+            remoteSessionId: remoteId,
+            cwd: cwd,
+          );
+        } on Object {
+          // Best-effort cleanup.
+        }
+      }
+    }
   }
 
   @override

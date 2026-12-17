@@ -1,0 +1,203 @@
+{
+  "name": "@baocode/kernel-crush",
+  "version": "0.1.0",
+  "description": "BaoCode kernel plugin for Charm Crush CLI (native `crush run`)",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "icon.svg",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@baocode/kernel-sdk": "^0.1.0"
+  },
+  "baocode": {
+    "type": "kernel",
+    "apiVersion": 1,
+    "id": "crush",
+    "label": "Crush",
+    "description": {
+      "en": "Charmbracelet Crush coding agent CLI via native `crush run` headless mode",
+      "zh": "基于原生 `crush run` 无界面模式的 Charmbracelet Crush 编程智能体 CLI",
+      "vi": "Tác nhân lập trình Charmbracelet Crush CLI qua chế độ không giao diện `crush run` gốc"
+    },
+    "icon": {
+      "svg": "./icon.svg"
+    },
+    "entry": "./src/index.ts",
+    "capabilities": [
+      "permission",
+      "effort",
+      "rename",
+      "catalog"
+    ],
+    "platforms": [
+      "macos",
+      "windows",
+      "linux"
+    ],
+    "supportsRemote": true,
+    "cli": {
+      "binary": "crush",
+      "installCommand": "npm install -g @charmland/crush",
+      "homepage": "https://github.com/charmbracelet/crush",
+      "loginHint": {
+        "en": "Run `crush login` (or `crush`) in a terminal to configure your provider API keys.",
+        "zh": "在终端中运行 `crush login`（或 `crush`）配置提供商 API 密钥。",
+        "vi": "Chạy `crush login` (hoặc `crush`) trong terminal để cấu hình khóa API nhà cung cấp."
+      }
+    },
+    "configSchema": {
+      "binaryPath": {
+        "type": "string",
+        "title": {
+          "en": "CLI path",
+          "zh": "CLI 路径",
+          "vi": "Đường dẫn CLI"
+        },
+        "description": {
+          "en": "Optional path to the crush executable. Defaults to searching PATH.",
+          "zh": "可选的 crush 可执行文件路径。默认在 PATH 中查找。",
+          "vi": "Đường dẫn tùy chọn tới tệp thực thi crush. Mặc định tìm trong PATH."
+        },
+        "pathKind": "file"
+      },
+      "model": {
+        "type": "string",
+        "title": {
+          "en": "Model",
+          "zh": "模型",
+          "vi": "Mô hình"
+        },
+        "description": {
+          "en": "Optional model passed via --model (`model` or `provider/model`).",
+          "zh": "可选模型，通过 --model 传入（`model` 或 `provider/model`）。",
+          "vi": "Mô hình tùy chọn được truyền qua --model (`model` hoặc `provider/model`)."
+        }
+      },
+      "smallModel": {
+        "type": "string",
+        "title": {
+          "en": "Small model",
+          "zh": "轻量模型",
+          "vi": "Mô hình nhỏ"
+        },
+        "description": {
+          "en": "Optional small model passed via --small-model.",
+          "zh": "可选轻量模型，通过 --small-model 传入。",
+          "vi": "Mô hình nhỏ tùy chọn được truyền qua --small-model."
+        }
+      },
+      "reasoningEffort": {
+        "type": "enum",
+        "title": {
+          "en": "Reasoning effort",
+          "zh": "推理强度",
+          "vi": "Mức suy luận"
+        },
+        "description": {
+          "en": "Optional effort level passed via --reasoning-effort (model-dependent).",
+          "zh": "可选推理强度级别，通过 --reasoning-effort 传入（取决于模型）。",
+          "vi": "Mức suy luận tùy chọn được truyền qua --reasoning-effort (tùy thuộc vào mô hình)."
+        },
+        "enum": [
+          "",
+          "low",
+          "medium",
+          "high"
+        ],
+        "enumLabels": {
+          "": {
+            "en": "Default",
+            "zh": "默认",
+            "vi": "Mặc định"
+          },
+          "low": {
+            "en": "Low",
+            "zh": "低",
+            "vi": "Thấp"
+          },
+          "medium": {
+            "en": "Medium",
+            "zh": "中",
+            "vi": "Trung bình"
+          },
+          "high": {
+            "en": "High",
+            "zh": "高",
+            "vi": "Cao"
+          }
+        },
+        "default": ""
+      },
+      "permissionMode": {
+        "type": "enum",
+        "title": {
+          "en": "Permission mode",
+          "zh": "权限模式",
+          "vi": "Chế độ quyền"
+        },
+        "description": {
+          "en": "Controls global permission flags: normal (--normal), yolo (-y), or sysadmin (--sysadmin).",
+          "zh": "控制全局权限参数：常规（--normal）、YOLO（-y）或系统管理员（--sysadmin）。",
+          "vi": "Điều khiển cờ quyền toàn cục: thông thường (--normal), yolo (-y) hoặc quản trị hệ thống (--sysadmin)."
+        },
+        "enum": [
+          "normal",
+          "yolo",
+          "sysadmin"
+        ],
+        "enumLabels": {
+          "normal": {
+            "en": "Normal",
+            "zh": "常规",
+            "vi": "Thông thường"
+          },
+          "yolo": {
+            "en": "YOLO (auto-approve)",
+            "zh": "YOLO（自动批准）",
+            "vi": "YOLO (tự động phê duyệt)"
+          },
+          "sysadmin": {
+            "en": "Sysadmin",
+            "zh": "系统管理员",
+            "vi": "Quản trị hệ thống"
+          }
+        },
+        "default": "normal"
+      },
+      "dataDir": {
+        "type": "string",
+        "title": {
+          "en": "Data directory",
+          "zh": "数据目录",
+          "vi": "Thư mục dữ liệu"
+        },
+        "description": {
+          "en": "Optional custom Crush data directory passed via --data-dir.",
+          "zh": "可选自定义 Crush 数据目录，通过 --data-dir 传入。",
+          "vi": "Thư mục dữ liệu Crush tùy chỉnh (tùy chọn) được truyền qua --data-dir."
+        },
+        "pathKind": "directory"
+      },
+      "extraArgs": {
+        "type": "string",
+        "title": {
+          "en": "Extra arguments",
+          "zh": "额外参数",
+          "vi": "Tham số bổ sung"
+        },
+        "description": {
+          "en": "Additional CLI arguments appended before the prompt.",
+          "zh": "附加在提示词之前的额外 CLI 参数。",
+          "vi": "Các tham số CLI bổ sung được thêm trước lời nhắc."
+        }
+      }
+    }
+  }
+}

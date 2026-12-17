@@ -1,13 +1,13 @@
 // One question to Claude Haiku, through Claude Code, for the small jobs
 // the app does itself: commit messages, agents' titles.
 
+import 'dart:async';
 import 'dart:convert';
 
-import 'package:bao_remote/client.dart' show SshCore;
+import 'package:bao_remote/client.dart' show RpcCancelled, SshCore;
 
 import '../../channel/channel_setup.dart';
 import '../../chat/chat_models.dart' show ImageAttachment;
-import '../../models/model_provider.dart' show ProviderProtocol;
 import '../../models/model_providers.dart';
 import '../../models/model_runtime.dart';
 import '../../remote/remote_claude.dart';
@@ -17,6 +17,9 @@ import '../../models/launch_environment.dart';
 import '../../usage/usage_capture.dart';
 import '../../usage/usage_ledger.dart';
 import '../../usage/usage_record.dart';
+import '../agent_kernel.dart' show KernelCapability;
+import '../plugins/kernel_plugin_manager.dart'
+    show KernelPluginManager, parsePluginModelRef, pluginDefaultModelId;
 import 'claude_code_transport.dart' show ClaudeLaunch;
 import 'claude_core_setting.dart';
 import 'claude_haiku_stub.dart'
@@ -57,25 +60,43 @@ Future<String> askClaudeHaiku(
 }) async {
   final host = location == null ? null : RemoteLocation.hostOf(location);
   final providers = ModelProviders.current;
+  final remappedModel = providers.remapLegacyModelRef(model);
+  if (parsePluginModelRef(remappedModel) case final pluginRef?) {
+    final answer = await _tryPluginAuxiliaryPrompt(
+      pluginRef.pluginId,
+      pluginRef.modelId,
+      system: system,
+      prompt: prompt,
+      cwd: location,
+      cancel: cancel,
+      strict: exact,
+      hasAttachments: images.isNotEmpty || tools != null,
+    );
+    if (answer != null) return answer;
+  }
   final builtinAvailable = host != null
       ? !ChannelSetup.channelBuild && remoteCoreOf(host) != SshCore.builtin
       : providers.builtinAvailable;
-  var custom = providers.resolve(model);
-  if (custom != null &&
-      custom.$1.protocolOf(custom.$2) == ProviderProtocol.agy) {
-    custom = null;
-  }
+  var custom = providers.resolve(remappedModel);
   if (custom == null && !builtinAvailable) {
     for (final provider in providers.enabled) {
-      if (provider.protocol == ProviderProtocol.agy) continue;
       for (final info in provider.enabledModels) {
-        if (provider.protocolOf(info) == ProviderProtocol.agy) continue;
         custom = (provider, info);
         break;
       }
       if (custom != null) break;
     }
-    if (custom == null) throw const ClaudeHaikuException(ClaudeCore.noModel);
+    if (custom == null) {
+      final fallback = await _firstAuxiliaryPluginAnswer(
+        system: system,
+        prompt: prompt,
+        cwd: location,
+        cancel: cancel,
+        hasAttachments: images.isNotEmpty || tools != null,
+      );
+      if (fallback != null) return fallback;
+      throw const ClaudeHaikuException(ClaudeCore.noModel);
+    }
     exact = false;
   }
   if (custom == null) {
@@ -243,27 +264,35 @@ String claudeHaikuMessage(
   },
 });
 
-/// Asks [model] (a [modelRef]) [prompt] through Claude Code — or through
-/// Antigravity ACP when [model] speaks [ProviderProtocol.agy] — and times
-/// its answer as it streams: how soon its first text came, how fast the
-/// rest. On this machine.
+/// Asks [model] (a [modelRef], or `@plugin:<id>/<model>`) [prompt] through
+/// Claude Code — or through an enabled plugin's `auxiliaryPrompt` RPC — and
+/// times its answer: how soon its first text came, how fast the rest.
 Future<ClaudeTimedAnswer> timeClaudeAnswer(
   String system,
   String prompt, {
   required String model,
+  String? location,
   Future<void>? cancel,
 }) async {
-  final custom = ModelProviders.current.resolve(model);
+  final remapped = ModelProviders.current.remapLegacyModelRef(model) ?? model;
+  if (parsePluginModelRef(remapped) case final pluginRef?) {
+    final clock = Stopwatch()..start();
+    final text = await _tryPluginAuxiliaryPrompt(
+      pluginRef.pluginId,
+      pluginRef.modelId,
+      system: system,
+      prompt: prompt,
+      cwd: location,
+      cancel: cancel,
+      strict: true,
+      hasAttachments: false,
+    );
+    final elapsed = clock.elapsed;
+    return ClaudeTimedAnswer(text!, firstText: elapsed, lastText: elapsed);
+  }
+  final custom = ModelProviders.current.resolve(remapped);
   if (custom == null) throw ClaudeHaikuException('No model $model.');
   final (provider, info) = custom;
-  if (provider.protocolOf(info) == ProviderProtocol.agy) {
-    return platform.timeAgyAnswer(
-      system,
-      prompt,
-      model: info.id,
-      cancel: cancel,
-    );
-  }
   final Map<String, String> env;
   try {
     env = await providerLaunchEnvironment(provider, info.id);
@@ -437,4 +466,104 @@ class ClaudeHaikuException implements Exception {
 
   @override
   String toString() => message;
+}
+
+Future<String?> _tryPluginAuxiliaryPrompt(
+  String pluginId,
+  String modelId, {
+  required String system,
+  required String prompt,
+  required String? cwd,
+  required Future<void>? cancel,
+  required bool strict,
+  required bool hasAttachments,
+}) async {
+  final manager = KernelPluginManager.current;
+  final record = manager?.findByKernelId(pluginId);
+  if (manager == null || record == null || !record.enabled) {
+    if (strict) {
+      throw ClaudeHaikuException('Plugin "$pluginId" is not available.');
+    }
+    return null;
+  }
+  final label = record.manifest.label;
+  if (!record.manifest.capabilities.contains(KernelCapability.auxiliary)) {
+    if (strict) {
+      throw ClaudeHaikuException('$label does not support auxiliary prompts.');
+    }
+    return null;
+  }
+  final isRemote = cwd != null && RemoteLocation.isRemote(cwd);
+  if (isRemote && !record.manifest.supportsRemote) {
+    if (strict) {
+      throw ClaudeHaikuException('$label is not available on remote hosts.');
+    }
+    return null;
+  }
+  if (hasAttachments) {
+    if (strict) {
+      throw ClaudeHaikuException(
+        '$label does not support images or tools for auxiliary prompts.',
+      );
+    }
+    return null;
+  }
+  var cancelled = false;
+  if (cancel != null) {
+    unawaited(cancel.then((_) => cancelled = true));
+  }
+  final String? text;
+  try {
+    text = await manager.auxiliaryPrompt(
+      record.id,
+      prompt: prompt,
+      systemPrompt: system.isEmpty ? null : system,
+      model: modelId == pluginDefaultModelId ? null : modelId,
+      cwd: cwd,
+      cancel: cancel,
+    );
+  } on RpcCancelled {
+    throw const ClaudeHaikuCancelled();
+  } on Object catch (error) {
+    if (cancelled) throw const ClaudeHaikuCancelled();
+    if (strict) throw ClaudeHaikuException('$label: $error');
+    return null;
+  }
+  if (cancelled) throw const ClaudeHaikuCancelled();
+  if (text == null || text.trim().isEmpty) {
+    if (strict) throw ClaudeHaikuException('$label gave no answer.');
+    return null;
+  }
+  return text;
+}
+
+Future<String?> _firstAuxiliaryPluginAnswer({
+  required String system,
+  required String prompt,
+  required String? cwd,
+  required Future<void>? cancel,
+  required bool hasAttachments,
+}) async {
+  if (hasAttachments) return null;
+  final manager = KernelPluginManager.current;
+  if (manager == null) return null;
+  final isRemote = cwd != null && RemoteLocation.isRemote(cwd);
+  for (final plugin in manager.enabledPlugins) {
+    if (!plugin.manifest.capabilities.contains(KernelCapability.auxiliary)) {
+      continue;
+    }
+    if (isRemote && !plugin.manifest.supportsRemote) continue;
+    final answer = await _tryPluginAuxiliaryPrompt(
+      plugin.id,
+      pluginDefaultModelId,
+      system: system,
+      prompt: prompt,
+      cwd: cwd,
+      cancel: cancel,
+      strict: false,
+      hasAttachments: false,
+    );
+    if (answer != null) return answer;
+  }
+  return null;
 }

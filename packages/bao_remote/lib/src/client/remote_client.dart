@@ -4,9 +4,6 @@ import 'dart:typed_data';
 
 import 'package:bao_agent/encoding.dart';
 
-import '../acp/agy_release.dart';
-import '../acp/agy_runtime.dart';
-import '../acp/swarm_model.dart';
 import '../claude/claude_history_page.dart';
 import '../claude/claude_release.dart';
 import '../claude/claude_sessions.dart';
@@ -149,6 +146,35 @@ class RemoteForward {
           .catchError((Object _) => null);
     }
   }
+}
+
+/// A running agent plugin process on the remote host, backed by a
+/// `ServerStreams` channel.
+class RemotePluginProcess {
+  RemotePluginProcess._({
+    required this.streamId,
+    required this.pid,
+    required this.stdout,
+    required this.stderr,
+    required this.exitCode,
+    required this._writeLine,
+    required this._close,
+  });
+
+  final int streamId;
+  final int pid;
+  final Stream<List<int>> stdout;
+  final Stream<List<int>> stderr;
+  final Future<int> exitCode;
+  final void Function(String line) _writeLine;
+  final Future<void> Function() _close;
+  Future<void>? _closing;
+
+  /// Writes [line] (ending with `\n`) to the remote plugin process's stdin.
+  void writeLine(String line) => _writeLine(line);
+
+  /// Stops the remote plugin process and releases its stream.
+  Future<void> close() => _closing ??= _close();
 }
 
 /// A connection from the app to a port of the remote host
@@ -915,8 +941,24 @@ class RemoteClient {
       _map(entry),
   ];
 
-  Future<void> claudeDelete(String id) =>
-      _call(RemoteProtocol.claudeDelete, {'id': id});
+  /// Deletes session [id] on the host and returns any linked plugin session
+  /// ids recorded in its markers (keyed by plugin id).
+  Future<Map<String, List<String>>> claudeDelete(String id) async {
+    final result = await _call<Object?>(RemoteProtocol.claudeDelete, {
+      'id': id,
+    });
+    if (result case {'linkedPlugins': final Map raw}) {
+      return {
+        for (final MapEntry(:key, :value) in raw.entries)
+          if (key is String && value is List)
+            key: [
+              for (final item in value)
+                if (item is String && item.isNotEmpty) item,
+            ],
+      };
+    }
+    return const {};
+  }
 
   /// Copies the session [id] into [into] (see [ClaudeSessions.fork]): the
   /// new session's file.
@@ -934,177 +976,181 @@ class RemoteClient {
 
   Future<String?> claudeUsageOffBy() => _call(RemoteProtocol.claudeUsageOffBy);
 
-  // --- Antigravity ACP -------------------------------------------------------
+  // --- Agent plugins ---------------------------------------------------------
 
-  /// The version of Antigravity installed on the remote host, or null if none.
-  Future<String?> agyVersion() => _call<String?>(RemoteProtocol.agyVersion);
+  /// Queries remote plugin runtime readiness, synced host runtime hash, and
+  /// synced plugin hashes.
+  Future<Map<String, Object?>> pluginStatus() async =>
+      _map(await peer.request(RemoteProtocol.pluginStatus));
 
-  /// The latest Antigravity version available for the remote host's platform.
-  Future<String> agyLatestVersion({Map<String, String>? environment}) =>
-      _call<String>(RemoteProtocol.agyLatestVersion, {
-        if (environment != null && environment.isNotEmpty)
-          'environment': environment,
-      });
-
-  /// The Antigravity models available to the remote host's signed-in account.
-  Future<List<AgyModel>> agyModels({Map<String, String>? environment}) async =>
-      [
-        for (final entry in await _call<List>(RemoteProtocol.agyModels, {
-          if (environment != null && environment.isNotEmpty)
-            'environment': environment,
-        }))
-          AgyModel.fromJson(_map(entry)),
-      ];
-
-  /// Has the remote server download and install the latest Antigravity build.
-  /// When [probeTimeout] is set, the remote server uses it as a fast
-  /// connection/header timeout so callers can quickly fall back to local
-  /// download + chunked upload on hosts that cannot reach Google directly.
-  Future<void> agyInstall({
-    Map<String, String>? environment,
-    Duration? probeTimeout,
+  /// Ensures a plugin execution runtime is available on the remote host.
+  ///
+  /// Uses a fast [directProbeMs] direct probe first; when the host cannot reach
+  /// the download directly, returns `{ready: false, needsUpload: true, target}`.
+  Future<Map<String, Object?>> pluginEnsureRuntime({
+    required String version,
+    int directProbeMs = 4000,
+    Map<String, String>? env,
     Future<void>? cancel,
-    void Function(int received, int total)? onProgress,
-  }) async {
-    final done = Completer<void>();
-    var cancelled = false;
-    StreamSubscription<Object?>? sub;
+  }) async => _map(
+    await peer.request(RemoteProtocol.pluginEnsureRuntime, {
+      'version': version,
+      'directProbeMs': directProbeMs,
+      if (env != null && env.isNotEmpty) 'env': env,
+    }, cancel),
+  );
 
-    if (cancel != null) {
-      unawaited(
-        cancel.then((_) async {
-          cancelled = true;
-          await sub?.cancel();
-          if (!done.isCompleted) {
-            done.completeError(
-              const AgyUnavailable('Installing Antigravity was cancelled'),
-            );
+  /// Begins a chunked upload of a `runtime`, `hostRuntime`, `plugin`, or
+  /// `asset` file, returning its `uploadId`.
+  Future<String> pluginUploadBegin({
+    required String kind,
+    required String fileName,
+    required int size,
+    String? id,
+    String? version,
+    String? destPath,
+    String? sha256,
+    String? sha512,
+    bool installDeps = false,
+    Future<void>? cancel,
+  }) async {
+    final result = _map(
+      await peer.request(RemoteProtocol.pluginUploadBegin, {
+        'kind': kind,
+        'fileName': fileName,
+        'size': size,
+        'id': ?id,
+        'version': ?version,
+        'destPath': ?destPath,
+        'sha256': ?sha256,
+        'sha512': ?sha512,
+        if (installDeps) 'installDeps': true,
+      }, cancel),
+    );
+    return result['uploadId'] as String;
+  }
+
+  /// Appends [data] bytes to an active upload [uploadId], returning total
+  /// received bytes so far.
+  Future<int> pluginUploadChunk(
+    String uploadId,
+    List<int> data, {
+    Future<void>? cancel,
+  }) async {
+    final result = _map(
+      await peer.request(RemoteProtocol.pluginUploadChunk, {
+        'uploadId': uploadId,
+        'data': encodeBytes(data),
+      }, cancel),
+    );
+    return result['received'] as int;
+  }
+
+  /// Commits (or aborts when [abort] is true) an active upload [uploadId],
+  /// returning `{path, hash?, version?}` on commit.
+  Future<Map<String, Object?>> pluginUploadCommit(
+    String uploadId, {
+    Map<String, String>? env,
+    bool abort = false,
+    Future<void>? cancel,
+  }) async => _map(
+    await peer.request(RemoteProtocol.pluginUploadCommit, {
+      'uploadId': uploadId,
+      if (env != null && env.isNotEmpty) 'env': env,
+      if (abort) 'abort': true,
+    }, cancel),
+  );
+
+  /// Starts a synced plugin on the remote host and returns a
+  /// [RemotePluginProcess] backed by the existing stream protocol.
+  Future<RemotePluginProcess> pluginStart({
+    required String pluginId,
+    required String entry,
+    required String runtimeHash,
+    Map<String, String>? env,
+    List<String>? extraArgs,
+  }) async {
+    final started = _map(
+      await peer.request(RemoteProtocol.pluginStart, {
+        'pluginId': pluginId,
+        'entry': entry,
+        'runtimeHash': runtimeHash,
+        if (env != null && env.isNotEmpty) 'env': env,
+        if (extraArgs != null && extraArgs.isNotEmpty) 'extraArgs': extraArgs,
+      }),
+    );
+    final streamId = started['streamId'] as int;
+    final pid = started['pid'] as int? ?? 0;
+    final stdout = StreamController<List<int>>();
+    final stderr = StreamController<List<int>>();
+    final exitCode = Completer<int>();
+    var closed = false;
+
+    void finish(int code) {
+      if (exitCode.isCompleted) return;
+      exitCode.complete(code);
+      if (!stdout.isClosed) unawaited(stdout.close());
+      if (!stderr.isClosed) unawaited(stderr.close());
+    }
+
+    final events = StreamController<Object?>();
+    final sub = events.stream.listen(
+      (item) {
+        if (item is! Map) return;
+        switch (item['type']) {
+          case 'stdout':
+            if (!stdout.isClosed) stdout.add(decodeBytes(item['data']));
+          case 'stderr':
+            if (!stderr.isClosed) stderr.add(decodeBytes(item['data']));
+          case 'exit':
+            finish(item['code'] as int? ?? 0);
+        }
+      },
+      onError: (Object _) => finish(RemoteProcess.lostExitCode),
+      onDone: () => finish(RemoteProcess.lostExitCode),
+    );
+    _streamOf(streamId).attach(events, () => _streams.remove(streamId));
+    if (peer.isClosed) {
+      finish(RemoteProcess.lostExitCode);
+    }
+
+    return RemotePluginProcess._(
+      streamId: streamId,
+      pid: pid,
+      stdout: stdout.stream,
+      stderr: stderr.stream,
+      exitCode: exitCode.future,
+      writeLine: (line) {
+        if (closed || exitCode.isCompleted) return;
+        pluginWrite(streamId, line);
+      },
+      close: () async {
+        closed = true;
+        if (!peer.isClosed) {
+          await pluginClose(streamId).catchError((Object _) {});
+          if (!peer.isClosed && _streams.containsKey(streamId)) {
+            peer.notify(RemoteProtocol.streamCancel, {'stream': streamId});
           }
-        }),
-      );
-    }
-
-    sub =
-        openStream(RemoteProtocol.agyInstall, {
-          if (environment != null && environment.isNotEmpty)
-            'environment': environment,
-          if (probeTimeout != null)
-            'probeTimeoutMs': probeTimeout.inMilliseconds,
-        }).listen(
-          (event) {
-            if (cancelled) return;
-            if (event case {
-              'received': final int received,
-              'total': final int total,
-            }) {
-              onProgress?.call(received, total);
-            }
-          },
-          onError: (Object error, StackTrace stack) {
-            if (!done.isCompleted) done.completeError(error, stack);
-          },
-          onDone: () {
-            if (!done.isCompleted) done.complete();
-          },
-          cancelOnError: true,
-        );
-
-    if (cancelled) {
-      await sub.cancel();
-    }
-    await done.future;
+        }
+        _streams.remove(streamId);
+        await sub.cancel();
+        if (!events.isClosed) unawaited(events.close());
+        finish(RemoteProcess.lostExitCode);
+      },
+    );
   }
 
-  /// Uploads a locally downloaded [file] for [build] to the remote server in
-  /// chunks, verifies SHA-512, installs it, and returns the installed version.
-  Future<String> agyUpload(
-    AgyBuild build,
-    File file, {
-    void Function(int sent, int size)? onProgress,
-    Future<void>? cancel,
-    int chunkSize = 1 << 20,
-  }) async {
-    var cancelled = false;
-    unawaited(cancel?.then((_) => cancelled = true));
-    final size = await file.length();
-    final input = await file.open();
-    try {
-      var offset = 0;
-      while (true) {
-        if (cancelled) {
-          throw const AgyUnavailable('Installing Antigravity was cancelled');
-        }
-        final data = await input.read(chunkSize);
-        if (cancelled) {
-          throw const AgyUnavailable('Installing Antigravity was cancelled');
-        }
-        final version = await _call<String?>(RemoteProtocol.agyUpload, {
-          'build': build.toJson(),
-          'offset': offset,
-          'size': size,
-          'data': encodeBytes(data),
-        });
-        offset += data.length;
-        onProgress?.call(offset, size);
-        if (version != null) return version;
-        if (data.isEmpty) {
-          throw const AgyUnavailable(
-            'Antigravity was not uploaded whole',
-            detail: 'The file ended before all expected bytes were uploaded.',
-          );
-        }
-      }
-    } finally {
-      await input.close();
-    }
-  }
-
-  /// Starts a headless Antigravity OAuth sign-in on the remote host and streams
-  /// `{type: 'line', text}`, `{type: 'url', url, callbackPort, needsCode}`,
-  /// and `{type: 'done'}` events.
-  Stream<Map<String, Object?>> agySignIn({Map<String, String>? environment}) =>
-      openStream(RemoteProtocol.agySignIn, {
-        if (environment != null && environment.isNotEmpty)
-          'environment': environment,
-      }).map(_map);
-
-  /// Submits an OAuth authorization [code] to the active remote sign-in flow.
-  Future<void> agySubmitAuthCode(String code) =>
-      _call<void>(RemoteProtocol.agyAuthCode, {'code': code});
-
-  /// Signs out of Antigravity on the remote host.
-  Future<void> agySignOut({Map<String, String>? environment}) =>
-      _call<void>(RemoteProtocol.agySignOut, {
-        if (environment != null && environment.isNotEmpty)
-          'environment': environment,
-      });
-
-  /// Deletes Antigravity's stored session data for [sessionId] on the remote
-  /// host.
-  Future<void> agyDeleteSession(String sessionId) =>
-      _call<void>(RemoteProtocol.agyDeleteSession, {'sessionId': sessionId});
-
-  /// Reads the current [SwarmSnapshot] for [swarmId] from the remote host's
-  /// Antigravity `brain/` directory, or null if none exists.
-  Future<SwarmSnapshot?> agySwarmSnapshot(String swarmId) async {
-    final result = await _call<Object?>(RemoteProtocol.agySwarmSnapshot, {
-      'swarmId': swarmId,
+  /// Writes [line] to the stdin of the remote plugin stream [streamId].
+  void pluginWrite(int streamId, String line) {
+    peer.notifyOrRequest(RemoteProtocol.pluginWrite, {
+      'streamId': streamId,
+      'line': line,
     });
-    return result is Map
-        ? SwarmSnapshot.fromJson(result.cast<String, Object?>())
-        : null;
   }
 
-  /// Reads a swarm worker's compact transcript steps for [conversationId] from
-  /// the remote host's Antigravity `brain/` directory.
-  Future<List<SwarmWorkerStep>> agySwarmTranscript(
-    String conversationId,
-  ) async => [
-    for (final entry in await _call<List>(RemoteProtocol.agySwarmTranscript, {
-      'conversationId': conversationId,
-    }))
-      SwarmWorkerStep.fromJson(_map(entry)),
-  ];
+  /// Stops and closes the remote plugin stream [streamId].
+  Future<void> pluginClose(int streamId) =>
+      _call<void>(RemoteProtocol.pluginClose, {'streamId': streamId});
 
   // --- Review ----------------------------------------------------------------
 

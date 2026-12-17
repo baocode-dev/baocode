@@ -1,0 +1,108 @@
+{
+  "name": "@baocode/kernel-cursor",
+  "version": "0.1.0",
+  "description": "BaoCode kernel plugin for Cursor Agent CLI (ACP)",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "icon.svg",
+    "icon-dark.svg",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@baocode/kernel-sdk": "^0.1.0",
+    "@baocode/kernel-acp": "^0.1.0"
+  },
+  "baocode": {
+    "type": "kernel",
+    "apiVersion": 1,
+    "id": "cursor",
+    "label": "Cursor Agent",
+    "description": {
+      "en": "Cursor CLI coding agent over ACP",
+      "zh": "基于 ACP 的 Cursor CLI 编程智能体",
+      "vi": "Tác nhân lập trình Cursor CLI qua ACP"
+    },
+    "icon": {
+      "svg": "./icon.svg",
+      "svgDark": "./icon-dark.svg"
+    },
+    "entry": "./src/index.ts",
+    "capabilities": [
+      "model",
+      "mode",
+      "commands",
+      "context",
+      "images",
+      "watchEdits",
+      "catalog"
+    ],
+    "platforms": [
+      "macos",
+      "windows",
+      "linux"
+    ],
+    "supportsRemote": true,
+    "cli": {
+      "binary": "agent",
+      "alternates": [
+        "cursor-agent"
+      ],
+      "installCommand": "curl https://cursor.com/install -fsS | bash",
+      "homepage": "https://cursor.com/cli",
+      "loginHint": {
+        "en": "Run `agent login` (or `cursor-agent login`), or set CURSOR_API_KEY.",
+        "zh": "运行 `agent login`（或 `cursor-agent login`），或设置 CURSOR_API_KEY。",
+        "vi": "Chạy `agent login` (hoặc `cursor-agent login`), hoặc đặt CURSOR_API_KEY."
+      }
+    },
+    "configSchema": {
+      "binaryPath": {
+        "type": "string",
+        "title": {
+          "en": "CLI path",
+          "zh": "CLI 路径",
+          "vi": "Đường dẫn CLI"
+        },
+        "description": {
+          "en": "Optional path to the agent or cursor-agent executable. Set this if another `agent` tool is on your PATH.",
+          "zh": "可选的 agent 或 cursor-agent 可执行文件路径。如果 PATH 中存在其他名为 `agent` 的工具，请在此指定。",
+          "vi": "Đường dẫn tùy chọn tới tệp thực thi agent hoặc cursor-agent. Hãy đặt mục này nếu PATH của bạn có công cụ `agent` khác."
+        },
+        "pathKind": "file"
+      },
+      "apiKey": {
+        "type": "string",
+        "title": {
+          "en": "Cursor API key",
+          "zh": "Cursor API 密钥",
+          "vi": "Khóa API Cursor"
+        },
+        "description": {
+          "en": "Optional API key passed via CURSOR_API_KEY. Leave blank to use `agent login`.",
+          "zh": "可选 API 密钥，通过 CURSOR_API_KEY 传入。留空则使用 `agent login` 登录。",
+          "vi": "Khóa API tùy chọn được truyền qua CURSOR_API_KEY. Để trống để dùng `agent login`."
+        },
+        "secret": true
+      },
+      "extraArgs": {
+        "type": "string",
+        "title": {
+          "en": "Extra arguments",
+          "zh": "额外参数",
+          "vi": "Tham số bổ sung"
+        },
+        "description": {
+          "en": "Additional CLI arguments appended after `agent acp`.",
+          "zh": "附加在 `agent acp` 之后的额外 CLI 参数。",
+          "vi": "Các tham số CLI bổ sung được thêm sau `agent acp`."
+        }
+      }
+    }
+  }
+}

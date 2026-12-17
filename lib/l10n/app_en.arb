@@ -4807,6 +4807,7 @@
   "generalSettingsShellCommandInstall": "Install",
   "generalSettingsShellCommandUninstall": "Uninstall",
   "menuMore": "More…",
+  "sidebarPlugins": "Plugins",
   "sidebarSearch": "Search",
   "sidebarCustomize": "Skills",
   "sidebarOpenProject": "Open Project",
@@ -5284,73 +5285,6 @@
       }
     }
   },
-  "agyCli": "Antigravity ACP",
-  "agyProtocolDescription": "BaoCode drives the Antigravity CLI on this machine over ACP, the Agent Client Protocol: not through the local proxy.",
-  "agyCliDescription": "Google's own Antigravity CLI, which BaoCode installs and keeps up to date. BaoCode talks to it only over its official ACP, entirely within Google's ACP policy: no risk of an account ban.",
-  "agyVersion": "Version {version}",
-  "@agyVersion": {"placeholders": {"version": {"type": "String"}}},
-  "agyNotInstalled": "Not installed",
-  "agyUpdateAvailable": "Version {version} is out",
-  "@agyUpdateAvailable": {"placeholders": {"version": {"type": "String"}}},
-  "agyInstall": "Install",
-  "agyUpdate": "Update",
-  "agyInstalling": "Installing… {percent}%",
-  "@agyInstalling": {"placeholders": {"percent": {"type": "int"}}},
-  "agyAccount": "Google Account",
-  "agyAccountDescription": "Signing in opens the browser. The sign-in is the terminal's agy's too: signing out signs it out as well.",
-  "agySignIn": "Sign In",
-  "agySignOut": "Sign Out",
-  "agySigningIn": "Waiting for the browser…",
-  "agyCheckingAccount": "Checking account…",
-  "agySignedIn": "Signed in: {count} models",
-  "@agySignedIn": {"placeholders": {"count": {"type": "int"}}},
-  "agySignedInAs": "Signed in as {account} · {count} models",
-  "@agySignedInAs": {
-    "placeholders": {
-      "account": {"type": "String"},
-      "count": {"type": "int"}
-    }
-  },
-  "agyNotSignedIn": "Not signed in",
-  "agyQuotaTitle": "Plan usage",
-  "agyQuotaHowWeCheck": "How do we check usage?",
-  "agyQuotaHowWeCheckDetail": "BaoCode runs the official unmodified Antigravity CLI command to fetch your quota. It executes the CLI's built-in local /usage command with zero model calls or token cost, never reads your keychain or extracts OAuth tokens, and never calls undocumented internal APIs. Results are cached locally and refreshed only on demand when you click Refresh or open the context panel—no background polling.",
-  "agyQuotaNotChecked": "Quota has not been checked yet. Click Refresh to fetch.",
-  "agyQuotaChecking": "Checking quota…",
-  "agyRemoteInstallTitle": "Install Antigravity CLI on {host}",
-  "@agyRemoteInstallTitle": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteInstallHint": "Antigravity CLI was not found on {host} (~103 MB). It tries a direct download on the host first, and falls back to downloading here (cached per platform) and uploading if unreachable.",
-  "@agyRemoteInstallHint": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteInstallingTitle": "Installing Antigravity CLI on {host}",
-  "@agyRemoteInstallingTitle": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteInstallProbing": "Checking direct connection from {host}…",
-  "@agyRemoteInstallProbing": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteInstallDirect": "Downloading directly on {host}…",
-  "@agyRemoteInstallDirect": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteInstallDirectProgress": "Downloading directly on {host}… {percent}%",
-  "@agyRemoteInstallDirectProgress": {"placeholders": {"host": {"type": "String"}, "percent": {"type": "int"}}},
-  "agyRemoteInstallLocal": "{host} could not reach Google directly. Downloading on this machine…",
-  "@agyRemoteInstallLocal": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteInstallLocalProgress": "{host} could not reach Google directly. Downloading on this machine… {percent}%",
-  "@agyRemoteInstallLocalProgress": {"placeholders": {"host": {"type": "String"}, "percent": {"type": "int"}}},
-  "agyRemoteInstallUploading": "Transferring Antigravity CLI to {host}… {percent}%",
-  "@agyRemoteInstallUploading": {"placeholders": {"host": {"type": "String"}, "percent": {"type": "int"}}},
-  "agyRemoteSignInTitle": "Sign in to Antigravity on {host}",
-  "@agyRemoteSignInTitle": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteSignInPrompt": "Antigravity CLI on {host} is not signed in yet. Open Google sign-in in your browser to continue.",
-  "@agyRemoteSignInPrompt": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteSignInPreparing": "Preparing Google sign-in link…",
-  "agyRemoteSignInWaitingBrowser": "Google sign-in has been opened in your browser. Waiting for authorization to finish…",
-  "agyRemoteSignInPasteHint": "Google sign-in has been opened in your browser. Complete authorization, then paste the authorization code or full callback URL below.",
-  "agyRemoteSignInStart": "Sign In in Browser",
-  "agyRemoteOpenLink": "Open Link",
-  "agyRemoteCopyLink": "Copy Link",
-  "agyRemoteLinkCopied": "Copied",
-  "agyRemoteCodePlaceholder": "Paste authorization code or callback URL",
-  "agyRemoteCodeSubmit": "Finish Sign In",
-  "agyRemoteErrorTitle": "Antigravity on {host} is unavailable",
-  "@agyRemoteErrorTitle": {"placeholders": {"host": {"type": "String"}}},
-  "agyRemoteRetry": "Retry",
   "modelsTest": "Test Connection",
   "modelsTesting": "Connecting…",
   "modelsTestOk": "Connected: the upstream lists {count} models.",
@@ -6290,66 +6224,6 @@
   "remoteUploadingClaude": "Sending Claude Code to {host}… {percent}%",
   "@remoteUploadingClaude": {
     "description": "The host cannot download Claude Code itself: this machine downloaded it and sends it over the SSH connection.",
-    "placeholders": {
-      "host": {
-        "type": "String"
-      },
-      "percent": {
-        "type": "int"
-      }
-    }
-  },
-  "remoteStatusInstallingAgy": "{kind}: {host} (installing Antigravity CLI {percent}%)",
-  "@remoteStatusInstallingAgy": {
-    "placeholders": {
-      "kind": {
-        "type": "String",
-        "description": "How the host is reached: SSH, or WSL for a WSL distribution."
-      },
-      "host": {
-        "type": "String"
-      },
-      "percent": {
-        "type": "int"
-      }
-    }
-  },
-  "remoteStatusInstallingAgyUnsized": "{kind}: {host} (installing Antigravity CLI...)",
-  "@remoteStatusInstallingAgyUnsized": {
-    "description": "The status bar while Antigravity CLI is installed on a host, its size not known yet (no percentage).",
-    "placeholders": {
-      "kind": {
-        "type": "String",
-        "description": "How the host is reached: SSH, or WSL for a WSL distribution."
-      },
-      "host": {
-        "type": "String"
-      }
-    }
-  },
-  "remoteInstallingAgy": "Installing Antigravity CLI on {host}…",
-  "@remoteInstallingAgy": {
-    "description": "Shown while Antigravity CLI is installed on a remote host, size not known yet.",
-    "placeholders": {
-      "host": {
-        "type": "String"
-      }
-    }
-  },
-  "remoteInstallingAgyProgress": "Installing Antigravity CLI on {host}… {percent}%",
-  "@remoteInstallingAgyProgress": {
-    "placeholders": {
-      "host": {
-        "type": "String"
-      },
-      "percent": {
-        "type": "int"
-      }
-    }
-  },
-  "remoteUploadingAgy": "Sending Antigravity CLI to {host}… {percent}%",
-  "@remoteUploadingAgy": {
-    "description": "The host cannot download Antigravity CLI itself: this machine downloaded it and sends it over the SSH connection.",
     "placeholders": {
       "host": {
         "type": "String"
@@ -8154,7 +8028,7 @@
   "aboutCopy": "Copy",
   "stashSettingsIssueSync": "Issues as stashes",
   "stashSettingsIssueSyncDescription": "A project that is a Git repository on GitHub, GitLab or Gitee (signed in under Accounts): its open issues are stashes, each once, kept in step both ways. A stash deleted, or unlinked from its issue, does not come back.",
-    "stashIssueSyncMine": "Only those assigned to or opened by me",
+  "stashIssueSyncMine": "Only those assigned to or opened by me",
   "stashIssueSyncOff": "Off: imported or published ones only",
   "stashIssueLocal": "Local only",
   "stashIssueAllow": "Allow publishing as an issue",
@@ -9732,5 +9606,240 @@
   "remoteConfigManagedHint": "Connection address and credentials are managed in ~/.ssh/config.",
   "remoteWslHint": "Connects directly to this local WSL distribution without SSH credentials.",
   "remoteOpenSshConfig": "Open ~/.ssh/config",
-  "remoteDialogShortcutHint": "↑↓ Switch · ↵ Connect"
+  "remoteDialogShortcutHint": "↑↓ Switch · ↵ Connect",
+  "modelPickerBuiltin": "Built-in",
+  "modelPickerManagePlugins": "Manage Plugins…",
+  "modelPickerDefaultModel": "Default",
+  "modelPickerLoadingModels": "Loading models…",
+  "modelPickerConfigurePlugin": "Configure plugin…",
+  "pluginsInstallButton": "Install plugin",
+  "pluginsUnsupported": "Plugins are only available on the desktop app.",
+  "pluginsSectionInstalled": "Installed",
+  "pluginsSectionExtensions": "Claude Code Extensions",
+  "pluginsSectionAvailable": "Available",
+  "pluginsEmptyInstalled": "No plugins installed yet.",
+  "pluginsEmptyDetailTitle": "Select a plugin",
+  "pluginsEmptyDetailHint": "Pick a plugin from the list to inspect or configure it, or install one from GitHub, npm, or a local folder.",
+  "pluginsCatalogLoading": "Loading available plugins…",
+  "pluginsCatalogEmpty": "No plugins available right now.",
+  "pluginsNoMatches": "No plugins match your search.",
+  "pluginsSourceOfficial": "Official",
+  "pluginsSourceGitHub": "GitHub",
+  "pluginsSourceNpm": "npm",
+  "pluginsSourceLocalLink": "Local link",
+  "pluginsSourceLocal": "Local",
+  "pluginsCliReady": "Ready",
+  "pluginsCliNotFound": "CLI not found",
+  "pluginsCliSectionHeading": "CLI Status & Setup",
+  "pluginsCliInstallLabel": "Install command",
+  "pluginsCliExecutable": "Executable: {path}",
+  "@pluginsCliExecutable": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsCliOpenHomepage": "Open homepage",
+  "pluginsCliLoginHintLabel": "Sign in",
+  "pluginsHealthReady": "Healthy",
+  "pluginsHealthStarting": "Starting",
+  "pluginsHealthIdle": "Idle",
+  "pluginsHealthFailed": "Error",
+  "pluginsToggleSemantic": "Enable {name}",
+  "@pluginsToggleSemantic": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsConfigHeading": "Configuration",
+  "pluginsConfigSaved": "Saved",
+  "pluginsConfigInvalidNumber": "{field} must be a valid number.",
+  "@pluginsConfigInvalidNumber": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsConfigSelectPlaceholder": "Select…",
+  "pluginsSecretSavedPlaceholder": "Saved — leave blank to keep",
+  "pluginsSecretClearedHint": "Will be removed on save",
+  "pluginsSecretClear": "Clear",
+  "pluginsActionCheckStatus": "Check status",
+  "pluginsActionCheckingStatus": "Checking status…",
+  "pluginsActionReload": "Reload",
+  "pluginsActionReloading": "Reloading…",
+  "pluginsActionUpdate": "Update",
+  "pluginsActionUpdating": "Updating…",
+  "pluginsActionLogs": "Logs",
+  "pluginsActionUninstall": "Uninstall",
+  "pluginsActionUninstalling": "Uninstalling…",
+  "pluginsCopied": "Copied",
+  "pluginsProtocolAcp": "ACP",
+  "pluginsProtocolNative": "Native",
+  "pluginsCapabilitiesHeading": "Capabilities",
+  "pluginsInstall": "Install",
+  "pluginsInstalling": "Installing…",
+  "pluginsStageRuntime": "Preparing runtime…",
+  "pluginsStageFetching": "Downloading plugin…",
+  "pluginsStageExtracting": "Extracting files…",
+  "pluginsStageDependencies": "Installing dependencies…",
+  "pluginsStageInstalling": "Finalizing installation…",
+  "pluginsStageDone": "Done",
+  "pluginsRuntimeError": "Plugin runtime could not be prepared.",
+  "pluginsErrorGeneric": "Something went wrong. Please try again.",
+  "pluginsInstallDialogTitle": "Install Plugin",
+  "pluginsInstallSourceLabel": "Plugin source",
+  "pluginsInstallSourcePlaceholder": "github:owner/repo, npm:pkg, or /path/to/plugin",
+  "pluginsInstallSourceHint": "Supports GitHub URLs (including /tree/<ref>/<subdir>), github:owner/repo[/subdir][#ref], npm:package, and local folders.",
+  "pluginsInstallBrowseFolder": "Choose folder…",
+  "pluginsConfigBrowseFile": "Choose file…",
+  "pluginsInstallSourceSummary": "Source: {source}",
+  "@pluginsInstallSourceSummary": {
+    "placeholders": {
+      "source": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsInstallLinkLocal": "Link local folder (for development)",
+  "pluginsInstallUntrustedWarning": "This plugin will run on your computer with your current user permissions. Automatic install scripts are disabled. Only install plugins from sources you trust.",
+  "pluginsInstallTrustCheckbox": "I trust this source",
+  "pluginsInstallTrustAndInstall": "Trust & Install",
+  "pluginsLogsTitle": "{name} Logs",
+  "@pluginsLogsTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsLogsEmpty": "No logs have been recorded for this plugin yet.",
+  "pluginsUninstallTitle": "Uninstall {name}?",
+  "@pluginsUninstallTitle": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsUninstallBody": "Removes {name} and stops its running process if active.",
+  "@pluginsUninstallBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsUninstallLinkedBody": "Unlinks {name} and stops its running process if active. Your source folder on disk will not be deleted.",
+  "@pluginsUninstallLinkedBody": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsUninstallDeleteData": "Also remove plugin data and saved settings",
+  "pluginsClose": "Close Plugins",
+  "pluginsCreateWithChat": "Build with Chat",
+  "pluginsCreatePrompt": "Help me build and connect a new BaoCode plugin for ",
+  "pluginsSearchPlaceholder": "Search plugins…",
+  "pluginsRemoteOnlyNote": "Showing Claude Code extensions on this remote host. Agent plugins are managed on this computer.",
+  "pluginsEmptyWelcomeTitle": "Extend BaoCode with plugins",
+  "pluginsEmptyWelcomeBody": "Pick a plugin from the list to inspect or install it, add one from GitHub, npm, or a local folder, or build your own in chat.",
+  "pluginsSignIn": "Sign in",
+  "pluginsPromptConfirm": "Confirm",
+  "pluginsPromptShowSecret": "Show",
+  "pluginsPromptHideSecret": "Hide",
+  "pluginsStatusHeading": "Status",
+  "pluginsStatusLoading": "Loading status…",
+  "pluginsStatusEmpty": "No status reported yet.",
+  "pluginsStatusUpdatedAt": "Updated {time}",
+  "@pluginsStatusUpdatedAt": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsQuotaEmpty": "No usage data yet.",
+  "pluginsQuotaRemaining": "{percent}% left",
+  "@pluginsQuotaRemaining": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsQuotaResets": "Resets {time}",
+  "@pluginsQuotaResets": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsActionsHeading": "Actions",
+  "pluginsActionRunning": "Running…",
+  "pluginsActionConfirmTitle": "Confirm {action}",
+  "@pluginsActionConfirmTitle": {
+    "placeholders": {
+      "action": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsActionCancelled": "Action cancelled.",
+  "pluginsActionFailed": "Action failed.",
+  "pluginsBundledHeading": "Included",
+  "pluginsBundledSkills": "Skills",
+  "pluginsBundledMcpServers": "{count, plural, =1{1 MCP server} other{{count} MCP servers}}",
+  "@pluginsBundledMcpServers": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsConfigOtherGroup": "General",
+  "pluginsRemoteSupported": "Remote",
+  "pluginsCapSwarm": "Multi-agent swarm",
+  "pluginsCapSubagents": "Subagents",
+  "pluginsCapQuota": "Quota",
+  "pluginsCapAuxiliary": "Auxiliary prompts",
+  "pluginsCapRemote": "Remote hosts",
+  "pluginsCapAuth": "Authentication",
+  "pluginsCapActions": "Actions",
+  "pluginsCapStatusPanel": "Status panel",
+  "pluginsCapSkills": "Included skills",
+  "pluginsCapMcpServers": "Included MCP servers",
+  "pluginsCapClaudeStream": "Stream passthrough",
+  "pluginsCapModel": "Models",
+  "pluginsCapMode": "Modes",
+  "pluginsCapPermission": "Permissions",
+  "pluginsCapEffort": "Reasoning effort",
+  "pluginsCapContextSize": "Context size",
+  "pluginsCapFast": "Fast mode",
+  "pluginsCapCommands": "Slash commands",
+  "pluginsCapSuggestFiles": "File mentions",
+  "pluginsCapContext": "Context usage",
+  "pluginsCapUsage": "Usage",
+  "pluginsCapUsageLimit": "Usage limits",
+  "pluginsCapBackgroundTasks": "Background tasks",
+  "pluginsCapQueue": "Message queue",
+  "pluginsCapRevertChanges": "Revert changes",
+  "pluginsCapWatchEdits": "File edits",
+  "pluginsCapRewind": "Rewind",
+  "pluginsCapFork": "Fork session",
+  "pluginsCapRename": "Rename session",
+  "pluginsCapImages": "Images",
+  "pluginsCapLoadHistory": "Session history",
+  "pluginsCapMcp": "MCP servers",
+  "pluginsCapConfirmModelSwitch": "Model switch prompt",
+  "pluginsCapModelFallback": "Model fallback",
+  "pluginsCapStartPlans": "Plan mode",
+  "pluginsCapCatalog": "Sessions"
 }

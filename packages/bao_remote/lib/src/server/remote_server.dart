@@ -4,8 +4,6 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
-import '../acp/agy_release.dart';
-import '../acp/agy_transport_core.dart';
 import '../claude/claude_environment.dart';
 import '../claude/claude_sessions.dart';
 import '../claude/claude_settings_file.dart';
@@ -21,10 +19,10 @@ import '../protocol.dart';
 import '../rpc/resumable_channel.dart';
 import '../rpc/rpc_peer.dart';
 import '../search/local_search.dart';
-import 'server_agy.dart';
 import 'server_lsp.dart';
 import 'server_claude.dart';
 import 'server_cli.dart';
+import 'server_plugins.dart';
 import 'server_pty.dart';
 import 'server_review.dart';
 import 'server_skills.dart';
@@ -48,12 +46,10 @@ class RemoteServer {
   RemoteServer(
     this.peer, {
     required this.dataDir,
-    String? agyRoot,
     this.version = '',
     String? cliExecutable,
     void Function(String message)? log,
-  }) : agyRoot = agyRoot ?? p.join(dataDir, 'antigravity'),
-       _log = log ?? ((_) {}) {
+  }) : _log = log ?? ((_) {}) {
     _streams = ServerStreams(peer);
     _cli = ServerCli(
       peer,
@@ -79,10 +75,10 @@ class RemoteServer {
       managed: ManagedClaude(p.join(dataDir, 'claude')),
       platform: ClaudeRelease.platformOf(currentPlatform()),
     );
-    _agy = ServerAgy(
+    _plugins = ServerPlugins(
       peer,
       _streams,
-      managed: ManagedAgy(this.agyRoot),
+      dataDir: dataDir,
       platform: currentPlatform(),
     );
     _register();
@@ -94,9 +90,6 @@ class RemoteServer {
   /// Where the server keeps its state: `~/.baocode-server/data`.
   final String dataDir;
 
-  /// Where `ManagedAgy` keeps its binaries and `--gemini-dir` home.
-  final String agyRoot;
-
   /// The build of the server, said in [RemoteHello.version].
   final String version;
   final void Function(String message) _log;
@@ -106,7 +99,7 @@ class RemoteServer {
   late final ServerTcp _tcp;
   late final ServerLsp _lsp;
   late final ServerClaude _claude;
-  late final ServerAgy _agy;
+  late final ServerPlugins _plugins;
   late final ServerSkills _skills = ServerSkills();
   final Map<String, LocalFiles> _files = {};
   final Map<int, _ServerProcess> _processes = {};
@@ -415,19 +408,6 @@ class RemoteServer {
           ),
         );
       }
-      if (args['core'] == 'agy') {
-        return _track(
-          await _agy.startAgy(
-            cwd: cwd,
-            arguments: (args['arguments'] as List).cast<String>(),
-            settings: (args['settings'] as Map?)?.cast<String, Object?>(),
-            cleared: (args['cleared'] as List? ?? const []).cast<String>(),
-            environment:
-                (args['environment'] as Map?)?.cast<String, String>() ??
-                const {},
-          ),
-        );
-      }
       final cli = await _claude.locate();
       if (!Directory(cwd).existsSync()) {
         throw IdeFileNotFoundException(cwd);
@@ -499,20 +479,20 @@ class RemoteServer {
         _sessions.goal(paramsOf(params)['id'] as String);
     handlers[RemoteProtocol.claudeDelete] = (params, _) async {
       final id = paramsOf(params)['id'] as String;
-      if (RegExp(r'^[0-9a-zA-Z][0-9a-zA-Z_-]*$').hasMatch(id)) {
-        try {
-          final configDir = await ClaudeEnvironment.configDir();
-          await AgyTransportCore.forget(
-            id,
-            configDir,
-            runtime: _agy.defaultRuntime,
-          );
-        } on Object {
-          // The conversation goes all the same.
+      var linked = const <String, List<String>>{};
+      try {
+        final found = await _sessions.linkedPluginSessions(id);
+        if (found.isNotEmpty) {
+          linked = {
+            for (final MapEntry(:key, :value) in found.entries)
+              key: value.toList(),
+          };
         }
+      } on Object {
+        // The conversation goes all the same; `_sessions.delete` still checks id.
       }
       await _sessions.delete(id);
-      return null;
+      return linked.isEmpty ? null : {'linkedPlugins': linked};
     };
     handlers[RemoteProtocol.claudeFork] = (params, _) {
       final args = paramsOf(params);
@@ -597,7 +577,7 @@ class RemoteServer {
       _streams.closeAll(),
       _tcp.closeAll(),
       _lsp.cancelAll(),
-      _agy.stopAll(),
+      _plugins.dispose(),
       _cli.close(),
       _skills.dispose(),
     ]);

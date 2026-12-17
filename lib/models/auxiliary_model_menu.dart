@@ -3,6 +3,14 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 
 import '../ide/ide_menu.dart';
+import '../kernel/agent_kernel.dart' show KernelCapability;
+import '../kernel/plugins/kernel_plugin_manager.dart'
+    show
+        InstalledPluginRecord,
+        KernelPluginManager,
+        parsePluginModelRef,
+        pluginDefaultModelId,
+        pluginModelRef;
 import '../l10n/l10n.dart';
 import 'model_provider.dart';
 import 'model_providers.dart';
@@ -34,21 +42,73 @@ List<IdeMenuEntry> auxiliaryModelEntries(
       onSelected: () => onPick(builtinProviderId),
     ),
   for (final provider in providers.enabled)
-    // The Antigravity CLI is no API to ask.
-    if (provider.protocol != ProviderProtocol.agy)
-      IdeMenuAction(
-        provider.name,
-        checked: parseModelRef(current)?.provider == provider.id,
-        submenu: [
-          for (final model in provider.enabledModels)
-            IdeMenuAction(
-              provider.labelOf(model),
-              checked: current == modelRef(provider.id, model.id),
-              onSelected: () => onPick(modelRef(provider.id, model.id)),
-            ),
-        ],
-      ),
+    IdeMenuAction(
+      provider.name,
+      checked: parseModelRef(current)?.provider == provider.id,
+      submenu: [
+        for (final model in provider.enabledModels)
+          IdeMenuAction(
+            provider.labelOf(model),
+            checked: current == modelRef(provider.id, model.id),
+            onSelected: () => onPick(modelRef(provider.id, model.id)),
+          ),
+      ],
+    ),
+  if (KernelPluginManager.current case final plugins?)
+    for (final plugin in plugins.enabledPlugins)
+      if (plugin.manifest.capabilities.contains(KernelCapability.auxiliary))
+        _pluginAuxiliaryEntry(
+          plugins,
+          plugin,
+          current: current,
+          onPick: onPick,
+        ),
 ];
+
+IdeMenuAction _pluginAuxiliaryEntry(
+  KernelPluginManager plugins,
+  InstalledPluginRecord plugin, {
+  required String? current,
+  required ValueChanged<String?> onPick,
+}) {
+  final cached = plugins.cachedModelsOf(plugin.id);
+  final selected = parsePluginModelRef(current)?.pluginId == plugin.id;
+  if (cached.isEmpty) {
+    final ref = pluginModelRef(plugin.id);
+    return IdeMenuAction(
+      plugin.manifest.label,
+      checked: current == ref,
+      onSelected: () => onPick(ref),
+    );
+  }
+  return IdeMenuAction(
+    plugin.manifest.label,
+    checked: selected,
+    submenu: [
+      for (final model in cached)
+        IdeMenuAction(
+          model.label,
+          checked: current == pluginModelRef(plugin.id, model.id),
+          onSelected: () => onPick(pluginModelRef(plugin.id, model.id)),
+        ),
+    ],
+  );
+}
+
+String? _pluginModelName(String ref) {
+  final parsed = parsePluginModelRef(ref);
+  if (parsed == null) return null;
+  final plugins = KernelPluginManager.current;
+  final plugin = plugins?.findByKernelId(parsed.pluginId);
+  final pluginLabel = plugin?.manifest.label ?? parsed.pluginId;
+  if (parsed.modelId == pluginDefaultModelId) return pluginLabel;
+  final modelLabel = plugins
+      ?.cachedModelsOf(plugin?.id ?? parsed.pluginId)
+      .where((m) => m.id == parsed.modelId)
+      .map((m) => m.label)
+      .firstOrNull;
+  return '$pluginLabel · ${modelLabel ?? parsed.modelId}';
+}
 
 /// [ModelProviders.actionsModel] by name, as its menu shows it; null while
 /// none is picked.
@@ -63,7 +123,7 @@ String? actionsModelName(AppLocalizations l10n, ModelProviders providers) {
     _ => switch (providers.resolve(value)) {
       (final provider, final model) =>
         '${provider.name} · ${provider.labelOf(model)}',
-      null => value,
+      null => _pluginModelName(value) ?? value,
     },
   };
 }

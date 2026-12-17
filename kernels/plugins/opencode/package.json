@@ -1,0 +1,91 @@
+{
+  "name": "@baocode/kernel-opencode",
+  "version": "0.1.0",
+  "description": "BaoCode kernel plugin for OpenCode (ACP)",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "icon.svg",
+    "icon-dark.svg",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@baocode/kernel-sdk": "^0.1.0",
+    "@baocode/kernel-acp": "^0.1.0"
+  },
+  "baocode": {
+    "type": "kernel",
+    "apiVersion": 1,
+    "id": "opencode",
+    "label": "OpenCode",
+    "description": {
+      "en": "OpenCode open-source coding agent over ACP",
+      "zh": "基于 ACP 的 OpenCode 开源编程智能体",
+      "vi": "Tác nhân lập trình mã nguồn mở OpenCode qua ACP"
+    },
+    "icon": {
+      "svg": "./icon.svg",
+      "svgDark": "./icon-dark.svg"
+    },
+    "entry": "./src/index.ts",
+    "capabilities": [
+      "model",
+      "mode",
+      "commands",
+      "context",
+      "images",
+      "watchEdits",
+      "catalog"
+    ],
+    "platforms": [
+      "macos",
+      "windows",
+      "linux"
+    ],
+    "supportsRemote": true,
+    "cli": {
+      "binary": "opencode",
+      "installCommand": "curl -fsSL https://opencode.ai/install | bash",
+      "homepage": "https://opencode.ai",
+      "loginHint": {
+        "en": "Run `opencode` in a terminal to connect an LLM provider.",
+        "zh": "在终端中运行 `opencode` 以连接模型提供商。",
+        "vi": "Chạy `opencode` trong terminal để kết nối nhà cung cấp LLM."
+      }
+    },
+    "configSchema": {
+      "binaryPath": {
+        "type": "string",
+        "title": {
+          "en": "CLI path",
+          "zh": "CLI 路径",
+          "vi": "Đường dẫn CLI"
+        },
+        "description": {
+          "en": "Optional path to the opencode executable. Defaults to searching PATH.",
+          "zh": "可选的 opencode 可执行文件路径。默认在 PATH 中查找。",
+          "vi": "Đường dẫn tùy chọn tới tệp thực thi opencode. Mặc định tìm trong PATH."
+        },
+        "pathKind": "file"
+      },
+      "extraArgs": {
+        "type": "string",
+        "title": {
+          "en": "Extra arguments",
+          "zh": "额外参数",
+          "vi": "Tham số bổ sung"
+        },
+        "description": {
+          "en": "Additional CLI arguments appended after `opencode acp`.",
+          "zh": "附加在 `opencode acp` 之后的额外 CLI 参数。",
+          "vi": "Các tham số CLI bổ sung được thêm sau `opencode acp`."
+        }
+      }
+    }
+  }
+}

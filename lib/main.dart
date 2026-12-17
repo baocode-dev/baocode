@@ -73,6 +73,7 @@ import 'kernel/claude_code/turn_stats_stub.dart'
     show turnStatsIn;
 import 'kernel/commit_attribution.dart';
 import 'kernel/extension_switches.dart';
+import 'kernel/plugins/kernel_plugin_manager.dart';
 import 'kernel/prompt_suggestions.dart';
 import 'workspace/session_tools.dart';
 import 'chat/auto_keep_changes_setting.dart';
@@ -91,6 +92,7 @@ import 'models/model_icons.dart';
 import 'models/model_providers.dart';
 import 'models/model_runtime.dart';
 import 'models/model_welcome.dart';
+import 'models/secret_store.dart';
 import 'network/network_proxy.dart';
 import 'notifications/attention_host.dart';
 import 'notifications/attention_settings.dart';
@@ -107,6 +109,7 @@ import 'platform/shell_command.dart';
 import 'remote/project_host.dart';
 import 'remote/remote_claude.dart';
 import 'remote/remote_location.dart';
+import 'remote/remote_plugin_host.dart' show RemotePluginHost;
 import 'remote/remote_skills.dart';
 import 'remote/ssh_host.dart';
 import 'search/claude_conversation_search.dart';
@@ -192,6 +195,7 @@ Future<void> main(List<String> arguments) async {
   unawaited(reapClaudeProcesses());
   unawaited(reapLspProcesses());
   unawaited(reapPtyProcesses());
+  unawaited(reapKernelPluginProcesses());
   AppBinding.ensureInitialized();
   MemoryBudget.apply();
   if (!kIsWeb) {
@@ -237,6 +241,29 @@ Future<void> main(List<String> arguments) async {
   // The agents to go on once the usage limit resets, kept beside
   // state.json: one due while the app was closed goes on as it opens.
   if (!kIsWeb) {
+    final pluginManager = KernelPluginManager.current =
+        createKernelPluginManager(
+          settings: files?.settings,
+          secrets: SecretStore.instance,
+          bun: BunRuntime.instance,
+          readLocale: () =>
+              (locale.locale ?? AppLocale.systemLocale()).toLanguageTag(),
+        )..remoteBridge = RemotePluginHost.instance;
+    unawaited(
+      pluginManager
+          .initialize()
+          .then((_) async {
+            final providers = ModelProviders.current;
+            final hasLegacy = providers.hasLegacyAgyProvider;
+            await providers.migrateLegacyAgy();
+            await pluginManager.ensureLegacyAntigravityMigrated(
+              hasLegacyProvider: hasLegacy,
+            );
+          })
+          .catchError((Object error, StackTrace stack) {
+            debugPrint('Kernel plugins failed to initialize: $error\n$stack');
+          }),
+    );
     ResumeAfterReset.current = ResumeAfterReset(
       store: PreferenceStore.file(
         p.join(DataDirectory.current.stateDir, ResumeAfterReset.fileName),
@@ -1019,6 +1046,11 @@ class _BaoCodeAppState extends State<BaoCodeApp>
         stopLspProcesses(),
         ?widget.themeExtensions?.dispose(),
         stopPtyProcesses(),
+        (KernelPluginManager.current?.disposeAll() ??
+                disposeAllPluginProcesses())
+            .catchError((Object error) {
+              debugPrint('Kernel plugins dispose failed: $error');
+            }),
         ?_settings.link?.stopAdvertising(),
       ]);
       await _workspace.finishPendingDeletes();
@@ -1125,6 +1157,13 @@ class _BaoCodeAppState extends State<BaoCodeApp>
     if (widget.windows == null) _windows.dispose();
     _lifecycle.dispose();
     _workspace.dispose();
+    if (KernelPluginManager.current case final plugins?) {
+      unawaited(
+        plugins.disposeAll().catchError((Object error) {
+          debugPrint('Kernel plugins dispose failed: $error');
+        }),
+      );
+    }
     if (widget.appLocale == null) _locale.dispose();
     super.dispose();
   }

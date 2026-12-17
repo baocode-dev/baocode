@@ -1,22 +1,21 @@
-import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
-import 'package:bao_remote/acp.dart' as acp;
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/composer/composer_embeds.dart';
 import 'package:baocode/chat/composer/composer_mock_data.dart';
-import 'package:baocode/kernel/antigravity/acp_to_claude.dart';
-import 'package:baocode/kernel/antigravity/agy_runtime_io.dart';
-import 'package:baocode/kernel/antigravity/agy_transport_io.dart';
+import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
-import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
+import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
+import 'package:baocode/kernel/mock/mock_kernels.dart';
+import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
+import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/swarm/swarm_model.dart';
-import 'package:baocode/swarm/swarm_watcher.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:path/path.dart' as p;
+
+import '../kernel/fake_antigravity_plugin_manager.dart';
 
 void main() {
   group('SwarmModel & parsers', () {
@@ -168,235 +167,6 @@ void main() {
       expect(roundTrip.plan?.threads.first.title, 'Parser core');
     });
 
-    test('maps Antigravity swarm ACP tools cleanly to Claude tools', () {
-      final addCall = AcpToolCall('c1')
-        ..merge({
-          'name': 'swarm',
-          'kind': 'other',
-          'rawInput': {
-            'action': 'add',
-            'name': 'parser',
-            'brief': 'Own parser.dart',
-            'workspace': 'share',
-          },
-        });
-      final mappedAdd = claudeToolUse(addCall);
-      expect(mappedAdd.name, 'Swarm');
-      expect(mappedAdd.input['action'], 'add');
-      expect(mappedAdd.input['name'], 'parser');
-
-      final postCall = AcpToolCall('c2')
-        ..merge({
-          'name': 'post_message',
-          'kind': 'other',
-          'rawInput': {'text': '@verifier check #3'},
-        });
-      final mappedPost = claudeToolUse(postCall);
-      expect(mappedPost.name, 'SendMessage');
-      expect(mappedPost.input['message'], '@verifier check #3');
-
-      final waitCall = AcpToolCall('c3')
-        ..merge({
-          'name': 'swarm_wait',
-          'kind': 'other',
-          'rawInput': {'since': 3, 'mentions_only': true},
-        });
-      final mappedWait = claudeToolUse(waitCall);
-      expect(mappedWait.name, 'SwarmBoard');
-      expect(mappedWait.input['action'], 'wait');
-      expect(mappedWait.input['since'], 3);
-    });
-
-    test('SwarmWatcher emits snapshot when swarm files appear on disk', () async {
-      final tmp = await Directory.systemTemp.createTemp('swarm-watch-test-');
-      addTearDown(() => tmp.delete(recursive: true));
-      final swarmId = '11111111-2222-3333-4444-555555555555';
-      final received = <SwarmSnapshot>[];
-      final watcher = SwarmWatcher(
-        brainDir: tmp.path,
-        swarmId: swarmId,
-        pollInterval: const Duration(milliseconds: 50),
-        onSnapshot: received.add,
-      )..start();
-      addTearDown(watcher.dispose);
-
-      final swarmDir = Directory(
-        p.join(tmp.path, swarmId, '.system_generated', 'swarm'),
-      );
-      await swarmDir.create(recursive: true);
-      await File(p.join(swarmDir.path, 'members.json')).writeAsString(
-        jsonEncode({
-          'title': 'Live Watch Swarm',
-          'members': {
-            'coordinator': {
-              'conversation_id': swarmId,
-              'role': 'coordinator',
-              'phase': 'RUNNING',
-              'wake_mode': 'working',
-              'killed': false,
-            },
-          },
-        }),
-      );
-      await File(p.join(swarmDir.path, 'board.jsonl')).writeAsString(
-        '${jsonEncode({'seq': 1, 'agent': 'coordinator', 'text': '@all starting', 'time': '2026-11-28 18:45:00'})}\n',
-      );
-      watcher.checkNow();
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-
-      expect(received, isNotEmpty);
-      expect(received.last.title, 'Live Watch Swarm');
-      expect(received.last.messages.length, 1);
-    });
-
-    test('SwarmWatcher incrementally parses appended transcripts, partial lines, truncation, and state overrides', () async {
-      final tmp = await Directory.systemTemp.createTemp('swarm-inc-test-');
-      addTearDown(() => tmp.delete(recursive: true));
-      const swarmId = 'swarm-inc-coord';
-      const workerConvId = 'swarm-inc-worker-1';
-
-      final swarmDir = Directory(
-        p.join(tmp.path, swarmId, '.system_generated', 'swarm'),
-      )..createSync(recursive: true);
-      final workerLogsDir = Directory(
-        p.join(tmp.path, workerConvId, '.system_generated', 'logs'),
-      )..createSync(recursive: true);
-
-      final membersFile = File(p.join(swarmDir.path, 'members.json'));
-      final boardFile = File(p.join(swarmDir.path, 'board.jsonl'));
-      final transcriptFile = File(
-        p.join(workerLogsDir.path, 'transcript.jsonl'),
-      );
-
-      membersFile.writeAsStringSync(
-        jsonEncode({
-          'title': 'Incremental Swarm',
-          'members': {
-            'coordinator': {
-              'conversation_id': swarmId,
-              'role': 'coordinator',
-              'phase': 'RUNNING',
-              'wake_mode': 'mentions',
-              'killed': false,
-            },
-            'worker-1': {
-              'conversation_id': workerConvId,
-              'role': 'worker',
-              'phase': 'RUNNING',
-              'wake_mode': 'working',
-              'killed': false,
-            },
-          },
-        }),
-      );
-      boardFile.writeAsStringSync(
-        '${jsonEncode({'seq': 1, 'agent': 'coordinator', 'text': '@worker-1 start', 'kind': 'brief'})}\n',
-      );
-
-      final step1 = jsonEncode({
-        'step_index': 1,
-        'type': 'PLANNER_RESPONSE',
-        'status': 'DONE',
-        'input_tokens': 100,
-        'output_tokens': 25,
-        'tool_calls': [
-          {
-            'name': 'read_file',
-            'args': {'Path': '"/repo/a.dart"'},
-          },
-        ],
-      });
-      final step2 = jsonEncode({
-        'step_index': 2,
-        'type': 'GENERIC',
-        'status': 'DONE',
-        'content': 'file body ok',
-      });
-      final step3 = jsonEncode({
-        'step_index': 3,
-        'type': 'PLANNER_RESPONSE',
-        'status': 'DONE',
-        'input_tokens': 200,
-        'output_tokens': 50,
-        'content': 'All done!',
-        'tool_calls': const <Object>[],
-      });
-
-      // Write step 1 + a half-written step 2 (no trailing newline yet).
-      transcriptFile.writeAsStringSync('$step1\n${step2.substring(0, 15)}');
-
-      final received = <SwarmSnapshot>[];
-      final watcher = SwarmWatcher(
-        brainDir: tmp.path,
-        swarmId: swarmId,
-        pollInterval: const Duration(hours: 1),
-        onSnapshot: received.add,
-      )..start();
-      addTearDown(watcher.dispose);
-
-      expect(received, hasLength(1));
-      var w1 = received.last.memberNamed('worker-1')!;
-      expect(w1.status, SwarmMemberStatus.working);
-      expect(w1.stepsCount, 1);
-      expect(w1.totalTokens, 125);
-      expect(w1.steps, hasLength(1));
-      expect(w1.steps.single.detail, isNull);
-
-      // Idle checkNow() with no disk changes must short-circuit with no emit.
-      watcher.checkNow();
-      expect(received, hasLength(1));
-
-      // Finish writing step 2 (still without trailing newline) -> visible immediately.
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-      transcriptFile.writeAsStringSync(
-        step2.substring(15),
-        mode: FileMode.append,
-      );
-      watcher.checkNow();
-      expect(received, hasLength(2));
-      w1 = received.last.memberNamed('worker-1')!;
-      expect(w1.steps, hasLength(1));
-      expect(w1.steps.single.detail, 'file body ok');
-
-      // Append newline + step 3 + a new board message.
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-      transcriptFile.writeAsStringSync('\n$step3\n', mode: FileMode.append);
-      boardFile.writeAsStringSync(
-        '${jsonEncode({'seq': 2, 'agent': 'worker-1', 'text': '@coordinator [done] finished'})}\n',
-        mode: FileMode.append,
-      );
-      watcher.checkNow();
-      expect(received, hasLength(3));
-      w1 = received.last.memberNamed('worker-1')!;
-      expect(w1.status, SwarmMemberStatus.waiting);
-      expect(w1.stepsCount, 2);
-      expect(w1.totalTokens, 375);
-      expect(w1.steps, hasLength(2));
-      expect(w1.steps.last.kind, 'reply');
-      expect(received.last.messages, hasLength(2));
-
-      // markStopped transitions immediately without disk change.
-      watcher.markStopped('worker-1', const Duration(seconds: 5));
-      watcher.checkNow();
-      expect(received, hasLength(4));
-      expect(
-        received.last.memberNamed('worker-1')!.status,
-        SwarmMemberStatus.stopped,
-      );
-
-      // Truncate/rewrite transcript smaller -> resets accumulator cleanly.
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-      transcriptFile.writeAsStringSync('$step1\n');
-      watcher.updateActiveSince(
-        DateTime.now().subtract(const Duration(minutes: 1)),
-      );
-      watcher.checkNow();
-      expect(received, hasLength(5));
-      w1 = received.last.memberNamed('worker-1')!;
-      expect(w1.stepsCount, 1);
-      expect(w1.totalTokens, 125);
-    });
-
     test('summarizeWorkerTranscript compacts long transcripts while keeping exact token totals and recent 120 steps', () {
       final lines = <String>[];
       for (var i = 1; i <= 260; i++) {
@@ -433,386 +203,6 @@ void main() {
       expect(summary.steps.first.index, 141);
       expect(summary.steps.last.index, 260);
       expect(summary.steps.last.detail, 'output 260');
-    });
-
-    test('SwarmWatcher.startAsync cold-loads off isolate and reuses cached disk state on reopen', () async {
-      final tmp = await Directory.systemTemp.createTemp('swarm-async-test-');
-      addTearDown(() => tmp.delete(recursive: true));
-      const swarmId = 'swarm-async-coord';
-      final swarmDir = Directory(
-        p.join(tmp.path, swarmId, '.system_generated', 'swarm'),
-      )..createSync(recursive: true);
-      File(p.join(swarmDir.path, 'members.json')).writeAsStringSync(
-        jsonEncode({
-          'title': 'Async Swarm',
-          'members': {
-            'coordinator': {
-              'conversation_id': swarmId,
-              'role': 'coordinator',
-              'phase': 'RUNNING',
-              'wake_mode': 'working',
-              'killed': false,
-            },
-          },
-        }),
-      );
-      File(p.join(swarmDir.path, 'board.jsonl')).writeAsStringSync(
-        '${jsonEncode({'seq': 1, 'agent': 'coordinator', 'text': '@all ready'})}\n',
-      );
-
-      final first = <SwarmSnapshot>[];
-      final ready = Completer<void>();
-      final watcher1 = SwarmWatcher(
-        brainDir: tmp.path,
-        swarmId: swarmId,
-        pollInterval: const Duration(hours: 1),
-        onSnapshot: (snap) {
-          first.add(snap);
-          if (!ready.isCompleted) ready.complete();
-        },
-      )..startAsync();
-      await ready.future.timeout(const Duration(seconds: 5));
-      expect(first, hasLength(1));
-      expect(first.single.title, 'Async Swarm');
-      expect(first.single.messages, hasLength(1));
-      watcher1.dispose();
-
-      // Reopening the same swarm hits the warm disk cache immediately.
-      final reopened = <SwarmSnapshot>[];
-      final watcher2 = SwarmWatcher(
-        brainDir: tmp.path,
-        swarmId: swarmId,
-        pollInterval: const Duration(hours: 1),
-        onSnapshot: reopened.add,
-      )..startAsync();
-      addTearDown(watcher2.dispose);
-      expect(reopened, hasLength(1));
-      expect(reopened.single.title, 'Async Swarm');
-      expect(reopened.single.messages, hasLength(1));
-    });
-
-    test('summarizeWorkerTranscript includes cache_read_tokens and SwarmWatcher emits incremental worker usage', () async {
-      final tmp = await Directory.systemTemp.createTemp('swarm-usage-');
-      addTearDown(() => tmp.delete(recursive: true));
-      addTearDown(acp.SwarmWatcher.clearDiskCache);
-
-      const swarmId = 'swarm-usage-coord';
-      const backendConv = 'swarm-usage-backend';
-      final swarmDir = Directory(
-        p.join(tmp.path, swarmId, '.system_generated', 'swarm'),
-      )..createSync(recursive: true);
-      final coordLogs = Directory(
-        p.join(tmp.path, swarmId, '.system_generated', 'logs'),
-      )..createSync(recursive: true);
-      final backendLogs = Directory(
-        p.join(tmp.path, backendConv, '.system_generated', 'logs'),
-      )..createSync(recursive: true);
-
-      File(p.join(swarmDir.path, 'members.json')).writeAsStringSync(
-        jsonEncode({
-          'title': 'Usage Swarm',
-          'members': {
-            'coordinator': {
-              'conversation_id': swarmId,
-              'role': 'coordinator',
-              'model': 'gemini-4-neon-high',
-              'phase': 'RUNNING',
-              'wake_mode': 'working',
-              'killed': false,
-            },
-            'backend': {
-              'conversation_id': backendConv,
-              'role': 'worker',
-              'model': 'gemini-4-carbon-medium',
-              'phase': 'RUNNING',
-              'wake_mode': 'working',
-              'killed': false,
-            },
-          },
-        }),
-      );
-      File(p.join(swarmDir.path, 'board.jsonl')).writeAsStringSync(
-        '${jsonEncode({'seq': 1, 'agent': 'coordinator', 'kind': 'brief', 'text': '@backend build backend'})}\n',
-      );
-      // Coordinator transcript must never be emitted via onWorkerUsage.
-      File(p.join(coordLogs.path, 'transcript.jsonl')).writeAsStringSync(
-        '${jsonEncode({'step_index': 1, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'created_at': '2026-12-04T08:00:00Z', 'model': 'gemini-4-neon-high', 'input_tokens': 5000, 'cache_read_tokens': 10000, 'output_tokens': 200, 'content': 'Dispatching.'})}\n',
-      );
-      final backendTranscript = File(
-        p.join(backendLogs.path, 'transcript.jsonl'),
-      );
-      backendTranscript.writeAsStringSync(
-        '${jsonEncode({'step_index': 1, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'created_at': '2026-12-04T08:00:05Z', 'model': 'gemini-4-carbon-medium', 'input_tokens': 2000, 'cache_read_tokens': 30000, 'output_tokens': 150, 'tool_calls': [{'name': 'read_file', 'args': {'Path': '/p/a.dart'}}]})}\n',
-      );
-
-      final summary = summarizeWorkerTranscript(
-        backendTranscript.readAsStringSync(),
-      );
-      expect(summary.totalTokens, 2000 + 30000 + 150);
-      expect(summary.steps.single.cacheReadTokens, 30000);
-
-      final emitted = <SwarmWorkerUsageEvent>[];
-      final snapshots = <SwarmSnapshot>[];
-      final watcher = SwarmWatcher(
-        brainDir: tmp.path,
-        swarmId: swarmId,
-        pollInterval: const Duration(hours: 1),
-        onSnapshot: snapshots.add,
-        onWorkerUsage: emitted.addAll,
-      )..start();
-      addTearDown(watcher.dispose);
-
-      expect(snapshots, hasLength(1));
-      expect(
-        snapshots.single.memberNamed('backend')!.totalTokens,
-        2000 + 30000 + 150,
-      );
-      expect(emitted, hasLength(1));
-      expect(emitted.single.memberName, 'backend');
-      expect(emitted.single.conversationId, backendConv);
-      expect(emitted.single.brief, '@backend build backend');
-      expect(emitted.single.usage.stepIndex, 1);
-      expect(emitted.single.usage.inputTokens, 2000);
-      expect(emitted.single.usage.cacheReadTokens, 30000);
-      expect(emitted.single.usage.outputTokens, 150);
-
-      // Re-polling without new lines or reopening watcher does not re-emit.
-      watcher.checkNow();
-      expect(emitted, hasLength(1));
-
-      // Appending a second step emits only the new step.
-      backendTranscript.writeAsStringSync(
-        '${jsonEncode({'step_index': 3, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'created_at': '2026-12-04T08:00:20Z', 'model': 'gemini-4-carbon-medium', 'input_tokens': 500, 'cache_read_tokens': 32150, 'output_tokens': 80, 'content': 'Done'})}\n',
-        mode: FileMode.append,
-      );
-      watcher.checkNow();
-      expect(emitted, hasLength(2));
-      expect(emitted.last.usage.stepIndex, 3);
-      expect(emitted.last.usage.cacheReadTokens, 32150);
-
-      // Reopening on warm cache does not re-emit already reported steps.
-      watcher.dispose();
-      final reopenedEmitted = <SwarmWorkerUsageEvent>[];
-      final watcher2 = SwarmWatcher(
-        brainDir: tmp.path,
-        swarmId: swarmId,
-        pollInterval: const Duration(hours: 1),
-        onSnapshot: (_) {},
-        onWorkerUsage: reopenedEmitted.addAll,
-      )..start();
-      addTearDown(watcher2.dispose);
-      expect(reopenedEmitted, isEmpty);
-
-      // Simulating a cold process restart (cleared cache) with recordUsageSince
-      // skips historical steps and emits only steps created at/after cutoff.
-      watcher2.dispose();
-      acp.SwarmWatcher.clearDiskCache();
-      final resumedEmitted = <SwarmWorkerUsageEvent>[];
-      final watcher3 = SwarmWatcher(
-        brainDir: tmp.path,
-        swarmId: swarmId,
-        pollInterval: const Duration(hours: 1),
-        recordUsageSince: DateTime.parse('2026-12-04T08:01:00Z'),
-        onSnapshot: (_) {},
-        onWorkerUsage: resumedEmitted.addAll,
-      )..start();
-      addTearDown(watcher3.dispose);
-      expect(resumedEmitted, isEmpty);
-
-      backendTranscript.writeAsStringSync(
-        '${jsonEncode({'step_index': 5, 'type': 'PLANNER_RESPONSE', 'status': 'DONE', 'created_at': '2026-12-04T08:01:05Z', 'model': 'gemini-4-carbon-medium', 'input_tokens': 300, 'cache_read_tokens': 33000, 'output_tokens': 60, 'content': 'Follow-up done'})}\n',
-        mode: FileMode.append,
-      );
-      watcher3.checkNow();
-      expect(resumedEmitted, hasLength(1));
-      expect(resumedEmitted.single.usage.stepIndex, 5);
-      expect(resumedEmitted.single.usage.cacheReadTokens, 33000);
-    });
-
-    test('SwarmWatcher offloads to Isolate.run when rosterNamesChanged resets a non-empty board', () async {
-      final tmp = await Directory.systemTemp.createTemp('swarm-roster-iso-');
-      addTearDown(() => tmp.delete(recursive: true));
-      addTearDown(acp.SwarmWatcher.clearDiskCache);
-      const swarmId = 'swarm-roster-iso-coord';
-      final swarmDir = Directory(
-        p.join(tmp.path, swarmId, '.system_generated', 'swarm'),
-      )..createSync(recursive: true);
-      final membersFile = File(p.join(swarmDir.path, 'members.json'));
-      final boardFile = File(p.join(swarmDir.path, 'board.jsonl'));
-
-      membersFile.writeAsStringSync(
-        jsonEncode({
-          'title': 'Roster Offload Swarm',
-          'members': {
-            'coordinator': {
-              'conversation_id': swarmId,
-              'role': 'coordinator',
-              'phase': 'RUNNING',
-              'wake_mode': 'working',
-              'killed': false,
-            },
-          },
-        }),
-      );
-      boardFile.writeAsStringSync(
-        '${jsonEncode({'seq': 1, 'agent': 'coordinator', 'text': '@late-worker please take over'})}\n',
-      );
-
-      final received = <SwarmSnapshot>[];
-      Completer<void>? nextSnap;
-      final watcher = acp.SwarmWatcher(
-        brainDir: tmp.path,
-        swarmId: swarmId,
-        pollInterval: const Duration(hours: 1),
-        onSnapshot: (snap) {
-          received.add(snap);
-          final pending = nextSnap;
-          if (pending != null && !pending.isCompleted) {
-            pending.complete();
-          }
-        },
-      )..start();
-      addTearDown(watcher.dispose);
-
-      expect(received, hasLength(1));
-      expect(watcher.isolateOffloadCount, 0);
-      expect(received.single.messages.single.mentions, isEmpty);
-
-      // Adding a new roster member changes rosterNames -> boardReader.reset()
-      // offloads the full board re-read/re-parse to Isolate.run.
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-      membersFile.writeAsStringSync(
-        jsonEncode({
-          'title': 'Roster Offload Swarm',
-          'members': {
-            'coordinator': {
-              'conversation_id': swarmId,
-              'role': 'coordinator',
-              'phase': 'RUNNING',
-              'wake_mode': 'working',
-              'killed': false,
-            },
-            'late-worker': {
-              'conversation_id': 'conv-late-worker',
-              'role': 'worker',
-              'phase': 'RUNNING',
-              'wake_mode': 'working',
-              'killed': false,
-            },
-          },
-        }),
-      );
-      nextSnap = Completer<void>();
-      watcher.checkNow();
-      expect(watcher.isolateOffloadCount, 1);
-      expect(watcher.isSyncInFlight, isTrue);
-
-      await nextSnap.future.timeout(const Duration(seconds: 5));
-      expect(watcher.isSyncInFlight, isFalse);
-      expect(received, hasLength(2));
-      expect(received.last.memberNamed('late-worker'), isNotNull);
-      expect(received.last.messages.single.mentions, ['late-worker']);
-    });
-
-    test('SwarmWatcher offloads large unread delta (> 256 KiB), coalesces overlapping polls, and drops results on dispose', () async {
-      final tmp = await Directory.systemTemp.createTemp('swarm-delta-iso-');
-      addTearDown(() => tmp.delete(recursive: true));
-      addTearDown(acp.SwarmWatcher.clearDiskCache);
-      const swarmId = 'swarm-delta-iso-coord';
-      final swarmDir = Directory(
-        p.join(tmp.path, swarmId, '.system_generated', 'swarm'),
-      )..createSync(recursive: true);
-      final membersFile = File(p.join(swarmDir.path, 'members.json'));
-      final boardFile = File(p.join(swarmDir.path, 'board.jsonl'));
-
-      membersFile.writeAsStringSync(
-        jsonEncode({
-          'title': 'Large Delta Swarm',
-          'members': {
-            'coordinator': {
-              'conversation_id': swarmId,
-              'role': 'coordinator',
-              'phase': 'RUNNING',
-              'wake_mode': 'working',
-              'killed': false,
-            },
-          },
-        }),
-      );
-      boardFile.writeAsStringSync(
-        '${jsonEncode({'seq': 1, 'agent': 'coordinator', 'text': 'init'})}\n',
-      );
-
-      final received = <SwarmSnapshot>[];
-      final watcher = acp.SwarmWatcher(
-        brainDir: tmp.path,
-        swarmId: swarmId,
-        pollInterval: const Duration(hours: 1),
-        onSnapshot: received.add,
-      )..start();
-      addTearDown(watcher.dispose);
-
-      expect(received, hasLength(1));
-      expect(watcher.isolateOffloadCount, 0);
-
-      // Append > 256 KiB to board.jsonl so the single-poll delta exceeds the
-      // offload threshold.
-      final padding = 'x' * 4096;
-      final burst = StringBuffer();
-      for (var seq = 2; seq <= 70; seq++) {
-        burst.writeln(
-          jsonEncode({
-            'seq': seq,
-            'agent': 'coordinator',
-            'text': '$seq:$padding',
-          }),
-        );
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-      boardFile.writeAsStringSync('$burst', mode: FileMode.append);
-      watcher.checkNow();
-      expect(watcher.isolateOffloadCount, 1);
-      expect(watcher.isSyncInFlight, isTrue);
-
-      // Trigger an overlapping checkNow() with another appended message while
-      // the first isolate is in flight: must coalesce without spawning a second
-      // concurrent isolate, then pick up seq 71 once the first isolate returns.
-      boardFile.writeAsStringSync(
-        '${jsonEncode({'seq': 71, 'agent': 'coordinator', 'text': 'tail-while-inflight'})}\n',
-        mode: FileMode.append,
-      );
-      watcher.checkNow();
-      expect(watcher.isolateOffloadCount, 1);
-
-      final deadline = DateTime.now().add(const Duration(seconds: 5));
-      while ((received.last.headSeq < 71 || watcher.isSyncInFlight) &&
-          DateTime.now().isBefore(deadline)) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
-      expect(received.last.headSeq, 71);
-      expect(received.last.messages, hasLength(71));
-      expect(received.last.messages.last.text, 'tail-while-inflight');
-
-      // Dispose while a second large-delta offload is in flight: stale result
-      // must be dropped with zero onSnapshot callbacks after dispose.
-      final burst2 = StringBuffer();
-      for (var seq = 72; seq <= 140; seq++) {
-        burst2.writeln(
-          jsonEncode({
-            'seq': seq,
-            'agent': 'coordinator',
-            'text': '$seq:$padding',
-          }),
-        );
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-      boardFile.writeAsStringSync('$burst2', mode: FileMode.append);
-      final countBeforeDispose = received.length;
-      watcher.checkNow();
-      expect(watcher.isSyncInFlight, isTrue);
-      watcher.dispose();
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-      expect(received.length, countBeforeDispose);
     });
 
     test('ClaudeTranslator projects swarm workers into native AgentItem, KernelTask, and AgentMessageCard bubbles', () {
@@ -1432,121 +822,133 @@ void main() {
     });
   });
 
-  // Real end-to-end ACP test against the locally installed `antigravity acp`
-  // binary. Run with: REAL_AGY_SWARM_TEST=1 flutter test test/swarm/swarm_model_test.dart
-  test(
-    'Real agy acp /swarm emits live swarm_update through AgyTransport',
-    () async {
-      final tmp = await Directory.systemTemp.createTemp('agy-real-swarm-');
-      addTearDown(() => tmp.delete(recursive: true));
-      final ws = Directory(p.join(tmp.path, 'ws'))..createSync();
-      File(p.join(ws.path, 'one.txt')).writeAsStringSync('Module One: auth\n');
-      File(p.join(ws.path, 'two.txt'))
-          .writeAsStringSync('Module Two: billing\n');
-
-      // Reuse installed antigravity binary from BaoCode's data dir, with a
-      // temp home so we don't pollute user conversations.
-      final homeDir = Platform.environment['HOME'] ?? '';
-      final realRoot =
-          Platform.environment['AGY_ROOT'] ??
-          p.join(
-            homeDir,
-            'Library',
-            'Application Support',
-            'baocode',
-            'antigravity',
-          );
-      final realRuntime = LocalAgyRuntime(root: realRoot);
-      final ver = await realRuntime.version();
-      expect(
-        ver,
-        isNotNull,
-        reason: 'Antigravity CLI must be installed at $realRoot',
-      );
-      final binDir = Directory(p.join(tmp.path, 'bin', ver!))
-        ..createSync(recursive: true);
-      await File(p.join(tmp.path, 'bin', 'current')).writeAsString(ver);
-      final realExe = p.join(realRuntime.root, 'bin', ver, 'antigravity');
-      await Link(p.join(binDir.path, 'antigravity')).create(realExe);
-
-      final testRuntime = LocalAgyRuntime(root: tmp.path);
-      final transport = await AgyTransport.start(
-        ClaudeLaunch(
-          cwd: ws.path,
-          model: 'gemini-3.8-flash',
-          effort: 'low',
-          permissionMode: 'bypassPermissions',
-          persist: false,
-        ),
-        runtime: testRuntime,
-      );
-      addTearDown(transport.close);
-
-      final swarmUpdates = <SwarmSnapshot>[];
-      final swarmTools = <String>[];
-      final turnDone = Completer<void>();
-
-      final sub = transport.messages.listen((msg) {
-        if (msg case {
-          'type': 'system',
-          'subtype': 'swarm_update',
-          'swarm': final Map raw,
-        }) {
-          swarmUpdates.add(SwarmSnapshot.fromJson(raw.cast<String, Object?>()));
-        }
-        if (msg case {
-          'type': 'assistant',
-          'message': {'content': final List blocks},
-        }) {
-          for (final b in blocks) {
-            if (b case {'type': 'tool_use', 'name': final String name}) {
-              if (name == 'Swarm' ||
-                  name == 'SendMessage' ||
-                  name == 'SwarmBoard') {
-                swarmTools.add(name);
-              }
-            }
-          }
-        }
-        if (msg['type'] == 'result' && !turnDone.isCompleted) {
-          turnDone.complete();
-        }
-      });
-      addTearDown(sub.cancel);
-
-      transport.write({
-        'type': 'control_request',
-        'request_id': 'init-1',
-        'request': {'subtype': 'initialize'},
-      });
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-
-      transport.write({
-        'type': 'user',
-        'uuid': 'u-1',
-        'message': {
-          'role': 'user',
-          'content': [
-            {
-              'type': 'text',
-              'text': '/swarm Read one.txt and two.txt with two workers (one-reader and two-reader), have each post a 1-sentence summary to the board, then summarize both and finish.',
-            },
-          ],
+  test('ClaudeCodeKernel restores swarm snapshot and subagent transcripts via '
+      'KernelPluginManager (local and remote)', () async {
+    final previous = KernelPluginManager.current;
+    final restoredCalls = <Map<String, Object?>>[];
+    final transcriptCalls = <Map<String, Object?>>[];
+    final sampleSnapshot = buildSwarmSnapshot(
+      swarmId: 'agy-swarm-1',
+      membersJson: jsonEncode({
+        'title': 'Restored Swarm',
+        'members': {
+          'coordinator': {
+            'conversation_id': 'agy-swarm-1',
+            'role': 'coordinator',
+            'phase': 'RUNNING',
+            'wake_mode': 'waiting',
+            'killed': false,
+          },
+          'worker-a': {
+            'conversation_id': '11111111-2222-3333-4444-555555555555',
+            'role': 'worker',
+            'phase': 'RUNNING',
+            'wake_mode': 'waiting',
+            'killed': false,
+          },
         },
-      });
+      }),
+      boardJsonl: jsonEncode({
+        'seq': 1,
+        'agent': 'coordinator',
+        'kind': 'brief',
+        'text': '@worker-a ship it',
+      }),
+    );
+    KernelPluginManager.current = FakeAntigravityPluginManager(
+      onRestoreSwarm: (id, {required sessionId, remoteSessionId, cwd}) async {
+        restoredCalls.add({
+          'id': id,
+          'sessionId': sessionId,
+          'remoteSessionId': remoteSessionId,
+          'cwd': cwd,
+        });
+        return sampleSnapshot?.toJson();
+      },
+      onReadSwarmTranscript: (id, {required conversationId, cwd}) async {
+        transcriptCalls.add({
+          'id': id,
+          'conversationId': conversationId,
+          'cwd': cwd,
+        });
+        return [
+          const SwarmWorkerStep(
+            index: 1,
+            kind: 'thought',
+            title: 'Reading files',
+          ).toJson(),
+        ];
+      },
+    );
+    addTearDown(() => KernelPluginManager.current = previous);
 
-      await turnDone.future.timeout(const Duration(seconds: 90));
-      // Give watcher a brief moment to emit the final state.
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+    final session = SessionRecord(
+      id: 'claude-sess-1',
+      title: 'Swarm',
+      updatedAt: DateTime.utc(2026),
+      cwd: 'ssh://dev/home/me/app',
+      path: '/remote/claude-sess-1.jsonl',
+    );
+    final kernel = ClaudeCodeKernel(
+      MockKernels.claudeCode,
+      KernelContext(cwd: 'ssh://dev/home/me/app', resume: session),
+      providers: ModelProviders.memory(),
+      start: (_) async => MockClaudeCodeTransport(),
+      readHistory: (_) async => [
+        {'type': 'antigravity-session', 'agySessionId': 'agy-swarm-1'},
+        {
+          'type': 'assistant',
+          'uuid': 'a1',
+          'message': {
+            'id': 'msg_agy_1',
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 'tu-1',
+                'name': 'Agent',
+                'input': {'prompt': 'hi'},
+              },
+            ],
+          },
+        },
+        {
+          'type': 'user',
+          'uuid': 'u1',
+          'message': {
+            'role': 'user',
+            'content': [
+              {
+                'type': 'tool_result',
+                'tool_use_id': 'tu-1',
+                'content':
+                    'conversation_id: 11111111-2222-3333-4444-555555555555',
+              },
+            ],
+          },
+        },
+      ],
+    );
+    addTearDown(kernel.dispose);
+    final transcript = Transcript();
+    kernel.events.listen(transcript.apply);
+    await pumpEventQueue();
 
-      expect(swarmTools, contains('Swarm'));
-      expect(swarmUpdates, isNotEmpty);
-      final last = swarmUpdates.last;
-      expect(last.members.length, greaterThanOrEqualTo(3));
-      expect(last.messages.length, greaterThanOrEqualTo(3));
-      expect(last.edges, isNotEmpty);
-    },
-    skip: Platform.environment['REAL_AGY_SWARM_TEST'] != '1',
-    timeout: const Timeout(Duration(seconds: 120)),
-  );
+    expect(restoredCalls, [
+      {
+        'id': 'antigravity',
+        'sessionId': 'claude-sess-1',
+        'remoteSessionId': 'agy-swarm-1',
+        'cwd': 'ssh://dev/home/me/app',
+      },
+    ]);
+    expect(transcriptCalls, [
+      {
+        'id': 'antigravity',
+        'conversationId': '11111111-2222-3333-4444-555555555555',
+        'cwd': 'ssh://dev/home/me/app',
+      },
+    ]);
+    expect(transcript.swarm?.title, 'Restored Swarm');
+  });
 }

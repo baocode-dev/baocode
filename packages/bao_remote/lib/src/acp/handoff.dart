@@ -1,12 +1,12 @@
 import 'dart:convert';
 
-/// What agy is told of a conversation it takes up from another model (or
-/// joins late): what was said and done since it last took part, in a
+/// What a receiving kernel is told of a conversation it takes up from another
+/// model (or joins late): what was said and done since it last took part, in a
 /// `<system-reminder>` before the user's message. The chat leaves reminders
 /// out of what it shows.
 ///
 /// [chain] is the conversation's branch (Claude Code's jsonl, oldest
-/// first); [syncedUuid] the last message agy saw of it, none for all.
+/// first); [syncedUuid] the last message the kernel saw of it, none for all.
 /// [notes] go before it (rules or skills changed since it started).
 /// [transcriptFile] is an optional path to the full, lossless markdown
 /// transcript written alongside the session (see [handoffTranscript]);
@@ -25,8 +25,7 @@ String? handoffReminder(
   if (messages.isEmpty && (notes == null || notes.isEmpty)) return null;
   final fitted = _withinBudget(messages, budget);
   final left = messages.length - fitted.kept.length;
-  final hasTranscriptFile =
-      transcriptFile != null && transcriptFile.isNotEmpty;
+  final hasTranscriptFile = transcriptFile != null && transcriptFile.isNotEmpty;
   final hasSessionFile = sessionFile != null && sessionFile.isNotEmpty;
   return [
     '<system-reminder>',
@@ -280,7 +279,9 @@ Object? _stripBinaryBlobs(Object? value) => switch (value) {
           ? '[base64 data omitted: ${value.length} chars]'
           : _stripBinaryBlobs(value),
   },
-  final List<Object?> list => [for (final item in list) _stripBinaryBlobs(item)],
+  final List<Object?> list => [
+    for (final item in list) _stripBinaryBlobs(item),
+  ],
   _ => value,
 };
 

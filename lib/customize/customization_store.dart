@@ -4,6 +4,7 @@ import 'package:bao_remote/files.dart'
     show IdeFileExistsException, IdeFileNotFoundException;
 import 'package:path/path.dart' as p;
 
+import '../kernel/plugins/kernel_plugin_manager.dart';
 import 'customization_disk.dart';
 import 'customizations.dart';
 
@@ -64,17 +65,7 @@ class CustomizationStore {
     final config = await this.config();
     final dotClaude = project == null ? null : _paths.join(project, '.claude');
     final items = switch (kind) {
-      CustomizationKind.skills => [
-        ...await _skills(
-          CustomizationScope.user,
-          _paths.join(config, 'skills'),
-        ),
-        if (dotClaude != null)
-          ...await _skills(
-            CustomizationScope.project,
-            _paths.join(dotClaude, 'skills'),
-          ),
-      ],
+      CustomizationKind.skills => await _allSkills(config, dotClaude),
       CustomizationKind.subagents => [
         ...await _markdown(
           kind,
@@ -255,6 +246,41 @@ class CustomizationStore {
   /// user's skills, which the next sync writes over.
   static const _synced = 'synced';
 
+  /// Lists user, synced, project, and (on the local host) enabled plugin
+  /// bundled skills, deduplicated against earlier entries.
+  Future<List<Customization>> _allSkills(
+    String config,
+    String? dotClaude,
+  ) async {
+    final items = <Customization>[
+      ...await _skills(CustomizationScope.user, _paths.join(config, 'skills')),
+      if (dotClaude != null)
+        ...await _skills(
+          CustomizationScope.project,
+          _paths.join(dotClaude, 'skills'),
+        ),
+    ];
+    if (!isLocal) return items;
+    final seenNames = {for (final item in items) item.name.toLowerCase()};
+    final seenPaths = {for (final item in items) item.path};
+    for (final entry
+        in KernelPluginManager.current?.enabledPluginSkillDirs ?? const []) {
+      for (final skill in await _skills(
+        CustomizationScope.plugin,
+        entry.skillsDir,
+      )) {
+        final lower = skill.name.toLowerCase();
+        if (seenPaths.contains(skill.path) || seenNames.contains(lower)) {
+          continue;
+        }
+        seenPaths.add(skill.path);
+        seenNames.add(lower);
+        items.add(skill);
+      }
+    }
+    return items;
+  }
+
   /// Each folder of [root] with a SKILL.md.
   Future<List<Customization>> _skills(
     CustomizationScope scope,
@@ -285,6 +311,9 @@ class CustomizationStore {
   /// edited or deleted here.
   Future<Customization?> _skill(CustomizationScope scope, String folder) async {
     final path = _paths.join(folder, 'SKILL.md');
+    final readOnly =
+        scope == CustomizationScope.synced ||
+        scope == CustomizationScope.plugin;
     final text = await _files.read(path);
     if (text == null) {
       // Listed, yet not there: a link that cannot be followed.
@@ -296,11 +325,10 @@ class CustomizationStore {
         path: path,
         editable: false,
         detail: '',
-        removePath: folder,
+        removePath: readOnly ? null : folder,
         unreachable: true,
       );
     }
-    final synced = scope == CustomizationScope.synced;
     return Customization(
       kind: CustomizationKind.skills,
       scope: scope,
@@ -310,8 +338,8 @@ class CustomizationStore {
       },
       description: describeMarkdown(text),
       path: path,
-      editable: !synced,
-      removePath: synced ? null : folder,
+      editable: !readOnly,
+      removePath: readOnly ? null : folder,
     );
   }
 
