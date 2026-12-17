@@ -17,6 +17,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { PromptInputOptions } from "@baocode/kernel-sdk";
+import { usesFileTokenStorage } from "./credentials.ts";
 import {
   AGY_EFFORTS,
   AgyUnavailable,
@@ -165,10 +166,33 @@ export function parseAgyAccountFromLog(log: string): string | null {
   return null;
 }
 
+const NETWORK_AUTH_ERROR_PATTERN =
+  /token (?:refresh|validation) failed due to network error/i;
+
+/**
+ * Whether an `agy --log-file` log recorded a transient network failure while
+ * refreshing or validating the cached OAuth token (so a generic sign-in prompt
+ * on stderr or stdout does not clear the signed-in state).
+ */
+export function hasAgyNetworkAuthError(log: string): boolean {
+  return NETWORK_AUTH_ERROR_PATTERN.test(log);
+}
+
+async function logHasNetworkAuthError(logFile: string): Promise<boolean> {
+  try {
+    if (!existsSync(logFile)) return false;
+    return hasAgyNetworkAuthError(await readFile(logFile, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Runs `action` with a temporary `HOME` whose `.gemini` symlinks to `geminiDir`
- * when file-based OAuth token storage is active (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE`
- * or an existing `<geminiDir>/antigravity-cli/antigravity-oauth-token`).
+ * only when file-based OAuth token storage is active (`usesFileTokenStorage`:
+ * `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` or a POSIX SSH session). Leaving `HOME`
+ * untouched on native-keychain hosts avoids breaking macOS default-keychain
+ * lookup when a stray fallback `antigravity-oauth-token` file exists.
  */
 export async function withAgyGeminiHome<T>(opts: {
   environment: Record<string, string | undefined>;
@@ -179,14 +203,8 @@ export async function withAgyGeminiHome<T>(opts: {
   const baseEnv = toRecordEnv(opts.environment);
   const win = opts.isWindows ?? isWindowsPlatform();
   const target = opts.geminiDir?.trim();
-  const forceFile = (baseEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? "").trim().length > 0;
-  const hasFileToken =
-    Boolean(target) &&
-    existsSync(
-      path.join(target!, "antigravity-cli", "antigravity-oauth-token"),
-    );
 
-  if (win || !target || (!forceFile && !hasFileToken)) {
+  if (win || !target || !usesFileTokenStorage(baseEnv, win)) {
     return opts.action(baseEnv);
   }
 
@@ -336,7 +354,7 @@ export async function runAgyModels(opts: {
           said = `${output}\n${result.stderr}`.trim();
         }
 
-        if (isAgySignInRequired(said)) {
+        if (isAgySignInRequired(said) && !(await logHasNetworkAuthError(logFile))) {
           throw new AgyUnavailable("Sign in to Antigravity", {
             signIn: true,
             detail: said,
@@ -600,7 +618,7 @@ function decodeJsonEnvelope(stdout: string): Record<string, unknown> | null {
   return null;
 }
 
-/** Parses stdout from `agy --print /usage --output-format json`. */
+/** Parses stdout from `agy usage --json`. */
 export function parseAgyUsageOutput(
   stdout: string,
   now?: Date,
@@ -655,7 +673,13 @@ export function parseAgyUsageOutput(
   };
 }
 
-/** Runs `agy --print /usage --output-format json` and returns the quota snapshot. */
+/**
+ * Runs `agy --log-file <temp> usage --json` and returns the quota snapshot.
+ * Uses the dedicated `usage` subcommand instead of `--print /usage`, because
+ * `--print` launches an interactive browser OAuth flow when silent token
+ * refresh fails. Retries once with `['usage', '--json']` if `--log-file` is
+ * unsupported (no log file created and no sign-in error).
+ */
 export async function runAgyQuota(opts: {
   executable: string;
   environment: Record<string, string | undefined>;
@@ -669,26 +693,71 @@ export async function runAgyQuota(opts: {
     geminiDir: opts.geminiDir,
     isWindows: opts.isWindows,
     action: async (effectiveEnv) => {
-      const result = await execCli({
-        executable: opts.executable,
-        args: ["--print", "/usage", "--output-format", "json"],
-        environment: effectiveEnv,
-        timeoutMs,
-        timeoutMessage: "Antigravity did not report its quota in time",
-      });
-      const parsed = parseAgyUsageOutput(result.stdout);
-      if (parsed && !isAgyQuotaEmpty(parsed)) return parsed;
+      let tempDir: string | null = null;
+      try {
+        tempDir = await mkdtemp(path.join(tmpdir(), "baocode-agy-quota-"));
+        const logFile = path.join(tempDir, "usage.log");
+        const invoke = async (args: string[]) => {
+          const result = await execCli({
+            executable: opts.executable,
+            args,
+            environment: effectiveEnv,
+            timeoutMs,
+            timeoutMessage: "Antigravity did not report its quota in time",
+          });
+          try {
+            const parsed = parseAgyUsageOutput(result.stdout);
+            if (parsed && !isAgyQuotaEmpty(parsed)) {
+              return { quota: parsed, said: "" };
+            }
+          } catch (error) {
+            if (
+              error instanceof AgyUnavailable &&
+              error.signIn &&
+              (await logHasNetworkAuthError(logFile))
+            ) {
+              throw new AgyUnavailable("Antigravity did not report quota", {
+                detail: error.detail,
+                cause: error,
+              });
+            }
+            throw error;
+          }
+          return {
+            quota: null,
+            said: `${result.stdout}\n${result.stderr}`.trim(),
+          };
+        };
 
-      const said = `${result.stdout}\n${result.stderr}`.trim();
-      if (isAgySignInRequired(said)) {
-        throw new AgyUnavailable("Sign in to Antigravity", {
-          signIn: true,
-          detail: said,
+        let outcome = await invoke(["--log-file", logFile, "usage", "--json"]);
+        if (outcome.quota) return outcome.quota;
+
+        let said = outcome.said;
+        if (!isAgySignInRequired(said) && !existsSync(logFile)) {
+          outcome = await invoke(["usage", "--json"]);
+          if (outcome.quota) return outcome.quota;
+          said = outcome.said;
+        }
+
+        if (isAgySignInRequired(said)) {
+          if (await logHasNetworkAuthError(logFile)) {
+            throw new AgyUnavailable("Antigravity did not report quota", {
+              detail: said || undefined,
+            });
+          }
+          throw new AgyUnavailable("Sign in to Antigravity", {
+            signIn: true,
+            detail: said,
+          });
+        }
+        throw new AgyUnavailable("Antigravity reported no quota", {
+          detail: said || undefined,
         });
+      } finally {
+        if (tempDir) {
+          await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+        }
       }
-      throw new AgyUnavailable("Antigravity reported no quota", {
-        detail: said || undefined,
-      });
     },
   });
 }

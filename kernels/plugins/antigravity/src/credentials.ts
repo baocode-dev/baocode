@@ -369,18 +369,16 @@ export async function probeLocalAgyCredential(
       isWindows: true,
     });
   }
-  const fileCred = readFileAgyCredential({
-    environment: opts.environment,
-    geminiDir: opts.geminiDir,
-    isWindows: false,
-  });
-  if (fileCred) return fileCred;
-  if (isMacPlatform(platform)) {
+  if (isMacPlatform(platform) && !usesFileTokenStorage(opts.environment, false)) {
     return opts.readMacOsKeychain
       ? opts.readMacOsKeychain()
       : readMacOsKeychainAgyMetadata();
   }
-  return null;
+  return readFileAgyCredential({
+    environment: opts.environment,
+    geminiDir: opts.geminiDir,
+    isWindows: false,
+  });
 }
 
 /**
