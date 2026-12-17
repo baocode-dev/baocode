@@ -82,8 +82,13 @@ abstract final class BrowserTools {
   static void register() {
     if (_registered) return;
     _registered = true;
+    _ensureTabTracking();
     ClaudeSdkTools.instruct('browser', rules);
     for (final tool in _all) {
+      final takesTab =
+          ((tool.inputSchema['properties'] as Map?)?.containsKey('tabId') ??
+              false) &&
+          tool.name != 'browser_history';
       ClaudeSdkTools.register(
         ClaudeSdkTool(
           name: tool.name,
@@ -92,6 +97,7 @@ abstract final class BrowserTools {
             ...tool.inputSchema,
             'properties': {
               ...?tool.inputSchema['properties'] as Map<String, Object?>?,
+              if (takesTab) 'browser': _tabBrowserProperty,
               'description': _description,
             },
           },
@@ -102,18 +108,23 @@ abstract final class BrowserTools {
           run: (raw, call) async {
             final input = numbersAsSchemaSays(tool.inputSchema, raw);
             final tabId = input['tabId'];
-            if (tabId is! int) return tool.run(input, call);
+            if (!takesTab || tabId is! int) return tool.run(input, call);
+            final tab = await _resolveTab(
+              tabId,
+              browser: input['browser'] as String?,
+            );
             // What the page logs and loads, kept from now on.
-            await _watch(tabId);
-            final tab = BrowserTab(_browser(), tabId);
+            if (tool.name != 'browser_close') await _watchTab(tab);
             _blocked(tool.name, tab);
             // The dialogs its page opens meanwhile answered (see
             // BrowserRecords.acting).
-            final answer = await BrowserRecords.instance.acting(
+            return BrowserRecords.instance.acting(
               tab,
-              () => tool.run(input, call),
+              () => runZoned(
+                () => tool.run(input, call),
+                zoneValues: {_zonedTabKey: tab},
+              ),
             );
-            return answer;
           },
         ),
       );
@@ -154,11 +165,226 @@ abstract final class BrowserTools {
     return value;
   }
 
-  static Future<void> _watch(int tabId) async {
-    final browser = BrowserBridge.instance.active;
-    if (browser == null) return;
+  static final Object _zonedTabKey = Object();
+
+  /// Known shared tabs by `tabId`, mapped to the connected browser(s) that
+  /// currently share them.
+  static final Map<int, Set<BrowserConnection>> _tabOwners = {};
+  static bool _trackingTabs = false;
+
+  static void _ensureTabTracking() {
+    if (_trackingTabs) return;
+    _trackingTabs = true;
+    final bridge = BrowserBridge.instance;
+    bridge.events.listen((event) {
+      switch (event.event) {
+        case 'tab':
+          if ((event.message['tab'] as Map?)?['tabId'] case final int id) {
+            _recordTab(event.connection, id);
+          }
+        case 'closed' || 'unshared':
+          if (event.tabId case final int id) {
+            _forgetTab(event.connection, id);
+          }
+      }
+    });
+    bridge.addListener(_pruneDisconnectedOwners);
+  }
+
+  static void _recordTab(BrowserConnection browser, int tabId) {
+    _ensureTabTracking();
+    (_tabOwners[tabId] ??= {}).add(browser);
+  }
+
+  static void _forgetTab(BrowserConnection browser, int tabId) {
+    final owners = _tabOwners[tabId];
+    if (owners == null) return;
+    owners.remove(browser);
+    if (owners.isEmpty) _tabOwners.remove(tabId);
+  }
+
+  static void _replaceTabsOf(
+    BrowserConnection browser,
+    Iterable<int> currentTabIds,
+  ) {
+    _ensureTabTracking();
+    final current = currentTabIds.toSet();
+    final empty = <int>[];
+    for (final MapEntry(:key, value: owners) in _tabOwners.entries) {
+      if (!current.contains(key)) {
+        owners.remove(browser);
+        if (owners.isEmpty) empty.add(key);
+      }
+    }
+    for (final key in empty) {
+      _tabOwners.remove(key);
+    }
+    for (final id in current) {
+      (_tabOwners[id] ??= {}).add(browser);
+    }
+  }
+
+  static void _pruneDisconnectedOwners() {
+    final live = BrowserBridge.instance.browsers.toSet();
+    final empty = <int>[];
+    for (final MapEntry(:key, value: owners) in _tabOwners.entries) {
+      owners.removeWhere((b) => !live.contains(b));
+      if (owners.isEmpty) empty.add(key);
+    }
+    for (final key in empty) {
+      _tabOwners.remove(key);
+    }
+  }
+
+  static Future<List<(BrowserConnection, List<Map>?)>> _refreshAllTabs(
+    List<BrowserConnection> browsers,
+  ) => Future.wait([
+    for (final browser in browsers)
+      () async {
+        try {
+          final raw = await browser.request(
+            'tabs.list',
+            const {},
+            const Duration(seconds: 5),
+          );
+          final tabs = [
+            for (final item in (raw as List? ?? const []))
+              if (item is Map) item,
+          ];
+          _replaceTabsOf(browser, [
+            for (final tab in tabs)
+              if (tab['tabId'] case final int id) id,
+          ]);
+          return (browser, tabs);
+        } on Object {
+          return (browser, null);
+        }
+      }(),
+  ]);
+
+  /// Resolves the [BrowserTab] for [input]'s `tabId`, reusing the invocation's
+  /// zone-bound tab when called through [register].
+  static Future<BrowserTab> _tabOf(Map<String, Object?> input) async {
+    final tabId = input['tabId'] as int;
+    if (Zone.current[_zonedTabKey] case final BrowserTab zoned
+        when zoned.tabId == tabId) {
+      return zoned;
+    }
+    return _resolveTab(tabId, browser: input['browser'] as String?);
+  }
+
+  static Future<BrowserTab> _resolveTab(int tabId, {String? browser}) async {
+    _ensureTabTracking();
+    final bridge = BrowserBridge.instance;
+    final connected = bridge.browsers;
+    if (connected.isEmpty) return BrowserTab(_defaultBrowser(), tabId);
+
+    final hint = browser?.trim();
+    if (hint != null && hint.isNotEmpty) {
+      return BrowserTab(_matchBrowser(hint, within: connected), tabId);
+    }
+    if (connected.length == 1) {
+      return BrowserTab(connected.single, tabId);
+    }
+    final cached = [
+      for (final owner in _tabOwners[tabId] ?? const <BrowserConnection>{})
+        if (connected.contains(owner)) owner,
+    ];
+    if (cached.length == 1) {
+      return BrowserTab(cached.single, tabId);
+    }
+
+    await _refreshAllTabs(connected);
+    final verified = [
+      for (final owner in _tabOwners[tabId] ?? const <BrowserConnection>{})
+        if (connected.contains(owner)) owner,
+    ];
+    if (verified.length == 1) {
+      return BrowserTab(verified.single, tabId);
+    }
+    if (verified.length > 1) {
+      throw BrowserError(
+        'Tab $tabId is shared in multiple connected browsers '
+        '(${verified.map(bridge.labelOf).join(', ')}). '
+        'Pass the "browser" parameter to specify which one.',
+      );
+    }
+    for (final candidate in connected) {
+      final tab = BrowserTab(candidate, tabId);
+      if (BrowserRecords.instance.watching(tab)) return tab;
+    }
+    return BrowserTab(_defaultBrowser(), tabId);
+  }
+
+  /// Matches [rawQuery] case-insensitively against connected browsers (or
+  /// [within]) by browser label, browser name, profile name, profile email, or
+  /// profile directory.
+  static BrowserConnection _matchBrowser(
+    String rawQuery, {
+    List<BrowserConnection>? within,
+  }) {
+    final bridge = BrowserBridge.instance;
+    final pool = within ?? bridge.browsers;
+    if (pool.isEmpty) return _defaultBrowser();
+
+    var cleaned = rawQuery.trim();
+    if (cleaned.endsWith(':')) {
+      cleaned = cleaned.substring(0, cleaned.length - 1).trimRight();
+    }
+    cleaned = cleaned
+        .replaceFirst(RegExp(r'\s*\(default\)\s*$', caseSensitive: false), '')
+        .trim();
+    if (cleaned.isEmpty) {
+      return within == null ? _defaultBrowser() : pool.first;
+    }
+    final lower = cleaned.toLowerCase();
+
+    List<String> keysFor(BrowserConnection c, {required bool exact}) => [
+      bridge.labelOf(c),
+      c.displayName,
+      ?c.profileLabel,
+      ?c.profileEmail,
+      ?c.profileName,
+      ?c.profileDir,
+      c.browserName,
+      ?c.browser,
+      if (exact) ...['#${c.id}', '${c.id}'] else ?c.executable,
+    ];
+
+    final exact = [
+      for (final c in pool)
+        if (keysFor(c, exact: true).any((k) => k.trim().toLowerCase() == lower))
+          c,
+    ];
+    if (exact.length == 1) return exact.single;
+
+    final matches = exact.isNotEmpty
+        ? exact
+        : [
+            for (final c in pool)
+              if (keysFor(
+                c,
+                exact: false,
+              ).any((k) => k.toLowerCase().contains(lower)))
+                c,
+          ];
+    if (matches.length == 1) return matches.single;
+    if (matches.isEmpty) {
+      throw BrowserError(
+        'No connected browser matches "$rawQuery". '
+        'Connected: ${pool.map(bridge.labelOf).join(', ')}.',
+      );
+    }
+    throw BrowserError(
+      'Multiple connected browsers match "$rawQuery": '
+      '${matches.map(bridge.labelOf).join(', ')}. '
+      'Specify the profile name, email, or full browser label.',
+    );
+  }
+
+  static Future<void> _watchTab(BrowserTab tab) async {
     try {
-      await BrowserRecords.instance.watch(BrowserTab(browser, tabId));
+      await BrowserRecords.instance.watch(tab);
     } on Object {
       // Not shared, or gone: the tool says so.
     }
@@ -212,36 +438,71 @@ Do not use the browser tools to scrape or bulk-collect data from government, hea
     'description': 'The tab, as browser_tabs or browser_open gave it.',
   };
 
+  static const _tabBrowserProperty = {
+    'type': 'string',
+    'description':
+        'Optional. Disambiguates which connected browser or profile owns '
+        'tabId when two separate browsers share the same numeric tabId '
+        '(matches browser name, profile name, email, or label from '
+        'browser_tabs).',
+  };
+
   static final _tools = [
     ClaudeSdkTool(
       name: 'browser_tabs',
       description:
-          "Lists the tabs of the user's browser shared with you (the "
-          '"BaoCode" tab group): their ids, titles and URLs. You can only '
+          "Lists the tabs of all connected browsers and profiles shared with "
+          'you (the "BaoCode" tab group), grouped by browser connection and '
+          'marking the default one: their ids, titles and URLs. You can only '
           'use these; the user shares more with the BaoCode button of the '
-          'browser toolbar, or opens them for you with browser_open.',
+          'browser toolbar, or you can open new ones in any connected browser '
+          'or profile with browser_open.',
       inputSchema: {'type': 'object', 'properties': <String, Object?>{}},
       run: (input, call) async {
-        final browser = _browser();
-        final tabs = await browser.request('tabs.list') as List? ?? const [];
-        if (tabs.isEmpty) {
-          return 'No tab is shared with BaoCode in ${browser.displayName}. '
-              'Open one with browser_open.';
+        final bridge = BrowserBridge.instance;
+        final connected = bridge.browsers;
+        if (connected.isEmpty) _defaultBrowser();
+        final listed = await _refreshAllTabs(connected);
+        if (listed.length == 1) {
+          final (browser, tabs) = listed.single;
+          final label = bridge.labelOf(browser);
+          if (tabs == null || tabs.isEmpty) {
+            return 'No tab is shared with BaoCode in $label (default). '
+                'Open one with browser_open.';
+          }
+          return [
+            '$label (default):',
+            for (final tab in tabs) _describeTab(tab),
+          ].join('\n');
         }
+        final anyTabs = listed.any((entry) => entry.$2?.isNotEmpty ?? false);
         return [
-          '${browser.displayName}:',
-          for (final tab in tabs.cast<Map>()) _describeTab(tab),
-        ].join('\n');
+          for (final (browser, tabs) in listed)
+            [
+              '${bridge.labelOf(browser)}'
+                  '${bridge.isActive(browser) ? ' (default)' : ''}:',
+              if (tabs == null)
+                '  (did not answer)'
+              else if (tabs.isEmpty)
+                '  (no shared tabs)'
+              else
+                for (final tab in tabs) _describeTab(tab),
+            ].join('\n'),
+          if (!anyTabs)
+            'No tab is shared with BaoCode. Open one with browser_open '
+                '(pass browser to choose which).',
+        ].join('\n\n');
       },
     ),
     ClaudeSdkTool(
       name: 'browser_open',
       description:
-          "Opens a URL in a new tab of the user's browser, in the BaoCode "
-          'tab group, and waits for it to load. Returns the tab id and what '
-          'is on screen: the elements to act on (refs) and the words. '
-          'Close the tabs you open (browser_close) once done with them, '
-          'unless the user is to look at what is in them.',
+          "Opens a URL in a new tab of the user's browser (the default "
+          'connected browser, or a specific connected browser/profile matched '
+          'by `browser`), in the BaoCode tab group, and waits for it to load. '
+          'Returns the tab id and what is on screen: the elements to act on '
+          '(refs) and the words. Close the tabs you open (browser_close) once '
+          'done with them, unless the user is to look at what is in them.',
       inputSchema: {
         'type': 'object',
         'properties': {
@@ -249,16 +510,30 @@ Do not use the browser tools to scrape or bulk-collect data from government, hea
             'type': 'string',
             'description': 'The URL to open, or a local file\'s path.',
           },
+          'browser': {
+            'type': 'string',
+            'description':
+                'Optional. Which connected browser or profile to open the tab '
+                'in (case-insensitive match by browser name, profile name, '
+                'email, or label from browser_tabs). Defaults to the active '
+                'default browser.',
+          },
         },
         'required': ['url'],
       },
       run: (input, call) async {
-        final browser = _browser();
+        final browser = switch (input['browser']) {
+          final String query when query.trim().isNotEmpty => _matchBrowser(
+            query,
+          ),
+          _ => _defaultBrowser(),
+        };
         // Blank first: its console and requests kept from the start.
         final tab =
             await browser.request('tabs.create', {'url': 'about:blank'}) as Map;
         final tabId = tab['tabId'] as int;
-        await _watch(tabId);
+        _recordTab(browser, tabId);
+        await _watchTab(BrowserTab(browser, tabId));
         final url = await _reachable(
           browser,
           call.cwd,
@@ -293,8 +568,9 @@ Do not use the browser tools to scrape or bulk-collect data from government, hea
         'required': ['tabId'],
       },
       run: (input, call) async {
-        final browser = _browser();
-        final tabId = input['tabId'] as int;
+        final tab = await _tabOf(input);
+        final browser = tab.browser;
+        final tabId = tab.tabId;
         await _go(
           browser,
           tabId,
@@ -319,9 +595,10 @@ Do not use the browser tools to scrape or bulk-collect data from government, hea
         'required': ['tabId', 'expression'],
       },
       run: (input, call) async {
+        final tab = await _tabOf(input);
         final value = await _evaluate(
-          _browser(),
-          input['tabId'] as int,
+          tab.browser,
+          tab.tabId,
           input['expression'] as String,
         );
         return jsonEncode(value);
@@ -337,15 +614,18 @@ Do not use the browser tools to scrape or bulk-collect data from government, hea
         'required': ['tabId'],
       },
       run: (input, call) async {
-        await _browser().request('tabs.close', {'tabId': input['tabId']});
+        final tab = await _tabOf(input);
+        await tab.browser.request('tabs.close', {'tabId': tab.tabId});
+        _forgetTab(tab.browser, tab.tabId);
         return 'Closed.';
       },
     ),
   ];
 
-  /// The browser to use: the one chosen in Settings → Browser, or the last
-  /// connected when none is (see [BrowserBridge.active]).
-  static BrowserConnection _browser() {
+  /// The default browser to use when none is specified: the one chosen in
+  /// Settings → Browser, or the last connected when none is
+  /// (see [BrowserBridge.active]).
+  static BrowserConnection _defaultBrowser() {
     final bridge = BrowserBridge.instance;
     final browser = bridge.active;
     if (browser != null) return browser;

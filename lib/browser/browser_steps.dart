@@ -30,7 +30,11 @@ String browserStepSummary(
   final answer = output ?? '';
   switch (tool) {
     case 'browser_open':
-      return _address(text('url') ?? '');
+      final address = _address(text('url') ?? '');
+      return switch (text('browser')) {
+        final browser? => '$address · $browser',
+        null => address,
+      };
     case 'browser_navigate':
       if (text('url') case final url?) return _address(url);
       // Where back, forward or a reload led: as browser_tabs lists a tab.

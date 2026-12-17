@@ -82,16 +82,16 @@ class BrowserSettingsPage extends StatelessWidget {
     );
   }
 
-  /// Has the agents use [browser] from now on, and keeps that in
+  /// Has the agents use [browser] by default from now on, and keeps that in
   /// settings.json ([BrowserBridge.preferredKey]).
   void _use(BrowserConnection browser) {
-    final path = browser.executable;
-    if (path == null) return;
-    bridge.preferred = path;
+    final preferred = browser.preferenceId;
+    if (preferred == null) return;
+    bridge.preferred = preferred;
     final settings = this.settings;
     if (settings == null) return;
     unawaited(
-      settings.update(BrowserBridge.preferredKey, path).catchError((
+      settings.update(BrowserBridge.preferredKey, preferred).catchError((
         Object error,
       ) {
         debugPrint('${BrowserBridge.preferredKey} not kept: $error');
@@ -139,7 +139,7 @@ class BrowserSettingsPage extends StatelessWidget {
                   SettingsRow(
                     label: label,
                     description: description,
-                    trailing: browser == null || browser.executable == null
+                    trailing: browser == null || browser.preferenceId == null
                         ? null
                         : IdeButton(
                             label: bridge.isActive(browser)
@@ -258,17 +258,17 @@ class BrowserSettingsPage extends StatelessWidget {
     return [
       for (final browser in browsers)
         (
-          l10n.browserSettingsConnected(browser.displayName),
+          l10n.browserSettingsConnected(bridge.labelOf(browser)),
           _details(browser, l10n),
           browser,
         ),
-      if (bridge.preferred case final path?
+      if (bridge.preferredLabel case final chosen?
           when bridge.chosen == null && bridge.active != null)
         (
           l10n.browserSettingsChosenMissing,
           l10n.browserSettingsChosenMissingDescription(
-            path,
-            bridge.active!.displayName,
+            chosen,
+            bridge.labelOf(bridge.active!),
           ),
           null,
         ),
@@ -276,7 +276,7 @@ class BrowserSettingsPage extends StatelessWidget {
         if (browser.fileAccess == false)
           (
             l10n.browserSettingsNoFileAccess,
-            '${browser.displayName}: '
+            '${bridge.labelOf(browser)}: '
                 '${l10n.browserSettingsNoFileAccessDescription}',
             null,
           ),
@@ -291,10 +291,12 @@ class BrowserSettingsPage extends StatelessWidget {
     ];
   }
 
-  /// A connected browser's row under its name: its engine, its executable
-  /// and its extension's version, ` · ` between.
+  /// A connected browser's row under its name: its engine, its profile
+  /// folder (when known), its executable and its extension's version, ` · `
+  /// between.
   static String _details(BrowserConnection browser, AppLocalizations l10n) => [
     ?browser.engine,
+    ?browser.profileDir,
     ?browser.executable,
     l10n.browserSettingsExtensionVersion(browser.version ?? '?'),
   ].join(' · ');

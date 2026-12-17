@@ -179,6 +179,13 @@ void main() {
       'example.com',
     );
     expect(
+      browserStepSummary('browser_open', {
+        'url': 'https://www.example.com/',
+        'browser': '主号',
+      }, null),
+      'example.com · 主号',
+    );
+    expect(
       browserStepSummary('browser_navigate', {
         'tabId': 1,
         'action': 'back',

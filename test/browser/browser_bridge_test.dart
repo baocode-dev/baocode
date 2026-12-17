@@ -33,8 +33,11 @@ void main() {
     )..createSync(recursive: true);
     addTearDown(() async {
       bridge.enabled = true;
+      bridge.preferred = null;
       await bridge.stop();
       BrowserBridge.home = null;
+      BrowserBridge.localAppData = null;
+      BrowserBridge.userDataPlatform = null;
       BrowserBridge.socketFolder = null;
     });
   });
@@ -396,5 +399,331 @@ void main() {
         for (final id in BrowserBridge.extensionIds) 'chrome-extension://$id/',
       ],
     });
+  });
+
+  test('the extension manifest asks for no extra permissions', () {
+    final manifest = jsonDecode(
+      File('browser_extension/manifest.json').readAsStringSync(),
+    ) as Map<String, Object?>;
+    expect(manifest['permissions'], const [
+      'nativeMessaging',
+      'debugger',
+      'activeTab',
+      'tabs',
+      'tabGroups',
+      'alarms',
+    ]);
+  });
+
+  group('zero-permission profile resolution and per-profile preferred choice', () {
+    void writeFakeProfileToken(
+      String userDataDir,
+      String profileDir,
+      String token, {
+      String fileName = '000003.log',
+      bool utf16 = false,
+    }) {
+      final leveldb = Directory(
+        p.join(
+          userDataDir,
+          profileDir,
+          'IndexedDB',
+          'chrome-extension_${BrowserBridge.extensionIds.first}_0.indexeddb.leveldb',
+        ),
+      )..createSync(recursive: true);
+      final encoded = utf16
+          ? Uint8List.fromList([
+              for (final unit in token.codeUnits) ...[
+                unit & 0xFF,
+                (unit >> 8) & 0xFF,
+              ],
+            ])
+          : Uint8List.fromList(utf8.encode(token));
+      // Wrap inside realistic binary LevelDB record padding.
+      final payload = Uint8List.fromList([
+        0x00,
+        0x1f,
+        0x01,
+        ...utf8.encode('meta\x00token"'),
+        ...encoded,
+        0x00,
+        0xff,
+      ]);
+      File(p.join(leveldb.path, fileName)).writeAsBytesSync(payload);
+    }
+
+    test('resolves profileDir, profileName, profileEmail on macOS User Data, '
+        'distinguishes multiple profiles in preferred choice, and falls back '
+        'gracefully when profileToken is absent or unmatched', () async {
+      BrowserBridge.userDataPlatform = 'macos';
+      final userData = Directory(
+        p.join(home.path, 'Library', 'Application Support', 'Google', 'Chrome'),
+      )..createSync(recursive: true);
+      File(p.join(userData.path, 'Local State')).writeAsStringSync(
+        jsonEncode({
+          'profile': {
+            'info_cache': {
+              'Default': {'name': '主号', 'user_name': '1995kaikai@gmail.com'},
+              'Profile 12': {'name': '工作号', 'user_name': ''},
+            },
+          },
+        }),
+      );
+      const tokenMain = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+      const tokenWork = 'f0e1d2c3b4a5968778695a4b3c2d1e0f';
+      writeFakeProfileToken(userData.path, 'Default', tokenMain);
+      writeFakeProfileToken(
+        userData.path,
+        'Profile 12',
+        tokenWork,
+        fileName: '000009.ldb',
+        utf16: true,
+      );
+
+      const chromeExe =
+          '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+      await bridge.start();
+      final mainSock = await connect({
+        'browser': 'Google Chrome',
+        'version': '0.2.1',
+        'profileToken': tokenMain,
+      }, path: chromeExe);
+      addTearDown(mainSock.destroy);
+
+      final workSock = await connect({
+        'browser': 'Google Chrome',
+        'version': '0.2.1',
+        'profileToken': tokenWork,
+      }, path: chromeExe);
+      addTearDown(workSock.destroy);
+
+      final legacySock = await connect(
+        {'browser': 'Microsoft Edge', 'version': '0.2.1'},
+        path: '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      );
+      addTearDown(legacySock.destroy);
+
+      final unmatchedSock = await connect({
+        'browser': 'Brave',
+        'version': '0.2.1',
+        'profileToken': '00000000000000000000000000000000',
+      }, path: '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser');
+      addTearDown(unmatchedSock.destroy);
+
+      await until(() => bridge.browsers.length == 4);
+      await until(
+        () => bridge.browsers.where((b) => b.profileDir != null).length == 2,
+      );
+
+      final mainConn = bridge.browsers.singleWhere(
+        (b) => b.profileDir == 'Default',
+      );
+      final workConn = bridge.browsers.singleWhere(
+        (b) => b.profileDir == 'Profile 12',
+      );
+      final legacyConn = bridge.browsers.singleWhere(
+        (b) => b.browserName == 'Microsoft Edge',
+      );
+      final unmatchedConn = bridge.browsers.singleWhere(
+        (b) => b.browserName == 'Brave',
+      );
+
+      expect(mainConn.profileName, '主号');
+      expect(mainConn.profileEmail, '1995kaikai@gmail.com');
+      expect(mainConn.displayName, 'Google Chrome (主号 · 1995kaikai@gmail.com)');
+      expect(mainConn.preferenceId, '$chromeExe|Default');
+
+      expect(workConn.profileName, '工作号');
+      expect(workConn.profileEmail, isNull);
+      expect(workConn.displayName, 'Google Chrome (工作号)');
+      expect(workConn.preferenceId, '$chromeExe|Profile 12');
+
+      // Older 0.2.1 extension without profileToken, or unmatched token:
+      // smoothly falls back to plain displayName.
+      expect(legacyConn.profileDir, isNull);
+      expect(legacyConn.profileName, isNull);
+      expect(legacyConn.profileEmail, isNull);
+      expect(legacyConn.displayName, 'Microsoft Edge');
+      expect(unmatchedConn.profileDir, isNull);
+      expect(unmatchedConn.displayName, 'Brave');
+
+      // Choosing a specific Chrome profile selects that profile alone, even
+      // though both Chrome profiles share the exact same executable path.
+      bridge.preferred = mainConn.preferenceId;
+      expect(bridge.chosen, same(mainConn));
+      expect(bridge.active, same(mainConn));
+      expect(bridge.isActive(mainConn), isTrue);
+      expect(bridge.isActive(workConn), isFalse);
+
+      bridge.preferred = workConn.preferenceId;
+      expect(bridge.chosen, same(workConn));
+      expect(bridge.active, same(workConn));
+      expect(bridge.isActive(workConn), isTrue);
+      expect(bridge.isActive(mainConn), isFalse);
+
+      // Backward compatibility: legacy settings.json storing only the
+      // executable path still matches Chrome.
+      bridge.preferred = chromeExe;
+      expect(bridge.chosen?.executable, chromeExe);
+
+      // Missing profile shows clean human-readable preferredLabel in status.
+      bridge.preferred = '$chromeExe|Profile 99';
+      expect(bridge.chosen, isNull);
+      final l10n = AppLocalizationsEn();
+      final rows = BrowserSettingsPage.status(l10n, bridge);
+      expect(
+        rows,
+        contains((
+          l10n.browserSettingsChosenMissing,
+          l10n.browserSettingsChosenMissingDescription(
+            '$chromeExe (Profile 99)',
+            bridge.labelOf(bridge.active!),
+          ),
+          null,
+        )),
+      );
+    }, skip: Platform.isWindows);
+
+    test('resolves Linux User Data profiles and falls back to Preferences when '
+        'Local State lacks info_cache', () async {
+      BrowserBridge.userDataPlatform = 'linux';
+      final userData = Directory(p.join(home.path, '.config', 'google-chrome'))
+        ..createSync(recursive: true);
+      File(p.join(userData.path, 'Local State')).writeAsStringSync(
+        jsonEncode({
+          'profile': {
+            'info_cache': {
+              'Default': {'name': 'Linux 主号', 'user_name': 'dev@linux.org'},
+            },
+          },
+        }),
+      );
+      // Profile 2 is absent from Local State, testing Preferences fallback.
+      File(p.join(userData.path, 'Profile 2', 'Preferences'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          jsonEncode({
+            'profile': {'name': 'Linux 测试'},
+            'account_info': [
+              {'email': 'qa@linux.org'},
+            ],
+          }),
+        );
+
+      const token1 = '11112222333344445555666677778888';
+      const token2 = '88887777666655554444333322221111';
+      writeFakeProfileToken(userData.path, 'Default', token1);
+      writeFakeProfileToken(userData.path, 'Profile 2', token2);
+
+      await bridge.start();
+      final s1 = await connect({
+        'browser': 'Google Chrome',
+        'version': '0.2.1',
+        'profileToken': token1,
+      }, path: '/opt/google/chrome/google-chrome');
+      addTearDown(s1.destroy);
+      final s2 = await connect({
+        'browser': 'Google Chrome',
+        'version': '0.2.1',
+        'profileToken': token2,
+      }, path: '/opt/google/chrome/google-chrome');
+      addTearDown(s2.destroy);
+
+      await until(
+        () => bridge.browsers.where((b) => b.profileDir != null).length == 2,
+      );
+      final p1 = bridge.browsers.singleWhere((b) => b.profileDir == 'Default');
+      final p2 = bridge.browsers.singleWhere(
+        (b) => b.profileDir == 'Profile 2',
+      );
+      expect(p1.profileName, 'Linux 主号');
+      expect(p1.profileEmail, 'dev@linux.org');
+      expect(p1.displayName, 'Google Chrome (Linux 主号 · dev@linux.org)');
+      expect(p2.profileName, 'Linux 测试');
+      expect(p2.profileEmail, 'qa@linux.org');
+      expect(p2.displayName, 'Google Chrome (Linux 测试 · qa@linux.org)');
+    }, skip: Platform.isWindows);
+
+    test('resolves Windows LocalAppData User Data profiles', () async {
+      BrowserBridge.userDataPlatform = 'windows';
+      final localAppData = Directory(p.join(home.path, 'LocalAppData'))
+        ..createSync(recursive: true);
+      BrowserBridge.localAppData = localAppData.path;
+      final userData = Directory(
+        p.join(localAppData.path, 'Google', 'Chrome', 'User Data'),
+      )..createSync(recursive: true);
+      File(p.join(userData.path, 'Local State')).writeAsStringSync(
+        jsonEncode({
+          'profile': {
+            'info_cache': {
+              'Default': {'name': 'Win 主号', 'user_name': 'win.main@gmail.com'},
+              'Profile 5': {'name': 'Win 小号', 'user_name': 'win.sub@gmail.com'},
+            },
+          },
+        }),
+      );
+      const tokenA = 'aaaa1111bbbb2222cccc3333dddd4444';
+      const tokenB = '4444dddd3333cccc2222bbbb1111aaaa';
+      writeFakeProfileToken(userData.path, 'Default', tokenA);
+      writeFakeProfileToken(userData.path, 'Profile 5', tokenB);
+
+      const winChromeExe =
+          r'C:\Program Files\Google\Chrome\Application\chrome.exe';
+      await bridge.start();
+      final sA = await connect({
+        'browser': 'Google Chrome',
+        'version': '0.2.1',
+        'profileToken': tokenA,
+      }, path: winChromeExe);
+      addTearDown(sA.destroy);
+      final sB = await connect({
+        'browser': 'Google Chrome',
+        'version': '0.2.1',
+        'profileToken': tokenB,
+      }, path: winChromeExe);
+      addTearDown(sB.destroy);
+
+      await until(
+        () => bridge.browsers.where((b) => b.profileDir != null).length == 2,
+      );
+      final pA = bridge.browsers.singleWhere((b) => b.profileDir == 'Default');
+      final pB = bridge.browsers.singleWhere(
+        (b) => b.profileDir == 'Profile 5',
+      );
+      expect(pA.profileName, 'Win 主号');
+      expect(pA.profileEmail, 'win.main@gmail.com');
+      expect(pA.displayName, 'Google Chrome (Win 主号 · win.main@gmail.com)');
+      expect(pB.profileName, 'Win 小号');
+      expect(pB.profileEmail, 'win.sub@gmail.com');
+      expect(pB.displayName, 'Google Chrome (Win 小号 · win.sub@gmail.com)');
+    }, skip: Platform.isWindows);
+
+    test('reconnecting with the same profileToken replaces the stale socket '
+        'instead of duplicating the connection', () async {
+      const token = '99998888777766665555444433332222';
+      await bridge.start();
+      final first = await connect({
+        'browser': 'Google Chrome',
+        'version': '0.2.1',
+        'profileToken': token,
+      });
+      addTearDown(first.destroy);
+      await until(() => bridge.browsers.length == 1);
+      final firstConn = bridge.browsers.single;
+
+      final second = await connect({
+        'browser': 'Google Chrome',
+        'version': '0.2.1',
+        'profileToken': token,
+      });
+      addTearDown(second.destroy);
+      await until(
+        () =>
+            bridge.browsers.length == 1 &&
+            !identical(bridge.browsers.single, firstConn),
+      );
+      expect(bridge.browsers, hasLength(1));
+      expect(bridge.browsers.single.profileToken, token);
+    }, skip: Platform.isWindows);
   });
 }

@@ -306,9 +306,9 @@ final _inspectTools = [
       'required': ['tabId'],
     },
     run: (input, call) async {
-      final browser = BrowserTools._browser();
-      final tabId = input['tabId'] as int;
-      final tab = BrowserTab(browser, tabId);
+      final tab = await BrowserTools._tabOf(input);
+      final browser = tab.browser;
+      final tabId = tab.tabId;
       final element = await _element(browser, tabId, input);
       final parts = {
         for (final part in (input['parts'] as List?) ?? const []) '$part',
@@ -515,8 +515,9 @@ final _inspectTools = [
       'required': ['tabId', 'kind'],
     },
     run: (input, call) async {
-      final browser = BrowserTools._browser();
-      final tabId = input['tabId'] as int;
+      final tab = await BrowserTools._tabOf(input);
+      final browser = tab.browser;
+      final tabId = tab.tabId;
       final action = input['action'] as String? ?? 'list';
       final name = input['name'] as String?;
       final href = await BrowserTools._evaluate(
@@ -615,7 +616,7 @@ final _inspectTools = [
       'required': ['tabId', 'accept'],
     },
     run: (input, call) async {
-      final tab = BrowserTab(BrowserTools._browser(), input['tabId'] as int);
+      final tab = await BrowserTools._tabOf(input);
       final records = BrowserRecords.instance;
       final accept = input['accept'] == true;
       final text = input['text'] as String?;
