@@ -5,6 +5,8 @@ import 'package:baocode/chat/floating/floating_layer.dart';
 import 'package:baocode/chat/floating/floating_registry.dart';
 import 'package:baocode/customize/customizations.dart';
 import 'package:baocode/customize/customize_opener.dart';
+import 'package:baocode/icons/brand_logos.dart'
+    show BaoCodeLogo, BrandLogo, ClaudeColorLogo;
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
@@ -423,10 +425,10 @@ void main() {
     await tester.tap(find.byType(SessionModelPicker));
     await tester.pumpAndSettle();
 
-    expect(find.text('Built-in'), findsNothing);
+    expect(find.text('Claude Code'), findsNothing);
     expect(find.text('Manage Plugins…'), findsNothing);
     expect(find.text('Manage Models…'), findsOneWidget);
-    expect(_menuCardRect(tester).width, 260);
+    expect(_menuCardRect(tester).width, 340);
     expect(find.byType(OpticalDialogSurface), findsNothing);
 
     await tester.tap(find.text('Manage Models…'));
@@ -440,8 +442,8 @@ void main() {
     KernelPluginManager.current = manager;
     await tester.tap(find.byType(SessionModelPicker));
     await tester.pumpAndSettle();
-    expect(find.text('Built-in'), findsNothing);
-    expect(_menuCardRect(tester).width, 260);
+    expect(find.text('Claude Code'), findsNothing);
+    expect(_menuCardRect(tester).width, 340);
   });
 
   testWidgets(
@@ -457,7 +459,7 @@ void main() {
       await tester.tap(find.byType(SessionModelPicker));
       await tester.pumpAndSettle();
 
-      expect(find.text('Built-in'), findsNothing);
+      expect(find.text('Claude Code'), findsNothing);
       expect(find.text('Codex'), findsNothing);
       expect(manager.refreshCalls, isEmpty);
     },
@@ -480,9 +482,9 @@ void main() {
       await tester.pumpAndSettle();
 
       final card = _menuCardRect(tester);
-      expect(card.width, 156 + 1 + 260);
-      expect(card.left, 400 - 157);
-      expect(find.text('Built-in'), findsOneWidget);
+      expect(card.width, 180 + 1 + 340);
+      expect(card.left, 400 - 181);
+      expect(find.text('Claude Code'), findsOneWidget);
       expect(find.text('Codex'), findsOneWidget);
       expect(find.text('Manage Plugins…'), findsOneWidget);
       expect(
@@ -531,7 +533,7 @@ void main() {
   );
 
   testWidgets(
-    'click and debounced hover switch rails; no stray checkmark; diagonal exit cancels',
+    'clicking rail switches immediately; hovering does not switch; no stray checkmark',
     (tester) async {
       final manager = _FakePluginManager([
         _pluginRecord('codex', 'Codex'),
@@ -550,22 +552,21 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byIcon(Icons.check_rounded), findsOneWidget);
 
-      // Brief hover followed by exit to right pane before 80ms does not switch.
+      // Hovering over a rail item (even well past 80ms) does not switch panes
+      // or trigger a model refresh.
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       addTearDown(mouse.removePointer);
-      await mouse.moveTo(tester.getCenter(find.text('Amp')));
-      await tester.pump(const Duration(milliseconds: 30));
-      expect(find.text('Amp One'), findsNothing);
-      await mouse.moveTo(tester.getCenter(find.text('Opus').last));
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(find.text('Amp One'), findsNothing);
-
-      // Hovering >= 80ms switches (even with tiny jitter inside the same row).
       final ampCenter = tester.getCenter(find.text('Amp'));
       await mouse.moveTo(ampCenter);
-      await tester.pump(const Duration(milliseconds: 45));
+      await tester.pump(const Duration(milliseconds: 250));
       await mouse.moveTo(ampCenter + const Offset(2, 0));
-      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('Amp One'), findsNothing);
+      expect(manager.refreshCalls, isEmpty);
+
+      // Clicking Amp switches immediately and triggers refresh.
+      await tester.tap(find.text('Amp'));
+      await tester.pump();
       expect(find.text('Amp One'), findsOneWidget);
       // Selected model is built-in Opus, so no checkmark on Amp's right pane.
       expect(find.byIcon(Icons.check_rounded), findsNothing);
@@ -659,10 +660,17 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
       expect(find.text('Loading models…'), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      // Notice sits below the option row and above the footer so toggling it
+      // never shifts the options above it.
+      final defaultTopLoading = tester.getTopLeft(find.text('Default')).dy;
+      final loadingTop = tester.getTopLeft(find.text('Loading models…')).dy;
+      final footerTop = tester.getTopLeft(find.text('Configure plugin…')).dy;
+      expect(loadingTop, greaterThan(defaultTopLoading));
+      expect(loadingTop, lessThan(footerTop));
       // Already loading -> no duplicate refresh triggered.
       expect(manager.refreshCalls, isEmpty);
 
-      // Transition to error state.
+      // Transition to error state: Default stays pinned at the exact same y.
       manager.loading.remove('codex');
       manager.errors['codex'] = 'Could not reach plugin';
       manager.notify();
@@ -670,6 +678,14 @@ void main() {
       expect(find.text('Loading models…'), findsNothing);
       expect(find.text('Could not reach plugin'), findsOneWidget);
       expect(find.byIcon(Icons.warning_amber_rounded), findsOneWidget);
+      expect(tester.getTopLeft(find.text('Default')).dy, defaultTopLoading);
+
+      // Clear error: Default still does not jump.
+      manager.errors.remove('codex');
+      manager.notify();
+      await tester.pumpAndSettle();
+      expect(find.text('Could not reach plugin'), findsNothing);
+      expect(tester.getTopLeft(find.text('Default')).dy, defaultTopLoading);
 
       // Configure plugin… passes pluginId and closes menu.
       await tester.tap(find.text('Configure plugin…'));
@@ -793,13 +809,13 @@ void main() {
       );
       await tester.tap(find.byType(SessionModelPicker));
       await tester.pumpAndSettle();
-      expect(find.text('Built-in'), findsNothing);
+      expect(find.text('Claude Code'), findsNothing);
 
       final manager = _FakePluginManager([_pluginRecord('codex', 'Codex')])
         ..loaded.add('codex');
       KernelPluginManager.current = manager;
       await tester.pumpAndSettle();
-      expect(find.text('Built-in'), findsOneWidget);
+      expect(find.text('Claude Code'), findsOneWidget);
 
       await tester.tap(find.text('Codex'));
       await tester.pump();
@@ -837,7 +853,7 @@ void main() {
       await tester.tap(find.byType(SessionModelPicker));
       await tester.pumpAndSettle();
 
-      expect(find.text('Built-in'), findsOneWidget);
+      expect(find.text('Claude Code'), findsOneWidget);
       expect(find.text('Codex'), findsOneWidget);
       expect(find.text('Amp'), findsNothing);
 
@@ -850,7 +866,7 @@ void main() {
   );
 
   testWidgets(
-    'uses localized plugin label in left rail, pane title, and closed pill',
+    'uses localized plugin label in left rail and closed pill without repeating a pane title',
     (tester) async {
       const acpGroup = KernelOptionGroup('plugin:acp-generic', 'Custom ACP');
       final manager = _FakePluginManager([
@@ -874,8 +890,187 @@ void main() {
 
       await tester.tap(find.byType(SessionModelPicker));
       await tester.pumpAndSettle();
-      // Closed pill + left rail + pane title all use the Chinese label.
-      expect(find.text('自定义 ACP'), findsWidgets);
+      // Closed pill + left rail use the Chinese label; no duplicate pane title.
+      expect(find.text('自定义 ACP'), findsNWidgets(2));
+    },
+  );
+
+  testWidgets(
+    'dual-pane keeps fixed height and rail row positions when switching rails',
+    (tester) async {
+      const agyGroup = KernelOptionGroup('plugin:antigravity', 'Antigravity');
+      final manager =
+          _FakePluginManager([
+              _pluginRecord('antigravity', 'Antigravity'),
+              _pluginRecord('codex', 'Codex'),
+            ])
+            ..loaded.add('antigravity')
+            ..loading.add('codex');
+      KernelPluginManager.current = manager;
+
+      await _pumpPicker(
+        tester,
+        selected: pluginModelRef('antigravity', 'm1'),
+        options: [
+          for (var i = 0; i < 20; i++) _builtin('b$i', 'Builtin $i'),
+          for (var i = 0; i < 10; i++)
+            _pluginOpt('antigravity', 'm$i', 'Agy $i', agyGroup),
+          _pluginOpt('codex', 'default', 'Codex', _codexGroup),
+        ],
+      );
+
+      await tester.tap(find.byType(SessionModelPicker));
+      await tester.pumpAndSettle();
+
+      final initialCard = _menuCardRect(tester);
+      final builtinPos = tester.getCenter(find.text('Claude Code'));
+      final agyPos = tester.getCenter(find.text('Antigravity').first);
+
+      // Click Claude Code (much taller option list) -> switches without shifting
+      // the card top edge or rail row positions.
+      await tester.tap(find.text('Claude Code'));
+      await tester.pump();
+      expect(find.text('Manage Models…'), findsOneWidget);
+      expect(_menuCardRect(tester).top, initialCard.top);
+      expect(_menuCardRect(tester).height, initialCard.height);
+      expect(tester.getCenter(find.text('Claude Code')), builtinPos);
+      expect(tester.getCenter(find.text('Antigravity').first), agyPos);
+
+      // Switch to Codex (single default option + loading notice) -> same rect.
+      await tester.tap(find.text('Codex'));
+      await tester.pump();
+      expect(find.text('Default'), findsOneWidget);
+      expect(_menuCardRect(tester).top, initialCard.top);
+      expect(_menuCardRect(tester).height, initialCard.height);
+      expect(tester.getCenter(find.text('Claude Code')), builtinPos);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'primary rail uses Claude Code mark; single plugin stays single-pane; two plugins omit empty primary rail',
+    (tester) async {
+      // Primary kernel + 1 plugin -> dual-pane labeled Claude Code with claude logo.
+      final singleManager = _FakePluginManager([
+        _pluginRecord('codex', 'Codex'),
+      ]);
+      KernelPluginManager.current = singleManager;
+      await _pumpPicker(
+        tester,
+        options: [
+          _builtin('opus', 'Opus'),
+          _pluginOpt('codex', 'default', 'Codex', _codexGroup),
+        ],
+      );
+      await tester.tap(find.byType(SessionModelPicker));
+      await tester.pumpAndSettle();
+      expect(find.text('Claude Code'), findsOneWidget);
+      expect(find.text('Built-in'), findsNothing);
+      expect(find.byType(BaoCodeLogo), findsNothing);
+      // Claude Code's mark is the colored asset, not a tinted brand logo.
+      expect(find.byType(ClaudeColorLogo), findsOneWidget);
+      expect(
+        tester.widgetList<BrandLogo>(find.byType(BrandLogo)).map((b) => b.name),
+        isNot(contains('claude')),
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+
+      // Only 1 plugin (no primary kernel models) -> single-pane models only.
+      await _pumpPicker(
+        tester,
+        selected: pluginModelRef('codex', 'default'),
+        options: [_pluginOpt('codex', 'default', 'Codex', _codexGroup)],
+      );
+      await tester.tap(find.byType(SessionModelPicker));
+      await tester.pumpAndSettle();
+      expect(_menuCardRect(tester).width, 340);
+      expect(find.text('Claude Code'), findsNothing);
+      expect(find.text('Manage Plugins…'), findsNothing);
+      expect(find.text('Default'), findsOneWidget);
+      expect(find.text('Configure plugin…'), findsOneWidget);
+      expect(singleManager.refreshCalls, [
+        (pluginId: 'codex', cwd: '/tmp/project'),
+      ]);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+
+      // 2 plugins with no primary kernel models -> dual-pane without empty Claude Code rail.
+      final twoManager = _FakePluginManager([
+        _pluginRecord('codex', 'Codex'),
+        _pluginRecord('amp', 'Amp'),
+      ])..loaded.addAll(['codex', 'amp']);
+      KernelPluginManager.current = twoManager;
+      await _pumpPicker(
+        tester,
+        selected: pluginModelRef('amp', 'a1'),
+        options: [
+          _pluginOpt('codex', 'default', 'Codex', _codexGroup),
+          _pluginOpt('amp', 'a1', 'Amp One', _ampGroup),
+        ],
+      );
+      await tester.tap(find.byType(SessionModelPicker));
+      await tester.pumpAndSettle();
+      expect(_menuCardRect(tester).width, 180 + 1 + 340);
+      expect(find.text('Claude Code'), findsNothing);
+      expect(find.text('Codex'), findsOneWidget);
+      expect(find.text('Amp One'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'dual-pane pins full-width search across top, omits right-pane title, and searches all kernels',
+    (tester) async {
+      final manager = _FakePluginManager([
+        _pluginRecord('codex', 'Codex'),
+        _pluginRecord('amp', 'Amp'),
+      ])..loaded.addAll(['codex', 'amp']);
+      KernelPluginManager.current = manager;
+      final harness = await _pumpPicker(
+        tester,
+        selected: pluginModelRef('amp', 'a1'),
+        options: [
+          _builtin('opus', 'Opus'),
+          _pluginOpt('codex', 'default', 'Codex', _codexGroup),
+          _pluginOpt('amp', 'a1', 'Amp One', _ampGroup),
+        ],
+      );
+
+      await tester.tap(find.byType(SessionModelPicker));
+      await tester.pumpAndSettle();
+
+      // Search line is always present at the top spanning both panes.
+      final card = _menuCardRect(tester);
+      final searchRect = tester.getRect(find.byType(EditableText));
+      final railTop = tester.getTopLeft(find.text('Claude Code')).dy;
+      final optionTop = tester.getTopLeft(find.text('Amp One').last).dy;
+      expect(searchRect.width, greaterThan(340));
+      expect(searchRect.bottom, lessThan(railTop));
+      expect(searchRect.bottom, lessThan(optionTop));
+      expect(searchRect.top - card.top, lessThan(20));
+
+      // No duplicate plugin title in the right pane (only the left rail row).
+      expect(find.text('Amp'), findsOneWidget);
+
+      // Typing while viewing Amp finds and selects a model from Claude Code.
+      await tester.enterText(find.byType(EditableText), 'opus');
+      await tester.pump();
+      expect(find.text('Opus'), findsOneWidget);
+      expect(find.text('Amp One'), findsNothing);
+
+      // Clearing search returns to the viewed Amp rail.
+      await tester.enterText(find.byType(EditableText), '');
+      await tester.pump();
+      expect(find.text('Amp One'), findsOneWidget);
+      expect(find.text('Opus'), findsNothing);
+
+      // Submitting a cross-kernel match picks it and closes the menu.
+      await tester.enterText(find.byType(EditableText), 'opus');
+      await tester.pump();
+      await tester.tap(find.text('Opus'));
+      await tester.pumpAndSettle();
+      expect(harness.kernel.selectedHistory, ['opus']);
     },
   );
 }

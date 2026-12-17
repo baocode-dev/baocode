@@ -52,6 +52,7 @@ class ComposerPicker extends StatefulWidget {
     this.tapRegionGroupId,
     this.focusNode,
     this.searchPlaceholder,
+    this.onQueryChanged,
     this.footers = const [],
     this.alwaysShowGroups = false,
     this.railItems = const [],
@@ -121,6 +122,10 @@ class ComposerPicker extends StatefulWidget {
   /// never when null.
   final String? searchPlaceholder;
 
+  /// Called when the search query changes from user input (not when reset on
+  /// rail switch or menu close).
+  final ValueChanged<String>? onQueryChanged;
+
   /// Actions under the options (Create Branch…, New Worktree…).
   final List<ComposerPickerFooter> footers;
 
@@ -139,8 +144,7 @@ class ComposerPicker extends StatefulWidget {
   /// Rail item whose options are currently displayed in the right pane.
   final String? viewedRailId;
 
-  /// Called when the user clicks or hovers (debounced) a rail item while the
-  /// menu is open.
+  /// Called when the user clicks a rail item while the menu is open.
   final ValueChanged<String>? onRailViewed;
 
   /// Actions pinned to the bottom of the left rail (e.g. Manage Plugins…).
@@ -149,8 +153,9 @@ class ComposerPicker extends StatefulWidget {
   /// Preferred width of the left rail when [railItems] has at least two items.
   final double railWidth;
 
-  /// Optional compact notice placed at the top of the right pane (e.g. while
-  /// loading models or reporting a load error).
+  /// Optional compact notice placed below the options list (above the footer
+  /// divider, e.g. while loading models or reporting a load error) so showing
+  /// or clearing it never shifts the option rows above it.
   final Widget? headerNotice;
 
   /// Called whenever the menu opens or closes.
@@ -218,9 +223,14 @@ class ComposerPickerState extends State<ComposerPicker> {
     onKeyEvent: (_, event) => _handleSearchKey(event),
   );
 
+  /// When the left source rail is visible, keep the search line pinned across
+  /// the full top width of the card so switching between short and long rails
+  /// never shifts either pane vertically.
+  bool get _showTopSearch => _hasRail && widget.searchPlaceholder != null;
+
   bool get _searches =>
       widget.searchPlaceholder != null &&
-      widget.options.length >= ComposerPicker.searchFrom;
+      (_hasRail || widget.options.length >= ComposerPicker.searchFrom);
 
   /// The options [_query] matches, by index; their groups' headings show.
   List<int> get _matching {
@@ -286,6 +296,7 @@ class ComposerPickerState extends State<ComposerPicker> {
   }
 
   void _search(String query) {
+    final previous = _query;
     final visible = (_query = query).isEmpty ? null : _visible;
     if (_searchText.text != query) {
       _searchText.value = TextEditingValue(
@@ -301,6 +312,7 @@ class ComposerPickerState extends State<ComposerPicker> {
     // What is found, from its start.
     if (_list.hasClients) _list.jumpTo(0);
     setState(() {});
+    if (query != previous) widget.onQueryChanged?.call(query);
   }
 
   /// Option [index] scrolled into view, after the keys moved to it: below
@@ -441,13 +453,6 @@ class ComposerPickerState extends State<ComposerPicker> {
 
   static const _switchDelay = Duration(milliseconds: 200);
 
-  /// Debounces switching the viewed rail item on hover so diagonal pointer
-  /// movement toward the right pane does not accidentally switch sources.
-  Timer? _railHoverTimer;
-  String? _pendingRailId;
-
-  static const _railHoverDelay = Duration(milliseconds: 80);
-
   bool get _hasRail => widget.railItems.length >= 2;
 
   /// Where the press that opened the menu went down, to tell a click from
@@ -505,17 +510,22 @@ class ComposerPickerState extends State<ComposerPicker> {
       _settingsAt = widget.options.isEmpty
           ? 0
           : _settingsAt.clamp(0, widget.options.length - 1);
-      _highlighted = widget.options.isEmpty
-          ? -1
-          : _highlighted.clamp(0, widget.options.length - 1);
+      if (_query.trim().isNotEmpty) {
+        final visible = _visible;
+        _highlighted = visible.isEmpty
+            ? -1
+            : (visible.contains(_highlighted) ? _highlighted : visible.first);
+      } else {
+        _highlighted = widget.options.isEmpty
+            ? -1
+            : _highlighted.clamp(0, widget.options.length - 1);
+      }
     }
-    if (!_hasRail) _cancelRailHover();
   }
 
   @override
   void dispose() {
     _switch?.cancel();
-    _railHoverTimer?.cancel();
     if (_open) FloatingRegistry.closePopover(this);
     _searchText.dispose();
     _searchFocus.dispose();
@@ -530,7 +540,6 @@ class ComposerPickerState extends State<ComposerPicker> {
 
   void _setOpen(bool open) {
     if (open == _open) return;
-    if (!open) _cancelRailHover();
     // Back to the input, from the search line.
     if (!open && _searchFocus.hasFocus) widget.focusNode?.requestFocus();
     _query = '';
@@ -687,34 +696,13 @@ class ComposerPickerState extends State<ComposerPicker> {
     _switch = null;
   }
 
-  void _cancelRailHover() {
-    _railHoverTimer?.cancel();
-    _railHoverTimer = null;
-    _pendingRailId = null;
-  }
-
-  void _hoverRail(String id) {
-    _cancelSwitch();
-    if (!_open || widget.onRailViewed == null) return;
-    if (id == widget.viewedRailId) {
-      _cancelRailHover();
-      return;
-    }
-    if (_pendingRailId == id && _railHoverTimer != null) return;
-    _cancelRailHover();
-    _pendingRailId = id;
-    _railHoverTimer = Timer(_railHoverDelay, () {
-      _railHoverTimer = null;
-      _pendingRailId = null;
-      if (mounted && _open && id != widget.viewedRailId) {
-        widget.onRailViewed?.call(id);
-      }
-    });
-  }
-
   void _selectRail(String id) {
-    _cancelRailHover();
+    _cancelSwitch();
     if (!_open) return;
+    if (id == widget.viewedRailId && _query.isNotEmpty) {
+      _search('');
+      if (_searchFocus.hasFocus) widget.focusNode?.requestFocus();
+    }
     widget.onRailViewed?.call(id);
   }
 
@@ -1065,11 +1053,13 @@ class ComposerPickerState extends State<ComposerPicker> {
   static Widget _wrapPanel({
     Key? key,
     double? width,
+    double? height,
     EdgeInsetsGeometry? padding,
     required Widget child,
   }) {
     final panel = OpticalDialogSurface.wrap(
       width: width,
+      height: height,
       padding: padding,
       borderRadius: const BorderRadius.all(Radius.circular(8)),
       blurSigma: 18,
@@ -1257,6 +1247,12 @@ class ComposerPickerState extends State<ComposerPicker> {
   /// The options' list at most this high; it scrolls past it.
   static const _maxListHeight = 380.0;
 
+  /// Fixed card height when the left source rail is shown (clamped to the
+  /// available overlay height). Matches a full single-pane list with search and
+  /// footer so switching rails, filtering, or showing a plugin notice never
+  /// shifts the bottom-anchored menu's top edge under the pointer.
+  static const _railMenuHeight = 456.0;
+
   /// [group]'s heading: in the list, or [stuck] over it.
   Widget _headingOf(
     KernelOptionGroup group, {
@@ -1346,14 +1342,16 @@ class ComposerPickerState extends State<ComposerPicker> {
             : empty;
       }
     } else {
-      body = Flexible(
-        fit: hasRail ? FlexFit.tight : FlexFit.loose,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: _maxListHeight),
-          child: _buildList(rows),
-        ),
-      );
+      body = hasRail
+          ? Expanded(child: _buildList(rows))
+          : Flexible(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: _maxListHeight),
+                child: _buildList(rows),
+              ),
+            );
     }
+    final showTopSearch = _showTopSearch;
     final optionsColumn = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1366,15 +1364,15 @@ class ComposerPickerState extends State<ComposerPicker> {
               style: TextStyle(color: AppColors.textMuted, fontSize: 11.5),
             ),
           ),
-        if (_searches)
+        if (_searches && !showTopSearch)
           _SearchLine(
             controller: _searchText,
             focusNode: _searchFocus,
             placeholder: widget.searchPlaceholder!,
             onSubmitted: (_) => _submitHighlighted(),
           ),
-        ?widget.headerNotice,
         ?body,
+        ?widget.headerNotice,
         if (hasRail && widget.footers.isNotEmpty)
           Container(
             height: 1,
@@ -1410,32 +1408,49 @@ class ComposerPickerState extends State<ComposerPicker> {
           final railWidth = cardWidth >= totalWidth
               ? widget.railWidth
               : math.max(0.0, math.min(widget.railWidth, innerWidth * 0.4));
+          final availableHeight = constraints.hasBoundedHeight
+              ? constraints.maxHeight
+              : _railMenuHeight;
+          final cardHeight = math.min(availableHeight, _railMenuHeight);
           return _wrapPanel(
             key: _menuKey,
             width: cardWidth,
-            child: IntrinsicHeight(
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SizedBox(width: railWidth, child: _buildRail()),
-                  Container(
-                    width: _railDividerWidth,
-                    color: AppColors.partBorder,
+            height: cardHeight,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (showTopSearch) ...[
+                  _SearchLine(
+                    controller: _searchText,
+                    focusNode: _searchFocus,
+                    placeholder: widget.searchPlaceholder!,
+                    margin: const EdgeInsets.all(_menuPadding),
+                    onSubmitted: (_) => _submitHighlighted(),
                   ),
-                  Expanded(
-                    child: MouseRegion(
-                      onEnter: (_) => _cancelRailHover(),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          vertical: _menuPadding,
-                        ),
-                        child: optionsColumn,
-                      ),
-                    ),
-                  ),
+                  Container(height: 1, color: AppColors.partBorder),
                 ],
-              ),
+                Expanded(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SizedBox(width: railWidth, child: _buildRail()),
+                      Container(
+                        width: _railDividerWidth,
+                        color: AppColors.partBorder,
+                      ),
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            vertical: _menuPadding,
+                          ),
+                          child: optionsColumn,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           );
         },
@@ -1490,38 +1505,29 @@ class ComposerPickerState extends State<ComposerPicker> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: _maxListHeight),
-            child: MouseRegion(
-              onExit: (_) => _cancelRailHover(),
-              child: Scrollbar(
-                controller: _railScroll,
-                child: ScrollConfiguration(
-                  behavior: ScrollConfiguration.of(context)
-                      .copyWith(scrollbars: false),
-                  child: ScrollEdgeFade(
-                    fadeLength: 16,
-                    repaint: _railScroll,
-                    child: SingleChildScrollView(
-                      controller: _railScroll,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: _menuPadding,
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          for (final item in widget.railItems)
-                            _RailRow(
-                              item: item,
-                              viewed: item.id == widget.viewedRailId,
-                              active: item.id == widget.activeRailId,
-                              onHover: () => _hoverRail(item.id),
-                              onTap: () => _selectRail(item.id),
-                            ),
-                        ],
-                      ),
-                    ),
+          child: Scrollbar(
+            controller: _railScroll,
+            child: ScrollConfiguration(
+              behavior: ScrollConfiguration.of(context)
+                  .copyWith(scrollbars: false),
+              child: ScrollEdgeFade(
+                fadeLength: 16,
+                repaint: _railScroll,
+                child: SingleChildScrollView(
+                  controller: _railScroll,
+                  padding: const EdgeInsets.symmetric(horizontal: _menuPadding),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final item in widget.railItems)
+                        _RailRow(
+                          item: item,
+                          viewed: item.id == widget.viewedRailId,
+                          active: item.id == widget.activeRailId,
+                          onTap: () => _selectRail(item.id),
+                        ),
+                    ],
                   ),
                 ),
               ),
@@ -1671,12 +1677,14 @@ class _SearchLine extends StatelessWidget {
     required this.controller,
     required this.focusNode,
     required this.placeholder,
+    this.margin = const EdgeInsets.fromLTRB(4, 0, 4, 2),
     this.onSubmitted,
   });
 
   final TextEditingController controller;
   final FocusNode focusNode;
   final String placeholder;
+  final EdgeInsetsGeometry margin;
   final ValueChanged<String>? onSubmitted;
 
   static const _style = TextStyle(fontSize: 12.5, height: 1.2);
@@ -1693,7 +1701,7 @@ class _SearchLine extends StatelessWidget {
         listenable: focusNode,
         builder: (context, row) => Container(
           height: 28,
-          margin: const EdgeInsets.fromLTRB(4, 0, 4, 2),
+          margin: margin,
           padding: const EdgeInsets.symmetric(horizontal: 7),
           decoration: BoxDecoration(
             border: Border.all(
@@ -1764,92 +1772,86 @@ class _RailRow extends StatelessWidget {
     required this.item,
     required this.viewed,
     required this.active,
-    required this.onHover,
     required this.onTap,
   });
 
   final ComposerPickerRailItem item;
   final bool viewed;
   final bool active;
-  final VoidCallback onHover;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) => Semantics(
     button: true,
     selected: active,
-    child: MouseRegion(
+    child: HoverBuilder(
       cursor: SystemMouseCursors.click,
-      onHover: (_) => onHover(),
-      child: HoverBuilder(
-        cursor: SystemMouseCursors.click,
-        builder: (context, hovered) {
-          final foreground = viewed || hovered
-              ? IdeMenuColors.foreground
-              : AppColors.textMuted;
-          final outline = _highlightOutline(viewed);
-          final row = OpticalControlSurface(
-            tier: OpticalControlTier.row,
-            hovered: hovered || viewed,
-            selected: viewed,
-            height: 30,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            fallbackDecoration: BoxDecoration(
-              color: viewed
-                  ? AppColors.hover
-                  : hovered
-                  ? AppColors.hover.withValues(alpha: 0.6)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(5),
-            ),
-            child: Row(
-              children: [
-                item.iconBuilder?.call(14, foreground) ??
-                    Icon(
-                      item.icon ?? Icons.hub_outlined,
-                      size: 14,
-                      color: foreground,
-                    ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    item.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: foreground,
-                      fontSize: 12.5,
-                      fontWeight: viewed ? FontWeight.w500 : FontWeight.normal,
-                    ),
+      builder: (context, hovered) {
+        final foreground = viewed || hovered
+            ? IdeMenuColors.foreground
+            : AppColors.textMuted;
+        final outline = _highlightOutline(viewed);
+        final row = OpticalControlSurface(
+          tier: OpticalControlTier.row,
+          hovered: hovered || viewed,
+          selected: viewed,
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          fallbackDecoration: BoxDecoration(
+            color: viewed
+                ? AppColors.hover
+                : hovered
+                ? AppColors.hover.withValues(alpha: 0.6)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(5),
+          ),
+          child: Row(
+            children: [
+              item.iconBuilder?.call(14, foreground) ??
+                  Icon(
+                    item.icon ?? Icons.hub_outlined,
+                    size: 14,
+                    color: foreground,
+                  ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  item.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: foreground,
+                    fontSize: 12.5,
+                    fontWeight: viewed ? FontWeight.w500 : FontWeight.normal,
                   ),
                 ),
-                if (active) ...[
-                  const SizedBox(width: 6),
-                  Container(
-                    width: 6,
-                    height: 6,
-                    decoration: BoxDecoration(
-                      color: AppColors.accent,
-                      shape: BoxShape.circle,
-                    ),
+              ),
+              if (active) ...[
+                const SizedBox(width: 6),
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: AppColors.accent,
+                    shape: BoxShape.circle,
                   ),
-                ],
+                ),
               ],
-            ),
-          );
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onTap,
-            child: outline == null
-                ? row
-                : DecoratedBox(
-                    position: DecorationPosition.foreground,
-                    decoration: outline,
-                    child: row,
-                  ),
-          );
-        },
-      ),
+            ],
+          ),
+        );
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: outline == null
+              ? row
+              : DecoratedBox(
+                  position: DecorationPosition.foreground,
+                  decoration: outline,
+                  child: row,
+                ),
+        );
+      },
     ),
   );
 }

@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import '../../channel/channel_setup.dart' show ChannelSetup;
 import '../../customize/customizations.dart' show CustomizationKind;
 import '../../customize/customize_opener.dart' show CustomizeOpener;
-import '../../icons/brand_logos.dart' show BaoCodeLogo;
+import '../../icons/brand_logos.dart' show ClaudeColorLogo;
 import '../../kernel/agent_kernel.dart';
 import '../../kernel/kernel_types.dart';
 import '../../kernel/plugins/kernel_plugin_manager.dart';
@@ -25,14 +25,16 @@ import '../../theme/theme_optical_widgets.dart';
 import '../chat_session.dart';
 import '../resume_after_reset.dart';
 import '../widgets/hover_builder.dart';
+import '../widgets/kernel_switch_block.dart' show KernelSwitchEndpoint;
 import 'composer_picker.dart';
 
 /// The pill that picks [session]'s model, each model's settings (its
 /// effort, its context) beside it: the composer's, and the one a plan is
-/// started with. When one or more agent plugins are enabled on the session, a
-/// left rail switches between Built-in models and each plugin's models. With
-/// no model to run on, one that sets a model up ([showModelWelcome]); nothing
-/// where the kernel picks no model.
+/// started with. When two or more kernels have models available on the session
+/// (the session's primary kernel such as Claude Code plus enabled agent
+/// plugins), a left rail switches between them; a single kernel stays a
+/// single-pane model list. With no model to run on, one that sets a model up
+/// ([showModelWelcome]); nothing where the kernel picks no model.
 class SessionModelPicker extends StatefulWidget {
   const SessionModelPicker({
     super.key,
@@ -63,6 +65,7 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
 
   bool _menuOpen = false;
   String? _viewedRailId;
+  String _searchQuery = '';
 
   ChatSession get _session => widget.session;
 
@@ -227,30 +230,37 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
       }
     }
 
-    final hasPluginOptions = enabledPlugins.any(
-      (plugin) => pluginOptions[plugin.id]?.isNotEmpty ?? false,
+    final primaryEndpoint = KernelSwitchEndpoint.resolve(
+      _session.kernel.id,
+      name: _session.kernel.label,
     );
     final railItems = <ComposerPickerRailItem>[
-      if (enabledPlugins.isNotEmpty && hasPluginOptions) ...[
+      if (builtinOptions.isNotEmpty)
         ComposerPickerRailItem(
           id: _builtinRailId,
-          label: l10n.modelPickerBuiltin,
-          iconBuilder: (size, color) => BaoCodeLogo(size: size, color: color),
-        ),
-        for (final plugin in enabledPlugins)
-          if (pluginOptions[plugin.id]?.isNotEmpty ?? false)
-            ComposerPickerRailItem(
-              id: plugin.id,
-              label: plugin.manifest.labelFor(locale),
-              icon: Icons.hub_outlined,
-              iconBuilder: _foregroundPluginIcon(
-                buildPluginIcon(
-                  plugin.manifest.icon,
-                  packageDir: manager?.installDirOf(plugin.id),
+          label: primaryEndpoint.name,
+          icon: _session.kernel.icon,
+          iconBuilder: (size, _) => _session.kernel.id == 'claude-code'
+              ? ClaudeColorLogo(size: size)
+              : primaryEndpoint.buildIcon(
+                  context,
+                  size: size,
+                  color: AppColors.textPrimary,
                 ),
+        ),
+      for (final plugin in enabledPlugins)
+        if (pluginOptions[plugin.id]?.isNotEmpty ?? false)
+          ComposerPickerRailItem(
+            id: plugin.id,
+            label: plugin.manifest.labelFor(locale),
+            icon: Icons.hub_outlined,
+            iconBuilder: _foregroundPluginIcon(
+              buildPluginIcon(
+                plugin.manifest.icon,
+                packageDir: manager?.installDirOf(plugin.id),
               ),
             ),
-      ],
+          ),
     ];
     final hasRail = railItems.length >= 2;
     final railIds = {for (final item in railItems) item.id};
@@ -259,7 +269,7 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
     final activeRailId = selectedRef?.pluginId ?? _builtinRailId;
     final fallbackRailId = railIds.contains(activeRailId)
         ? activeRailId
-        : _builtinRailId;
+        : (railItems.firstOrNull?.id ?? _builtinRailId);
     final viewedRailId = _menuOpen && railIds.contains(_viewedRailId)
         ? _viewedRailId!
         : fallbackRailId;
@@ -326,35 +336,32 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
 
     final List<KernelOption> paneOptions;
     final bool alwaysShowGroups;
-    final String? title;
     final Widget? headerNotice;
     final List<ComposerPickerFooter> footers;
     final ValueChanged<KernelOption> onSelected;
+    final searchingAll = hasRail && _searchQuery.trim().isNotEmpty;
 
-    if (!hasRail) {
-      paneOptions = model.options;
-      alwaysShowGroups = model.options.any(
-        (option) =>
-            option.group != null && option.group!.id != builtinProviderId,
-      );
-      title = null;
+    if (searchingAll) {
+      paneOptions = [
+        ...builtinOptions,
+        for (final plugin in enabledPlugins) ...?pluginOptions[plugin.id],
+      ];
+      alwaysShowGroups = paneOptions.any((option) => option.group != null);
       headerNotice = null;
       footers = builtinFooters;
       onSelected = model.onSelected;
     } else if (viewedRailId == _builtinRailId) {
-      paneOptions = builtinOptions;
-      alwaysShowGroups = builtinOptions.any(
+      paneOptions = hasRail ? builtinOptions : model.options;
+      alwaysShowGroups = paneOptions.any(
         (option) =>
             option.group != null && option.group!.id != builtinProviderId,
       );
-      title = null;
       headerNotice = null;
       footers = builtinFooters;
       onSelected = model.onSelected;
     } else {
       final pluginId = viewedRailId;
       final rawOptions = pluginOptions[pluginId] ?? const [];
-      final plugin = manager?.installedById(pluginId);
       final singleDefault =
           rawOptions.length == 1 &&
           parsePluginModelRef(rawOptions.first.id)?.modelId ==
@@ -379,10 +386,6 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
         onSelected = model.onSelected;
       }
       alwaysShowGroups = false;
-      title =
-          plugin?.manifest.labelFor(locale) ??
-          rawOptions.firstOrNull?.group?.label ??
-          pluginId;
       headerNotice = _buildPluginNotice(context, manager, pluginId);
       footers = [
         if (CustomizeOpener.maybeOf(context) case final open?)
@@ -425,37 +428,48 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
       tooltip: fallback == null
           ? widget.tooltip
           : l10n.modelsFallbackHint(picked, fallback),
-      title: title,
       headerNotice: headerNotice,
-      menuWidth: 260,
+      menuWidth: 340,
+      railWidth: 180,
       searchPlaceholder: l10n.modelsSearch,
+      onQueryChanged: hasRail
+          ? (query) {
+              if (_searchQuery == query) return;
+              setState(() => _searchQuery = query);
+            }
+          : null,
       alwaysShowGroups: alwaysShowGroups,
       footers: footers,
-      railItems: railItems,
+      railItems: hasRail ? railItems : const [],
       activeRailId: hasRail && railIds.contains(activeRailId)
           ? activeRailId
           : null,
       viewedRailId: hasRail ? viewedRailId : null,
       onRailViewed: hasRail
           ? (id) {
-              if (_viewedRailId == id) return;
-              setState(() => _viewedRailId = id);
+              if (_viewedRailId == id && _searchQuery.isEmpty) return;
+              setState(() {
+                _viewedRailId = id;
+                _searchQuery = '';
+              });
               _maybeRefreshPlugin(id);
             }
           : null,
       railFooters: railFooters,
-      onMenuOpenChanged: hasRail
-          ? (open) {
-              setState(() {
-                _menuOpen = open;
-                _viewedRailId = open ? fallbackRailId : null;
-              });
-              if (open) _maybeRefreshPlugin(fallbackRailId);
-            }
-          : (open) {
-              _menuOpen = open;
-              if (!open) _viewedRailId = null;
-            },
+      onMenuOpenChanged: (open) {
+        if (hasRail) {
+          setState(() {
+            _menuOpen = open;
+            _viewedRailId = open ? fallbackRailId : null;
+            _searchQuery = '';
+          });
+        } else {
+          _menuOpen = open;
+          if (!open) _viewedRailId = null;
+          _searchQuery = '';
+        }
+        if (open) _maybeRefreshPlugin(fallbackRailId);
+      },
       tapRegionGroupId: widget.tapRegionGroupId,
       focusNode: widget.focusNode,
       onSelected: onSelected,
@@ -471,7 +485,7 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
     final host = _host;
     if (manager.isLoadingModels(pluginId, host: host)) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
         child: Row(
           children: [
             SizedBox.square(
@@ -497,7 +511,7 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
     if (manager.modelLoadError(pluginId, host: host) case final error?
         when error.isNotEmpty) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

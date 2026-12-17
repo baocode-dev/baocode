@@ -12,7 +12,9 @@ import '../../chat/chat_models.dart';
 import '../../chat/composer/paste_store.dart';
 import '../../chat/composer/remote_drops.dart';
 import '../../models/codex/codex_service.dart';
+import '../../icons/brand_logos.dart' show BrandLogo;
 import '../../models/launch_environment.dart';
+import '../../models/model_brand.dart';
 import '../../models/model_icons.dart';
 import '../../models/model_provider.dart';
 import '../../models/model_providers.dart';
@@ -4774,6 +4776,22 @@ class ClaudeCodeKernel
     reselects: () => _fallback != null,
   );
 
+  /// [model]'s icon as a plugin lists it; else its maker's logo, as its
+  /// name says ([ModelBrand], as the upstreams' models have); else the
+  /// plugin's own ([fallback]), not a generic glyph.
+  static Widget Function(double, Color)? _pluginModelIcon(
+    KernelOption model, {
+    Widget Function(double, Color)? fallback,
+  }) {
+    if (model.iconBuilder case final own?) return own;
+    final brand =
+        ModelBrand.ofModel(model.id) ?? ModelBrand.ofModel(model.label);
+    if (brand != null) {
+      return (size, color) => BrandLogo(brand, size: size, color: color);
+    }
+    return fallback;
+  }
+
   List<KernelOption> _pluginModelOptions() {
     final manager = KernelPluginManager.current;
     if (manager == null) return const [];
@@ -4822,7 +4840,7 @@ class ClaudeCodeKernel
               m.icon,
               m.description,
               caution: m.caution,
-              iconBuilder: m.iconBuilder,
+              iconBuilder: _pluginModelIcon(m, fallback: iconBuilder),
               group: group,
             ),
           );

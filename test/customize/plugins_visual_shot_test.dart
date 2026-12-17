@@ -871,7 +871,7 @@ Future<void> _shootModelPicker(
   await tester.tap(find.byType(SessionModelPicker));
   await tester.pumpAndSettle();
 
-  expect(find.text('内置'), findsOneWidget);
+  expect(find.text('Claude Code'), findsOneWidget);
   expect(find.text('Codex'), findsWidgets);
   expect(find.text('Antigravity'), findsOneWidget);
   expect(find.text('Gemini CLI'), findsOneWidget);

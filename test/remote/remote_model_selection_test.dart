@@ -1,5 +1,6 @@
 import 'package:bao_remote/client.dart' show SshCore, SshServer;
 import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/icons/brand_logos.dart' show BrandLogo;
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_core_setting.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
@@ -12,7 +13,7 @@ import 'package:baocode/remote/remote_location.dart';
 import 'package:baocode/remote/ssh_host.dart';
 import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
-import 'package:flutter/material.dart' show Icons;
+import 'package:flutter/material.dart' show Color, Icons;
 import 'package:flutter_test/flutter_test.dart';
 
 class _FakePluginManager extends KernelPluginManager {
@@ -205,6 +206,13 @@ void main() {
     // Remote-capable Antigravity plugin and API upstreams are available on SSH;
     // plugins with supportsRemote == false are hidden on SSH.
     expect(kernel.model.options.any((o) => o.group?.id == agyGroup), isTrue);
+    // A plugin model without a logo of its own shows its maker's, by name.
+    final gemini = kernel.model.options.firstWhere(
+      (o) => o.id.endsWith('gemini-3-pro'),
+    );
+    expect(gemini.iconBuilder, isNotNull);
+    final icon = gemini.iconBuilder!(14, const Color(0xFFFFFFFF));
+    expect(icon, isA<BrandLogo>().having((l) => l.name, 'name', 'gemini'));
     expect(
       kernel.model.options.any((o) => o.group?.id == localOnlyGroup),
       isFalse,
