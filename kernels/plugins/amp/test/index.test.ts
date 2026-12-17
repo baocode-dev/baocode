@@ -607,4 +607,123 @@ out({
     expect(listDirs().filter((n) => !before.has(n))).toEqual([]);
     await session.dispose?.();
   });
+
+  test("disablesBuiltinTools merges builtin:* into amp.tools.disable with remote MCP and preserves tool images", async () => {
+    const dir = makeTempDir();
+    const baseSettings = join(dir, "base-settings.json");
+    writeFileSync(
+      baseSettings,
+      JSON.stringify({ "amp.tools.disable": ["existing_tool"], theme: "dark" }),
+      "utf8",
+    );
+    const logFile = join(dir, "amp-remote.json");
+    const fake = makeFakeCli(
+      dir,
+      `
+import { readFileSync, writeFileSync } from "node:fs";
+const argv = process.argv.slice(2);
+const idx = argv.indexOf("--settings-file");
+const settings = idx >= 0 ? JSON.parse(readFileSync(argv[idx + 1], "utf8")) : null;
+writeFileSync(${JSON.stringify(logFile)}, JSON.stringify({ argv, settings }));
+const emit = (o) => console.log(JSON.stringify(o));
+emit({
+  type: "assistant",
+  session_id: "amp-rem-1",
+  message: {
+    role: "assistant",
+    content: [{ type: "tool_use", id: "call-1", name: "mcp__remote__Read", input: { file_path: "/srv/a.png" } }],
+  },
+});
+emit({
+  type: "user",
+  message: {
+    role: "user",
+    content: [
+      {
+        type: "tool_result",
+        tool_use_id: "call-1",
+        content: [
+          { type: "text", text: "ok" },
+          { type: "image", data: "QUJD", mimeType: "image/png" },
+          { type: "image", source: { type: "base64", data: "REVG", media_type: "image/gif" } },
+        ],
+      },
+    ],
+  },
+});
+emit({ type: "result", subtype: "success", is_error: false });
+`,
+    );
+
+    const events: KernelEvent[] = [];
+    const emit = createSessionEmitter((e) => events.push(e), () => {});
+    const host = makeHost(dir, { binaryPath: fake, settingsFile: baseSettings });
+    const session = await kernel.createSession(
+      makeSessionCtx(dir, host, emit, {
+        workspace: { folders: [], tools: [] },
+        mcpServers: [
+          {
+            name: "remote",
+            type: "http",
+            url: "http://127.0.0.1:45900/mcp/tok/remote",
+            headers: { Authorization: "Bearer tok" },
+          },
+        ],
+      }),
+    );
+    await session.send({ id: "t1", text: "read" }, emit);
+    await session.dispose?.();
+
+    const logged = JSON.parse(readFileSync(logFile, "utf8")) as {
+      argv: string[];
+      settings: Record<string, any>;
+    };
+    expect(logged.settings["amp.tools.disable"]).toEqual(["existing_tool", "builtin:*"]);
+    expect(logged.settings["amp.mcpServers"].remote).toEqual({
+      url: "http://127.0.0.1:45900/mcp/tok/remote",
+      headers: { Authorization: "Bearer tok" },
+    });
+    expect(logged.settings.theme).toBe("dark");
+
+    const completed = events.find(
+      (e): e is Extract<KernelEvent, { type: "itemCompleted" }> =>
+        e.type === "itemCompleted" && e.item?.t === "tool" && e.item.callId === "call-1",
+    );
+    expect(completed?.item).toMatchObject({
+      t: "tool",
+      tool: "mcp__remote__Read",
+      output: "ok",
+      images: [
+        { data: "QUJD", mediaType: "image/png" },
+        { data: "REVG", mediaType: "image/gif" },
+      ],
+      status: "succeeded",
+    });
+
+    // Also writes settings overlay when mcpServers is empty if workspace.tools is [].
+    const logFile2 = join(dir, "amp-remote-nomcp.json");
+    const fake2 = makeFakeCli(
+      dir,
+      `
+import { readFileSync, writeFileSync } from "node:fs";
+const argv = process.argv.slice(2);
+const idx = argv.indexOf("--settings-file");
+const settings = idx >= 0 ? JSON.parse(readFileSync(argv[idx + 1], "utf8")) : null;
+writeFileSync(${JSON.stringify(logFile2)}, JSON.stringify({ settings }));
+console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false }));
+`,
+      "amp2",
+    );
+    const session2 = await kernel.createSession(
+      makeSessionCtx(dir, makeHost(dir, { binaryPath: fake2 }), emit, {
+        workspace: { folders: [], tools: [] },
+        mcpServers: [],
+      }),
+    );
+    await session2.send({ id: "t2", text: "hi" }, emit);
+    await session2.dispose?.();
+    const logged2 = JSON.parse(readFileSync(logFile2, "utf8")) as { settings: Record<string, any> };
+    expect(logged2.settings["amp.tools.disable"]).toEqual(["builtin:*"]);
+    expect("amp.mcpServers" in logged2.settings).toBe(false);
+  });
 });

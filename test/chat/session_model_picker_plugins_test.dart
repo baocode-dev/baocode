@@ -188,6 +188,7 @@ class _FakePluginManager extends KernelPluginManager {
   final Set<String> loaded = {};
   final Map<String, String> errors = {};
   final List<({String pluginId, String? cwd})> refreshCalls = [];
+  final List<String?> seenHosts = [];
 
   @override
   List<InstalledPluginRecord> get installed => List.unmodifiable(_installed);
@@ -212,15 +213,22 @@ class _FakePluginManager extends KernelPluginManager {
   BunRuntime get bun => BunRuntime.instance;
 
   @override
-  bool isLoadingModels(String pluginId, {String? host}) =>
-      loading.contains(pluginId);
+  bool isLoadingModels(String pluginId, {String? host}) {
+    seenHosts.add(host);
+    return loading.contains(pluginId);
+  }
 
   @override
-  String? modelLoadError(String pluginId, {String? host}) => errors[pluginId];
+  String? modelLoadError(String pluginId, {String? host}) {
+    seenHosts.add(host);
+    return errors[pluginId];
+  }
 
   @override
-  bool hasLoadedModels(String pluginId, {String? host}) =>
-      loaded.contains(pluginId);
+  bool hasLoadedModels(String pluginId, {String? host}) {
+    seenHosts.add(host);
+    return loaded.contains(pluginId);
+  }
 
   @override
   Future<void> refreshPluginModels(String pluginId, {String? cwd}) async {
@@ -834,7 +842,7 @@ void main() {
   );
 
   testWidgets(
-    'remote session shows only supportsRemote plugins and passes remote cwd on refresh',
+    'remote session shows all enabled plugins and refreshes models against local host',
     (tester) async {
       final manager = _FakePluginManager([
         _pluginRecord('codex', 'Codex', supportsRemote: true),
@@ -855,13 +863,13 @@ void main() {
 
       expect(find.text('Claude Code'), findsOneWidget);
       expect(find.text('Codex'), findsOneWidget);
-      expect(find.text('Amp'), findsNothing);
+      expect(find.text('Amp'), findsOneWidget);
 
       await tester.tap(find.text('Codex'));
       await tester.pump();
-      expect(manager.refreshCalls, [
-        (pluginId: 'codex', cwd: 'ssh://dev/repo'),
-      ]);
+      expect(manager.refreshCalls, [(pluginId: 'codex', cwd: null)]);
+      expect(manager.seenHosts, isNotEmpty);
+      expect(manager.seenHosts.every((h) => h == null), isTrue);
     },
   );
 

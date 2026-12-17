@@ -8,11 +8,15 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:bao_agent/bao_agent.dart' show newUuid;
 import 'package:bao_remote/claude.dart';
 import 'package:bao_remote/client.dart';
 import 'package:bao_remote/files.dart' show IdeFileNotFoundException;
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:path/path.dart' as p;
 
 import '../kernel/agent_kernel.dart';
 import '../kernel/claude_code/claude_code_transport.dart';
@@ -22,13 +26,20 @@ import '../kernel/claude_code/claude_storage_io.dart';
 import '../kernel/claude_code/dart_core_transport.dart';
 import '../kernel/claude_code/process_transport.dart';
 import '../kernel/plugins/kernel_plugin_manager.dart' show KernelPluginManager;
-import '../kernel/plugins/plugin_transport_factory.dart';
+import '../kernel/plugins/kernel_plugin_manager_io.dart'
+    show IoKernelPluginManager;
+import '../kernel/plugins/plugin_transport_factory_io.dart'
+    show RemoteWorkspaceConfig, startPlugin, startPluginTransport;
 import '../models/launch_environment.dart';
 import '../models/model_providers.dart';
+import '../platform/data_dir.dart' show DataDirectory;
+import 'local_tools.dart';
 import 'remote_claude_install.dart';
 import 'remote_host_settings.dart';
 import 'remote_location.dart';
+import 'remote_mcp_server.dart';
 import 'remote_plugin_host.dart' show RemotePluginHost;
+import 'remote_session_store.dart';
 import 'remote_skills.dart';
 import 'ssh_host.dart';
 import 'port_forwards.dart';
@@ -69,33 +80,196 @@ Future<ClaudeCodeTransport> startClaude(ClaudeLaunch launch) async {
   return RemoteClaudeTransport.start(SshHosts.instance[host], launch);
 }
 
+Future<String> _remoteWorkspaceScratchDir(
+  String host,
+  String remoteCwd,
+) async {
+  final manager = KernelPluginManager.current;
+  final handoffDir = manager is IoKernelPluginManager
+      ? manager.handoffDir
+      : null;
+  final base = handoffDir != null && handoffDir.isNotEmpty
+      ? p.dirname(handoffDir)
+      : DataDirectory.current.path;
+  final digest = crypto.sha256
+      .convert(utf8.encode('$host\x00$remoteCwd'))
+      .toString()
+      .substring(0, 24);
+  final dir = Directory(p.join(base, 'remote-workspaces', digest));
+  await dir.create(recursive: true);
+  return dir.path;
+}
+
 Future<ClaudeCodeTransport> _startRemotePlugin(
   String host,
   String pluginId,
   ClaudeLaunch launch,
 ) async {
-  final cwd = RemoteLocation.pathOf(launch.cwd);
+  final remoteCwd = RemoteLocation.pathOf(launch.cwd);
+  final bridge = KernelPluginManager.current?.remoteBridge;
+  final pluginHost = bridge is RemotePluginHost
+      ? bridge
+      : RemotePluginHost.instance;
+  final sshHost = pluginHost.hostFor(host);
+  final client = sshHost.client ?? await _clientOf(sshHost);
+
   var skillsRoot = launch.skillsDirectory;
   if (skillsRoot == null && RemoteSkillsSetting.current()) {
-    final sshHost = SshHosts.instance[host];
-    final bridge = KernelPluginManager.current?.remoteBridge;
-    RemoteClient? client = sshHost.client;
-    if (client == null && bridge is RemotePluginHost) {
-      client = await _clientOf(sshHost);
-    }
-    if (client != null) {
-      try {
-        skillsRoot = await RemoteSkills.stageFor(client);
-      } on Object {
-        // Best-effort remote skill staging; do not block plugin start.
-      }
+    try {
+      skillsRoot = await RemoteSkills.stageFor(client);
+    } on Object {
+      // Best-effort remote skill staging; do not block plugin start.
     }
   }
-  return startPluginTransport(
-    pluginId,
-    launch.copyWith(cwd: cwd, skillsDirectory: skillsRoot),
-    remoteHost: host,
+
+  final sessionId = launch.resume ?? newUuid();
+  final scratchDir = await _remoteWorkspaceScratchDir(host, remoteCwd);
+  final store = await RemoteSessionStore.open(
+    client: client,
+    remoteCwd: remoteCwd,
+    sessionId: sessionId,
+    persist: launch.persist,
   );
+
+  final extraDirectories = [
+    for (final dir in launch.directories)
+      if (RemoteLocation.hostOf(dir) == host)
+        RemoteLocation.pathOf(dir)
+      else if (!RemoteLocation.isRemote(dir))
+        dir,
+  ];
+  final hello = client.hello ?? sshHost.hello;
+  final isWin = hello?.platform.os == 'win';
+  final dropsFolder = isWin
+      ? (hello != null && hello.home.isNotEmpty
+            ? p.windows.join(
+                hello.home,
+                'AppData',
+                'Local',
+                'Temp',
+                'baocode-drops',
+              )
+            : r'%USERPROFILE%\AppData\Local\Temp\baocode-drops')
+      : '/tmp/baocode-drops';
+  final localToolsEnabled = LocalTools.hostOffered(launch.cwd) != null;
+  final mcpServer = RemoteMcpServer(
+    host: host,
+    remoteCwd: remoteCwd,
+    sessionId: sessionId,
+    client: client,
+    extraDirectories: extraDirectories,
+    localToolsEnabled: localToolsEnabled,
+    dropsFolder: dropsFolder,
+  );
+  if (isWin) {
+    // Give fast cached Windows shell resolution a brief window so
+    // `Shell.baoBashNote` / `Shell.powershellNote` is included in the initial
+    // instructions without blocking startup on a slow network download.
+    try {
+      await mcpServer.ensureRemoteBash().timeout(
+        const Duration(milliseconds: 150),
+        onTimeout: () {},
+      );
+    } on Object {
+      // ensureRemoteBash handles errors internally; never block plugin start.
+    }
+  }
+  final remoteInstructions = mcpServer.serverInstructions;
+  final existingInstructions = launch.instructions?.trim();
+  final mergedInstructions =
+      existingInstructions == null || existingInstructions.isEmpty
+      ? remoteInstructions
+      : '$existingInstructions\n\n$remoteInstructions';
+
+  // Run the plugin process locally against an empty isolated scratch directory
+  // with local built-in tools suppressed (`tools: const []`). Preserve the
+  // caller's effective `userServers` intent (`true` when `launch.tools` was
+  // unset) so remote user MCP servers remain enabled; `createSessionBridge`
+  // also derives `strict` from the original `launch`.
+  final localLaunch = ClaudeLaunch(
+    cwd: scratchDir,
+    resume: launch.resume,
+    model: launch.model,
+    permissionMode: launch.permissionMode,
+    effort: launch.effort,
+    thinking: launch.thinking,
+    autocompact: launch.autocompact,
+    autoModeDuringPlan: launch.autoModeDuringPlan,
+    attribution: launch.attribution,
+    persist: launch.persist,
+    env: launch.env,
+    builtinCore: launch.builtinCore,
+    pluginId: launch.pluginId,
+    settingsPath: launch.settingsPath,
+    promptPath: launch.promptPath,
+    directories: const [],
+    skillsDirectory: skillsRoot,
+    folderInstructions: launch.folderInstructions,
+    readable: const [],
+    instructions: mergedInstructions,
+    ownPrompt: launch.ownPrompt,
+    approvesAll: launch.approvesAll,
+    models: launch.models,
+    additionalModels: launch.additionalModels,
+    sdkServers: launch.sdkServers,
+    tools: const [],
+    userServers: launch.tools == null ? true : launch.userServers,
+    allowed: launch.allowed,
+    switches: launch.switches,
+  );
+
+  final sessionBridge = pluginHost.createSessionBridge(
+    host,
+    launch,
+    sessionId: sessionId,
+    briefLaunch: localLaunch,
+    extraExcludeServers: const [RemoteMcpServer.serverName],
+    forwardMcpLoopback: true,
+  );
+
+  Future<void>? cleaningUp;
+  Future<void> cleanup() => cleaningUp ??= () async {
+    try {
+      await store
+          .flush()
+          .timeout(const Duration(seconds: 2))
+          .catchError((Object _) {});
+    } finally {
+      await Future.wait([
+        mcpServer.close().catchError((Object _) {}),
+        sessionBridge.close().catchError((Object _) {}),
+      ]);
+    }
+  }();
+
+  final ClaudeCodeTransport transport;
+  try {
+    transport = await startPluginTransport(
+      pluginId,
+      localLaunch,
+      remoteHost: null,
+      store: store,
+      remoteWorkspace: RemoteWorkspaceConfig(
+        host: host,
+        remoteCwd: remoteCwd,
+        serverName: RemoteMcpServer.serverName,
+        attachMcp: mcpServer.attach,
+        briefLoader: sessionBridge.loadBrief,
+        mcpServersLoader: sessionBridge.loadMcpServers,
+        onFlagSettingsChanged: sessionBridge.onFlagSettingsChanged,
+        handoffWriter: sessionBridge.writeHandoff,
+        flushStore: store.flush,
+        onCancel: mcpServer.cancelActive,
+        onClose: cleanup,
+      ),
+    );
+  } on Object {
+    await cleanup();
+    rethrow;
+  }
+
+  unawaited(transport.exited.whenComplete(cleanup));
+  return transport;
 }
 
 /// What runs Claude Code on [host]: as its server saved in the app says,
@@ -325,9 +499,9 @@ class ClaudeCatalog implements SessionCatalog, MovesSessions, DeletesSessionIn {
 
   @override
   Future<void> deleteIn(String id, String cwd) =>
-      _delete(id, host: RemoteLocation.hostOf(cwd) ?? _hostOf[id], cwd: cwd);
+      _delete(id, host: RemoteLocation.hostOf(cwd) ?? _hostOf[id]);
 
-  Future<void> _delete(String id, {String? host, String? cwd}) async {
+  Future<void> _delete(String id, {String? host}) async {
     if (host == null) return local.delete(id);
     final client =
         await (clientFor?.call(host) ?? SshHosts.instance[host].ready);
@@ -336,10 +510,7 @@ class ClaudeCatalog implements SessionCatalog, MovesSessions, DeletesSessionIn {
     if (linked.isEmpty) return;
     final manager = KernelPluginManager.current;
     if (manager == null) return;
-    final scopeCwd = (cwd != null && RemoteLocation.hostOf(cwd) == host)
-        ? cwd
-        : RemoteLocation.of(host, '/');
-    await ClaudeStorage.forgetLinkedPlugins(manager, id, linked, cwd: scopeCwd);
+    await ClaudeStorage.forgetLinkedPlugins(manager, id, linked, cwd: null);
   }
 }
 

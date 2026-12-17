@@ -3,6 +3,7 @@ library;
 
 export 'protocol.dart';
 export 'src/claude/claude_settings_file.dart';
+export 'src/server/bash_exe.dart' show ServerBashExe, verifyAndUnpackBashGz;
 export 'src/server/remote_server.dart';
 export 'src/server/server_builds.dart';
 export 'src/server/server_claude.dart' show ServerClaude;
@@ -17,3 +18,4 @@ export 'src/server/server_streams.dart'
         ServerStreams,
         StreamCoalescer,
         TreeWatchCoalescer;
+export 'src/server/server_tools.dart' show ServerTools;

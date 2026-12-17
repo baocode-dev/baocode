@@ -533,7 +533,11 @@ export function claudeToolUse(
     return { name: "McpResource", input: out };
   }
 
-  for (const server of servers) {
+  const orderedServers =
+    servers.length > 1
+      ? [...servers].sort((a, b) => b.length - a.length)
+      : servers;
+  for (const server of orderedServers) {
     const prefix = `mcp_${server}_`;
     if (name.startsWith(prefix)) {
       return {

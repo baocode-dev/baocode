@@ -646,4 +646,71 @@ process.stdout.write("ok");
     expect(rows[2].sub).toBe("rename");
     expect(rows[2].clientServer).toBe("false");
   });
+
+  test("disablesBuiltinTools writes options.disabled_tools in crush.json overlay alongside remote MCP without extra CLI flags", async () => {
+    const dir = makeTempDir();
+    const userCfgDir = join(dir, ".config", "crush");
+    mkdirSync(userCfgDir, { recursive: true });
+    writeFileSync(
+      join(userCfgDir, "crush.json"),
+      JSON.stringify({
+        options: { debug: false, disabled_tools: ["sourcegraph"] },
+      }),
+      "utf8",
+    );
+    const logFile = join(dir, "crush-remote.jsonl");
+    const fake = makeFakeCli(
+      dir,
+      `
+import { appendFileSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+const argv = process.argv.slice(2);
+const cfgDir = process.env.CRUSH_GLOBAL_CONFIG;
+appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({
+  argv,
+  merged: cfgDir ? JSON.parse(readFileSync(join(cfgDir, "crush.json"), "utf8")) : null,
+}) + "\\n");
+if (argv[0] === "run") process.stdout.write("done");
+`,
+    );
+
+    const emit = createSessionEmitter(() => {}, () => {});
+    const host = makeHost(dir, { binaryPath: fake }, {
+      env: { PATH: process.env.PATH, HOME: dir },
+    });
+    const session = await kernel.createSession(
+      makeSessionCtx(dir, host, emit, {
+        workspace: { folders: [], tools: [] },
+        mcpServers: [
+          {
+            name: "remote",
+            type: "http",
+            url: "http://127.0.0.1:45910/mcp/tok/remote",
+            headers: { Authorization: "Bearer tok" },
+          },
+        ],
+      }),
+    );
+    await session.send({ id: "t1", text: "hi" }, emit);
+    await session.dispose?.();
+
+    const rows = readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const runRow = rows[0];
+    expect(runRow.argv[0]).toBe("run");
+    expect(runRow.argv).not.toContain("--disabled-tools");
+    expect(runRow.argv).not.toContain("--no-tools");
+    expect(runRow.merged.mcp.remote).toEqual({
+      type: "http",
+      url: "http://127.0.0.1:45910/mcp/tok/remote",
+      sessionless: true,
+      headers: { Authorization: "Bearer tok" },
+    });
+    expect(runRow.merged.options.debug).toBe(false);
+    expect(runRow.merged.options.disabled_tools).toContain("sourcegraph");
+    expect(runRow.merged.options.disabled_tools).toContain("bash");
+    expect(runRow.merged.options.disabled_tools).toContain("view");
+    expect(runRow.merged.options.disabled_tools).toContain("edit");
+    expect(runRow.merged.options.disabled_tools).toContain("write");
+    expect(runRow.merged.options.disabled_tools).not.toContain("list_mcp_resources");
+  });
 });

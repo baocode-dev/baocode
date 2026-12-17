@@ -278,8 +278,8 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
     final maxOutput =
         asInt(session.environment['BASH_MAX_OUTPUT_LENGTH']) ??
         defaultMaxOutput;
-    final stdout = _truncate(_trimEnd(running.stdout.toString()), maxOutput);
-    final stderr = _truncate(_trimEnd(running.stderr.toString()), maxOutput);
+    final stdout = truncateOutput(_trimEnd(running.stdout.toString()), maxOutput);
+    final stderr = truncateOutput(_trimEnd(running.stderr.toString()), maxOutput);
     final parts = <String>[
       if (stdout.isNotEmpty) stdout,
       if (stderr.isNotEmpty) stderr,
@@ -288,7 +288,7 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
     if (timedOut) {
       text = [
         if (text.isNotEmpty) text,
-        'Command timed out after ${_seconds(timeout)}',
+        'Command timed out after ${formatDuration(timeout)}',
       ].join('\n');
     } else if (interrupted) {
       text = [if (text.isNotEmpty) text, 'Command was interrupted'].join('\n');
@@ -338,8 +338,11 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
     return Duration(milliseconds: asked.clamp(1000, maxMs));
   }
 
-  static String _seconds(Duration duration) =>
-      duration.inMinutes >= 1 && duration.inSeconds % 60 == 0
+  /// Formats a command timeout [duration] for display (`2m`, `30s`, `250ms`).
+  static String formatDuration(Duration duration) =>
+      duration.inMilliseconds < 1000
+      ? '${duration.inMilliseconds}ms'
+      : duration.inMinutes >= 1 && duration.inSeconds % 60 == 0
       ? '${duration.inMinutes}m'
       : '${duration.inSeconds}s';
 
@@ -383,14 +386,28 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
 
   static String _trimEnd(String text) => text.replaceFirst(RegExp(r'\s+$'), '');
 
-  /// [text] cut to [max] characters, from its middle.
-  static String _truncate(String text, int max) {
+  /// [text] cut to [max] characters, from its middle, without splitting UTF-16
+  /// surrogate pairs.
+  static String truncateOutput(String text, int max) {
     if (text.length <= max) return text;
-    final head = text.substring(0, max ~/ 2);
-    final tail = text.substring(text.length - max ~/ 2);
-    final dropped = '\n'
-        .allMatches(text.substring(max ~/ 2, text.length - max ~/ 2))
-        .length;
+    var headEnd = max ~/ 2;
+    if (headEnd > 0 &&
+        headEnd < text.length &&
+        text.codeUnitAt(headEnd - 1) >= 0xD800 &&
+        text.codeUnitAt(headEnd - 1) <= 0xDBFF) {
+      headEnd--;
+    }
+    var tailStart = text.length - max ~/ 2;
+    if (tailStart < headEnd) tailStart = headEnd;
+    if (tailStart > 0 &&
+        tailStart < text.length &&
+        text.codeUnitAt(tailStart) >= 0xDC00 &&
+        text.codeUnitAt(tailStart) <= 0xDFFF) {
+      tailStart++;
+    }
+    final head = text.substring(0, headEnd);
+    final tail = text.substring(tailStart);
+    final dropped = '\n'.allMatches(text.substring(headEnd, tailStart)).length;
     return '$head\n\n... [$dropped lines truncated] ...\n\n$tail';
   }
 }

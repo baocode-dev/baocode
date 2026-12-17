@@ -12,6 +12,7 @@ import {
   type FileOriginal,
   type ForeignBrief,
   type HealthCheckResult,
+  type ImageAttachment,
   type InteractionAnswer,
   type KernelCommand,
   type KernelHostContext,
@@ -24,6 +25,7 @@ import {
   type RpcId,
   type SessionEmitter,
   type SessionRecord,
+  type ToolStatus,
   type TurnUsage,
 } from "@baocode/kernel-sdk";
 import { CodexClient } from "./client.ts";
@@ -42,6 +44,128 @@ const UNSUPPORTED_INSTRUCTIONS_PATTERN =
 
 type SandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 type ApprovalPolicy = "untrusted" | "on-request" | "never";
+
+interface PendingCodexApproval {
+  rpcId: RpcId;
+  kind: "decision" | "elicitation";
+}
+
+function asCodexRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function nonEmptyCodexString(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function extractCodexImages(value: unknown, out: ImageAttachment[]): void {
+  if (!value) return;
+  if (Array.isArray(value)) {
+    for (const entry of value) extractCodexImages(entry, out);
+    return;
+  }
+  const rec = asCodexRecord(value);
+  if (!rec || rec.type !== "image") return;
+  const name = nonEmptyCodexString(rec.name);
+  const flatData = nonEmptyCodexString(rec.data);
+  if (flatData) {
+    const mediaType =
+      nonEmptyCodexString(rec.mediaType ?? rec.mimeType ?? rec.media_type) ??
+      "image/png";
+    out.push({ data: flatData, mediaType, ...(name ? { name } : {}) });
+    return;
+  }
+  const src = asCodexRecord(rec.source);
+  if (!src) return;
+  const srcType = nonEmptyCodexString(src.type);
+  if (srcType && srcType !== "base64") return;
+  const srcData = nonEmptyCodexString(src.data);
+  if (!srcData) return;
+  const mediaType =
+    nonEmptyCodexString(
+      src.media_type ??
+        src.mediaType ??
+        src.mimeType ??
+        rec.mediaType ??
+        rec.mimeType,
+    ) ?? "image/png";
+  out.push({ data: srcData, mediaType, ...(name ? { name } : {}) });
+}
+
+function extractCodexMcpContent(result: unknown): {
+  output?: string;
+  images: ImageAttachment[];
+  isError: boolean;
+} {
+  const images: ImageAttachment[] = [];
+  if (typeof result === "string") {
+    return { output: result, images, isError: false };
+  }
+  const rec = asCodexRecord(result);
+  if (!rec) {
+    if (Array.isArray(result)) {
+      extractCodexImages(result, images);
+      const parts: string[] = [];
+      for (const block of result) {
+        if (typeof block === "string") parts.push(block);
+        else {
+          const b = asCodexRecord(block);
+          if (b && typeof b.text === "string") parts.push(b.text);
+        }
+      }
+      return {
+        output: parts.length > 0 ? parts.join("\n") : undefined,
+        images,
+        isError: false,
+      };
+    }
+    return { images, isError: false };
+  }
+
+  const isError = rec.isError === true;
+  const parts: string[] = [];
+  if (Array.isArray(rec.content)) {
+    extractCodexImages(rec.content, images);
+    for (const block of rec.content) {
+      if (typeof block === "string") {
+        parts.push(block);
+        continue;
+      }
+      const b = asCodexRecord(block);
+      if (!b) continue;
+      if (typeof b.text === "string") {
+        parts.push(b.text);
+      } else if (b.type === "resource") {
+        const resource = asCodexRecord(b.resource);
+        if (resource && typeof resource.text === "string") {
+          parts.push(resource.text);
+        } else if (resource) {
+          parts.push(JSON.stringify(resource));
+        }
+      }
+    }
+  }
+  if (parts.length > 0) {
+    return { output: parts.join("\n"), images, isError };
+  }
+  if (
+    images.length === 0 &&
+    rec.structuredContent !== undefined &&
+    rec.structuredContent !== null
+  ) {
+    return {
+      output:
+        typeof rec.structuredContent === "string"
+          ? rec.structuredContent
+          : JSON.stringify(rec.structuredContent, null, 2),
+      images,
+      isError,
+    };
+  }
+  return { images, isError };
+}
 
 interface CodexModelEntry {
   id?: string;
@@ -490,13 +614,17 @@ class CodexSession implements KernelSession {
   private readonly commandStartedAt = new Map<string, number>();
   private readonly commands = new Map<string, Record<string, unknown>>();
   private readonly commandOutput = new Map<string, string>();
+  private readonly mcpToolCalls = new Map<string, Record<string, unknown>>();
   private readonly planText = new Map<string, string>();
-  private readonly approvals = new Map<string, RpcId>();
+  private readonly approvals = new Map<string, PendingCodexApproval>();
+  private readonly disablesBuiltinTools: boolean;
   private currentEmit: SessionEmitter;
 
   constructor(ctx: KernelSessionContext) {
     this.ctx = ctx;
     this.currentEmit = ctx.emit;
+    this.disablesBuiltinTools =
+      Array.isArray(ctx.workspace?.tools) && ctx.workspace.tools.length === 0;
     this.explicitModel = typeof ctx.settings.model === "string" && ctx.settings.model.length > 0;
     this.selectedModel = this.explicitModel ? ctx.settings.model : DEFAULT_MODELS[0].id;
     this.selectedMode = ctx.settings.mode === "ask" ? "ask" : "agent";
@@ -602,7 +730,7 @@ class CodexSession implements KernelSession {
         });
       }
 
-      const readOnly = this.selectedMode === "ask";
+      const readOnly = this.selectedMode === "ask" || this.disablesBuiltinTools;
       const approvalPolicy: ApprovalPolicy = readOnly
         ? "never"
         : configuredApprovalPolicy(this.ctx.host.config);
@@ -657,17 +785,29 @@ class CodexSession implements KernelSession {
   }
 
   async answer(requestId: string, answer: InteractionAnswer): Promise<void> {
-    if (!this.approvals.has(requestId)) return;
-    const rpcId = this.approvals.get(requestId)!;
+    const pending = this.approvals.get(requestId);
+    if (!pending) return;
     this.approvals.delete(requestId);
     this.currentEmit.interactionResolved(requestId);
+
+    if (pending.kind === "elicitation") {
+      const accepted =
+        answer.type === "approval" &&
+        (answer.decision === "allowOnce" || answer.decision === "allowAlways");
+      this.client?.respond(pending.rpcId, {
+        action: accepted ? "accept" : "decline",
+        content: accepted ? {} : null,
+        _meta: null,
+      });
+      return;
+    }
 
     let decision: "accept" | "acceptForSession" | "decline" = "decline";
     if (answer.type === "approval") {
       if (answer.decision === "allowOnce") decision = "accept";
       else if (answer.decision === "allowAlways") decision = "acceptForSession";
     }
-    this.client?.respond(rpcId, { decision });
+    this.client?.respond(pending.rpcId, { decision });
   }
 
   async select(kind: string, id: string, model?: string): Promise<void> {
@@ -931,7 +1071,7 @@ class CodexSession implements KernelSession {
     if (this.threadId) return this.threadId;
     const client = await this.ensureConnected(emit);
 
-    const readOnly = this.selectedMode === "ask";
+    const readOnly = this.selectedMode === "ask" || this.disablesBuiltinTools;
     const approvalPolicy: ApprovalPolicy = readOnly
       ? "never"
       : configuredApprovalPolicy(this.ctx.host.config);
@@ -1080,7 +1220,13 @@ class CodexSession implements KernelSession {
     params: Record<string, unknown>,
   ): void {
     let title: string | null = null;
+    let toolName = method.split("/")[1] ?? method;
+    let kind: PendingCodexApproval["kind"] = "decision";
     let preview: ApprovalPreview | undefined;
+    let reason =
+      typeof params.reason === "string" && params.reason.length > 0
+        ? params.reason
+        : undefined;
     if (method === "item/commandExecution/requestApproval") {
       title = "Run command";
       if (params.command !== undefined && params.command !== null) {
@@ -1091,6 +1237,67 @@ class CodexSession implements KernelSession {
       if (typeof params.grantRoot === "string" && params.grantRoot.length > 0) {
         preview = { type: "text", text: `Allow writes under ${params.grantRoot}` };
       }
+    } else if (method === "item/mcpToolCall/requestApproval") {
+      const server = nonEmptyCodexString(params.server ?? params.serverName);
+      const tool = nonEmptyCodexString(params.tool ?? params.toolName);
+      title = server && tool ? `Run MCP tool ${server}/${tool}` : "Run MCP tool";
+      toolName =
+        server && tool
+          ? `mcp__${server}__${tool}`
+          : server
+            ? `mcp__${server}__tool`
+            : "mcpToolCall";
+      if (params.arguments !== undefined && params.arguments !== null) {
+        preview = {
+          type: "text",
+          text:
+            typeof params.arguments === "string"
+              ? params.arguments
+              : JSON.stringify(params.arguments, null, 2),
+        };
+      }
+    } else if (
+      method === "mcpServer/elicitation/request" ||
+      method === "mcpServer/elicitation"
+    ) {
+      const meta = asCodexRecord(params._meta);
+      const schema = asCodexRecord(params.requestedSchema);
+      const props = asCodexRecord(schema?.properties);
+      const hasFormFields = props !== undefined && Object.keys(props).length > 0;
+      const isApprovalElicitation =
+        params.mode !== "url" &&
+        (!hasFormFields || typeof meta?.codex_approval_kind === "string");
+      if (isApprovalElicitation) {
+        const server = nonEmptyCodexString(params.serverName ?? params.server);
+        const tool = nonEmptyCodexString(
+          meta?.tool_name ??
+            meta?.toolName ??
+            meta?.tool ??
+            params.tool ??
+            params.toolName,
+        );
+        kind = "elicitation";
+        title =
+          server && tool
+            ? `Allow MCP tool ${server}/${tool}`
+            : server
+              ? `Allow MCP request from ${server}`
+              : "Allow MCP request";
+        toolName = server
+          ? `mcp__${server}__${tool ?? "elicitation"}`
+          : "mcpToolCall";
+        const message = nonEmptyCodexString(params.message);
+        if (message && !reason) reason = message;
+        if (meta?.tool_params !== undefined && meta.tool_params !== null) {
+          preview = {
+            type: "text",
+            text:
+              typeof meta.tool_params === "string"
+                ? meta.tool_params
+                : JSON.stringify(meta.tool_params, null, 2),
+          };
+        }
+      }
     }
 
     if (!title) {
@@ -1099,15 +1306,13 @@ class CodexSession implements KernelSession {
     }
 
     const id = `approval:${rpcId}`;
-    this.approvals.set(id, rpcId);
+    this.approvals.set(id, { rpcId, kind });
     this.currentEmit.interactionRequested({
       type: "approval",
       id,
       title,
-      toolName: method.split("/")[1] ?? method,
-      ...(typeof params.reason === "string" && params.reason.length > 0
-        ? { reason: params.reason }
-        : {}),
+      toolName,
+      ...(reason ? { reason } : {}),
       ...(preview ? { preview } : {}),
       alwaysAllowLabel: "Approve for this session",
     });
@@ -1146,9 +1351,25 @@ class CodexSession implements KernelSession {
         if (item) this.handleItemStarted(item);
         return;
       }
+      case "item/updated": {
+        const item = params.item as Record<string, unknown> | undefined;
+        if (item) this.handleItemUpdated(item);
+        return;
+      }
       case "item/completed": {
         const item = params.item as Record<string, unknown> | undefined;
         if (item) this.handleItemCompleted(item);
+        return;
+      }
+      case "item/mcpToolCall/progress": {
+        const id = nonEmptyCodexString(params.itemId);
+        const message = typeof params.message === "string" ? params.message : undefined;
+        if (!id || message === undefined) return;
+        const existing = this.mcpToolCalls.get(id);
+        if (!existing) return;
+        const updated = { ...existing, progressMessage: message };
+        this.mcpToolCalls.set(id, updated);
+        this.emitMcpToolCallItem(id, updated, false);
         return;
       }
       case "item/reasoning/summaryTextDelta":
@@ -1300,11 +1521,27 @@ class CodexSession implements KernelSession {
         );
         this.emitCommandItem(id, item);
         return;
+      case "mcpToolCall": {
+        const merged = { ...(this.mcpToolCalls.get(id) ?? {}), ...item };
+        this.mcpToolCalls.set(id, merged);
+        this.emitMcpToolCallItem(id, merged, false);
+        return;
+      }
       case "plan": {
         const text = typeof item.text === "string" ? item.text : "";
         this.planText.set(id, text);
         this.currentEmit.plan(id, { path: `plan:${id}`, text, status: "drafting" });
       }
+    }
+  }
+
+  private handleItemUpdated(item: Record<string, unknown>): void {
+    const id = typeof item.id === "string" ? item.id : undefined;
+    if (!id) return;
+    if (item.type === "mcpToolCall") {
+      const merged = { ...(this.mcpToolCalls.get(id) ?? {}), ...item };
+      this.mcpToolCalls.set(id, merged);
+      this.emitMcpToolCallItem(id, merged, false);
     }
   }
 
@@ -1364,6 +1601,12 @@ class CodexSession implements KernelSession {
             change.kind?.type,
           );
         }
+        return;
+      }
+      case "mcpToolCall": {
+        const merged = { ...(this.mcpToolCalls.get(id) ?? {}), ...item };
+        this.emitMcpToolCallItem(id, merged, true);
+        this.mcpToolCalls.delete(id);
         return;
       }
       case "plan": {
@@ -1436,6 +1679,71 @@ class CodexSession implements KernelSession {
     });
   }
 
+  private emitMcpToolCallItem(
+    id: string,
+    item: Record<string, unknown>,
+    completed: boolean,
+  ): void {
+    const server = nonEmptyCodexString(item.server) ?? "mcp";
+    const tool = nonEmptyCodexString(item.tool) ?? "tool";
+    const fullName = `mcp__${server}__${tool}`;
+    const rawArgs = item.arguments;
+    const argRec = asCodexRecord(rawArgs);
+    const input =
+      argRec && Object.keys(argRec).length > 0
+        ? argRec
+        : rawArgs !== undefined && rawArgs !== null && !argRec
+          ? { value: rawArgs }
+          : undefined;
+    const statusRaw = nonEmptyCodexString(item.status);
+    const errRec = asCodexRecord(item.error);
+    const errorMessage =
+      typeof item.error === "string"
+        ? item.error
+        : typeof errRec?.message === "string"
+          ? errRec.message
+          : undefined;
+    const {
+      output: resultOutput,
+      images,
+      isError: resultIsError,
+    } = extractCodexMcpContent(item.result);
+    const hasError =
+      (item.error !== undefined && item.error !== null) || resultIsError;
+    let status: ToolStatus;
+    if (statusRaw === "failed" || hasError) {
+      status = "failed";
+    } else if (statusRaw === "declined") {
+      status = "denied";
+    } else if (statusRaw === "completed" || completed) {
+      status = "succeeded";
+    } else {
+      status = "running";
+    }
+
+    const progressMessage =
+      typeof item.progressMessage === "string" ? item.progressMessage : undefined;
+    const output =
+      errorMessage ??
+      resultOutput ??
+      (status === "running" ? progressMessage : undefined);
+    const filePath = input
+      ? nonEmptyCodexString(input.file_path ?? input.filePath ?? input.path)
+      : undefined;
+
+    this.currentEmit.tool(id, {
+      kind: "mcp",
+      target: fullName,
+      tool: fullName,
+      callId: id,
+      status,
+      ...(filePath ? { path: filePath } : {}),
+      ...(input ? { input } : {}),
+      ...(output !== undefined ? { output } : {}),
+      ...(images.length > 0 ? { images } : {}),
+    });
+  }
+
   private emitFileChange(
     id: string,
     filePath: string,
@@ -1487,6 +1795,9 @@ class CodexSession implements KernelSession {
       this.currentEmit.itemCompleted(id);
     }
     for (const item of [...this.commands.values()]) {
+      this.handleItemCompleted({ ...item, status: "failed" });
+    }
+    for (const item of [...this.mcpToolCalls.values()]) {
       this.handleItemCompleted({ ...item, status: "failed" });
     }
     for (const id of [...this.planText.keys()]) {

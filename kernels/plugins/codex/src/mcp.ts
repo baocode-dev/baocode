@@ -277,6 +277,10 @@ export function prepareCodexMcpConfig(
         `enabled = true`,
         `required = false`,
       ];
+      if (server.name === "remote") {
+        // Match remote bash's 600s cap plus RPC overhead (Codex defaults to 60s).
+        fields.push(`tool_timeout_sec = 660`);
+      }
       if (envVar) {
         fields.push(`bearer_token_env_var = ${formatTomlString(envVar)}`);
       }

@@ -3,66 +3,12 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import 'package:bao_agent/bao_agent.dart' show Shell;
+import 'package:bao_remote/protocol.dart' show BaoBashInstall, BaoBashRelease;
 
 import '../tips/feature_tip.dart' show TipStorage;
 import 'bao_bash_stub.dart' if (dart.library.io) 'bao_bash_io.dart' as platform;
 
-/// The build of BaoCode Bash `latest.json` names for this machine
-/// (.github/workflows/bash-exe.yml publishes them): `bash.exe` gzipped,
-/// the size and SHA-256 (lowercase hex) of the download, and its size
-/// unpacked.
-class BaoBashRelease {
-  const BaoBashRelease({
-    required this.version,
-    required this.url,
-    required this.size,
-    required this.sha256,
-    this.unpacked,
-  });
-
-  /// Where the builds are named.
-  static final latestUrl = Uri.parse(
-    'https://dl.baocode.dev/tools/bash-exe/latest.json',
-  );
-
-  /// The build for [arch] (`x64`, `arm64`) in [json], `latest.json`; null
-  /// when it names none, or its version could not name a folder.
-  static BaoBashRelease? parse(Object? json, String arch) {
-    if (json
-        case {
-          'version': final String version,
-          'files': final Map<Object?, Object?> files,
-        }
-        when _folderName.hasMatch(version)) {
-      if (files[arch] case {
-        'url': final String url,
-        'size': final int size,
-        'sha256': final String sha256,
-      }) {
-        final unpacked = (files[arch]! as Map)['unpacked'];
-        return BaoBashRelease(
-          version: version,
-          url: Uri.parse(url),
-          size: size,
-          sha256: sha256.toLowerCase(),
-          unpacked: unpacked is int ? unpacked : null,
-        );
-      }
-    }
-    return null;
-  }
-
-  static final _folderName = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._+-]*$');
-
-  final String version;
-  final Uri url;
-  final int size;
-  final String sha256;
-  final int? unpacked;
-}
-
-/// BaoCode Bash as installed: its version, and its `bash.exe`.
-typedef BaoBashInstall = ({String version, String executable});
+export 'package:bao_remote/protocol.dart' show BaoBashInstall, BaoBashRelease;
 
 /// Settings → General → Command Line (Windows): what agents run their
 /// commands in (`commandLine.shell` in settings.json; [custom] the file

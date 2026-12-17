@@ -108,4 +108,52 @@ void main() {
     expect(asyncStore.leaf, syncStore.leaf);
     expect(asyncStore['u1']?['uuid'], 'u1');
   });
+
+  test('SessionStore.fromLines, loadLines, onLine, and writeLine override', () {
+    final recorded = <String>[];
+    final lines = [
+      jsonEncode({'type': 'custom-title', 'customTitle': 'Remote'}),
+      jsonEncode({
+        'type': 'user',
+        'uuid': 'u1',
+        'parentUuid': null,
+        'message': {'role': 'user', 'content': 'Hi'},
+      }),
+    ];
+    final store = SessionStore.fromLines(
+      sessionId: 'r1',
+      cwd: '/remote',
+      lines: lines,
+      onLine: recorded.add,
+    );
+    expect(recorded, isEmpty);
+    expect(store.title, 'Remote');
+    expect(store.leaf, 'u1');
+
+    store.append({
+      'type': 'assistant',
+      'uuid': 'a1',
+      'message': {'role': 'assistant', 'content': 'Hello'},
+    });
+    store.note({'type': 'kernel-session', 'kernelId': 'pi', 'remoteSessionId': 'x'});
+    expect(recorded, hasLength(2));
+    expect(recorded[0].endsWith('\n'), isFalse);
+    expect((jsonDecode(recorded[0]) as Map)['parentUuid'], 'u1');
+    expect((jsonDecode(recorded[1]) as Map)['sessionId'], 'r1');
+
+    final sub = _RecordingStore(sessionId: 'r2', cwd: '/remote');
+    sub.loadLines(lines);
+    expect(sub.written, isEmpty);
+    expect(sub.leaf, 'u1');
+    sub.note({'type': 'custom-title', 'customTitle': 'Sub'});
+    expect(sub.written, hasLength(1));
+  });
+}
+
+class _RecordingStore extends SessionStore {
+  _RecordingStore({required super.sessionId, required super.cwd});
+  final List<String> written = [];
+
+  @override
+  void writeLine(String line) => written.add(line);
 }

@@ -21,7 +21,6 @@ import '../models/model_provider.dart';
 import '../models/model_providers.dart';
 import '../models/model_runtime.dart' show codexService;
 import '../models/plugin_quota_windows.dart';
-import '../remote/remote_location.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/theme_optical_widgets.dart';
@@ -161,11 +160,6 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     super.dispose();
   }
 
-  String? get _remoteHost => switch (widget.session.kernelContext.cwd) {
-    final path? => RemoteLocation.hostOf(path),
-    null => null,
-  };
-
   /// The provider of the model picked, when it has quota shown here
   /// (ChatGPT or Antigravity Cloud Code accounts).
   ModelProvider? get _provider {
@@ -188,7 +182,8 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
       widget.session.selected(KernelChoiceKind.model),
     );
     if (ref == null) return null;
-    final host = _remoteHost;
+    // Plugins run locally on desktop even for remote SSH/WSL projects.
+    const String? host = null;
     final record = manager.findByKernelId(ref.pluginId);
     final canonicalId = record?.id ?? ref.pluginId;
     if (!_pluginHasQuota(manager, canonicalId, host)) return null;

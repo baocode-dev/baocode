@@ -9,6 +9,7 @@ import {
   parseCliArgs,
   type ForeignBrief,
   type HealthCheckResult,
+  type ImageAttachment,
   type KernelCapability,
   type KernelCommand,
   type KernelHostContext,
@@ -357,6 +358,54 @@ function extractResultText(result: unknown): string {
   } catch {
     return String(result);
   }
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function collectResultImages(value: unknown, out: ImageAttachment[]): void {
+  if (!value) return;
+  if (Array.isArray(value)) {
+    for (const entry of value) collectResultImages(entry, out);
+    return;
+  }
+  const rec = asRecord(value);
+  if (!rec) return;
+  if (rec.type !== "image") {
+    if (Array.isArray(rec.content)) collectResultImages(rec.content, out);
+    return;
+  }
+  const name = nonEmptyString(rec.name);
+  const flatData = nonEmptyString(rec.data);
+  if (flatData) {
+    const mediaType =
+      nonEmptyString(rec.mediaType ?? rec.mimeType ?? rec.media_type) ??
+      "image/png";
+    out.push({ data: flatData, mediaType, ...(name ? { name } : {}) });
+    return;
+  }
+  const src = asRecord(rec.source);
+  if (!src) return;
+  const srcType = nonEmptyString(src.type);
+  if (srcType && srcType !== "base64") return;
+  const srcData = nonEmptyString(src.data);
+  if (!srcData) return;
+  const mediaType =
+    nonEmptyString(
+      src.media_type ??
+        src.mediaType ??
+        src.mimeType ??
+        rec.mediaType ??
+        rec.mimeType,
+    ) ?? "image/png";
+  out.push({ data: srcData, mediaType, ...(name ? { name } : {}) });
+}
+
+function extractResultImages(result: unknown): ImageAttachment[] {
+  const images: ImageAttachment[] = [];
+  collectResultImages(result, images);
+  return images;
 }
 
 async function readVersion(
@@ -845,6 +894,7 @@ export default defineKernel({
           extractResultText(record.result),
           MAX_OUTPUT_CHARS,
         );
+        const images = extractResultImages(record.result);
         if (tracked.isTerminal) {
           turn.emit.itemCompleted(tracked.itemId, {
             t: "terminal",
@@ -861,6 +911,7 @@ export default defineKernel({
             callId,
             input: tracked.input,
             output,
+            ...(images.length > 0 ? { images } : {}),
             status: isError ? "failed" : "succeeded",
           });
         }
@@ -1029,6 +1080,14 @@ export default defineKernel({
       await cleanupResources(prevResources);
 
       const args: string[] = ["--mode", "rpc"];
+      const disablesBuiltinTools =
+        Array.isArray(ctx.workspace?.tools) && ctx.workspace.tools.length === 0;
+      if (disablesBuiltinTools) {
+        // Verified against @earendil-works/pi-coding-agent 0.85.1: `--no-tools`
+        // drops extension tools too, while `--no-builtin-tools` drops only
+        // built-in local tools and keeps `--extension` MCP tools active.
+        args.push("--no-builtin-tools");
+      }
       const provider = asString(ctx.host.config.provider)?.trim();
       const model =
         ctx.settings.model?.trim() || asString(ctx.host.config.model)?.trim();

@@ -364,27 +364,15 @@ class PermissionEngine {
 
   /// The first path among [words]' arguments outside the working folders
   /// and not allowed by a rule.
-  String? _outsidePath(List<String> words, String cwd) {
-    for (final word in words.skip(1)) {
-      if (word.startsWith('-') || word.contains('://')) continue;
-      final looksLikePath =
-          word.startsWith('/') ||
-          word.startsWith('~') ||
-          word.startsWith('..') ||
-          word.contains('/../');
-      if (!looksLikePath) continue;
-      final path = absolute(word, cwd);
-      if (path == '/dev/null') continue;
-      if (inWorkingDirectories(path) || session.internalReadable(path)) {
-        continue;
-      }
-      if (_pathRule(const {'Read', 'Edit'}, 'allow', path, cwd) != null) {
-        continue;
-      }
-      return path;
-    }
-    return null;
-  }
+  String? _outsidePath(List<String> words, String cwd) => _findOutsidePath(
+    words,
+    resolve: (word) => absolute(word, cwd),
+    isAllowed: (path) =>
+        inWorkingDirectories(path) ||
+        session.internalReadable(path) ||
+        _pathRule(const {'Read', 'Edit'}, 'allow', path, cwd) != null,
+    windows: p.style == p.Style.windows,
+  );
 
   // --- Other tools -----------------------------------------------------------------
 
@@ -414,4 +402,228 @@ class PermissionEngine {
     }
     return PermissionPassthrough(suggestions: suggestions);
   }
+}
+
+/// Outcome of [checkBashAutoAllow], mirroring [PermissionEngine.checkBash]'s
+/// built-in safety, read-only, and `acceptEdits` filesystem-program checks
+/// without rule tables.
+typedef BashAutoAllow = ({
+  bool allowed,
+  bool dangerous,
+  bool unbalanced,
+  String? outsidePath,
+  String? reason,
+});
+
+/// Evaluates whether [command] may auto-run from [cwd] under [mode] without
+/// prompting, using the same [ShellCommand], [isDangerousWords],
+/// [isReadOnlyWords], [fileSystemPrograms], and outside-path checks as
+/// [PermissionEngine.checkBash].
+///
+/// Pass [windows] = `true` when inspecting commands destined for a Windows
+/// host from a POSIX desktop (uses `path.windows`, [windowsDrivePath], and
+/// backslash-aware path detection). [workingDirectories] defaults to `[cwd]`.
+BashAutoAllow checkBashAutoAllow(
+  String command, {
+  required String cwd,
+  required String home,
+  required String mode,
+  Iterable<String>? workingDirectories,
+  bool? windows,
+}) {
+  final isWin = windows ?? (p.style == p.Style.windows);
+  final ctx = isWin ? p.windows : p.posix;
+
+  String expandHome(String raw) {
+    if (home.isEmpty) return raw;
+    if (raw == '~') return home;
+    if (raw.startsWith('~/') || raw.startsWith(r'~\')) {
+      return ctx.join(home, raw.substring(2));
+    }
+    return raw;
+  }
+
+  String normalizeDir(String raw) {
+    var expanded = expandHome(raw);
+    if (isWin) expanded = windowsDrivePath(expanded);
+    return ctx.normalize(expanded);
+  }
+
+  final normHome = home.isEmpty ? '' : normalizeDir(home);
+  final normCwd = normalizeDir(cwd);
+  final rawDirs = workingDirectories?.where((d) => d.isNotEmpty).toList();
+  final normDirs = [
+    if (rawDirs == null || rawDirs.isEmpty)
+      normCwd
+    else
+      for (final dir in rawDirs) normalizeDir(dir),
+  ];
+
+  String resolve(String raw) {
+    var expanded = expandHome(raw);
+    if (isWin) expanded = windowsDrivePath(expanded);
+    return ctx.normalize(
+      ctx.isAbsolute(expanded) ? expanded : ctx.join(normCwd, expanded),
+    );
+  }
+
+  bool isNullDevice(String raw) =>
+      raw == '/dev/null' || (isWin && raw.toUpperCase() == 'NUL');
+
+  bool inDirs(String abs) =>
+      normDirs.any((dir) => ctx.equals(dir, abs) || ctx.isWithin(dir, abs));
+
+  bool isInsideRedirect(String target) {
+    if (target.isEmpty) return false;
+    if (isNullDevice(target)) return true;
+    if (isWin && _driveRelativeWindows.hasMatch(target)) return false;
+    return inDirs(resolve(target));
+  }
+
+  final parsed = ShellCommand.parse(command);
+  final slashHome = normHome.replaceAll(r'\', '/');
+  if (parsed.words.any(
+    (words) =>
+        isDangerousWords(words, home: home) ||
+        (normHome.isNotEmpty &&
+            normHome != home &&
+            isDangerousWords(words, home: normHome)) ||
+        (slashHome.isNotEmpty &&
+            slashHome != home &&
+            slashHome != normHome &&
+            isDangerousWords(words, home: slashHome)),
+  )) {
+    return (
+      allowed: false,
+      dangerous: true,
+      unbalanced: parsed.unbalanced,
+      outsidePath: null,
+      reason: 'safetyCheck',
+    );
+  }
+  if (parsed.unbalanced) {
+    return (
+      allowed: false,
+      dangerous: false,
+      unbalanced: true,
+      outsidePath: null,
+      reason: null,
+    );
+  }
+  if (parsed.commands.isEmpty) {
+    return (
+      allowed: false,
+      dangerous: false,
+      unbalanced: false,
+      outsidePath: null,
+      reason: null,
+    );
+  }
+
+  if (!inDirs(normCwd)) {
+    return (
+      allowed: false,
+      dangerous: false,
+      unbalanced: false,
+      outsidePath: normCwd,
+      reason: 'workingDir',
+    );
+  }
+
+  final unapproved = <String>[];
+  String? outside;
+  var usedAcceptEdits = false;
+  final allWords = parsed.words;
+  for (final (i, part) in parsed.commands.indexed) {
+    final words = i < allWords.length ? allWords[i] : const <String>[];
+    if (!parsed.hasSubstitution &&
+        parsed.redirectsOnlyToNull &&
+        isReadOnlyWords(words)) {
+      final path = _findOutsidePath(
+        words,
+        resolve: resolve,
+        isAllowed: inDirs,
+        windows: isWin,
+      );
+      if (path != null) outside ??= path;
+      continue;
+    } else if ((mode == 'acceptEdits' || mode == 'bypassPermissions') &&
+        !parsed.hasSubstitution &&
+        words.isNotEmpty &&
+        fileSystemPrograms.contains(words.first) &&
+        _findOutsidePath(
+              words,
+              resolve: resolve,
+              isAllowed: inDirs,
+              windows: isWin,
+            ) ==
+            null &&
+        parsed.redirects.every(isInsideRedirect)) {
+      usedAcceptEdits = true;
+      continue;
+    }
+    unapproved.add(part);
+  }
+  if (unapproved.isEmpty && outside == null) {
+    return (
+      allowed: true,
+      dangerous: false,
+      unbalanced: false,
+      outsidePath: null,
+      reason: usedAcceptEdits ? 'acceptEdits' : 'readOnly',
+    );
+  }
+  if (unapproved.isEmpty && outside != null) {
+    return (
+      allowed: false,
+      dangerous: false,
+      unbalanced: false,
+      outsidePath: outside,
+      reason: 'workingDir',
+    );
+  }
+  return (
+    allowed: false,
+    dangerous: false,
+    unbalanced: false,
+    outsidePath: null,
+    reason: null,
+  );
+}
+
+final _windowsDrivePrefix = RegExp(r'^[A-Za-z]:');
+final _driveRelativeWindows = RegExp(r'^[A-Za-z]:(?![/\\])');
+
+String? _findOutsidePath(
+  List<String> words, {
+  required String Function(String word) resolve,
+  required bool Function(String path) isAllowed,
+  required bool windows,
+}) {
+  for (final word in words.skip(1)) {
+    if (word.startsWith('-') || word.contains('://')) continue;
+    final looksLikePath =
+        word.startsWith('/') ||
+        word.startsWith('~') ||
+        word.startsWith('..') ||
+        word.contains('/../') ||
+        word.endsWith('/..') ||
+        (windows &&
+            (word.startsWith(r'\') ||
+                word.contains(r'\..\') ||
+                word.endsWith(r'\..') ||
+                _windowsDrivePrefix.hasMatch(word)));
+    if (!looksLikePath) continue;
+    if (word == '/dev/null' || (windows && word.toUpperCase() == 'NUL')) {
+      continue;
+    }
+    if (windows && _driveRelativeWindows.hasMatch(word)) {
+      return word;
+    }
+    final path = resolve(word);
+    if (path == '/dev/null') continue;
+    if (isAllowed(path)) continue;
+    return path;
+  }
+  return null;
 }

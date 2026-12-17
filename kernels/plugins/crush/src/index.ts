@@ -75,6 +75,40 @@ const EFFORT_OPTIONS: KernelOption[] = [
   { id: "high", label: "High" },
 ];
 
+// Built-in local-machine tool names from `charmbracelet/crush`
+// `internal/config/config.go` (`allToolNames`). `options.disabled_tools`
+// filters only built-in tools (leaving MCP servers untouched when
+// `AllowedMCP == nil`) and ignores unknown names across Crush versions.
+const CRUSH_DISABLED_BUILTIN_TOOLS: readonly string[] = [
+  "agent",
+  "agent_dispatch",
+  "agent_send",
+  "agent_status",
+  "agent_stop",
+  "agentic_fetch",
+  "bash",
+  "download",
+  "edit",
+  "glob",
+  "grep",
+  "job_kill",
+  "job_list",
+  "job_output",
+  "ls",
+  "lsp_call_hierarchy",
+  "lsp_definition",
+  "lsp_diagnostics",
+  "lsp_references",
+  "lsp_rename",
+  "lsp_replace_symbol",
+  "lsp_restart",
+  "lsp_symbols",
+  "multiedit",
+  "terminal",
+  "view",
+  "write",
+];
+
 function asString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
@@ -408,11 +442,14 @@ export default defineKernel({
       }
     };
 
+    const disablesBuiltinTools =
+      Array.isArray(ctx.workspace?.tools) && ctx.workspace.tools.length === 0;
+
     const ensureMcpConfigDir = (): string | null => {
       if (!resolvedMcp) {
         resolvedMcp = resolveSessionMcpServers(ctx);
       }
-      if (resolvedMcp.servers.length === 0) {
+      if (resolvedMcp.servers.length === 0 && !disablesBuiltinTools) {
         return null;
       }
       if (mcpConfigDir && existsSync(join(mcpConfigDir, "crush.json"))) {
@@ -489,14 +526,31 @@ export default defineKernel({
             );
           }
         }
-        const existingMcp = asRecord(base.mcp) ?? {};
-        const merged: Record<string, unknown> = {
-          ...base,
-          mcp: {
+        const merged: Record<string, unknown> = { ...base };
+        if (resolvedMcp.servers.length > 0) {
+          const existingMcp = asRecord(base.mcp) ?? {};
+          merged.mcp = {
             ...existingMcp,
             ...buildCrushMcpServers(resolvedMcp.servers),
-          },
-        };
+          };
+        }
+        if (disablesBuiltinTools) {
+          const existingOptions = asRecord(base.options) ?? {};
+          const disabledSet = new Set<string>(
+            Array.isArray(existingOptions.disabled_tools)
+              ? existingOptions.disabled_tools.filter(
+                  (entry): entry is string => typeof entry === "string",
+                )
+              : [],
+          );
+          for (const tool of CRUSH_DISABLED_BUILTIN_TOOLS) {
+            disabledSet.add(tool);
+          }
+          merged.options = {
+            ...existingOptions,
+            disabled_tools: [...disabledSet],
+          };
+        }
         const outPath = join(dir, "crush.json");
         // Use exclusive create (`wx`) so we can never write through a pre-existing symlink.
         writeFileSync(outPath, JSON.stringify(merged, null, 2), {

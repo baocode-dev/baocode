@@ -165,18 +165,22 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
   }
 
   String? get _cwd => _session.kernelContext.cwd ?? _session.root;
-  String? get _host => _cwd == null ? null : RemoteLocation.hostOf(_cwd!);
 
   void _maybeRefreshPlugin(String railId) {
     if (railId == _builtinRailId) return;
     final manager = KernelPluginManager.current;
-    final host = _host;
     if (manager == null ||
-        manager.hasLoadedModels(railId, host: host) ||
-        manager.isLoadingModels(railId, host: host)) {
+        manager.hasLoadedModels(railId) ||
+        manager.isLoadingModels(railId)) {
       return;
     }
-    unawaited(manager.refreshPluginModels(railId, cwd: _cwd));
+    final cwd = _cwd;
+    unawaited(
+      manager.refreshPluginModels(
+        railId,
+        cwd: cwd != null && RemoteLocation.isRemote(cwd) ? null : cwd,
+      ),
+    );
   }
 
   @override
@@ -210,13 +214,8 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
     final locale =
         Localizations.maybeLocaleOf(context)?.toLanguageTag() ?? 'en';
     final manager = KernelPluginManager.current;
-    final cwd = _cwd;
-    final isRemote = cwd != null && RemoteLocation.isRemote(cwd);
-    final enabledPlugins = [
-      for (final plugin
-          in manager?.enabledPlugins ?? const <InstalledPluginRecord>[])
-        if (!isRemote || plugin.manifest.supportsRemote) plugin,
-    ];
+    final enabledPlugins =
+        manager?.enabledPlugins ?? const <InstalledPluginRecord>[];
     final builtinOptions = <KernelOption>[];
     final pluginOptions = <String, List<KernelOption>>{};
     for (final option in model.options) {
@@ -482,8 +481,7 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
     String pluginId,
   ) {
     if (manager == null) return null;
-    final host = _host;
-    if (manager.isLoadingModels(pluginId, host: host)) {
+    if (manager.isLoadingModels(pluginId)) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
         child: Row(
@@ -508,7 +506,7 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
         ),
       );
     }
-    if (manager.modelLoadError(pluginId, host: host) case final error?
+    if (manager.modelLoadError(pluginId) case final error?
         when error.isNotEmpty) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),

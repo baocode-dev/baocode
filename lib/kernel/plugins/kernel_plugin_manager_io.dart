@@ -398,7 +398,6 @@ class IoKernelPluginManager extends KernelPluginManager {
     if (record == null || _disposed) return;
     final (host, scopedCwd) = _resolveScope(cwd);
     final isRemote = host != null && host.isNotEmpty;
-    if (isRemote && !record.manifest.supportsRemote) return;
     final canonicalId = record.id;
     final key = _scopeKey(canonicalId, host);
 
@@ -1084,8 +1083,10 @@ class IoKernelPluginManager extends KernelPluginManager {
     if (cwd == null || cwd.isEmpty) return (null, cwd);
     final host = RemoteLocation.hostOf(cwd);
     if (host == null) return (null, cwd);
-    final path = RemoteLocation.pathOf(cwd);
-    return (host, path.isEmpty ? null : path);
+    // All plugins run locally on desktop even for remote SSH/WSL projects;
+    // do not route cwd-derived model/auxiliary/lifecycle calls to a remote
+    // process or forward a raw `ssh://` URI as a local directory.
+    return (null, null);
   }
 
   @override
@@ -1102,7 +1103,6 @@ class IoKernelPluginManager extends KernelPluginManager {
     final record = _find(id);
     if (record == null || !record.enabled) return null;
     final (host, scopedCwd) = _resolveScope(cwd);
-    if (host != null && !record.manifest.supportsRemote) return null;
     try {
       if (host == null) await _ensureLocalRuntimeIfNeeded(record.id);
       final process = _processForScope(record, host);
@@ -1135,7 +1135,6 @@ class IoKernelPluginManager extends KernelPluginManager {
     final record = _find(id);
     if (record == null) return;
     final (host, scopedCwd) = _resolveScope(cwd);
-    if (host != null && !record.manifest.supportsRemote) return;
     try {
       if (host == null) await _ensureLocalRuntimeIfNeeded(record.id);
       final process = _processForScope(record, host);
@@ -1160,7 +1159,6 @@ class IoKernelPluginManager extends KernelPluginManager {
     final record = _find(id);
     if (record == null) return null;
     final (host, scopedCwd) = _resolveScope(cwd);
-    if (host != null && !record.manifest.supportsRemote) return null;
     try {
       if (host == null) await _ensureLocalRuntimeIfNeeded(record.id);
       final process = _processForScope(record, host);
@@ -1184,7 +1182,6 @@ class IoKernelPluginManager extends KernelPluginManager {
     final record = _find(id);
     if (record == null) return const [];
     final (host, scopedCwd) = _resolveScope(cwd);
-    if (host != null && !record.manifest.supportsRemote) return const [];
     try {
       if (host == null) await _ensureLocalRuntimeIfNeeded(record.id);
       final process = _processForScope(record, host);
@@ -1203,7 +1200,6 @@ class IoKernelPluginManager extends KernelPluginManager {
     final record = _find(id);
     if (record == null || !record.enabled) return;
     final (host, scopedCwd) = _resolveScope(cwd);
-    if (host != null && !record.manifest.supportsRemote) return;
     try {
       if (host == null) await _ensureLocalRuntimeIfNeeded(record.id);
       final process = _processForScope(record, host);

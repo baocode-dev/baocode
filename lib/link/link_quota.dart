@@ -9,7 +9,6 @@ import '../models/codex/codex_usage.dart';
 import '../models/model_provider.dart';
 import '../models/model_providers.dart';
 import '../models/plugin_quota_windows.dart';
-import '../remote/remote_location.dart';
 
 typedef _PluginQuotaRef = ({
   KernelPluginManager manager,
@@ -71,10 +70,8 @@ class LinkQuota {
     if (ref == null) return null;
     final manager = _plugins();
     if (manager == null) return null;
-    final host = switch (session.kernelContext.cwd) {
-      final path? => RemoteLocation.hostOf(path),
-      null => null,
-    };
+    // Plugins run locally on desktop even for remote SSH/WSL projects.
+    const String? host = null;
     final record = manager.findByKernelId(ref.pluginId);
     final canonicalId = record?.id ?? ref.pluginId;
     final hasQuota =

@@ -284,7 +284,7 @@ void main() {
           'prompt': 'Output 1 2 3 4 5',
           'systemPrompt': 'Do exactly as asked.',
           'model': 'gemini-3.8-flash',
-          'cwd': 'ssh://dev/home/me/app',
+          'cwd': null,
         });
 
         final store = <String, Object?>{

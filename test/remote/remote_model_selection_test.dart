@@ -31,9 +31,13 @@ class _FakePluginManager extends KernelPluginManager {
   bool get initialized => true;
   @override
   BunRuntime get bun => BunRuntime.instance;
+  final List<({String pluginId, String? host})> modelLookups = [];
+
   @override
-  List<KernelOption> cachedModelsOf(String pluginId, {String? host}) =>
-      _models[pluginId] ?? const [];
+  List<KernelOption> cachedModelsOf(String pluginId, {String? host}) {
+    modelLookups.add((pluginId: pluginId, host: host));
+    return host == null ? (_models[pluginId] ?? const []) : const [];
+  }
   @override
   Future<void> initialize() async {}
   @override
@@ -203,8 +207,8 @@ void main() {
       kernel.model.options.any((o) => o.group?.id == builtinProviderId),
       isTrue,
     );
-    // Remote-capable Antigravity plugin and API upstreams are available on SSH;
-    // plugins with supportsRemote == false are hidden on SSH.
+    // All enabled local plugins (including supportsRemote == false) and API
+    // upstreams are available on SSH, reading their models from the local host.
     expect(kernel.model.options.any((o) => o.group?.id == agyGroup), isTrue);
     // A plugin model without a logo of its own shows its maker's, by name.
     final gemini = kernel.model.options.firstWhere(
@@ -215,8 +219,11 @@ void main() {
     expect(icon, isA<BrandLogo>().having((l) => l.name, 'name', 'gemini'));
     expect(
       kernel.model.options.any((o) => o.group?.id == localOnlyGroup),
-      isFalse,
+      isTrue,
     );
+    final pluginManager = KernelPluginManager.current! as _FakePluginManager;
+    expect(pluginManager.modelLookups, isNotEmpty);
+    expect(pluginManager.modelLookups.every((c) => c.host == null), isTrue);
     expect(
       kernel.model.options.any((o) => o.group?.id == antigravityApiProvider.id),
       isTrue,

@@ -477,7 +477,7 @@ void main() {
       );
       await tester.pump();
       expect(plugins.refreshCalls, [
-        (id: 'antigravity', force: false, host: 'dev'),
+        (id: 'antigravity', force: false, host: null),
       ]);
       expect(find.text('5 小时 Gemini 剩 68% · 每周 Gemini 剩 65%'), findsOneWidget);
 
@@ -492,8 +492,8 @@ void main() {
       await tester.tap(find.byIcon(Codicons.refresh));
       await tester.pump();
       expect(plugins.refreshCalls, [
-        (id: 'antigravity', force: false, host: 'dev'),
-        (id: 'antigravity', force: true, host: 'dev'),
+        (id: 'antigravity', force: false, host: null),
+        (id: 'antigravity', force: true, host: null),
       ]);
 
       // Plugin without quota capability renders only the branch.

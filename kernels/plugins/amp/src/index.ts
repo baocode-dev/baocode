@@ -15,6 +15,7 @@ import {
   parseCliArgs,
   resolveSessionMcpServers,
   type HealthCheckResult,
+  type ImageAttachment,
   type KernelCapability,
   type KernelHostContext,
   type KernelOption,
@@ -349,6 +350,54 @@ function extractToolResultText(content: unknown): string {
   }
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function collectToolResultImages(value: unknown, out: ImageAttachment[]): void {
+  if (!value) return;
+  if (Array.isArray(value)) {
+    for (const entry of value) collectToolResultImages(entry, out);
+    return;
+  }
+  const rec = asRecord(value);
+  if (!rec) return;
+  if (rec.type !== "image") {
+    if (Array.isArray(rec.content)) collectToolResultImages(rec.content, out);
+    return;
+  }
+  const name = nonEmptyString(rec.name);
+  const flatData = nonEmptyString(rec.data);
+  if (flatData) {
+    const mediaType =
+      nonEmptyString(rec.mediaType ?? rec.mimeType ?? rec.media_type) ??
+      "image/png";
+    out.push({ data: flatData, mediaType, ...(name ? { name } : {}) });
+    return;
+  }
+  const src = asRecord(rec.source);
+  if (!src) return;
+  const srcType = nonEmptyString(src.type);
+  if (srcType && srcType !== "base64") return;
+  const srcData = nonEmptyString(src.data);
+  if (!srcData) return;
+  const mediaType =
+    nonEmptyString(
+      src.media_type ??
+        src.mediaType ??
+        src.mimeType ??
+        rec.mediaType ??
+        rec.mimeType,
+    ) ?? "image/png";
+  out.push({ data: srcData, mediaType, ...(name ? { name } : {}) });
+}
+
+function extractToolResultImages(content: unknown): ImageAttachment[] {
+  const images: ImageAttachment[] = [];
+  collectToolResultImages(content, images);
+  return images;
+}
+
 async function readVersion(
   executable: string,
   env: Record<string, string | undefined>,
@@ -520,11 +569,14 @@ export default defineKernel({
       }
     };
 
+    const disablesBuiltinTools =
+      Array.isArray(ctx.workspace?.tools) && ctx.workspace.tools.length === 0;
+
     const ensureMcpSettingsFile = (): string | null => {
       if (!resolvedMcp) {
         resolvedMcp = resolveSessionMcpServers(ctx);
       }
-      if (resolvedMcp.servers.length === 0) {
+      if (resolvedMcp.servers.length === 0 && !disablesBuiltinTools) {
         return null;
       }
       if (mcpSettingsPath && existsSync(mcpSettingsPath)) {
@@ -561,14 +613,28 @@ export default defineKernel({
           }
         }
       }
-      const existingMcp = asRecord(base["amp.mcpServers"]) ?? {};
-      const merged: Record<string, unknown> = {
-        ...base,
-        "amp.mcpServers": {
+      const merged: Record<string, unknown> = { ...base };
+      if (resolvedMcp.servers.length > 0) {
+        const existingMcp = asRecord(base["amp.mcpServers"]) ?? {};
+        merged["amp.mcpServers"] = {
           ...existingMcp,
           ...buildAmpMcpServers(resolvedMcp.servers),
-        },
-      };
+        };
+      }
+      if (disablesBuiltinTools) {
+        // Amp has no CLI flag to disable built-in tools; per official
+        // `ampcode.com/docs/markdown/cli/settings`, `amp.tools.disable` accepts
+        // `builtin:`-prefixed globs while leaving MCP tools enabled.
+        const existingDisabled = Array.isArray(base["amp.tools.disable"])
+          ? base["amp.tools.disable"].filter(
+              (entry): entry is string => typeof entry === "string",
+            )
+          : [];
+        if (!existingDisabled.includes("builtin:*")) {
+          existingDisabled.push("builtin:*");
+        }
+        merged["amp.tools.disable"] = existingDisabled;
+      }
       let dir: string | null = null;
       try {
         dir = mkdtempSync(join(tmpdir(), "baocode-amp-mcp-"));
@@ -988,6 +1054,7 @@ export default defineKernel({
                 extractToolResultText(block.content),
                 MAX_OUTPUT_CHARS,
               );
+              const images = extractToolResultImages(block.content);
               if (tracked.isTerminal) {
                 emit.itemCompleted(tracked.itemId, {
                   t: "terminal",
@@ -1004,6 +1071,7 @@ export default defineKernel({
                   callId,
                   input: tracked.input,
                   output,
+                  ...(images.length > 0 ? { images } : {}),
                   status: isError ? "failed" : "succeeded",
                 });
               }

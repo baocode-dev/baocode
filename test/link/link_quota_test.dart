@@ -271,7 +271,7 @@ void main() {
       await quota.refresh(geminiSession);
       await pumpEventQueue();
       expect(plugins.quotaCalls, [
-        (id: 'antigravity', force: true, host: 'dev'),
+        (id: 'antigravity', force: true, host: null),
       ]);
       expect(notifications, greaterThanOrEqualTo(1));
 
@@ -344,11 +344,24 @@ void main() {
         isEmpty,
       );
 
-      // Local host does not see remote host's cached snapshot.
+      // Local host shares the same cached local plugin quota snapshot.
       final local = quota.of(
         _Session(pluginModelRef('antigravity', 'gemini-4-neon')),
       )!;
-      expect(((local['accounts']! as List).single as Map)['windows'], isEmpty);
+      expect(((local['accounts']! as List).single as Map)['windows'], [
+        {
+          'minutes': 300,
+          'name': 'Gemini',
+          'left': 68,
+          'resets': reset5h.millisecondsSinceEpoch,
+        },
+        {
+          'minutes': 10080,
+          'name': 'Gemini',
+          'left': 65,
+          'resets': resetWeekly.millisecondsSinceEpoch,
+        },
+      ]);
 
       // Non-quota plugin returns null.
       expect(quota.of(_Session(pluginModelRef('codex', 'o3'))), isNull);

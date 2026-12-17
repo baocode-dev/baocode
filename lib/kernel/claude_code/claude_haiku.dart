@@ -494,12 +494,6 @@ Future<String?> _tryPluginAuxiliaryPrompt(
     return null;
   }
   final isRemote = cwd != null && RemoteLocation.isRemote(cwd);
-  if (isRemote && !record.manifest.supportsRemote) {
-    if (strict) {
-      throw ClaudeHaikuException('$label is not available on remote hosts.');
-    }
-    return null;
-  }
   if (hasAttachments) {
     if (strict) {
       throw ClaudeHaikuException(
@@ -519,7 +513,7 @@ Future<String?> _tryPluginAuxiliaryPrompt(
       prompt: prompt,
       systemPrompt: system.isEmpty ? null : system,
       model: modelId == pluginDefaultModelId ? null : modelId,
-      cwd: cwd,
+      cwd: isRemote ? null : cwd,
       cancel: cancel,
     );
   } on RpcCancelled {
@@ -547,12 +541,10 @@ Future<String?> _firstAuxiliaryPluginAnswer({
   if (hasAttachments) return null;
   final manager = KernelPluginManager.current;
   if (manager == null) return null;
-  final isRemote = cwd != null && RemoteLocation.isRemote(cwd);
   for (final plugin in manager.enabledPlugins) {
     if (!plugin.manifest.capabilities.contains(KernelCapability.auxiliary)) {
       continue;
     }
-    if (isRemote && !plugin.manifest.supportsRemote) continue;
     final answer = await _tryPluginAuxiliaryPrompt(
       plugin.id,
       pluginDefaultModelId,

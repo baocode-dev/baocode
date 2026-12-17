@@ -23,7 +23,30 @@ class SessionStore {
     required this.cwd,
     this.file,
     this.gitBranch,
+    this.onLine,
   });
+
+  /// Continues a session from raw JSONL [lines] (for example, fetched from a
+  /// remote host), on the branch it ended on, without invoking [writeLine].
+  factory SessionStore.fromLines({
+    required String sessionId,
+    required String cwd,
+    required Iterable<String> lines,
+    String? file,
+    String? gitBranch,
+    bool sidechain = false,
+    void Function(String line)? onLine,
+  }) {
+    final store = SessionStore(
+      sessionId: sessionId,
+      cwd: cwd,
+      file: file,
+      gitBranch: gitBranch,
+      onLine: onLine,
+    );
+    store.loadLines(lines, sidechain: sidechain);
+    return store;
+  }
 
   /// Continues the session kept in [file], on the branch it ended on.
   factory SessionStore.resume({
@@ -74,6 +97,10 @@ class SessionStore {
   final String? file;
   String? gitBranch;
 
+  /// Optional sink called by the default [writeLine] with each appended JSON
+  /// object (without a trailing newline).
+  final void Function(String line)? onLine;
+
   final Map<String, Map<String, Object?>> _byUuid = {};
 
   /// The branch the session is on, oldest first: messages, compaction
@@ -88,6 +115,11 @@ class SessionStore {
   Map<String, Object?>? operator [](String uuid) => _byUuid[uuid];
 
   bool contains(String uuid) => _byUuid.containsKey(uuid);
+
+  /// Populates this store from raw JSONL [lines] without invoking [writeLine].
+  void loadLines(Iterable<String> lines, {bool sidechain = false}) {
+    _applyParsed(_parseSessionLines(lines, sidechain: sidechain));
+  }
 
   void _applyParsed(_ParsedSession parsed) {
     _byUuid.addAll(parsed.byUuid);
@@ -133,16 +165,24 @@ class SessionStore {
     _write(full);
   }
 
+  /// Called after [append] or [note] encodes an entry as a single JSON line
+  /// (without a trailing newline). Override in subclasses (or supply [onLine])
+  /// to mirror writes elsewhere, such as to a remote host.
+  void writeLine(String line) => onLine?.call(line);
+
   void _write(Map<String, Object?> entry) {
     final path = file;
-    if (path == null) return;
-    final out = File(path);
-    out.parent.createSync(recursive: true);
-    out.writeAsStringSync(
-      '${jsonEncode(entry)}\n',
-      mode: FileMode.append,
-      flush: true,
-    );
+    final line = jsonEncode(entry);
+    if (path != null) {
+      final out = File(path);
+      out.parent.createSync(recursive: true);
+      out.writeAsStringSync(
+        '$line\n',
+        mode: FileMode.append,
+        flush: true,
+      );
+    }
+    writeLine(line);
   }
 
   static String _now() => DateTime.now().toUtc().toIso8601String();
@@ -389,24 +429,38 @@ typedef _ParsedSession = ({
 /// non-message extra lines. Top-level so [SessionStore.resumeAsync] can run it
 /// inside [Isolate.run] without capturing instance state.
 _ParsedSession _parseSessionFile(String path, {required bool sidechain}) {
+  final String text;
+  try {
+    text = File(path).readAsStringSync();
+  } on FileSystemException {
+    return (
+      byUuid: <String, Map<String, Object?>>{},
+      chain: <Map<String, Object?>>[],
+      extras: <Map<String, Object?>>[],
+    );
+  }
+  return _parseSessionLines(
+    const LineSplitter().convert(text),
+    sidechain: sidechain,
+  );
+}
+
+_ParsedSession _parseSessionLines(
+  Iterable<String> lines, {
+  required bool sidechain,
+}) {
   final byUuid = <String, Map<String, Object?>>{};
   final extras = <Map<String, Object?>>[];
   final chain = <Map<String, Object?>>[];
   final entries = <Map<String, Object?>>[];
-  try {
-    for (final line in const LineSplitter().convert(
-      File(path).readAsStringSync(),
-    )) {
-      if (line.trim().isEmpty) continue;
-      try {
-        final decoded = jsonDecode(line);
-        if (decoded is Map) entries.add(decoded.cast<String, Object?>());
-      } on FormatException {
-        continue;
-      }
+  for (final line in lines) {
+    if (line.trim().isEmpty) continue;
+    try {
+      final decoded = jsonDecode(line);
+      if (decoded is Map) entries.add(decoded.cast<String, Object?>());
+    } on FormatException {
+      continue;
     }
-  } on FileSystemException {
-    return (byUuid: byUuid, chain: chain, extras: extras);
   }
   final indexByUuid = <String, int>{};
   for (var i = 0; i < entries.length; i++) {

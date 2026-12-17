@@ -78,6 +78,7 @@ import { SwarmWatcher } from "./swarm_watcher.ts";
 import {
   AcpToolCall,
   AgyQuestionForm,
+  agyMcpCall,
   autoElicitContent,
   claudeTodos,
   claudeToolId,
@@ -1368,6 +1369,16 @@ interface OpenBlock {
   text: string;
 }
 
+const HOST_REMOTE_MCP_TOOL_SUFFIXES = new Set([
+  "read",
+  "edit",
+  "write",
+  "bash",
+  "taskstop",
+  "task_stop",
+  "task-stop",
+]);
+
 class TrackedCall {
   readonly claudeId: string;
   told = false;
@@ -1482,6 +1493,7 @@ export class AgyTransport implements KernelSession {
   private effort: string | null;
   private sdkServers: string[];
   private hostMcpServers: McpHttpServerConfig[];
+  private readonly disablesBuiltinTools: boolean;
   private readonly localEndpoints: LocalMcpEndpoint[] = [];
   private hooks: Record<string, unknown> = {};
 
@@ -1601,6 +1613,8 @@ export class AgyTransport implements KernelSession {
       trimmedString(ctx.effort) ?? trimmedString(ctx.settings.effort);
     this.sdkServers = [...(ctx.sdkServers ?? [])];
     this.hostMcpServers = [...(ctx.mcpServers ?? [])];
+    this.disablesBuiltinTools =
+      Array.isArray(ctx.workspace?.tools) && ctx.workspace.tools.length === 0;
 
     this.kernel = new ControlChannel((msg) => this.emitStream(msg));
     AgyTransport.running.set(this.sessionId, this);
@@ -4297,15 +4311,48 @@ export class AgyTransport implements KernelSession {
     this.tell(call);
     const allowed = await this.allows(call);
     if (!allowed) return selected(reject);
-    if (call.edits && !call.preHooked && !this.isBrainArtifact(call)) {
+    if (
+      call.edits &&
+      !call.preHooked &&
+      !this.isBrainArtifact(call) &&
+      !this.isHostRemoteMcpCall(call)
+    ) {
       call.preHooked = true;
       await this.runHook("PreToolUse", call);
     }
     return selected(allow);
   }
 
+  private isHostRemoteMcpCall(call: TrackedCall): boolean {
+    if (
+      !this.disablesBuiltinTools ||
+      !this.hostMcpServers.some((s) => s.name === "remote")
+    ) {
+      return false;
+    }
+    const raw = call.acp.name;
+    if (raw && raw.startsWith("mcp_remote_") && !raw.startsWith("mcp__")) {
+      return HOST_REMOTE_MCP_TOOL_SUFFIXES.has(
+        raw.slice("mcp_remote_".length).toLowerCase(),
+      );
+    }
+    if (
+      raw?.startsWith("mcp__remote__") ||
+      call.name.startsWith("mcp__remote__")
+    ) {
+      return true;
+    }
+    if (call.name.startsWith("mcp_remote_")) {
+      return HOST_REMOTE_MCP_TOOL_SUFFIXES.has(
+        call.name.slice("mcp_remote_".length).toLowerCase(),
+      );
+    }
+    return agyMcpCall(call.acp)?.server === "remote";
+  }
+
   private async allows(call: TrackedCall): Promise<boolean> {
     const input = call.input;
+    if (this.isHostRemoteMcpCall(call)) return true;
     if (call.edits && this.isBrainArtifact(call)) return true;
     if (call.edits && this.isAutoMemory(call)) return true;
     if (this.approvesAll) return true;
@@ -4349,8 +4396,20 @@ export class AgyTransport implements KernelSession {
         destination: "session",
       });
     }
+    // If `translator.ts` speculatively matched `mcp_remote_` for an unlisted
+    // sibling server (e.g. `remote_staging`), preserve the raw `mcp_remote_*`
+    // name so the host's `mcp__remote__*` auto-approve cannot bypass it.
+    const approvalToolName =
+      call.acp.name &&
+      call.acp.name.startsWith("mcp_remote_") &&
+      !call.acp.name.startsWith("mcp__") &&
+      call.name.startsWith("mcp__remote__") &&
+      !this.isHostRemoteMcpCall(call) &&
+      this.disablesBuiltinTools
+        ? call.acp.name
+        : call.name;
     const answer = await this.canUseTool({
-      tool_name: call.name,
+      tool_name: approvalToolName,
       input,
       tool_use_id: call.claudeId,
       permission_suggestions: suggestions,
@@ -4362,7 +4421,11 @@ export class AgyTransport implements KernelSession {
         tool_use_id: call.claudeId,
         tool_name: call.name,
       });
-      if (call.edits && !this.isBrainArtifact(call)) {
+      if (
+        call.edits &&
+        !this.isBrainArtifact(call) &&
+        !this.isHostRemoteMcpCall(call)
+      ) {
         await this.runHook("PermissionDenied", call);
       }
       return false;
@@ -5277,7 +5340,11 @@ export class AgyTransport implements KernelSession {
       }
     }
 
-    if (call.edits && !params.isBrainArtifact) {
+    if (
+      call.edits &&
+      !params.isBrainArtifact &&
+      !this.isHostRemoteMcpCall(call)
+    ) {
       void this.runHook(
         call.acp.failed ? "PostToolUseFailure" : "PostToolUse",
         call,

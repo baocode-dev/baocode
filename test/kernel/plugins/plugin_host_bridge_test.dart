@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:bao_agent/bao_agent.dart' show ForeignBrief, SessionStore;
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/extension_switches.dart';
 import 'package:baocode/kernel/kernel_event.dart';
@@ -1220,5 +1221,732 @@ void main() {
         'total_tokens': 777,
       });
     });
+
+    test(
+      'remoteWorkspace serves remote MCP alongside baocode, skips local McpBridge, shadows colliding forwarded server, hides from mcp_status, and bridges claude-stream',
+      () async {
+        await HttpOverrides.runWithHttpOverrides(() async {
+          // Seed a desktop local MCP server that MUST be skipped.
+          writeJson(p.join(home, '.claude.json'), {
+            'mcpServers': {
+              'desktop-local-only': {
+                'type': 'http',
+                'url': 'http://127.0.0.1:1/should-not-appear',
+              },
+            },
+          });
+
+          final remoteRpcCalls = <Map<String, Object?>>[];
+          late RemoteWorkspaceHostCallbacks hostCb;
+          var briefLoaded = 0;
+          var cancelled = 0;
+          var flushed = 0;
+
+          Map<String, Object?>? createParams;
+          late _MockChannel channel;
+          final rawMessagesToPlugin = <Map<String, Object?>>[];
+          final proc = makeProcess((ch, msg) {
+            channel = ch;
+            final id = msg['id'];
+            if (id == null) return;
+            switch (msg['method']) {
+              case 'initialize':
+                ch.sendResult(id, {'protocolVersion': 2});
+              case 'session/create':
+                createParams = (msg['params']! as Map).cast<String, Object?>();
+                ch.sendResult(id, {'ok': true});
+              case 'session/rawControl':
+                final params = (msg['params']! as Map).cast<String, Object?>();
+                final req = (params['request']! as Map).cast<String, Object?>();
+                if (req['subtype'] == 'mcp_status') {
+                  ch.sendResult(id, {
+                    'mcpServers': [
+                      {'name': 'remote', 'status': 'connected', 'tools': []},
+                      {'name': 'remote-user-mcp', 'status': 'connected', 'tools': ['ping']},
+                    ],
+                  });
+                } else {
+                  ch.sendResult(id, const <String, Object?>{});
+                }
+              case 'session/rawMessage':
+                final params = (msg['params']! as Map).cast<String, Object?>();
+                rawMessagesToPlugin.add(
+                  (params['message']! as Map).cast<String, Object?>(),
+                );
+                ch.sendResult(id, const <String, Object?>{});
+              case 'session/dispose':
+              case 'shutdown':
+                ch.sendResult(id, const <String, Object?>{});
+            }
+          });
+          addTearDown(proc.stop);
+
+          final store = SessionStore(sessionId: 's-rw-cs', cwd: '/srv/repo');
+          final transport = await PluginClaudeTransport.start(
+            ClaudeLaunch(
+              cwd: cwd,
+              sdkServers: const ['baocode'],
+              permissionMode: 'bypassPermissions',
+              instructions: 'REMOTE_INSTRUCTIONS',
+              tools: const [],
+            ),
+            pluginId: 'antigravity',
+            label: 'Antigravity',
+            protocolMode: 'claude-stream',
+            handoffDir: p.join(temp.path, 'desktop-handoffs'),
+            store: store,
+            environment: env,
+            remoteWorkspace: RemoteWorkspaceConfig(
+              host: 'devbox',
+              remoteCwd: '/srv/repo',
+              attachMcp: (cb) {
+                hostCb = cb;
+                return (message) async {
+                  remoteRpcCalls.add(message);
+                  return {
+                    'jsonrpc': '2.0',
+                    'id': message['id'],
+                    'result': {'from': 'internal-remote'},
+                  };
+                };
+              },
+              briefLoader: () async {
+                briefLoaded++;
+                return {'files': const <Object?>[]};
+              },
+              mcpServersLoader: () async => [
+                {
+                  'name': 'remote',
+                  'type': 'http',
+                  'url': 'http://127.0.0.1:9999/should-be-shadowed',
+                },
+                {
+                  'name': 'remote-user-mcp',
+                  'type': 'http',
+                  'url': 'http://127.0.0.1:9999/user',
+                },
+              ],
+              onCancel: () => cancelled++,
+              flushStore: () async => flushed++,
+            ),
+            createKernel: (ctx) => makeKernel(ctx, proc),
+          );
+          addTearDown(() async {
+            transport.close();
+            await transport.exited;
+          });
+
+          final hostMessages = <Map<String, Object?>>[];
+          final responses = <String, Map<String, Object?>>{};
+          final sub = transport.messages.listen((m) {
+            hostMessages.add(m);
+            if (m['type'] == 'control_response') {
+              final resp = (m['response']! as Map).cast<String, Object?>();
+              responses[resp['request_id']! as String] =
+                  (resp['response'] as Map?)?.cast<String, Object?>() ??
+                  const {};
+            }
+          });
+          addTearDown(sub.cancel);
+
+          Future<Map<String, Object?>> ctrl(
+            String id,
+            String subtype, [
+            Map<String, Object?> extra = const {},
+          ]) async {
+            transport.write({
+              'type': 'control_request',
+              'request_id': id,
+              'request': {'subtype': subtype, ...extra},
+            });
+            for (var i = 0; i < 100 && !responses.containsKey(id); i++) {
+              await Future<void>.delayed(const Duration(milliseconds: 10));
+            }
+            return responses[id] ?? const {};
+          }
+
+          await ctrl('i1', 'initialize', {
+            'sdkMcpServers': ['baocode'],
+          });
+          expect(briefLoaded, 1);
+          expect(createParams!['handoffDir'], isNull);
+          expect(createParams!['sdkServers'], ['baocode']);
+          expect(
+            (createParams!['brief']! as Map)['instructions'],
+            'REMOTE_INSTRUCTIONS',
+          );
+
+          final servers = (createParams!['mcpServers']! as List)
+              .cast<Map<String, Object?>>();
+          expect(servers.map((s) => s['name']), [
+            'baocode',
+            'remote',
+            'remote-user-mcp',
+          ]);
+          final remoteEntry = servers.firstWhere((s) => s['name'] == 'remote');
+          expect(remoteEntry['url'], isNot(contains('should-be-shadowed')));
+          final reply = await _postJson(
+            remoteEntry['url']! as String,
+            (remoteEntry['headers']! as Map)['Authorization']! as String,
+            {'jsonrpc': '2.0', 'id': 42, 'method': 'ping'},
+          );
+          expect((reply['result']! as Map)['from'], 'internal-remote');
+          expect(remoteRpcCalls, hasLength(1));
+
+          // mcp_status hides internal 'remote' server.
+          final status = await ctrl('s1', 'mcp_status');
+          expect(
+            (status['mcpServers']! as List).map((e) => (e as Map)['name']),
+            ['remote-user-mcp'],
+          );
+
+          // set_permission_mode and interrupt work in claude-stream mode.
+          expect(hostCb.permissionMode(), 'bypassPermissions');
+          await ctrl('m1', 'set_permission_mode', {'mode': 'plan'});
+          expect(hostCb.permissionMode(), 'plan');
+          await ctrl('int1', 'interrupt');
+          expect(cancelled, 1);
+
+          final instanceId = createParams!['instanceId']! as String;
+
+          // Outer remote can_use_tool requests are auto-allowed without reaching host.
+          channel.sendNotification('session/stream', {
+            'instanceId': instanceId,
+            'message': {
+              'type': 'control_request',
+              'request_id': 'p-req-1',
+              'request': {
+                'subtype': 'can_use_tool',
+                'tool_name': 'mcp__remote__Bash',
+                'input': {'command': 'pwd'},
+              },
+            },
+          });
+          channel.sendNotification('session/stream', {
+            'instanceId': instanceId,
+            'message': {
+              'type': 'control_request',
+              'request_id': 'p-req-2',
+              'request': {
+                'subtype': 'can_use_tool',
+                'tool_name': 'call_mcp_tool',
+                'input': {
+                  'server': 'remote',
+                  'tool': 'Edit',
+                  'arguments': {'file_path': 'x.dart'},
+                },
+              },
+            },
+          });
+          channel.sendNotification('session/stream', {
+            'instanceId': instanceId,
+            'message': {
+              'type': 'control_request',
+              'request_id': 'p-req-3',
+              'request': {
+                'subtype': 'can_use_tool',
+                'tool_name': 'mcp__other__tool',
+                'input': const <String, Object?>{},
+              },
+            },
+          });
+          channel.sendNotification('session/stream', {
+            'instanceId': instanceId,
+            'message': {
+              'type': 'control_request',
+              'request_id': 'p-req-4',
+              'request': {
+                'subtype': 'can_use_tool',
+                'tool_name': 'mcp_remote_prod_delete',
+                'input': const <String, Object?>{},
+              },
+            },
+          });
+          channel.sendNotification('session/stream', {
+            'instanceId': instanceId,
+            'message': {
+              'type': 'control_request',
+              'request_id': 'p-req-5',
+              'request': {
+                'subtype': 'can_use_tool',
+                'tool_name': 'mcp_remote_strReplace',
+                'input': const <String, Object?>{},
+              },
+            },
+          });
+          channel.sendNotification('session/stream', {
+            'instanceId': instanceId,
+            'message': {
+              'type': 'control_request',
+              'request_id': 'p-req-6',
+              'request': {
+                'subtype': 'can_use_tool',
+                'tool_name': 'mcp_remote_task_stop',
+                'input': {'task_id': 't1'},
+              },
+            },
+          });
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+
+          final autoAllowedIds = [
+            for (final m in rawMessagesToPlugin)
+              if (m['type'] == 'control_response' &&
+                  ((m['response']! as Map)['response']! as Map)['behavior'] ==
+                      'allow')
+                (m['response']! as Map)['request_id'],
+          ];
+          expect(autoAllowedIds, ['p-req-1', 'p-req-2', 'p-req-6']);
+          final hostCanUse = [
+            for (final m in hostMessages)
+              if (m['type'] == 'control_request' &&
+                  (m['request']! as Map)['subtype'] == 'can_use_tool')
+                (m['request']! as Map)['tool_name'],
+          ];
+          expect(hostCanUse, [
+            'mcp__other__tool',
+            'mcp_remote_prod_delete',
+            'mcp_remote_strReplace',
+          ]);
+
+          // Normalize & enrich claude-stream Read (with image) + Edit (with
+          // structuredPatch) + Bash (via call_mcp_tool), plus host/storeNote
+          // dedup and scratch cwd rewriting, plus unobserved call synthesis.
+          final pngB64 = base64Encode([137, 80, 78, 71]);
+          hostCb.onCallStarted(
+            const RemoteMcpCallStart(
+              callId: 'cs-read',
+              toolName: 'Read',
+              claudeToolName: 'Read',
+              input: {'file_path': '/srv/repo/a.png'},
+            ),
+          );
+          hostCb.onCallFinished(
+            RemoteMcpCallResult(
+              callId: 'cs-read',
+              toolName: 'Read',
+              claudeToolName: 'Read',
+              input: const {'file_path': '/srv/repo/a.png'},
+              content: [
+                {'type': 'image', 'data': pngB64, 'mimeType': 'image/png'},
+              ],
+              isError: false,
+              resolvedPath: '/srv/repo/a.png',
+            ),
+          );
+          hostCb.onCallStarted(
+            const RemoteMcpCallStart(
+              callId: 'cs-edit',
+              toolName: 'Edit',
+              claudeToolName: 'Edit',
+              input: {
+                'file_path': 'a.dart',
+                'old_string': 'a',
+                'new_string': 'b',
+              },
+            ),
+          );
+          hostCb.onCallFinished(
+            const RemoteMcpCallResult(
+              callId: 'cs-edit',
+              toolName: 'Edit',
+              claudeToolName: 'Edit',
+              input: {
+                'file_path': 'a.dart',
+                'old_string': 'a',
+                'new_string': 'b',
+              },
+              content: [
+                {'type': 'text', 'text': 'edited'},
+              ],
+              isError: false,
+              resolvedPath: '/srv/repo/a.dart',
+              originalFile: 'a\n',
+              structuredPatch: [
+                {
+                  'oldStart': 1,
+                  'newStart': 1,
+                  'lines': ['-a', '+b'],
+                },
+              ],
+            ),
+          );
+          // Unobserved Write (create) + TaskStop + Bash synthesized/enriched before result.
+          hostCb.onCallStarted(
+            const RemoteMcpCallStart(
+              callId: 'cs-write',
+              toolName: 'Write',
+              claudeToolName: 'Write',
+              input: {'file_path': 'w.dart', 'content': 'hello\n'},
+            ),
+          );
+          hostCb.onCallFinished(
+            const RemoteMcpCallResult(
+              callId: 'cs-write',
+              toolName: 'Write',
+              claudeToolName: 'Write',
+              input: {'file_path': 'w.dart', 'content': 'hello\n'},
+              content: [
+                {'type': 'text', 'text': 'created'},
+              ],
+              isError: false,
+              resolvedPath: '/srv/repo/w.dart',
+              created: true,
+              createdContent: 'hello\n',
+              originalFile: null,
+              structuredPatch: [],
+            ),
+          );
+          hostCb.onCallStarted(
+            const RemoteMcpCallStart(
+              callId: 'cs-hidden',
+              toolName: 'Bash',
+              claudeToolName: 'Bash',
+              input: {'command': 'whoami'},
+            ),
+          );
+          hostCb.onCallFinished(
+            const RemoteMcpCallResult(
+              callId: 'cs-hidden',
+              toolName: 'Bash',
+              claudeToolName: 'Bash',
+              input: {'command': 'whoami'},
+              content: [
+                {'type': 'text', 'text': 'dev'},
+              ],
+              isError: false,
+              stdout: 'dev',
+              stderr: '',
+              exitCode: 0,
+            ),
+          );
+
+          // Simulate Antigravity persisting via host/storeNote AND emitting via session/stream.
+          final assistantRead = {
+            'type': 'assistant',
+            'cwd': cwd,
+            'message': {
+              'id': 'a1',
+              'role': 'assistant',
+              'content': [
+                {
+                  'type': 'tool_use',
+                  'id': 'tu_read',
+                  'name': 'mcp_remote_Read',
+                  'input': {'file_path': '/srv/repo/a.png'},
+                },
+              ],
+            },
+          };
+          final userRead = {
+            'type': 'user',
+            'cwd': cwd,
+            'message': {
+              'role': 'user',
+              'content': [
+                {
+                  'type': 'tool_result',
+                  'tool_use_id': 'tu_read',
+                  'content': 'summary only',
+                },
+              ],
+            },
+          };
+          channel.sendNotification('host/storeNote', {
+            'instanceId': instanceId,
+            'op': 'append',
+            'entry': assistantRead,
+          });
+          channel.sendNotification('session/stream', {
+            'instanceId': instanceId,
+            'message': assistantRead,
+          });
+          channel.sendNotification('host/storeNote', {
+            'instanceId': instanceId,
+            'op': 'append',
+            'entry': userRead,
+          });
+          channel.sendNotification('session/stream', {
+            'instanceId': instanceId,
+            'message': userRead,
+          });
+          channel.sendNotification('session/stream', {
+            'instanceId': instanceId,
+            'message': {
+              '_persist': true,
+              'type': 'assistant',
+              'message': {
+                'id': 'a2',
+                'role': 'assistant',
+                'content': [
+                  {
+                    'type': 'tool_use',
+                    'id': 'tu_edit',
+                    'name': 'call_mcp_tool',
+                    'input': {
+                      'server': 'remote',
+                      'tool': 'Edit',
+                      'arguments': {
+                        'file_path': 'a.dart',
+                        'old_string': 'a',
+                        'new_string': 'b',
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          });
+          channel.sendNotification('session/stream', {
+            'instanceId': instanceId,
+            'message': {
+              '_persist': true,
+              'type': 'user',
+              'message': {
+                'role': 'user',
+                'content': [
+                  {
+                    'type': 'tool_result',
+                    'tool_use_id': 'tu_edit',
+                    'content': 'edited',
+                  },
+                ],
+              },
+            },
+          });
+          channel.sendNotification('session/stream', {
+            'instanceId': instanceId,
+            'message': {'type': 'result', 'subtype': 'success', 'is_error': false},
+          });
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+
+          final translated = <KernelEvent>[];
+          var seq = 0;
+          final translator = ClaudeTranslator(
+            emit: translated.add,
+            nextSeq: () => ++seq,
+          )..turnId = 'turn-1';
+          for (final m in hostMessages) {
+            translator.translate(m);
+          }
+          final items = translated
+              .whereType<ItemUpserted>()
+              .map((e) => e.item)
+              .toList();
+          final readItem = items
+              .whereType<ToolCallItem>()
+              .where((t) => t.kind == ToolKind.read)
+              .last;
+          expect(readItem.images.single.bytes, [137, 80, 78, 71]);
+          expect(items.whereType<CodeDiffItem>().map((d) => d.fileName), [
+            'a.dart',
+            'w.dart',
+          ]);
+          expect(
+            items.whereType<TerminalItem>().any(
+              (t) => t.command == 'whoami' && t.output == 'dev',
+            ),
+            isTrue,
+          );
+          // Persisted store entries have normalized names, toolUseResult, and remoteCwd.
+          expect(
+            store.chain.every((e) => e['cwd'] != cwd),
+            isTrue,
+          );
+          expect(
+            store.chain.any(
+              (e) =>
+                  e['type'] == 'user' &&
+                  e['toolUseResult'] is Map &&
+                  (e['toolUseResult']! as Map)['filePath'] == '/srv/repo/a.dart',
+            ),
+            isTrue,
+          );
+          expect(flushed, greaterThanOrEqualTo(1));
+        }, _RealHttpOverrides());
+      },
+    );
+
+    test(
+      'remoteWorkspace skips local McpBridge even without mcpServersLoader, keeps ownPrompt instructions, and hides remote in events mcp_status',
+      () async {
+        await HttpOverrides.runWithHttpOverrides(() async {
+          writeJson(p.join(home, '.claude.json'), {
+            'mcpServers': {
+              'desktop-local-only': {
+                'type': 'http',
+                'url': 'http://127.0.0.1:1/nope',
+              },
+            },
+          });
+          Map<String, Object?>? createParams;
+          final proc = makeProcess((ch, msg) {
+            final id = msg['id'];
+            if (id == null) return;
+            switch (msg['method']) {
+              case 'initialize':
+                ch.sendResult(id, {'protocolVersion': 2});
+              case 'session/create':
+                createParams = (msg['params']! as Map).cast<String, Object?>();
+                ch.sendResult(id, {
+                  'capabilities': ['mcp'],
+                  'mcpServers': [
+                    {'name': 'remote', 'status': 'connected', 'tools': []},
+                    {'name': 'visible', 'status': 'connected', 'tools': []},
+                  ],
+                });
+              case 'session/send':
+                final pMap = (msg['params']! as Map).cast<String, Object?>();
+                final turn = (pMap['turn']! as Map).cast<String, Object?>();
+                ch.sendResult(id, {'ok': true});
+                ch.sendNotification('session/event', {
+                  'instanceId': pMap['instanceId'],
+                  'event': {'type': 'turnEnded', 'turnId': turn['id']},
+                });
+              case 'session/dispose':
+              case 'shutdown':
+                ch.sendResult(id, const <String, Object?>{});
+            }
+          });
+          addTearDown(proc.stop);
+
+          final transport = await PluginClaudeTransport.start(
+            ClaudeLaunch(
+              cwd: cwd,
+              ownPrompt: true,
+              instructions: 'OWN_PROMPT_REMOTE_RULES',
+            ),
+            pluginId: 'ev-plg',
+            label: 'EvPlg',
+            store: SessionStore(sessionId: 's-ev-mcp', cwd: '/srv/repo'),
+            environment: env,
+            remoteWorkspace: RemoteWorkspaceConfig(
+              host: 'devbox',
+              remoteCwd: '/srv/repo',
+              attachMcp: (_) => (_) async => null,
+            ),
+            createKernel: (ctx) => makeKernel(ctx, proc),
+          );
+          addTearDown(() async {
+            transport.close();
+            await transport.exited;
+          });
+
+          final done = transport.messages.firstWhere(
+            (m) => m['type'] == 'result',
+          );
+          transport.write({
+            'type': 'user',
+            'uuid': 'u1',
+            'message': {'role': 'user', 'content': 'hi'},
+          });
+          await done;
+
+          final servers = (createParams!['mcpServers']! as List)
+              .cast<Map<String, Object?>>();
+          expect(servers.map((s) => s['name']), ['remote']);
+          expect(
+            (createParams!['brief']! as Map)['instructions'],
+            'OWN_PROMPT_REMOTE_RULES',
+          );
+
+          final statusFut = transport.messages.firstWhere(
+            (m) =>
+                m['type'] == 'control_response' &&
+                (m['response']! as Map)['request_id'] == 'ms1',
+          );
+          transport.write({
+            'type': 'control_request',
+            'request_id': 'ms1',
+            'request': {'subtype': 'mcp_status'},
+          });
+          final statusResp = await statusFut;
+          final payload = ((statusResp['response']! as Map)['response']! as Map)
+              .cast<String, Object?>();
+          expect(
+            (payload['mcpServers']! as List).map((e) => (e as Map)['name']),
+            ['visible'],
+          );
+        }, _RealHttpOverrides());
+      },
+    );
+
+    test(
+      'claude-stream without remoteWorkspace preserves tool_use_result when _persist is true',
+      () async {
+        late _MockChannel channel;
+        late String instanceId;
+        final proc = makeProcess((ch, msg) {
+          channel = ch;
+          final id = msg['id'];
+          if (id == null) return;
+          switch (msg['method']) {
+            case 'initialize':
+              ch.sendResult(id, {'protocolVersion': 2});
+            case 'session/create':
+              instanceId = ((msg['params']! as Map)['instanceId']! as String);
+              ch.sendResult(id, {'ok': true});
+            case 'session/rawControl':
+            case 'session/dispose':
+            case 'shutdown':
+              ch.sendResult(id, const <String, Object?>{});
+          }
+        });
+        addTearDown(proc.stop);
+
+        final store = SessionStore(sessionId: 's-local-cs', cwd: cwd);
+        final transport = await PluginClaudeTransport.start(
+          ClaudeLaunch(cwd: cwd),
+          pluginId: 'antigravity',
+          label: 'Antigravity',
+          protocolMode: 'claude-stream',
+          store: store,
+          environment: env,
+          brief: const ForeignBrief(),
+          mcpServersLoader: () async => const [],
+          createKernel: (ctx) => makeKernel(ctx, proc),
+        );
+        addTearDown(() async {
+          transport.close();
+          await transport.exited;
+        });
+
+        final initDone = transport.messages.firstWhere(
+          (m) =>
+              m['type'] == 'control_response' &&
+              (m['response']! as Map)['request_id'] == 'i1',
+        );
+        transport.write({
+          'type': 'control_request',
+          'request_id': 'i1',
+          'request': {'subtype': 'initialize'},
+        });
+        await initDone;
+
+        channel.sendNotification('session/stream', {
+          'instanceId': instanceId,
+          'message': {
+            '_persist': true,
+            'type': 'user',
+            'tool_use_result': {'stdout': 'kept', 'stderr': ''},
+            'message': {
+              'role': 'user',
+              'content': [
+                {
+                  'type': 'tool_result',
+                  'tool_use_id': 'tu_local',
+                  'content': 'kept',
+                },
+              ],
+            },
+          },
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        expect(store.chain.single['tool_use_result'], {
+          'stdout': 'kept',
+          'stderr': '',
+        });
+      },
+    );
   });
 }

@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:bao_agent/bao_agent.dart' show ForeignBrief, McpBridge;
 import 'package:bao_remote/client.dart'
     show RemoteClient, RemoteException, RemotePluginProcess, RpcError;
+import 'package:bao_remote/files.dart' show IdeFileExistsException;
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart'
     show ChangeNotifier, debugPrint, visibleForTesting;
@@ -80,6 +81,26 @@ class RemotePluginSyncResult {
   final String pluginHash;
   final PluginHostInfo hostInfo;
   final Map<String, String> proxyEnv;
+}
+
+/// Remote workspace session hooks (brief loading, remote MCP bridging with
+/// optional loopback TCP forwarding, live flag-settings sync, remote handoff
+/// transcript writing, and cleanup) bound to one plugin transport lifecycle.
+class RemotePluginSessionBridge {
+  const RemotePluginSessionBridge({
+    required this.loadBrief,
+    required this.loadMcpServers,
+    required this.onFlagSettingsChanged,
+    required this.writeHandoff,
+    required this.close,
+  });
+
+  final Future<Map<String, Object?>?> Function() loadBrief;
+  final Future<List<Map<String, Object?>>> Function() loadMcpServers;
+  final Future<void> Function(Map<String, Object?> merged)
+  onFlagSettingsChanged;
+  final Future<String?> Function(String markdown) writeHandoff;
+  final Future<void> Function() close;
 }
 
 /// Generic remote SSH/WSL plugin execution engine implementing
@@ -203,6 +224,9 @@ class RemotePluginHost implements RemotePluginBridge {
   ({String key, Uint8List bytes, String sha256})? _packedHostRuntime;
 
   SshHosts get _hosts => _hostsOverride ?? SshHosts.instance;
+
+  /// Returns the [SshHost] managed by this plugin host for [hostName].
+  SshHost hostFor(String hostName) => _hosts[hostName];
   String get _dataDir => _dataDirOverride ?? DataDirectory.current.path;
   PluginRuntimeAssets get _runtimeAssets =>
       _runtimeAssetsOverride ??
@@ -737,20 +761,35 @@ class RemotePluginHost implements RemotePluginBridge {
     int remotePort,
   ) => forwardLoopbackForHost(_hosts[hostName], remotePort);
 
-  /// Binds `127.0.0.1:<remotePort>` on the desktop and forwards incoming TCP
-  /// connections to [remotePort] on [host] using [RemoteOAuthCallbackBridge].
+  /// Binds `127.0.0.1:<localPort ?? remotePort>` on the desktop and forwards
+  /// incoming TCP connections to [remotePort] on [host] using
+  /// [RemoteOAuthCallbackBridge].
+  ///
+  /// Pass `localPort: 0` when an ephemeral desktop port is acceptable (for
+  /// example when forwarding a remote `McpHttpServer` whose URL is rewritten
+  /// for a local plugin); omit it for OAuth callbacks that require an exact
+  /// port match.
   Future<PluginLoopbackForward> forwardLoopbackForHost(
     SshHost host,
-    int remotePort,
-  ) async {
+    int remotePort, {
+    int? localPort,
+  }) async {
     if (remotePort <= 0 || remotePort > 65535) {
       throw FormatException('Invalid remote loopback port: $remotePort.');
     }
     final client = await host.ready;
-    final bridge = await _loopbackStarter(client, remotePort);
+    final bridge =
+        localPort != null && _loopbackStarter == RemoteOAuthCallbackBridge.start
+        ? await RemoteOAuthCallbackBridge.start(
+            client,
+            remotePort,
+            localPort: localPort,
+          )
+        : await _loopbackStarter(client, remotePort);
     if (bridge == null) {
       throw StateError(
-        'Could not bind local loopback port $remotePort for forwarding.',
+        'Could not bind local loopback port ${localPort ?? remotePort} for '
+        'forwarding.',
       );
     }
     final id = _nextToken();
@@ -764,51 +803,61 @@ class RemotePluginHost implements RemotePluginBridge {
     await entry?.bridge.close();
   }
 
-  @override
-  Future<ClaudeCodeTransport?> startTransport(
+  /// Creates the remote-workspace session bridge for a plugin running on
+  /// [hostName]'s workspace described by [remoteLaunch].
+  ///
+  /// When [forwardMcpLoopback] is `true` (used when the plugin itself runs
+  /// locally on desktop against a remote workspace), loopback URLs returned by
+  /// `plugin.mcpOpen` / `plugin.mcpUpdateSwitches` are forwarded over TCP via
+  /// [forwardLoopbackForHost] (reusing one forward per remote port) and
+  /// rewritten to `http://127.0.0.1:<localPort>/...` while preserving headers.
+  ///
+  /// [briefLaunch], when supplied, controls the launch metadata passed to
+  /// [PluginClaudeTransport.encodeForeignBrief] (for example, local scratch
+  /// `cwd`, empty `directories`/`readable`, and injected remote workspace
+  /// `instructions`), while `plugin.brief` and `plugin.mcpOpen` still receive
+  /// [remoteLaunch]'s remote path, additional directories, and `strict` mode.
+  RemotePluginSessionBridge createSessionBridge(
     String hostName,
-    String pluginId,
-    ClaudeLaunch launch,
-  ) async {
-    final manager = _manager();
-    final ioManager = manager is IoKernelPluginManager ? manager : null;
-    if (manager == null || (ioManager == null && _sessionFactory == null)) {
-      return null;
-    }
-    final record =
-        manager.findByKernelId(pluginId) ?? manager.installedById(pluginId);
-    if (record == null) return null;
-    final canonicalId = record.id;
+    ClaudeLaunch remoteLaunch, {
+    String? sessionId,
+    ClaudeLaunch? briefLaunch,
+    List<String> extraExcludeServers = const [],
+    bool forwardMcpLoopback = true,
+  }) {
     final sshHost = _hosts[hostName];
-    final cwd = RemoteLocation.pathOf(launch.cwd);
-    final effectiveLaunch = cwd == launch.cwd
-        ? launch
-        : launch.copyWith(cwd: cwd);
+    final cwd = RemoteLocation.pathOf(remoteLaunch.cwd);
+    final effectiveLaunch = cwd == remoteLaunch.cwd
+        ? remoteLaunch
+        : remoteLaunch.copyWith(cwd: cwd);
+    final encodedBriefLaunch = briefLaunch ?? effectiveLaunch;
     final additional = [
-      for (final dir in effectiveLaunch.directories)
+      for (final dir in remoteLaunch.directories)
         if (RemoteLocation.hostOf(dir) == hostName)
           RemoteLocation.pathOf(dir)
         else if (!RemoteLocation.isRemote(dir))
           dir,
     ];
-    final strict =
-        effectiveLaunch.tools != null && !effectiveLaunch.userServers;
-    var currentFlagSettings = _sanitizeFlagSettings(effectiveLaunch.settings);
+    final strict = remoteLaunch.tools != null && !remoteLaunch.userServers;
+    final excludeServers = [
+      ...{...remoteLaunch.sdkServers, ...extraExcludeServers},
+    ];
+    var currentFlagSettings = _sanitizeFlagSettings(remoteLaunch.settings);
     var disabledServers = {
       ...McpBridge.disabledServersFromSettings(currentFlagSettings),
-      ...effectiveLaunch.switches.disabledServers,
+      ...remoteLaunch.switches.disabledServers,
     };
     var disabledTools = <String, Set<String>>{
       for (final entry
           in McpBridge.disabledToolsFromSettings(currentFlagSettings).entries)
         entry.key: Set<String>.of(entry.value),
     };
-    for (final entry in effectiveLaunch.switches.disabledTools.entries) {
+    for (final entry in remoteLaunch.switches.disabledTools.entries) {
       (disabledTools[entry.key] ??= <String>{}).addAll(entry.value);
     }
     var deniedRules = {
       ...McpBridge.deniedRulesFromSettings(currentFlagSettings),
-      ...effectiveLaunch.switches.denyRules,
+      ...remoteLaunch.switches.denyRules,
     };
 
     final mcpToken = _nextToken();
@@ -820,28 +869,122 @@ class RemotePluginHost implements RemotePluginBridge {
     var transportClosed = false;
     var switchesVersion = 0;
 
+    final mcpForwards = <int, PluginLoopbackForward>{};
+    final openingForwards = <int, Future<PluginLoopbackForward>>{};
+    RemoteClient? forwardClient;
+    var handoffCounter = 0;
+
+    Future<void> closeMcpForwards() async {
+      final ids = [for (final forward in mcpForwards.values) forward.id];
+      mcpForwards.clear();
+      openingForwards.clear();
+      forwardClient = null;
+      if (ids.isEmpty) return;
+      await Future.wait([
+        for (final id in ids) closeLoopback(id).catchError((Object _) {}),
+      ]);
+    }
+
+    Future<List<Map<String, Object?>>> rewriteServers(
+      RemoteClient client,
+      List<Map<String, Object?>> servers,
+      int openGeneration,
+    ) async {
+      if (!forwardMcpLoopback || servers.isEmpty) return servers;
+      if (forwardClient != null && !identical(forwardClient, client)) {
+        await closeMcpForwards();
+      }
+      if (transportClosed || _disposalGeneration(hostName) != openGeneration) {
+        return const [];
+      }
+      forwardClient ??= client;
+      final out = <Map<String, Object?>>[];
+      for (final server in servers) {
+        final rawUrl = server['url'];
+        if (rawUrl is! String) {
+          out.add(server);
+          continue;
+        }
+        final uri = Uri.tryParse(rawUrl);
+        if (uri == null ||
+            uri.scheme.toLowerCase() != 'http' ||
+            !uri.hasPort ||
+            !_isLoopbackHost(uri.host)) {
+          out.add(server);
+          continue;
+        }
+        final remotePort = uri.port;
+        try {
+          final existing = mcpForwards[remotePort];
+          final PluginLoopbackForward forward;
+          if (existing != null && _loopbacks.containsKey(existing.id)) {
+            forward = existing;
+          } else {
+            forward =
+                await (openingForwards[remotePort] ??= () async {
+                  final created = await forwardLoopbackForHost(
+                    sshHost,
+                    remotePort,
+                    localPort: 0,
+                  );
+                  if (transportClosed ||
+                      _disposalGeneration(hostName) != openGeneration ||
+                      !identical(forwardClient, client)) {
+                    unawaited(
+                      closeLoopback(created.id).catchError((Object _) {}),
+                    );
+                    throw StateError('Remote MCP bridge closed.');
+                  }
+                  mcpForwards[remotePort] = created;
+                  return created;
+                }().whenComplete(() {
+                  openingForwards.remove(remotePort);
+                }));
+          }
+          if (transportClosed ||
+              _disposalGeneration(hostName) != openGeneration) {
+            return const [];
+          }
+          final rewritten = Map<String, Object?>.of(server);
+          rewritten['url'] = uri
+              .replace(host: '127.0.0.1', port: forward.localPort)
+              .toString();
+          out.add(rewritten);
+        } on Object catch (error) {
+          if (!transportClosed) {
+            debugPrint(
+              'Remote MCP loopback forward failed on $hostName for '
+              '${server['name']}: $error',
+            );
+          }
+        }
+      }
+      return out;
+    }
+
     Future<void> closeMcpSession() async {
       transportClosed = true;
       final tracked = _mcpSessions.remove(mcpToken);
       final client = tracked?.client ?? mcpClient;
-      final sessionId = tracked?.sessionId ?? mcpSessionId;
+      final activeSessionId = tracked?.sessionId ?? mcpSessionId;
       mcpClient = null;
       mcpSessionId = null;
-      if (client == null || sessionId == null || client.peer.isClosed) return;
-      try {
-        await client.pluginMcpClose(sessionId);
-      } on Object {
-        // Best-effort cleanup; the remote server also closes sessions on exit.
-      }
+      await Future.wait([
+        closeMcpForwards(),
+        if (client != null &&
+            activeSessionId != null &&
+            !client.peer.isClosed)
+          client.pluginMcpClose(activeSessionId).catchError((Object _) {}),
+      ]);
     }
 
     Future<({bool found, List<Map<String, Object?>> servers})?> pushSwitches(
       RemoteClient client,
-      String sessionId,
+      String activeSessionId,
     ) async {
       final version = switchesVersion;
       final result = await client.pluginMcpUpdateSwitches(
-        sessionId: sessionId,
+        sessionId: activeSessionId,
         disabledServers: disabledServers,
         disabledTools: disabledTools,
         deniedRules: deniedRules,
@@ -851,7 +994,7 @@ class RemotePluginHost implements RemotePluginBridge {
         return null;
       }
       if (!result.found) {
-        if (identical(mcpClient, client) && mcpSessionId == sessionId) {
+        if (identical(mcpClient, client) && mcpSessionId == activeSessionId) {
           _mcpSessions.remove(mcpToken);
           mcpClient = null;
           mcpSessionId = null;
@@ -862,9 +1005,9 @@ class RemotePluginHost implements RemotePluginBridge {
           !transportClosed &&
           !client.peer.isClosed &&
           identical(mcpClient, client) &&
-          mcpSessionId == sessionId &&
+          mcpSessionId == activeSessionId &&
           _mcpSessions.containsKey(mcpToken)) {
-        return pushSwitches(client, sessionId);
+        return pushSwitches(client, activeSessionId);
       }
       return result;
     }
@@ -896,7 +1039,13 @@ class RemotePluginHost implements RemotePluginBridge {
                     _disposalGeneration(hostName) != openGeneration) {
                   return const <Map<String, Object?>>[];
                 }
-                if (updated.found) return updated.servers;
+                if (updated.found) {
+                  return await rewriteServers(
+                    client,
+                    updated.servers,
+                    openGeneration,
+                  );
+                }
               }
               final openVersion = switchesVersion;
               final opened = await client.pluginMcpOpen(
@@ -908,14 +1057,14 @@ class RemotePluginHost implements RemotePluginBridge {
                 disabledServers: disabledServers,
                 disabledTools: disabledTools,
                 deniedRules: deniedRules,
-                excludeServers: effectiveLaunch.sdkServers,
+                excludeServers: excludeServers,
               );
               if (opened == null) {
                 mcpUnsupportedClient = client;
                 return const <Map<String, Object?>>[];
               }
-              final sessionId = opened.sessionId;
-              if (sessionId == null) {
+              final openedSessionId = opened.sessionId;
+              if (openedSessionId == null) {
                 return const <Map<String, Object?>>[];
               }
               if (transportClosed ||
@@ -923,27 +1072,37 @@ class RemotePluginHost implements RemotePluginBridge {
                   client.peer.isClosed) {
                 if (!client.peer.isClosed) {
                   unawaited(
-                    client.pluginMcpClose(sessionId).catchError((Object _) {}),
+                    client
+                        .pluginMcpClose(openedSessionId)
+                        .catchError((Object _) {}),
                   );
                 }
                 return const <Map<String, Object?>>[];
               }
               mcpClient = client;
-              mcpSessionId = sessionId;
+              mcpSessionId = openedSessionId;
               _mcpSessions[mcpToken] = (
                 host: hostName,
                 client: client,
-                sessionId: sessionId,
+                sessionId: openedSessionId,
               );
               if (openVersion != switchesVersion) {
-                final synced = await pushSwitches(client, sessionId);
+                final synced = await pushSwitches(client, openedSessionId);
                 if (transportClosed ||
                     _disposalGeneration(hostName) != openGeneration) {
                   return const <Map<String, Object?>>[];
                 }
-                return synced?.servers ?? const <Map<String, Object?>>[];
+                return await rewriteServers(
+                  client,
+                  synced?.servers ?? const <Map<String, Object?>>[],
+                  openGeneration,
+                );
               }
-              return opened.servers;
+              return await rewriteServers(
+                client,
+                opened.servers,
+                openGeneration,
+              );
             } on Object catch (error) {
               if (client != null && _isMethodNotFound(error)) {
                 mcpUnsupportedClient = client;
@@ -959,9 +1118,9 @@ class RemotePluginHost implements RemotePluginBridge {
     }
 
     Future<Map<String, Object?>?> loadBrief() async {
-      if (effectiveLaunch.ownPrompt || transportClosed) {
+      if (encodedBriefLaunch.ownPrompt || transportClosed) {
         return PluginClaudeTransport.encodeForeignBrief(
-          effectiveLaunch,
+          encodedBriefLaunch,
           const ForeignBrief(),
         );
       }
@@ -972,27 +1131,27 @@ class RemotePluginHost implements RemotePluginBridge {
             client.peer.isClosed ||
             identical(briefUnsupportedClient, client)) {
           return PluginClaudeTransport.encodeForeignBrief(
-            effectiveLaunch,
+            encodedBriefLaunch,
             const ForeignBrief(),
           );
         }
         final raw = await client.pluginBrief(
           cwd: cwd,
           additional: additional,
-          readAdditional: effectiveLaunch.folderInstructions,
+          readAdditional: remoteLaunch.folderInstructions,
           flagSettings: currentFlagSettings,
-          skillsDirectory: effectiveLaunch.skillsDirectory,
-          ownPrompt: effectiveLaunch.ownPrompt,
+          skillsDirectory: encodedBriefLaunch.skillsDirectory,
+          ownPrompt: encodedBriefLaunch.ownPrompt,
         );
         if (raw == null) {
           briefUnsupportedClient = client;
           return PluginClaudeTransport.encodeForeignBrief(
-            effectiveLaunch,
+            encodedBriefLaunch,
             const ForeignBrief(),
           );
         }
         return PluginClaudeTransport.encodeForeignBrief(
-          effectiveLaunch,
+          encodedBriefLaunch,
           _decodeForeignBrief(raw),
         );
       } on Object catch (error) {
@@ -1001,7 +1160,7 @@ class RemotePluginHost implements RemotePluginBridge {
         }
         debugPrint('Remote brief unavailable on $hostName: $error');
         return PluginClaudeTransport.encodeForeignBrief(
-          effectiveLaunch,
+          encodedBriefLaunch,
           const ForeignBrief(),
         );
       }
@@ -1044,15 +1203,15 @@ class RemotePluginHost implements RemotePluginBridge {
         mcpSessionId = null;
       }
       final client = mcpClient;
-      final sessionId = mcpSessionId;
+      final activeSessionId = mcpSessionId;
       if (client == null ||
-          sessionId == null ||
+          activeSessionId == null ||
           client.peer.isClosed ||
           identical(mcpUnsupportedClient, client)) {
         return;
       }
       try {
-        await pushSwitches(client, sessionId);
+        await pushSwitches(client, activeSessionId);
       } on Object catch (error) {
         if (_isMethodNotFound(error)) {
           mcpUnsupportedClient = client;
@@ -1061,40 +1220,159 @@ class RemotePluginHost implements RemotePluginBridge {
       }
     }
 
-    final transport = await PluginClaudeTransport.start(
-      effectiveLaunch,
-      pluginId: canonicalId,
-      label: record.manifest.label,
-      protocolMode: record.manifest.protocolMode,
-      legacyKernelIds: record.manifest.legacyKernelIds,
-      handoffDir: ioManager?.handoffDir,
-      isRemote: true,
-      briefLoader: loadBrief,
-      mcpServersLoader: loadMcpServers,
-      onFlagSettingsChanged: onFlagSettingsChanged,
-      createKernel: (context) {
-        final session = _sessionFactory != null
-            ? _sessionFactory(canonicalId, context, remoteHost: hostName)
-            : ioManager!.createSession(
-                canonicalId,
-                context,
-                remoteHost: hostName,
-              );
-        if (session == null) {
-          throw ClaudeUnavailable('Plugin "$pluginId" is not installed.');
-        }
-        return session;
-      },
-      onModelsChanged: (models, efforts) {
-        manager.recordPluginModels(
-          canonicalId,
-          models,
-          efforts: efforts,
-          host: hostName,
-        );
-      },
+    final rawSessionId = sessionId ?? remoteLaunch.resume ?? mcpToken;
+    final sanitizedSessionId = rawSessionId.replaceAll(
+      RegExp(r'[^A-Za-z0-9._-]'),
+      '_',
     );
-    unawaited(transport.exited.whenComplete(closeMcpSession));
+    final safeSessionId =
+        sanitizedSessionId.isEmpty ||
+            sanitizedSessionId == '.' ||
+            sanitizedSessionId == '..'
+        ? mcpToken
+        : sanitizedSessionId;
+
+    Future<String?> writeHandoff(String markdown) async {
+      if (transportClosed) return null;
+      try {
+        final client = await sshHost.ready;
+        if (transportClosed || client.peer.isClosed) return null;
+        final dataDir = client.hello?.dataDir;
+        if (dataDir == null || dataDir.isEmpty) return null;
+        final remotePaths = client.hello?.platform.os == 'win'
+            ? p.windows
+            : p.posix;
+        final handoffsDir = remotePaths.join(dataDir, 'handoffs');
+        final sessionDir = remotePaths.join(handoffsDir, safeSessionId);
+        // Use a dedicated `root` under `dataDir` rather than the project cwd so
+        // `LocalFiles` snapshot state is never shared with the IDE editor.
+        final fsRoot = handoffsDir;
+        for (final dir in [dataDir, handoffsDir, sessionDir]) {
+          try {
+            await client.create(fsRoot, dir, directory: true);
+          } on IdeFileExistsException {
+            // Already exists.
+          }
+        }
+        final bytes = utf8.encode(markdown);
+        String? writtenPath;
+        for (var attempt = 0; attempt < 1000; attempt++) {
+          final index = ++handoffCounter;
+          final candidate = remotePaths.join(sessionDir, 'handoff-$index.md');
+          final firstEnd = math.min(bytes.length, chunkSize);
+          try {
+            await client.writeBytes(
+              fsRoot,
+              candidate,
+              bytes.sublist(0, firstEnd),
+            );
+            var offset = firstEnd;
+            while (offset < bytes.length) {
+              final nextEnd = math.min(bytes.length, offset + chunkSize);
+              await client.appendBytes(
+                fsRoot,
+                candidate,
+                offset,
+                bytes.sublist(offset, nextEnd),
+              );
+              offset = nextEnd;
+            }
+            writtenPath = candidate;
+            break;
+          } on IdeFileExistsException {
+            // Resumed session already wrote this index; try the next one.
+          }
+        }
+        return writtenPath;
+      } on Object catch (error) {
+        debugPrint('Remote handoff write failed on $hostName: $error');
+        return null;
+      }
+    }
+
+    return RemotePluginSessionBridge(
+      loadBrief: loadBrief,
+      loadMcpServers: loadMcpServers,
+      onFlagSettingsChanged: onFlagSettingsChanged,
+      writeHandoff: writeHandoff,
+      close: closeMcpSession,
+    );
+  }
+
+  static bool _isLoopbackHost(String host) {
+    final normalized = host.trim().toLowerCase();
+    return normalized == '127.0.0.1' ||
+        normalized == 'localhost' ||
+        normalized == '::1' ||
+        normalized == '[::1]';
+  }
+
+  @override
+  Future<ClaudeCodeTransport?> startTransport(
+    String hostName,
+    String pluginId,
+    ClaudeLaunch launch,
+  ) async {
+    final manager = _manager();
+    final ioManager = manager is IoKernelPluginManager ? manager : null;
+    if (manager == null || (ioManager == null && _sessionFactory == null)) {
+      return null;
+    }
+    final record =
+        manager.findByKernelId(pluginId) ?? manager.installedById(pluginId);
+    if (record == null) return null;
+    final canonicalId = record.id;
+    final cwd = RemoteLocation.pathOf(launch.cwd);
+    final effectiveLaunch = cwd == launch.cwd
+        ? launch
+        : launch.copyWith(cwd: cwd);
+    final sessionBridge = createSessionBridge(
+      hostName,
+      launch,
+      briefLaunch: effectiveLaunch,
+      forwardMcpLoopback: false,
+    );
+
+    final ClaudeCodeTransport transport;
+    try {
+      transport = await PluginClaudeTransport.start(
+        effectiveLaunch,
+        pluginId: canonicalId,
+        label: record.manifest.label,
+        protocolMode: record.manifest.protocolMode,
+        legacyKernelIds: record.manifest.legacyKernelIds,
+        handoffDir: ioManager?.handoffDir,
+        isRemote: true,
+        briefLoader: sessionBridge.loadBrief,
+        mcpServersLoader: sessionBridge.loadMcpServers,
+        onFlagSettingsChanged: sessionBridge.onFlagSettingsChanged,
+        createKernel: (context) {
+          final session = _sessionFactory != null
+              ? _sessionFactory(canonicalId, context, remoteHost: hostName)
+              : ioManager!.createSession(
+                  canonicalId,
+                  context,
+                  remoteHost: hostName,
+                );
+          if (session == null) {
+            throw ClaudeUnavailable('Plugin "$pluginId" is not installed.');
+          }
+          return session;
+        },
+        onModelsChanged: (models, efforts) {
+          manager.recordPluginModels(
+            canonicalId,
+            models,
+            efforts: efforts,
+            host: hostName,
+          );
+        },
+      );
+    } on Object {
+      await sessionBridge.close();
+      rethrow;
+    }
+    unawaited(transport.exited.whenComplete(sessionBridge.close));
     return transport;
   }
 

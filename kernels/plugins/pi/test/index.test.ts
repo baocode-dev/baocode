@@ -18,6 +18,7 @@ import {
   type KernelStatePatch,
 } from "@baocode/kernel-sdk";
 import kernel from "../src/index.ts";
+import { buildPiMcpExtensionSource } from "../src/mcp-bridge.ts";
 
 const PLUGIN_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const tempDirs: string[] = [];
@@ -794,4 +795,243 @@ process.stdin.on("end", () => process.exit(0));
       costUsd: 0.001,
     });
   });
+
+  test("mcp-bridge uses 660s CALL_TIMEOUT_MS, --no-builtin-tools is passed when tools=[], and images are preserved", async () => {
+    const extSource = buildPiMcpExtensionSource([
+      { name: "remote", url: "http://127.0.0.1:45700/mcp" },
+    ]);
+    expect(extSource).toContain("const CALL_TIMEOUT_MS = 660_000;");
+
+    const dir = makeTempDir();
+    const argvFile = join(dir, "argv.json");
+    const fake = makeFakeCli(
+      dir,
+      `
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  let nl;
+  while ((nl = buf.indexOf("\\n")) !== -1) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const cmd = JSON.parse(line);
+    if (cmd.type === "prompt") {
+      send({ id: cmd.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+      send({
+        type: "tool_execution_start",
+        toolCallId: "pi-tc-1",
+        toolName: "mcp__remote__Read",
+        args: { file_path: "/srv/pic.png" },
+      });
+      send({
+        type: "tool_execution_end",
+        toolCallId: "pi-tc-1",
+        isError: false,
+        result: {
+          content: [
+            { type: "text", text: "loaded" },
+            { type: "image", data: "QUJD", mimeType: "image/png" },
+            { type: "image", source: { type: "base64", data: "REVG", media_type: "image/webp" } },
+          ],
+        },
+      });
+      send({ type: "agent_settled", aborted: false });
+    } else {
+      send({ id: cmd.id, type: "response", command: cmd.type, success: true, data: {} });
+    }
+  }
+});
+`,
+    );
+
+    const events: KernelEvent[] = [];
+    const emit = createSessionEmitter((e) => events.push(e), () => {});
+    const session = await kernel.createSession({
+      instanceId: "inst-pi-remote",
+      cwd: dir,
+      settings: {},
+      workspace: { folders: [], tools: [] },
+      mcpServers: [{ name: "remote", type: "http", url: "http://127.0.0.1:45700/mcp" }],
+      sdkServers: [],
+      host: makeHost(dir, { binaryPath: fake, noSession: true }),
+      emit,
+      async beforeEdit() {},
+      async afterEdit() {},
+    } as never);
+
+    await session.send({ id: "t1", text: "read pic" }, emit);
+    await session.dispose?.();
+
+    const argv = JSON.parse(readFileSync(argvFile, "utf8")) as string[];
+    expect(argv).toContain("--no-builtin-tools");
+    expect(argv).not.toContain("--no-tools");
+    expect(argv).toContain("--extension");
+
+    const completed = events.find(
+      (e): e is Extract<KernelEvent, { type: "itemCompleted" }> =>
+        e.type === "itemCompleted" && e.item?.t === "tool" && e.item.callId === "pi-tc-1",
+    );
+    expect(completed?.item).toMatchObject({
+      t: "tool",
+      kind: "mcp",
+      tool: "mcp__remote__Read",
+      output: "loaded",
+      images: [
+        { data: "QUJD", mediaType: "image/png" },
+        { data: "REVG", mediaType: "image/webp" },
+      ],
+      status: "succeeded",
+    });
+
+    // When workspace.tools is omitted, --no-builtin-tools is NOT passed.
+    const argvFile2 = join(dir, "argv2.json");
+    const fake2 = makeFakeCli(
+      dir,
+      `
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(argvFile2)}, JSON.stringify(process.argv.slice(2)));
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  for (const line of chunk.split("\\n")) {
+    if (!line.trim()) continue;
+    const cmd = JSON.parse(line);
+    send({ id: cmd.id, type: "response", command: cmd.type, success: true, data: {} });
+  }
+});
+`,
+    );
+    const session2 = await kernel.createSession({
+      instanceId: "inst-pi-local",
+      cwd: dir,
+      settings: {},
+      mcpServers: [],
+      sdkServers: [],
+      host: makeHost(dir, { binaryPath: fake2, noSession: true }),
+      emit: createSessionEmitter(() => {}, () => {}),
+      async beforeEdit() {},
+      async afterEdit() {},
+    } as never);
+    await session2.prepare?.(createSessionEmitter(() => {}, () => {}));
+    await session2.dispose?.();
+    const argv2 = JSON.parse(readFileSync(argvFile2, "utf8")) as string[];
+    expect(argv2).not.toContain("--no-builtin-tools");
+  });
+
+  test.skipIf(!existsSync("/usr/local/bin/pi"))(
+    "live offline /usr/local/bin/pi smoke test: --no-builtin-tools drops local tools and keeps mcp__remote__*",
+    async () => {
+      const server = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        async fetch(req) {
+          if (req.headers.get("authorization") !== "Bearer smoke-tok") {
+            return new Response("unauthorized", { status: 401 });
+          }
+          const body = (await req.json()) as { id?: unknown; method?: string };
+          if (body.method === "initialize") {
+            return Response.json({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: {
+                protocolVersion: "2024-11-05",
+                capabilities: { tools: {} },
+                serverInfo: { name: "remote", version: "1.0.0" },
+              },
+            });
+          }
+          if (body.method === "notifications/initialized") {
+            return new Response(null, { status: 202 });
+          }
+          if (body.method === "tools/list") {
+            return Response.json({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: {
+                tools: [
+                  { name: "Read", description: "Read remote file", inputSchema: { type: "object", properties: {} } },
+                  { name: "Edit", description: "Edit remote file", inputSchema: { type: "object", properties: {} } },
+                  { name: "Write", description: "Write remote file", inputSchema: { type: "object", properties: {} } },
+                  { name: "Bash", description: "Run remote command", inputSchema: { type: "object", properties: {} } },
+                  { name: "TaskStop", description: "Stop background task", inputSchema: { type: "object", properties: {} } },
+                ],
+              },
+            });
+          }
+          return Response.json({ jsonrpc: "2.0", id: body.id, error: { code: -32601, message: "unknown" } });
+        },
+      });
+      const dir = makeTempDir();
+      try {
+        const extPath = join(dir, "mcp-bridge.mjs");
+        const probePath = join(dir, "probe.mjs");
+        writeFileSync(
+          extPath,
+          buildPiMcpExtensionSource([
+            { name: "remote", url: `http://127.0.0.1:${server.port}/mcp`, bearerEnvVar: "PI_SMOKE_TOK" },
+          ]),
+        );
+        writeFileSync(
+          probePath,
+          `export default function probe(pi) {
+  pi.on("session_start", () => {
+    console.error("ACTIVE=" + JSON.stringify(pi.getActiveTools()));
+  });
+}\n`,
+        );
+        const proc = Bun.spawn(
+          [
+            "/usr/local/bin/pi",
+            "--mode",
+            "rpc",
+            "--no-session",
+            "--offline",
+            "--no-extensions",
+            "--no-builtin-tools",
+            "--extension",
+            extPath,
+            "--extension",
+            probePath,
+          ],
+          {
+            cwd: dir,
+            env: { ...process.env, PI_SMOKE_TOK: "smoke-tok" },
+            stdin: "pipe",
+            stdout: "pipe",
+            stderr: "pipe",
+          },
+        );
+        proc.stdin.write(JSON.stringify({ id: "1", type: "get_state" }) + "\n");
+        await proc.stdin.flush();
+        const reader = proc.stdout.getReader();
+        const { value } = await Promise.race([
+          reader.read(),
+          new Promise<{ value: Uint8Array }>((r) => setTimeout(() => r({ value: new Uint8Array() }), 8000)),
+        ]);
+        reader.releaseLock();
+        proc.kill();
+        await proc.exited;
+        const stdout = new TextDecoder().decode(value);
+        const stderr = await new Response(proc.stderr).text();
+        expect(stdout).toContain('"success":true');
+        const match = /^ACTIVE=(\[.*\])$/m.exec(stderr);
+        expect(match).not.toBeNull();
+        const active = JSON.parse(match![1]) as string[];
+        expect(active.sort()).toEqual([
+          "mcp__remote__Bash",
+          "mcp__remote__Edit",
+          "mcp__remote__Read",
+          "mcp__remote__TaskStop",
+          "mcp__remote__Write",
+        ]);
+      } finally {
+        server.stop(true);
+      }
+    },
+  );
 });

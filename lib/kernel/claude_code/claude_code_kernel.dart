@@ -24,7 +24,6 @@ import '../../models/plugin_quota_windows.dart'
 import '../../remote/port_forwards.dart';
 import '../../remote/remote_claude.dart' show remoteCoreOf;
 import '../../remote/remote_location.dart';
-import '../../remote/remote_plugin_host.dart' show RemotePluginSetups;
 import '../../settings/user_settings.dart';
 import '../../swarm/swarm_model.dart';
 import '../../usage/agy_usage_meter.dart';
@@ -1132,13 +1131,6 @@ class ClaudeCodeKernel
       }
       _syncContextWindow();
     } on ClaudeUnavailable catch (error) {
-      _markRemotePluginSetup(
-        _launched?.pluginId,
-        _remoteHost,
-        error.detail == null
-            ? error.message
-            : '${error.message}\n${error.detail}',
-      );
       _fail(
         error.message,
         error.detail,
@@ -1159,7 +1151,6 @@ class ClaudeCodeKernel
         _failExit(stderr, executable);
       }
       final pluginId = _launched?.pluginId;
-      _markRemotePluginSetup(pluginId, _remoteHost, '$error');
       // Exited while starting: what it said is kept (see _exited).
       if (_health.status != KernelHealthStatus.failed) {
         final name = switch (pluginId) {
@@ -2864,7 +2855,6 @@ class ClaudeCodeKernel
         final builtinLogin = _launchedProvider.isEmpty;
         final String noticeText;
         if (pluginId != null) {
-          _markRemotePluginSetup(pluginId, host, error);
           if (_looksLikeSignInRequired(error)) {
             pluginSignInNeeded = true;
           }
@@ -3201,10 +3191,7 @@ class ClaudeCodeKernel
   PluginQuotaSnapshot? get _pluginQuotaSnapshot {
     final plugin = _plugin;
     if (plugin == null) return null;
-    return KernelPluginManager.current?.quotaOf(
-      plugin.record.id,
-      host: _remoteHost,
-    );
+    return KernelPluginManager.current?.quotaOf(plugin.record.id);
   }
 
   List<RateLimitWindow> get _currentPluginLimits {
@@ -3217,15 +3204,14 @@ class ClaudeCodeKernel
     final plugin = _plugin;
     final manager = KernelPluginManager.current;
     if (plugin == null || manager == null) return LimitsState.idle;
-    final host = _remoteHost;
-    if (manager.isLoadingQuota(plugin.record.id, host: host)) {
+    if (manager.isLoadingQuota(plugin.record.id)) {
       return LimitsState.checking;
     }
-    final snapshot = manager.quotaOf(plugin.record.id, host: host);
+    final snapshot = manager.quotaOf(plugin.record.id);
     if (snapshot != null && !isPluginQuotaEmpty(snapshot)) {
       return LimitsState.idle;
     }
-    if (manager.quotaError(plugin.record.id, host: host) != null) {
+    if (manager.quotaError(plugin.record.id) != null) {
       return LimitsState.unavailable;
     }
     return LimitsState.idle;
@@ -3282,7 +3268,7 @@ class ClaudeCodeKernel
       final manager = KernelPluginManager.current;
       if (manager == null) return Future.value();
       return manager
-          .refreshPluginQuota(plugin.record.id, force: force, host: _remoteHost)
+          .refreshPluginQuota(plugin.record.id, force: force)
           .then((_) {
             if (!_disposed) _reportStats();
           });
@@ -3660,7 +3646,6 @@ class ClaudeCodeKernel
         .join('\n');
     final pluginId = _launched?.pluginId;
     final host = _remoteHost;
-    _markRemotePluginSetup(pluginId, host, stderr);
     _setHealth(
       KernelHealth(
         KernelHealthStatus.failed,
@@ -3740,20 +3725,6 @@ class ClaudeCodeKernel
 
   static bool _looksLikeSignInRequired(String text) =>
       _signInRequiredPattern.hasMatch(text);
-
-  static void _markRemotePluginSetup(
-    String? pluginId,
-    String? host,
-    String text,
-  ) {
-    if (pluginId == null || host == null) return;
-    final setup = RemotePluginSetups.instance.of(host, pluginId);
-    if (text.toLowerCase().contains('not installed')) {
-      setup.markNeedsInstall();
-    } else if (_looksLikeSignInRequired(text)) {
-      setup.markNeedsSignIn();
-    }
-  }
 
   static String _failureMessage(
     String stderr, {
@@ -4414,10 +4385,9 @@ class ClaudeCodeKernel
     }
   }
 
-  /// Whether [plugin] is offered for this session (all enabled plugins locally;
-  /// only plugins declaring `supportsRemote` on SSH/WSL projects).
-  bool _pluginOffered(InstalledPluginRecord plugin) =>
-      !RemoteLocation.isRemote(_cwd) || plugin.manifest.supportsRemote;
+  /// Whether [plugin] is offered for this session (all enabled local plugins
+  /// work on both local and remote SSH/WSL projects via the remote MCP bridge).
+  bool _pluginOffered(InstalledPluginRecord plugin) => true;
 
   ({InstalledPluginRecord record, String modelId})? _resolvePlugin(
     String? ref,
@@ -4442,7 +4412,7 @@ class ClaudeCodeKernel
     if (manager == null) return null;
     final first = manager.enabledPlugins.where(_pluginOffered).firstOrNull;
     if (first == null) return null;
-    final cached = manager.cachedModelsOf(first.id, host: _remoteHost);
+    final cached = manager.cachedModelsOf(first.id);
     return cached.isEmpty
         ? pluginModelRef(first.id)
         : pluginModelRef(first.id, cached.first.id);
@@ -4453,10 +4423,7 @@ class ClaudeCodeKernel
       pluginId;
 
   List<KernelOption> _pluginEffortOptions(String pluginId, String modelId) {
-    final efforts = KernelPluginManager.current?.cachedEffortsOf(
-      pluginId,
-      host: _remoteHost,
-    );
+    final efforts = KernelPluginManager.current?.cachedEffortsOf(pluginId);
     if (efforts == null || efforts.isEmpty) return const [];
     return efforts[modelId] ?? efforts['*'] ?? const [];
   }
@@ -4868,7 +4835,7 @@ class ClaudeCodeKernel
         plugin.manifest.label,
         iconBuilder: iconBuilder,
       );
-      final cached = manager.cachedModelsOf(plugin.id, host: _remoteHost);
+      final cached = manager.cachedModelsOf(plugin.id);
       var sawSelected = false;
       if (cached.isEmpty) {
         final ref = pluginModelRef(plugin.id);
@@ -5107,9 +5074,14 @@ class ClaudeCodeKernel
   /// The CLI's mode for the approvals picked. Full access is not the
   /// CLI's bypassPermissions, which it refuses as root and cannot switch
   /// to unless started allowing it: it accepts edits, and what it asks
-  /// about otherwise is approved in [_permission].
+  /// about otherwise is approved in [_permission]. Local plugins keep that
+  /// mapping for the same reason, while remote-workspace plugins receive the
+  /// real `bypassPermissions` mode so their remote MCP server tracks it.
   String get _cliApproval =>
-      _approval == 'bypassPermissions' ? 'acceptEdits' : _approval;
+      !(_onPlugin && RemoteLocation.isRemote(_cwd)) &&
+              _approval == 'bypassPermissions'
+          ? 'acceptEdits'
+          : _approval;
 
   /// What is still asked in full access: the user's own ask rules, tools
   /// that require user interaction, and what a host is told to act on
@@ -5160,7 +5132,11 @@ class ClaudeCodeKernel
     } else {
       if (_work == 'plan') _work = 'agent';
       final keepApproval =
-          mode == _cliApproval || (_onPlugin && mode == 'default');
+          mode == _cliApproval ||
+          (_onPlugin &&
+              (mode == 'default' ||
+                  (_approval == 'bypassPermissions' &&
+                      mode == 'acceptEdits')));
       if (!keepApproval) {
         _approval = mode;
         _applyPlanReview();

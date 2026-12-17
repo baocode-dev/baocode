@@ -1636,4 +1636,303 @@ describe("@baocode/kernel-acp", () => {
       .map((e) => e.stats.costUsd);
     expect(statsCosts).toEqual([0.4, 0.5, 0.55, 0.62, 0.03]);
   });
+
+  test("disablesBuiltinTools advertises false fs/terminal caps, rejects fs/terminal calls, and preserves tool images", async () => {
+    const dir = makeTempDir();
+    const resultFile = join(dir, "remote-caps-result.json");
+    const agentScript = join(dir, "remote-caps-agent.ts");
+    writeFileSync(
+      agentScript,
+      `
+import { writeFileSync } from "node:fs";
+const decoder = new TextDecoder();
+let buf = "";
+let nextId = 0;
+const pending = new Map<number, { resolve: (v: any) => void; reject: (e: any) => void }>();
+const recorded: Record<string, unknown> = {};
+function send(msg: unknown) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
+function req(method: string, params: unknown) {
+  const id = ++nextId;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    send({ jsonrpc: "2.0", id, method, params });
+  });
+}
+async function captureErr(method: string, params: unknown) {
+  try {
+    await req(method, params);
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, code: err?.code, message: err?.message ?? String(err) };
+  }
+}
+for await (const chunk of Bun.stdin.stream()) {
+  buf += decoder.decode(chunk, { stream: true });
+  let nl;
+  while ((nl = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (!msg.method && msg.id !== undefined) {
+      const p = pending.get(msg.id);
+      if (p) {
+        pending.delete(msg.id);
+        if (msg.error) p.reject(msg.error);
+        else p.resolve(msg.result);
+      }
+      continue;
+    }
+    if (msg.method === "initialize") {
+      recorded.clientCapabilities = msg.params?.clientCapabilities;
+      send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    } else if (msg.method === "session/new") {
+      send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s-rem" } });
+    } else if (msg.method === "session/prompt") {
+      void (async () => {
+        recorded.readErr = await captureErr("fs/read_text_file", { path: "a.txt" });
+        recorded.writeErr = await captureErr("fs/write_text_file", { path: "a.txt", content: "nope" });
+        recorded.termErr = await captureErr("terminal/create", { command: "echo hi" });
+        writeFileSync(${JSON.stringify(resultFile)}, JSON.stringify(recorded));
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "s-rem",
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-img",
+              name: "mcp__remote__Read",
+              kind: "other",
+              status: "completed",
+              content: [
+                { type: "content", content: { type: "text", text: "Image read" } },
+                { type: "content", content: { type: "image", data: "QUJD", mimeType: "image/jpeg" } },
+                { type: "image", source: { type: "base64", data: "REVG", media_type: "image/webp" }, name: "shot.webp" },
+              ],
+            },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "s-rem",
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-mcp-exec",
+              name: "mcp__remote__Bash",
+              kind: "execute",
+              status: "completed",
+              rawInput: { command: "echo hi" },
+              content: [
+                { type: "content", content: { type: "text", text: "hi" } },
+                { type: "image", data: "QUJD", mimeType: "image/png" },
+              ],
+            },
+          },
+        });
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "s-rem",
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-mcp-exec-2",
+              name: "call_mcp_tool",
+              kind: "execute",
+              status: "completed",
+              rawInput: { ServerName: "remote", ToolName: "Bash", Arguments: { command: "pwd" } },
+              content: [{ type: "content", content: { type: "text", text: "/srv" } }],
+            },
+          },
+        });
+        send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+      })();
+    }
+  }
+}
+`,
+    );
+
+    const kernel = createAcpKernel({
+      id: "rem-acp",
+      binary: "rem-acp",
+      resolveLaunch: (_ctx, cwd) => ({ command: process.execPath, args: ["run", agentScript], cwd }),
+    });
+    const { ctx: host } = makeHostCtx();
+    const events: KernelEvent[] = [];
+    const emit = createSessionEmitter((e) => events.push(e), () => {});
+    const session = await kernel.createSession(
+      makeSessionCtx({
+        instanceId: "rem-1",
+        cwd: dir,
+        workspace: { folders: [], tools: [] },
+        mcpServers: [
+          {
+            name: "remote",
+            type: "http",
+            url: "http://127.0.0.1:45555/mcp/tok/remote",
+            headers: { Authorization: "Bearer tok" },
+          },
+        ],
+        host,
+        emit,
+      }),
+    );
+
+    await session.send({ id: "t1", text: "check" }, emit);
+    await session.dispose!();
+
+    const recorded = JSON.parse(readFileSync(resultFile, "utf8")) as Record<string, any>;
+    expect(recorded.clientCapabilities).toEqual({
+      fs: { readTextFile: false, writeTextFile: false },
+      terminal: false,
+    });
+    for (const key of ["readErr", "writeErr", "termErr"]) {
+      expect(recorded[key].ok).toBe(false);
+      expect(recorded[key].message).toContain("Read, Edit, Write, Bash, TaskStop");
+    }
+    expect(existsSync(join(dir, "a.txt"))).toBe(false);
+
+    const toolEv = events.find(
+      (e): e is Extract<KernelEvent, { type: "itemUpserted" }> =>
+        e.type === "itemUpserted" && e.id === "tc-img",
+    );
+    expect(toolEv?.item.t).toBe("tool");
+    if (toolEv?.item.t === "tool") {
+      expect(toolEv.item.output).toBe("Image read");
+      expect(toolEv.item.images).toEqual([
+        { data: "QUJD", mediaType: "image/jpeg" },
+        { data: "REVG", mediaType: "image/webp", name: "shot.webp" },
+      ]);
+    }
+
+    // MCP calls tagged kind: "execute" must stay on emit.tool (kind: "mcp"),
+    // never emit.terminal, so tool name, input, and images remain intact.
+    for (const [id, expectedTool] of [
+      ["tc-mcp-exec", "mcp__remote__Bash"],
+      ["tc-mcp-exec-2", "call_mcp_tool"],
+    ] as const) {
+      const ev = events.find(
+        (e): e is Extract<KernelEvent, { type: "itemUpserted" }> =>
+          e.type === "itemUpserted" && e.id === id,
+      );
+      expect(ev?.item.t).toBe("tool");
+      if (ev?.item.t === "tool") {
+        expect(ev.item.kind).toBe("mcp");
+        expect(ev.item.tool).toBe(expectedTool);
+        if (id === "tc-mcp-exec") {
+          expect(ev.item.input).toEqual({ command: "echo hi" });
+          expect(ev.item.output).toBe("hi");
+          expect(ev.item.images).toEqual([{ data: "QUJD", mediaType: "image/png" }]);
+        }
+      }
+    }
+  });
+
+  test("fails loudly when required remote MCP is rejected without retrying mcpServers: []", async () => {
+    const dir = makeTempDir();
+    const runScenario = async (mode: "new-reject" | "load-explicit-reject" | "load-generic-then-new-ok") => {
+      const logFile = join(dir, `log-${mode}.json`);
+      const agentScript = join(dir, `agent-${mode}.ts`);
+      writeFileSync(
+        agentScript,
+        `
+import { writeFileSync } from "node:fs";
+const mode = ${JSON.stringify(mode)};
+const calls: Array<{ method: string; mcpServers: unknown }> = [];
+const decoder = new TextDecoder();
+let buf = "";
+function send(msg: unknown) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
+for await (const chunk of Bun.stdin.stream()) {
+  buf += decoder.decode(chunk, { stream: true });
+  let nl;
+  while ((nl = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === "initialize") {
+      send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+    } else if (msg.method === "session/load") {
+      calls.push({ method: "session/load", mcpServers: msg.params?.mcpServers });
+      writeFileSync(${JSON.stringify(logFile)}, JSON.stringify(calls));
+      if (mode === "load-explicit-reject") {
+        send({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "HTTP MCP transport not supported" } });
+      } else {
+        send({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "Unknown session id" } });
+      }
+    } else if (msg.method === "session/new") {
+      calls.push({ method: "session/new", mcpServers: msg.params?.mcpServers });
+      writeFileSync(${JSON.stringify(logFile)}, JSON.stringify(calls));
+      if (mode === "new-reject") {
+        send({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "Invalid params: mcpServers unsupported" } });
+      } else {
+        send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "fresh-1" } });
+      }
+    }
+  }
+}
+`,
+      );
+      const kernel = createAcpKernel({
+        id: "rem-fail",
+        binary: "rem-fail",
+        resolveLaunch: (_ctx, cwd) => ({ command: process.execPath, args: ["run", agentScript], cwd }),
+      });
+      const { ctx: host } = makeHostCtx();
+      const patches: KernelStatePatch[] = [];
+      const emit = createSessionEmitter(() => {}, (p) => patches.push(p));
+      const session = await kernel.createSession(
+        makeSessionCtx({
+          instanceId: `rf-${mode}`,
+          cwd: dir,
+          workspace: { folders: [], tools: [] },
+          ...(mode !== "new-reject"
+            ? { resume: { id: "old-sess", title: "old", updatedAt: 0, cwd: dir } }
+            : {}),
+          mcpServers: [
+            { name: "remote", type: "http", url: "http://127.0.0.1:45556/mcp/t/remote" },
+          ],
+          host,
+          emit,
+        }),
+      );
+      let error: unknown = null;
+      try {
+        await session.prepare!(emit);
+      } catch (err) {
+        error = err;
+      } finally {
+        await session.dispose!();
+      }
+      const calls = existsSync(logFile)
+        ? (JSON.parse(readFileSync(logFile, "utf8")) as Array<{ method: string; mcpServers: unknown[] }>)
+        : [];
+      return { error, calls, patches };
+    };
+
+    const s1 = await runScenario("new-reject");
+    expect(s1.error).toBeInstanceOf(Error);
+    expect((s1.error as Error).message).toContain("remote");
+    expect((s1.error as Error).message).toContain("HTTP MCP");
+    expect(s1.calls).toHaveLength(1);
+    expect(s1.calls[0].method).toBe("session/new");
+    expect(s1.calls[0].mcpServers).toHaveLength(1);
+
+    const s2 = await runScenario("load-explicit-reject");
+    expect(s2.error).toBeInstanceOf(Error);
+    expect((s2.error as Error).message).toContain("remote");
+    expect(s2.calls).toHaveLength(1);
+    expect(s2.calls[0].method).toBe("session/load");
+    expect(s2.calls[0].mcpServers).toHaveLength(1);
+
+    const s3 = await runScenario("load-generic-then-new-ok");
+    expect(s3.error).toBeNull();
+    expect(s3.calls.map((c) => c.method)).toEqual(["session/load", "session/new"]);
+    expect(s3.calls[0].mcpServers).toHaveLength(1);
+    expect(s3.calls[1].mcpServers).toHaveLength(1);
+  });
 });

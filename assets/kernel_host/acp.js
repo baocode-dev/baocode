@@ -418,6 +418,7 @@ var DEFAULT_TERMINAL_OUTPUT_LIMIT = 256 * 1024;
 var MAX_LCS_CELLS = 250000;
 var MAX_SYMLINK_DEPTH = 40;
 var ACP_PATH_FORBIDDEN = -32001;
+var DISABLED_LOCAL_TOOL_MESSAGE = "Local filesystem/terminal tools are disabled for this remote session; use the remote MCP server tools (Read, Edit, Write, Bash, TaskStop) instead.";
 var SLASH_COMMAND_PATTERN = /^\/[A-Za-z0-9][A-Za-z0-9:_-]*(?:\s|$)/;
 function formatAcpMcpServers(servers) {
   if (!Array.isArray(servers) || servers.length === 0)
@@ -1232,6 +1233,59 @@ function toolCallOutput(call, terminals) {
   }
   return;
 }
+function collectImageBlocks(value, out) {
+  if (!value)
+    return;
+  if (Array.isArray(value)) {
+    for (const entry of value)
+      collectImageBlocks(entry, out);
+    return;
+  }
+  if (typeof value !== "object")
+    return;
+  const rec = value;
+  if (rec.type === "content" && rec.content !== undefined) {
+    collectImageBlocks(rec.content, out);
+    return;
+  }
+  if (rec.type !== "image")
+    return;
+  const name = asString(rec.name);
+  const flatData = asString(rec.data);
+  if (flatData) {
+    const mediaType = asString(rec.mediaType ?? rec.mimeType ?? rec.media_type) ?? "image/png";
+    out.push({ data: flatData, mediaType, ...name ? { name } : {} });
+    return;
+  }
+  if (rec.source && typeof rec.source === "object" && !Array.isArray(rec.source)) {
+    const src = rec.source;
+    const srcType = asString(src.type);
+    if (srcType && srcType !== "base64")
+      return;
+    const srcData = asString(src.data);
+    if (!srcData)
+      return;
+    const mediaType = asString(src.media_type ?? src.mediaType ?? src.mimeType ?? rec.mediaType ?? rec.mimeType) ?? "image/png";
+    out.push({ data: srcData, mediaType, ...name ? { name } : {} });
+  }
+}
+function toolCallImages(call) {
+  const images = [];
+  collectImageBlocks(call.content, images);
+  if (images.length === 0 && call.rawOutput !== undefined) {
+    if (Array.isArray(call.rawOutput)) {
+      collectImageBlocks(call.rawOutput, images);
+    } else if (call.rawOutput && typeof call.rawOutput === "object") {
+      const rec = call.rawOutput;
+      if (rec.content !== undefined) {
+        collectImageBlocks(rec.content, images);
+      } else if (rec.type === "image") {
+        collectImageBlocks(rec, images);
+      }
+    }
+  }
+  return images;
+}
 function createAcpKernel(opts) {
   const binaryConfigKey = opts.binaryConfigKey ?? "binaryPath";
   const argsConfigKey = opts.argsConfigKey ?? "extraArgs";
@@ -1489,6 +1543,7 @@ function createAcpKernel(opts) {
       initialPatch.commands = opts.defaultCommands;
     }
     emit.state(initialPatch);
+    const disablesBuiltinTools = Array.isArray(ctx.workspace?.tools) && ctx.workspace.tools.length === 0;
     const sdkServerSet = new Set((Array.isArray(ctx.sdkServers) ? ctx.sdkServers : []).filter((name) => typeof name === "string" && name.length > 0));
     function configuredMcpNames() {
       if (opts.skipMcpServers)
@@ -1644,6 +1699,7 @@ function createAcpKernel(opts) {
       const rawPath = asString(call.rawInput.path ?? call.rawInput.file_path ?? call.rawInput.filePath ?? call.rawInput.Path ?? call.rawInput.AbsolutePath) ?? call.location;
       const normalizedPath = rawPath ? normalizeAcpPath(rawPath) : undefined;
       const output = toolCallOutput(call, terminals);
+      const images = toolCallImages(call);
       for (let i = 0;i < call.content.length; i++) {
         const block = call.content[i];
         if (!block || typeof block !== "object")
@@ -1677,7 +1733,8 @@ function createAcpKernel(opts) {
       }
       const command = asString(call.rawInput.command ?? call.rawInput.cmd ?? call.rawInput.CommandLine);
       const hasTerminalBlock = call.content.some((b) => b && typeof b === "object" && b.type === "terminal");
-      if (call.kind === "execute" && (command || hasTerminalBlock || output !== undefined)) {
+      const isMcpTool = Boolean(call.name && (call.name.startsWith("mcp__") || call.name.startsWith("mcp_remote_") || call.name === "call_mcp_tool"));
+      if (!isMcpTool && call.kind === "execute" && (command || hasTerminalBlock || output !== undefined)) {
         const cmdText = command ?? call.title ?? call.name ?? "command";
         emit.terminal(toolCallId, {
           command: cmdText,
@@ -1687,7 +1744,7 @@ function createAcpKernel(opts) {
           startedAt: call.startedAt
         });
       } else {
-        const mappedKind = mapToolKind(call.kind);
+        const mappedKind = isMcpTool ? "mcp" : mapToolKind(call.kind);
         const target = call.title ?? (normalizedPath ? splitPath(normalizedPath).fileName : undefined) ?? call.name ?? "tool";
         emit.tool(toolCallId, {
           kind: mappedKind,
@@ -1697,6 +1754,7 @@ function createAcpKernel(opts) {
           callId: toolCallId,
           status: mapToolStatus(call.status),
           ...output !== undefined ? { output } : {},
+          ...images.length > 0 ? { images } : {},
           ...Object.keys(call.rawInput).length > 0 ? { input: call.rawInput } : {}
         });
       }
@@ -1932,6 +1990,9 @@ function createAcpKernel(opts) {
           return { outcome };
         }
         case "fs/read_text_file": {
+          if (disablesBuiltinTools) {
+            throw new AcpError(ACP_PATH_FORBIDDEN, DISABLED_LOCAL_TOOL_MESSAGE);
+          }
           const rawPath = asString(params.path);
           if (!rawPath) {
             throw new AcpError(ACP_INTERNAL_ERROR, "fs/read_text_file missing path");
@@ -1951,6 +2012,9 @@ function createAcpKernel(opts) {
           return { content: text };
         }
         case "fs/write_text_file": {
+          if (disablesBuiltinTools) {
+            throw new AcpError(ACP_PATH_FORBIDDEN, DISABLED_LOCAL_TOOL_MESSAGE);
+          }
           const rawPath = asString(params.path);
           if (!rawPath) {
             throw new AcpError(ACP_INTERNAL_ERROR, "fs/write_text_file missing path");
@@ -1967,6 +2031,9 @@ function createAcpKernel(opts) {
           return {};
         }
         case "terminal/create": {
+          if (disablesBuiltinTools) {
+            throw new AcpError(ACP_PATH_FORBIDDEN, DISABLED_LOCAL_TOOL_MESSAGE);
+          }
           const terminalId = `acp-term:${++termSeq}`;
           const term = spawnManagedTerminal(terminalId, params, workspaceRoot, currentEnv);
           terminals.set(terminalId, term);
@@ -2113,7 +2180,10 @@ function createAcpKernel(opts) {
         });
         const initRes = await nextClient.request("initialize", {
           protocolVersion: 1,
-          clientCapabilities: {
+          clientCapabilities: disablesBuiltinTools ? {
+            fs: { readTextFile: false, writeTextFile: false },
+            terminal: false
+          } : {
             fs: { readTextFile: true, writeTextFile: true },
             terminal: true
           },
@@ -2134,6 +2204,18 @@ function createAcpKernel(opts) {
         const requestWithMcpFallback = async (method, baseParams) => {
           assertActive();
           const allNames = configuredMcpNames();
+          const requiresRemoteMcp = (ctx.mcpServers ?? []).some((s) => s?.name === "remote");
+          if (requiresRemoteMcp && (opts.skipMcpServers || mcpUnsupportedClients.has(nextClient))) {
+            const detail = opts.skipMcpServers ? "MCP servers are disabled for this plugin." : "the CLI previously reported that HTTP MCP servers are unsupported.";
+            const msg = `${opts.id} rejected the required "remote" HTTP MCP server and cannot run on a remote SSH workspace without HTTP MCP support: ${detail}`;
+            if (allNames.length > 0) {
+              lastMcpServers = buildMcpServersStatus("failed", msg);
+              emit.state({ mcpServers: lastMcpServers });
+            }
+            throw new AcpError(ACP_INVALID_PARAMS, msg, {
+              remoteMcpRequired: true
+            });
+          }
           const shouldSendMcp = !opts.skipMcpServers && allNames.length > 0 && !mcpUnsupportedClients.has(nextClient);
           const resolved = shouldSendMcp ? getResolvedMcp() : null;
           const formatted = resolved ? formatAcpMcpServers(resolved.servers) : [];
@@ -2154,6 +2236,16 @@ function createAcpKernel(opts) {
               const explicitMcpError = err instanceof AcpError && `${err.message} ${typeof err.data === "string" ? err.data : ""}`.toLowerCase().includes("mcp");
               if (explicitMcpError)
                 mcpUnsupportedClients.add(nextClient);
+              const hasRemoteMcp = requiresRemoteMcp || formatted.some((s) => s.name === "remote");
+              if (hasRemoteMcp) {
+                const msg = `${opts.id} rejected the required "remote" HTTP MCP server and cannot run on a remote SSH workspace without HTTP MCP support: ${errMsg}`;
+                const fatal = explicitMcpError || method === "session/new";
+                if (fatal && allNames.length > 0) {
+                  lastMcpServers = buildMcpServersStatus("failed", errMsg);
+                  emit.state({ mcpServers: lastMcpServers });
+                }
+                throw new AcpError(err instanceof AcpError ? err.code : ACP_INVALID_PARAMS, msg, fatal ? { remoteMcpRequired: true } : undefined);
+              }
               host.log("warn", `[${opts.id}] ${method} rejected mcpServers (${errMsg}); retrying without MCP servers`);
               const retryRes = await nextClient.request(method, {
                 ...baseParams,
@@ -2193,7 +2285,7 @@ function createAcpKernel(opts) {
               flushStreaming();
               emit.state({ loadingHistory: false });
               assertActive();
-              if (err instanceof AcpError && (err.closed || err.code === -32000)) {
+              if (err instanceof AcpError && (err.closed || err.code === -32000 || err.data !== null && typeof err.data === "object" && err.data.remoteMcpRequired === true)) {
                 throw err;
               }
               host.log("warn", `[${opts.id}] session/load failed (${String(err)}); starting a new session`);

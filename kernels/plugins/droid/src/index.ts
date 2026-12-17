@@ -20,6 +20,7 @@ import {
   parseCliArgs,
   resolveSessionMcpServers,
   type HealthCheckResult,
+  type ImageAttachment,
   type KernelCapability,
   type KernelHostContext,
   type KernelOption,
@@ -340,6 +341,10 @@ function classifyTool(
 
 function flattenValue(value: unknown): string {
   if (typeof value === "string") return value;
+  const rec = asRecord(value);
+  if (rec && Array.isArray(rec.content)) {
+    return flattenValue(rec.content);
+  }
   if (Array.isArray(value)) {
     const parts: string[] = [];
     for (const item of value) {
@@ -358,6 +363,54 @@ function flattenValue(value: unknown): string {
   } catch {
     return String(value);
   }
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function collectImages(value: unknown, out: ImageAttachment[]): void {
+  if (!value) return;
+  if (Array.isArray(value)) {
+    for (const entry of value) collectImages(entry, out);
+    return;
+  }
+  const rec = asRecord(value);
+  if (!rec) return;
+  if (rec.type !== "image") {
+    if (Array.isArray(rec.content)) collectImages(rec.content, out);
+    return;
+  }
+  const name = nonEmptyString(rec.name);
+  const flatData = nonEmptyString(rec.data);
+  if (flatData) {
+    const mediaType =
+      nonEmptyString(rec.mediaType ?? rec.mimeType ?? rec.media_type) ??
+      "image/png";
+    out.push({ data: flatData, mediaType, ...(name ? { name } : {}) });
+    return;
+  }
+  const src = asRecord(rec.source);
+  if (!src) return;
+  const srcType = nonEmptyString(src.type);
+  if (srcType && srcType !== "base64") return;
+  const srcData = nonEmptyString(src.data);
+  if (!srcData) return;
+  const mediaType =
+    nonEmptyString(
+      src.media_type ??
+        src.mediaType ??
+        src.mimeType ??
+        rec.mediaType ??
+        rec.mimeType,
+    ) ?? "image/png";
+  out.push({ data: srcData, mediaType, ...(name ? { name } : {}) });
+}
+
+function extractResultImages(value: unknown): ImageAttachment[] {
+  const images: ImageAttachment[] = [];
+  collectImages(value, images);
+  return images;
 }
 
 async function readVersion(
@@ -683,6 +736,12 @@ export default defineKernel({
       if (ctx.host.config.useSpec === true) {
         args.push("--use-spec");
       }
+      // Note: per `docs.factory.ai/cli/droid-exec/overview`, `droid exec` has
+      // no `--disable-builtin-tools` flag (`--disabled-tools` was replaced by
+      // `--only-tools` / `--remove-tools`, which abort before start on any
+      // unknown/model-absent tool name). For `workspace.tools: []`, rely on the
+      // isolated scratch `cwd`, remote prompt, and `remote` MCP server instead
+      // of passing a version- or model-fragile tool flag.
       args.push(...parseCliArgs(asString(ctx.host.config.extraArgs)));
       return args;
     };
@@ -1063,10 +1122,10 @@ export default defineKernel({
             const tracked = tools.get(callId);
             if (!tracked) return;
             const isError = obj.isError === true || obj.is_error === true;
-            const output = truncate(
-              flattenValue(obj.value ?? obj.output ?? obj.result ?? obj.content),
-              MAX_OUTPUT_CHARS,
-            );
+            const rawPayload =
+              obj.value ?? obj.output ?? obj.result ?? obj.content;
+            const output = truncate(flattenValue(rawPayload), MAX_OUTPUT_CHARS);
+            const images = extractResultImages(rawPayload);
             if (tracked.isTerminal) {
               emit.itemCompleted(tracked.itemId, {
                 t: "terminal",
@@ -1083,6 +1142,7 @@ export default defineKernel({
                 callId,
                 input: tracked.input,
                 output,
+                ...(images.length > 0 ? { images } : {}),
                 status: isError ? "failed" : "succeeded",
               });
             }

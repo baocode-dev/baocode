@@ -159,6 +159,8 @@ class PluginsViewState extends State<PluginsView> {
   final SmoothScrollController _remoteScroll = SmoothScrollController();
 
   late String? _selectedPluginId = widget.pluginId;
+  late bool _showLocalPlugins =
+      widget.pluginId != null && widget.pluginId!.isNotEmpty;
   int _selectionNonce = 0;
   List<Customization> _extensions = const [];
   Object? _error;
@@ -169,6 +171,7 @@ class PluginsViewState extends State<PluginsView> {
   final Set<String> _togglingExtensions = {};
 
   bool get _isRemote => widget.host != null;
+  bool get _showingLocalPlugins => !_isRemote || _showLocalPlugins;
 
   KernelPluginManager? get _effectiveManager =>
       kIsWeb ? null : (widget.manager ?? KernelPluginManager.current);
@@ -202,6 +205,10 @@ class PluginsViewState extends State<PluginsView> {
         _extensions = const [];
         _error = null;
         _remoteSelectedId = null;
+        if (hostChanged &&
+            (widget.pluginId == null || widget.pluginId!.isEmpty)) {
+          _showLocalPlugins = false;
+        }
       }
       unawaited(_load());
     }
@@ -209,6 +216,7 @@ class PluginsViewState extends State<PluginsView> {
         widget.pluginId != null &&
         widget.pluginId!.isNotEmpty) {
       _selectedPluginId = widget.pluginId;
+      _showLocalPlugins = true;
       _selectionNonce++;
     }
   }
@@ -234,13 +242,16 @@ class PluginsViewState extends State<PluginsView> {
       _selectedPluginId = (pluginId == null || pluginId.isEmpty)
           ? null
           : pluginId;
-      if (_selectedPluginId != null) _selectionNonce++;
+      if (_selectedPluginId != null) {
+        _showLocalPlugins = true;
+        _selectionNonce++;
+      }
     });
   }
 
   /// Reloads Claude Code extensions and re-probes local plugin CLIs.
   Future<void> refresh() async {
-    if (!_isRemote) {
+    if (_showingLocalPlugins) {
       final manager = _effectiveManager;
       if (manager != null) {
         unawaited(
@@ -388,7 +399,11 @@ class PluginsViewState extends State<PluginsView> {
                     ),
                   ),
                 Expanded(
-                  child: _isRemote ? _buildRemoteBody(l10n) : _buildLocalBody(),
+                  child: _showingLocalPlugins
+                      ? (_isRemote
+                            ? _buildRemoteLocalPluginsBody(l10n)
+                            : _buildLocalBody())
+                      : _buildRemoteBody(l10n),
                 ),
               ],
             ),
@@ -448,7 +463,7 @@ class PluginsViewState extends State<PluginsView> {
   /// detail side by side below. On a remote host, whose it is shows where the
   /// filters would be.
   Widget _buildHeader(AppLocalizations l10n) {
-    final canManageLocal = !_isRemote && _effectiveManager != null;
+    final canManageLocal = _showingLocalPlugins && _effectiveManager != null;
     final createWithChat = canManageLocal ? widget.onCreateWithChat : null;
     return WorkspaceSearchHeader(
       divided: true,
@@ -531,6 +546,53 @@ class PluginsViewState extends State<PluginsView> {
     openUrl: widget.openUrl,
   );
 
+  Widget _buildRemoteLocalPluginsBody(AppLocalizations l10n) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      _buildRemoteNoteBanner(
+        l10n,
+        actionLabel: l10n.pluginsSectionExtensions,
+        actionIcon: Codicons.remote,
+        onAction: () => setState(() => _showLocalPlugins = false),
+      ),
+      Expanded(child: _buildLocalBody()),
+    ],
+  );
+
+  Widget _buildRemoteNoteBanner(
+    AppLocalizations l10n, {
+    String? actionLabel,
+    IconData? actionIcon,
+    VoidCallback? onAction,
+  }) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+    decoration: BoxDecoration(
+      color: AppColors.bubbleFill,
+      border: Border(bottom: BorderSide(color: AppColors.partBorder)),
+    ),
+    child: Row(
+      children: [
+        Icon(Codicons.info, size: 13.5, color: AppColors.textMuted),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            l10n.pluginsRemoteOnlyNote,
+            style: TextStyle(color: AppColors.textMuted, fontSize: 12),
+          ),
+        ),
+        if (actionLabel != null && onAction != null) ...[
+          const SizedBox(width: 12),
+          _HeaderChip(
+            label: actionLabel,
+            icon: actionIcon ?? Codicons.package,
+            outlined: true,
+            onTap: onAction,
+          ),
+        ],
+      ],
+    ),
+  );
+
   Widget _buildRemoteBody(AppLocalizations l10n) {
     final query = _search.text.trim().toLowerCase();
     final searching = query.isNotEmpty;
@@ -550,24 +612,15 @@ class PluginsViewState extends State<PluginsView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-          decoration: BoxDecoration(
-            color: AppColors.bubbleFill,
-            border: Border(bottom: BorderSide(color: AppColors.partBorder)),
-          ),
-          child: Row(
-            children: [
-              Icon(Codicons.info, size: 13.5, color: AppColors.textMuted),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  l10n.pluginsRemoteOnlyNote,
-                  style: TextStyle(color: AppColors.textMuted, fontSize: 12),
-                ),
-              ),
-            ],
-          ),
+        _buildRemoteNoteBanner(
+          l10n,
+          actionLabel: _effectiveManager != null
+              ? l10n.modelPickerManagePlugins
+              : null,
+          actionIcon: Codicons.package,
+          onAction: _effectiveManager != null
+              ? () => setState(() => _showLocalPlugins = true)
+              : null,
         ),
         Expanded(
           child: LayoutBuilder(

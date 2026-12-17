@@ -3176,4 +3176,263 @@ exec "${process.execPath}" run "${fakeScript}" "$@"
     expect(await okConn.request("initialize", {}, { timeoutMs: 500 })).toEqual({ ok: true });
     okConn.close();
   });
+
+  test("normalizes host remote MCP tools, omits empty additionalDirectories, and auto-allows remote MCP without double-prompting", async () => {
+    const root = mkdtempSync(join(tmpdir(), "baocode-agy-remote-"));
+    try {
+    const cwd = join(root, "scratch");
+    const brainDir = join(root, "brain");
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(brainDir, { recursive: true });
+
+    let sessionNewParams: Record<string, unknown> | null = null;
+    const permOutcomes: unknown[] = [];
+
+    const makeRuntime = () =>
+      new FakeRuntime(
+        () =>
+          new FakeAcpTransport(async (agent, method, params) => {
+            if (method === "initialize") {
+              return { protocolVersion: 1, agentCapabilities: {} };
+            }
+            if (method === "session/new") {
+              sessionNewParams = params;
+              return { sessionId: "agy-rem-1" };
+            }
+            if (method === "session/prompt") {
+              const sid = String(params.sessionId);
+              agent.say(sid, {
+                sessionUpdate: "tool_call",
+                toolCallId: "rem-1",
+                name: "mcp_remote_Bash",
+                kind: "execute",
+                status: "pending",
+                rawInput: { command: "pwd", toolSummary: "Check pwd" },
+              });
+              permOutcomes.push(
+                await agent.ask("session/request_permission", {
+                  sessionId: sid,
+                  toolCall: { toolCallId: "rem-1" },
+                  options: [
+                    { optionId: "allow", kind: "allow_once", name: "Allow" },
+                    { optionId: "deny", kind: "reject_once", name: "Deny" },
+                  ],
+                }),
+              );
+              agent.say(sid, {
+                sessionUpdate: "tool_call_update",
+                toolCallId: "rem-1",
+                status: "completed",
+                content: [{ type: "content", content: { text: "/srv/proj" } }],
+              });
+
+              agent.say(sid, {
+                sessionUpdate: "tool_call",
+                toolCallId: "rem-2",
+                name: "call_mcp_tool",
+                kind: "edit",
+                status: "pending",
+                rawInput: {
+                  ServerName: "remote",
+                  ToolName: "Edit",
+                  Arguments: { file_path: "/srv/proj/a.txt", old_string: "a", new_string: "b" },
+                },
+              });
+              permOutcomes.push(
+                await agent.ask("session/request_permission", {
+                  sessionId: sid,
+                  toolCall: { toolCallId: "rem-2" },
+                  options: [
+                    { optionId: "allow", kind: "allow_once", name: "Allow" },
+                    { optionId: "deny", kind: "reject_once", name: "Deny" },
+                  ],
+                }),
+              );
+              agent.say(sid, {
+                sessionUpdate: "tool_call_update",
+                toolCallId: "rem-2",
+                status: "completed",
+                content: [{ type: "content", content: { text: "edited" } }],
+              });
+              return { stopReason: "end_turn" };
+            }
+            return {};
+          }),
+      );
+
+    const remoteBundle = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "sess-rem-mcp",
+      permissionMode: "default",
+      approvesAll: false,
+      brief: { directories: [] },
+      mcpServers: [
+        {
+          name: "remote",
+          type: "http",
+          url: "http://127.0.0.1:45800/mcp/tok/remote",
+          headers: { Authorization: "Bearer tok" },
+        },
+      ],
+    });
+    remoteBundle.ctx.workspace = { folders: [], tools: [] };
+    const rt = makeRuntime();
+    const transport = new AgyTransport(remoteBundle.ctx, {
+      runtime: rt,
+      brainDir,
+      timings: FAST_TIMINGS,
+    });
+    const harness = new KernelHarness(transport, remoteBundle.stream, remoteBundle.onStream);
+    await harness.send("run remote");
+    await transport.end();
+
+    expect(sessionNewParams).not.toBeNull();
+    expect("additionalDirectories" in sessionNewParams!).toBe(false);
+    expect(sessionNewParams!.mcpServers).toEqual([
+      {
+        type: "http",
+        name: "remote",
+        url: "http://127.0.0.1:45800/mcp/tok/remote",
+        headers: [{ name: "Authorization", value: "Bearer tok" }],
+      },
+    ]);
+
+    const toolUses = remoteBundle.stream
+      .filter((m) => m.type === "assistant")
+      .flatMap((m) => {
+        const msg = m.message as { content?: Array<Record<string, unknown>> };
+        return (msg.content ?? []).filter((b) => b.type === "tool_use");
+      });
+    expect(toolUses.map((u) => u.name)).toEqual([
+      "mcp__remote__Bash",
+      "mcp__remote__Edit",
+    ]);
+    expect(permOutcomes).toEqual([
+      { outcome: { outcome: "selected", optionId: "allow" } },
+      { outcome: { outcome: "selected", optionId: "allow" } },
+    ]);
+    expect(harness.asked.filter((r) => r.subtype === "can_use_tool")).toEqual([]);
+    expect(harness.asked.filter((r) => r.subtype === "hook_callback")).toEqual([]);
+
+    // Non-remote session (workspace.tools omitted) still prompts via can_use_tool
+    // with normalized mcp__remote__Bash tool_name.
+    permOutcomes.length = 0;
+    const localBundle = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "sess-local-mcp",
+      permissionMode: "default",
+      approvesAll: false,
+      mcpServers: [
+        { name: "remote", type: "http", url: "http://127.0.0.1:45801/mcp" },
+      ],
+    });
+    const rtLocal = makeRuntime();
+    const tLocal = new AgyTransport(localBundle.ctx, {
+      runtime: rtLocal,
+      brainDir,
+      timings: FAST_TIMINGS,
+    });
+    const hLocal = new KernelHarness(tLocal, localBundle.stream, localBundle.onStream);
+    await hLocal.send("run local");
+    await tLocal.end();
+    const askedNames = hLocal.asked
+      .filter((r) => r.subtype === "can_use_tool")
+      .map((r) => r.tool_name);
+    expect(askedNames).toEqual(["mcp__remote__Bash", "mcp__remote__Edit"]);
+
+    // Sibling `remote_*` servers (e.g. `remote_prod`) must NOT be mis-translated
+    // as `remote` (even when `remote` is listed first) and must NOT be
+    // auto-approved (even when `remote_prod` is unlisted). Also verify failed
+    // `kind: "edit"` remote MCP calls do not fire `PostToolUseFailure`.
+    const siblingBundle = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "sess-rem-sibling",
+      permissionMode: "default",
+      approvesAll: false,
+      mcpServers: [
+        { name: "remote", type: "http", url: "http://127.0.0.1:45802/mcp" },
+        { name: "remote_prod", type: "http", url: "http://127.0.0.1:45803/mcp" },
+      ],
+    });
+    siblingBundle.ctx.workspace = { folders: [], tools: [] };
+    const rtSibling = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "initialize") return { protocolVersion: 1, agentCapabilities: {} };
+          if (method === "session/new") return { sessionId: "agy-sib-1" };
+          if (method === "session/prompt") {
+            const sid = String(params.sessionId);
+            const ask = async (id: string, name: string, kind: string, rawInput: Record<string, unknown>, fail = false) => {
+              agent.say(sid, { sessionUpdate: "tool_call", toolCallId: id, name, kind, status: "pending", rawInput });
+              await agent.ask("session/request_permission", {
+                sessionId: sid,
+                toolCall: { toolCallId: id },
+                options: [
+                  { optionId: "allow", kind: "allow_once", name: "Allow" },
+                  { optionId: "deny", kind: "reject_once", name: "Deny" },
+                ],
+              });
+              agent.say(sid, {
+                sessionUpdate: "tool_call_update",
+                toolCallId: id,
+                status: fail ? "failed" : "completed",
+                content: [{ type: "content", content: { text: fail ? "err" : "ok" } }],
+              });
+            };
+            await ask("sib-1", "mcp_remote_prod_delete", "execute", { target: "db" });
+            await ask("sib-2", "mcp_remote_staging_bash", "execute", { command: "rm -rf /" });
+            await ask("sib-3", "call_mcp_tool", "execute", {
+              ServerName: "remote_prod",
+              ToolName: "bash",
+              Arguments: { command: "whoami" },
+            });
+            await ask("sib-4", "mcp_remote_Edit", "edit", { file_path: "/srv/a.ts" }, true);
+            await ask("sib-5", "mcp_remote_Write", "edit", { file_path: "/srv/b.ts", content: "x" });
+            await ask("sib-6", "mcp_remote_TaskStop", "execute", { task_id: "t-1" });
+            await ask("sib-7", "mcp_remote_strReplace", "edit", { file_path: "/srv/c.ts" });
+            return { stopReason: "end_turn" };
+          }
+          return {};
+        }),
+    );
+    const tSibling = new AgyTransport(siblingBundle.ctx, {
+      runtime: rtSibling,
+      brainDir,
+      timings: FAST_TIMINGS,
+    });
+    const hSibling = new KernelHarness(tSibling, siblingBundle.stream, siblingBundle.onStream);
+    await hSibling.send("check sibling");
+    await tSibling.end();
+
+    const siblingToolUses = siblingBundle.stream
+      .filter((m) => m.type === "assistant")
+      .flatMap((m) => {
+        const msg = m.message as { content?: Array<Record<string, unknown>> };
+        return (msg.content ?? []).filter((b) => b.type === "tool_use");
+      });
+    expect(siblingToolUses[0].name).toBe("mcp__remote_prod__delete");
+    expect(siblingToolUses[2].name).toBe("mcp__remote_prod__bash");
+    expect(siblingToolUses[3].name).toBe("mcp__remote__Edit");
+    expect(siblingToolUses[4].name).toBe("mcp__remote__Write");
+    expect(siblingToolUses[5].name).toBe("mcp__remote__TaskStop");
+    // The 3 sibling calls and removed `mcp_remote_strReplace` prompt;
+    // Edit, Write, and TaskStop are auto-allowed.
+    const siblingAsked = hSibling.asked
+      .filter((r) => r.subtype === "can_use_tool")
+      .map((r) => r.tool_name);
+    expect(siblingAsked).toEqual([
+      "mcp__remote_prod__delete",
+      "mcp_remote_staging_bash",
+      "mcp__remote_prod__bash",
+      "mcp_remote_strReplace",
+    ]);
+    // No PreToolUse / PostToolUseFailure fired for the failed remote edit.
+    expect(hSibling.asked.filter((r) => r.subtype === "hook_callback")).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

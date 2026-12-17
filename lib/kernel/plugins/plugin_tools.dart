@@ -409,8 +409,10 @@ abstract final class PluginTools {
     List<Map<String, Object?>>? models;
     String? modelError;
     if (refreshModels) {
-      final cwd = call.cwd.trim().isEmpty ? null : call.cwd;
-      final host = cwd == null ? null : RemoteLocation.hostOf(cwd);
+      final rawCwd = call.cwd.trim().isEmpty ? null : call.cwd;
+      final cwd = rawCwd != null && RemoteLocation.isRemote(rawCwd)
+          ? null
+          : rawCwd;
       if (health.status != KernelHealthStatus.failed) {
         try {
           await manager.refreshPluginModels(id, cwd: cwd);
@@ -419,7 +421,7 @@ abstract final class PluginTools {
         }
       }
       models = [
-        for (final option in manager.cachedModelsOf(id, host: host))
+        for (final option in manager.cachedModelsOf(id))
           {
             'id': option.id,
             'label': option.label,
@@ -428,7 +430,7 @@ abstract final class PluginTools {
           },
       ];
       if (modelError == null) {
-        if (manager.modelLoadError(id, host: host) case final err?
+        if (manager.modelLoadError(id) case final err?
             when err.trim().isNotEmpty) {
           modelError = _sanitizeMessage(err);
         }

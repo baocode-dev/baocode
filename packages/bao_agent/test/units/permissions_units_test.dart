@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:bao_agent/src/config/settings.dart';
 import 'package:bao_agent/src/permissions/decision.dart';
+import 'package:bao_agent/src/permissions/permission_engine.dart';
 import 'package:bao_agent/src/permissions/rules.dart';
 import 'package:bao_agent/src/permissions/shell_command.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -282,6 +283,110 @@ void main() {
       ]);
       expect(addDirectoriesSuggestion(['/x'])['directories'], ['/x']);
       expect(setModeSuggestion('acceptEdits')['mode'], 'acceptEdits');
+    });
+
+    test('checkBashAutoAllow: read-only, acceptEdits, dangerous, outside paths, and Windows', () {
+      BashAutoAllow posix(
+        String cmd, {
+        String cwd = '/work/app',
+        String mode = 'default',
+        Iterable<String>? dirs,
+      }) => checkBashAutoAllow(
+        cmd,
+        cwd: cwd,
+        home: '/home/me',
+        mode: mode,
+        workingDirectories: dirs,
+        windows: false,
+      );
+
+      for (final mode in const ['default', 'plan', 'acceptEdits', 'dontAsk']) {
+        expect(posix('ls -la', mode: mode).allowed, isTrue);
+        expect(posix('rg foo lib/ | head -n 5', mode: mode).reason, 'readOnly');
+        expect(posix('git status 2>/dev/null', mode: mode).allowed, isTrue);
+        expect(posix('find . -name "*.dart"', mode: mode).allowed, isTrue);
+      }
+
+      // Redirects, substitution, unbalanced, mutating, and dangerous commands.
+      expect(posix('echo hi > out.txt').allowed, isFalse);
+      expect(posix('echo \$(id)').allowed, isFalse);
+      expect(posix('echo `id`').allowed, isFalse);
+      final unbal = posix('echo "unterminated');
+      expect(unbal.allowed, isFalse);
+      expect(unbal.unbalanced, isTrue);
+      expect(posix('npm test').allowed, isFalse);
+      expect(posix('find . -delete').allowed, isFalse);
+      final danger = posix('rm -rf /', mode: 'acceptEdits');
+      expect(danger.allowed, isFalse);
+      expect(danger.dangerous, isTrue);
+      expect(danger.reason, 'safetyCheck');
+      expect(posix('sudo ls').dangerous, isTrue);
+
+      // Outside-cwd paths and explicit cwd outside workingDirectories.
+      final outside = posix('cat /etc/passwd');
+      expect(outside.allowed, isFalse);
+      expect(outside.outsidePath, '/etc/passwd');
+      expect(outside.reason, 'workingDir');
+      expect(posix('cat ~/secret').allowed, isFalse);
+      expect(posix('cat ../sibling').allowed, isFalse);
+      expect(posix('cat a/../..').allowed, isFalse);
+      expect(
+        posix('cat ../extra/f.txt', dirs: const ['/work/app', '/work/extra'])
+            .allowed,
+        isTrue,
+      );
+      final outsideCwd = posix(
+        'ls',
+        cwd: '/etc',
+        dirs: const ['/work/app'],
+      );
+      expect(outsideCwd.allowed, isFalse);
+      expect(outsideCwd.reason, 'workingDir');
+      expect(outsideCwd.outsidePath, '/etc');
+
+      // acceptEdits safe filesystem programs.
+      expect(posix('mkdir -p build/out', mode: 'default').allowed, isFalse);
+      final fsOk = posix('mkdir -p build/out', mode: 'acceptEdits');
+      expect(fsOk.allowed, isTrue);
+      expect(fsOk.reason, 'acceptEdits');
+      expect(posix('mkdir ../escape', mode: 'acceptEdits').allowed, isFalse);
+      expect(
+        posix('mv a b > /tmp/x', mode: 'acceptEdits').allowed,
+        isFalse,
+      );
+      expect(posix('rm -rf .', mode: 'acceptEdits').dangerous, isTrue);
+
+      // Windows paths evaluated from a POSIX or Windows host.
+      BashAutoAllow win(
+        String cmd, {
+        String cwd = r'C:\work\app',
+        String mode = 'default',
+        Iterable<String>? dirs,
+      }) => checkBashAutoAllow(
+        cmd,
+        cwd: cwd,
+        home: r'C:\Users\me',
+        mode: mode,
+        workingDirectories: dirs,
+        windows: true,
+      );
+
+      expect(win('ls /c/work/app/lib').allowed, isTrue);
+      expect(win('ls C:/work/app/lib').allowed, isTrue);
+      expect(win(r'ls "C:\work\app\lib"').allowed, isTrue);
+      expect(win('cat foo 2> NUL').allowed, isTrue);
+      expect(win('ls /c/other').allowed, isFalse);
+      expect(win(r'ls "C:\other"').allowed, isFalse);
+      expect(win(r'ls "\\server\share"').allowed, isFalse);
+      expect(win(r'ls "..\other"').allowed, isFalse);
+      expect(win(r'ls "a\..\.."').allowed, isFalse);
+      expect(win('ls C:relative').allowed, isFalse);
+      expect(win('rm -rf C:/Users/me').dangerous, isTrue);
+      expect(
+        win(r'ls "D:\shared\a"', dirs: const [r'C:\work\app', r'D:\shared'])
+            .allowed,
+        isTrue,
+      );
     });
   });
 }

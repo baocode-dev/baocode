@@ -2335,8 +2335,6 @@ export default defineKernel({
     );
 
     final localGate = Completer<void>();
-    final hostAGate = Completer<void>();
-    final hostBGate = Completer<void>();
 
     _MockChannel makeChannel(
       Completer<void> gate, {
@@ -2383,11 +2381,11 @@ export default defineKernel({
           (_) async =>
               makeChannel(localGate, modelId: 'm-local', effortId: 'low'),
     );
+    final remoteCalls = <String>[];
     manager.remoteBridge = _FakeRemoteBridge(
-      channelBuilder: (host, _) => switch (host) {
-        'host-a' => makeChannel(hostAGate, failMessage: 'host-a down'),
-        'host-b' => makeChannel(hostBGate, modelId: 'm-b', effortId: 'xhigh'),
-        _ => throw StateError('Unexpected host $host'),
+      channelBuilder: (host, _) {
+        remoteCalls.add(host);
+        throw StateError('Unexpected remote bridge call for $host');
       },
     );
     addTearDown(() async {
@@ -2398,6 +2396,7 @@ export default defineKernel({
     await manager.initialize();
     await manager.install(LocalPluginSource(pkg.path, link: true));
 
+    // Remote ssh:// cwds normalize to the local plugin process & cache.
     final localFuture = manager.refreshPluginModels('scoped-plugin');
     final hostAFuture = manager.refreshPluginModels(
       'scoped-plugin',
@@ -2409,12 +2408,13 @@ export default defineKernel({
     );
 
     expect(manager.isLoadingModels('scoped-plugin'), isTrue);
-    expect(manager.isLoadingModels('scoped-plugin', host: 'host-a'), isTrue);
-    expect(manager.isLoadingModels('scoped-plugin', host: 'host-b'), isTrue);
+    expect(manager.isLoadingModels('scoped-plugin', host: 'host-a'), isFalse);
+    expect(manager.isLoadingModels('scoped-plugin', host: 'host-b'), isFalse);
+    expect(remoteCalls, isEmpty);
 
-    // Finishing local must not clear loading flags on remote hosts.
     localGate.complete();
-    await localFuture;
+    await Future.wait([localFuture, hostAFuture, hostBFuture]);
+    expect(remoteCalls, isEmpty);
     expect(manager.isLoadingModels('scoped-plugin'), isFalse);
     expect(manager.hasLoadedModels('scoped-plugin'), isTrue);
     expect(manager.cachedModelsOf('scoped-plugin').single.id, 'm-local');
@@ -2422,32 +2422,22 @@ export default defineKernel({
       manager.cachedEffortsOf('scoped-plugin')['m-local']?.single.id,
       'low',
     );
-    expect(manager.isLoadingModels('scoped-plugin', host: 'host-a'), isTrue);
-    expect(manager.isLoadingModels('scoped-plugin', host: 'host-b'), isTrue);
-    expect(manager.hasLoadedModels('scoped-plugin', host: 'host-b'), isFalse);
-    expect(manager.cachedModelsOf('scoped-plugin', host: 'host-b'), isEmpty);
 
-    // host-a failure stays scoped to host-a.
-    hostAGate.complete();
-    await hostAFuture;
-    expect(manager.isLoadingModels('scoped-plugin', host: 'host-a'), isFalse);
-    expect(
-      manager.modelLoadError('scoped-plugin', host: 'host-a'),
-      contains('host-a down'),
+    // Explicit host-scoped records remain separate from local cache & disk.
+    manager.recordPluginModels(
+      'scoped-plugin',
+      const [KernelOption('m-b', 'm-b', Icons.hub_outlined, '')],
+      efforts: const {
+        'm-b': [KernelOption('xhigh', 'xhigh', Icons.speed_rounded, '')],
+      },
+      host: 'host-b',
     );
-    expect(manager.modelLoadError('scoped-plugin'), isNull);
-    expect(manager.modelLoadError('scoped-plugin', host: 'host-b'), isNull);
+    expect(manager.cachedModelsOf('scoped-plugin', host: 'host-b').single.id, 'm-b');
+    expect(
+      manager.cachedEffortsOf('scoped-plugin', host: 'host-b')['m-b']?.single.id,
+      'xhigh',
+    );
     expect(manager.cachedModelsOf('scoped-plugin').single.id, 'm-local');
-
-    // host-b gets its own models and efforts without overwriting local.
-    hostBGate.complete();
-    await hostBFuture;
-    expect(manager.isLoadingModels('scoped-plugin', host: 'host-b'), isFalse);
-    expect(manager.hasLoadedModels('scoped-plugin', host: 'host-b'), isTrue);
-    expect(
-      manager.cachedModelsOf('scoped-plugin', host: 'host-b').single.id,
-      'm-b',
-    );
     expect(
       manager
           .cachedEffortsOf('scoped-plugin', host: 'host-b')['m-b']

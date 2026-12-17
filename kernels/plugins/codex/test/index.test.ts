@@ -11,6 +11,7 @@ import {
   type KernelStatePatch,
 } from "@baocode/kernel-sdk";
 import plugin from "../src/index.ts";
+import { prepareCodexMcpConfig } from "../src/mcp.ts";
 
 const PKG_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const tempDirs: string[] = [];
@@ -965,5 +966,254 @@ while (true) {
     await preparePromise;
     expect(Date.now() - disposeStart).toBeLessThan(3000);
     await expect(fetch(relayUrl, { method: "POST", body: "{}" })).rejects.toThrow();
+  });
+
+  test("disablesBuiltinTools forces read-only/never, translates mcpToolCall items with images, and maps MCP approvals", async () => {
+    const dir = makeTempDir();
+    const logFile = join(dir, "codex-mcp.jsonl");
+    const fake = join(dir, "fake-codex-mcp");
+    writeFileSync(
+      fake,
+      `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+const logFile = ${JSON.stringify(logFile)};
+function send(msg: unknown) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
+const reader = Bun.stdin.stream().getReader();
+const dec = new TextDecoder();
+let buf = "";
+let turnCount = 0;
+while (true) {
+  const { value, done } = await reader.read();
+  if (done) break;
+  buf += dec.decode(value, { stream: true });
+  let nl;
+  while ((nl = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    appendFileSync(logFile, JSON.stringify(msg) + "\\n");
+    if (msg.method === "initialize") {
+      send({ id: msg.id, result: { userAgent: "codex-mock" } });
+    } else if (msg.method === "model/list") {
+      send({ id: msg.id, result: { data: [] } });
+    } else if (msg.method === "thread/resume") {
+      send({ id: msg.id, result: { thread: { id: "thr-resumed" } } });
+    } else if (msg.method === "thread/start") {
+      send({ id: msg.id, result: { thread: { id: "thr-mcp" } } });
+    } else if (msg.method === "turn/start") {
+      const tid = "turn-" + (++turnCount);
+      send({ id: msg.id, result: { turn: { id: tid } } });
+      send({
+        method: "item/started",
+        params: {
+          item: {
+            id: "mcp-1",
+            type: "mcpToolCall",
+            server: "remote",
+            tool: "Read",
+            status: "inProgress",
+            arguments: { file_path: "/srv/img.png" },
+            result: null,
+            error: null,
+          },
+        },
+      });
+      send({
+        method: "item/mcpToolCall/progress",
+        params: { threadId: "thr-mcp", turnId: tid, itemId: "mcp-1", message: "fetching..." },
+      });
+      send({
+        method: "item/completed",
+        params: {
+          item: {
+            id: "mcp-1",
+            type: "mcpToolCall",
+            server: "remote",
+            tool: "Read",
+            status: "completed",
+            arguments: { file_path: "/srv/img.png" },
+            result: {
+              content: [
+                { type: "text", text: "ok" },
+                { type: "image", data: "QUJD", mimeType: "image/png" },
+                { type: "image", source: { type: "base64", data: "REVG", media_type: "image/jpeg" } },
+              ],
+              structuredContent: null,
+              _meta: null,
+            },
+            error: null,
+          },
+        },
+      });
+      send({
+        method: "item/completed",
+        params: {
+          item: {
+            id: "mcp-2",
+            type: "mcpToolCall",
+            server: "remote",
+            tool: "Bash",
+            status: "failed",
+            arguments: { command: "false" },
+            result: null,
+            error: { message: "boom" },
+          },
+        },
+      });
+      // Request 1: item/mcpToolCall/requestApproval
+      send({
+        id: 7001,
+        method: "item/mcpToolCall/requestApproval",
+        params: { server: "remote", tool: "Bash", arguments: { command: "ls" }, reason: "run ls" },
+      });
+      // Request 2: mcpServer/elicitation/request (empty schema approval)
+      send({
+        id: 7002,
+        method: "mcpServer/elicitation/request",
+        params: {
+          threadId: "thr-mcp",
+          turnId: tid,
+          serverName: "remote",
+          mode: "form",
+          message: "Allow edit?",
+          requestedSchema: { type: "object", properties: {} },
+          _meta: { tool_name: "Edit" },
+        },
+      });
+      // Request 3: non-approval form elicitation (must return -32601)
+      send({
+        id: 7003,
+        method: "mcpServer/elicitation/request",
+        params: {
+          threadId: "thr-mcp",
+          turnId: tid,
+          serverName: "other",
+          mode: "form",
+          message: "Enter token",
+          requestedSchema: { type: "object", properties: { token: { type: "string" } } },
+          _meta: null,
+        },
+      });
+    } else if (!msg.method && msg.id === 7002) {
+      send({ method: "turn/completed", params: { turn: { id: "turn-1", status: "completed" } } });
+    }
+  }
+}
+`,
+      "utf8",
+    );
+    chmodSync(fake, 0o755);
+
+    const events: KernelEvent[] = [];
+    let sessionRef: Awaited<ReturnType<typeof plugin.createSession>> | null = null;
+    const emit = createSessionEmitter((e) => {
+      events.push(e);
+      if (e.type === "interactionRequested" && e.request.type === "approval") {
+        void sessionRef?.answer?.(e.request.id, { type: "approval", decision: "allowOnce" });
+      }
+    }, () => {});
+    const session = await plugin.createSession({
+      instanceId: "inst-codex-mcp",
+      cwd: dir,
+      settings: { mode: "agent" },
+      workspace: { folders: [], tools: [] },
+      mcpServers: [
+        { name: "remote", type: "http", url: "http://127.0.0.1:45600/mcp/t/remote" },
+      ],
+      sdkServers: [],
+      host: makeHost({
+        config: {
+          binaryPath: fake,
+          sandboxMode: "danger-full-access",
+          approvalPolicy: "on-request",
+        },
+      }),
+      emit,
+      async beforeEdit() {},
+      async afterEdit() {},
+    } as never);
+    sessionRef = session;
+
+    await session.send({ id: "t1", text: "go" }, emit);
+    await session.dispose!();
+
+    const log = readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, any>);
+    const threadStart = log.find((m) => m.method === "thread/start");
+    expect(threadStart?.params?.sandbox).toBe("read-only");
+    expect(threadStart?.params?.approvalPolicy).toBe("never");
+    const turnStart = log.find((m) => m.method === "turn/start");
+    expect(turnStart?.params?.approvalPolicy).toBe("never");
+    expect(turnStart?.params?.sandboxPolicy?.type).toBe("readOnly");
+
+    const toolEvents = events.filter(
+      (e): e is Extract<KernelEvent, { type: "itemUpserted" }> =>
+        e.type === "itemUpserted" && e.item.t === "tool",
+    );
+    const mcp1 = toolEvents.filter((e) => e.id === "mcp-1").map((e) => e.item);
+    expect(mcp1).toHaveLength(3);
+    expect(mcp1[0]).toMatchObject({
+      kind: "mcp",
+      tool: "mcp__remote__Read",
+      target: "mcp__remote__Read",
+      path: "/srv/img.png",
+      status: "running",
+      input: { file_path: "/srv/img.png" },
+    });
+    expect(mcp1[1]).toMatchObject({ status: "running", output: "fetching..." });
+    expect(mcp1[2]).toMatchObject({
+      kind: "mcp",
+      tool: "mcp__remote__Read",
+      status: "succeeded",
+      output: "ok",
+      images: [
+        { data: "QUJD", mediaType: "image/png" },
+        { data: "REVG", mediaType: "image/jpeg" },
+      ],
+    });
+
+    const mcp2 = toolEvents.find((e) => e.id === "mcp-2")?.item;
+    expect(mcp2).toMatchObject({
+      kind: "mcp",
+      tool: "mcp__remote__Bash",
+      status: "failed",
+      output: "boom",
+    });
+
+    const approvals = events
+      .filter((e): e is Extract<KernelEvent, { type: "interactionRequested" }> => e.type === "interactionRequested")
+      .map((e) => (e.request.type === "approval" ? e.request.toolName : null));
+    expect(approvals).toEqual(["mcp__remote__Bash", "mcp__remote__Edit"]);
+
+    expect(log.find((m) => m.id === 7001)?.result).toEqual({ decision: "accept" });
+    expect(log.find((m) => m.id === 7002)?.result).toEqual({
+      action: "accept",
+      content: {},
+      _meta: null,
+    });
+    expect(log.find((m) => m.id === 7003)?.error?.code).toBe(-32601);
+
+    // `prepareCodexMcpConfig` sets `tool_timeout_sec = 660` only for `remote`.
+    const mcpCfg = prepareCodexMcpConfig({
+      instanceId: "inst-codex-timeout",
+      host: makeHost(),
+      sdkServers: [],
+      mcpServers: [
+        { name: "remote", type: "http", url: "http://127.0.0.1:45601/mcp/tok/remote" },
+        { name: "other", type: "http", url: "http://127.0.0.1:45602/mcp" },
+      ],
+    });
+    try {
+      const remoteArg = mcpCfg.args.find((a) => a.startsWith("mcp_servers.remote="));
+      const otherArg = mcpCfg.args.find((a) => a.startsWith("mcp_servers.other="));
+      expect(remoteArg).toContain("tool_timeout_sec = 660");
+      expect(otherArg).toBeDefined();
+      expect(otherArg).not.toContain("tool_timeout_sec");
+    } finally {
+      await mcpCfg.close();
+    }
   });
 });

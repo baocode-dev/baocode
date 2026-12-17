@@ -48,32 +48,17 @@ class RemotePluginSetupCard extends StatefulWidget {
   /// Explicit [KernelPluginManager] override under test.
   final KernelPluginManager? manager;
 
-  /// Resolves the [RemotePluginSetupController] for a remote conversation at
-  /// [location] using [model], or `null` for local conversations or non-plugin
-  /// models.
+  /// Resolves the [RemotePluginSetupController] for a remote conversation.
+  ///
+  /// Plugins run locally on desktop even for remote SSH/WSL projects, so no
+  /// remote install/sign-in setup card is resolved automatically (returns
+  /// `null` unless a test passes an explicit [controller]).
   static RemotePluginSetupController? resolveController({
     required String? location,
     required String? model,
     RemotePluginSetupController? controller,
     KernelPluginManager? manager,
-  }) {
-    if (controller != null) return controller;
-    final host = switch (location) {
-      final path? => RemoteLocation.hostOf(path),
-      null => null,
-    };
-    if (host == null) return null;
-    final parsed = parsePluginModelRef(model);
-    if (parsed == null) return null;
-    final activeManager = manager ?? KernelPluginManager.current;
-    final record =
-        activeManager?.findByKernelId(parsed.pluginId) ??
-        activeManager?.installedById(parsed.pluginId);
-    if (record != null && !record.manifest.supportsRemote) {
-      return null;
-    }
-    return RemotePluginSetups.instance.of(host, record?.id ?? parsed.pluginId);
-  }
+  }) => controller;
 
   static final _setupHealthPattern = RegExp(
     r'not\s+installed|auth(?:entication)?\s+required|login\s+required|'

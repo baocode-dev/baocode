@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:bao_agent/bao_agent.dart' show newUuid;
 import 'package:bao_agent/encoding.dart';
 
 import '../claude/claude_history_page.dart';
@@ -22,6 +23,32 @@ import '../rpc/rpc_peer.dart';
 import '../search/text_query.dart';
 import 'remote_process.dart';
 import 'remote_review_store.dart';
+
+/// Shell resolution info returned by [RemoteClient.toolEnsureBash] and
+/// [RemoteClient.toolInstallBash].
+typedef RemoteBashInfo = ({
+  String kind,
+  String executable,
+  String source,
+  String? note,
+  String? version,
+  bool needsUpload,
+  String? arch,
+  String? error,
+});
+
+/// Notification payload emitted on [RemoteProtocol.toolTaskUpdate] for
+/// background `tool/bash` tasks.
+typedef RemoteTaskUpdate = ({
+  String sessionId,
+  String taskId,
+  String status,
+  String command,
+  String description,
+  String outputFile,
+  int? exitCode,
+  String? outputChunk,
+});
 
 /// A terminal on the remote host.
 class RemotePty {
@@ -331,6 +358,20 @@ class RemoteClient {
       _sockets.remove(conn)?.destroy();
       _closedEarly.add(conn);
     };
+    handlers[RemoteProtocol.toolTaskUpdate] = (params) {
+      if (_taskUpdates.isClosed) return;
+      final args = _map(params);
+      _taskUpdates.add((
+        sessionId: args['sessionId'] as String? ?? '',
+        taskId: args['task_id'] as String? ?? '',
+        status: args['status'] as String? ?? '',
+        command: args['command'] as String? ?? '',
+        description: args['description'] as String? ?? '',
+        outputFile: args['output_file'] as String? ?? '',
+        exitCode: args['exitCode'] as int?,
+        outputChunk: args['outputChunk'] as String?,
+      ));
+    };
     peer.handlers[RemoteProtocol.cliOpen] = (params, _) async {
       final args = _map(params);
       final open = onCode;
@@ -363,6 +404,12 @@ class RemoteClient {
   final Map<int, RemoteTunnel> _tunnels = {};
   final Map<int, List<Uint8List>> _pendingData = {};
   final Set<int> _closedEarly = {};
+  final StreamController<RemoteTaskUpdate> _taskUpdates =
+      StreamController<RemoteTaskUpdate>.broadcast();
+
+  /// Broadcast stream of `tool/taskUpdate` notifications emitted when a
+  /// background `tool/bash` task starts, produces throttled output, or exits.
+  Stream<RemoteTaskUpdate> get toolTaskUpdates => _taskUpdates.stream;
 
   /// Notifications for a process or terminal whose start was not answered
   /// yet: applied once it is.
@@ -404,6 +451,7 @@ class RemoteClient {
       tunnel._ended();
     }
     _forwards.clear();
+    if (!_taskUpdates.isClosed) unawaited(_taskUpdates.close());
   }
 
   Future<T> _call<T>(
@@ -975,6 +1023,421 @@ class RemoteClient {
   });
 
   Future<String?> claudeUsageOffBy() => _call(RemoteProtocol.claudeUsageOffBy);
+
+  /// Reads the raw JSONL transcript for [sessionId] under [cwd] on the remote
+  /// host, returning `null` if the file does not exist or the server does not
+  /// implement [RemoteProtocol.claudeReadRaw].
+  Future<({String file, String text})?> claudeReadRaw(
+    String cwd,
+    String sessionId,
+  ) async {
+    try {
+      final result = await peer.request(RemoteProtocol.claudeReadRaw, {
+        'cwd': cwd,
+        'sessionId': sessionId,
+      });
+      if (result == null) return null;
+      final map = _map(result);
+      return (
+        file: map['file'] as String? ?? '',
+        text: map['text'] as String? ?? '',
+      );
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
+  /// Appends (or atomically replaces when [replace] is true) JSONL [lines] to
+  /// [sessionId]'s transcript under [cwd] on the remote host. Returns `false`
+  /// when the server does not implement [RemoteProtocol.claudeAppend].
+  Future<bool> claudeAppend(
+    String cwd,
+    String sessionId,
+    List<String> lines, {
+    bool replace = false,
+  }) async {
+    try {
+      await peer.request(RemoteProtocol.claudeAppend, {
+        'cwd': cwd,
+        'sessionId': sessionId,
+        'lines': lines,
+        if (replace) 'replace': true,
+      });
+      return true;
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return false;
+      rethrow;
+    }
+  }
+
+  // --- Remote tools ----------------------------------------------------------
+
+  /// Executes `tool/read` on the remote host, isolated per [sessionId].
+  /// Returns `null` when the server does not implement [RemoteProtocol.toolRead].
+  Future<({List<Map<String, Object?>> content, String path, bool isError})?>
+  toolRead({
+    required String sessionId,
+    required String filePath,
+    String? cwd,
+    int? offset,
+    int? limit,
+    String? pages,
+    Future<void>? cancel,
+  }) async {
+    try {
+      final result = _map(
+        await peer.request(RemoteProtocol.toolRead, {
+          'sessionId': sessionId,
+          'file_path': filePath,
+          'cwd': ?cwd,
+          'offset': ?offset,
+          'limit': ?limit,
+          'pages': ?pages,
+        }, cancel),
+      );
+      return (
+        content: _mapList(result['content']),
+        path: result['path'] as String? ?? '',
+        isError: result['isError'] == true,
+      );
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
+  /// Executes `tool/edit` on the remote host, isolated per [sessionId].
+  /// Returns `null` when the server does not implement
+  /// [RemoteProtocol.toolEdit].
+  Future<
+    ({
+      List<Map<String, Object?>> content,
+      String path,
+      bool isError,
+      bool created,
+      String? originalFile,
+      List<Map<String, Object?>> structuredPatch,
+    })?
+  >
+  toolEdit({
+    required String sessionId,
+    required String filePath,
+    required String oldString,
+    required String newString,
+    String? cwd,
+    bool replaceAll = false,
+    Future<void>? cancel,
+  }) async {
+    try {
+      final result = _map(
+        await peer.request(RemoteProtocol.toolEdit, {
+          'sessionId': sessionId,
+          'file_path': filePath,
+          'old_string': oldString,
+          'new_string': newString,
+          'cwd': ?cwd,
+          if (replaceAll) 'replace_all': true,
+        }, cancel),
+      );
+      return (
+        content: _mapList(result['content']),
+        path: result['path'] as String? ?? '',
+        isError: result['isError'] == true,
+        created: result['created'] == true,
+        originalFile: result['originalFile'] as String?,
+        structuredPatch: _mapList(result['structuredPatch']),
+      );
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
+  /// Executes `tool/write` on the remote host, isolated per [sessionId].
+  /// Matches `WriteTool`: on new file `created` is `true`, `originalFile` is
+  /// `null`, and `structuredPatch` is empty; on overwrite `created` is `false`
+  /// with `originalFile` and `structuredPatch`. Returns `null` when the server
+  /// does not implement [RemoteProtocol.toolWrite].
+  Future<
+    ({
+      List<Map<String, Object?>> content,
+      String path,
+      bool isError,
+      bool created,
+      String? originalFile,
+      List<Map<String, Object?>> structuredPatch,
+    })?
+  >
+  toolWrite({
+    required String sessionId,
+    required String filePath,
+    required String content,
+    String? cwd,
+    Future<void>? cancel,
+  }) async {
+    try {
+      final result = _map(
+        await peer.request(RemoteProtocol.toolWrite, {
+          'sessionId': sessionId,
+          'file_path': filePath,
+          'content': content,
+          'cwd': ?cwd,
+        }, cancel),
+      );
+      return (
+        content: _mapList(result['content']),
+        path: result['path'] as String? ?? '',
+        isError: result['isError'] == true,
+        created: result['created'] == true,
+        originalFile: result['originalFile'] as String?,
+        structuredPatch: _mapList(result['structuredPatch']),
+      );
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
+  /// Executes `tool/bash` on the remote host, isolated per [sessionId].
+  /// Returns `null` when the server does not implement [RemoteProtocol.toolBash].
+  ///
+  /// [timeout] is in milliseconds (foreground default `120000`, max `600000`;
+  /// background default `1800000`, max `7200000`). Pass [cwd] for the
+  /// project/initial working directory, and [workdir] (or [overrideCwd] with
+  /// [cwd]) for a one-off explicit working directory override.
+  ///
+  /// When [runInBackground] is `true`, returns immediately with `status: 'running'`,
+  /// `taskId`, `outputFile`, `pid`, and `exitCode: null`.
+  Future<
+    ({
+      List<Map<String, Object?>> content,
+      String output,
+      String stdout,
+      String stderr,
+      int? exitCode,
+      bool timedOut,
+      bool interrupted,
+      String cwd,
+      String shellKind,
+      bool isError,
+      String? taskId,
+      String? outputFile,
+      String? status,
+      int? pid,
+    })?
+  >
+  toolBash({
+    required String sessionId,
+    required String command,
+    String? cwd,
+    String? workdir,
+    bool overrideCwd = false,
+    int? timeout,
+    String? description,
+    bool runInBackground = false,
+    Future<void>? cancel,
+  }) async {
+    try {
+      final result = _map(
+        await peer.request(RemoteProtocol.toolBash, {
+          'sessionId': sessionId,
+          'command': command,
+          'cwd': ?cwd,
+          'workdir': ?workdir,
+          if (overrideCwd) 'overrideCwd': true,
+          'timeout': ?timeout,
+          'description': ?description,
+          if (runInBackground) 'run_in_background': true,
+        }, cancel),
+      );
+      return (
+        content: _mapList(result['content']),
+        output: result['output'] as String? ?? '',
+        stdout: result['stdout'] as String? ?? '',
+        stderr: result['stderr'] as String? ?? '',
+        exitCode: result.containsKey('exitCode')
+            ? result['exitCode'] as int?
+            : (result['status'] == 'running' ? null : -1),
+        timedOut: result['timedOut'] == true,
+        interrupted: result['interrupted'] == true,
+        cwd: result['cwd'] as String? ?? '',
+        shellKind: result['shellKind'] as String? ?? '',
+        isError: result['isError'] == true,
+        taskId: result['task_id'] as String?,
+        outputFile: result['output_file'] as String?,
+        status: result['status'] as String?,
+        pid: result['pid'] as int?,
+      );
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
+  /// Stops a running background `tool/bash` task in [sessionId] (matching
+  /// `TaskStopTool`, accepting either [taskId] or alias [shellId]). Returns
+  /// `null` when the server does not implement [RemoteProtocol.toolTaskStop].
+  Future<
+    ({
+      List<Map<String, Object?>> content,
+      bool isError,
+      String message,
+      String taskId,
+      String taskType,
+      String command,
+    })?
+  >
+  toolTaskStop({
+    required String sessionId,
+    String? taskId,
+    String? shellId,
+    Future<void>? cancel,
+  }) async {
+    try {
+      final result = _map(
+        await peer.request(RemoteProtocol.toolTaskStop, {
+          'sessionId': sessionId,
+          'task_id': ?taskId,
+          'shell_id': ?shellId,
+        }, cancel),
+      );
+      return (
+        content: _mapList(result['content']),
+        isError: result['isError'] == true,
+        message: result['message'] as String? ?? '',
+        taskId: result['task_id'] as String? ?? '',
+        taskType: result['task_type'] as String? ?? 'local_bash',
+        command: result['command'] as String? ?? '',
+      );
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
+  /// Resolves the shell on the remote host (and on Windows downloads/installs
+  /// `bash-exe` when missing and [allowDownload] is true). Returns `null` when
+  /// the server does not implement [RemoteProtocol.toolEnsureBash].
+  Future<RemoteBashInfo?> toolEnsureBash({
+    bool allowDownload = true,
+    String? manifestUrl,
+    Future<void>? cancel,
+  }) async {
+    try {
+      final result = _map(
+        await peer.request(RemoteProtocol.toolEnsureBash, {
+          if (!allowDownload) 'allowDownload': false,
+          'manifestUrl': ?manifestUrl,
+        }, cancel),
+      );
+      return _bashInfo(result);
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
+  /// Uploads and installs a gzipped Windows `bash-exe` build on the remote
+  /// host, chunking automatically when [gzippedBytes] exceeds [chunkSize].
+  /// [sha256] is the hex SHA-256 of the compressed `.exe.gz`. Returns `null`
+  /// when the server does not implement [RemoteProtocol.toolInstallBash].
+  Future<RemoteBashInfo?> toolInstallBash({
+    required String version,
+    required String sha256,
+    required List<int> gzippedBytes,
+    int? unpackedSize,
+    int chunkSize = 1 << 20,
+    void Function(int sent, int total)? onProgress,
+    Future<void>? cancel,
+  }) async {
+    if (chunkSize <= 0) {
+      throw ArgumentError.value(chunkSize, 'chunkSize', 'must be positive');
+    }
+    try {
+      final total = gzippedBytes.length;
+      if (total <= chunkSize) {
+        final result = _map(
+          await peer.request(RemoteProtocol.toolInstallBash, {
+            'version': version,
+            'sha256': sha256,
+            'dataBase64': encodeBytes(gzippedBytes),
+            'unpackedSize': ?unpackedSize,
+          }, cancel),
+        );
+        onProgress?.call(total, total);
+        return _bashInfo(result);
+      }
+      final uploadId = newUuid();
+      final totalChunks = (total + chunkSize - 1) ~/ chunkSize;
+      Map<String, Object?>? last;
+      var sentAny = false;
+      try {
+        for (var i = 0; i < totalChunks; i++) {
+          final start = i * chunkSize;
+          final end = (start + chunkSize).clamp(0, total);
+          sentAny = true;
+          last = _map(
+            await peer.request(RemoteProtocol.toolInstallBash, {
+              'uploadId': uploadId,
+              'chunkIndex': i,
+              'totalChunks': totalChunks,
+              'version': version,
+              'sha256': sha256,
+              'unpackedSize': ?unpackedSize,
+              'dataBase64': encodeBytes(gzippedBytes.sublist(start, end)),
+              if (i == totalChunks - 1) 'finish': true,
+            }, cancel),
+          );
+          onProgress?.call(end, total);
+        }
+      } on Object catch (error) {
+        if (sentAny &&
+            !peer.isClosed &&
+            !_isMethodNotFound(error) &&
+            error is! RpcClosed) {
+          unawaited(
+            peer
+                .request(RemoteProtocol.toolInstallBash, {
+                  'uploadId': uploadId,
+                  'abort': true,
+                })
+                .catchError((Object _) => null),
+          );
+        }
+        rethrow;
+      }
+      return _bashInfo(last!);
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return null;
+      rethrow;
+    }
+  }
+
+  /// Cancels any running `tool/bash` commands and releases tool state for
+  /// [sessionId]. Silently ignored when the server does not implement
+  /// [RemoteProtocol.toolCloseSession].
+  Future<void> toolCloseSession(String sessionId) async {
+    try {
+      await _call<void>(RemoteProtocol.toolCloseSession, {
+        'sessionId': sessionId,
+      });
+    } on Object catch (error) {
+      if (_isMethodNotFound(error)) return;
+      rethrow;
+    }
+  }
+
+  static RemoteBashInfo _bashInfo(Map<String, Object?> json) => (
+    kind: json['kind'] as String? ?? '',
+    executable: json['executable'] as String? ?? '',
+    source: json['source'] as String? ?? '',
+    note: json['note'] as String?,
+    version: json['version'] as String?,
+    needsUpload: json['needsUpload'] == true,
+    arch: json['arch'] as String?,
+    error: json['error'] as String?,
+  );
 
   // --- Agent plugins ---------------------------------------------------------
 

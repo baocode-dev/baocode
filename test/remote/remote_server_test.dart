@@ -723,19 +723,19 @@ printf '%s\n' "$line"
             pluginId: 'antigravity',
             sessionId: 'sess-linked',
             remote: 'agy-1',
-            cwd: 'ssh://devbox$root',
+            cwd: null,
           ),
           (
             pluginId: 'antigravity',
             sessionId: 'sess-linked',
             remote: 'agy-2',
-            cwd: 'ssh://devbox$root',
+            cwd: null,
           ),
           (
             pluginId: 'codex',
             sessionId: 'sess-linked',
             remote: 'cx-1',
-            cwd: 'ssh://devbox$root',
+            cwd: null,
           ),
         ]),
       );
@@ -761,7 +761,7 @@ printf '%s\n' "$line"
           pluginId: 'antigravity',
           sessionId: 'sess-by-id',
           remote: 'agy-9',
-          cwd: 'ssh://devbox/',
+          cwd: null,
         ),
       ]);
     });

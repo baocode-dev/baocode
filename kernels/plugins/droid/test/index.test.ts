@@ -620,4 +620,84 @@ out({
     expect(listDirs().filter((n) => !before.has(n))).toEqual([]);
     await session.dispose?.();
   });
+
+  test("writes clean remote MCP config without fragile tool flags and preserves tool_result images", async () => {
+    const dir = makeTempDir();
+    const logFile = join(dir, "droid-remote.json");
+    const fake = makeFakeCli(
+      dir,
+      `
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const argv = process.argv.slice(2);
+const mcp = JSON.parse(readFileSync(join(process.env.HOME, ".factory", "mcp.json"), "utf8"));
+writeFileSync(${JSON.stringify(logFile)}, JSON.stringify({ argv, mcp }));
+const emit = (o) => console.log(JSON.stringify(o));
+emit({ type: "system", subtype: "init", session_id: "dr-rem-1" });
+emit({ type: "tool_call", id: "dc-1", toolName: "mcp__remote__Read", parameters: { file_path: "/srv/x.png" } });
+emit({
+  type: "tool_result",
+  id: "dc-1",
+  isError: false,
+  value: {
+    content: [
+      { type: "text", text: "img" },
+      { type: "image", data: "QUJD", mimeType: "image/png" },
+      { type: "image", source: { type: "base64", data: "REVG", media_type: "image/jpeg" } },
+    ],
+  },
+});
+emit({ type: "completion", finalText: "done" });
+`,
+    );
+
+    const events: KernelEvent[] = [];
+    const emit = createSessionEmitter((e) => events.push(e), () => {});
+    const host = makeHost(dir, { binaryPath: fake });
+    const session = await kernel.createSession(
+      makeSessionCtx(dir, host, emit, {
+        workspace: { folders: [], tools: [] },
+        mcpServers: [
+          {
+            name: "remote",
+            type: "http",
+            url: "http://127.0.0.1:45920/mcp/tok/remote",
+            headers: { Authorization: "Bearer tok" },
+          },
+        ],
+      }),
+    );
+    await session.send({ id: "t1", text: "read" }, emit);
+    await session.dispose?.();
+
+    const logged = JSON.parse(readFileSync(logFile, "utf8")) as {
+      argv: string[];
+      mcp: Record<string, any>;
+    };
+    expect(logged.argv).not.toContain("--disabled-tools");
+    expect(logged.argv).not.toContain("--remove-tools");
+    expect(logged.argv).not.toContain("--only-tools");
+    expect(logged.mcp.mcpServers.remote).toEqual({
+      type: "http",
+      url: "http://127.0.0.1:45920/mcp/tok/remote",
+      disabled: false,
+      oauth: false,
+      headers: { Authorization: "Bearer tok" },
+    });
+
+    const completed = events.find(
+      (e): e is Extract<KernelEvent, { type: "itemCompleted" }> =>
+        e.type === "itemCompleted" && e.item?.t === "tool" && e.item.callId === "dc-1",
+    );
+    expect(completed?.item).toMatchObject({
+      t: "tool",
+      tool: "mcp__remote__Read",
+      output: "img",
+      images: [
+        { data: "QUJD", mediaType: "image/png" },
+        { data: "REVG", mediaType: "image/jpeg" },
+      ],
+      status: "succeeded",
+    });
+  });
 });

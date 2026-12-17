@@ -92,16 +92,16 @@ abstract final class LocalTools {
     if (host == null || RemoteLocation.isWsl(host)) return null;
     final name = RemoteLocation.hostName(host);
     if (!_settings.localAccess(host)) {
-      return 'You work on $name over SSH; the user sits at their own '
+      return 'The project lives on $name over SSH; the user sits at their own '
           'computer ($thisSystem), not on $name. They have turned off '
-          'agents on $name acting on their computer: asked to run '
+          'acting on their computer for $name: asked to run '
           'something or copy files there, tell them they can turn it on '
           'in BaoCode\'s Settings → SSH Servers.';
     }
-    return 'You work on $name (${_hostSystem(host)}) over SSH: your files, '
-        'commands and tools are all there. The user sits at their own '
-        'computer ($thisSystem), not on $name. To act on their computer '
-        'use these tools: $run runs a command on it (the user may be asked '
+    return 'The project lives on $name (${_hostSystem(host)}) over SSH; the '
+        'user sits at their own computer ($thisSystem), not on $name. '
+        'The tools below act on the user\'s computer ($thisSystem) — NOT on '
+        '$name: $run runs a command on it (the user may be asked '
         'to approve it; ${Platform.isWindows ? 'PowerShell' : 'their shell'}), '
         '$push copies a file or folder from it to $name, $pull copies one '
         'from $name to it (their Downloads folder unless you say where), '
