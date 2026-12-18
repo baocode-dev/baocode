@@ -982,9 +982,7 @@ class StashViewState extends State<StashView> with _StashActions {
       focusNode: _searchFocus,
       placeholder: l10n.stashSearchPlaceholder,
       expand: compact,
-      width: 224,
-      focusedWidth: 276,
-      filledWidth: 320,
+      width: 280,
       inlineTrailing: aiButton,
       onSubmit: _search.flush,
       onClear: () {

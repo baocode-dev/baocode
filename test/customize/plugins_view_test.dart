@@ -751,4 +751,68 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('CompactSearchField keeps fixed size on focus and typing', (
+    tester,
+  ) async {
+    final controller = TextEditingController();
+    final focusNode = FocusNode();
+    addTearDown(controller.dispose);
+    addTearDown(focusNode.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: CompactSearchField(
+              controller: controller,
+              focusNode: focusNode,
+              placeholder: 'Search',
+              expand: false,
+              onSubmit: () {},
+              onClear: controller.clear,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final fieldFinder = find.byType(CompactSearchField);
+    final idleSize = tester.getSize(fieldFinder);
+    expect(idleSize, const Size(228, 32));
+
+    await tester.tap(fieldFinder);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(focusNode.hasFocus, isTrue);
+    expect(tester.getSize(fieldFinder), idleSize);
+
+    await tester.enterText(find.byType(TextField), 'codex');
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(tester.getSize(fieldFinder), idleSize);
+
+    // Expanded (compact header) mode also holds its assigned width and height.
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 400,
+              child: CompactSearchField(
+                controller: controller,
+                focusNode: focusNode,
+                placeholder: 'Search',
+                expand: true,
+                onSubmit: () {},
+                onClear: controller.clear,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(tester.getSize(fieldFinder), const Size(400, 32));
+    focusNode.unfocus();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(tester.getSize(fieldFinder), const Size(400, 32));
+  });
 }

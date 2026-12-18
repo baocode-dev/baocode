@@ -910,8 +910,6 @@ class CompactSearchField extends StatefulWidget {
     required this.onClear,
     this.inlineTrailing,
     this.width = 228,
-    this.focusedWidth = 264,
-    this.filledWidth = 264,
   });
 
   final TextEditingController controller;
@@ -922,8 +920,6 @@ class CompactSearchField extends StatefulWidget {
   final VoidCallback onClear;
   final Widget? inlineTrailing;
   final double width;
-  final double focusedWidth;
-  final double filledWidth;
 
   @override
   State<CompactSearchField> createState() => _CompactSearchFieldState();
@@ -958,7 +954,10 @@ class _CompactSearchFieldState extends State<CompactSearchField> {
               size: 14,
               color: SettingsColors.textTertiary,
             ),
-            prefixIconConstraints: const BoxConstraints(minWidth: 32),
+            prefixIconConstraints: const BoxConstraints(
+              minWidth: 32,
+              minHeight: 28,
+            ),
             suffixIcon: hasValue
                 ? Row(
                     mainAxisSize: MainAxisSize.min,
@@ -1022,7 +1021,7 @@ class _CompactSearchFieldState extends State<CompactSearchField> {
             enabledBorder: optical == null
                 ? OutlineInputBorder(
                     borderRadius: radius,
-                    borderSide: BorderSide.none,
+                    borderSide: const BorderSide(color: Colors.transparent),
                   )
                 : InputBorder.none,
             focusedBorder: optical == null
@@ -1041,15 +1040,8 @@ class _CompactSearchFieldState extends State<CompactSearchField> {
                 borderRadius: radius,
                 child: field,
               );
-        if (widget.expand) {
-          return SizedBox(height: 32, child: wrapped);
-        }
-        return AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
-          width: hasValue && widget.inlineTrailing != null
-              ? widget.filledWidth
-              : (focused ? widget.focusedWidth : widget.width),
+        return SizedBox(
+          width: widget.expand ? null : widget.width,
           height: 32,
           child: wrapped,
         );

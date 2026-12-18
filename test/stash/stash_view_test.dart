@@ -873,6 +873,54 @@ void main() {
       await unmount(tester);
     },
   );
+
+  testWidgets(
+    'stash search field keeps constant size across focus and input changes',
+    (tester) async {
+      await pumpView(tester);
+      final searchFinder = find.byType(TextField).first;
+      final editableFinder = find.byType(EditableText).first;
+      final field = tester.widget<TextField>(searchFinder);
+
+      final idleRect = tester.getRect(searchFinder);
+      final idleEditable = tester.getRect(editableFinder);
+      expect(idleRect.size, const Size(280, 32));
+
+      // Focus without text: outer rect and text baseline stay fixed.
+      await tester.tap(searchFinder);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(field.focusNode!.hasFocus, isTrue);
+      expect(tester.getRect(searchFinder), idleRect);
+      expect(tester.getRect(editableFinder).top, idleEditable.top);
+      expect(tester.getRect(editableFinder).height, idleEditable.height);
+
+      // Typing shows the inline AI search pill without resizing the field.
+      await tester.enterText(searchFinder, 'hello');
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text(englishLocalizations.stashAiSearch), findsOneWidget);
+      expect(tester.getRect(searchFinder), idleRect);
+
+      // Blurring while filled and clearing both keep the same size.
+      field.focusNode!.unfocus();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(tester.getRect(searchFinder), idleRect);
+
+      field.controller!.clear();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(tester.getRect(searchFinder), idleRect);
+
+      // Stays on a single header row at standard desktop width.
+      final titleCenterY = tester
+          .getCenter(find.text(englishLocalizations.stashTitle).last)
+          .dy;
+      expect(
+        (tester.getCenter(searchFinder).dy - titleCenterY).abs(),
+        lessThan(12),
+      );
+
+      await unmount(tester);
+    },
+  );
 }
 
 void _noop() {}
