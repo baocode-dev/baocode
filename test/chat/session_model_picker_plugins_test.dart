@@ -612,8 +612,12 @@ void main() {
         ],
         effortOptions: {
           pluginModelRef('codex'): const [high],
+          pluginModelRef('codex', 'o3-pro'): const [high],
         },
-        selectedEffort: {pluginModelRef('codex'): 'high'},
+        selectedEffort: {
+          pluginModelRef('codex'): 'high',
+          pluginModelRef('codex', 'o3-pro'): 'high',
+        },
       );
 
       await tester.tap(find.byType(SessionModelPicker));
@@ -638,13 +642,24 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
 
-      // Named model shows "Plugin · Model".
+      // Named model omits the plugin label prefix (the pill shows its icon).
       harness.kernel.setOptions([
         _builtin('opus', 'Opus'),
         _pluginOpt('codex', 'o3', 'o3', _codexGroup),
+        _pluginOpt('codex', 'o3-pro', 'o3-pro', _codexGroup),
       ], selected: pluginModelRef('codex', 'o3'));
       await tester.pump();
-      expect(find.text('Codex · o3'), findsOneWidget);
+      expect(find.text('o3'), findsOneWidget);
+      expect(find.text('Codex · o3'), findsNothing);
+
+      harness.kernel.setOptions([
+        _builtin('opus', 'Opus'),
+        _pluginOpt('codex', 'o3', 'o3', _codexGroup),
+        _pluginOpt('codex', 'o3-pro', 'o3-pro', _codexGroup),
+      ], selected: pluginModelRef('codex', 'o3-pro'));
+      await tester.pump();
+      expect(find.text('o3-pro · High'), findsOneWidget);
+      expect(find.text('Codex · o3-pro · High'), findsNothing);
     },
   );
 
@@ -1022,7 +1037,8 @@ void main() {
       expect(_menuCardRect(tester).width, 180 + 1 + 340);
       expect(find.text('Claude Code'), findsNothing);
       expect(find.text('Codex'), findsOneWidget);
-      expect(find.text('Amp One'), findsOneWidget);
+      // Closed pill and right-pane row both display "Amp One".
+      expect(find.text('Amp One'), findsNWidgets(2));
       expect(tester.takeException(), isNull);
     },
   );
@@ -1065,12 +1081,17 @@ void main() {
       await tester.enterText(find.byType(EditableText), 'opus');
       await tester.pump();
       expect(find.text('Opus'), findsOneWidget);
-      expect(find.text('Amp One'), findsNothing);
+      // Only the closed pill still shows "Amp One"; the menu row is filtered out.
+      expect(find.text('Amp One'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('Amp One')).dy,
+        greaterThan(card.bottom),
+      );
 
-      // Clearing search returns to the viewed Amp rail.
+      // Clearing search returns to the viewed Amp rail (pill + menu row).
       await tester.enterText(find.byType(EditableText), '');
       await tester.pump();
-      expect(find.text('Amp One'), findsOneWidget);
+      expect(find.text('Amp One'), findsNWidgets(2));
       expect(find.text('Opus'), findsNothing);
 
       // Submitting a cross-kernel match picks it and closes the menu.

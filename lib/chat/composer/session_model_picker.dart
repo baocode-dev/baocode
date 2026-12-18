@@ -282,22 +282,21 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
     Widget Function(double size, Color color)? pillIconBuilder;
     if (selectedRef != null) {
       final plugin = manager?.installedById(selectedRef.pluginId);
-      final pluginLabel =
-          plugin?.manifest.labelFor(locale) ??
-          model.selected.group?.label ??
-          selectedRef.pluginId;
       if (selectedRef.modelId == pluginDefaultModelId) {
+        final pluginLabel =
+            plugin?.manifest.labelFor(locale) ??
+            model.selected.group?.label ??
+            selectedRef.pluginId;
         pillLabel = [
           fallback ?? pluginLabel,
           ..._settingLabels(model.selected.id),
         ].join(' · ');
       } else {
-        final inner = _label(
+        pillLabel = _label(
           model.selected,
           pluginOptions[selectedRef.pluginId] ?? const [],
           fallback: fallback,
         );
-        pillLabel = fallback != null ? inner : '$pluginLabel · $inner';
       }
       pillIconBuilder = _foregroundPluginIcon(
         plugin == null
