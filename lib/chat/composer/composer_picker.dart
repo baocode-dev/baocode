@@ -137,8 +137,7 @@ class ComposerPicker extends StatefulWidget {
   /// fewer than two items are provided, the menu stays a single pane.
   final List<ComposerPickerRailItem> railItems;
 
-  /// Rail item currently active in the session (marked with a subtle accent
-  /// dot).
+  /// Rail item currently active in the session.
   final String? activeRailId;
 
   /// Rail item whose options are currently displayed in the right pane.
@@ -1826,17 +1825,6 @@ class _RailRow extends StatelessWidget {
                   ),
                 ),
               ),
-              if (active) ...[
-                const SizedBox(width: 6),
-                Container(
-                  width: 6,
-                  height: 6,
-                  decoration: BoxDecoration(
-                    color: AppColors.accent,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-              ],
             ],
           ),
         );

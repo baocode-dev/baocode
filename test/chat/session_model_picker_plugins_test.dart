@@ -559,6 +559,13 @@ void main() {
       await tester.tap(find.byType(SessionModelPicker));
       await tester.pumpAndSettle();
       expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+      final railDot = find.byWidgetPredicate(
+        (widget) =>
+            widget is Container &&
+            widget.decoration is BoxDecoration &&
+            (widget.decoration! as BoxDecoration).shape == BoxShape.circle,
+      );
+      expect(railDot, findsNothing);
 
       // Hovering over a rail item (even well past 80ms) does not switch panes
       // or trigger a model refresh.
