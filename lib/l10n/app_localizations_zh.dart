@@ -14966,4 +14966,29 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get pluginsSandboxDangerHint => '将允许智能体读写工作区外的任意文件并无限制执行命令。';
+
+  @override
+  String customizeSearchKind(String kind) {
+    return '搜索$kind…';
+  }
+
+  @override
+  String get customizeSaveIn => '保存位置';
+
+  @override
+  String get customizeReadOnlyShort => '只读';
+
+  @override
+  String get mcpConnectionHeading => '连接状态';
+
+  @override
+  String get mcpToolsHeading => '工具';
+
+  @override
+  String get stashResetFilters => '重置';
+
+  @override
+  String stashListHint(String modifier) {
+    return '$modifier 点击多选 · 点击左侧图标快速完成 · 拖拽条目到输入框可引用';
+  }
 }

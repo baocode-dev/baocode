@@ -1,9 +1,11 @@
 import 'dart:async';
 
+import 'package:baocode/customize/agent_plugins_pane.dart'
+    show PluginDetailFrame;
+import 'package:baocode/settings/pages/settings_widgets.dart' show SettingsCard;
 import 'package:baocode/workspace/workspace_page_header.dart'
     show WorkspaceSearchHeader;
 import 'package:baocode/forge/forge_accounts.dart';
-import 'package:baocode/ide/ide_list.dart' show IdeListColors;
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/models/secret_store.dart';
@@ -218,7 +220,7 @@ void main() {
     }
     expect(models.actionsModel, ModelProviders.followAuxiliary);
     expect(controller.clarifying(note.id), isTrue);
-    expect(find.text('Clarifying…'), findsWidgets);
+    expect(find.text(englishLocalizations.stashCancelClarify), findsOneWidget);
 
     answer.complete('The button is hidden.');
     await tester.pumpAndSettle();
@@ -278,11 +280,7 @@ void main() {
 
   testWidgets('New writes a stash here, its text with the keyboard; a '
       'draft left blank gone on with (#147)', (tester) async {
-    final newButton = find.byWidgetPredicate(
-      (widget) =>
-          widget is SidebarIconButton &&
-          widget.tooltip == englishLocalizations.stashNewTooltip,
-    );
+    final newButton = find.text(englishLocalizations.stashNewButton);
     Future<void> tapNew() async {
       await tester.tap(newButton);
       for (var i = 0; i < 5; i++) {
@@ -328,55 +326,30 @@ void main() {
     expect(store.byId(id)!.isDraft, isTrue);
   });
 
-  testWidgets('the line between the cards and the stash drags, the list width '
-      'stays fixed as the window grows, and a double click puts it back', (
-    tester,
-  ) async {
+  testWidgets('Stash centers grouped SettingsCard rows without a split sash '
+      'and returns from detail on Back or Esc', (tester) async {
     final note = await tester.runAsync(() => store.create(body: 'something'));
-    await pumpView(tester, open: note!.id);
-    final sash = find.byKey(const ValueKey('stash-sash'));
-    final before = tester.getTopLeft(sash).dx;
-    expect(before, closeTo(360, 1));
-
-    // Widening the window expands the detail pane, leaving the list menu width
-    // unchanged.
+    await pumpView(tester);
     tester.view.physicalSize = const Size(2000, 800);
     await tester.pumpAndSettle();
-    expect(tester.getTopLeft(sash).dx, closeTo(360, 1));
 
-    await tester.drag(sash, const Offset(100, 0));
+    expect(find.byKey(const ValueKey('stash-sash')), findsNothing);
+    expect(find.byType(WorkspaceSearchHeader), findsNothing);
+    expect(find.byType(StashDetail), findsNothing);
+    final cardRect = tester.getRect(find.byType(SettingsCard).first);
+    expect(cardRect.width, lessThanOrEqualTo(960));
+    expect(cardRect.left, greaterThan(450));
+
+    await tester.tap(find.text('something'));
     await tester.pumpAndSettle();
-    expect(tester.getTopLeft(sash).dx, closeTo(before + 100, 1));
-    final kept = controller.listWidth;
-    expect(kept, closeTo(before + 100, 1));
+    expect(find.byType(StashDetail), findsOneWidget);
+    expect(find.byType(PluginDetailFrame), findsOneWidget);
+    expect(tester.widget<StashDetail>(find.byType(StashDetail)).id, note!.id);
 
-    // The cards keep their least and their cap.
-    await tester.drag(sash, const Offset(-2000, 0));
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
-    expect(tester.getTopLeft(sash).dx, closeTo(280, 1));
-
-    await tester.drag(sash, const Offset(2000, 0));
-    await tester.pumpAndSettle();
-    expect(tester.getTopLeft(sash).dx, closeTo(520, 1));
-
-    await tester.tap(sash);
-    await tester.pump(const Duration(milliseconds: 50));
-    await tester.tap(sash);
-    await tester.pumpAndSettle();
-    expect(controller.listWidth, isNull);
-    expect(tester.getTopLeft(sash).dx, closeTo(before, 1));
-    await unmount(tester);
-  });
-
-  testWidgets('the search and the filters head both panes, the list and the '
-      'detail side by side under them', (tester) async {
-    final note = await tester.runAsync(() => store.create(body: 'something'));
-    await pumpView(tester, open: note!.id);
-    final header = tester.getRect(find.byType(WorkspaceSearchHeader));
-    final sash = find.byKey(const ValueKey('stash-sash'));
-    expect(find.byType(WorkspaceSearchHeader), findsOneWidget);
-    expect(header.width, tester.view.physicalSize.width);
-    expect(tester.getTopLeft(sash).dy, greaterThanOrEqualTo(header.bottom));
+    expect(find.byType(StashDetail), findsNothing);
+    expect(find.text('something'), findsOneWidget);
     await unmount(tester);
   });
 
@@ -416,8 +389,8 @@ void main() {
       isTrue,
     );
 
-    // Done checked too, the menu left open.
-    await tester.tap(find.text('Not done'));
+    // Done checked via the status dropdown, the menu left open.
+    await tester.tap(find.text('Any status'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('Done').last);
     await tester.pump(const Duration(milliseconds: 300));
@@ -446,64 +419,49 @@ void main() {
     expect(card('Alpha'), findsNothing);
     expect(card('Beta'), findsOneWidget);
 
-    // Shown from elsewhere: the filters let it be seen, those picked kept.
+    // Shown from elsewhere: opens detail and widens filters, keeping saved ones.
     tester.state<StashViewState>(find.byType(StashView)).show(ids[0]);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(tester.widget<StashDetail>(find.byType(StashDetail)).id, ids[0]);
+    await tester.tap(find.bySemanticsLabel('Back'));
+    await tester.pumpAndSettle();
     expect(card('Alpha'), findsOneWidget);
     expect(find.text('Any project'), findsOneWidget);
     expect(controller.filters?['projects'], hasLength(2));
     await unmount(tester);
   });
 
-  testWidgets('the card shown is drawn as the explorer\'s selected file; '
-      'another shown, the other cards are left as they were', (tester) async {
+  testWidgets('⌘-click selects rows for the floating batch bar and filtering '
+      'prunes hidden selections', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
     final ids = await tester.runAsync(
       () async => [
         for (final title in ['First', 'Second', 'Third'])
           (await store.create(body: '$title\n\nmore')).id,
       ],
     );
-    // Not collected: none to be merged, which would ask the AI.
     await tester.runAsync(() async {
       for (final id in ids!) {
         await store.update(id, (note) => note.status = StashStatus.requirement);
       }
     });
-    await pumpView(tester, open: ids![0]);
-    Finder card(String title) => find.descendant(
-      of: find.byWidgetPredicate((widget) => widget is Draggable),
-      matching: find.text(title),
-    );
-    Color? fill(String title) =>
-        (tester
-                    .widget<Container>(
-                      find
-                          .ancestor(
-                            of: card(title),
-                            matching: find.byWidgetPredicate(
-                              (widget) =>
-                                  widget is Container &&
-                                  widget.decoration is BoxDecoration,
-                            ),
-                          )
-                          .last,
-                    )
-                    .decoration!
-                as BoxDecoration)
-            .color;
-    expect(fill('First'), IdeListColors.activeSelection);
-    expect(fill('Second'), isNot(IdeListColors.activeSelection));
-    final third = tester.element(card('Third')).widget;
+    await pumpView(tester);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.tap(find.text('First'));
+    await tester.pump();
+    await tester.tap(find.text('Second'));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.pump();
+    expect(find.text(englishLocalizations.stashPicked(2)), findsOneWidget);
+    expect(find.text(englishLocalizations.stashMerge), findsOneWidget);
 
-    await tester.tap(card('Second'));
-    await tester.pumpAndSettle();
-    expect(fill('Second'), IdeListColors.activeSelection);
-    expect(fill('First'), isNot(IdeListColors.activeSelection));
-    expect(StashNoteEditorState.showing(ids[1]), isNotNull);
-    // Not built anew.
-    expect(identical(tester.element(card('Third')).widget, third), isTrue);
+    // Filtering out selected rows clears them so batch actions stay safe.
+    await tester.enterText(find.byType(TextField).first, 'Third');
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text(englishLocalizations.stashPicked(2)), findsNothing);
+    expect(find.text(englishLocalizations.stashMerge), findsNothing);
     await unmount(tester);
+    debugDefaultTargetPlatformOverride = null;
   });
 
   testWidgets('the row shows the conversation it was last worked on in, '
@@ -550,12 +508,8 @@ void main() {
     AgentThread? opened;
     await pumpView(tester, onOpenAgent: (thread) => opened = thread);
 
-    final chip = find.byType(StashThreadInline);
-    expect(chip, findsOneWidget);
-    Finder inChip(String text) =>
-        find.descendant(of: chip, matching: find.text(text));
-    expect(inChip(thread.title), findsOneWidget);
-    expect(inChip('+1'), findsOneWidget);
+    expect(find.byIcon(Codicons.comment), findsOneWidget);
+    expect(find.text('2'), findsOneWidget);
     // What its agent said, on hover.
     expect(
       find.byWidgetPredicate(
@@ -565,14 +519,12 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.text('Uploads fail'), findsWidgets);
-    expect(find.byKey(const ValueKey('stash-sash')), findsOneWidget);
-    // A click on it is the row's: the stash opens, not the conversation.
-    await tester.tap(chip);
+    expect(find.text('Uploads fail'), findsOneWidget);
+    expect(find.byKey(const ValueKey('stash-sash')), findsNothing);
+    // Tapping the row opens the stash detail, not the conversation directly.
+    await tester.tap(find.text('Uploads fail'));
     expect(opened, isNull);
-    // Sliding in.
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
     final list = find.byType(StashThreadList);
     Finder inList(String text) =>
         find.descendant(of: list, matching: find.text(text));
@@ -673,7 +625,14 @@ void main() {
     await pumpView(tester);
     expect(find.text('1 update'), findsOneWidget);
     expect(controller.store.byId(ids.first)!.news, isNull);
-    expect(find.textContaining('2 comments'), findsOneWidget);
+    expect(find.text('#3'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is IdeHover && '${widget.message}'.contains('2 comments'),
+      ),
+      findsOneWidget,
+    );
 
     // Only those with news, then all again.
     await tester.tap(find.text('1 update'));
@@ -689,9 +648,11 @@ void main() {
     await tester.pump();
     expect(store.byId(ids.last)!.news, isNull);
     expect(store.byId(ids.first)!.news, isNull);
-    expect(find.text('1 update'), findsNothing);
     // Still said in the stash while it shows.
     expect(find.text('New comments'), findsOneWidget);
+    await tester.tap(find.bySemanticsLabel('Back'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 update'), findsNothing);
     await unmount(tester);
   });
 
@@ -800,7 +761,9 @@ void main() {
     );
     await tester.pump();
     final toggle = tester.getRect(find.byIcon(Codicons.layoutSidebarLeftOff));
-    final title = tester.getRect(find.text(englishLocalizations.stashTitle));
+    final title = tester.getRect(
+      find.text(englishLocalizations.stashTitle).first,
+    );
     expect(toggle.left, greaterThanOrEqualTo(AppMetrics.trafficLightsWidth));
     expect(toggle.right, lessThanOrEqualTo(title.left));
     await unmount(tester);
@@ -870,7 +833,7 @@ void main() {
         await store.update(beta.id, (n) => n.status = StashStatus.requirement);
       });
       await pumpView(tester);
-      expect(find.text('Alpha note'), findsWidgets);
+      expect(find.text('Alpha note'), findsOneWidget);
       final inList = find.descendant(
         of: find.byType(CustomScrollView),
         matching: find.text('Beta note'),

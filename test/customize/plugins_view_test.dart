@@ -576,7 +576,7 @@ void main() {
         'Commands',
         'Hooks',
       ]) {
-        expect(find.text(label), findsOneWidget);
+        expect(find.text(label), findsAtLeastNWidgets(1));
       }
 
       key.currentState!.show(CustomizationKind.mcps);

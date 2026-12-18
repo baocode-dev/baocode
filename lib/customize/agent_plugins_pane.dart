@@ -1214,10 +1214,12 @@ class PluginSectionHeading extends StatelessWidget {
     super.key,
     required this.title,
     required this.count,
+    this.trailing,
   });
 
   final String title;
   final int count;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) => Row(
@@ -1238,6 +1240,11 @@ class PluginSectionHeading extends StatelessWidget {
           fontFeatures: const [FontFeature.tabularFigures()],
         ),
       ),
+      if (trailing case final trailing?) ...[
+        const Spacer(),
+        const SizedBox(width: 8),
+        trailing,
+      ],
     ],
   );
 }
@@ -1278,6 +1285,8 @@ class PluginGridCard extends StatefulWidget {
     super.key,
     required this.title,
     this.description = '',
+    this.descriptionColor,
+    this.muted = false,
     this.iconBuilder,
     this.fallbackIcon = Codicons.package,
     this.trailing,
@@ -1286,6 +1295,8 @@ class PluginGridCard extends StatefulWidget {
 
   final String title;
   final String description;
+  final Color? descriptionColor;
+  final bool muted;
   final Widget Function(double size, Color color)? iconBuilder;
   final IconData fallbackIcon;
   final Widget? trailing;
@@ -1337,11 +1348,14 @@ class _PluginGridCardState extends State<PluginGridCard> {
             ),
             child: Row(
               children: [
-                PluginBareIcon(
-                  builder: widget.iconBuilder,
-                  size: 28,
-                  fallbackIcon: widget.fallbackIcon,
-                  fallbackSize: 22,
+                Opacity(
+                  opacity: widget.muted ? 0.56 : 1,
+                  child: PluginBareIcon(
+                    builder: widget.iconBuilder,
+                    size: 28,
+                    fallbackIcon: widget.fallbackIcon,
+                    fallbackSize: 22,
+                  ),
                 ),
                 const SizedBox(width: 13),
                 Expanded(
@@ -1349,14 +1363,17 @@ class _PluginGridCardState extends State<PluginGridCard> {
                     mainAxisAlignment: MainAxisAlignment.center,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        widget.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: SettingsText.label.copyWith(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w500,
-                          height: 1.3,
+                      Opacity(
+                        opacity: widget.muted ? 0.56 : 1,
+                        child: Text(
+                          widget.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: SettingsText.label.copyWith(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500,
+                            height: 1.3,
+                          ),
                         ),
                       ),
                       if (widget.description.isNotEmpty) ...[
@@ -1366,7 +1383,9 @@ class _PluginGridCardState extends State<PluginGridCard> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: SettingsText.description.copyWith(
-                            color: SettingsColors.textTertiary,
+                            color:
+                                widget.descriptionColor ??
+                                SettingsColors.textTertiary,
                             height: 1.35,
                           ),
                         ),
@@ -1404,7 +1423,10 @@ class PluginPillButton extends StatelessWidget {
     required this.label,
     required this.onTap,
     this.icon,
+    this.leading,
+    this.trailingIcon,
     this.primary = false,
+    this.compact = false,
     this.spinning = false,
     this.iconOnly = false,
     this.tooltip,
@@ -1413,7 +1435,10 @@ class PluginPillButton extends StatelessWidget {
   final String label;
   final VoidCallback? onTap;
   final IconData? icon;
+  final Widget? leading;
+  final IconData? trailingIcon;
   final bool primary;
+  final bool compact;
   final bool spinning;
   final bool iconOnly;
   final String? tooltip;
@@ -1454,8 +1479,12 @@ class PluginPillButton extends StatelessWidget {
                     : OpticalControlTier.chip,
                 hovered: enabled && hovered,
                 selected: primary,
-                height: 32,
-                padding: EdgeInsets.symmetric(horizontal: iconOnly ? 9 : 13),
+                height: compact ? 28 : 32,
+                padding: EdgeInsets.symmetric(
+                  horizontal: iconOnly
+                      ? (compact ? 7 : 9)
+                      : (compact ? 11 : 13),
+                ),
                 borderRadius: BorderRadius.circular(16),
                 fallbackDecoration: BoxDecoration(
                   color: bg,
@@ -1466,11 +1495,18 @@ class PluginPillButton extends StatelessWidget {
                   children: [
                     if (spinning) ...[
                       IdeSpinning(
-                        Icon(Codicons.loading, size: 13.5, color: fg),
+                        Icon(
+                          Codicons.loading,
+                          size: compact ? 12.5 : 13.5,
+                          color: fg,
+                        ),
                       ),
                       if (!iconOnly) const SizedBox(width: 6),
+                    ] else if (leading case final leading?) ...[
+                      leading,
+                      if (!iconOnly) const SizedBox(width: 5),
                     ] else if (icon case final icon?) ...[
-                      Icon(icon, size: 14, color: fg),
+                      Icon(icon, size: compact ? 13 : 14, color: fg),
                       if (!iconOnly) const SizedBox(width: 5),
                     ],
                     if (!iconOnly)
@@ -1480,10 +1516,15 @@ class PluginPillButton extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: fg,
-                          fontSize: 12.5,
+                          fontSize: compact ? 12 : 12.5,
                           fontWeight: FontWeight.w500,
                         ),
                       ),
+                    if (trailingIcon case final trailingIcon?
+                        when !iconOnly) ...[
+                      const SizedBox(width: 4),
+                      Icon(trailingIcon, size: 12, color: fg),
+                    ],
                   ],
                 ),
               ),
@@ -1706,18 +1747,41 @@ class PluginDetailFrame extends StatefulWidget {
     super.key,
     required this.title,
     required this.onBack,
-    required this.children,
+    this.children = const [],
+    this.body,
+    this.backLabel,
+    this.showMiniIcon = true,
+    this.scrolled = false,
+    this.showMini = false,
     this.iconBuilder,
     this.fallbackIcon = Codicons.package,
+    this.trailing,
     this.miniTrailing,
   });
 
   final String title;
   final VoidCallback onBack;
+  final String? backLabel;
+  final bool showMiniIcon;
+
+  /// External scroll state when [body] owns its own scrollable widget.
+  final bool scrolled;
+  final bool showMini;
+
   final Widget Function(double size, Color color)? iconBuilder;
   final IconData fallbackIcon;
+
+  /// Always-visible actions pinned to the right of the sticky back bar.
+  final Widget? trailing;
+
+  /// Actions that fade into the sticky bar once the hero scrolls out of view
+  /// (ignored when [trailing] is provided).
   final Widget? miniTrailing;
   final List<Widget> children;
+
+  /// Custom body replacing the default centered [ListView] (for editors that
+  /// manage their own scrolling). Receives the computed horizontal inset.
+  final Widget Function(BuildContext context, double side)? body;
 
   static const maxWidth = 784.0;
 
@@ -1784,6 +1848,8 @@ class _PluginDetailFrameState extends State<PluginDetailFrame> {
           baseSide,
           (width - PluginDetailFrame.maxWidth) / 2 + baseSide,
         );
+        final isScrolled = widget.body != null ? widget.scrolled : _scrolled;
+        final isShowMini = widget.body != null ? widget.showMini : _showMini;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1794,7 +1860,7 @@ class _PluginDetailFrameState extends State<PluginDetailFrame> {
               decoration: BoxDecoration(
                 border: Border(
                   bottom: BorderSide(
-                    color: _scrolled
+                    color: isScrolled
                         ? SettingsColors.divider
                         : Colors.transparent,
                   ),
@@ -1805,6 +1871,7 @@ class _PluginDetailFrameState extends State<PluginDetailFrame> {
                   Transform.translate(
                     offset: const Offset(-6, 0),
                     child: Semantics(
+                      container: true,
                       button: true,
                       label: l10n.customizeBack,
                       excludeSemantics: true,
@@ -1835,7 +1902,7 @@ class _PluginDetailFrameState extends State<PluginDetailFrame> {
                                 ),
                                 const SizedBox(width: 3),
                                 Text(
-                                  l10n.sidebarPlugins,
+                                  widget.backLabel ?? l10n.sidebarPlugins,
                                   style: SettingsText.label.copyWith(
                                     color: hovered
                                         ? SettingsColors.textPrimary
@@ -1850,43 +1917,57 @@ class _PluginDetailFrameState extends State<PluginDetailFrame> {
                     ),
                   ),
                   const SizedBox(width: 6),
-                  Expanded(
-                    child: Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 140),
-                        child: _showMini
-                            ? Row(
-                                key: const ValueKey('detail-mini-title'),
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  PluginBareIcon(
-                                    builder: widget.iconBuilder,
-                                    size: 18,
-                                    fallbackIcon: widget.fallbackIcon,
-                                    fallbackSize: 14,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Flexible(
-                                    child: Text(
-                                      widget.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: SettingsText.label.copyWith(
-                                        fontWeight: FontWeight.w500,
+                  if (widget.trailing == null || isShowMini)
+                    Expanded(
+                      child: Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 140),
+                          child: isShowMini
+                              ? Row(
+                                  key: const ValueKey('detail-mini-title'),
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (widget.showMiniIcon) ...[
+                                      PluginBareIcon(
+                                        builder: widget.iconBuilder,
+                                        size: 18,
+                                        fallbackIcon: widget.fallbackIcon,
+                                        fallbackSize: 14,
+                                      ),
+                                      const SizedBox(width: 8),
+                                    ],
+                                    Flexible(
+                                      child: Text(
+                                        widget.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: SettingsText.label.copyWith(
+                                          fontWeight: FontWeight.w500,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                ],
-                              )
-                            : const SizedBox.shrink(),
+                                  ],
+                                )
+                              : const SizedBox.shrink(),
+                        ),
                       ),
                     ),
-                  ),
-                  if (widget.miniTrailing case final trailing?)
+                  if (widget.trailing case final trailing?)
+                    Expanded(
+                      flex: isShowMini ? 2 : 1,
+                      child: Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: trailing,
+                        ),
+                      ),
+                    )
+                  else if (widget.miniTrailing case final trailing?)
                     AnimatedSwitcher(
                       duration: const Duration(milliseconds: 140),
-                      child: _showMini
+                      child: isShowMini
                           ? KeyedSubtree(
                               key: const ValueKey('detail-mini-trailing'),
                               child: trailing,
@@ -1897,15 +1978,18 @@ class _PluginDetailFrameState extends State<PluginDetailFrame> {
               ),
             ),
             Expanded(
-              child: ScrollEdgeFade(
-                fadeLength: 24,
-                repaint: _scroll,
-                child: ListView(
-                  controller: _scroll,
-                  padding: EdgeInsets.fromLTRB(side, 6, side, 88),
-                  children: widget.children,
+              child: switch (widget.body) {
+                final body? => body(context, side),
+                null => ScrollEdgeFade(
+                  fadeLength: 24,
+                  repaint: _scroll,
+                  child: ListView(
+                    controller: _scroll,
+                    padding: EdgeInsets.fromLTRB(side, 6, side, 88),
+                    children: widget.children,
+                  ),
                 ),
-              ),
+              },
             ),
           ],
         );
@@ -1920,6 +2004,7 @@ class PluginDetailHero extends StatelessWidget {
     super.key,
     required this.title,
     this.description = '',
+    this.subtitle,
     this.iconBuilder,
     this.fallbackIcon = Codicons.package,
     this.trailing = const [],
@@ -1927,6 +2012,7 @@ class PluginDetailHero extends StatelessWidget {
 
   final String title;
   final String description;
+  final Widget? subtitle;
   final Widget Function(double size, Color color)? iconBuilder;
   final IconData fallbackIcon;
   final List<Widget> trailing;
@@ -1956,7 +2042,10 @@ class PluginDetailHero extends StatelessWidget {
                   height: 1.25,
                 ),
               ),
-              if (description.isNotEmpty) ...[
+              if (subtitle case final subtitle?) ...[
+                const SizedBox(height: 3),
+                subtitle,
+              ] else if (description.isNotEmpty) ...[
                 const SizedBox(height: 3),
                 Text(
                   description,

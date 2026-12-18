@@ -15906,4 +15906,29 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String get pluginsSandboxDangerHint =>
       'Cho phép đọc hoặc ghi ngoài không gian làm việc và chạy lệnh không giới hạn.';
+
+  @override
+  String customizeSearchKind(String kind) {
+    return 'Tìm $kind…';
+  }
+
+  @override
+  String get customizeSaveIn => 'Lưu tại';
+
+  @override
+  String get customizeReadOnlyShort => 'Chỉ đọc';
+
+  @override
+  String get mcpConnectionHeading => 'Kết nối';
+
+  @override
+  String get mcpToolsHeading => 'Công cụ';
+
+  @override
+  String get stashResetFilters => 'Đặt lại';
+
+  @override
+  String stashListHint(String modifier) {
+    return 'Nhấn $modifier để chọn nhiều · Nhấn trạng thái để hoàn thành · Kéo để tham chiếu';
+  }
 }

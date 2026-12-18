@@ -15841,4 +15841,29 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get pluginsSandboxDangerHint =>
       'Allows reading or writing outside the workspace and running commands without restrictions.';
+
+  @override
+  String customizeSearchKind(String kind) {
+    return 'Search $kind…';
+  }
+
+  @override
+  String get customizeSaveIn => 'Save in';
+
+  @override
+  String get customizeReadOnlyShort => 'Read only';
+
+  @override
+  String get mcpConnectionHeading => 'Connection';
+
+  @override
+  String get mcpToolsHeading => 'Tools';
+
+  @override
+  String get stashResetFilters => 'Reset';
+
+  @override
+  String stashListHint(String modifier) {
+    return '$modifier-click to select multiple · Click status to mark done · Drag to reference';
+  }
 }

@@ -4276,5 +4276,12 @@
   "pluginsToastConfigure": "Thiết lập",
   "pluginsToastInstalled": "Đã cài đặt {name}",
   "pluginsToastUninstalled": "Đã gỡ cài đặt {name}",
-  "pluginsSandboxDangerHint": "Cho phép đọc hoặc ghi ngoài không gian làm việc và chạy lệnh không giới hạn."
+  "pluginsSandboxDangerHint": "Cho phép đọc hoặc ghi ngoài không gian làm việc và chạy lệnh không giới hạn.",
+  "customizeSearchKind": "Tìm {kind}…",
+  "customizeSaveIn": "Lưu tại",
+  "customizeReadOnlyShort": "Chỉ đọc",
+  "mcpConnectionHeading": "Kết nối",
+  "mcpToolsHeading": "Công cụ",
+  "stashResetFilters": "Đặt lại",
+  "stashListHint": "Nhấn {modifier} để chọn nhiều · Nhấn trạng thái để hoàn thành · Kéo để tham chiếu"
 }

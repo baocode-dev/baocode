@@ -4285,5 +4285,12 @@
   "pluginsToastConfigure": "去设置",
   "pluginsToastInstalled": "已安装 {name}",
   "pluginsToastUninstalled": "已卸载 {name}",
-  "pluginsSandboxDangerHint": "将允许智能体读写工作区外的任意文件并无限制执行命令。"
+  "pluginsSandboxDangerHint": "将允许智能体读写工作区外的任意文件并无限制执行命令。",
+  "customizeSearchKind": "搜索{kind}…",
+  "customizeSaveIn": "保存位置",
+  "customizeReadOnlyShort": "只读",
+  "mcpConnectionHeading": "连接状态",
+  "mcpToolsHeading": "工具",
+  "stashResetFilters": "重置",
+  "stashListHint": "{modifier} 点击多选 · 点击左侧图标快速完成 · 拖拽条目到输入框可引用"
 }

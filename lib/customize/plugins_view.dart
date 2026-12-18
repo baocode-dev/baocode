@@ -539,7 +539,7 @@ class PluginsViewState extends State<PluginsView> {
                 null => null,
               };
 
-        final search = _CompactSearchField(
+        final search = CompactSearchField(
           controller: _query,
           focusNode: _searchFocus,
           placeholder: l10n.pluginsSearchPlaceholder,
@@ -897,14 +897,21 @@ class PluginsViewState extends State<PluginsView> {
   }
 }
 
-class _CompactSearchField extends StatefulWidget {
-  const _CompactSearchField({
+/// Compact pill search input with `/` shortcut badge, clear button, and
+/// optional inline trailing control (reused across Plugins, Skills and Stash).
+class CompactSearchField extends StatefulWidget {
+  const CompactSearchField({
+    super.key,
     required this.controller,
     required this.focusNode,
     required this.placeholder,
     required this.expand,
     required this.onSubmit,
     required this.onClear,
+    this.inlineTrailing,
+    this.width = 228,
+    this.focusedWidth = 264,
+    this.filledWidth = 264,
   });
 
   final TextEditingController controller;
@@ -913,12 +920,16 @@ class _CompactSearchField extends StatefulWidget {
   final bool expand;
   final VoidCallback onSubmit;
   final VoidCallback onClear;
+  final Widget? inlineTrailing;
+  final double width;
+  final double focusedWidth;
+  final double filledWidth;
 
   @override
-  State<_CompactSearchField> createState() => _CompactSearchFieldState();
+  State<CompactSearchField> createState() => _CompactSearchFieldState();
 }
 
-class _CompactSearchFieldState extends State<_CompactSearchField> {
+class _CompactSearchFieldState extends State<CompactSearchField> {
   @override
   Widget build(BuildContext context) {
     final optical = ThemeSurfaceStyle.current;
@@ -949,17 +960,30 @@ class _CompactSearchFieldState extends State<_CompactSearchField> {
             ),
             prefixIconConstraints: const BoxConstraints(minWidth: 32),
             suffixIcon: hasValue
-                ? MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: widget.onClear,
-                      child: Icon(
-                        Codicons.close,
-                        size: 13,
-                        color: SettingsColors.textTertiary,
+                ? Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (widget.inlineTrailing case final extra?) ...[
+                        extra,
+                        const SizedBox(width: 2),
+                      ],
+                      MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: widget.onClear,
+                          child: SizedBox(
+                            width: 26,
+                            height: 28,
+                            child: Icon(
+                              Codicons.close,
+                              size: 13,
+                              color: SettingsColors.textTertiary,
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
+                    ],
                   )
                 : (!focused
                       ? IgnorePointer(
@@ -1023,7 +1047,9 @@ class _CompactSearchFieldState extends State<_CompactSearchField> {
         return AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
-          width: focused ? 264 : 228,
+          width: hasValue && widget.inlineTrailing != null
+              ? widget.filledWidth
+              : (focused ? widget.focusedWidth : widget.width),
           height: 32,
           child: wrapped,
         );

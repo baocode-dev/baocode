@@ -25772,6 +25772,48 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Allows reading or writing outside the workspace and running commands without restrictions.'**
   String get pluginsSandboxDangerHint;
+
+  /// No description provided for @customizeSearchKind.
+  ///
+  /// In en, this message translates to:
+  /// **'Search {kind}…'**
+  String customizeSearchKind(String kind);
+
+  /// No description provided for @customizeSaveIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Save in'**
+  String get customizeSaveIn;
+
+  /// No description provided for @customizeReadOnlyShort.
+  ///
+  /// In en, this message translates to:
+  /// **'Read only'**
+  String get customizeReadOnlyShort;
+
+  /// No description provided for @mcpConnectionHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection'**
+  String get mcpConnectionHeading;
+
+  /// No description provided for @mcpToolsHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Tools'**
+  String get mcpToolsHeading;
+
+  /// No description provided for @stashResetFilters.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset'**
+  String get stashResetFilters;
+
+  /// No description provided for @stashListHint.
+  ///
+  /// In en, this message translates to:
+  /// **'{modifier}-click to select multiple · Click status to mark done · Drag to reference'**
+  String stashListHint(String modifier);
 }
 
 class _AppLocalizationsDelegate

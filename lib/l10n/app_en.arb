@@ -9932,5 +9932,26 @@
       }
     }
   },
-  "pluginsSandboxDangerHint": "Allows reading or writing outside the workspace and running commands without restrictions."
+  "pluginsSandboxDangerHint": "Allows reading or writing outside the workspace and running commands without restrictions.",
+  "customizeSearchKind": "Search {kind}…",
+  "@customizeSearchKind": {
+    "placeholders": {
+      "kind": {
+        "type": "String"
+      }
+    }
+  },
+  "customizeSaveIn": "Save in",
+  "customizeReadOnlyShort": "Read only",
+  "mcpConnectionHeading": "Connection",
+  "mcpToolsHeading": "Tools",
+  "stashResetFilters": "Reset",
+  "stashListHint": "{modifier}-click to select multiple · Click status to mark done · Drag to reference",
+  "@stashListHint": {
+    "placeholders": {
+      "modifier": {
+        "type": "String"
+      }
+    }
+  }
 }
