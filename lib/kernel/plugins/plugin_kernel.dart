@@ -999,6 +999,7 @@ class PluginKernel
   void _handleProcessExit(String message, String detail) {
     if (_disposed) return;
     _created = false;
+    process.detachSession(instanceId);
     _setFailed(message, detail: detail);
     for (final turnId in List.of(_activeTurnIds)) {
       _activeTurnIds.remove(turnId);

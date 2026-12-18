@@ -462,7 +462,13 @@ class PluginProcess {
         }
       }
     } on Object catch (error) {
-      await _terminateChannel(gen, channel, peer, rpcLines);
+      await _terminateChannel(
+        gen,
+        channel,
+        peer,
+        rpcLines,
+        notifySessions: false,
+      );
       final tail = stderrTail(20);
       final suffix = tail.isEmpty ? '' : '\n$tail';
       throw StateError(
@@ -1040,7 +1046,7 @@ class PluginProcess {
     }
   }
 
-  Future<void> stop() {
+  Future<void> stop({String? reason}) {
     if (_stopping case final stopping?) return stopping;
     final channel = _channel;
     final peer = _peer;
@@ -1056,11 +1062,16 @@ class PluginProcess {
       return Future.value();
     }
     final gen = _generation;
-    final future = _terminateChannel(gen, channel, peer, rpcLines).whenComplete(
-      () {
-        _stopping = null;
-      },
-    );
+    final future =
+        _terminateChannel(
+          gen,
+          channel,
+          peer,
+          rpcLines,
+          reason: reason,
+        ).whenComplete(() {
+          _stopping = null;
+        });
     _stopping = future;
     return future;
   }
@@ -1069,8 +1080,10 @@ class PluginProcess {
     int gen,
     PluginTransportChannel channel,
     RpcPeer peer,
-    StreamController<String> rpcLines,
-  ) async {
+    StreamController<String> rpcLines, {
+    bool notifySessions = true,
+    String? reason,
+  }) async {
     _cancelIdleTimer();
     final stdoutSub = _stdoutSub;
     final stderrSub = _stderrSub;
@@ -1103,6 +1116,13 @@ class PluginProcess {
       // Channel already closed.
     }
     await _logWrite;
+    if (notifySessions && _sessions.isNotEmpty) {
+      final message = reason ?? 'Plugin "$pluginId" was stopped.';
+      final detail = stderrTail(40);
+      for (final hooks in List.of(_sessions.values)) {
+        hooks.onProcessExit(message, detail);
+      }
+    }
   }
 
   void _handleExit(int gen, int code) {

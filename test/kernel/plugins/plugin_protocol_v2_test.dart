@@ -1439,6 +1439,292 @@ void main() {
       expect(handoff['reminder'] as String?, isNot(contains(localSessionFile)));
     });
 
+    test('PluginProcess.stop() mid-turn ends claude-stream turn cleanly, avoids passive respawn, and rebinds to fresh process on next turn', () async {
+      var process1Starts = 0;
+      var process2Starts = 0;
+      late _MockChannel channel1;
+      late _MockChannel channel2;
+
+      final process1 = PluginProcess(
+        pluginId: 'agy-stop',
+        pluginDir: temp.path,
+        entryPath: 'src/index.ts',
+        pluginDataDir: p.join(temp.path, 'data'),
+        logsDir: p.join(temp.path, 'logs'),
+        channelFactory: (_) async {
+          process1Starts++;
+          channel1 = _MockChannel(
+            onFrame: (ch, msg) {
+              final id = msg['id'];
+              if (id == null) return;
+              switch (msg['method']) {
+                case 'initialize':
+                  ch.sendResult(id, {'protocolVersion': 2});
+                case 'session/create':
+                  ch.sendResult(id, {'sessionId': 's-stop-1'});
+                case 'session/rawMessage':
+                  ch.sendResult(id, {'ok': true});
+                  // Simulate Antigravity emitting running + open tool_use, then
+                  // never finishing because PluginProcess.stop() kills it.
+                  ch.sendNotification('session/stream', {
+                    'instanceId': 'inst-stop-1',
+                    'message': {
+                      'type': 'system',
+                      'subtype': 'session_state_changed',
+                      'state': 'running',
+                    },
+                  });
+                  ch.sendNotification('session/stream', {
+                    'instanceId': 'inst-stop-1',
+                    'message': {
+                      'type': 'assistant',
+                      'message': {
+                        'role': 'assistant',
+                        'content': [
+                          {
+                            'type': 'tool_use',
+                            'id': 'toolu_1',
+                            'name': 'Bash',
+                            'input': {'command': 'flutter analyze'},
+                          },
+                        ],
+                      },
+                    },
+                  });
+                case 'session/dispose':
+                case 'shutdown':
+                  ch.sendResult(id, {'ok': true});
+              }
+            },
+          );
+          return channel1;
+        },
+      );
+      addTearDown(process1.stop);
+
+      final process2 = PluginProcess(
+        pluginId: 'agy-stop',
+        pluginDir: temp.path,
+        entryPath: 'src/index.ts',
+        pluginDataDir: p.join(temp.path, 'data'),
+        logsDir: p.join(temp.path, 'logs'),
+        channelFactory: (_) async {
+          process2Starts++;
+          channel2 = _MockChannel(
+            onFrame: (ch, msg) {
+              final id = msg['id'];
+              if (id == null) return;
+              switch (msg['method']) {
+                case 'initialize':
+                  ch.sendResult(id, {'protocolVersion': 2});
+                case 'session/create':
+                  ch.sendResult(id, {'sessionId': 's-stop-2'});
+                case 'session/rawMessage':
+                  ch.sendResult(id, {'ok': true});
+                  ch.sendNotification('session/stream', {
+                    'instanceId': 'inst-stop-2',
+                    'message': {
+                      'type': 'result',
+                      'subtype': 'success',
+                      'is_error': false,
+                      'result': 'recovered',
+                    },
+                  });
+                  ch.sendNotification('session/stream', {
+                    'instanceId': 'inst-stop-2',
+                    'message': {
+                      'type': 'system',
+                      'subtype': 'session_state_changed',
+                      'state': 'idle',
+                    },
+                  });
+                case 'session/dispose':
+                case 'shutdown':
+                  ch.sendResult(id, {'ok': true});
+              }
+            },
+          );
+          return channel2;
+        },
+      );
+      addTearDown(process2.stop);
+
+      var activeProcess = process1;
+      var kernelSeq = 0;
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: temp.path, persist: false),
+        pluginId: 'agy-stop',
+        label: 'AgyStop',
+        protocolMode: 'claude-stream',
+        store: SessionStore(sessionId: 's-stop', cwd: temp.path),
+        brief: const ForeignBrief(),
+        createKernel: (ctx) {
+          kernelSeq++;
+          return PluginKernel(
+            descriptor: KernelDescriptor(
+              id: 'agy-stop',
+              label: 'AgyStop',
+              icon: Icons.hub_outlined,
+              description: 'AgyStop',
+              create: (_) => throw UnimplementedError(),
+            ),
+            context: ctx,
+            process: activeProcess,
+            instanceId: 'inst-stop-$kernelSeq',
+          );
+        },
+      );
+      addTearDown(transport.close);
+
+      final emitted = <Map<String, Object?>>[];
+      final sub = transport.messages.listen(emitted.add);
+      addTearDown(sub.cancel);
+
+      transport.write({
+        'type': 'user',
+        'uuid': 'u1',
+        'message': {'role': 'user', 'content': 'run checks'},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(process1Starts, 1);
+      expect(process1.activeInstances, 1);
+
+      // Simulate KernelPluginManager.reload() dropping process1 and stopping it.
+      activeProcess = process2;
+      await process1.stop(reason: 'Plugin "agy-stop" was reloaded.');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      expect(process1.activeInstances, 0);
+      final errorResult = emitted.firstWhere(
+        (m) => m['type'] == 'result' && m['is_error'] == true,
+      );
+      expect(errorResult['subtype'], 'error_during_execution');
+      expect(errorResult['result'], contains('reloaded'));
+      expect(
+        emitted.any(
+          (m) =>
+              m['type'] == 'system' &&
+              m['subtype'] == 'session_state_changed' &&
+              m['state'] == 'idle',
+        ),
+        isTrue,
+      );
+
+      // Passive follow-up control requests (like ClaudeCodeKernel._refreshContext)
+      // must not respawn process1 or eagerly spawn process2.
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'ctx-1',
+        'request': {'subtype': 'get_context_usage'},
+      });
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'int-1',
+        'request': {'subtype': 'interrupt'},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(process1Starts, 1);
+      expect(process2Starts, 0);
+
+      // Next user turn binds cleanly to process2 instead of reviving process1.
+      transport.write({
+        'type': 'user',
+        'uuid': 'u2',
+        'message': {'role': 'user', 'content': 'retry'},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(process1Starts, 1);
+      expect(process2Starts, 1);
+      expect(
+        emitted.any((m) => m['type'] == 'result' && m['result'] == 'recovered'),
+        isTrue,
+      );
+    });
+
+    test('PluginProcess.stop() before session_state_changed:running still ends claude-stream turn', () async {
+      final process = PluginProcess(
+        pluginId: 'agy-early-stop',
+        pluginDir: temp.path,
+        entryPath: 'src/index.ts',
+        pluginDataDir: p.join(temp.path, 'data'),
+        logsDir: p.join(temp.path, 'logs'),
+        channelFactory: (_) async => _MockChannel(
+          onFrame: (ch, msg) {
+            final id = msg['id'];
+            if (id == null) return;
+            switch (msg['method']) {
+              case 'initialize':
+                ch.sendResult(id, {'protocolVersion': 2});
+              case 'session/create':
+                ch.sendResult(id, {'sessionId': 's-early'});
+              case 'session/rawMessage':
+                // Succeeds without emitting session_state_changed: running yet.
+                ch.sendResult(id, {'ok': true});
+              case 'session/dispose':
+              case 'shutdown':
+                ch.sendResult(id, {'ok': true});
+            }
+          },
+        ),
+      );
+      addTearDown(process.stop);
+
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: temp.path, persist: false),
+        pluginId: 'agy-early-stop',
+        label: 'AgyEarly',
+        protocolMode: 'claude-stream',
+        store: SessionStore(sessionId: 's-early', cwd: temp.path),
+        brief: const ForeignBrief(),
+        createKernel: (ctx) => PluginKernel(
+          descriptor: KernelDescriptor(
+            id: 'agy-early-stop',
+            label: 'AgyEarly',
+            icon: Icons.hub_outlined,
+            description: 'AgyEarly',
+            create: (_) => throw UnimplementedError(),
+          ),
+          context: ctx,
+          process: process,
+          instanceId: 'inst-early',
+        ),
+      );
+      addTearDown(transport.close);
+
+      final emitted = <Map<String, Object?>>[];
+      final sub = transport.messages.listen(emitted.add);
+      addTearDown(sub.cancel);
+
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-early',
+        'message': {'role': 'user', 'content': 'hello'},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      await process.stop(reason: 'Plugin "agy-early-stop" was disabled.');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      expect(
+        emitted.any(
+          (m) =>
+              m['type'] == 'result' &&
+              m['is_error'] == true &&
+              '${m['result']}'.contains('disabled'),
+        ),
+        isTrue,
+      );
+      expect(
+        emitted.any(
+          (m) =>
+              m['type'] == 'system' &&
+              m['subtype'] == 'session_state_changed' &&
+              m['state'] == 'idle',
+        ),
+        isTrue,
+      );
+    });
+
     test('host/mcpCall routes by instanceId, rejects ambiguous omission, and closes remote channel if stopped mid-start', () async {
       late _MockChannel channel;
       final process = PluginProcess(
@@ -2432,9 +2718,15 @@ export default defineKernel({
       },
       host: 'host-b',
     );
-    expect(manager.cachedModelsOf('scoped-plugin', host: 'host-b').single.id, 'm-b');
     expect(
-      manager.cachedEffortsOf('scoped-plugin', host: 'host-b')['m-b']?.single.id,
+      manager.cachedModelsOf('scoped-plugin', host: 'host-b').single.id,
+      'm-b',
+    );
+    expect(
+      manager
+          .cachedEffortsOf('scoped-plugin', host: 'host-b')['m-b']
+          ?.single
+          .id,
       'xhigh',
     );
     expect(manager.cachedModelsOf('scoped-plugin').single.id, 'm-local');

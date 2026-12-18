@@ -557,7 +557,10 @@ class IoKernelPluginManager extends KernelPluginManager {
                 '"$newId".',
               );
             }
-            await _stopAndDropProcess(current.id);
+            await _stopAndDropProcess(
+              current.id,
+              reason: 'Plugin "${current.id}" was updated.',
+            );
           },
           enabled: current.enabled,
         );
@@ -927,7 +930,8 @@ class IoKernelPluginManager extends KernelPluginManager {
     final result = await _installer.install(
       source,
       onProgress: onProgress,
-      beforeReplace: _stopAndDropProcess,
+      beforeReplace: (id) =>
+          _stopAndDropProcess(id, reason: 'Plugin "$id" was updated.'),
     );
     _upsertRecord(result.record);
     _clearModelState(result.record.id);
@@ -952,7 +956,7 @@ class IoKernelPluginManager extends KernelPluginManager {
           'Refusing to update "$id": package manifest changed id to "$newId".',
         );
       }
-      await _stopAndDropProcess(id);
+      await _stopAndDropProcess(id, reason: 'Plugin "$id" was updated.');
     }
 
     final parsedSource = PluginSource.parse(existing.source);
@@ -1055,7 +1059,10 @@ class IoKernelPluginManager extends KernelPluginManager {
     final existing = _find(id);
     if (existing == null) return;
     final canonicalId = existing.id;
-    await _stopAndDropProcess(canonicalId);
+    await _stopAndDropProcess(
+      canonicalId,
+      reason: 'Plugin "$canonicalId" was uninstalled.',
+    );
     _liveCapabilities.remove(canonicalId);
     final removedCache = _clearModelState(canonicalId, includeCache: true);
     final removedQuota = _quotas.remove(canonicalId) != null;
@@ -1099,7 +1106,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     final current = _installed[index];
     if (current.enabled == enabled) return;
     if (!enabled) {
-      await _stopAndDropProcess(id);
+      await _stopAndDropProcess(id, reason: 'Plugin "$id" was disabled.');
     }
     _installed[index] = current.copyWith(enabled: enabled);
     _enabledPluginsCache = null;
@@ -1112,7 +1119,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     final index = _installed.indexWhere((record) => record.id == id);
     if (index < 0) return;
     final current = _installed[index];
-    await _stopAndDropProcess(id);
+    await _stopAndDropProcess(id, reason: 'Plugin "$id" was reloaded.');
     _liveCapabilities.remove(id);
     _clearModelState(id);
     final dir = _installer.installDirFor(current);
@@ -2177,7 +2184,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     _notify();
   }
 
-  Future<void> _stopAndDropProcess(String id) async {
+  Future<void> _stopAndDropProcess(String id, {String? reason}) async {
     final toStop = <PluginProcess>[];
     if (_processes.remove(id) case final local?) {
       toStop.add(local);
@@ -2192,7 +2199,7 @@ class IoKernelPluginManager extends KernelPluginManager {
       }
     }
     if (toStop.isNotEmpty) {
-      await Future.wait([for (final proc in toStop) proc.stop()]);
+      await Future.wait([for (final proc in toStop) proc.stop(reason: reason)]);
     }
   }
 

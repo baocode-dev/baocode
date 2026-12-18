@@ -170,7 +170,8 @@ final class RemoteWorkspaceHostCallbacks {
     Map<String, Object?> input, {
     String? callId,
     bool alwaysAllow,
-  }) askPermission;
+  })
+  askPermission;
 
   /// Fires the host `PreToolUse` edit hook for [remotePath].
   final Future<void> Function(String remotePath) beforeEdit;
@@ -281,7 +282,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
        _remoteWorkspace = remoteWorkspace,
        _injectedBrief = brief,
        _briefLoader = briefLoader ?? remoteWorkspace?.briefLoader,
-       _mcpServersLoader = mcpServersLoader ?? remoteWorkspace?.mcpServersLoader,
+       _mcpServersLoader =
+           mcpServersLoader ?? remoteWorkspace?.mcpServersLoader,
        _onFlagSettingsChanged =
            onFlagSettingsChanged ?? remoteWorkspace?.onFlagSettingsChanged,
        _flagSettings = Map<String, Object?>.of(launch.settings),
@@ -1092,6 +1094,9 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       'subtype': 'session_state_changed',
       'state': 'idle',
     });
+    if (_plugin?.health.status == KernelHealthStatus.failed) {
+      _disposePlugin();
+    }
     _next();
   }
 
@@ -1253,7 +1258,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     return plugin;
   }
 
-  void _disposePlugin() {
+  void _disposePlugin({bool deferDispose = false}) {
     unawaited(_pluginSub?.cancel());
     _pluginSub = null;
     final plugin = _plugin;
@@ -1265,7 +1270,13 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     _lastSentBriefJson = null;
     if (_remoteSessionId == null) _syncedUuid = null;
     if (plugin is WatchesEdits) (plugin as WatchesEdits).editWatch = null;
-    plugin?.dispose();
+    if (plugin != null) {
+      if (deferDispose) {
+        scheduleMicrotask(plugin.dispose);
+      } else {
+        plugin.dispose();
+      }
+    }
   }
 
   Future<void> _notifyEditHook(String eventName, String filePath) async {
@@ -1310,30 +1321,34 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       }
     }
     _syncPermissionMode();
-    if (_turn case final turn?
-        when plugin.health.status == KernelHealthStatus.failed) {
+    if (plugin.health.status == KernelHealthStatus.failed) {
       final msg = plugin.health.message;
-      if (msg != null && msg.isNotEmpty) {
-        turn.error ??= _sanitizeErrorText(msg);
+      if (_turn case final turn?) {
+        if (msg != null && msg.isNotEmpty) {
+          turn.error ??= _sanitizeErrorText(msg);
+        }
+      } else {
+        if (_isClaudeStream && _streamRunning) {
+          _streamRunning = false;
+          _cancelRemoteWorkspace();
+          _pruneRemoteCalls(clearStreamTools: true);
+          unawaited(_flushRemoteStore());
+          _emit({
+            'type': 'result',
+            'subtype': 'error_during_execution',
+            'is_error': true,
+            'result': (msg != null && msg.isNotEmpty)
+                ? _sanitizeErrorText(msg)
+                : 'Plugin stopped unexpectedly.',
+          });
+          _emit({
+            'type': 'system',
+            'subtype': 'session_state_changed',
+            'state': 'idle',
+          });
+        }
+        _disposePlugin(deferDispose: true);
       }
-    } else if (_isClaudeStream &&
-        _streamRunning &&
-        plugin.health.status == KernelHealthStatus.failed) {
-      _streamRunning = false;
-      final msg = plugin.health.message;
-      _emit({
-        'type': 'result',
-        'subtype': 'error_during_execution',
-        'is_error': true,
-        'result': (msg != null && msg.isNotEmpty)
-            ? _sanitizeErrorText(msg)
-            : 'Plugin stopped unexpectedly.',
-      });
-      _emit({
-        'type': 'system',
-        'subtype': 'session_state_changed',
-        'state': 'idle',
-      });
     }
   }
 
@@ -1531,7 +1546,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       case UsageReported(:final usage):
         final nextWindow = usage.window > 0 ? usage.window : _contextWindow;
         final nextUsed = usage.used;
-        final changed = nextWindow != _contextWindow || nextUsed != _contextUsed;
+        final changed =
+            nextWindow != _contextWindow || nextUsed != _contextUsed;
         _contextWindow = nextWindow;
         _contextUsed = nextUsed;
         if (_contextWindow > 0 && changed) {
@@ -1946,10 +1962,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     final call = _calls.putIfAbsent(itemId, () {
       _RemoteCallEntry? entry;
       if (trackRemote) {
-        entry = _claimRemoteBashByCommand(
-          item.command,
-          allowSynthesized: true,
-        );
+        entry = _claimRemoteBashByCommand(item.command, allowSynthesized: true);
         if (entry != null) {
           entry.observedByPlugin = true;
           entry.synthTimer?.cancel();
@@ -2024,7 +2037,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           call,
           output: item.output,
           isError: isError,
-          structured: {'stdout': item.output, 'stderr': '', 'interrupted': false},
+          structured: {
+            'stdout': item.output,
+            'stderr': '',
+            'interrupted': false,
+          },
         );
       }
     }
@@ -2171,7 +2188,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         }
         blocks.add(normalized);
       }
-    } else if (text.isNotEmpty && (images.isNotEmpty || imageFiles.isNotEmpty)) {
+    } else if (text.isNotEmpty &&
+        (images.isNotEmpty || imageFiles.isNotEmpty)) {
       blocks.add({'type': 'text', 'text': text});
     }
     if (!hasImageBlock && images.isNotEmpty) {
@@ -2621,43 +2639,44 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       return Future.value(null);
     }
     if (_mcpBridge case final existing?) return Future.value(existing);
-    return _openingMcpBridge ??= () async {
-      final base = _environment ?? await ClaudeEnvironment.of();
-      if (_closed) return null;
-      final merged = {...base, ...ClaudeEnvironment.stateDirectory(base)};
-      final strict = launch.tools != null && !launch.userServers;
-      final extraServers = strict
-          ? const <String, Map<String, Object?>>{}
-          : enabledPluginMcpServers();
-      final bridge = McpBridge.discover(
-        environment: merged,
-        cwd: launch.cwd,
-        flagSettings: Map<String, Object?>.of(_flagSettings),
-        strictMcpConfig: strict,
-        extraServers: extraServers,
-        additionalRoots: launch.directories,
-        disabledServers: Set<String>.of(_disabledServers),
-        disabledTools: {
-          for (final entry in _disabledTools.entries)
-            entry.key: Set<String>.of(entry.value),
-        },
-        deniedRules: Set<String>.of(_deniedRules),
-      );
-      if (_closed) {
-        await bridge.close().catchError((Object _) {});
-        return null;
-      }
-      // Re-apply in case `apply_flag_settings` arrived while reading env.
-      bridge.updateDisabled(
-        disabledServers: _disabledServers,
-        disabledTools: _disabledTools,
-        deniedRules: _deniedRules,
-      );
-      _mcpBridge = bridge;
-      return bridge;
-    }().whenComplete(() {
-      _openingMcpBridge = null;
-    });
+    return _openingMcpBridge ??=
+        () async {
+          final base = _environment ?? await ClaudeEnvironment.of();
+          if (_closed) return null;
+          final merged = {...base, ...ClaudeEnvironment.stateDirectory(base)};
+          final strict = launch.tools != null && !launch.userServers;
+          final extraServers = strict
+              ? const <String, Map<String, Object?>>{}
+              : enabledPluginMcpServers();
+          final bridge = McpBridge.discover(
+            environment: merged,
+            cwd: launch.cwd,
+            flagSettings: Map<String, Object?>.of(_flagSettings),
+            strictMcpConfig: strict,
+            extraServers: extraServers,
+            additionalRoots: launch.directories,
+            disabledServers: Set<String>.of(_disabledServers),
+            disabledTools: {
+              for (final entry in _disabledTools.entries)
+                entry.key: Set<String>.of(entry.value),
+            },
+            deniedRules: Set<String>.of(_deniedRules),
+          );
+          if (_closed) {
+            await bridge.close().catchError((Object _) {});
+            return null;
+          }
+          // Re-apply in case `apply_flag_settings` arrived while reading env.
+          bridge.updateDisabled(
+            disabledServers: _disabledServers,
+            disabledTools: _disabledTools,
+            deniedRules: _deniedRules,
+          );
+          _mcpBridge = bridge;
+          return bridge;
+        }().whenComplete(() {
+          _openingMcpBridge = null;
+        });
   }
 
   static Map<String, Set<String>> _mergeToolSets(
@@ -2809,10 +2828,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       if (hasRemoteMcp && seen.add(remoteName)) {
         final endpoint = _mcpEndpoints.putIfAbsent(
           remoteName,
-          () => server.serve(
-            Uri.encodeComponent(remoteName),
-            remoteHandler,
-          ),
+          () => server.serve(Uri.encodeComponent(remoteName), remoteHandler),
         );
         out.add(_encodeMcpEndpoint(remoteName, endpoint));
       }
@@ -3233,6 +3249,24 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     String subtype,
     Map<String, Object?> request,
   ) async {
+    if (_plugin == null) {
+      if (subtype == 'interrupt') {
+        _respond(id);
+        return;
+      }
+      if (subtype == 'get_context_usage') {
+        if (_contextWindow > 0) {
+          _respond(id, {
+            'maxTokens': _contextWindow,
+            'totalTokens': _contextUsed,
+            'categories': const <Object?>[],
+          });
+        } else {
+          _refuse(id, 'Context usage not reported by $label');
+        }
+        return;
+      }
+    }
     try {
       final plugin = _ensurePlugin();
       if (plugin is! PluginKernel) {
@@ -3338,6 +3372,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
 
   Future<void> _sendRawMessage(Map<String, Object?> message) async {
     if (_closed) return;
+    final isUser = message['type'] == 'user';
+    if (isUser) _streamRunning = true;
     try {
       final plugin = _ensurePlugin();
       if (plugin is! PluginKernel) {
@@ -3346,7 +3382,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       await plugin.rawMessage(message);
     } on Object catch (error) {
       if (_closed) return;
-      if (message['type'] == 'user') {
+      if (isUser && _streamRunning) {
+        _streamRunning = false;
+        _cancelRemoteWorkspace();
+        _pruneRemoteCalls(clearStreamTools: true);
+        unawaited(_flushRemoteStore());
         _emit({
           'type': 'result',
           'subtype': 'error_during_execution',
@@ -3585,9 +3625,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         toolName.length > doublePrefix.length) {
       return (
         raw: toolName.substring(doublePrefix.length),
-        input: input == null
-            ? const {}
-            : Map<String, Object?>.of(input),
+        input: input == null ? const {} : Map<String, Object?>.of(input),
       );
     }
     final singlePrefix = 'mcp_${server}_';
@@ -3600,9 +3638,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       if (_claudeNameForRemoteRaw(suffix) == null) return null;
       return (
         raw: suffix,
-        input: input == null
-            ? const {}
-            : Map<String, Object?>.of(input),
+        input: input == null ? const {} : Map<String, Object?>.of(input),
       );
     }
     return null;
@@ -3861,7 +3897,9 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         final hasPatch = patch != null && patch.isNotEmpty;
         if (!hasPatch && !result.created) return null;
         final createdText =
-            result.createdContent ?? result.input['new_string'] as String? ?? '';
+            result.createdContent ??
+            result.input['new_string'] as String? ??
+            '';
         return {
           'type': result.created ? 'create' : 'update',
           if (filePath != null && filePath.isNotEmpty) 'filePath': filePath,
@@ -4103,7 +4141,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     if (!entry.synthesized) {
       if (!_isClaudeStream) _closeOpen();
       entry.synthesized = true;
-      final claudeId = entry.claudeId ?? _makeToolId('rmcp_${entry.start.callId}');
+      final claudeId =
+          entry.claudeId ?? _makeToolId('rmcp_${entry.start.callId}');
       entry.claudeId = claudeId;
       final emitInput = _inputWithResolvedPath(
         entry.start.input,

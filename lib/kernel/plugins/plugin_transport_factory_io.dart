@@ -40,8 +40,7 @@ Future<ClaudeCodeTransport> startPluginTransport(
   RemoteWorkspaceConfig? remoteWorkspace,
   Future<Map<String, Object?>?> Function()? briefLoader,
   Future<List<Map<String, Object?>>> Function()? mcpServersLoader,
-  FutureOr<void> Function(Map<String, Object?> settings)?
-  onFlagSettingsChanged,
+  FutureOr<void> Function(Map<String, Object?> settings)? onFlagSettingsChanged,
 }) async {
   if (pluginId.isEmpty) {
     throw const ClaudeUnavailable('No plugin selected.');
@@ -90,6 +89,16 @@ Future<ClaudeCodeTransport> startPluginTransport(
     onFlagSettingsChanged: onFlagSettingsChanged,
     isRemote: isRemote,
     createKernel: (context) {
+      final current = manager.installedById(canonicalId);
+      if (current == null) {
+        throw ClaudeUnavailable('Plugin "$pluginId" is not installed.');
+      }
+      if (!current.enabled) {
+        throw ClaudeUnavailable(
+          '${current.manifest.label} is disabled.',
+          detail: 'Enable it in Plugins.',
+        );
+      }
       final session = manager.createSession(
         canonicalId,
         context,

@@ -212,7 +212,7 @@ class PluginProcess {
     Map<String, String> secrets,
   ) async {}
 
-  Future<void> stop() async {}
+  Future<void> stop({String? reason}) async {}
 
   static Future<void> disposeAllPluginProcesses() async {}
 }
