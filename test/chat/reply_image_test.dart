@@ -14,6 +14,7 @@ import 'package:baocode/chat/widgets/turn_footer.dart';
 import 'package:baocode/ide/ide_color_theme_picker.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/l10n/l10n.dart';
+import 'package:baocode/platform/app_platform.dart';
 import 'package:baocode/settings/pages/appearance_page.dart';
 import 'package:baocode/settings/user_settings.dart';
 import 'package:baocode/theme/app_theme.dart';
@@ -209,50 +210,38 @@ void main() {
   });
 
   group('replyImagePixelRatio', () {
-    test(
-      'keeps 2x for ordinary replies and scales down for very tall ones',
-      () {
-        expect(replyImagePixelRatio(const Size(776, 1200)), 2.0);
-        expect(replyImagePixelRatio(const Size(776, 4000)), 2.0);
+    test('keeps 2x past a single texture and limits the final bitmap', () {
+      expect(replyImagePixelRatio(const Size(776, 1200)), 2.0);
+      expect(replyImagePixelRatio(const Size(776, 6000)), 2.0);
+      expect(replyImagePixelRatio(const Size(776, 10000)), 2.0);
 
-        final tall = replyImagePixelRatio(const Size(776, 6000))!;
-        expect(tall, lessThan(2.0));
-        expect(6000 * tall, lessThanOrEqualTo(8192.0 + 1e-6));
-
-        final huge = replyImagePixelRatio(const Size(1096, 16000))!;
-        expect(16000 * huge, lessThanOrEqualTo(8192.0 + 1e-6));
-        expect(
-          1096 * 16000 * huge * huge,
-          lessThanOrEqualTo(16 * 1024 * 1024 + 1),
-        );
-        expect(huge, greaterThanOrEqualTo(0.25));
-      },
-    );
-
-    test('fails instead of clamping below the legibility floor past a bound', () {
-      // 32768 * 0.25 == 8192, the largest height that still fits at the floor.
-      final edge = replyImagePixelRatio(const Size(776, 32768))!;
-      expect(edge, 0.25);
-      expect(32768 * edge, lessThanOrEqualTo(8192.0 + 1e-6));
-
-      // One logical pixel more would need a ratio below 0.25, so the old
-      // clamp(0.25, ...) produced 8192+ pixels; it must fail now.
-      expect(replyImagePixelRatio(const Size(776, 32769)), isNull);
-      expect(replyImagePixelRatio(const Size(776, 40000)), isNull);
-
-      // At 0.25, 20000^2 logical pixels exceed the area but fit each side.
-      expect(replyImagePixelRatio(const Size(20000, 20000)), isNull);
+      final ratio = replyImagePixelRatio(const Size(1096, 16000))!;
+      expect(ratio, greaterThan(1.35));
+      expect(
+        (1096 * ratio).ceil() * (16000 * ratio).ceil(),
+        lessThanOrEqualTo(32 * 1024 * 1024),
+      );
     });
 
-    test('explicit target below the floor still respects the safe bounds', () {
-      expect(replyImagePixelRatio(const Size(776, 1200), target: 0.1), 0.1);
+    testWidgets('rounded Windows bitmap fits the 64 MiB clipboard limit', (
+      tester,
+    ) async {
+      const size = Size(776.5, 10000.5);
+      final ratio = replyImagePixelRatio(size)!;
+      expect(ratio, greaterThan(1.4));
+      expect(
+        (size.width * ratio).ceil() * (size.height * ratio).ceil() * 4,
+        lessThanOrEqualTo(64 * 1024 * 1024),
+      );
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
-      final tall = replyImagePixelRatio(const Size(776, 32768), target: 0.1)!;
-      expect(tall, 0.1);
-
-      // With target 0.1 the side bound only bites past 81920 logical px.
-      final tiny = replyImagePixelRatio(const Size(776, 90000), target: 0.1);
-      expect(tiny, isNull);
+    test('preserves the reply length limit and explicit lower targets', () {
+      final edge = replyImagePixelRatio(const Size(776, 32768))!;
+      expect(edge, 1.0);
+      expect(replyImagePixelRatio(const Size(776, 32769)), isNull);
+      expect(replyImagePixelRatio(const Size(20000, 20000)), isNull);
+      expect(replyImagePixelRatio(const Size(776, 32768), target: 0.1), 0.1);
+      expect(replyImagePixelRatio(const Size(776, 90000), target: 0.1), isNull);
     });
   });
 
@@ -320,6 +309,83 @@ Here is a **rendered** reply with `inlineCode`, a list, and a table:
       expect(result.withBrand.height, greaterThan(result.withoutBrand.height));
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets(
+      'copies every line of a tall reply at 2x or the Windows bitmap limit',
+      (tester) async {
+        const body = SizedBox.shrink(key: ValueKey('reply'));
+        await _pump(tester, body);
+        final context = tester.element(find.byWidget(body));
+        const lines = 180;
+        final markdown = '${'M\n\n' * (lines - 1)}MMMMMMMM';
+        late ImageAttachment copied;
+        debugWriteReplyImage = (image) async {
+          copied = image;
+          return true;
+        };
+
+        await tester.runAsync(() async {
+          final ok = await copyMarkdownReplyAsImage(
+            context,
+            markdown,
+            contentWidth: 900,
+            branding: false,
+          );
+          expect(ok, isTrue);
+          final codec = await ui.instantiateImageCodec(copied.bytes);
+          final image = (await codec.getNextFrame()).image;
+          try {
+            expect(image.height, greaterThan(8192));
+            if (AppPlatform.isWindows) {
+              expect(
+                image.width * image.height,
+                inInclusiveRange(16000000, 16 * 1024 * 1024),
+              );
+            } else {
+              expect(image.width, (900 + 56) * 2);
+            }
+            final pixels = (await image.toByteData())!;
+            // Count bands of ink, not individual strokes. Only the final
+            // paragraph extends beyond the first glyph.
+            final background = pixels.getUint32(0);
+            bool ink(int y, int from, int to) {
+              for (var x = from; x < to; x++) {
+                if (pixels.getUint32((y * image.width + x) * 4) != background) {
+                  return true;
+                }
+              }
+              return false;
+            }
+
+            var count = 0;
+            var lastWideLine = 0;
+            var inLine = false;
+            // At fractional scale only the outermost row may be partially filled.
+            for (var y = 0; y < image.height - 1; y++) {
+              expect(
+                pixels.getUint32(y * image.width * 4),
+                background,
+                reason: 'row $y',
+              );
+              final hasInk = ink(y, 56, 96);
+              if (hasInk && !inLine) count++;
+              if (ink(y, 96, 180)) lastWideLine = count;
+              inLine = hasInk;
+            }
+            expect(count, lines);
+            expect(lastWideLine, lines);
+          } finally {
+            image.dispose();
+            codec.dispose();
+          }
+        });
+        expect(tester.takeException(), isNull);
+      },
+      variant: const TargetPlatformVariant({
+        TargetPlatform.macOS,
+        TargetPlatform.windows,
+      }),
+    );
 
     testWidgets(
       'waits for async syntax highlighting and wraps long code lines',
