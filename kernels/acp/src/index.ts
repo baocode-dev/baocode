@@ -15,6 +15,7 @@ export {
 export type {
   AcpClientOptions,
   AcpKernelOptions,
+  AcpLaunchPurpose,
   AcpLaunchSpec,
   AcpPermissionOption,
   AcpPermissionOptionKind,

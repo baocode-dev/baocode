@@ -1935,4 +1935,36 @@ for await (const chunk of Bun.stdin.stream()) {
     expect(s3.calls[0].mcpServers).toHaveLength(1);
     expect(s3.calls[1].mcpServers).toHaveLength(1);
   });
+
+  test("passes launch purpose to resolveLaunch for health, catalog, and session", async () => {
+    const dir = makeTempDir("baocode-acp-purpose-");
+    const script = writeFakeAcpAgent(dir);
+    const purposes: Array<string | undefined> = [];
+    const kernel = createAcpKernel({
+      id: "fake",
+      binary: "fake-acp",
+      capabilities: ["catalog"],
+      resolveLaunch: (_ctx, cwd, _settings, purpose) => {
+        purposes.push(purpose);
+        return { command: process.execPath, args: ["run", script], cwd };
+      },
+    });
+    const { ctx: host } = makeHostCtx();
+    await kernel.checkHealth!(host);
+    await kernel.catalog!.projects(host);
+    await kernel.catalog!.sessionsIn!(dir, host);
+    const emit = createSessionEmitter(() => {}, () => {});
+    const session = await kernel.createSession({
+      instanceId: "purpose-1",
+      cwd: dir,
+      settings: {},
+      host,
+      emit,
+      async beforeEdit() {},
+      async afterEdit() {},
+    });
+    await session.prepare!(emit);
+    await session.dispose!();
+    expect(purposes).toEqual(["health", "catalog", "catalog", "session"]);
+  });
 });

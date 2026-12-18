@@ -1290,9 +1290,9 @@ function createAcpKernel(opts) {
   const binaryConfigKey = opts.binaryConfigKey ?? "binaryPath";
   const argsConfigKey = opts.argsConfigKey ?? "extraArgs";
   const mcpUnsupportedClients = new WeakSet;
-  async function resolveLaunch(host, cwd, settings) {
+  async function resolveLaunch(host, cwd, settings, purpose) {
     if (opts.resolveLaunch) {
-      return await opts.resolveLaunch(host, cwd, settings);
+      return await opts.resolveLaunch(host, cwd, settings, purpose);
     }
     const env = buildMergedEnv(host, opts);
     const configuredPath = asString(host.config[binaryConfigKey]);
@@ -1319,7 +1319,7 @@ function createAcpKernel(opts) {
     if (opts.resolveLaunch) {
       let spec;
       try {
-        spec = await opts.resolveLaunch(host, process.cwd(), {});
+        spec = await opts.resolveLaunch(host, process.cwd(), {}, "health");
       } catch (err) {
         return {
           status: "failed",
@@ -1383,7 +1383,7 @@ function createAcpKernel(opts) {
   async function queryAcpSessions(host, cwd) {
     let spec;
     try {
-      spec = await resolveLaunch(host, cwd ?? process.cwd(), {});
+      spec = await resolveLaunch(host, cwd ?? process.cwd(), {}, "catalog");
     } catch {
       return [];
     }
@@ -2137,7 +2137,7 @@ function createAcpKernel(opts) {
       };
       startPromise = (async () => {
         emit.health({ status: "starting" });
-        const spec = await resolveLaunch(host, workspaceRoot, desiredSettings);
+        const spec = await resolveLaunch(host, workspaceRoot, desiredSettings, "session");
         assertActive();
         currentEnv = buildMergedEnv(host, opts, spec.env);
         intentionalClose = false;

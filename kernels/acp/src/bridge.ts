@@ -65,6 +65,7 @@ import {
 } from "./client.ts";
 import type {
   AcpKernelOptions,
+  AcpLaunchPurpose,
   AcpLaunchSpec,
   AcpPermissionOption,
 } from "./types.ts";
@@ -1234,9 +1235,10 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
     host: KernelHostContext,
     cwd: string,
     settings: Record<string, string>,
+    purpose: AcpLaunchPurpose,
   ): Promise<AcpLaunchSpec> {
     if (opts.resolveLaunch) {
-      return await opts.resolveLaunch(host, cwd, settings);
+      return await opts.resolveLaunch(host, cwd, settings, purpose);
     }
     const env = buildMergedEnv(host, opts);
     const configuredPath = asString(host.config[binaryConfigKey]);
@@ -1271,7 +1273,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
     if (opts.resolveLaunch) {
       let spec: AcpLaunchSpec;
       try {
-        spec = await opts.resolveLaunch(host, process.cwd(), {});
+        spec = await opts.resolveLaunch(host, process.cwd(), {}, "health");
       } catch (err) {
         return {
           status: "failed",
@@ -1348,7 +1350,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
   ): Promise<SessionRecord[]> {
     let spec: AcpLaunchSpec;
     try {
-      spec = await resolveLaunch(host, cwd ?? process.cwd(), {});
+      spec = await resolveLaunch(host, cwd ?? process.cwd(), {}, "catalog");
     } catch {
       return [];
     }
@@ -2332,7 +2334,12 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
 
       startPromise = (async () => {
         emit.health({ status: "starting" });
-        const spec = await resolveLaunch(host, workspaceRoot, desiredSettings);
+        const spec = await resolveLaunch(
+          host,
+          workspaceRoot,
+          desiredSettings,
+          "session",
+        );
         assertActive();
         currentEnv = buildMergedEnv(host, opts, spec.env);
         intentionalClose = false;

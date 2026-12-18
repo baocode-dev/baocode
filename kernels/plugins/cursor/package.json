@@ -90,6 +90,20 @@
         },
         "secret": true
       },
+      "trustWorkspace": {
+        "type": "boolean",
+        "title": {
+          "en": "Trust workspace automatically",
+          "zh": "自动信任工作区",
+          "vi": "Tự động tin cậy không gian làm việc"
+        },
+        "description": {
+          "en": "Pass `--trust` when opening a Cursor Agent ACP session so untrusted folders do not fail non-interactively. Cursor CLI saves that trust choice under `~/.cursor/projects/`. Does not enable `--yolo` or `-f`.",
+          "zh": "打开 Cursor Agent ACP 会话时传入 `--trust`，避免未信任目录在非交互模式下直接报错。Cursor CLI 会将该信任状态保存到 `~/.cursor/projects/`，不会启用 `--yolo` 或 `-f`。",
+          "vi": "Truyền `--trust` khi mở phiên Cursor Agent ACP để thư mục chưa được tin cậy không bị lỗi ở chế độ không tương tác. Cursor CLI lưu lựa chọn tin cậy này trong `~/.cursor/projects/` và không bật `--yolo` hoặc `-f`."
+        },
+        "default": true
+      },
       "extraArgs": {
         "type": "string",
         "title": {

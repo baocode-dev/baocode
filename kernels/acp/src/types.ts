@@ -8,6 +8,8 @@ import type {
   ProjectRecord,
 } from "@baocode/kernel-sdk";
 
+export type AcpLaunchPurpose = "session" | "catalog" | "health";
+
 export interface AcpLaunchSpec {
   command: string;
   args: string[];
@@ -30,6 +32,7 @@ export interface AcpKernelOptions {
     ctx: KernelHostContext,
     cwd: string,
     settings: Record<string, string>,
+    purpose?: AcpLaunchPurpose,
   ) => Promise<AcpLaunchSpec> | AcpLaunchSpec;
   defaultModes?: KernelOption[];
   defaultModels?: KernelOption[];

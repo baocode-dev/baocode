@@ -79,6 +79,8 @@ describe("@baocode/kernel-cursor", () => {
     expect(pkg.baocode.cli.binary).toBe("agent");
     expect(pkg.baocode.cli.alternates).toEqual(["cursor-agent"]);
     expect(pkg.baocode.configSchema.apiKey.secret).toBe(true);
+    expect(pkg.baocode.configSchema.trustWorkspace.type).toBe("boolean");
+    expect(pkg.baocode.configSchema.trustWorkspace.default).toBe(true);
     expect(existsSync(resolve(PKG_DIR, pkg.baocode.entry))).toBe(true);
     expect(existsSync(resolve(PKG_DIR, pkg.baocode.icon.svg))).toBe(true);
   });
@@ -100,7 +102,10 @@ describe("@baocode/kernel-cursor", () => {
     expect(readyAlt.status).toBe("ready");
   });
 
-  test("passes acp subcommand and CURSOR_API_KEY via env", async () => {
+  async function captureSessionLaunch(
+    config: Record<string, unknown>,
+    secrets: Record<string, string> = {},
+  ): Promise<{ argv: string[]; key?: string }> {
     const dir = makeTempDir();
     const logFile = join(dir, "log.jsonl");
     const fake = writeFakeCursor(dir, "agent", logFile);
@@ -110,8 +115,8 @@ describe("@baocode/kernel-cursor", () => {
       cwd: dir,
       settings: {},
       host: makeHost({
-        config: { binaryPath: fake },
-        secrets: { apiKey: "cur_secret" },
+        config: { binaryPath: fake, ...config },
+        secrets,
       }),
       emit,
       async beforeEdit() {},
@@ -119,9 +124,45 @@ describe("@baocode/kernel-cursor", () => {
     });
     await session.prepare!(emit).catch(() => {});
     await session.dispose!();
+    return JSON.parse(readFileSync(logFile, "utf8").trim());
+  }
 
-    const logged = JSON.parse(readFileSync(logFile, "utf8").trim());
-    expect(logged.argv).toEqual(["acp"]);
+  test("passes --trust before acp by default and forwards CURSOR_API_KEY", async () => {
+    const logged = await captureSessionLaunch({}, { apiKey: "cur_secret" });
+    expect(logged.argv).toEqual(["--trust", "acp"]);
     expect(logged.key).toBe("cur_secret");
+  });
+
+  test("appends extraArgs after acp while keeping --trust before acp", async () => {
+    const logged = await captureSessionLaunch({ extraArgs: "--sandbox disabled" });
+    expect(logged.argv).toEqual(["--trust", "acp", "--sandbox", "disabled"]);
+  });
+
+  test("omits --trust when trustWorkspace is false", async () => {
+    const logged = await captureSessionLaunch({ trustWorkspace: false });
+    expect(logged.argv).toEqual(["acp"]);
+  });
+
+  test("does not duplicate --trust when extraArgs already sets a trust or force flag", async () => {
+    for (const flag of ["--trust", "--yolo", "-f", "--force"]) {
+      const logged = await captureSessionLaunch({ extraArgs: flag });
+      expect(logged.argv).toEqual(["acp", flag]);
+    }
+  });
+
+  test("omits --trust when listing catalog sessions", async () => {
+    const dir = makeTempDir();
+    const logFile = join(dir, "log.jsonl");
+    const fake = writeFakeCursor(dir, "agent", logFile);
+    const host = makeHost({ config: { binaryPath: fake } });
+
+    await plugin.catalog!.projects(host);
+    await plugin.catalog!.sessionsIn!(dir, host);
+
+    const lines = readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { argv: string[] });
+    expect(lines.map((entry) => entry.argv)).toEqual([["acp"], ["acp"]]);
   });
 });
