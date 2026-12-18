@@ -2414,7 +2414,9 @@ class _StashRow extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: SettingsText.description.copyWith(
-              color: SettingsColors.textTertiary.withValues(alpha: 0.85),
+              color: SettingsColors.textTertiary.withValues(
+                alpha: SettingsColors.textTertiary.a * 0.85,
+              ),
               fontSize: 12,
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
@@ -2429,7 +2431,7 @@ class _StashRow extends StatelessWidget {
         final bg = selected
             ? AppColors.accent.withValues(alpha: themeColors.dark ? 0.14 : 0.10)
             : hovered
-            ? SettingsColors.hover.withValues(alpha: 0.7)
+            ? SettingsColors.hover
             : Colors.transparent;
         return GestureDetector(
           behavior: HitTestBehavior.opaque,

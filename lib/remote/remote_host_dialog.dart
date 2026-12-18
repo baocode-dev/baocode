@@ -1892,7 +1892,9 @@ class _StatusDot extends StatelessWidget {
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           border: Border.all(
-            color: SettingsColors.textTertiary.withValues(alpha: 0.7),
+            color: SettingsColors.textTertiary.withValues(
+              alpha: SettingsColors.textTertiary.a * 0.7,
+            ),
             width: 1.2,
           ),
         ),
@@ -1905,7 +1907,9 @@ class _StatusDot extends StatelessWidget {
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           border: Border.all(
-            color: SettingsColors.textTertiary.withValues(alpha: 0.7),
+            color: SettingsColors.textTertiary.withValues(
+              alpha: SettingsColors.textTertiary.a * 0.7,
+            ),
             width: 1.2,
           ),
         ),
@@ -1932,7 +1936,9 @@ class _StatusDot extends StatelessWidget {
           shape: BoxShape.circle,
           color: live.error != null
               ? themeColors['errorForeground']
-              : SettingsColors.textTertiary.withValues(alpha: 0.6),
+              : SettingsColors.textTertiary.withValues(
+                  alpha: SettingsColors.textTertiary.a * 0.6,
+                ),
         ),
       ),
     };

@@ -4,7 +4,8 @@ import 'package:baocode/chat/chat_width.dart';
 import 'package:baocode/customize/agent_plugins_pane.dart'
     show PluginDetailFrame;
 import 'package:baocode/customize/plugins_view.dart' show CompactSearchField;
-import 'package:baocode/settings/pages/settings_widgets.dart' show SettingsCard;
+import 'package:baocode/settings/pages/settings_widgets.dart'
+    show SettingsCard, SettingsColors;
 import 'package:baocode/workspace/workspace_page_header.dart'
     show WorkspaceSearchHeader;
 import 'package:baocode/forge/forge_accounts.dart';
@@ -585,6 +586,13 @@ void main() {
     await mouse.addPointer(location: Offset.zero);
     await mouse.moveTo(tester.getCenter(row));
     await tester.pump();
+    final rowContainer = tester.widget<AnimatedContainer>(
+      find.ancestor(of: row, matching: find.byType(AnimatedContainer)).first,
+    );
+    expect(
+      (rowContainer.decoration! as BoxDecoration).color,
+      SettingsColors.hover,
+    );
     Finder action(String tooltip) => find.byWidgetPredicate(
       (widget) => widget is IdeHover && widget.message == tooltip,
     );

@@ -512,7 +512,7 @@ class _Tab<T> extends StatelessWidget {
       border: Border.all(
         color: selected
             ? AppColors.accent.withValues(alpha: 0.5)
-            : AppColors.border.withValues(alpha: 0.6),
+            : AppColors.border.withValues(alpha: AppColors.border.a * 0.6),
       ),
     ),
     child: child,
