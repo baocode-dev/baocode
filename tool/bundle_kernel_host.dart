@@ -2,14 +2,18 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:baocode/kernel/plugins/plugin_registry.dart'
+    show computePluginContentRev;
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:path/path.dart' as p;
 
 /// Builds `assets/kernel_host/` from `kernels/`:
 /// - `runner.js` (`kernels/host/src/runner.ts`)
-/// - `sdk.js` (`kernels/sdk/src/index.ts`)
-/// - `acp.js` (`kernels/acp/src/index.ts`, with `@baocode/kernel-sdk` external)
-/// - `bundled.tar.gz` (deterministic gzipped tar of `kernels/plugins/*`)
+/// - `sdk.js` (`kernels/sdk/src/index.ts`, for user/third-party plugins)
+/// - `acp.js` (`kernels/acp/src/index.ts`, for user/third-party plugins)
+/// - `bundled.tar.gz` (deterministic gzipped tar of self-contained official
+///   plugins built from `kernels/plugins/*`, each inlining
+///   `@baocode/kernel-sdk` and `@baocode/kernel-acp` into `index.js`)
 /// - `catalog.json` (`kernels/catalog.json`)
 /// - `VERSION` (first 16 hex chars of SHA-256 over the five outputs above)
 ///
@@ -60,7 +64,7 @@ Future<void> main(List<String> args) async {
 
   final root = rootOverride != null
       ? p.normalize(p.absolute(rootOverride))
-      : _findRepoRoot();
+      : findRepoRoot();
   final kernelsDir = p.join(root, 'kernels');
   final outDir = p.join(root, 'assets', 'kernel_host');
 
@@ -70,7 +74,7 @@ Future<void> main(List<String> args) async {
     return;
   }
 
-  final bun = _findBun(bunOverride);
+  final bun = findBun(bunOverride);
   if (bun == null) {
     stderr.writeln(
       'Could not find bun executable. Pass --bun /path/to/bun or install Bun.',
@@ -103,8 +107,13 @@ Future<void> main(List<String> args) async {
       workingDirectory: kernelsDir,
     );
 
-    final pluginsDir = p.join(kernelsDir, 'plugins');
-    final bundledBytes = _buildBundledArchive(pluginsDir);
+    final stagedPluginsDir = p.join(tempDir.path, 'plugins');
+    await buildOfficialPlugins(
+      bun,
+      kernelsDir: kernelsDir,
+      stagingDir: stagedPluginsDir,
+    );
+    final bundledBytes = buildDeterministicTarGz(Directory(stagedPluginsDir));
     File(p.join(tempDir.path, 'bundled.tar.gz')).writeAsBytesSync(bundledBytes);
 
     final catalogSrc = File(p.join(kernelsDir, 'catalog.json'));
@@ -198,24 +207,204 @@ Future<void> _bunBuild(
   }
 }
 
-/// Packs all valid plugin directories under [pluginsDir] into a deterministic
-/// gzipped POSIX ustar tar archive (sorted entries, mtime 0, mode 0644, Unix
-/// gzip OS header byte).
-Uint8List _buildBundledArchive(String pluginsDir) {
-  final root = Directory(pluginsDir);
-  final entries = <({String tarPath, File file})>[];
-  if (root.existsSync()) {
-    final pluginDirs = [
-      for (final entity in root.listSync(followLinks: false))
-        if (entity is Directory &&
-            File(p.join(entity.path, 'package.json')).existsSync())
-          entity,
-    ]..sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
+const _hostProvidedPackages = {'@baocode/kernel-sdk', '@baocode/kernel-acp'};
 
-    for (final pluginDir in pluginDirs) {
-      final pluginId = p.basename(pluginDir.path);
-      _collectFiles(pluginDir, pluginId, entries);
+/// One self-contained official plugin produced by [buildOfficialPlugins].
+class BuiltOfficialPlugin {
+  const BuiltOfficialPlugin({
+    required this.id,
+    required this.version,
+    required this.rev,
+    required this.dir,
+    this.minAppVersion,
+  });
+
+  final String id;
+  final String version;
+  final String rev;
+  final String dir;
+  final String? minAppVersion;
+}
+
+/// Compiles every official plugin under `<kernelsDir>/plugins/*` into a
+/// self-contained directory `<stagingDir>/<id>/` whose `index.js` inlines
+/// `@baocode/kernel-sdk`, `@baocode/kernel-acp`, and local TypeScript sources.
+///
+/// The original `kernels/plugins/*` TypeScript sources remain untouched so
+/// local development stays zero-compile. Any third-party npm packages declared
+/// in `dependencies` / `optionalDependencies` remain external.
+Future<List<BuiltOfficialPlugin>> buildOfficialPlugins(
+  String bun, {
+  required String kernelsDir,
+  required String stagingDir,
+}) async {
+  final pluginsRoot = Directory(p.join(kernelsDir, 'plugins'));
+  final stagingRoot = Directory(stagingDir);
+  if (stagingRoot.existsSync()) stagingRoot.deleteSync(recursive: true);
+  stagingRoot.createSync(recursive: true);
+  if (!pluginsRoot.existsSync()) return const [];
+
+  final pluginDirs = [
+    for (final entity in pluginsRoot.listSync(followLinks: false))
+      if (entity is Directory &&
+          File(p.join(entity.path, 'package.json')).existsSync())
+        entity,
+  ]..sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
+
+  final built = <BuiltOfficialPlugin>[];
+  for (final pluginDir in pluginDirs) {
+    final folderId = p.basename(pluginDir.path);
+    final pkgFile = File(p.join(pluginDir.path, 'package.json'));
+    final rawPkg = jsonDecode(pkgFile.readAsStringSync());
+    if (rawPkg is! Map) {
+      throw StateError('Invalid package.json in ${pluginDir.path}');
     }
+    final pkg = Map<String, Object?>.from(rawPkg.cast<String, Object?>());
+    final baocode = pkg['baocode'] is Map
+        ? (pkg['baocode']! as Map).cast<String, Object?>()
+        : const <String, Object?>{};
+    final id =
+        (baocode['id'] is String && (baocode['id']! as String).isNotEmpty)
+        ? (baocode['id']! as String).trim()
+        : folderId;
+    final version =
+        (pkg['version'] is String && (pkg['version']! as String).isNotEmpty)
+        ? (pkg['version']! as String).trim()
+        : '0.0.0';
+    final minAppVersion =
+        (baocode['minAppVersion'] is String &&
+            (baocode['minAppVersion']! as String).trim().isNotEmpty)
+        ? (baocode['minAppVersion']! as String).trim()
+        : null;
+    final entryRel =
+        (baocode['entry'] is String &&
+            (baocode['entry']! as String).trim().isNotEmpty)
+        ? (baocode['entry']! as String).trim()
+        : (pkg['main'] is String && (pkg['main']! as String).trim().isNotEmpty)
+        ? (pkg['main']! as String).trim()
+        : './src/index.ts';
+    final entryPath = p.normalize(p.join(pluginDir.path, entryRel));
+
+    final runtimeDeps = <String>{
+      for (final section in const ['dependencies', 'optionalDependencies'])
+        if (pkg[section] is Map)
+          for (final key in (pkg[section]! as Map).keys)
+            if (key is String && !_hostProvidedPackages.contains(key)) key,
+    }.toList()..sort();
+
+    final outPluginDir = Directory(p.join(stagingDir, folderId))
+      ..createSync(recursive: true);
+    await _bunBuild(
+      bun,
+      entry: entryPath,
+      outfile: p.join(outPluginDir.path, 'index.js'),
+      externals: runtimeDeps,
+      workingDirectory: kernelsDir,
+    );
+
+    _copyPluginAssets(pluginDir, outPluginDir);
+
+    pkg['main'] = './index.js';
+    if (pkg['baocode'] is Map) {
+      final baocodeMap = Map<String, Object?>.from(
+        (pkg['baocode']! as Map).cast<String, Object?>(),
+      );
+      if (baocodeMap.containsKey('entry')) {
+        baocodeMap['entry'] = './index.js';
+      }
+      pkg['baocode'] = baocodeMap;
+    }
+    final rawExports = pkg['exports'];
+    if (rawExports is String) {
+      pkg['exports'] = './index.js';
+    } else if (rawExports is Map) {
+      final exportsMap = Map<String, Object?>.from(
+        rawExports.cast<String, Object?>(),
+      );
+      if (exportsMap.containsKey('.')) {
+        exportsMap['.'] = './index.js';
+      }
+      pkg['exports'] = exportsMap;
+    }
+    final rawFiles = pkg['files'];
+    if (rawFiles is List) {
+      final nextFiles = <Object?>[];
+      var addedIndex = false;
+      for (final item in rawFiles) {
+        if (item == 'src' || item == './src' || item == 'src/') {
+          if (!addedIndex) {
+            nextFiles.add('index.js');
+            addedIndex = true;
+          }
+        } else {
+          if (item == 'index.js' || item == './index.js') addedIndex = true;
+          nextFiles.add(item);
+        }
+      }
+      if (!addedIndex) nextFiles.insert(0, 'index.js');
+      pkg['files'] = nextFiles;
+    }
+    File(
+      p.join(outPluginDir.path, 'package.json'),
+    ).writeAsStringSync('${const JsonEncoder.withIndent('  ').convert(pkg)}\n');
+
+    final rev = computePluginContentRev(outPluginDir.path);
+    built.add(
+      BuiltOfficialPlugin(
+        id: id,
+        version: version,
+        minAppVersion: minAppVersion,
+        rev: rev,
+        dir: outPluginDir.path,
+      ),
+    );
+  }
+  return built;
+}
+
+void _copyPluginAssets(Directory srcDir, Directory destDir) {
+  final children = srcDir.listSync(followLinks: false)
+    ..sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
+  for (final entity in children) {
+    final name = p.basename(entity.path);
+    if (name == 'src' || name == 'package.json' || _shouldExclude(name)) {
+      continue;
+    }
+    final targetPath = p.join(destDir.path, name);
+    if (entity is Directory) {
+      final sub = Directory(targetPath)..createSync(recursive: true);
+      _copyPluginAssetsRecursive(entity, sub);
+    } else if (entity is File) {
+      entity.copySync(targetPath);
+    }
+  }
+}
+
+void _copyPluginAssetsRecursive(Directory srcDir, Directory destDir) {
+  final children = srcDir.listSync(followLinks: false)
+    ..sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
+  for (final entity in children) {
+    final name = p.basename(entity.path);
+    if (_shouldExclude(name)) continue;
+    final targetPath = p.join(destDir.path, name);
+    if (entity is Directory) {
+      final sub = Directory(targetPath)..createSync(recursive: true);
+      _copyPluginAssetsRecursive(entity, sub);
+    } else if (entity is File) {
+      entity.copySync(targetPath);
+    }
+  }
+}
+
+/// Packs all files under [rootDir] into a deterministic gzipped POSIX ustar
+/// tar archive (sorted entries, mtime 0, mode 0644, Unix gzip OS header byte).
+///
+/// When [topLevelPrefix] is provided, every entry is placed beneath
+/// `<topLevelPrefix>/`.
+Uint8List buildDeterministicTarGz(Directory rootDir, {String? topLevelPrefix}) {
+  final entries = <({String tarPath, File file})>[];
+  if (rootDir.existsSync()) {
+    _collectFiles(rootDir, topLevelPrefix ?? '', entries);
   }
   entries.sort((a, b) => a.tarPath.compareTo(b.tarPath));
 
@@ -252,7 +441,7 @@ void _collectFiles(
   for (final entity in children) {
     final name = p.basename(entity.path);
     if (_shouldExclude(name)) continue;
-    final nextPath = '$posixPrefix/$name';
+    final nextPath = posixPrefix.isEmpty ? name : '$posixPrefix/$name';
     if (entity is Directory) {
       _collectFiles(entity, nextPath, out);
     } else if (entity is File) {
@@ -405,7 +594,7 @@ bool _bytesEqual(Uint8List a, Uint8List b) {
   return true;
 }
 
-String _findRepoRoot() {
+String findRepoRoot() {
   for (var dir = Directory.current.path, i = 0; i < 8; i++) {
     if (File(p.join(dir, 'pubspec.yaml')).existsSync() &&
         Directory(p.join(dir, 'lib', 'kernel')).existsSync()) {
@@ -418,7 +607,7 @@ String _findRepoRoot() {
   return Directory.current.path;
 }
 
-String? _findBun(String? override) {
+String? findBun(String? override) {
   final isWindows = Platform.isWindows;
   final name = isWindows ? 'bun.exe' : 'bun';
   final env = Platform.environment;

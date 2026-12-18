@@ -15821,4 +15821,89 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get pluginsCapCatalog => 'Phiên';
+
+  @override
+  String get pluginsFilterAll => 'Tất cả';
+
+  @override
+  String get pluginsFilterEnabled => 'Đã bật';
+
+  @override
+  String get pluginsFilterAvailable => 'Có sẵn';
+
+  @override
+  String get pluginsSectionEnabled => 'Đã bật';
+
+  @override
+  String get pluginsEmptyEnabled => 'Chưa có plugin nào được bật.';
+
+  @override
+  String get pluginsClearSearch => 'Xóa tìm kiếm';
+
+  @override
+  String get pluginsCliPrerequisites => 'Yêu cầu';
+
+  @override
+  String get pluginsCliToolHeading => 'Công cụ dòng lệnh';
+
+  @override
+  String pluginsCliMissingTitle(String binary) {
+    return 'Không tìm thấy $binary';
+  }
+
+  @override
+  String get pluginsCliRecheck => 'Kiểm tra lại';
+
+  @override
+  String get pluginsCliSetupGuide => 'Hướng dẫn cài đặt & đăng nhập';
+
+  @override
+  String get pluginsAdvancedHeading => 'Tùy chọn nâng cao';
+
+  @override
+  String pluginsAdvancedCount(int count) {
+    return '$count tùy chọn';
+  }
+
+  @override
+  String get pluginsMoreInfoHeading => 'Thông tin thêm';
+
+  @override
+  String get pluginsInfoVersion => 'Phiên bản';
+
+  @override
+  String get pluginsInfoSource => 'Nguồn';
+
+  @override
+  String get pluginsInfoHomepage => 'Trang chủ';
+
+  @override
+  String get pluginsDefaultPathHint => 'Mặc định tìm trong PATH';
+
+  @override
+  String pluginsInstallSemantic(String name) {
+    return 'Cài đặt $name';
+  }
+
+  @override
+  String pluginsEnabledMissingCliToast(String name, String binary) {
+    return 'Đã bật $name, chưa tìm thấy $binary';
+  }
+
+  @override
+  String get pluginsToastConfigure => 'Thiết lập';
+
+  @override
+  String pluginsToastInstalled(String name) {
+    return 'Đã cài đặt $name';
+  }
+
+  @override
+  String pluginsToastUninstalled(String name) {
+    return 'Đã gỡ cài đặt $name';
+  }
+
+  @override
+  String get pluginsSandboxDangerHint =>
+      'Cho phép đọc hoặc ghi ngoài không gian làm việc và chạy lệnh không giới hạn.';
 }

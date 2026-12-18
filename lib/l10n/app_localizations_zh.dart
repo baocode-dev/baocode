@@ -14882,4 +14882,88 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get pluginsCapCatalog => '会话列表';
+
+  @override
+  String get pluginsFilterAll => '全部';
+
+  @override
+  String get pluginsFilterEnabled => '已启用';
+
+  @override
+  String get pluginsFilterAvailable => '可安装';
+
+  @override
+  String get pluginsSectionEnabled => '已启用';
+
+  @override
+  String get pluginsEmptyEnabled => '暂无已启用的插件。';
+
+  @override
+  String get pluginsClearSearch => '清除搜索';
+
+  @override
+  String get pluginsCliPrerequisites => '前置条件';
+
+  @override
+  String get pluginsCliToolHeading => '命令行工具';
+
+  @override
+  String pluginsCliMissingTitle(String binary) {
+    return '未检测到 $binary';
+  }
+
+  @override
+  String get pluginsCliRecheck => '重新检测';
+
+  @override
+  String get pluginsCliSetupGuide => '安装与登录说明';
+
+  @override
+  String get pluginsAdvancedHeading => '高级选项';
+
+  @override
+  String pluginsAdvancedCount(int count) {
+    return '$count 项';
+  }
+
+  @override
+  String get pluginsMoreInfoHeading => '更多信息';
+
+  @override
+  String get pluginsInfoVersion => '版本';
+
+  @override
+  String get pluginsInfoSource => '来源';
+
+  @override
+  String get pluginsInfoHomepage => '主页';
+
+  @override
+  String get pluginsDefaultPathHint => '默认从 PATH 查找';
+
+  @override
+  String pluginsInstallSemantic(String name) {
+    return '安装 $name';
+  }
+
+  @override
+  String pluginsEnabledMissingCliToast(String name, String binary) {
+    return '已启用 $name，尚未检测到 $binary';
+  }
+
+  @override
+  String get pluginsToastConfigure => '去设置';
+
+  @override
+  String pluginsToastInstalled(String name) {
+    return '已安装 $name';
+  }
+
+  @override
+  String pluginsToastUninstalled(String name) {
+    return '已卸载 $name';
+  }
+
+  @override
+  String get pluginsSandboxDangerHint => '将允许智能体读写工作区外的任意文件并无限制执行命令。';
 }

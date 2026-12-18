@@ -12,7 +12,6 @@
       "svg": "./icon.svg"
     },
     "source": "bundled:codex",
-    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/codex",
     "bundled": true,
     "supportsRemote": true,
     "cli": {
@@ -52,7 +51,6 @@
       "svg": "./icon.svg"
     },
     "source": "bundled:gemini",
-    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/gemini",
     "bundled": true,
     "supportsRemote": true,
     "cli": {
@@ -91,7 +89,6 @@
       "image": "./icon.png"
     },
     "source": "bundled:antigravity",
-    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/antigravity",
     "bundled": true,
     "supportsRemote": true,
     "tier": "1",
@@ -139,7 +136,6 @@
       "svgDark": "./icon-dark.svg"
     },
     "source": "bundled:opencode",
-    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/opencode",
     "bundled": true,
     "supportsRemote": true,
     "cli": {
@@ -178,7 +174,6 @@
       "svgDark": "./icon-dark.svg"
     },
     "source": "bundled:copilot",
-    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/copilot",
     "bundled": true,
     "supportsRemote": true,
     "cli": {
@@ -217,7 +212,6 @@
       "svgDark": "./icon-dark.svg"
     },
     "source": "bundled:cursor",
-    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/cursor",
     "bundled": true,
     "supportsRemote": true,
     "cli": {
@@ -259,7 +253,6 @@
       "svgDark": "./icon-dark.svg"
     },
     "source": "bundled:cline",
-    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/cline",
     "bundled": true,
     "supportsRemote": true,
     "cli": {
@@ -297,7 +290,6 @@
       "svg": "./icon.svg"
     },
     "source": "bundled:kiro",
-    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/kiro",
     "bundled": true,
     "supportsRemote": true,
     "cli": {
@@ -336,7 +328,6 @@
       "svgDark": "./icon-dark.svg"
     },
     "source": "bundled:goose",
-    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/goose",
     "bundled": true,
     "supportsRemote": true,
     "cli": {
@@ -378,7 +369,6 @@
       "svg": "./icon.svg"
     },
     "source": "bundled:acp-generic",
-    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/acp-generic",
     "bundled": true,
     "supportsRemote": true,
     "tier": "1",
@@ -407,7 +397,6 @@
       "svg": "./icon.svg"
     },
     "source": "bundled:qwen-code",
-    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/qwen-code",
     "bundled": true,
     "supportsRemote": true,
     "cli": {
@@ -446,7 +435,6 @@
       "svgDark": "./icon-dark.svg"
     },
     "source": "bundled:kimi",
-    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/kimi",
     "bundled": true,
     "supportsRemote": true,
     "cli": {
@@ -484,7 +472,6 @@
       "svg": "./icon.svg"
     },
     "source": "bundled:amp",
-    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/amp",
     "bundled": true,
     "supportsRemote": true,
     "cli": {
@@ -519,7 +506,6 @@
       "svgDark": "./icon-dark.svg"
     },
     "source": "bundled:droid",
-    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/droid",
     "bundled": true,
     "supportsRemote": true,
     "cli": {
@@ -555,7 +541,6 @@
       "svgDark": "./icon-dark.svg"
     },
     "source": "bundled:auggie",
-    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/auggie",
     "bundled": true,
     "supportsRemote": true,
     "cli": {
@@ -594,7 +579,6 @@
       "svgDark": "./icon-dark.svg"
     },
     "source": "bundled:kilocode",
-    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/kilocode",
     "bundled": true,
     "supportsRemote": true,
     "cli": {
@@ -635,7 +619,6 @@
       "svg": "./icon.svg"
     },
     "source": "bundled:pi",
-    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/pi",
     "bundled": true,
     "supportsRemote": true,
     "cli": {
@@ -673,7 +656,6 @@
       "svg": "./icon.svg"
     },
     "source": "bundled:mistral-vibe",
-    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/mistral-vibe",
     "bundled": true,
     "supportsRemote": true,
     "cli": {
@@ -711,7 +693,6 @@
       "svg": "./icon.svg"
     },
     "source": "bundled:crush",
-    "remoteSource": "github:baocode-dev/baocode/kernels/plugins/crush",
     "bundled": true,
     "supportsRemote": true,
     "cli": {

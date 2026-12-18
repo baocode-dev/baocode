@@ -12,6 +12,7 @@ KernelPluginManager createKernelPluginManager({
   String? dataDir,
   String? hostDirOverride,
   String Function()? readLocale,
+  bool autoCheckRegistry = false,
 }) => _StubKernelPluginManager(bun ?? BunRuntime.instance);
 
 class _StubKernelPluginManager extends KernelPluginManager {

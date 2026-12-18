@@ -11,7 +11,8 @@ import 'package:baocode/kernel/kernel_types.dart' show KernelHealthStatus;
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/l10n/app_localizations.dart';
 import 'package:baocode/settings/pages/model_dialogs.dart' show ModelCheckbox;
-import 'package:baocode/settings/pages/settings_dropdown.dart';
+import 'package:baocode/settings/pages/settings_widgets.dart'
+    show SettingsSegmented, SettingsTextField;
 import 'package:baocode/theme/codicons.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show SystemChannels;
@@ -411,7 +412,7 @@ void main() {
     List<Customization> extensions = const [],
     String? selectedPluginId,
     int selectionToken = 0,
-    double? listWidth,
+    PluginFilterTab filter = PluginFilterTab.all,
     VoidCallback? onCreateWithChat,
     Future<String?> Function()? pickDirectory,
     Future<String?> Function()? pickFile,
@@ -433,10 +434,10 @@ void main() {
           body: AgentPluginsPane(
             manager: manager,
             query: query,
+            filter: filter,
             extensions: extensions,
             selectedPluginId: selectedPluginId,
             selectionToken: selectionToken,
-            listWidth: listWidth,
             onCreateWithChat: onCreateWithChat,
             pickDirectory: pickDirectory,
             pickFile: pickFile,
@@ -528,51 +529,63 @@ void main() {
         openUrl: (url) async => openedUrls.add(url),
       );
 
-      // On wide screens with installed plugins, the first installed plugin is
-      // auto-selected; all 3 sections are shown and already-installed catalog
+      // Starts on the borderless browse grid (no auto-selected detail, no
+      // stray version/status/protocol badges); already-installed catalog
       // entries are omitted from Available.
-      Finder inList(String text) =>
-          find.descendant(of: find.byType(ListView), matching: find.text(text));
-      expect(find.text('Check status'), findsOneWidget);
-      expect(find.text('Installed'), findsOneWidget);
+      expect(find.byType(SliverGrid), findsNWidgets(3));
+      expect(find.text('Enabled'), findsOneWidget);
       expect(find.text('Claude Code Extensions'), findsOneWidget);
       expect(find.text('Available'), findsOneWidget);
-      expect(inList('Codex'), findsOneWidget);
+      expect(find.text('Codex'), findsOneWidget);
       expect(find.text('context7'), findsOneWidget);
       expect(find.text('Gemini CLI'), findsOneWidget);
       expect(find.text('Pi'), findsOneWidget);
-      expect(find.text('Ready'), findsOneWidget);
-      expect(find.text('ACP'), findsOneWidget);
+      expect(find.text('v0.2.0'), findsNothing);
+      expect(find.text('Official'), findsNothing);
+      expect(find.text('Ready'), findsNothing);
+      expect(find.text('ACP'), findsNothing);
       _expectNoForbiddenTerms(tester);
 
-      // Clicking a catalog entry previews it in the right detail pane.
+      // Clicking a catalog entry opens its detail view with ready CLI folded
+      // setup guide and folded More info (homepage + capabilities).
       await tester.tap(find.text('Gemini CLI'));
-      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(find.text('Ready'), findsOneWidget);
+      expect(find.text('/usr/local/bin/gemini'), findsOneWidget);
+      await tester.tap(find.text('Install & sign-in guide'));
+      await tester.pumpAndSettle();
       expect(find.text('npm install -g @google/gemini-cli'), findsOneWidget);
       expect(find.text('Run gemini to sign in.'), findsOneWidget);
-      expect(find.text('Models'), findsOneWidget);
-      expect(find.text('Images'), findsOneWidget);
-      await tester.tap(find.text('Open homepage'));
+      await tester.tap(find.text('More info'));
+      await tester.pumpAndSettle();
+      expect(find.text('Models · Images'), findsOneWidget);
+      await tester.tap(find.text('github.com/google-gemini/gemini-cli'));
       await tester.pump();
       expect(openedUrls, ['https://github.com/google-gemini/gemini-cli']);
       _expectNoForbiddenTerms(tester);
 
-      // Clicking a Claude Code extension previews its detail view.
+      // Back returns to the browse grid; clicking a Claude Code extension opens
+      // its detail view.
+      await tester.tap(find.bySemanticsLabel('Back'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('context7'));
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(find.text('{"name":"context7"}'), findsOneWidget);
 
-      // Filter by protocol (checked in the left list; open detail pane stays).
+      await tester.tap(find.bySemanticsLabel('Back'));
+      await tester.pumpAndSettle();
+
+      // Filter by protocol on the browse grid.
       await pumpPane(
         tester,
         manager: manager,
         extensions: const [extension],
         query: 'pi-rpc',
       );
-      expect(inList('Pi'), findsOneWidget);
-      expect(inList('Gemini CLI'), findsNothing);
-      expect(inList('Codex'), findsNothing);
-      expect(inList('context7'), findsNothing);
+      expect(find.text('Pi'), findsOneWidget);
+      expect(find.text('Gemini CLI'), findsNothing);
+      expect(find.text('Codex'), findsNothing);
+      expect(find.text('context7'), findsNothing);
 
       // Unmatched query shows empty state.
       await pumpPane(
@@ -659,73 +672,80 @@ void main() {
         pickDirectory: () async => '/picked/data',
       );
       expect(manager.probeCalls, 1);
-      expect(find.text('Codex'), findsNWidgets(2));
-      expect(find.text('v0.2.0'), findsNWidgets(2));
-      expect(find.text('Official'), findsNWidgets(2));
-      expect(find.text('CLI not found'), findsNWidgets(2));
+      // Grid card stays minimal: no version, source, or CLI status badge.
+      expect(find.text('Enabled'), findsOneWidget);
+      expect(find.text('Codex'), findsOneWidget);
+      expect(find.text('v0.2.0'), findsNothing);
+      expect(find.text('Official'), findsNothing);
+      expect(find.text('CLI not found'), findsNothing);
 
-      // Toggle off from list row.
+      // Toggle off from grid card.
       await tester.tap(find.bySemanticsLabel('Enable Codex').first);
       await tester.pump();
       expect(manager.toggleCalls, [('codex', false)]);
 
-      // Auto-selected detail pane shows setup and configuration sections.
-      await tester.tap(find.text('Codex').first);
+      // Toggling back on while CLI is missing shows an actionable toast.
+      await tester.tap(find.bySemanticsLabel('Enable Codex').first);
+      await tester.pump();
+      expect(manager.toggleCalls, [('codex', false), ('codex', true)]);
+      expect(find.text('Enabled Codex, codex not found'), findsOneWidget);
+
+      // Tap card to open detail view with prerequisites & SettingsWidgets form.
+      await tester.tap(find.text('Configure'));
       await tester.pumpAndSettle();
-      expect(find.text('CLI Status & Setup'), findsOneWidget);
+      expect(find.text('Prerequisites'), findsOneWidget);
+      expect(find.text('codex not found'), findsOneWidget);
       expect(find.text('npm install -g @openai/codex'), findsOneWidget);
       expect(find.text('Run codex login first.'), findsOneWidget);
       expect(find.text('Configuration'), findsOneWidget);
+      expect(find.text('Save'), findsNothing);
       _expectNoForbiddenTerms(tester);
 
-      // Browse file button fills pathKind == 'file'.
+      // Browse file button fills pathKind == 'file' and auto-saves.
       await tester.tap(
         find.byWidgetPredicate(
           (w) => w is IdeActionButton && w.tooltip == 'Choose file…',
         ),
       );
-      await tester.pump();
-      final cliField = find.descendant(
-        of: find.byWidgetPredicate(
-          (w) => w is IdeInputBox && w.semanticsLabel == 'CLI path',
+      await tester.pumpAndSettle();
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is SettingsTextField && w.value == '/picked/bin/codex',
         ),
-        matching: find.byType(TextField),
+        findsOneWidget,
       );
       expect(
-        tester.widget<TextField>(cliField).controller?.text,
+        manager.updateConfigCalls.last.$2['binaryPath'],
         '/picked/bin/codex',
       );
 
-      // Browse folder button fills pathKind == 'directory'.
+      // Browse folder button fills pathKind == 'directory' and auto-saves.
       await tester.tap(
         find.byWidgetPredicate(
           (w) => w is IdeActionButton && w.tooltip == 'Choose folder…',
         ),
       );
-      await tester.pump();
-      final dirField = find.descendant(
+      await tester.pumpAndSettle();
+      expect(manager.updateConfigCalls.last.$2['workspaceDir'], '/picked/data');
+
+      // Concise 2-option enum renders as SettingsSegmented.
+      expect(find.byType(SettingsSegmented<String>), findsOneWidget);
+
+      // Toggle boolean auto-saves and preserves stored secret.
+      final cliField = find.descendant(
         of: find.byWidgetPredicate(
-          (w) => w is IdeInputBox && w.semanticsLabel == 'Data folder',
+          (w) => w is SettingsTextField && w.semanticLabel == 'CLI path',
         ),
         matching: find.byType(TextField),
       );
-      expect(
-        tester.widget<TextField>(dirField).controller?.text,
-        '/picked/data',
-      );
-
-      // Enum dropdown is shown with default.
-      expect(find.byType(SettingsDropdown), findsOneWidget);
-
-      // Toggle boolean; leave stored secret blank so it is preserved.
       await tester.enterText(cliField, '/opt/bin/codex');
-      await tester.tap(_switchByLabel('Verbose logging'));
-      await tester.pump();
-      await tester.tap(find.text('Save'));
-      await tester.pump();
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
 
-      expect(manager.updateConfigCalls, hasLength(1));
-      final (savedId, savedValues) = manager.updateConfigCalls.single;
+      await tester.tap(_switchByLabel('Verbose logging'));
+      await tester.pumpAndSettle();
+
+      final (savedId, savedValues) = manager.updateConfigCalls.last;
       expect(savedId, 'codex');
       expect(savedValues['binaryPath'], '/opt/bin/codex');
       expect(savedValues['workspaceDir'], '/picked/data');
@@ -734,32 +754,42 @@ void main() {
       expect(savedValues.containsKey('apiKey'), isFalse);
       await tester.pump(const Duration(seconds: 3));
 
-      // Clear stored secret and save again -> sends explicit null.
+      // Clear stored secret auto-saves explicit null.
+      final beforeClear = manager.updateConfigCalls.length;
       await tester.tap(find.text('Clear'));
-      await tester.pump();
-      await tester.tap(find.text('Save'));
-      await tester.pump();
-      expect(manager.updateConfigCalls, hasLength(2));
+      await tester.pumpAndSettle();
+      expect(manager.updateConfigCalls, hasLength(beforeClear + 1));
       expect(manager.updateConfigCalls.last.$2.containsKey('apiKey'), isTrue);
       expect(manager.updateConfigCalls.last.$2['apiKey'], isNull);
       await tester.pump(const Duration(seconds: 3));
 
       // Reject NaN before saving.
+      final beforeNan = manager.updateConfigCalls.length;
       final timeoutField = find.descendant(
         of: find.byWidgetPredicate(
-          (w) => w is IdeInputBox && w.semanticsLabel == 'Timeout',
+          (w) => w is SettingsTextField && w.semanticLabel == 'Timeout',
         ),
         matching: find.byType(TextField),
       );
+      await tester.ensureVisible(timeoutField);
       await tester.enterText(timeoutField, 'NaN');
-      await tester.pump();
-      await tester.tap(find.text('Save'));
-      await tester.pump();
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
       expect(find.text('Timeout must be a valid number.'), findsOneWidget);
-      expect(manager.updateConfigCalls, hasLength(2));
+      expect(manager.updateConfigCalls, hasLength(beforeNan));
+
+      // Scroll back to hero and open overflow '⋯' menu for maintenance actions.
+      await tester.drag(find.byType(ListView).first, const Offset(0, 600));
+      await tester.pumpAndSettle();
+      Future<void> pickMore(String label) async {
+        await tester.tap(find.byIcon(Codicons.ellipsis));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label));
+        await tester.pump();
+      }
 
       // Check status: tool-prefixed version is not prefixed with extra 'v'.
-      await tester.tap(find.text('Check status'));
+      await pickMore('Check status');
       await tester.pump();
       expect(manager.healthCalls, ['codex']);
       expect(find.text('Healthy'), findsOneWidget);
@@ -767,7 +797,7 @@ void main() {
       expect(find.textContaining('vcodex-cli'), findsNothing);
 
       // Reload invokes manager.reload; Update localizes stage progress.
-      await tester.tap(find.text('Reload'));
+      await pickMore('Reload');
       await tester.pump();
       expect(manager.reloadCalls, ['codex']);
 
@@ -776,7 +806,7 @@ void main() {
         onProgress?.call('fetching', 0.5);
         await updateGate.future;
       };
-      await tester.tap(find.text('Update'));
+      await pickMore('Update');
       await tester.pump();
       expect(manager.updateCalls, ['codex']);
       expect(find.text('Downloading plugin…'), findsOneWidget);
@@ -790,7 +820,7 @@ void main() {
         message: 'Bun process exited unexpectedly',
         version: '1.2.3',
       );
-      await tester.tap(find.text('Check status'));
+      await pickMore('Check status');
       await tester.pump();
       expect(find.text('Error'), findsOneWidget);
       expect(find.textContaining('v1.2.3'), findsWidgets);
@@ -801,7 +831,7 @@ void main() {
       _expectNoForbiddenTerms(tester);
 
       // Logs modal loads, refreshes, and closes.
-      await tester.tap(find.text('Logs'));
+      await pickMore('Logs');
       await tester.pumpAndSettle();
       expect(find.text('Codex Logs'), findsOneWidget);
       expect(find.textContaining('line 1'), findsOneWidget);
@@ -814,7 +844,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Uninstall confirmation modal supports deleting plugin data.
-      await tester.tap(find.text('Uninstall'));
+      await pickMore('Uninstall');
       await tester.pumpAndSettle();
       expect(find.text('Uninstall Codex?'), findsOneWidget);
       await tester.tap(find.byType(ModelCheckbox));
@@ -865,11 +895,11 @@ void main() {
         },
       );
 
-      await pumpPane(tester, manager: manager);
+      await pumpPane(tester, manager: manager, selectedPluginId: 'pi');
       await tester.tap(find.text('Install'));
       await tester.pump();
       expect(manager.installCalls, [const BundledPluginSource('pi')]);
-      expect(find.text('Installing…'), findsOneWidget);
+      expect(find.text('Installing…'), findsWidgets);
 
       final stages = {
         'runtime': 'Preparing runtime…',
@@ -889,7 +919,7 @@ void main() {
       gate.complete();
       await tester.pumpAndSettle();
       expect(manager.installed.map((r) => r.id), ['pi']);
-      expect(find.text('Available'), findsNothing);
+      await tester.pump(const Duration(seconds: 3));
 
       // Failure mentioning the underlying runtime is sanitized in the banner.
       final failing = _FakeKernelPluginManager(
@@ -905,7 +935,7 @@ void main() {
         ],
         onInstall: (_, _) async => throw Exception('Bun failed to download'),
       );
-      await pumpPane(tester, manager: failing);
+      await pumpPane(tester, manager: failing, selectedPluginId: 'goose');
       await tester.tap(find.text('Install'));
       await tester.pump();
       expect(
@@ -1042,28 +1072,34 @@ void main() {
     _expectNoForbiddenTerms(tester);
 
     // Narrow width jumps straight into the detail pane with a Back button,
-    // and tapping Back returns to the list.
+    // and tapping Back returns to the browse grid.
     await pumpPane(
       tester,
       manager: manager,
       selectedPluginId: 'codex',
       size: const Size(600, 800),
     );
-    expect(find.text('Check status'), findsOneWidget);
-    expect(find.text('Installed'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('installed-detail:codex')),
+      findsOneWidget,
+    );
+    expect(find.text('Enabled'), findsNothing);
     await tester.tap(find.bySemanticsLabel('Back'));
-    await tester.pump();
-    expect(find.text('Installed'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.text('Enabled'), findsOneWidget);
 
     // Delayed init resolves pending deep-linked plugin id.
     final pending = _FakeKernelPluginManager(initialized: false);
     await pumpPane(tester, manager: pending, selectedPluginId: 'codex');
-    expect(find.text('Check status'), findsNothing);
+    expect(find.byKey(const ValueKey('installed-detail:codex')), findsNothing);
     pending.finishInitialize(
       installed: [_record(id: 'codex', label: 'Codex')],
     );
     await tester.pump();
-    expect(find.text('Check status'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('installed-detail:codex')),
+      findsOneWidget,
+    );
     _expectNoForbiddenTerms(tester);
   });
 
@@ -1123,16 +1159,26 @@ void main() {
       await pumpPane(tester, manager: manager);
 
       await tester.tap(find.text('Empty HTTPS'));
-      await tester.pump();
-      expect(find.text('Open homepage'), findsNothing);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('More info'));
+      await tester.pumpAndSettle();
+      expect(find.text('Homepage'), findsNothing);
+      await tester.tap(find.bySemanticsLabel('Back'));
+      await tester.pumpAndSettle();
 
       await tester.tap(find.text('Empty HTTP'));
-      await tester.pump();
-      expect(find.text('Open homepage'), findsNothing);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('More info'));
+      await tester.pumpAndSettle();
+      expect(find.text('Homepage'), findsNothing);
+      await tester.tap(find.bySemanticsLabel('Back'));
+      await tester.pumpAndSettle();
 
       await tester.tap(find.text('Valid URL'));
-      await tester.pump();
-      expect(find.text('Open homepage'), findsOneWidget);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('More info'));
+      await tester.pumpAndSettle();
+      expect(find.text('example.com'), findsOneWidget);
     },
   );
 
@@ -1162,10 +1208,7 @@ void main() {
     );
 
     await pumpPane(tester, manager: manager);
-    final piInstall = find.descendant(
-      of: find.byKey(const ValueKey('catalog-row:pi')),
-      matching: find.text('Install'),
-    );
+    final piInstall = find.bySemanticsLabel('Install Pi');
     await tester.tap(piInstall);
     await tester.tap(piInstall, warnIfMissed: false);
     await tester.pump();
@@ -1174,10 +1217,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Non-official catalog entry opens a single install modal on rapid taps.
-    final communityInstall = find.descendant(
-      of: find.byKey(const ValueKey('catalog-row:community')),
-      matching: find.text('Install'),
-    );
+    final communityInstall = find.bySemanticsLabel('Install Community');
     await tester.tap(communityInstall);
     await tester.tap(communityInstall, warnIfMissed: false);
     await tester.pumpAndSettle();
@@ -1186,61 +1226,57 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets(
-    'renders cleanly without overflow at 1200x800, 640x700, and 280px list',
-    (tester) async {
-      final gate = Completer<void>();
-      final manager = _FakeKernelPluginManager(
-        installed: [
-          _record(
-            id: 'codex',
-            label: 'Codex Very Long Plugin Display Name',
-            version: '1.23.4',
-            cli: const PluginCliSpec(
-              binary: 'codex',
-              installCommand: 'npm install -g @openai/codex',
-            ),
+  testWidgets('renders cleanly without overflow at 1200x800 and 640x700', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    final manager = _FakeKernelPluginManager(
+      installed: [
+        _record(
+          id: 'codex',
+          label: 'Codex Very Long Plugin Display Name',
+          version: '1.23.4',
+          cli: const PluginCliSpec(
+            binary: 'codex',
+            installCommand: 'npm install -g @openai/codex',
           ),
-        ],
-        catalog: const [
-          CatalogEntry(
-            id: 'gemini',
-            name: '@baocode/kernel-gemini',
-            label: 'Gemini Command Line Assistant',
-            description:
-                'Google Gemini coding agent with a very long description',
-            source: 'bundled:gemini',
-            bundled: true,
-            protocol: 'acp',
-          ),
-        ],
-        onInstall: (_, onProgress) async {
-          onProgress?.call('dependencies', 0.5);
-          await gate.future;
-        },
-      );
+        ),
+      ],
+      catalog: const [
+        CatalogEntry(
+          id: 'gemini',
+          name: '@baocode/kernel-gemini',
+          label: 'Gemini Command Line Assistant',
+          description:
+              'Google Gemini coding agent with a very long description',
+          source: 'bundled:gemini',
+          bundled: true,
+          protocol: 'acp',
+        ),
+      ],
+      onInstall: (_, onProgress) async {
+        onProgress?.call('dependencies', 0.5);
+        await gate.future;
+      },
+    );
 
-      await pumpPane(
-        tester,
-        manager: manager,
-        listWidth: 280,
-        size: const Size(1200, 800),
-      );
-      expect(tester.takeException(), isNull);
-      await tester.tap(find.text('Install'));
-      await tester.pump();
-      expect(tester.takeException(), isNull);
-      _expectNoForbiddenTerms(tester);
+    await pumpPane(tester, manager: manager, size: const Size(1200, 800));
+    expect(tester.takeException(), isNull);
+    await tester.tap(
+      find.bySemanticsLabel('Install Gemini Command Line Assistant'),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    _expectNoForbiddenTerms(tester);
 
-      gate.complete();
-      await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull);
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
 
-      await pumpPane(tester, manager: manager, size: const Size(640, 700));
-      expect(tester.takeException(), isNull);
-      _expectNoForbiddenTerms(tester);
-    },
-  );
+    await pumpPane(tester, manager: manager, size: const Size(640, 700));
+    expect(tester.takeException(), isNull);
+    _expectNoForbiddenTerms(tester);
+  });
 
   testWidgets(
     'resolves localized labels/enums/groups, keeps single group flat, and localizes v2 capabilities',
@@ -1354,21 +1390,21 @@ void main() {
         locale: const Locale('zh'),
         selectedPluginId: 'acp-generic',
       );
-      expect(find.text('自定义 ACP'), findsNWidgets(2));
+      expect(find.text('自定义 ACP'), findsWidgets);
       expect(find.text('连接任意 ACP 智能体'), findsOneWidget);
       expect(find.text('运行 acp login 登录'), findsOneWidget);
-      expect(find.text('目录 ACP'), findsOneWidget);
-      expect(find.text('目录描述'), findsOneWidget);
       // Multiple groups rendered with headings + General fallback for ungrouped.
       expect(find.text('连接'), findsOneWidget);
       expect(find.text('高级'), findsOneWidget);
       expect(find.text('常规'), findsOneWidget);
       expect(find.text('默认'), findsOneWidget);
-      // Included resources badges.
+      // Expand folded More info to inspect bundled resources & capabilities.
+      await tester.ensureVisible(find.text('更多信息'));
+      await tester.tap(find.text('更多信息'));
+      await tester.pumpAndSettle();
       expect(find.text('内置资源'), findsOneWidget);
-      expect(find.text('技能'), findsOneWidget);
-      expect(find.text('1 个 MCP 服务器'), findsOneWidget);
-      // Localized v1 & v2 capabilities (zero untranslated English chips in zh).
+      expect(find.text('技能 · 1 个 MCP 服务器'), findsOneWidget);
+      // Localized v1 & v2 capabilities (zero untranslated English in zh).
       for (final zhCap in const [
         '模型',
         '推理强度',
@@ -1386,7 +1422,7 @@ void main() {
         '内置技能',
         '远程主机',
       ]) {
-        expect(find.text(zhCap), findsOneWidget);
+        expect(find.textContaining(zhCap), findsWidgets);
       }
       for (final enCap in const [
         'Models',
@@ -1402,11 +1438,13 @@ void main() {
         'MCP servers',
         'Plan mode',
       ]) {
-        expect(find.text(enCap), findsNothing);
+        expect(find.textContaining(enCap), findsNothing);
       }
       _expectNoForbiddenTerms(tester);
 
-      // Search matches localized label.
+      // Return to browse grid and search by localized catalog label.
+      await tester.tap(find.bySemanticsLabel('返回'));
+      await tester.pumpAndSettle();
       await pumpPane(
         tester,
         manager: manager,
@@ -1414,6 +1452,7 @@ void main() {
         query: '目录 ACP',
       );
       expect(find.text('目录 ACP'), findsOneWidget);
+      expect(find.text('目录描述'), findsOneWidget);
       expect(find.byKey(const ValueKey('installed-row:flat')), findsNothing);
 
       // Single-group config renders flat (no group heading).

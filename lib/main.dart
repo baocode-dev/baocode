@@ -249,6 +249,7 @@ Future<void> main(List<String> arguments) async {
           bun: BunRuntime.instance,
           readLocale: () =>
               (locale.locale ?? AppLocale.systemLocale()).toLanguageTag(),
+          autoCheckRegistry: !kDebugMode,
         )..remoteBridge = RemotePluginHost.instance;
     unawaited(
       pluginManager

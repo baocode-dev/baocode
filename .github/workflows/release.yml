@@ -67,6 +67,7 @@ jobs:
       share: ${{ steps.version.outputs.share }}
       editions: ${{ steps.version.outputs.editions }}
       channel_only: ${{ steps.version.outputs.channel_only }}
+      build_epoch: ${{ steps.version.outputs.build_epoch }}
     steps:
       - uses: actions/checkout@v5
       - id: version
@@ -131,6 +132,7 @@ jobs:
             echo "share=$share"
             echo "editions=$editions"
             echo "channel_only=$channel_only"
+            echo "build_epoch=$(date -u +%s)"
           } >> "$GITHUB_OUTPUT"
           echo "Builds: $editions"
       - name: Be no older than the version published
@@ -220,6 +222,8 @@ jobs:
       - if: steps.iroh.outputs.hit != 'true'
         uses: ./.github/actions/setup-rust
       - name: Build
+        env:
+          BAOCODE_PLUGIN_BASELINE: ${{ needs.check.outputs.build_epoch }}
         run: dart run tool/build_macos.dart --build-only ${{ matrix.edition == 'channel' && '--channel' || '' }}
       - uses: ./.github/actions/wait-for-artifact
         with:
@@ -331,6 +335,8 @@ jobs:
       - if: steps.iroh.outputs.hit != 'true'
         uses: ./.github/actions/setup-rust
       - name: Build
+        env:
+          BAOCODE_PLUGIN_BASELINE: ${{ needs.check.outputs.build_epoch }}
         run: dart run tool/build_windows.dart --build-only --arch ${{ matrix.arch }} ${{ matrix.edition == 'channel' && '--channel' || '' }}
       - uses: ./.github/actions/wait-for-artifact
         with:
@@ -442,6 +448,7 @@ jobs:
           mkdir -p build/symbols
           flutter build linux --release \
             "--extra-gen-snapshot-options=--save-debugging-info=$PWD/build/symbols/app.linux-${{ matrix.arch }}.symbols" \
+            "--dart-define=BAOCODE_PLUGIN_BASELINE=${{ needs.check.outputs.build_epoch }}" \
             ${{ matrix.edition == 'channel' && '--dart-define=BAOCODE_CHANNEL=true' || '' }}
       - uses: ./.github/actions/wait-for-artifact
         with:
@@ -741,3 +748,13 @@ jobs:
             out/BaoCode-$MARKETING-setup.exe out/BaoCode-$MARKETING-setup-arm64.exe \
             out/BaoCode-$MARKETING-linux-amd64.deb out/BaoCode-$MARKETING-linux-arm64.deb \
             out/BaoCode-$MARKETING-linux-amd64.tar.gz out/BaoCode-$MARKETING-linux-arm64.tar.gz
+
+  plugins:
+    name: Official plugins
+    needs: [check, publish]
+    if: needs.check.outputs.publish == 'true' && needs.check.outputs.channel_only != 'true'
+    uses: ./.github/workflows/plugins.yml
+    with:
+      publish: true
+      generation: ${{ needs.check.outputs.build_epoch }}
+    secrets: inherit

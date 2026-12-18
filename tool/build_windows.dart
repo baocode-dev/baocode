@@ -177,6 +177,10 @@ Future<void> main(List<String> arguments) async {
       'windows',
       '--release',
       if (channel) '--dart-define=BAOCODE_CHANNEL=true',
+      if ((Platform.environment['BAOCODE_PLUGIN_BASELINE'] ?? '')
+          .trim()
+          .isNotEmpty)
+        '--dart-define=BAOCODE_PLUGIN_BASELINE=${Platform.environment['BAOCODE_PLUGIN_BASELINE']!.trim()}',
       // Not --split-debug-info, which would also leave the app's stack
       // traces (errors.log) unnamed, as offsets.
       '--extra-gen-snapshot-options=--save-debugging-info='

@@ -9,14 +9,19 @@ import 'package:bao_remote/lsp_install.dart'
         CommandRunner,
         LspInstallException,
         ProcessCommandRunner,
+        extractTar,
         unpackDownload;
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../../network/network_proxy_io.dart';
 import '../../platform/data_dir.dart' show expandDataDirectory;
+import '../../update/update_signature.dart' show updatePublicKey;
+import '../../update/version.dart' show AppVersion, currentAppVersion;
 import 'bun_runtime.dart';
 import 'plugin_manifest.dart';
+import 'plugin_registry.dart';
 import 'plugin_runtime_assets.dart';
 import 'plugin_source.dart';
 
@@ -42,6 +47,8 @@ class PluginInstaller {
     Future<Map<String, String>> Function()? environment,
     String githubApiBaseUrl = 'https://api.github.com',
     String githubCodeloadBaseUrl = 'https://codeload.github.com',
+    AppVersion? appVersion,
+    this.hostApi = pluginHostApi,
     this.timeout = const Duration(seconds: 60),
     DateTime Function()? clock,
     @visibleForTesting
@@ -53,6 +60,7 @@ class PluginInstaller {
        _environment = environment ?? ClaudeEnvironment.of,
        _githubApiBaseUrl = _stripTrailingSlash(githubApiBaseUrl),
        _githubCodeloadBaseUrl = _stripTrailingSlash(githubCodeloadBaseUrl),
+       _appVersion = appVersion ?? currentAppVersion,
        _clock = clock ?? DateTime.now,
        _moveDirectory = moveDirectory ?? _defaultMoveDirectory;
 
@@ -74,6 +82,8 @@ class PluginInstaller {
   final Future<Map<String, String>> Function() _environment;
   final String _githubApiBaseUrl;
   final String _githubCodeloadBaseUrl;
+  final AppVersion _appVersion;
+  final int hostApi;
   final Duration timeout;
   final DateTime Function() _clock;
   final Future<void> Function(String from, String to) _moveDirectory;
@@ -87,11 +97,16 @@ class PluginInstaller {
 
   String dataDirFor(String id) => p.join(dataRoot, id);
 
-  /// Installs [source], calling [beforeReplace] (e.g. to stop a running
-  /// process) right before swapping an existing install of the same id.
+  static const int _maxRegistryArchiveBytes = 64 * 1024 * 1024;
+
+  /// Installs [source], optionally calling [verifyStaged] (e.g. a startup
+  /// `initialize` handshake) before calling [beforeReplace] and swapping an
+  /// existing install of the same id.
   Future<PluginInstallResult> install(
     PluginSource source, {
     void Function(String stage, double? progress)? onProgress,
+    Future<void> Function(String stagedDir, KernelPluginManifest manifest)?
+    verifyStaged,
     Future<void> Function(String id)? beforeReplace,
     bool enabled = true,
   }) async {
@@ -107,6 +122,7 @@ class PluginInstaller {
         return _installInStaging(
           source,
           onProgress: onProgress,
+          verifyStaged: verifyStaged,
           beforeReplace: beforeReplace,
           enabled: enabled,
           populate: (stagingDir) async {
@@ -123,10 +139,12 @@ class PluginInstaller {
         return _installInStaging(
           source,
           onProgress: onProgress,
+          verifyStaged: verifyStaged,
           beforeReplace: beforeReplace,
           enabled: enabled,
           populate: (stagingDir) async {
             onProgress?.call('extracting', null);
+            final runtime = await _assets.ensureExtracted();
             final dest = p.join(stagingDir, 'package');
             try {
               await _assets.extractBundledPlugin(id, dest);
@@ -136,13 +154,22 @@ class PluginInstaller {
                 detail: '$error',
               );
             }
-            return (packageDir: dest, resolvedRef: 'bundled');
+            final rev = computePluginContentRev(dest);
+            return (
+              packageDir: dest,
+              resolvedRef: BundledPluginRef.bundled(
+                hostApi,
+                runtime?.version ?? 'bundled',
+                rev: rev,
+              ),
+            );
           },
         );
       case GitHubPluginSource():
         return _installInStaging(
           source,
           onProgress: onProgress,
+          verifyStaged: verifyStaged,
           beforeReplace: beforeReplace,
           enabled: enabled,
           populate: (stagingDir) =>
@@ -152,12 +179,155 @@ class PluginInstaller {
         return _installInStaging(
           source,
           onProgress: onProgress,
+          verifyStaged: verifyStaged,
           beforeReplace: beforeReplace,
           enabled: enabled,
           populate: (stagingDir) =>
               _fetchNpm(spec, stagingDir, onProgress: onProgress),
         );
     }
+  }
+
+  /// Fetches and verifies a signed per-`hostApi` official plugin registry
+  /// index. Returns `null` on HTTP 404 (bucket not published yet).
+  Future<PluginRegistryIndex?> fetchRegistryIndex(
+    Uri indexUrl, {
+    String publicKey = updatePublicKey,
+    int? expectedHostApi,
+  }) async {
+    final download = await _tryDownloadBytes(indexUrl);
+    if (download.statusCode == HttpStatus.notFound) return null;
+    if (download.statusCode != HttpStatus.ok || download.bytes == null) {
+      throw PluginInstallException(
+        'Could not fetch plugin registry (HTTP ${download.statusCode}).',
+      );
+    }
+    final PluginRegistryIndex index;
+    try {
+      final decoded = jsonDecode(utf8.decode(download.bytes!));
+      index = PluginRegistryIndex.fromJson(decoded, manifestUrl: indexUrl);
+    } on Object catch (error) {
+      throw PluginInstallException(
+        'Invalid plugin registry index.',
+        detail: '$error',
+      );
+    }
+    final targetApi = expectedHostApi ?? hostApi;
+    if (index.hostApi != targetApi) {
+      throw PluginInstallException(
+        'Plugin registry hostApi mismatch: expected $targetApi, '
+        'got ${index.hostApi}.',
+      );
+    }
+    if (!index.verifySignature(publicKey: publicKey)) {
+      throw const PluginInstallException(
+        'Plugin registry signature verification failed.',
+      );
+    }
+    return index;
+  }
+
+  /// Downloads, verifies (Ed25519 signature, size, SHA-256, content rev, and
+  /// optional [verifyStaged] handshake), and atomically installs an official
+  /// plugin from a signed [PluginRegistryEntry].
+  ///
+  /// Preserves the canonical `bundled:<id>` source so the plugin stays managed
+  /// as an official bundled plugin across future app upgrades.
+  Future<PluginInstallResult> installFromRegistryEntry(
+    PluginRegistryEntry entry, {
+    required String runtimeVersion,
+    String publicKey = updatePublicKey,
+    void Function(String stage, double? progress)? onProgress,
+    Future<void> Function(String stagedDir, KernelPluginManifest manifest)?
+    verifyStaged,
+    Future<void> Function(String id)? beforeReplace,
+    bool enabled = true,
+  }) async {
+    if (entry.hostApi != hostApi) {
+      throw PluginInstallException(
+        'Refusing to install "${entry.id}" from hostApi ${entry.hostApi} '
+        '(current: $hostApi).',
+      );
+    }
+    if (!entry.isCompatibleWithApp(_appVersion)) {
+      throw PluginInstallException(
+        'Plugin "${entry.id}" requires BaoCode ${entry.minAppVersion} or '
+        'newer (current: ${_appVersion.marketing}).',
+      );
+    }
+    if (!entry.verifySignature(publicKey: publicKey)) {
+      throw PluginInstallException(
+        'Signature verification failed for plugin "${entry.id}".',
+      );
+    }
+    return _installInStaging(
+      BundledPluginSource(entry.id),
+      onProgress: onProgress,
+      verifyStaged: verifyStaged,
+      beforeReplace: beforeReplace,
+      enabled: enabled,
+      populate: (stagingDir) async {
+        onProgress?.call('fetching', 0);
+        final download = await _tryDownloadBytes(
+          entry.url,
+          onProgress: (fraction) => onProgress?.call('fetching', fraction),
+        );
+        if (download.statusCode != HttpStatus.ok || download.bytes == null) {
+          throw PluginInstallException(
+            'Could not download plugin "${entry.id}" '
+            '(HTTP ${download.statusCode}).',
+          );
+        }
+        final bytes = download.bytes!;
+        if (bytes.length != entry.size) {
+          throw PluginInstallException(
+            'Size mismatch for plugin "${entry.id}": expected ${entry.size} B, '
+            'got ${bytes.length} B.',
+          );
+        }
+        final actualSha = '${crypto.sha256.convert(bytes)}'.toLowerCase();
+        if (actualSha != entry.sha256.toLowerCase()) {
+          throw PluginInstallException(
+            'SHA-256 mismatch for plugin "${entry.id}".',
+          );
+        }
+
+        onProgress?.call('extracting', null);
+        final extractDir = Directory(p.join(stagingDir, 'extracted'));
+        await extractDir.create(recursive: true);
+        final tarBytes = gzip.decode(bytes);
+        if (tarBytes.length > _maxRegistryArchiveBytes) {
+          throw PluginInstallException(
+            'Plugin archive for "${entry.id}" exceeds maximum allowed size.',
+          );
+        }
+        await extractTar(tarBytes, extractDir.path);
+        final packageDir = _findSingleRoot(extractDir.path);
+        _assertNoEscapingSymlinks(packageDir);
+        final manifest = readAndValidateManifest(packageDir);
+        if (manifest.id != entry.id) {
+          throw PluginInstallException(
+            'Plugin archive id mismatch: expected "${entry.id}", '
+            'got "${manifest.id}".',
+          );
+        }
+        final actualRev = computePluginContentRev(packageDir);
+        if (actualRev != entry.rev) {
+          throw PluginInstallException(
+            'Content revision mismatch for plugin "${entry.id}".',
+          );
+        }
+        return (
+          packageDir: packageDir,
+          resolvedRef: BundledPluginRef.registry(
+            hostApi,
+            runtimeVersion,
+            entry.generation,
+            entry.rev,
+          ),
+        );
+      },
+    );
   }
 
   /// Removes [record]'s installed files (without touching a linked local
@@ -200,6 +370,7 @@ class PluginInstaller {
     final home = AppPaths.home(env);
     final resolved = _resolveLocalDir(rawPath, home);
     final manifest = readAndValidateManifest(resolved);
+    _assertAppCompatible(manifest);
     if (beforeReplace != null) await beforeReplace(manifest.id);
 
     // If replacing a previously copied install with a link, remove the copy.
@@ -222,6 +393,15 @@ class PluginInstaller {
     return PluginInstallResult(record: record, installDir: resolved);
   }
 
+  void _assertAppCompatible(KernelPluginManifest manifest) {
+    if (!manifest.isCompatibleWithApp(_appVersion)) {
+      throw PluginInstallException(
+        'Plugin "${manifest.id}" requires BaoCode ${manifest.minAppVersion} or '
+        'newer (current: ${_appVersion.marketing}).',
+      );
+    }
+  }
+
   Future<PluginInstallResult> _installInStaging(
     PluginSource source, {
     required Future<({String packageDir, String? resolvedRef})> Function(
@@ -229,6 +409,8 @@ class PluginInstaller {
     )
     populate,
     void Function(String stage, double? progress)? onProgress,
+    Future<void> Function(String stagedDir, KernelPluginManifest manifest)?
+    verifyStaged,
     Future<void> Function(String id)? beforeReplace,
     required bool enabled,
   }) async {
@@ -242,10 +424,25 @@ class PluginInstaller {
       final (:packageDir, :resolvedRef) = await populate(stagingDir.path);
       _assertNoEscapingSymlinks(packageDir);
       final manifest = readAndValidateManifest(packageDir);
+      _assertAppCompatible(manifest);
 
       if (manifest.hasRuntimeDependencies) {
         await _installDependencies(packageDir, onProgress: onProgress);
         _assertNoEscapingSymlinks(packageDir);
+      }
+
+      if (verifyStaged != null) {
+        onProgress?.call('verifying', null);
+        try {
+          await verifyStaged(packageDir, manifest);
+        } on PluginInstallException {
+          rethrow;
+        } on Object catch (error) {
+          throw PluginInstallException(
+            'Staged plugin "${manifest.id}" failed verification.',
+            detail: '$error',
+          );
+        }
       }
 
       if (beforeReplace != null) await beforeReplace(manifest.id);

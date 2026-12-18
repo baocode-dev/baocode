@@ -248,6 +248,7 @@ Future<Map<String, Object?>> validatePluginDirectory(
     if (manifest != null)
       'manifest': {
         'apiVersion': manifest.apiVersion,
+        'minAppVersion': ?manifest.minAppVersion,
         'id': manifest.id,
         'label': manifest.label,
         'version': manifest.version,

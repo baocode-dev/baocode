@@ -616,7 +616,6 @@ Future<void> _shootPluginsView(
       body: PluginsView(
         store: const _ShotCustomizationStore([extension]),
         manager: manager,
-        pluginId: 'codex',
         showTitleBar: false,
         island: AppColors.conversationSurface,
         onClose: () {},
@@ -632,7 +631,14 @@ Future<void> _shootPluginsView(
   expect(find.text('context7'), findsOneWidget);
   expect(find.text('在对话中创建'), findsOneWidget);
   expect(find.text('安装插件'), findsOneWidget);
-  // Verify Codex config form labels and enum values are localized in Chinese.
+  _expectNoForbiddenTerms(tester);
+  _expectNoErrors(tester, errors);
+  await _capture(tester, key, fileName);
+
+  // Open Codex detail and verify config form labels and enum values are
+  // localized in Chinese.
+  await tester.tap(find.byKey(const ValueKey('installed-row:codex')));
+  await tester.pumpAndSettle();
   expect(find.text('CLI 路径'), findsOneWidget);
   expect(find.text('沙箱模式'), findsOneWidget);
   expect(find.text('仅工作区可写'), findsOneWidget);
@@ -657,7 +663,6 @@ Future<void> _shootPluginsView(
   }
   _expectNoForbiddenTerms(tester);
   _expectNoErrors(tester, errors);
-  await _capture(tester, key, fileName);
 }
 
 Future<void> _shootModelPicker(
@@ -989,7 +994,6 @@ void main() {
         body: PluginsView(
           store: const _ShotCustomizationStore([]),
           manager: manager,
-          pluginId: 'codex',
           showTitleBar: false,
           island: AppColors.conversationSurface,
           onClose: () {},

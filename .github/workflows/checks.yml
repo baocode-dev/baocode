@@ -96,8 +96,12 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ -n "$(git diff --name-only "$REF" HEAD -- kernels assets/kernel_host tool/bundle_kernel_host.dart)" ]; then
+          if [ -n "$(git diff --name-only "$REF" HEAD -- kernels assets/kernel_host tool/bundle_kernel_host.dart tool/publish_plugins.dart lib/kernel/plugins/plugin_registry.dart)" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
+            if [ -n "$(git diff --name-only "$REF" HEAD -- kernels/host kernels/sdk kernels/acp lib/kernel/plugins/plugin_process_io.dart)" ] \
+              && [ -z "$(git diff --name-only "$REF" HEAD -- lib/kernel/plugins/plugin_registry.dart)" ]; then
+              echo "::notice::Plugin host contract files changed without bumping pluginHostApi in lib/kernel/plugins/plugin_registry.dart. Confirm the change is strictly additive/backward-compatible; bump pluginHostApi only for breaking host-contract changes."
+            fi
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
             echo "No kernel files changed; skipping."
@@ -128,6 +132,12 @@ jobs:
       - if: steps.changes.outputs.run == 'true'
         name: Verify bundled kernel host assets
         run: dart run tool/bundle_kernel_host.dart --check
+      - if: steps.changes.outputs.run == 'true'
+        name: Smoke-test inlined official plugins against stub sdk/acp
+        run: |
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          dart run tool/publish_plugins.dart --out "$tmp" --no-sign --smoke
 
   test:
     name: Test ${{ matrix.dir }}${{ matrix.shard != '' && format(' ({0}/4)', matrix.shard) || '' }}

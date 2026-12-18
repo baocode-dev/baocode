@@ -138,6 +138,7 @@ BaoCode reads `package.json` statically without launching the plugin process. No
 
 - **`baocode.type`**: Must be `"kernel"`.
 - **`baocode.apiVersion`**: Must be `1` or `2` (use `2` for new plugins using Wire Protocol v2 features).
+- **`baocode.minAppVersion`**: Optional minimum BaoCode version (e.g. `"2.0.15"`). Omit for maximum compatibility; when set, older BaoCode builds refuse to install or update to it rather than overwriting a working copy.
 - **`baocode.id`**: Must match `^[a-z0-9][a-z0-9-]{0,62}\$` and cannot be `claude-code` (reserved for the built-in agent).
 - **`baocode.label`**: Required non-empty display name (`LocalizedText`: string, `%key%`, or `{ "en": "...", "zh": "...", "vi": "..." }`). `baocode.description` is an optional short `LocalizedText` summary. Keep top-level npm `description` as a plain string.
 - **`baocode.entry`**: Optional relative path inside the package. Resolution order:

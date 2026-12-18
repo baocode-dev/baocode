@@ -375,6 +375,7 @@ KernelPluginManager createKernelPluginManager({
   String? dataDir,
   String? hostDirOverride,
   String Function()? readLocale,
+  bool autoCheckRegistry = false,
 }) => platform.createKernelPluginManager(
   settings: settings,
   secrets: secrets,
@@ -384,6 +385,7 @@ KernelPluginManager createKernelPluginManager({
   dataDir: dataDir,
   hostDirOverride: hostDirOverride,
   readLocale: readLocale,
+  autoCheckRegistry: autoCheckRegistry,
 );
 
 class _CurrentNotifier extends ChangeNotifier {

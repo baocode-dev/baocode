@@ -15750,4 +15750,95 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get pluginsCapCatalog => 'Sessions';
+
+  @override
+  String get pluginsFilterAll => 'All';
+
+  @override
+  String get pluginsFilterEnabled => 'Enabled';
+
+  @override
+  String get pluginsFilterAvailable => 'Available';
+
+  @override
+  String get pluginsSectionEnabled => 'Enabled';
+
+  @override
+  String get pluginsEmptyEnabled => 'No plugins enabled yet.';
+
+  @override
+  String get pluginsClearSearch => 'Clear search';
+
+  @override
+  String get pluginsCliPrerequisites => 'Prerequisites';
+
+  @override
+  String get pluginsCliToolHeading => 'Command-line tool';
+
+  @override
+  String pluginsCliMissingTitle(String binary) {
+    return '$binary not found';
+  }
+
+  @override
+  String get pluginsCliRecheck => 'Recheck';
+
+  @override
+  String get pluginsCliSetupGuide => 'Install & sign-in guide';
+
+  @override
+  String get pluginsAdvancedHeading => 'Advanced options';
+
+  @override
+  String pluginsAdvancedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count options',
+      one: '1 option',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get pluginsMoreInfoHeading => 'More info';
+
+  @override
+  String get pluginsInfoVersion => 'Version';
+
+  @override
+  String get pluginsInfoSource => 'Source';
+
+  @override
+  String get pluginsInfoHomepage => 'Homepage';
+
+  @override
+  String get pluginsDefaultPathHint => 'Defaults to searching PATH';
+
+  @override
+  String pluginsInstallSemantic(String name) {
+    return 'Install $name';
+  }
+
+  @override
+  String pluginsEnabledMissingCliToast(String name, String binary) {
+    return 'Enabled $name, $binary not found';
+  }
+
+  @override
+  String get pluginsToastConfigure => 'Configure';
+
+  @override
+  String pluginsToastInstalled(String name) {
+    return 'Installed $name';
+  }
+
+  @override
+  String pluginsToastUninstalled(String name) {
+    return 'Uninstalled $name';
+  }
+
+  @override
+  String get pluginsSandboxDangerHint =>
+      'Allows reading or writing outside the workspace and running commands without restrictions.';
 }
