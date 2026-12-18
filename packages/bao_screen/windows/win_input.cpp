@@ -123,7 +123,69 @@ VkMapping HidUsageToVk(uint32_t hid) {
   }
 }
 
+INPUT KeyInput(uint16_t vk, bool extended, bool down) {
+  INPUT input = {};
+  input.type = INPUT_KEYBOARD;
+  input.ki.wVk = vk;
+  input.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+  input.ki.dwFlags = (extended ? KEYEVENTF_EXTENDEDKEY : 0) |
+                     (down ? 0 : KEYEVENTF_KEYUP);
+  input.ki.dwExtraInfo = static_cast<ULONG_PTR>(kBaoInjectExtraInfo);
+  return input;
+}
+
+bool IsModifierKey(uint16_t vk) {
+  return vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU ||
+         vk == VK_LWIN || vk == VK_RWIN ||
+         (vk >= VK_LSHIFT && vk <= VK_RMENU);
+}
+
 }  // namespace
+
+bool WinInputInjector::Fail(uint32_t error) {
+  if (last_result_.error == ERROR_SUCCESS) {
+    last_result_.error = error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : error;
+  }
+  return false;
+}
+
+bool WinInputInjector::SendEvents(INPUT* inputs, uint32_t count) {
+  if (count == 0) return true;
+  last_result_.stage = InputInjectionStage::kSendInput;
+  last_result_.requested += count;
+  SetLastError(ERROR_SUCCESS);
+  const UINT sent = SendInput(count, inputs, sizeof(INPUT));
+  const DWORD error = GetLastError();
+  last_result_.sent += sent;
+  for (UINT i = 0; i < sent; ++i) {
+    const INPUT& input = inputs[i];
+    if (input.type == INPUT_KEYBOARD) {
+      const bool down = (input.ki.dwFlags & KEYEVENTF_KEYUP) == 0;
+      if (input.ki.dwFlags & KEYEVENTF_UNICODE) {
+        if (down) {
+          held_unicode_scan_ = input.ki.wScan;
+          held_unicode_ = true;
+        } else if (held_unicode_ && held_unicode_scan_ == input.ki.wScan) {
+          held_unicode_scan_ = 0;
+          held_unicode_ = false;
+        }
+      } else if (input.ki.wVk < 256) {
+        const size_t index = input.ki.wVk +
+            ((input.ki.dwFlags & KEYEVENTF_EXTENDEDKEY) ? 256 : 0);
+        held_keys_[index] = down;
+      }
+    } else if (input.type == INPUT_MOUSE) {
+      const DWORD flags = input.mi.dwFlags;
+      if (flags & MOUSEEVENTF_LEFTDOWN) held_buttons_mask_ |= 0x01;
+      if (flags & MOUSEEVENTF_RIGHTDOWN) held_buttons_mask_ |= 0x02;
+      if (flags & MOUSEEVENTF_MIDDLEDOWN) held_buttons_mask_ |= 0x04;
+      if (flags & MOUSEEVENTF_LEFTUP) held_buttons_mask_ &= ~0x01;
+      if (flags & MOUSEEVENTF_RIGHTUP) held_buttons_mask_ &= ~0x02;
+      if (flags & MOUSEEVENTF_MIDDLEUP) held_buttons_mask_ &= ~0x04;
+    }
+  }
+  return sent == count || Fail(error);
+}
 
 const WinDisplayInfo* WinInputInjector::FindDisplay(
     uint16_t display_id,
@@ -165,51 +227,34 @@ bool WinInputInjector::MoveAbsolutePixel(int32_t px, int32_t py) {
   input.mi.dwFlags =
       MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
   input.mi.dwExtraInfo = static_cast<ULONG_PTR>(kBaoInjectExtraInfo);
-  return SendInput(1, &input, sizeof(INPUT)) == 1;
+  return SendEvents(&input, 1);
 }
 
 bool WinInputInjector::SendKeyEvent(uint16_t vk, bool extended, bool down) {
   if (vk == 0) return false;
-  INPUT input = {};
-  input.type = INPUT_KEYBOARD;
-  input.ki.wVk = vk;
-  input.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
-  DWORD flags = 0;
-  if (extended) flags |= KEYEVENTF_EXTENDEDKEY;
-  if (!down) flags |= KEYEVENTF_KEYUP;
-  input.ki.dwFlags = flags;
-  input.ki.dwExtraInfo = static_cast<ULONG_PTR>(kBaoInjectExtraInfo);
-  return SendInput(1, &input, sizeof(INPUT)) == 1;
+  INPUT input = KeyInput(vk, extended, down);
+  return SendEvents(&input, 1);
 }
 
 bool WinInputInjector::SendCombo(uint16_t modifier_vk,
                                  uint16_t key_vk,
                                  bool extended) {
-  INPUT inputs[4] = {};
-  auto fill = [](INPUT& in, uint16_t vk, bool ext, bool up) {
-    in.type = INPUT_KEYBOARD;
-    in.ki.wVk = vk;
-    in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
-    in.ki.dwFlags = (ext ? KEYEVENTF_EXTENDEDKEY : 0) |
-                    (up ? KEYEVENTF_KEYUP : 0);
-    in.ki.dwExtraInfo = static_cast<ULONG_PTR>(kBaoInjectExtraInfo);
-  };
-  fill(inputs[0], modifier_vk, false, false);
-  fill(inputs[1], key_vk, extended, false);
-  fill(inputs[2], key_vk, extended, true);
-  fill(inputs[3], modifier_vk, false, true);
-  return SendInput(4, inputs, sizeof(INPUT)) == 4;
+  INPUT inputs[] = {KeyInput(modifier_vk, false, true),
+                    KeyInput(key_vk, extended, true),
+                    KeyInput(key_vk, extended, false),
+                    KeyInput(modifier_vk, false, false)};
+  return SendEvents(inputs, 4);
 }
 
 bool WinInputInjector::InjectUnicodeText(const char* utf8, size_t len) {
   if (!utf8 || len == 0) return true;
   const int wide_len = MultiByteToWideChar(
       CP_UTF8, 0, utf8, static_cast<int>(len), nullptr, 0);
-  if (wide_len <= 0) return false;
+  if (wide_len <= 0) return Fail(GetLastError());
 
   std::wstring wide(static_cast<size_t>(wide_len), L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, utf8, static_cast<int>(len), wide.data(),
-                      wide_len);
+  if (MultiByteToWideChar(CP_UTF8, 0, utf8, static_cast<int>(len), wide.data(),
+                          wide_len) != wide_len) return Fail(GetLastError());
 
   std::vector<INPUT> inputs;
   inputs.reserve(wide.size() * 2);
@@ -238,8 +283,7 @@ bool WinInputInjector::InjectUnicodeText(const char* utf8, size_t len) {
     inputs.push_back(up);
   }
   if (inputs.empty()) return true;
-  return SendInput(static_cast<UINT>(inputs.size()), inputs.data(),
-                   sizeof(INPUT)) == inputs.size();
+  return SendEvents(inputs.data(), static_cast<uint32_t>(inputs.size()));
 }
 
 bool WinInputInjector::InjectShortcut(uint8_t shortcut_id) {
@@ -269,40 +313,67 @@ bool WinInputInjector::InjectShortcut(uint8_t shortcut_id) {
 }
 
 void WinInputInjector::ReleaseHeldButtons() {
-  const uint8_t mask = held_buttons_mask_;
-  if (mask == 0) return;
-  held_buttons_mask_ = 0;
+  last_result_ = {};
+  ReleaseHeldInputs();
+}
 
-  INPUT inputs[3] = {};
-  UINT count = 0;
+void WinInputInjector::ReleaseHeldInputs() {
+  const uint8_t mask = held_buttons_mask_;
+  std::vector<INPUT> inputs;
+  inputs.reserve(held_keys_.size() + 4);
   auto push_up = [&](DWORD flag) {
-    INPUT& in = inputs[count++];
+    INPUT in = {};
     in.type = INPUT_MOUSE;
     in.mi.dwFlags = flag;
     in.mi.dwExtraInfo = static_cast<ULONG_PTR>(kBaoInjectExtraInfo);
+    inputs.push_back(in);
   };
   if (mask & 0x01) push_up(MOUSEEVENTF_LEFTUP);
   if (mask & 0x02) push_up(MOUSEEVENTF_RIGHTUP);
   if (mask & 0x04) push_up(MOUSEEVENTF_MIDDLEUP);
-  if (count > 0) {
-    SendInput(count, inputs, sizeof(INPUT));
+  if (held_unicode_) {
+    INPUT input = {};
+    input.type = INPUT_KEYBOARD;
+    input.ki.wScan = held_unicode_scan_;
+    input.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+    input.ki.dwExtraInfo = static_cast<ULONG_PTR>(kBaoInjectExtraInfo);
+    inputs.push_back(input);
   }
+  // Release ordinary keys before modifiers, retaining unsuccessful releases.
+  for (bool modifiers : {false, true}) {
+    for (size_t index = 0; index < held_keys_.size(); ++index) {
+      const auto vk = static_cast<uint16_t>(index % 256);
+      if (held_keys_[index] && IsModifierKey(vk) == modifiers) {
+        inputs.push_back(KeyInput(vk, index >= 256, false));
+      }
+    }
+  }
+  SendEvents(inputs.data(), static_cast<uint32_t>(inputs.size()));
 }
 
 bool WinInputInjector::Inject(const uint8_t* payload,
                               size_t length,
                               const std::vector<WinDisplayInfo>& displays,
                               bool local_yielding) {
+  last_result_ = {};
+  const bool ok = InjectInternal(payload, length, displays, local_yielding);
+  if (!ok && last_result_.error == ERROR_SUCCESS) Fail(ERROR_INVALID_PARAMETER);
+  return ok && last_result_.error == ERROR_SUCCESS;
+}
+
+bool WinInputInjector::InjectInternal(
+    const uint8_t* payload, size_t length,
+    const std::vector<WinDisplayInfo>& displays, bool local_yielding) {
   if (!payload || length < 1) return false;
   const uint8_t kind = payload[0];
 
   if (local_yielding) {
-    ReleaseHeldButtons();
+    ReleaseHeldInputs();
     // While yielding to the local user, suppress all active pointer/keyboard
     // input. Only allow key-up events through so held remote keys never stick.
     const bool is_key_up = (kind == 5 && length >= 7 && payload[5] == 0);
     if (!is_key_up) {
-      return false;
+      return Fail(ERROR_BUSY);
     }
   }
 
@@ -329,7 +400,9 @@ bool WinInputInjector::Inject(const uint8_t* payload,
       const WinDisplayInfo* d = FindDisplay(display_id, displays);
       if (!d) return false;
       POINT pt = {};
-      if (!GetCursorPos(&pt)) return false;
+      last_result_.stage = InputInjectionStage::kGetCursorPos;
+      SetLastError(ERROR_SUCCESS);
+      if (!GetCursorPos(&pt)) return Fail(GetLastError());
       const int32_t nx = std::clamp<int32_t>(
           pt.x + static_cast<int32_t>(std::lround(dx * static_cast<float>(d->width))),
           d->x, d->x + std::max<int32_t>(1, d->width) - 1);
@@ -361,16 +434,12 @@ bool WinInputInjector::Inject(const uint8_t* payload,
       }
 
       DWORD flag = 0;
-      uint8_t bit = 0;
       if (button == 0) {
         flag = down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP;
-        bit = 0x01;
       } else if (button == 1) {
         flag = down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP;
-        bit = 0x02;
       } else if (button == 2) {
         flag = down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP;
-        bit = 0x04;
       } else {
         return false;
       }
@@ -378,15 +447,7 @@ bool WinInputInjector::Inject(const uint8_t* payload,
       input.type = INPUT_MOUSE;
       input.mi.dwFlags = flag;
       input.mi.dwExtraInfo = static_cast<ULONG_PTR>(kBaoInjectExtraInfo);
-      const bool ok = SendInput(1, &input, sizeof(INPUT)) == 1;
-      if (ok) {
-        if (down) {
-          held_buttons_mask_ |= bit;
-        } else {
-          held_buttons_mask_ &= static_cast<uint8_t>(~bit);
-        }
-      }
-      return ok;
+      return SendEvents(&input, 1);
     }
 
     case 4: {  // PointerScroll: [4][displayId:u16][dx:f32][dy:f32] (or legacy [4][dx:f32][dy:f32])
@@ -410,7 +471,7 @@ bool WinInputInjector::Inject(const uint8_t* payload,
         in.mi.mouseData = static_cast<DWORD>(
             static_cast<int32_t>(std::lround(dy * static_cast<float>(WHEEL_DELTA))));
         in.mi.dwExtraInfo = static_cast<ULONG_PTR>(kBaoInjectExtraInfo);
-        sent = (SendInput(1, &in, sizeof(INPUT)) == 1) || sent;
+        sent = SendEvents(&in, 1) || sent;
       }
       if (std::fabs(dx) > 0.001f) {
         INPUT in = {};
@@ -419,7 +480,7 @@ bool WinInputInjector::Inject(const uint8_t* payload,
         in.mi.mouseData = static_cast<DWORD>(
             static_cast<int32_t>(std::lround(dx * static_cast<float>(WHEEL_DELTA))));
         in.mi.dwExtraInfo = static_cast<ULONG_PTR>(kBaoInjectExtraInfo);
-        sent = (SendInput(1, &in, sizeof(INPUT)) == 1) || sent;
+        sent = SendEvents(&in, 1) || sent;
       }
       return sent || (std::fabs(dx) <= 0.001f && std::fabs(dy) <= 0.001f);
     }
