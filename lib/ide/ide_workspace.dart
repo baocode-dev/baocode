@@ -420,14 +420,11 @@ class IdeWorkspace extends ChangeNotifier
       if (roots.contains(root)) continue;
       // The project's own repository stays its own.
       final gone = _repositories.remove(root);
-      if (!identical(gone, _git)) {
-        _unwatchRepository(gone);
-        gone?.dispose();
-      }
-      for (final (_, git)
-          in _found.remove(root) ?? const <(String, IdeGitRepository)>[]) {
-        _unwatchRepository(git);
-        git.dispose();
+      final found = _found.remove(root) ?? const <(String, IdeGitRepository)>[];
+      _repositoryScans.remove(root);
+      _releaseRepository(gone);
+      for (final (_, git) in found) {
+        _releaseRepository(git);
       }
     }
     _roots
@@ -502,33 +499,129 @@ class IdeWorkspace extends ChangeNotifier
   /// own folder's, for one folder), by path; empty while being looked for.
   final Map<String, List<(String path, IdeGitRepository git)>> _found = {};
 
+  final Map<String, Object> _repositoryScans = {};
+  Future<void>? _repositoryRescan;
+
+  List<String> get _repositoryFolders => isMultiRoot ? _roots : [root];
+
+  /// Rechecks the open folders, retaining existing repository objects and
+  /// selection. A failed folder keeps its last result; callers hear its error.
+  /// Repeated requests share the scan already in progress.
+  Future<void> rescanRepositories() {
+    if (_disposed || !hasFolder) return Future.value();
+    return _repositoryRescan ??= Future.wait([
+      for (final folder in _repositoryFolders.toSet())
+        _scanRepositoriesIn(folder, refreshFolder: true),
+    ]).then<void>((_) {}).whenComplete(() => _repositoryRescan = null);
+  }
+
   /// Looks for the repositories in [folder]'s subfolders, once.
   void _detectIn(String folder) {
-    final detection = _detection;
-    if (detection == null || _found.containsKey(folder)) return;
+    if (_detection == null || _found.containsKey(folder)) return;
     _found[folder] = const [];
-    unawaited(() async {
-      final List<String> foundPaths;
-      try {
-        foundPaths = await detection.find(folder);
-      } catch (_) {
+    unawaited(_scanRepositoriesIn(folder).catchError((Object _) {}));
+  }
+
+  Future<void> _scanRepositoriesIn(
+    String folder, {
+    bool refreshFolder = false,
+  }) async {
+    final scan = Object();
+    _repositoryScans[folder] = scan;
+    bool current() =>
+        !_disposed &&
+        identical(_repositoryScans[folder], scan) &&
+        _repositoryFolders.any((root) => paths.equals(root, folder));
+    if (refreshFolder) {
+      final own = _folderGit(folder);
+      await own?.refresh(force: true);
+      if (own?.error case final error?) throw error;
+    }
+    if (!current()) return;
+    final detection = _detection;
+    if (detection == null) return;
+    final foundPaths = await detection.find(folder);
+    if (!current()) return;
+    final found = <(String, IdeGitRepository)>[];
+    final opened = <IdeGitRepository>[];
+    try {
+      for (final path in foundPaths) {
+        if (_repositoryFolders.any((root) => paths.equals(root, path)) ||
+            found.any((entry) => paths.equals(entry.$1, path))) {
+          continue;
+        }
+        final existing = _foundRepository(path);
+        final git = existing ?? detection.open(path);
+        if (existing == null) opened.add(git);
+        found.add((path, git));
+      }
+      await Future.wait([for (final (_, git) in found) git.refresh()]);
+      if (!current()) {
+        for (final git in opened) {
+          _releaseRepository(git);
+        }
         return;
       }
-      // Gone meanwhile; or a workspace folder itself, with its own.
-      if (_disposed || !_found.containsKey(folder)) return;
-      final found = [
-        for (final path in foundPaths)
-          if (!_roots.any((root) => paths.equals(root, path)))
-            (path, detection.open(path)),
-      ];
-      if (found.isEmpty) return;
-      _found[folder] = found;
-      for (final (_, git) in found) {
-        _watchRepository(git);
+      for (final git in opened) {
+        if (git.error case final error?) throw error;
       }
-      _watchRepository(_folderGit(folder));
-      notifyListeners();
-    }());
+      found.removeWhere((entry) => entry.$2.loaded && !entry.$2.isRepository);
+      // Another overlapping folder may have published this path while its
+      // first status loaded. Keep that object rather than two copies.
+      for (var index = 0; index < found.length; index++) {
+        final (path, git) = found[index];
+        found[index] = (path, _foundRepository(path) ?? git);
+      }
+    } catch (_) {
+      for (final git in opened) {
+        _releaseRepository(git);
+      }
+      rethrow;
+    }
+    final previous = _found[folder] ?? const <(String, IdeGitRepository)>[];
+    _found[folder] = found;
+    for (final (_, git) in found) {
+      _watchRepository(git);
+    }
+    for (final git in [...opened, for (final (_, git) in previous) git]) {
+      _releaseRepository(git);
+    }
+    for (final own in [..._worktrees.keys]) {
+      if (!_ownRepositories.any((entry) => identical(entry.$2, own))) {
+        _worktrees.remove(own)?.dispose();
+      }
+    }
+    if (!_ownRepositories.any(
+      (entry) => identical(entry.$2, _activeRepository),
+    )) {
+      _activeRepository = null;
+    }
+    _watchRepository(_folderGit(folder));
+    notifyListeners();
+  }
+
+  IdeGitRepository? _foundRepository(String path) {
+    for (final entries in _found.values) {
+      for (final entry in entries) {
+        if (paths.equals(entry.$1, path)) return entry.$2;
+      }
+    }
+    return null;
+  }
+
+  /// Repositories found through overlapping folders may be shared.
+  void _releaseRepository(IdeGitRepository? git) {
+    if (git == null ||
+        identical(git, _git) ||
+        _repositories.values.any((value) => identical(value, git)) ||
+        _found.values.any(
+          (entries) => entries.any((entry) => identical(entry.$2, git)),
+        )) {
+      return;
+    }
+    _unwatchRepository(git);
+    _worktrees.remove(git)?.dispose();
+    git.dispose();
   }
 
   /// The repository of a workspace folder (the project's folder, for
@@ -548,16 +641,22 @@ class IdeWorkspace extends ChangeNotifier
       (folder, _worktrees[git] ?? git),
   ];
 
-  List<(String root, IdeGitRepository git)> get _ownRepositories =>
-      ideActiveRepositories([
-        for (final folder in isMultiRoot ? _roots : [root])
-          if (isMultiRoot || (_found[folder]?.isNotEmpty ?? false))
-            ...ideFolderRepositories(
-              folder,
-              _folderGit(folder),
-              _found[folder] ?? const [],
-            ),
-      ]);
+  List<(String root, IdeGitRepository git)> get _ownRepositories {
+    final unique = <(String, IdeGitRepository)>[];
+    for (final folder in _repositoryFolders) {
+      if (!isMultiRoot && (_found[folder]?.isEmpty ?? true)) continue;
+      for (final entry in ideFolderRepositories(
+        folder,
+        _folderGit(folder),
+        _found[folder] ?? const [],
+      )) {
+        if (!unique.any((other) => paths.equals(other.$1, entry.$1))) {
+          unique.add(entry);
+        }
+      }
+    }
+    return ideActiveRepositories(unique);
+  }
 
   IdeGitRepository? _activeRepository;
 
@@ -1996,17 +2095,16 @@ class IdeWorkspace extends ChangeNotifier
       git.removeListener(listener);
     }
     _repositoryWatches.clear();
-    _git?.dispose();
-    for (final worktree in _worktrees.values) {
-      worktree.dispose();
-    }
-    for (final repository in _repositories.values) {
-      if (!identical(repository, _git)) repository?.dispose();
-    }
-    for (final found in _found.values) {
-      for (final (_, git) in found) {
-        git.dispose();
-      }
+    final repositories = Set<IdeGitRepository>.identity()
+      ..addAll([
+        ?_git,
+        ..._worktrees.values,
+        ..._repositories.values.whereType<IdeGitRepository>(),
+        for (final found in _found.values)
+          for (final (_, git) in found) git,
+      ]);
+    for (final repository in repositories) {
+      repository.dispose();
     }
     layout.dispose();
     notifications.dispose();
