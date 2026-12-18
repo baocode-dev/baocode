@@ -407,7 +407,7 @@ final _interceptTool = ClaudeSdkTool(
     'required': ['tabId', 'action'],
   },
   run: (input, call) async {
-    final tab = BrowserTab(BrowserTools._browser(), input['tabId'] as int);
+    final tab = await BrowserTools._tabOf(input);
     final interception = _Interception.of(tab);
     final action = input['action'] as String;
     switch (action) {

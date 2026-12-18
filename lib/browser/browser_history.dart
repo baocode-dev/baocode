@@ -491,9 +491,13 @@ class _HistoryFile {
     final now = DateTime.now();
     String two(int n) => n.toString().padLeft(2, '0');
     final day = '${now.year}-${two(now.month)}-${two(now.day)}';
+    final who = [
+      tab.browser.browser ?? 'browser',
+      ?tab.browser.profileDir,
+    ].join('-').replaceAll(RegExp(r'[^\w]+'), '-');
     final name =
         '${two(now.hour)}${two(now.minute)}${two(now.second)}-'
-        '${(tab.browser.browser ?? 'browser').replaceAll(RegExp(r'[^\w]+'), '-')}-'
+        '$who-'
         '${tab.tabId}.jsonl';
     final path = File(p.join(history.folder, day, name))
       ..parent.createSync(recursive: true);
@@ -502,7 +506,7 @@ class _HistoryFile {
       't': 'tab',
       'at': now.millisecondsSinceEpoch,
       'tabId': tab.tabId,
-      'browser': tab.browser.browser,
+      'browser': tab.browser.displayName,
     });
     history._size = (history._size ?? 0) + bytes;
     return opened;
@@ -662,12 +666,14 @@ final _historyTool = ClaudeSdkTool(
       }
       return true;
     });
-    final browser = BrowserBridge.instance.active;
     BrowserTab? live(Object? tab) {
       final id = int.tryParse('$tab');
-      if (id == null || browser == null) return null;
-      final open = BrowserTab(browser, id);
-      return BrowserRecords.instance.watching(open) ? open : null;
+      if (id == null) return null;
+      for (final browser in BrowserBridge.instance.browsers) {
+        final open = BrowserTab(browser, id);
+        if (BrowserRecords.instance.watching(open)) return open;
+      }
+      return null;
     }
 
     if (id != null) {

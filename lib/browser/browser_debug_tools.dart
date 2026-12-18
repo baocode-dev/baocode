@@ -31,7 +31,7 @@ final _debugTools = [
       'required': ['tabId'],
     },
     run: (input, call) async {
-      final tab = BrowserTab(BrowserTools._browser(), input['tabId'] as int);
+      final tab = await BrowserTools._tabOf(input);
       final records = BrowserRecords.instance;
       final level = input['level'] as String? ?? 'all';
       final entries = records
@@ -133,7 +133,7 @@ final _debugTools = [
       'required': ['tabId'],
     },
     run: (input, call) async {
-      final tab = BrowserTab(BrowserTools._browser(), input['tabId'] as int);
+      final tab = await BrowserTools._tabOf(input);
       final records = BrowserRecords.instance;
       final url = input['url'] as String?;
       final type = (input['type'] as String?)?.toLowerCase();
@@ -221,7 +221,7 @@ final _debugTools = [
       'required': ['tabId'],
     },
     run: (input, call) async {
-      final tab = BrowserTab(BrowserTools._browser(), input['tabId'] as int);
+      final tab = await BrowserTools._tabOf(input);
       if (input['as'] != null || input['replay'] == true) {
         final id = input['id'] as String? ?? '';
         final r = BrowserRecords.instance.request(tab, id);
@@ -297,8 +297,8 @@ final _debugTools = [
       'required': ['tabId'],
     },
     run: (input, call) async {
-      final browser = BrowserTools._browser();
-      final tab = BrowserTab(browser, input['tabId'] as int);
+      final tab = await BrowserTools._tabOf(input);
+      final browser = tab.browser;
       switch (input['action'] as String? ?? 'reload') {
         case 'start':
           await _Trace.start(tab);
@@ -387,9 +387,9 @@ final _debugTools = [
       'required': ['tabId'],
     },
     run: (input, call) async {
-      final browser = BrowserTools._browser();
-      final tabId = input['tabId'] as int;
-      final tab = BrowserTab(browser, tabId);
+      final tab = await BrowserTools._tabOf(input);
+      final browser = tab.browser;
+      final tabId = tab.tabId;
       final done = <String>[];
       final media = _media.putIfAbsent(tab, () => {});
       var mediaChanged = false;
@@ -549,8 +549,8 @@ final _debugTools = [
       'required': ['tabId'],
     },
     run: (input, call) async {
-      final browser = BrowserTools._browser();
-      final tab = BrowserTab(browser, input['tabId'] as int);
+      final tab = await BrowserTools._tabOf(input);
+      final browser = tab.browser;
       switch (input['action'] as String? ?? 'reload') {
         case 'start':
           await _startCoverage(tab);
@@ -604,8 +604,7 @@ final _debugTools = [
       'required': ['tabId'],
     },
     run: (input, call) async {
-      final browser = BrowserTools._browser();
-      final tab = BrowserTab(browser, input['tabId'] as int);
+      final tab = await BrowserTools._tabOf(input);
       switch (input['action'] as String? ?? 'usage') {
         case 'gc':
           await _queryObjects(tab, '({})', 'function () { return 0; }');

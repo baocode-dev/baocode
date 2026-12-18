@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:baocode/browser/browser_bridge.dart';
 import 'package:baocode/browser/browser_tools.dart' show BrowserHistory;
@@ -23,7 +25,11 @@ void main() {
 
   tearDown(() async {
     BrowserBridge.instance.enabled = true;
+    BrowserBridge.instance.preferred = null;
     BrowserBridge.home = null;
+    BrowserBridge.localAppData = null;
+    BrowserBridge.userDataPlatform = null;
+    BrowserBridge.socketFolder = null;
     BrowserHistory.folderOverride = null;
     BrowserHistory.instance.detailed = false;
     settings.dispose();
@@ -135,5 +141,133 @@ void main() {
     await tester.pump();
     expect(file.existsSync(), isFalse);
     expect(find.text('Browser settings'), findsNothing);
+  });
+
+  testWidgets('shows multiple profiles of the same browser distinctly and persists '
+      'the chosen profile in settings.json', (tester) async {
+    if (Platform.isWindows) return;
+    tester.view.physicalSize = const Size(900, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final socks = Directory('/tmp').createTempSync('bao-page-');
+    addTearDown(() => socks.deleteSync(recursive: true));
+    BrowserBridge.socketFolder = socks.path;
+    BrowserBridge.userDataPlatform = 'macos';
+
+    final userData = Directory(
+      p.join(data.path, 'Library', 'Application Support', 'Google', 'Chrome'),
+    )..createSync(recursive: true);
+    File(p.join(userData.path, 'Local State')).writeAsStringSync(
+      jsonEncode({
+        'profile': {
+          'info_cache': {
+            'Default': {'name': '主号', 'user_name': 'main@gmail.com'},
+            'Profile 12': {'name': '工作号', 'user_name': 'work@company.com'},
+          },
+        },
+      }),
+    );
+    const tokenMain = 'aaaa0000bbbb1111cccc2222dddd3333';
+    const tokenWork = '3333dddd2222cccc1111bbbb0000aaaa';
+    for (final (dir, token) in [
+      ('Default', tokenMain),
+      ('Profile 12', tokenWork),
+    ]) {
+      final leveldb = Directory(
+        p.join(
+          userData.path,
+          dir,
+          'IndexedDB',
+          'chrome-extension_${BrowserBridge.extensionIds.first}_0.indexeddb.leveldb',
+        ),
+      )..createSync(recursive: true);
+      File(p.join(leveldb.path, '000003.log'))
+          .writeAsBytesSync(utf8.encode(token));
+    }
+
+    const chromeExe =
+        '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+    final bridge = BrowserBridge.instance;
+    final peers = <Socket>[];
+    await tester.runAsync(() async {
+      await bridge.start();
+      for (final token in [tokenMain, tokenWork]) {
+        final sock = await Socket.connect(
+          InternetAddress(
+            BrowserBridge.socketPath,
+            type: InternetAddressType.unix,
+          ),
+          0,
+        );
+        peers.add(sock);
+        for (final msg in [
+          {
+            'type': 'hello',
+            'origin': 'chrome-extension://${BrowserBridge.extensionIds.first}/',
+            'path': chromeExe,
+          },
+          {
+            'type': 'hello',
+            'browser': 'Google Chrome',
+            'version': '0.2.1',
+            'profileToken': token,
+          },
+        ]) {
+          final body = utf8.encode(jsonEncode(msg));
+          final hdr = ByteData(4)..setUint32(0, body.length, Endian.little);
+          sock
+            ..add(hdr.buffer.asUint8List())
+            ..add(body);
+        }
+        await sock.flush();
+      }
+      final end = DateTime.now().add(const Duration(seconds: 5));
+      while (bridge.browsers.where((b) => b.profileDir != null).length < 2 &&
+          DateTime.now().isBefore(end)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    });
+    addTearDown(() {
+      for (final s in peers) {
+        s.destroy();
+      }
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: BrowserSettingsPage(settings: settings)),
+      ),
+    );
+    await tester.pump();
+
+    expect(
+      find.text('Google Chrome (主号 · main@gmail.com) connected'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Google Chrome (工作号 · work@company.com) connected'),
+      findsOneWidget,
+    );
+    expect(find.text('In Use'), findsOneWidget);
+    expect(find.text('Use This Browser'), findsOneWidget);
+
+    // Tap "Use This Browser" to switch default to the first-connected
+    // profile ('Default') and persist `<executable>|Default` in settings.json.
+    await tester.tap(find.text('Use This Browser'));
+    await settle(
+      tester,
+      () => settings[BrowserBridge.preferredKey] == '$chromeExe|Default',
+    );
+    expect(bridge.preferred, '$chromeExe|Default');
+    expect(bridge.active?.profileDir, 'Default');
+
+    // Real sockets must close outside testWidgets' FakeAsync zone.
+    await tester.runAsync(() async {
+      for (final s in peers) {
+        s.destroy();
+      }
+      await bridge.stop();
+    });
   });
 }

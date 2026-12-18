@@ -75,10 +75,14 @@ async function hello() {
   // URLs", off till they turn it on, the extension reloaded when they do.
   // The browser shows that switch only to an extension that could want it:
   // activeTab, in the manifest for that alone, makes this one such.
-  const fileAccess = await chrome.extension.isAllowedFileSchemeAccess().catch(() => null);
-  // The engine, which tells a browser that borrows another's name (Cent
-  // Browser says Google Chrome): its version is what differs.
-  const version = await chromiumVersion();
+  const [fileAccess, version, token] = await Promise.all([
+    chrome.extension.isAllowedFileSchemeAccess().catch(() => null),
+    // The engine, which tells a browser that borrows another's name (Cent
+    // Browser says Google Chrome): its version is what differs.
+    chromiumVersion(),
+    profileToken().catch(() => null),
+    withGroupLock(consolidatedGroups).catch(() => null),
+  ]);
   if (!connected) return;
   send({
     type: 'hello',
@@ -88,6 +92,84 @@ async function hello() {
     engine: version ? `Chromium ${version}` : 'Chromium',
     version: chrome.runtime.getManifest().version,
     fileAccess,
+    profileToken: token ?? null,
+  });
+}
+
+// A random mark kept in this profile's own IndexedDB (which needs no
+// manifest permission), flushed to disk before hello: BaoCode finds which
+// profile folder holds it, and so the profile's name in Local State.
+let keptProfileToken = null;
+
+function profileToken() {
+  keptProfileToken ??= Promise.race([
+    readOrCreateProfileToken(),
+    new Promise((resolve) => setTimeout(() => resolve(null), 1500)),
+  ]).then((token) => {
+    if (!token) keptProfileToken = null;
+    return token;
+  });
+  return keptProfileToken;
+}
+
+function readOrCreateProfileToken() {
+  return new Promise((resolve) => {
+    if (typeof indexedDB === 'undefined') {
+      resolve(null);
+      return;
+    }
+    let open;
+    try {
+      open = indexedDB.open('baocode-profile', 1);
+    } catch (error) {
+      resolve(null);
+      return;
+    }
+    open.onupgradeneeded = () => {
+      const db = open.result;
+      if (!db.objectStoreNames.contains('meta')) {
+        db.createObjectStore('meta');
+      }
+    };
+    open.onerror = () => resolve(null);
+    open.onblocked = () => resolve(null);
+    open.onsuccess = () => {
+      const db = open.result;
+      const finish = (value) => {
+        try {
+          db.close();
+        } catch (error) {
+          // Closed already.
+        }
+        resolve(value);
+      };
+      try {
+        let tx;
+        try {
+          tx = db.transaction('meta', 'readwrite', { durability: 'strict' });
+        } catch (error) {
+          tx = db.transaction('meta', 'readwrite');
+        }
+        const store = tx.objectStore('meta');
+        const get = store.get('token');
+        let token = null;
+        get.onsuccess = () => {
+          if (typeof get.result === 'string' && get.result.length >= 16) {
+            token = get.result;
+            return;
+          }
+          const bytes = new Uint8Array(16);
+          crypto.getRandomValues(bytes);
+          token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+          store.put(token, 'token');
+        };
+        tx.oncomplete = () => finish(token);
+        tx.onerror = () => finish(null);
+        tx.onabort = () => finish(null);
+      } catch (error) {
+        finish(null);
+      }
+    };
   });
 }
 
@@ -171,7 +253,7 @@ async function handle(method, params) {
       return describe(await createTab(params.url, params.active !== false));
     case 'tabs.close':
       await sharedTab(params.tabId);
-      await chrome.tabs.remove(params.tabId);
+      await closeTabs(params.tabId);
       return null;
     case 'tabs.activate': {
       const tab = await sharedTab(params.tabId);
@@ -242,6 +324,27 @@ async function call(api, args) {
   }
   if (!Array.isArray(args)) throw new Error('args is a list');
   await guard(space, name, args);
+  if (space === 'tabs' && name === 'remove') {
+    await closeTabs(args[0]);
+    return undefined;
+  }
+  if (space === 'windows' && name === 'remove') {
+    const tabs = await chrome.tabs.query({ windowId: args[0] });
+    const ids = tabs.map((t) => t.id).filter((id) => id !== undefined);
+    for (const id of ids) {
+      closing.add(id);
+      await detach(id);
+    }
+    try {
+      if (ids.length) await chrome.tabs.ungroup(ids).catch(() => {});
+      await chrome.windows.remove(args[0]);
+    } finally {
+      setTimeout(() => {
+        for (const id of ids) closing.delete(id);
+      }, 0);
+    }
+    return undefined;
+  }
   const result = await fn.apply(chrome[space], args);
   if (space === 'tabs' && name === 'create' && result?.id !== undefined) {
     await share(result);
@@ -387,6 +490,38 @@ chrome.tabs.onCreated.addListener(async (tab) => {
 
 // --- The tabs shared: the "BaoCode" group's, in any window.
 
+// Serializes tab-group creation and deduplication so concurrent tabs.create or
+// popup onCreated calls never race to create multiple "BaoCode" groups.
+let sharing = Promise.resolve();
+
+function withGroupLock(work) {
+  const next = sharing.then(work, work);
+  sharing = next.catch(() => {});
+  return next;
+}
+
+// Tabs being closed by BaoCode right now: ungrouped before tabs.remove so
+// Chrome 125+ Saved Tab Groups deletes an emptied "BaoCode" group rather than
+// archiving a duplicate closed "BaoCode" chip on the tab-groups bar.
+const closing = new Set();
+
+async function closeTabs(tabIds) {
+  const ids = (Array.isArray(tabIds) ? tabIds : [tabIds]).filter((id) => typeof id === 'number');
+  if (!ids.length) return;
+  for (const id of ids) {
+    closing.add(id);
+    await detach(id);
+  }
+  try {
+    await chrome.tabs.ungroup(ids).catch(() => {});
+    await chrome.tabs.remove(ids);
+  } finally {
+    setTimeout(() => {
+      for (const id of ids) closing.delete(id);
+    }, 0);
+  }
+}
+
 async function groups() {
   try {
     return await chrome.tabGroups.query({ title: GROUP });
@@ -396,6 +531,34 @@ async function groups() {
     if (/No current window/i.test(String(error?.message))) return [];
     throw error;
   }
+}
+
+// Merges duplicate open "BaoCode" tab groups within the same window into one
+// primary group (emptying a duplicate group via tabs.group also causes Chrome
+// to delete its duplicate Saved Tab Group entry).
+async function consolidatedGroups() {
+  const all = await groups();
+  if (all.length <= 1) return all;
+  const byWindow = new Map();
+  const kept = [];
+  for (const group of all) {
+    const primary = byWindow.get(group.windowId);
+    if (!primary) {
+      byWindow.set(group.windowId, group);
+      kept.push(group);
+      continue;
+    }
+    try {
+      const tabs = await chrome.tabs.query({ groupId: group.id });
+      const ids = tabs.map((t) => t.id).filter((id) => id !== undefined);
+      if (ids.length) {
+        await chrome.tabs.group({ tabIds: ids, groupId: primary.id });
+      }
+    } catch (error) {
+      // Closed meanwhile.
+    }
+  }
+  return kept;
 }
 
 async function sharedTabs() {
@@ -429,7 +592,7 @@ async function sharedTab(tabId) {
 // A tab of the group's: in the window the group is in, else in the last
 // focused one, else in a new window.
 async function createTab(url, active) {
-  const [group] = await groups();
+  const [group] = await withGroupLock(consolidatedGroups);
   let windowId = group?.windowId;
   if (windowId === undefined) {
     try {
@@ -445,22 +608,28 @@ async function createTab(url, active) {
   } else {
     tab = await chrome.tabs.create({ url: url || 'about:blank', windowId, active });
   }
-  await share(tab, group);
+  await share(tab);
   return chrome.tabs.get(tab.id);
 }
 
-async function share(tab, group) {
+function share(tab) {
   shared.add(tab.id);
-  group ??= (await groups()).find((g) => g.windowId === tab.windowId);
-  if (group && group.windowId === tab.windowId) {
-    await chrome.tabs.group({ tabIds: tab.id, groupId: group.id });
-    return;
-  }
-  const groupId = await chrome.tabs.group({
-    tabIds: tab.id,
-    createProperties: { windowId: tab.windowId },
+  return withGroupLock(async () => {
+    const fresh = await chrome.tabs.get(tab.id);
+    const openGroups = await consolidatedGroups();
+    const group = openGroups.find((g) => g.windowId === fresh.windowId);
+    if (group) {
+      if (fresh.groupId !== group.id) {
+        await chrome.tabs.group({ tabIds: fresh.id, groupId: group.id });
+      }
+      return;
+    }
+    const groupId = await chrome.tabs.group({
+      tabIds: fresh.id,
+      createProperties: { windowId: fresh.windowId },
+    });
+    await chrome.tabGroups.update(groupId, { title: GROUP, color: 'yellow' });
   });
-  await chrome.tabGroups.update(groupId, { title: GROUP, color: 'yellow' });
 }
 
 // The toolbar button: shares the tab in front with BaoCode, or stops; while
@@ -527,6 +696,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
 // --- Shared tabs' changes.
 
 chrome.tabs.onUpdated.addListener(async (tabId, change, tab) => {
+  if (closing.has(tabId)) return;
   if (!('url' in change || 'title' in change || 'status' in change || 'groupId' in change)) return;
   if ('groupId' in change && !(await isShared(tab))) {
     // Out of the group: no longer BaoCode's.
@@ -538,6 +708,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, change, tab) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  closing.delete(tabId);
   attached.delete(tabId);
   // After the subscribed events' listeners have looked.
   setTimeout(() => shared.delete(tabId), 0);

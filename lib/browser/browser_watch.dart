@@ -618,8 +618,7 @@ final _watchTool = ClaudeSdkTool(
   },
   files: savedBrowserScreenshots,
   run: (input, call) async {
-    final browser = BrowserTools._browser();
-    final tab = BrowserTab(browser, input['tabId'] as int);
+    final tab = await BrowserTools._tabOf(input);
     var watching = BrowserWatching.current.value;
     if (watching == null || watching.ended || watching.tab != tab) {
       watching = await BrowserWatching.start(
