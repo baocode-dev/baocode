@@ -83,13 +83,12 @@ class BrowserSettingsPage extends StatelessWidget {
   }
 
   /// Has the agents use [browser] by default from now on, and keeps that in
-  /// settings.json ([BrowserBridge.preferredKey]).
+  /// settings.json ([BrowserBridge.preferredKey]) when the connection has a
+  /// persistable identity.
   void _use(BrowserConnection browser) {
-    final preferred = browser.preferenceId;
-    if (preferred == null) return;
-    bridge.preferred = preferred;
+    final preferred = bridge.select(browser);
     final settings = this.settings;
-    if (settings == null) return;
+    if (preferred == null || settings == null) return;
     unawaited(
       settings.update(BrowserBridge.preferredKey, preferred).catchError((
         Object error,
@@ -139,7 +138,10 @@ class BrowserSettingsPage extends StatelessWidget {
                   SettingsRow(
                     label: label,
                     description: description,
-                    trailing: browser == null || browser.preferenceId == null
+                    trailing:
+                        browser == null ||
+                            (browser.preferenceId == null &&
+                                bridge.browsers.length <= 1)
                         ? null
                         : IdeButton(
                             label: bridge.isActive(browser)

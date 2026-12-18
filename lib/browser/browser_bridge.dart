@@ -82,24 +82,46 @@ class BrowserBridge extends ChangeNotifier {
   String? get preferred => _preferred;
   String? _preferred;
 
+  /// Specific connection chosen in the current session, used to disambiguate
+  /// when multiple connections share the same [preferred] value (for example
+  /// older 0.2.1 extensions that do not send a profile token) or have no
+  /// persistable [BrowserConnection.preferenceId].
+  int? _selectedId;
+
   set preferred(String? value) {
     if (_preferred == value) return;
     _preferred = value;
+    _selectedId = null;
     notifyListeners();
   }
 
+  /// Chooses [browser] as the default connection and returns its persistable
+  /// [BrowserConnection.preferenceId] (or null when kept only for this
+  /// session).
+  String? select(BrowserConnection browser) {
+    final id = browser.preferenceId;
+    if (_preferred == id && _selectedId == browser.id) return id;
+    _preferred = id;
+    _selectedId = browser.id;
+    notifyListeners();
+    return id;
+  }
+
   /// [preferred] as shown to the user when that browser or profile is not
-  /// connected: `/path/to/chrome (Profile 12)`, or the legacy executable
-  /// path as stored.
+  /// connected: `/path/to/chrome (Profile 12)`, or the executable path /
+  /// browser name when stored by path or opaque profile token.
   String? get preferredLabel {
     final raw = _preferred;
     if (raw == null) return null;
     final parsed = _parsePreferred(raw);
-    if (parsed.profileDir == null) return raw;
     final target = parsed.executable ?? parsed.browserName;
-    return target == null
-        ? parsed.profileDir
-        : '$target (${parsed.profileDir})';
+    if (parsed.profileDir != null) {
+      return target == null
+          ? parsed.profileDir
+          : '$target (${parsed.profileDir})';
+    }
+    if (parsed.profileToken != null) return target ?? raw;
+    return raw;
   }
 
   /// Where the host finds the app: the same folder for both, the user's
@@ -241,8 +263,16 @@ class BrowserBridge extends ChangeNotifier {
   /// ([preferred]), while it is connected.
   BrowserConnection? get chosen {
     final raw = _preferred;
-    if (raw == null) return null;
+    if (raw == null) {
+      if (_selectedId case final selected?) {
+        for (final browser in browsers) {
+          if (browser.id == selected) return browser;
+        }
+      }
+      return null;
+    }
     final parsed = _parsePreferred(raw);
+    BrowserConnection? firstMatch;
     for (final browser in browsers) {
       if (parsed.executable != null &&
           !_samePath(browser.executable, parsed.executable)) {
@@ -258,22 +288,45 @@ class BrowserBridge extends ChangeNotifier {
               parsed.profileDir!.toLowerCase()) {
         continue;
       }
-      return browser;
+      if (parsed.profileToken != null &&
+          (browser.profileToken ?? '').toLowerCase() !=
+              parsed.profileToken!.toLowerCase()) {
+        continue;
+      }
+      if (browser.id == _selectedId) return browser;
+      firstMatch ??= browser;
     }
-    return null;
+    return firstMatch;
   }
 
-  static ({String? executable, String? browserName, String? profileDir})
+  static const _tokenPreferencePrefix = 'token:';
+
+  static ({
+    String? executable,
+    String? browserName,
+    String? profileDir,
+    String? profileToken,
+  })
   _parsePreferred(String raw) {
+    ({String? dir, String? token}) splitQualifier(String value) {
+      if (value.startsWith(_tokenPreferencePrefix)) {
+        final token = value.substring(_tokenPreferencePrefix.length).trim();
+        if (token.isNotEmpty) return (dir: null, token: token);
+      }
+      return (dir: value, token: null);
+    }
+
     if (raw.startsWith('|')) {
       final parts = raw.substring(1).split('|');
       if (parts.length >= 2 &&
           parts[0].trim().isNotEmpty &&
           parts[1].trim().isNotEmpty) {
+        final qualifier = splitQualifier(parts[1].trim());
         return (
           executable: null,
           browserName: parts[0].trim(),
-          profileDir: parts[1].trim(),
+          profileDir: qualifier.dir,
+          profileToken: qualifier.token,
         );
       }
     }
@@ -281,14 +334,21 @@ class BrowserBridge extends ChangeNotifier {
     if (bar > 0) {
       final right = raw.substring(bar + 1).trim();
       if (right.isNotEmpty && !right.contains('/') && !right.contains('\\')) {
+        final qualifier = splitQualifier(right);
         return (
           executable: raw.substring(0, bar).trim(),
           browserName: null,
-          profileDir: right,
+          profileDir: qualifier.dir,
+          profileToken: qualifier.token,
         );
       }
     }
-    return (executable: raw, browserName: null, profileDir: null);
+    return (
+      executable: raw,
+      browserName: null,
+      profileDir: null,
+      profileToken: null,
+    );
   }
 
   /// Whether [browser] is the default one the agents use now.
@@ -505,6 +565,7 @@ class BrowserBridge extends ChangeNotifier {
 
   void _closed(BrowserConnection connection) {
     if (!_connections.remove(connection)) return;
+    if (_selectedId == connection.id) _selectedId = null;
     if (connection.browser != null) notifyListeners();
   }
 
@@ -992,13 +1053,24 @@ class BrowserConnection {
   /// `Chromium 116.0.5845.188` under the browsers here.
   String? engine;
 
-  /// The random mark the extension persisted in its profile's IndexedDB,
-  /// sent in its `hello` to locate its profile directory on disk; null for
-  /// older extensions (0.2.1) or when IndexedDB is unavailable.
+  /// The persistent random mark the extension kept in its profile's IndexedDB,
+  /// sent in its `hello` to identify the profile even when its User Data folder
+  /// is outside the standard locations; null for older extensions (0.2.1) or
+  /// when IndexedDB is unavailable.
   String? profileToken;
 
+  /// A fresh random probe flushed to this profile's IndexedDB right before
+  /// `hello`, used to locate [profileDir] in the active WAL log without relying
+  /// on compacted `.ldb` segments or risking collisions on cloned profiles.
+  String? profileProbe;
+
+  /// The Chromium User Data directory containing [profileDir], once located on
+  /// disk; null until resolved or unknown.
+  String? userDataDir;
+
   /// The Chromium profile directory name (`Default`, `Profile 12`…), once
-  /// located on disk from [profileToken]; null until resolved or unknown.
+  /// located on disk from [profileProbe] or [profileToken]; null until resolved
+  /// or unknown.
   String? profileDir;
 
   /// The profile's display name (`主号`, `用户1`…), from `Local State`'s
@@ -1039,14 +1111,21 @@ class BrowserConnection {
 
   /// The value kept in `settings.json`'s `browser.preferred` to choose this
   /// specific browser and profile (`<executable>|<profileDir>`, or
-  /// `<executable>` alone when [profileDir] is unknown).
+  /// `<executable>|token:<profileToken>` when the profile folder is unknown, or
+  /// `<executable>` alone for older extensions).
   String? get preferenceId {
     final path = executable?.trim();
     final dir = profileDir?.trim();
+    final token = profileToken?.trim();
+    final qualifier = dir != null && dir.isNotEmpty
+        ? dir
+        : (token != null && token.isNotEmpty
+              ? '${BrowserBridge._tokenPreferencePrefix}$token'
+              : null);
     if (path != null && path.isNotEmpty) {
-      return dir != null && dir.isNotEmpty ? '$path|$dir' : path;
+      return qualifier != null ? '$path|$qualifier' : path;
     }
-    if (dir != null && dir.isNotEmpty) return '|$browserName|$dir';
+    if (qualifier != null) return '|$browserName|$qualifier';
     return null;
   }
 
@@ -1261,16 +1340,16 @@ class BrowserConnection {
           final String token when token.trim().length >= 8 => token.trim(),
           _ => null,
         };
-        if (profileToken case final token?) {
-          for (final existing in [..._bridge._connections]) {
-            if (!identical(existing, this) && existing.profileToken == token) {
-              existing._close();
-            }
-          }
+        profileProbe = switch (message['profileProbe']) {
+          final String probe when probe.trim().length >= 8 => probe.trim(),
+          _ => null,
+        };
+        if (profileToken case final token? when profileProbe == null) {
+          _closeDuplicates(profileToken: token);
         }
         _bridge._connected();
-        if (profileToken case final token?) {
-          unawaited(_resolveProfile(token));
+        if ((profileProbe ?? profileToken) case final needle?) {
+          unawaited(_resolveProfile(needle, token: profileToken));
         }
       case 'event':
         final event = message['event'] as String? ?? '';
@@ -1292,7 +1371,36 @@ class BrowserConnection {
     _bridge._closed(this);
   }
 
-  Future<void> _resolveProfile(String token) async {
+  void _closeDuplicates({String? profileToken, bool resolvedProfile = false}) {
+    for (final existing in [..._bridge._connections]) {
+      if (identical(existing, this)) continue;
+      final sameResolved =
+          resolvedProfile &&
+          userDataDir != null &&
+          profileDir != null &&
+          existing.profileDir?.toLowerCase() == profileDir!.toLowerCase() &&
+          BrowserBridge._samePath(existing.userDataDir, userDataDir) &&
+          _sameExecutable(existing.executable, executable);
+      final sameUnresolvedToken =
+          !resolvedProfile &&
+          profileToken != null &&
+          existing.profileToken == profileToken &&
+          existing.profileDir == null &&
+          _sameExecutable(existing.executable, executable);
+      if (sameResolved || sameUnresolvedToken) {
+        existing._close();
+      }
+    }
+  }
+
+  static bool _sameExecutable(String? a, String? b) {
+    final aEmpty = a == null || a.isEmpty;
+    final bEmpty = b == null || b.isEmpty;
+    if (aEmpty && bEmpty) return true;
+    return BrowserBridge._samePath(a, b);
+  }
+
+  Future<void> _resolveProfile(String needle, {String? token}) async {
     final extIds = <String>[
       if (origin case final String o)
         ?RegExp(r'^chrome-extension://([^/]+)/?$').firstMatch(o)?[1],
@@ -1303,49 +1411,74 @@ class BrowserConnection {
       for (final id in extIds)
         if (seenIds.add(id)) id,
     ];
-    for (var attempt = 0; attempt < 2; attempt++) {
-      if (_closed || profileToken != token) return;
+    const retryDelays = [
+      Duration(milliseconds: 120),
+      Duration(milliseconds: 500),
+    ];
+    for (var attempt = 0; attempt <= retryDelays.length; attempt++) {
+      if (_closed ||
+          (profileProbe ?? profileToken) != needle ||
+          profileToken != token) {
+        return;
+      }
       final folders = BrowserBridge._userDataFolders(
         executable: executable,
         browser: browser,
       );
-      if (folders.isEmpty) return;
+      if (folders.isEmpty) break;
       _ResolvedProfile? resolved;
       try {
         resolved = await Isolate.run(
           () => _scanProfileToken(
             userDataDirs: folders,
             extensionIds: uniqueExtIds,
-            token: token,
+            token: needle,
           ),
         ).timeout(const Duration(seconds: 3));
       } on Object {
+        break;
+      }
+      if (_closed ||
+          (profileProbe ?? profileToken) != needle ||
+          profileToken != token) {
         return;
       }
-      if (_closed || profileToken != token) return;
       if (resolved != null) {
+        userDataDir = resolved.userDataDir;
         profileDir = resolved.profileDir;
         profileName = resolved.profileName;
         profileEmail = resolved.profileEmail;
+        _closeDuplicates(resolvedProfile: true);
         _bridge._updated();
         return;
       }
-      if (attempt == 0) {
-        await Future<void>.delayed(const Duration(milliseconds: 120));
+      if (attempt < retryDelays.length) {
+        await Future<void>.delayed(retryDelays[attempt]);
       }
+    }
+    if (_closed ||
+        (profileProbe ?? profileToken) != needle ||
+        profileToken != token) {
+      return;
+    }
+    if (profileProbe != null && token != null) {
+      _closeDuplicates(profileToken: token);
     }
   }
 }
 
 typedef _ResolvedProfile = ({
+  String userDataDir,
   String profileDir,
   String? profileName,
   String? profileEmail,
 });
 
-/// Scans [userDataDirs] off the UI isolate for the profile whose extension
-/// IndexedDB LevelDB files hold [token] (in ASCII or UTF-16), then reads its
-/// name and email from `Local State` (or `<ProfileDir>/Preferences`).
+/// Scans [userDataDirs] off the UI isolate for the unique profile whose
+/// extension IndexedDB files (LevelDB or SQLite) hold [token] (in ASCII or
+/// UTF-16), then reads its name and email from `Local State` (or
+/// `<ProfileDir>/Preferences`). Returns null if absent or ambiguous across
+/// multiple profile directories.
 _ResolvedProfile? _scanProfileToken({
   required List<String> userDataDirs,
   required List<String> extensionIds,
@@ -1367,11 +1500,17 @@ _ResolvedProfile? _scanProfileToken({
   const maxFileBytes = 4 << 20; // 4 MB per LevelDB segment
   const maxTotalBytes = 32 << 20; // 32 MB total scan budget
   var scannedBytes = 0;
+  ({String userDataDir, String profileDir})? match;
 
   bool matchesToken(Uint8List bytes) =>
       _containsBytes(bytes, ascii) ||
       _containsBytes(bytes, utf16Le) ||
       _containsBytes(bytes, utf16Be);
+
+  int fileRank(String path) {
+    final lower = p.basename(path).toLowerCase();
+    return lower.endsWith('.log') || lower.endsWith('.sqlite-wal') ? 0 : 1;
+  }
 
   for (final userDataPath in userDataDirs) {
     if (scannedBytes >= maxTotalBytes) break;
@@ -1386,53 +1525,67 @@ _ResolvedProfile? _scanProfileToken({
     for (final child in children) {
       if (scannedBytes >= maxTotalBytes) break;
       if (child is! Directory) continue;
+      final idbRoot = Directory(p.join(child.path, 'IndexedDB'));
+      if (!idbRoot.existsSync()) continue;
+      final files = <File>[];
       for (final extId in extensionIds) {
-        final leveldb = Directory(
-          p.join(
-            child.path,
-            'IndexedDB',
-            'chrome-extension_${extId}_0.indexeddb.leveldb',
-          ),
-        );
-        if (!leveldb.existsSync()) continue;
-        List<File> files;
-        try {
-          files = leveldb.listSync(followLinks: false).whereType<File>().where((
-            f,
-          ) {
-            final lower = f.path.toLowerCase();
-            return lower.endsWith('.log') ||
-                lower.endsWith('.ldb') ||
-                lower.endsWith('.sst');
-          }).toList();
-        } on FileSystemException {
-          continue;
-        }
-        // Check `.log` (the uncompressed write-ahead log) before `.ldb`/`.sst`.
-        files.sort((a, b) {
-          final aLog = a.path.toLowerCase().endsWith('.log') ? 0 : 1;
-          final bLog = b.path.toLowerCase().endsWith('.log') ? 0 : 1;
-          return aLog.compareTo(bLog);
-        });
-        for (final file in files) {
-          if (scannedBytes >= maxTotalBytes) break;
-          final bytes = _readCappedBytes(file, maxFileBytes);
-          if (bytes == null || bytes.isEmpty) continue;
-          scannedBytes += bytes.length;
-          if (matchesToken(bytes)) {
-            final profileDir = p.basename(child.path);
-            final meta = _readProfileMetadata(userDataDir.path, profileDir);
-            return (
-              profileDir: profileDir,
-              profileName: meta.name,
-              profileEmail: meta.email,
-            );
+        final prefix = 'chrome-extension_${extId}_0.indexeddb';
+        final leveldb = Directory(p.join(idbRoot.path, '$prefix.leveldb'));
+        if (leveldb.existsSync()) {
+          try {
+            for (final entry in leveldb.listSync(followLinks: false)) {
+              if (entry is! File) continue;
+              final lower = p.basename(entry.path).toLowerCase();
+              if (lower.endsWith('.log') ||
+                  lower.endsWith('.ldb') ||
+                  lower.endsWith('.sst')) {
+                files.add(entry);
+              }
+            }
+          } on FileSystemException {
+            // Ignore unreadable segments.
           }
+        }
+        for (final suffix in const ['.sqlite-wal', '.sqlite']) {
+          final sqlite = File(p.join(idbRoot.path, '$prefix$suffix'));
+          if (sqlite.existsSync()) files.add(sqlite);
+        }
+      }
+      if (files.isEmpty) continue;
+      // Check active WAL segments (`.log`, `.sqlite-wal`) before compacted
+      // files, newest filename first.
+      files.sort((a, b) {
+        final rank = fileRank(a.path).compareTo(fileRank(b.path));
+        if (rank != 0) return rank;
+        return p
+            .basename(b.path)
+            .toLowerCase()
+            .compareTo(p.basename(a.path).toLowerCase());
+      });
+      for (final file in files) {
+        if (scannedBytes >= maxTotalBytes) break;
+        final bytes = _readCappedBytes(file, maxFileBytes);
+        if (bytes == null || bytes.isEmpty) continue;
+        scannedBytes += bytes.length;
+        if (matchesToken(bytes)) {
+          if (match != null) return null;
+          match = (
+            userDataDir: userDataDir.path,
+            profileDir: p.basename(child.path),
+          );
+          break;
         }
       }
     }
   }
-  return null;
+  if (match == null) return null;
+  final meta = _readProfileMetadata(match.userDataDir, match.profileDir);
+  return (
+    userDataDir: match.userDataDir,
+    profileDir: match.profileDir,
+    profileName: meta.name,
+    profileEmail: meta.email,
+  );
 }
 
 Uint8List? _readCappedBytes(File file, int maxBytes) {

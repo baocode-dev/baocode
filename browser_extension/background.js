@@ -75,12 +75,12 @@ async function hello() {
   // URLs", off till they turn it on, the extension reloaded when they do.
   // The browser shows that switch only to an extension that could want it:
   // activeTab, in the manifest for that alone, makes this one such.
-  const [fileAccess, version, token] = await Promise.all([
+  const [fileAccess, version, identity] = await Promise.all([
     chrome.extension.isAllowedFileSchemeAccess().catch(() => null),
     // The engine, which tells a browser that borrows another's name (Cent
     // Browser says Google Chrome): its version is what differs.
     chromiumVersion(),
-    profileToken().catch(() => null),
+    profileIdentity().catch(() => null),
     withGroupLock(consolidatedGroups).catch(() => null),
   ]);
   if (!connected) return;
@@ -92,37 +92,44 @@ async function hello() {
     engine: version ? `Chromium ${version}` : 'Chromium',
     version: chrome.runtime.getManifest().version,
     fileAccess,
-    profileToken: token ?? null,
+    profileToken: identity?.token ?? null,
+    profileProbe: identity?.probe ?? null,
   });
 }
 
-// A random mark kept in this profile's own IndexedDB (which needs no
-// manifest permission), flushed to disk before hello: BaoCode finds which
-// profile folder holds it, and so the profile's name in Local State.
-let keptProfileToken = null;
-
-function profileToken() {
-  keptProfileToken ??= Promise.race([
-    readOrCreateProfileToken(),
-    new Promise((resolve) => setTimeout(() => resolve(null), 1500)),
-  ]).then((token) => {
-    if (!token) keptProfileToken = null;
-    return token;
-  });
-  return keptProfileToken;
+function randomHex(length = 16) {
+  const bytes = new Uint8Array(length);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function readOrCreateProfileToken() {
+// A persistent mark plus a fresh per-connect probe kept in this profile's own
+// IndexedDB (which needs no manifest permission), flushed to disk before
+// hello: writing a fresh probe each time keeps it in the active uncompressed
+// WAL log after LevelDB compaction and prevents cloned profile folders from
+// colliding when BaoCode matches the folder to Local State.
+function profileIdentity() {
+  const empty = { token: null, probe: null };
+  let timer;
+  return Promise.race([
+    writeProfileIdentity(empty),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve(empty), 1500);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+function writeProfileIdentity(empty) {
   return new Promise((resolve) => {
     if (typeof indexedDB === 'undefined') {
-      resolve(null);
+      resolve(empty);
       return;
     }
     let open;
     try {
       open = indexedDB.open('baocode-profile', 1);
     } catch (error) {
-      resolve(null);
+      resolve(empty);
       return;
     }
     open.onupgradeneeded = () => {
@@ -131,11 +138,14 @@ function readOrCreateProfileToken() {
         db.createObjectStore('meta');
       }
     };
-    open.onerror = () => resolve(null);
-    open.onblocked = () => resolve(null);
+    open.onerror = () => resolve(empty);
+    open.onblocked = () => resolve(empty);
     open.onsuccess = () => {
       const db = open.result;
+      let done = false;
       const finish = (value) => {
+        if (done) return;
+        done = true;
         try {
           db.close();
         } catch (error) {
@@ -153,21 +163,23 @@ function readOrCreateProfileToken() {
         const store = tx.objectStore('meta');
         const get = store.get('token');
         let token = null;
+        let probe = null;
         get.onsuccess = () => {
           if (typeof get.result === 'string' && get.result.length >= 16) {
             token = get.result;
-            return;
+          } else {
+            token = randomHex(16);
+            store.put(token, 'token');
           }
-          const bytes = new Uint8Array(16);
-          crypto.getRandomValues(bytes);
-          token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-          store.put(token, 'token');
+          probe = randomHex(16);
+          store.put(probe, 'probe');
         };
-        tx.oncomplete = () => finish(token);
-        tx.onerror = () => finish(null);
-        tx.onabort = () => finish(null);
+        get.onerror = () => finish(empty);
+        tx.oncomplete = () => finish({ token, probe });
+        tx.onerror = () => finish(empty);
+        tx.onabort = () => finish(empty);
       } catch (error) {
-        finish(null);
+        finish(empty);
       }
     };
   });

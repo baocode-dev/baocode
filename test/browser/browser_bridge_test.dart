@@ -725,5 +725,189 @@ void main() {
       expect(bridge.browsers, hasLength(1));
       expect(bridge.browsers.single.profileToken, token);
     }, skip: Platform.isWindows);
+
+    test('cloned profiles sharing profileToken stay distinct via profileProbe '
+        'while same-profile reconnects still replace the stale socket', () async {
+      BrowserBridge.userDataPlatform = 'macos';
+      final userData = Directory(
+        p.join(home.path, 'Library', 'Application Support', 'Google', 'Chrome'),
+      )..createSync(recursive: true);
+      File(p.join(userData.path, 'Local State')).writeAsStringSync(
+        jsonEncode({
+          'profile': {
+            'info_cache': {
+              'Default': {'name': 'dayou'},
+              'Profile 1': {'name': 'Krish', 'user_name': 'krr1599@k.shanl.in'},
+            },
+          },
+        }),
+      );
+      const sharedToken = 'deadbeefcafebabe0123456789abcdef';
+      const probeA1 = '10102020303040405050606070708080';
+      const probeA2 = '90908080707060605050404030302020';
+      const probeB = 'a0b0c0d0e0f0112233445566778899aa';
+      writeFakeProfileToken(
+        userData.path,
+        'Default',
+        sharedToken,
+        fileName: '000003.log',
+      );
+      writeFakeProfileToken(
+        userData.path,
+        'Default',
+        probeA1,
+        fileName: '000005.log',
+      );
+      writeFakeProfileToken(
+        userData.path,
+        'Profile 1',
+        sharedToken,
+        fileName: '000003.log',
+      );
+      // Also verify SQLite IndexedDB backing store lookup (`.sqlite-wal`).
+      final sqliteDir = Directory(
+        p.join(userData.path, 'Profile 1', 'IndexedDB'),
+      )..createSync(recursive: true);
+      File(
+        p.join(
+          sqliteDir.path,
+          'chrome-extension_${BrowserBridge.extensionIds.first}_0.indexeddb.sqlite-wal',
+        ),
+      ).writeAsBytesSync(utf8.encode(probeB));
+
+      const chromeExe =
+          '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+      await bridge.start();
+      final sockA1 = await connect({
+        'browser': 'Google Chrome',
+        'version': '0.2.2',
+        'profileToken': sharedToken,
+        'profileProbe': probeA1,
+      }, path: chromeExe);
+      addTearDown(sockA1.destroy);
+      final sockB = await connect({
+        'browser': 'Google Chrome',
+        'version': '0.2.2',
+        'profileToken': sharedToken,
+        'profileProbe': probeB,
+      }, path: chromeExe);
+      addTearDown(sockB.destroy);
+
+      await until(
+        () => bridge.browsers.where((b) => b.profileDir != null).length == 2,
+      );
+      expect(bridge.browsers, hasLength(2));
+      final connA1 = bridge.browsers.singleWhere(
+        (b) => b.profileDir == 'Default',
+      );
+      final connB = bridge.browsers.singleWhere(
+        (b) => b.profileDir == 'Profile 1',
+      );
+      expect(connA1.displayName, 'Google Chrome (dayou)');
+      expect(connB.displayName, 'Google Chrome (Krish · krr1599@k.shanl.in)');
+
+      // Reconnecting Default replaces connA1 without touching connB.
+      writeFakeProfileToken(
+        userData.path,
+        'Default',
+        probeA2,
+        fileName: '000007.log',
+      );
+      final sockA2 = await connect({
+        'browser': 'Google Chrome',
+        'version': '0.2.2',
+        'profileToken': sharedToken,
+        'profileProbe': probeA2,
+      }, path: chromeExe);
+      addTearDown(sockA2.destroy);
+      await until(
+        () =>
+            bridge.browsers.length == 2 &&
+            bridge.browsers.any(
+              (b) => b.profileDir == 'Default' && !identical(b, connA1),
+            ),
+      );
+      expect(bridge.browsers.any((b) => identical(b, connB)), isTrue);
+    }, skip: Platform.isWindows);
+
+    test('ambiguous profileToken without profileProbe stays unresolved instead '
+        'of mislabeling a cloned profile', () async {
+      BrowserBridge.userDataPlatform = 'macos';
+      final userData = Directory(
+        p.join(home.path, 'Library', 'Application Support', 'Google', 'Chrome'),
+      )..createSync(recursive: true);
+      File(p.join(userData.path, 'Local State')).writeAsStringSync(
+        jsonEncode({
+          'profile': {
+            'info_cache': {
+              'Default': {'name': 'First'},
+              'Profile 1': {'name': 'Second'},
+            },
+          },
+        }),
+      );
+      const dupToken = 'feedface00112233445566778899aabb';
+      writeFakeProfileToken(userData.path, 'Default', dupToken);
+      writeFakeProfileToken(userData.path, 'Profile 1', dupToken);
+
+      await bridge.start();
+      final sock = await connect({
+        'browser': 'Google Chrome',
+        'version': '0.2.1',
+        'profileToken': dupToken,
+      }, path: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
+      addTearDown(sock.destroy);
+      await until(() => bridge.browsers.length == 1);
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      expect(bridge.browsers.single.profileDir, isNull);
+    }, skip: Platform.isWindows);
+
+    test('select() switches legacy 0.2.1 instances sharing an executable and '
+        'persists unmatched profileToken without exposing the raw token', () async {
+      const chromeExe =
+          '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+      await bridge.start();
+      final legacy1 = await connect({
+        'browser': 'Google Chrome',
+        'version': '0.2.1',
+      }, path: chromeExe);
+      addTearDown(legacy1.destroy);
+      await until(() => bridge.browsers.length == 1);
+      final conn1 = bridge.browsers.single;
+
+      final legacy2 = await connect({
+        'browser': 'Google Chrome',
+        'version': '0.2.1',
+      }, path: chromeExe);
+      addTearDown(legacy2.destroy);
+      await until(() => bridge.browsers.length == 2);
+      final conn2 = bridge.browsers.firstWhere((b) => !identical(b, conn1));
+      expect(bridge.active, same(conn2));
+
+      // Selecting conn1 activates it despite identical executable paths, and
+      // re-applying the same preferred string from settings.json preserves it.
+      final persisted = bridge.select(conn1);
+      expect(persisted, chromeExe);
+      expect(bridge.active, same(conn1));
+      bridge.preferred = chromeExe;
+      expect(bridge.active, same(conn1));
+
+      // Unmatched profileToken (e.g. custom --user-data-dir) persists via
+      // `token:<id>` while keeping preferredLabel free of the raw hex token.
+      const customToken = '1234abcd5678ef901234abcd5678ef90';
+      final custom = await connect({
+        'browser': 'Google Chrome',
+        'version': '0.2.2',
+        'profileToken': customToken,
+      }, path: chromeExe);
+      addTearDown(custom.destroy);
+      await until(() => bridge.browsers.length == 3);
+      final customConn = bridge.browsers.singleWhere(
+        (b) => b.profileToken == customToken,
+      );
+      expect(bridge.select(customConn), '$chromeExe|token:$customToken');
+      expect(bridge.active, same(customConn));
+      expect(bridge.preferredLabel, chromeExe);
+    }, skip: Platform.isWindows);
   });
 }
