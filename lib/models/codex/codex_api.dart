@@ -126,12 +126,33 @@ Map<String, String> codexHeaders(
   if (session != null && session.isNotEmpty) 'session-id': session,
 };
 
+// Keep the mode's instructions independent of tools specific to the Codex CLI.
+const _persistentInstructions = '''
+<persistent_mode>
+Keep working toward the user's goal across tool calls. Check the result and
+try another approach if needed. Respect the user's scope and time limits.
+Stop when the work is complete, the user asks you to stop, or you need
+input or approval to proceed.
+</persistent_mode>''';
+
 /// [request] (a Responses request) as the backend takes it: instructions
 /// set, even empty (the system prompt is a developer message), streamed,
 /// nothing stored, the reasoning encrypted to be replayed; without the
 /// fields it refuses.
 Map<String, Object?> prepareCodexRequest(Map<String, Object?> request) {
   request['instructions'] ??= '';
+  // The catalog calls this mode 'persistent'. The Codex CLI sends 'disabled'
+  // for the effort (ModelInfo::resolve_reasoning_effort) and supplies the
+  // instructions separately.
+  if (request['reasoning'] case final Map<String, Object?> reasoning
+      when reasoning['effort'] == 'persistent') {
+    request['reasoning'] = {...reasoning, 'effort': 'disabled'};
+    request['instructions'] = [
+      if (request['instructions'] case final String text when text.isNotEmpty)
+        text,
+      _persistentInstructions,
+    ].join('\n\n');
+  }
   request['stream'] = true;
   request['store'] = false;
   final webSearch = switch (request['tools']) {
