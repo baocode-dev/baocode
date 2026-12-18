@@ -2,12 +2,15 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show Uint8List, compute;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:image/image.dart' as img;
 
 import '../../icons/brand_logos.dart';
 import '../../l10n/l10n.dart';
+import '../../platform/app_platform.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../workspace/window_controls.dart';
@@ -55,12 +58,17 @@ const _topPadding = 24.0;
 const _bottomPadding = 24.0;
 const _bottomPaddingWithBranding = 18.0;
 
-/// Safe rasterization ceilings so very long replies stay crisp up to ~4096
-/// logical px tall without exceeding GPU texture limits or clipboard memory.
 const _targetPixelRatio = 2.0;
-const _maxTextureDimension = 8192.0;
-const _maxPixels = 16 * 1024 * 1024;
-const _minPixelRatio = 0.25;
+
+// The GPU limits apply to each snapshot, not the whole PNG.
+const _maxTextureDimension = 8192;
+const _maxTexturePixels = 16 * 1024 * 1024;
+
+// Keep the previously supported reply length. Bound the assembled RGBA image
+// to 128 MiB, or 64 MiB for Windows' CF_DIBV5 (clipboard_images.cpp).
+const _maxReplyHeight = 32768;
+const _maxImagePixels = 32 * 1024 * 1024;
+const _windowsMaxImagePixels = 16 * 1024 * 1024;
 
 /// Upper bound on waiting for async markdown children (syntax highlighting,
 /// Mermaid diagrams, SVG icons) before snapshotting.
@@ -86,27 +94,37 @@ double replyImageColumnWidth(BuildContext context) {
   return _fallbackContentWidth;
 }
 
-/// Computes a safe rasterization pixel ratio for a snapshot of logical [size],
-/// keeping [target] for ordinary replies and scaling down smoothly for very
-/// long ones so neither [_maxTextureDimension] nor [_maxPixels] is exceeded.
-///
-/// Returns null when fitting inside those ceilings would take the ratio below
-/// [_minPixelRatio]: text rasterized smaller than that is not reliably legible,
-/// so the reply is too tall to copy as a single image and callers should fail
-/// instead of emitting an oversized or unreadable bitmap.
+/// Keep [target] even across multiple textures. Only scale down to fit the
+/// final clipboard bitmap, accounting for both dimensions rounding up.
 @visibleForTesting
 double? replyImagePixelRatio(Size size, {double target = _targetPixelRatio}) {
-  if (size.width <= 0 || size.height <= 0) return target;
-  final longest = math.max(size.width, size.height);
-  final area = size.width * size.height;
-  final bySide = _maxTextureDimension / longest;
-  final byArea = math.sqrt(_maxPixels / area);
-  final ratio = math.min(target, math.min(bySide, byArea));
-  // Never clamp back up past the safe ratio: doing so would exceed the GPU
-  // texture or pixel ceiling. An explicit [target] below the floor lowers the
-  // floor instead, because the caller already chose a less legible ratio.
-  final floor = math.min(_minPixelRatio, target);
-  return ratio < floor ? null : ratio;
+  if (size.isEmpty) return target;
+  if (size.height > _maxReplyHeight) return null;
+  final maxPixels = AppPlatform.isWindows
+      ? _windowsMaxImagePixels
+      : _maxImagePixels;
+  bool fits(double ratio) {
+    final width = (size.width * ratio).ceil();
+    final height = (size.height * ratio).ceil();
+    return width <= _maxTextureDimension &&
+        height <= _maxReplyHeight &&
+        width * height <= maxPixels;
+  }
+
+  if (fits(target)) return target;
+  // Find the largest safe scale to within one output pixel. The area alone
+  // would miss rounding at the Windows clipboard's hard byte limit.
+  var low = 0.0;
+  var high = target;
+  while ((high - low) * size.longestSide > 1) {
+    final mid = (low + high) / 2;
+    if (fits(mid)) {
+      low = mid;
+    } else {
+      high = mid;
+    }
+  }
+  return low >= 0.5 ? low : null;
 }
 
 /// Renders [markdown] offscreen into a PNG matching the live conversation
@@ -323,7 +341,6 @@ Future<ImageAttachment?> renderMarkdownReplyImage(
     pipelineOwner.flushPaint();
   }
 
-  ui.Image? rendered;
   try {
     pump();
 
@@ -384,20 +401,15 @@ Future<ImageAttachment?> renderMarkdownReplyImage(
     if (size.isEmpty) return null;
 
     final ratio = replyImagePixelRatio(size, target: targetRatio);
-    // Too tall to fit a legible single bitmap inside the texture/pixel ceilings:
-    // fail the snapshot rather than handing back a clipped or illegible image.
     if (ratio == null) return null;
-    rendered = await boundary.toImage(pixelRatio: ratio);
-    final data = await rendered.toByteData(format: ui.ImageByteFormat.png);
-    if (data == null) return null;
-
+    final bytes = await root.toPng(ratio);
+    if (bytes == null) return null;
     return ImageAttachment(
-      bytes: data.buffer.asUint8List(),
+      bytes: bytes,
       mediaType: 'image/png',
       name: 'reply.png',
     );
   } finally {
-    rendered?.dispose();
     buildOwner.buildScope(rootElement, () {
       rootElement.update(
         RenderObjectToWidgetAdapter<RenderBox>(container: boundary),
@@ -537,9 +549,55 @@ class _OffscreenRoot extends RenderObject
 
   void prepareInitialFrame() {
     scheduleInitialLayout();
-    final rootLayer = TransformLayer()..attach(this);
-    scheduleInitialPaint(rootLayer);
+    scheduleInitialPaint(OffsetLayer()..attach(this));
   }
+
+  Future<Uint8List?> toPng(double ratio) async {
+    final source = layer! as OffsetLayer;
+    Future<Uint8List?> capture(Rect rect, ui.ImageByteFormat format) async {
+      final image = await source.toImage(rect, pixelRatio: ratio);
+      try {
+        final data = await image.toByteData(format: format);
+        return data == null ? null : Uint8List.sublistView(data);
+      } finally {
+        image.dispose();
+      }
+    }
+
+    final bounds = paintBounds;
+    final pixelWidth = (bounds.width * ratio).ceil();
+    final pixelHeight = (bounds.height * ratio).ceil();
+    if (pixelHeight <= _maxTextureDimension &&
+        pixelWidth * pixelHeight <= _maxTexturePixels) {
+      return capture(bounds, ui.ImageByteFormat.png);
+    }
+
+    // Snapshot the same layout in strips. Position them in output pixels so
+    // fractional scales never skip or repeat a row at a seam. Stitch on the
+    // CPU: drawing the strips into another GPU image would hit the same limit.
+    final result = img.Image(
+      width: pixelWidth,
+      height: pixelHeight,
+      numChannels: 4,
+    );
+    final pixels = result.buffer.asUint8List();
+    final stride = pixelWidth * 4;
+    const stripHeight = _maxTexturePixels ~/ _maxTextureDimension;
+    for (var y = 0; y < pixelHeight; y += stripHeight) {
+      final rows = math.min(stripHeight, pixelHeight - y);
+      final strip = await capture(
+        Rect.fromLTWH(0, y / ratio, bounds.width, rows / ratio),
+        ui.ImageByteFormat.rawStraightRgba,
+      );
+      if (strip == null) return null;
+      // toImage rounds up, so only copy the requested rows.
+      pixels.setRange(y * stride, (y + rows) * stride, strip);
+    }
+    return compute(_encodePng, result);
+  }
+
+  static Uint8List _encodePng(img.Image image) =>
+      img.encodePng(image, filter: img.PngFilter.none, level: 3);
 
   @override
   void debugAssertDoesMeetConstraints() {}
