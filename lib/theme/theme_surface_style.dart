@@ -105,7 +105,6 @@ class ThemeSurfaceStyle {
   final cardHeaderDividerColor = const Color(0x0DFFFFFF);
   Color get rimTopColor => rimColors[0];
   Color get specularMidColor => _indigo;
-  Color get cardSurfaceTop => cardSurfaceColors[0];
   Color get cardSurfaceMid => cardSurfaceColors[1];
   Color get cardFrostedTop => cardFrostedColors[0];
   Color get cardFrostedBottom => cardFrostedColors[2];
@@ -189,18 +188,19 @@ class ThemeSurfaceStyle {
     Color(0x215698E8),
     Color(0x1A705CD2),
   ];
-  // Top obsidian scrim over the full-bleed backdrop: anchors the header in
-  // deep `titleBar.activeBackground` (#06070A) so the conversation island card
-  // pops below it, then cosine-eases to transparent with zero seam.
-  double get backdropTopScrimHeight => 120.0;
+  // Translucent obsidian top scrim over the full-bleed backdrop: anchors the
+  // title bar with subtle darkening (#9406070A across 84px) while letting the
+  // ambient glow softly bleed through, cosine-easing to transparent with zero
+  // seam.
+  double get backdropTopScrimHeight => 84.0;
   List<Color> get backdropTopScrimColors => const [
-    Color(0xFF06070A),
-    Color(0xF106070A),
-    Color(0xDA06070A),
-    Color(0xA706070A),
-    Color(0x6C06070A),
-    Color(0x2E06070A),
-    Color(0x0906070A),
+    Color(0x9406070A),
+    Color(0x8B06070A),
+    Color(0x7B06070A),
+    Color(0x5F06070A),
+    Color(0x3D06070A),
+    Color(0x1A06070A),
+    Color(0x0506070A),
     Color(0x0006070A),
   ];
   List<double> get backdropTopScrimStops => const [
@@ -217,22 +217,67 @@ class ThemeSurfaceStyle {
   Color get sparkOuterColor => _indigo;
   Color get shimmerAccentColor => _indigo;
 
-  // Elevation shadows.
+  // Elevation shadows (tight contact + near ambient stacks by surface role).
+  // Inline embedded cards, flat tabs, and secondary glass buttons: 1px seam.
   final List<BoxShadow> elev1Shadows = List.unmodifiable([
-    _sh(0x80000000, 1, 0, 1),
-    _sh(0x7A000000, 9, -2, 3),
+    _sh(0x6B000000, 1, 0, 1),
   ]);
+  // Compact popups, nested/secondary menus, bubbles, and floating panel cards.
   final List<BoxShadow> elev2Shadows = List.unmodifiable([
-    _sh(0x94000000, 2, 0, 1),
-    _sh(0x99000000, 20, -4, 8),
-    _sh(0xB300020A, 38, -10, 18),
+    _sh(0x61000000, 2, 0, 1),
+    _sh(0x6B00020A, 10, -2, 4),
   ]);
+  // Primary workspace island cards.
+  final List<BoxShadow> islandShadows = List.unmodifiable([
+    _sh(0x73000000, 2, 0, 1),
+    _sh(0x7800020A, 14, -3, 6),
+  ]);
+  // Top-level popovers and primary menus.
+  final List<BoxShadow> menuShadows = List.unmodifiable([
+    _sh(0x6E000000, 4, 0, 1),
+    _sh(0x7A00020A, 16, -3, 8),
+  ]);
+  // Modal dialogs and full-screen overlays.
   final List<BoxShadow> elev3Shadows = List.unmodifiable([
-    _sh(0x6B000000, 0, 1),
-    _sh(0x8F000000, 4, 0, 2),
-    _sh(0x94000000, 26, -6, 10),
-    _sh(0xC201030C, 52, -12, 24),
+    _sh(0x78000000, 6, 0, 2),
+    _sh(0x8C00020A, 24, -4, 12),
   ]);
+  // Floating chat composer idle, focused, and streaming states.
+  late final List<BoxShadow> composerIdleShadows = List.unmodifiable([
+    _sh(0x6B000000, 2, 0, 1),
+    _sh(0x7500020A, 12, -2, 5),
+  ]);
+  late final List<BoxShadow> composerFocusedShadows = List.unmodifiable([
+    focusedGlowShadow,
+    _sh(0x73000000, 4, 0, 2),
+    _sh(0x8000020A, 16, -3, 8),
+  ]);
+  late final List<BoxShadow> composerRunningShadows = List.unmodifiable([
+    runningBeamHaloShadow,
+    _sh(0x6B000000, 2, 0, 1),
+    _sh(0x7500020A, 12, -2, 5),
+  ]);
+  late final List<BoxShadow> _elev2HighlightedShadows = List.unmodifiable([
+    focusedGlowShadow,
+    ...elev2Shadows,
+  ]);
+  late final List<BoxShadow> _menuHighlightedShadows = List.unmodifiable([
+    focusedGlowShadow,
+    ...menuShadows,
+  ]);
+  late final List<BoxShadow> _elev3HighlightedShadows = List.unmodifiable([
+    focusedGlowShadow,
+    ...elev3Shadows,
+  ]);
+
+  /// Returns a cached [focusedGlowShadow]-prefixed copy for built-in tiers so
+  /// highlighted dialog/menu rebuilds avoid per-frame shadow list allocations.
+  List<BoxShadow> highlightedShadowsFor(List<BoxShadow> base) {
+    if (identical(base, elev3Shadows)) return _elev3HighlightedShadows;
+    if (identical(base, menuShadows)) return _menuHighlightedShadows;
+    if (identical(base, elev2Shadows)) return _elev2HighlightedShadows;
+    return [focusedGlowShadow, ...base];
+  }
 
   static final obsidianIndigo = ThemeSurfaceStyle._();
   static const shimmerSweepDuration = Duration(milliseconds: 2400);

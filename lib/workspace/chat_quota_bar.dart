@@ -1025,6 +1025,7 @@ class _QuotaPanel extends StatelessWidget {
           blurSigma: 18,
           showTopHighlight: false,
           showTopAura: false,
+          shadows: ThemeSurfaceStyle.current?.menuShadows,
           fallbackDecoration: BoxDecoration(
             color: IdeMenuColors.background,
             borderRadius: BorderRadius.circular(8),

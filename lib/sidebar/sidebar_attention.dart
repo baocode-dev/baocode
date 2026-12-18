@@ -432,6 +432,7 @@ class _AttentionPopover extends StatelessWidget {
           borderRadius: BorderRadius.circular(10),
           blurSigma: 18,
           showTopAura: false,
+          shadows: ThemeSurfaceStyle.current?.menuShadows,
           fallbackDecoration: BoxDecoration(
             color: colors['menu.background'],
             borderRadius: BorderRadius.circular(8),

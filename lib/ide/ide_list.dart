@@ -350,17 +350,7 @@ class _IdeListRowState extends State<IdeListRow> {
                 colors: [style.rowHoverTop, style.rowHoverBottom],
               )
             : null,
-        outsetShadows: paintSel
-            ? style.elev1Shadows
-            : _hover
-            ? const [
-                BoxShadow(
-                  color: Color(0x4D000000),
-                  blurRadius: 3,
-                  offset: Offset(0, 1),
-                ),
-              ]
-            : null,
+        outsetShadows: null,
         child: widget.builder(context, _hover),
       );
       rowSurface = SizedBox(

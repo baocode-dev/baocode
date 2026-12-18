@@ -806,7 +806,8 @@ class _IdeEditorTabState extends State<IdeEditorTab> {
     final labelStyle = small
         ? IdeEditorTab.labelStyleBase.copyWith(fontSize: 12)
         : IdeEditorTab.labelStyleBase;
-    final closeSize = small ? 18.0 : 22.0;
+    final compactClose = small || (flat && style != null);
+    final closeSize = compactClose ? 18.0 : 22.0;
     Widget tab = MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hover = true),
@@ -828,13 +829,9 @@ class _IdeEditorTabState extends State<IdeEditorTab> {
               minWidth: widget.minWidth,
               maxWidth: 260,
             ),
-            // In a card's flat strip, a segment: a gap after it.
-            margin: flat
-                ? const EdgeInsets.only(right: IdeTabStrip.flatGap)
-                : null,
             padding: EdgeInsets.only(
               left: padding,
-              right: onClose == null ? padding : (small ? 3 : 5),
+              right: onClose == null ? padding : (compactClose ? 3 : 5),
             ),
             decoration: island != null
                 ? null
@@ -976,7 +973,7 @@ class _IdeEditorTabState extends State<IdeEditorTab> {
                                   // The tab's color (`inherit`).
                                   child: Icon(
                                     Codicons.close,
-                                    size: small ? 12 : 14,
+                                    size: compactClose ? 12 : 14,
                                     color: foreground,
                                   ),
                                 ),
@@ -1000,6 +997,14 @@ class _IdeEditorTabState extends State<IdeEditorTab> {
         showStaticRim: active,
         showInnerTopHighlight: active || hovered,
         outsetShadows: active ? style.elev1Shadows : null,
+        child: tab,
+      );
+    }
+    if (flat) {
+      // In a card's flat strip, a segment: a gap after it, outside any hover
+      // rim so the rim tracks the tab's own edge rather than the trailing gap.
+      tab = Padding(
+        padding: const EdgeInsets.only(right: IdeTabStrip.flatGap),
         child: tab,
       );
     }

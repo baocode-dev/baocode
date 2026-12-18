@@ -448,7 +448,7 @@ class _IdeInputToggleState extends State<IdeInputToggle> {
                 color: checked
                     ? IdeInputColors.optionActiveForeground
                     : ThemeSurfaceStyle.current != null && _hover
-                    ? const Color(0xFFF4F6FA)
+                    ? const Color(0xFFE6EAF4)
                     : colors['sideBar.foreground'],
               ),
             ),

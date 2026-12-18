@@ -1913,10 +1913,10 @@ class ChatComposerState extends State<ChatComposer>
             ? style.composerFocusedInnerHighlight
             : style.innerTopHighlightColor,
         outsetShadows: focused && !running
-            ? [style.focusedGlowShadow, ...style.elev3Shadows]
+            ? style.composerFocusedShadows
             : running
-            ? [style.runningBeamHaloShadow, ...style.elev2Shadows]
-            : style.elev2Shadows,
+            ? style.composerRunningShadows
+            : style.composerIdleShadows,
         child: OpticalFrostedSurface(
           borderRadius: radius,
           topColor: style.composerFrostedTop,

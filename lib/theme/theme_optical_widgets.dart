@@ -72,7 +72,9 @@ final class _MotionHub {
 
 final class _Cache {
   static final _blur = <double, ui.ImageFilter>{};
-  static final _shadows = Map<List<BoxShadow>, List<Paint>>.identity();
+  static final _shadows =
+      Map<List<BoxShadow>, ({List<Paint> paints, double extent})>.identity();
+  static final _frostedDecs = <(int, int), BoxDecoration>{};
   static final _clip = Path();
 
   static ui.ImageFilter blur(double s) => _blur.putIfAbsent(
@@ -80,10 +82,37 @@ final class _Cache {
     () => ui.ImageFilter.blur(sigmaX: s, sigmaY: s, tileMode: TileMode.clamp),
   );
 
-  static List<Paint> shadowPaints(List<BoxShadow> sw) => _shadows[sw] ??= (() {
+  static ({List<Paint> paints, double extent}) shadowEntry(
+    List<BoxShadow> sw,
+  ) => _shadows[sw] ??= (() {
     if (_shadows.length >= 64) _shadows.clear();
-    return [for (final s in sw) s.toPaint()];
+    var ext = 4.0;
+    final paints = <Paint>[];
+    for (final s in sw) {
+      paints.add(s.toPaint());
+      final o = math.max(s.offset.dx.abs(), s.offset.dy.abs());
+      final e = s.blurRadius * 2.6 + s.spreadRadius.abs() + o + 4;
+      if (e > ext) ext = e;
+    }
+    return (paints: paints, extent: ext);
   })();
+
+  static BoxDecoration frostedDecoration(Color top, Color bot) {
+    final key = (top.toARGB32(), bot.toARGB32());
+    return _frostedDecs[key] ??= (() {
+      if (_frostedDecs.length >= 32) _frostedDecs.clear();
+      return BoxDecoration(gradient: _vg(top, bot));
+    })();
+  }
+}
+
+bool _sameShadows(List<BoxShadow>? a, List<BoxShadow>? b) {
+  if (identical(a, b)) return true;
+  if (a == null || b == null || a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
 }
 
 Widget _fallback(
@@ -142,23 +171,17 @@ void _paintOutset(
   void Function(BoxShadow, Paint) draw,
 ) {
   if (sw.isEmpty || bounds.isEmpty) return;
-  var ext = 4.0;
-  for (final s in sw) {
-    final o = math.max(s.offset.dx.abs(), s.offset.dy.abs());
-    final e = s.blurRadius * 2.6 + s.spreadRadius.abs() + o + 4;
-    if (e > ext) ext = e;
-  }
-  final paints = _Cache.shadowPaints(sw);
+  final entry = _Cache.shadowEntry(sw);
   final clip = _Cache._clip
     ..reset()
     ..fillType = PathFillType.evenOdd
-    ..addRect(bounds.inflate(ext));
+    ..addRect(bounds.inflate(entry.extent));
   hole(clip);
   c
     ..save()
     ..clipPath(clip);
   for (var i = 0; i < sw.length; i++) {
-    draw(sw[i], paints[i]);
+    draw(sw[i], entry.paints[i]);
   }
   c.restore();
 }
@@ -241,15 +264,19 @@ class _ShadowPainter extends CustomPainter {
   );
   @override
   bool shouldRepaint(_ShadowPainter o) =>
-      o.br != br || o.sw != sw || o.sh != sh;
+      o.br != br || !_sameShadows(o.sw, sw) || o.sh != sh;
 }
 
 enum _GlowKind { backdrop, cardFrosted, cardMatte, dialogAura }
 
 class _GlowPainter extends CustomPainter {
-  const _GlowPainter(this.style, this.kind);
+  const _GlowPainter(this.style, this.kind, {this.fillTop, this.fillBottom});
   final ThemeSurfaceStyle style;
   final _GlowKind kind;
+  final Color? fillTop, fillBottom;
+
+  // Dedicated shader-only Paint (never mutates .color, preserving alpha).
+  static final _shaderP = Paint();
 
   static const _bg = [
     (0.50, -48.0, 0.56, 460.0, 0.44, 320.0, 0.74),
@@ -269,14 +296,12 @@ class _GlowPainter extends CustomPainter {
   ) {
     if (rx <= 0 || ry <= 0 || col.a <= 0) return;
     final cl = _a(col, 0);
+    _shaderP.shader = _rSh(Offset.zero, rx, [col, cl, cl], [0, st, 1]);
     c
       ..save()
       ..translate(x, y)
       ..scale(1, ry / rx)
-      ..drawRect(
-        Rect.fromCircle(center: Offset.zero, radius: rx),
-        Paint()..shader = _rSh(Offset.zero, rx, [col, cl, cl], [0, st, 1]),
-      )
+      ..drawRect(Rect.fromCircle(center: Offset.zero, radius: rx), _shaderP)
       ..restore();
   }
 
@@ -288,7 +313,11 @@ class _GlowPainter extends CustomPainter {
       final f = kind == _GlowKind.cardFrosted;
       final cols = f ? style.cardFrostedColors : style.cardSurfaceColors;
       final stops = f ? const [0.0, 0.40, 1.0] : const [0.0, 0.35, 1.0];
-      c.drawRect(rect, Paint()..shader = _vSh(h, cols, stops));
+      _shaderP.shader = _vSh(h, cols, stops);
+      c.drawRect(rect, _shaderP);
+    } else if (fillTop != null && fillBottom != null) {
+      _shaderP.shader = _vSh(h, [fillTop!, fillBottom!]);
+      c.drawRect(rect, _shaderP);
     }
     c
       ..save()
@@ -310,11 +339,8 @@ class _GlowPainter extends CustomPainter {
       final scrimH = style.backdropTopScrimHeight;
       final scrimCols = style.backdropTopScrimColors;
       if (scrimH > 0 && scrimCols.length >= 2) {
-        c.drawRect(
-          Rect.fromLTWH(0, 0, w, scrimH),
-          Paint()
-            ..shader = _vSh(scrimH, scrimCols, style.backdropTopScrimStops),
-        );
+        _shaderP.shader = _vSh(scrimH, scrimCols, style.backdropTopScrimStops);
+        c.drawRect(Rect.fromLTWH(0, 0, w, scrimH), _shaderP);
       }
     } else {
       final d = kind == _GlowKind.dialogAura;
@@ -333,7 +359,11 @@ class _GlowPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_GlowPainter o) => o.style != style || o.kind != kind;
+  bool shouldRepaint(_GlowPainter o) =>
+      o.style != style ||
+      o.kind != kind ||
+      o.fillTop != fillTop ||
+      o.fillBottom != fillBottom;
 }
 
 class OpticalAmbientBackdrop extends StatelessWidget {
@@ -386,20 +416,32 @@ class OpticalFrostedSurface extends StatelessWidget {
     this.blurSigma = 18.0,
     this.enableBlur = true,
     this.shadows,
+    this.auraStyle,
   });
   final BorderRadius borderRadius;
   final Color topColor, bottomColor;
   final double blurSigma;
   final bool enableBlur;
   final List<BoxShadow>? shadows;
+  final ThemeSurfaceStyle? auraStyle;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    final fill = DecoratedBox(
-      decoration: BoxDecoration(gradient: _vg(topColor, bottomColor)),
-      child: child,
-    );
+    final fill = auraStyle != null
+        ? CustomPaint(
+            painter: _GlowPainter(
+              auraStyle!,
+              _GlowKind.dialogAura,
+              fillTop: topColor,
+              fillBottom: bottomColor,
+            ),
+            child: child,
+          )
+        : DecoratedBox(
+            decoration: _Cache.frostedDecoration(topColor, bottomColor),
+            child: child,
+          );
     final blur = enableBlur && blurSigma > 0 && !themeColors.highContrast;
     final clip = ClipRRect(
       borderRadius: borderRadius,
@@ -438,93 +480,60 @@ class OpticalFadeDivider extends StatelessWidget {
 }
 
 // ---------------------------------------------------------------------------
-// Dialog, popup & input surfaces (single-source deferred builders)
+// Dialog, popup & input surfaces (direct field widgets, zero closure alloc)
 // ---------------------------------------------------------------------------
 
 class OpticalDialogSurface extends StatelessWidget {
-  const OpticalDialogSurface._(this._builder, {super.key});
-  final WidgetBuilder _builder;
+  const OpticalDialogSurface({
+    super.key,
+    required this.style,
+    required this.child,
+    this.width,
+    this.height,
+    this.constraints,
+    this.padding,
+    this.borderRadius = const BorderRadius.all(Radius.circular(12)),
+    this.blurSigma = 20.0,
+    this.showTopHighlight = true,
+    this.showTopAura = true,
+    this.highlighted = false,
+    this.withMaterial = false,
+    this.enableHoverRim = true,
+    this.topColor,
+    this.bottomColor,
+    this.shadows,
+  }) : _popup = false;
 
-  factory OpticalDialogSurface({
-    Key? key,
-    required ThemeSurfaceStyle style,
-    required Widget child,
-    double? width,
-    double? height,
-    EdgeInsetsGeometry? padding,
-    bool highlighted = false,
-  }) => OpticalDialogSurface._(
-    key: key,
-    (_) => _buildModal(
-      style,
-      child,
-      w: width,
-      h: height,
-      pad: padding,
-      hi: highlighted,
-    ),
-  );
+  const OpticalDialogSurface._popup({
+    required this.style,
+    required this.child,
+    this.padding,
+    this.borderRadius = const BorderRadius.all(Radius.circular(8)),
+  }) : width = null,
+       height = null,
+       constraints = null,
+       blurSigma = 18.0,
+       showTopHighlight = false,
+       showTopAura = false,
+       highlighted = false,
+       withMaterial = false,
+       enableHoverRim = true,
+       topColor = null,
+       bottomColor = null,
+       shadows = null,
+       _popup = true;
 
-  static Widget _buildModal(
-    ThemeSurfaceStyle s,
-    Widget child, {
-    double? w,
-    double? h,
-    BoxConstraints? cs,
-    EdgeInsetsGeometry? pad,
-    BorderRadius br = const BorderRadius.all(Radius.circular(12)),
-    double blur = 20.0,
-    bool topHi = true,
-    bool aura = true,
-    bool hi = false,
-    bool mat = false,
-    bool hover = true,
-    bool popup = false,
-    Color? top,
-    Color? bot,
-    List<BoxShadow>? sw,
-  }) {
-    final hc = themeColors.highContrast;
-    final base = sw ?? (popup ? s.elev2Shadows : s.elev3Shadows);
-    var body = pad == null ? child : Padding(padding: pad, child: child);
-    if (mat) {
-      body = Material(type: MaterialType.transparency, child: body);
-    }
-    if (!popup && aura && !hc) {
-      body = CustomPaint(
-        painter: _GlowPainter(s, _GlowKind.dialogAura),
-        child: body,
-      );
-    }
-    return OpticalHoverRim(
-      scale: popup ? SpecularScale.compact : SpecularScale.surface,
-      borderRadius: br,
-      enabled: hover && !hc,
-      showStaticRim: true,
-      staticRimTopColor: popup
-          ? null
-          : (hi ? s.focusedRingTopColor : s.composerRimTop),
-      staticRimBottomColor: popup
-          ? null
-          : (hi ? s.focusedRingBottomColor : s.composerRimBottom),
-      showTopHighlight: !popup && topHi && !hi,
-      showInnerTopHighlight: true,
-      innerTopHighlightColor: popup
-          ? null
-          : (hi ? s.composerFocusedInnerHighlight : s.innerTopHighlightColor),
-      outsetShadows: hc ? null : (hi ? [s.focusedGlowShadow, ...base] : base),
-      width: w,
-      height: h,
-      constraints: cs,
-      child: OpticalFrostedSurface(
-        borderRadius: br,
-        topColor: top ?? s.popoverSurfaceTop,
-        bottomColor: bot ?? s.popoverSurfaceBottom,
-        blurSigma: blur,
-        child: body,
-      ),
-    );
-  }
+  final ThemeSurfaceStyle style;
+  final Widget child;
+  final double? width, height;
+  final BoxConstraints? constraints;
+  final EdgeInsetsGeometry? padding;
+  final BorderRadius borderRadius;
+  final double blurSigma;
+  final bool showTopHighlight, showTopAura, highlighted, withMaterial;
+  final bool enableHoverRim, _popup;
+  final Color? topColor, bottomColor;
+  final List<BoxShadow>? shadows;
 
   static Widget wrap({
     required Widget child,
@@ -561,53 +570,86 @@ class OpticalDialogSurface extends StatelessWidget {
               mat: withMaterial,
             );
     }
-    return OpticalDialogSurface._(
-      (_) => _buildModal(
-        s,
-        child,
-        w: width,
-        h: height,
-        cs: constraints,
-        pad: padding,
-        br: borderRadius,
-        blur: blurSigma,
-        topHi: showTopHighlight,
-        aura: showTopAura,
-        hi: highlighted,
-        mat: withMaterial,
-        hover: enableHoverRim,
-        top: topColor,
-        bot: bottomColor,
-        sw: shadows,
-      ),
+    return OpticalDialogSurface(
+      style: s,
+      width: width,
+      height: height,
+      constraints: constraints,
+      padding: padding,
+      borderRadius: borderRadius,
+      blurSigma: blurSigma,
+      showTopHighlight: showTopHighlight,
+      showTopAura: showTopAura,
+      highlighted: highlighted,
+      withMaterial: withMaterial,
+      enableHoverRim: enableHoverRim,
+      topColor: topColor,
+      bottomColor: bottomColor,
+      shadows: shadows,
+      child: child,
     );
   }
 
   @override
-  Widget build(BuildContext context) => _builder(context);
+  Widget build(BuildContext context) {
+    final s = style;
+    final hc = themeColors.highContrast;
+    final base = shadows ?? (_popup ? s.elev2Shadows : s.elev3Shadows);
+    var body = padding == null
+        ? child
+        : Padding(padding: padding!, child: child);
+    if (withMaterial) {
+      body = Material(type: MaterialType.transparency, child: body);
+    }
+    return OpticalHoverRim(
+      scale: _popup ? SpecularScale.compact : SpecularScale.surface,
+      borderRadius: borderRadius,
+      enabled: enableHoverRim && !hc,
+      showStaticRim: true,
+      staticRimTopColor: _popup
+          ? null
+          : (highlighted ? s.focusedRingTopColor : s.composerRimTop),
+      staticRimBottomColor: _popup
+          ? null
+          : (highlighted ? s.focusedRingBottomColor : s.composerRimBottom),
+      showTopHighlight: !_popup && showTopHighlight && !highlighted,
+      showInnerTopHighlight: true,
+      innerTopHighlightColor: _popup
+          ? null
+          : (highlighted
+                ? s.composerFocusedInnerHighlight
+                : s.innerTopHighlightColor),
+      outsetShadows: hc
+          ? null
+          : (highlighted ? s.highlightedShadowsFor(base) : base),
+      width: width,
+      height: height,
+      constraints: constraints,
+      child: OpticalFrostedSurface(
+        borderRadius: borderRadius,
+        topColor: topColor ?? s.popoverSurfaceTop,
+        bottomColor: bottomColor ?? s.popoverSurfaceBottom,
+        blurSigma: blurSigma,
+        auraStyle: !_popup && showTopAura && !hc ? s : null,
+        child: body,
+      ),
+    );
+  }
 }
 
 class OpticalPopupSurface extends StatelessWidget {
-  const OpticalPopupSurface._(this._builder, {super.key});
-  final WidgetBuilder _builder;
+  const OpticalPopupSurface({
+    super.key,
+    required this.style,
+    required this.child,
+    this.borderRadius = const BorderRadius.all(Radius.circular(8)),
+    this.padding,
+  });
 
-  factory OpticalPopupSurface({
-    Key? key,
-    required ThemeSurfaceStyle style,
-    required Widget child,
-    BorderRadius borderRadius = const BorderRadius.all(Radius.circular(8)),
-    EdgeInsetsGeometry? padding,
-  }) => OpticalPopupSurface._(
-    key: key,
-    (_) => OpticalDialogSurface._buildModal(
-      style,
-      child,
-      br: borderRadius,
-      pad: padding,
-      blur: 18.0,
-      popup: true,
-    ),
-  );
+  final ThemeSurfaceStyle style;
+  final Widget child;
+  final BorderRadius borderRadius;
+  final EdgeInsetsGeometry? padding;
 
   static Widget wrap({
     required Widget child,
@@ -625,12 +667,35 @@ class OpticalPopupSurface extends StatelessWidget {
   };
 
   @override
-  Widget build(BuildContext context) => _builder(context);
+  Widget build(BuildContext context) => OpticalDialogSurface._popup(
+    style: style,
+    borderRadius: borderRadius,
+    padding: padding,
+    child: child,
+  );
 }
 
 class OpticalInputSurface extends StatelessWidget {
-  const OpticalInputSurface._(this._builder, {super.key});
-  final WidgetBuilder _builder;
+  const OpticalInputSurface({
+    super.key,
+    required this.style,
+    required this.focused,
+    required this.child,
+    this.hasError = false,
+    this.borderRadius = const BorderRadius.all(Radius.circular(6)),
+    this.width,
+    this.height,
+    this.constraints,
+    this.padding,
+  });
+
+  final ThemeSurfaceStyle style;
+  final bool focused, hasError;
+  final Widget child;
+  final BorderRadius borderRadius;
+  final double? width, height;
+  final BoxConstraints? constraints;
+  final EdgeInsetsGeometry? padding;
 
   static const _focusSw = [
     BoxShadow(color: Color(0x2E808FFF), blurRadius: 12, spreadRadius: -3),
@@ -639,71 +704,6 @@ class OpticalInputSurface extends StatelessWidget {
   static late LinearGradient _idleG, _focusG;
   static Color? _errC;
   static late List<BoxShadow> _errSw;
-
-  static Widget _build(
-    ThemeSurfaceStyle s,
-    bool focused,
-    Widget child, {
-    bool hasError = false,
-    BorderRadius br = const BorderRadius.all(Radius.circular(6)),
-    double? w,
-    double? h,
-    BoxConstraints? cs,
-    EdgeInsetsGeometry? pad,
-  }) {
-    final hc = themeColors.highContrast;
-    final err = hasError ? themeColors['inputValidation.errorBorder'] : null;
-    if (!identical(_gStyle, s)) {
-      _gStyle = s;
-      _idleG = _vg(s.composerSurfaceBottom, s.cardSurfaceMid);
-      final top = _mix(s.composerSurfaceBottom, s.composerSurfaceTop, 0.45);
-      _focusG = _vg(top, s.cardSurfaceMid);
-    }
-    if (err != null && _errC != err) {
-      _errC = err;
-      _errSw = [_bs(_a(err, 0.26), 12, -3)];
-    }
-    final rimT = err != null
-        ? _a(err, focused ? 0.78 : 0.56)
-        : (focused ? s.focusedRingTopColor : const Color(0x28FFFFFF));
-    final rimB = err != null
-        ? _a(err, focused ? 0.40 : 0.26)
-        : (focused ? s.focusedRingBottomColor : const Color(0x12FFFFFF));
-    final sw = hc
-        ? null
-        : (err != null && focused ? _errSw : (focused ? _focusSw : null));
-    return OpticalHoverRim(
-      borderRadius: br,
-      selected: focused,
-      enabled: !hc,
-      showStaticRim: true,
-      staticRimTopColor: rimT,
-      staticRimBottomColor: rimB,
-      showInnerTopHighlight: focused && err == null,
-      innerTopHighlightColor: s.composerFocusedInnerHighlight,
-      semanticTint: err,
-      outsetShadows: sw,
-      backgroundGradient: focused ? _focusG : _idleG,
-      backgroundDuration: const Duration(milliseconds: 150),
-      width: w,
-      height: h,
-      constraints: cs,
-      padding: pad,
-      child: child,
-    );
-  }
-
-  factory OpticalInputSurface({
-    Key? key,
-    required ThemeSurfaceStyle style,
-    required bool focused,
-    required Widget child,
-    bool hasError = false,
-    BorderRadius borderRadius = const BorderRadius.all(Radius.circular(6)),
-  }) => OpticalInputSurface._(
-    key: key,
-    (_) => _build(style, focused, child, hasError: hasError, br: borderRadius),
-  );
 
   static Widget wrap({
     required bool focused,
@@ -727,23 +727,63 @@ class OpticalInputSurface extends StatelessWidget {
         dec: fallbackDecoration,
       );
     }
-    return OpticalInputSurface._(
-      (_) => _build(
-        s,
-        focused,
-        child,
-        hasError: hasError,
-        br: borderRadius,
-        w: width,
-        h: height,
-        cs: constraints,
-        pad: padding,
-      ),
+    return OpticalInputSurface(
+      style: s,
+      focused: focused,
+      hasError: hasError,
+      borderRadius: borderRadius,
+      width: width,
+      height: height,
+      constraints: constraints,
+      padding: padding,
+      child: child,
     );
   }
 
   @override
-  Widget build(BuildContext context) => _builder(context);
+  Widget build(BuildContext context) {
+    final s = style;
+    final hc = themeColors.highContrast;
+    final err = hasError ? themeColors['inputValidation.errorBorder'] : null;
+    if (!identical(_gStyle, s)) {
+      _gStyle = s;
+      _idleG = _vg(s.composerSurfaceBottom, s.cardSurfaceMid);
+      final top = _mix(s.composerSurfaceBottom, s.composerSurfaceTop, 0.45);
+      _focusG = _vg(top, s.cardSurfaceMid);
+    }
+    if (err != null && _errC != err) {
+      _errC = err;
+      _errSw = [_bs(_a(err, 0.26), 12, -3)];
+    }
+    final rimT = err != null
+        ? _a(err, focused ? 0.78 : 0.56)
+        : (focused ? s.focusedRingTopColor : const Color(0x28FFFFFF));
+    final rimB = err != null
+        ? _a(err, focused ? 0.40 : 0.26)
+        : (focused ? s.focusedRingBottomColor : const Color(0x12FFFFFF));
+    final sw = hc
+        ? null
+        : (err != null && focused ? _errSw : (focused ? _focusSw : null));
+    return OpticalHoverRim(
+      borderRadius: borderRadius,
+      selected: focused,
+      enabled: !hc,
+      showStaticRim: true,
+      staticRimTopColor: rimT,
+      staticRimBottomColor: rimB,
+      showInnerTopHighlight: focused && err == null,
+      innerTopHighlightColor: s.composerFocusedInnerHighlight,
+      semanticTint: err,
+      outsetShadows: sw,
+      backgroundGradient: focused ? _focusG : _idleG,
+      backgroundDuration: const Duration(milliseconds: 150),
+      width: width,
+      height: height,
+      constraints: constraints,
+      padding: padding,
+      child: child,
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -949,6 +989,8 @@ class OpticalControlSurface extends StatelessWidget {
     this.pressed = false,
     this.selected = false,
     this.enabled = true,
+    this.enableHoverRim = true,
+    this.showSelectedOutline = true,
     this.borderRadius = const BorderRadius.all(Radius.circular(6)),
     this.scale,
     this.padding,
@@ -966,6 +1008,7 @@ class OpticalControlSurface extends StatelessWidget {
   final OpticalControlTier tier;
   final Widget child;
   final bool hovered, pressed, selected, enabled, showLeftSelectionArc;
+  final bool enableHoverRim, showSelectedOutline;
   final BorderRadius borderRadius;
   final SpecularScale? scale;
   final EdgeInsetsGeometry? padding, margin;
@@ -1061,14 +1104,19 @@ class OpticalControlSurface extends StatelessWidget {
     final strong =
         tier == OpticalControlTier.primary ||
         tier == OpticalControlTier.destructive;
+    final hideSelectedRim =
+        !showSelectedOutline &&
+        tier == OpticalControlTier.row &&
+        selected &&
+        !showLeftSelectionArc;
     Widget w = OpticalHoverRim(
       scale: sc,
       borderRadius: borderRadius,
       selected: selected,
-      enabled: enabled && !hc,
-      showStaticRim: ts.rim,
-      staticRimTopColor: ts.rT,
-      staticRimBottomColor: ts.rB,
+      enabled: enabled && enableHoverRim && !hc,
+      showStaticRim: hideSelectedRim ? false : ts.rim,
+      staticRimTopColor: hideSelectedRim ? null : ts.rT,
+      staticRimBottomColor: hideSelectedRim ? null : ts.rB,
       showInnerTopHighlight: ts.iTop,
       innerTopHighlightColor: ts.iCol,
       showLeftSelectionArc: showLeftSelectionArc,
@@ -1403,6 +1451,8 @@ class RenderOpticalBox extends RenderProxyBox
   ThemeSurfaceStyle? _style;
   OpticalSyncData? _sync;
   bool _still, _hovered = false, _down = false, _dead = false;
+  bool _syncActive = false, _syncInRange = false;
+  double _lastSyncOp = 0;
   TextDirection _dir;
   double _fadeRaw = 0, _fadeTgt = 0, _fadeVal = 0;
   double _gradT = 1, _press = 1, _restOp = -1;
@@ -1442,11 +1492,72 @@ class RenderOpticalBox extends RenderProxyBox
     bool add,
   ) {
     if (gap == null) return;
-    add ? gap.addListener(_onSync) : gap.removeListener(_onSync);
+    add ? gap.addListener(_onGap) : gap.removeListener(_onGap);
+  }
+
+  void _onGap() {
+    if (attached) markNeedsPaint();
+  }
+
+  SpecularMetrics _ensureSpecMetrics(Size sz, ThemeSurfaceStyle s) {
+    if (_specSz != sz || _metrics == null) {
+      _specSz = sz;
+      _metrics = SpecularMetrics.resolve(_w.scale, sz, selected: _w.selected);
+      final tint = _w.semanticTint;
+      _peakC = tint != null
+          ? _mix(s.specularPeakColor, tint, 0.35)
+          : s.specularPeakColor;
+      _midC = tint ?? s.specularMidColor;
+      _clearC = _a(_midC!, 0);
+      _washC = tint ?? s.surfaceGlowColor;
+    }
+    return _metrics!;
+  }
+
+  bool _inSpecularRange(
+    Offset cur,
+    Size sz,
+    SpecularMetrics m, {
+    double pad = 4,
+  }) {
+    if (_w.scale == SpecularScale.surface && m.surfaceGlowAlpha <= 0) {
+      final r = m.radius + pad;
+      return cur.dx >= -r &&
+          cur.dx <= sz.width + r &&
+          cur.dy >= -r &&
+          cur.dy <= sz.height + r &&
+          !_inDeadZone(cur, r);
+    }
+    final r = m.radius * (_w.scale == SpecularScale.micro ? 1.1 : 1.05) + pad;
+    return cur.dx >= -r &&
+        cur.dx <= sz.width + r &&
+        cur.dy >= -r &&
+        cur.dy <= sz.height + r;
   }
 
   void _onSync() {
-    if (attached) markNeedsPaint();
+    final s = _style, sync = _sync;
+    if (!attached || s == null || sync == null || !_w.enabled) return;
+    if (!hasSize || size.isEmpty) return;
+    final op = sync.opacity.value;
+    final gp = sync.globalPointer.value;
+    if (op <= 0.001 || gp == null) {
+      if (!_syncActive) return;
+      _syncActive = _syncInRange = false;
+      _lastSyncOp = 0;
+      markNeedsPaint();
+      return;
+    }
+    final sz = size;
+    final m = _ensureSpecMetrics(sz, s);
+    final cur = globalToLocal(gp);
+    final inRange = _inSpecularRange(cur, sz, m);
+    final restChanged = m.restRimAlpha > 0 && (op - _lastSyncOp).abs() > 1e-4;
+    if (!inRange && !_syncInRange && !restChanged) return;
+    _syncInRange = inRange;
+    _syncActive = inRange || m.restRimAlpha > 0;
+    _lastSyncOp = op;
+    markNeedsPaint();
   }
 
   void _schedule() {
@@ -1475,14 +1586,15 @@ class RenderOpticalBox extends RenderProxyBox
         p.innerTopHighlightColor != w.innerTopHighlightColor ||
         p.staticRimTopColor != w.staticRimTopColor ||
         p.staticRimBottomColor != w.staticRimBottomColor ||
-        (!identical(p.outsetShadows, w.outsetShadows) &&
-            p.outsetShadows != w.outsetShadows);
+        !_sameShadows(p.outsetShadows, w.outsetShadows);
     if (!identical(_sync, sync)) {
       if (attached) {
         _bindSync(_sync, false);
         _bindSync(sync, true);
       }
       _sync = sync;
+      _syncActive = _syncInRange = false;
+      _lastSyncOp = 0;
       dirty = true;
     }
     if (!identical(p.topBorderGap, w.topBorderGap)) {
@@ -1502,8 +1614,9 @@ class RenderOpticalBox extends RenderProxyBox
       _specSz = null;
       dirty = true;
     }
-    if (p.enabled && !w.enabled) {
-      _hovered = _dead = false;
+    if (p.enabled != w.enabled) {
+      _hovered = _dead = _syncActive = _syncInRange = false;
+      _lastSyncOp = 0;
       _fadeRaw = _fadeTgt = _fadeVal = 0;
       _cursor = null;
       dirty = true;
@@ -1553,7 +1666,8 @@ class RenderOpticalBox extends RenderProxyBox
     _restSh = null;
     _restSz = null;
     _restOp = -1;
-    _hovered = _down = _dead = false;
+    _hovered = _down = _dead = _syncActive = _syncInRange = false;
+    _lastSyncOp = 0;
     _fadeRaw = _fadeTgt = _fadeVal = 0;
     _cursor = _fromGrad = _lastTs = null;
     _gradT = 1;
@@ -1801,9 +1915,12 @@ class RenderOpticalBox extends RenderProxyBox
       markNeedsPaint();
       return;
     }
-    final r = (size.shortestSide * 0.48).clamp(165.0, 215.0) + 12;
+    final s = _style;
     final dead =
-        _w.scale == SpecularScale.surface && hasSize && _inDeadZone(pos, r);
+        _w.scale == SpecularScale.surface &&
+        hasSize &&
+        s != null &&
+        _inDeadZone(pos, _ensureSpecMetrics(size, s).radius + 12);
     final prev = _cursor;
     final skip =
         (dead && _dead) ||
@@ -2004,7 +2121,7 @@ class RenderOpticalBox extends RenderProxyBox
       if (moved) c.restore();
     }
     if (child case final ch?) ctx.paintChild(ch, off + _childOff);
-    final op = _sync?.opacity.value ?? _fadeVal;
+    final op = w.enabled ? (_sync?.opacity.value ?? _fadeVal) : 0.0;
     if ((bits & 15) != 0 || op > 0.001) {
       final c = ctx.canvas;
       if (moved) {
@@ -2042,29 +2159,21 @@ class RenderOpticalBox extends RenderProxyBox
   }
 
   void _paintSpecular(Canvas canvas, Size sz, ThemeSurfaceStyle s, double op) {
-    final g = _sync?.globalPointer.value;
-    final cur = _sync != null ? (g == null ? null : globalToLocal(g)) : _cursor;
+    final sync = _sync;
+    final g = sync?.globalPointer.value;
+    final cur = sync != null ? (g == null ? null : globalToLocal(g)) : _cursor;
     if (cur == null) return;
-    if (_specSz != sz || _metrics == null) {
-      _specSz = sz;
-      _metrics = SpecularMetrics.resolve(_w.scale, sz, selected: _w.selected);
-      final tint = _w.semanticTint;
-      _peakC = tint != null
-          ? _mix(s.specularPeakColor, tint, 0.35)
-          : s.specularPeakColor;
-      _midC = tint ?? s.specularMidColor;
-      _clearC = _a(_midC!, 0);
-      _washC = tint ?? s.surfaceGlowColor;
+    final m = _ensureSpecMetrics(sz, s);
+    final inRange = _inSpecularRange(cur, sz, m);
+    if (_w.scale == SpecularScale.surface &&
+        m.surfaceGlowAlpha <= 0 &&
+        !inRange) {
+      return;
     }
-    final m = _metrics!;
-    if (_w.scale == SpecularScale.surface && m.surfaceGlowAlpha <= 0) {
-      final r = m.radius + 4;
-      final out =
-          cur.dx < -r ||
-          cur.dx > sz.width + r ||
-          cur.dy < -r ||
-          cur.dy > sz.height + r;
-      if (out || _inDeadZone(cur, r)) return;
+    if (sync != null) {
+      _syncInRange = inRange;
+      _syncActive = inRange || m.restRimAlpha > 0;
+      _lastSyncOp = op;
     }
     if (m.surfaceGlowAlpha > 0) {
       _washCols[0] = _a(_washC!, m.surfaceGlowAlpha * op);
@@ -2184,10 +2293,11 @@ class OpticalRunningBorder extends StatefulWidget {
 class _OpticalRunningBorderState extends State<OpticalRunningBorder> {
   final _loop = StepLoop(OpticalRunningBorder.period);
   bool _still = false;
+  _RunningBorderPainter? _painter;
 
   void _sync() {
     _still = MediaQuery.disableAnimationsOf(context);
-    if (widget.running && ThemeSurfaceStyle.current != null) {
+    if (widget.running && !_still && ThemeSurfaceStyle.current != null) {
       _loop.isGoing ? _loop.keepTo(context) : _loop.start(context);
     } else if (_loop.isGoing) {
       _loop.stop();
@@ -2216,22 +2326,78 @@ class _OpticalRunningBorderState extends State<OpticalRunningBorder> {
   Widget build(BuildContext context) {
     final s = ThemeSurfaceStyle.current;
     _sync();
-    if (s == null) return widget.child;
-    final p = _RunningBorderPainter(
-      s,
-      _loop,
-      widget.running,
-      widget.focused,
-      _still,
-      widget.borderRadius,
-    );
-    return RepaintBoundary(
+    if (s == null) {
+      _painter = null;
+      return widget.child;
+    }
+    final active = widget.running || widget.focused;
+    final animated = widget.running && !_still;
+    _RunningBorderPainter? p;
+    if (!active) {
+      _painter = null;
+    } else {
+      p = _painter;
+      if (p == null ||
+          !identical(p.style, s) ||
+          p.running != widget.running ||
+          p.focused != widget.focused ||
+          p.still != _still ||
+          p.br != widget.borderRadius) {
+        p = _painter = _RunningBorderPainter(
+          s,
+          _loop,
+          widget.running,
+          widget.focused,
+          _still,
+          widget.borderRadius,
+        );
+      }
+    }
+    // Keep a constant widget topology across idle/focused/running transitions
+    // so child elements, RenderOpticalBox state, and BackdropFilter layers are
+    // never unmounted; toggle composited repaint boundaries dynamically only
+    // while the running sweep is actively animating.
+    return _OpticalBoundary(
+      enabled: animated,
       child: CustomPaint(
         foregroundPainter: p,
-        child: RepaintBoundary(child: widget.child),
+        child: _OpticalBoundary(enabled: animated, child: widget.child),
       ),
     );
   }
+}
+
+class _OpticalBoundary extends SingleChildRenderObjectWidget {
+  const _OpticalBoundary({required this.enabled, required super.child});
+  final bool enabled;
+
+  @override
+  _RenderOpticalBoundary createRenderObject(BuildContext context) =>
+      _RenderOpticalBoundary(enabled);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderOpticalBoundary renderObject,
+  ) {
+    renderObject.enabled = enabled;
+  }
+}
+
+class _RenderOpticalBoundary extends RenderProxyBox {
+  _RenderOpticalBoundary(this._enabled);
+  bool _enabled;
+
+  set enabled(bool value) {
+    if (_enabled == value) return;
+    _enabled = value;
+    markNeedsCompositingBitsUpdate();
+    markNeedsPaint();
+    parent?.markNeedsPaint();
+  }
+
+  @override
+  bool get isRepaintBoundary => _enabled;
 }
 
 class _RunningBorderPainter extends CustomPainter {
@@ -2248,6 +2414,19 @@ class _RunningBorderPainter extends CustomPainter {
   final StepLoop loop;
   final bool running, focused, still;
   final BorderRadius br;
+
+  static final _lutCache = <(Size, BorderRadius), _RRectAngleLut>{};
+  static _RRectAngleLut _cachedLut(Size size, BorderRadius br) {
+    final key = (size, br);
+    return _lutCache[key] ??= (() {
+      if (_lutCache.length >= 8) _lutCache.clear();
+      return _RRectAngleLut(
+        size,
+        br,
+        br.toRRect(Offset.zero & size).deflate(0.6),
+      );
+    })();
+  }
 
   final _stops = Float32List(8);
   final _mat = Float64List(16)
@@ -2266,21 +2445,21 @@ class _RunningBorderPainter extends CustomPainter {
     ..strokeWidth = 1.3;
   _RRectAngleLut? _lut;
   Size? _baseSz;
+  RRect? _staticRR;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
-    var lut = _lut;
-    if (lut == null ||
-        lut.sz != size ||
-        (!identical(lut.br, br) && lut.br != br)) {
-      final rr = br.toRRect(Offset.zero & size).deflate(0.6);
-      lut = _lut = _RRectAngleLut(size, br, rr);
-      _mat[12] = lut.halfW;
-      _mat[13] = lut.halfH;
-    }
 
     if (running && !still) {
+      var lut = _lut;
+      if (lut == null ||
+          lut.sz != size ||
+          (!identical(lut.br, br) && lut.br != br)) {
+        lut = _lut = _cachedLut(size, br);
+        _mat[12] = lut.halfW;
+        _mat[13] = lut.halfH;
+      }
       if (_baseSz != size) {
         _baseSz = size;
         final cols = [style.composerRimTop, style.composerRimBottom];
@@ -2333,16 +2512,20 @@ class _RunningBorderPainter extends CustomPainter {
     }
 
     if (running || focused) {
-      final cols = running
-          ? [
-              _a(style.focusedRingTopColor, 0.42),
-              _a(style.focusedRingBottomColor, 0.18),
-            ]
-          : [style.focusedRingTopColor, style.focusedRingBottomColor];
-      _baseP
-        ..strokeWidth = running ? 1.25 : 1
-        ..shader = _vSh(size.height, cols);
-      canvas.drawRRect(lut.rrect, _baseP);
+      if (_baseSz != size) {
+        _baseSz = size;
+        _staticRR = br.toRRect(Offset.zero & size).deflate(0.6);
+        final cols = running
+            ? [
+                _a(style.focusedRingTopColor, 0.42),
+                _a(style.focusedRingBottomColor, 0.18),
+              ]
+            : [style.focusedRingTopColor, style.focusedRingBottomColor];
+        _baseP
+          ..strokeWidth = running ? 1.25 : 1
+          ..shader = _vSh(size.height, cols);
+      }
+      canvas.drawRRect(_staticRR!, _baseP);
     }
   }
 

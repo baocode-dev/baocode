@@ -110,6 +110,7 @@ class _QueuePanelState extends State<QueuePanel> {
       borderRadius: borderRadius,
       margin: const EdgeInsets.symmetric(horizontal: 10),
       showInnerTopHighlight: true,
+      enabled: false,
       fallbackDecoration: BoxDecoration(
         color: AppColors.bubbleFill,
         borderRadius: borderRadius,

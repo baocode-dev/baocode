@@ -145,6 +145,7 @@ class SidebarMenuState extends State<SidebarMenu> {
       blurSigma: 18,
       showTopHighlight: false,
       showTopAura: false,
+      shadows: ThemeSurfaceStyle.current?.menuShadows,
       fallbackDecoration: BoxDecoration(
         color: colors['menu.background'],
         borderRadius: BorderRadius.circular(8),

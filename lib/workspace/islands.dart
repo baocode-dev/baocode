@@ -149,7 +149,7 @@ class Island extends StatelessWidget {
         borderRadius: radius,
         showStaticRim: true,
         showTopHighlight: true,
-        outsetShadows: style.elev3Shadows,
+        outsetShadows: style.islandShadows,
         syncWithScope: hasSync,
         topBorderGap: cardLink?.tabFoot,
         child: ClipRRect(
@@ -649,11 +649,58 @@ class IslandActiveTabPaint extends StatefulWidget {
   State<IslandActiveTabPaint> createState() => _IslandActiveTabPaintState();
 }
 
+class _TabSyncNotifier extends ChangeNotifier {
+  void trigger() => notifyListeners();
+}
+
 class _IslandActiveTabPaintState extends State<IslandActiveTabPaint> {
   final GlobalKey _paintKey = GlobalKey();
+  final _syncNotifier = _TabSyncNotifier();
   IslandCardLink? _link;
+  OpticalSyncData? _sync;
+  bool _syncHot = false;
   ({double left, double right})? _pendingFoot;
   bool _footScheduled = false;
+
+  void _bindSync(OpticalSyncData? next) {
+    if (identical(_sync, next)) return;
+    _sync?.globalPointer.removeListener(_onSyncChange);
+    _sync?.opacity.removeListener(_onSyncChange);
+    _sync = next;
+    _syncHot =
+        next != null &&
+        next.opacity.value > 0.001 &&
+        next.globalPointer.value != null;
+    next?.globalPointer.addListener(_onSyncChange);
+    next?.opacity.addListener(_onSyncChange);
+  }
+
+  void _onSyncChange() {
+    final sync = _sync;
+    if (sync == null || !mounted || !widget.active) return;
+    final op = sync.opacity.value;
+    final gp = sync.globalPointer.value;
+    if (op <= 0.001 || gp == null) {
+      if (!_syncHot) return;
+      _syncHot = false;
+      _syncNotifier.trigger();
+      return;
+    }
+    final ro = _paintKey.currentContext?.findRenderObject();
+    if (ro is! RenderBox || !ro.attached || !ro.hasSize) return;
+    final cur = ro.globalToLocal(gp);
+    final sz = ro.size;
+    // Specular radial glow radius is 190px; skip repaint outside dead-zone.
+    const r = 194.0;
+    final inRange =
+        cur.dx >= -r &&
+        cur.dx <= sz.width + r &&
+        cur.dy >= -r &&
+        cur.dy <= sz.height + r;
+    if (!inRange && !_syncHot) return;
+    _syncHot = inRange;
+    _syncNotifier.trigger();
+  }
 
   @override
   void didChangeDependencies() {
@@ -663,16 +710,31 @@ class _IslandActiveTabPaintState extends State<IslandActiveTabPaint> {
       _releaseFoot();
       _link = link;
     }
+    _bindSync(
+      widget.active && widget.topAuraColor != null
+          ? OpticalSyncScope.maybeOf(context)
+          : null,
+    );
   }
 
   @override
   void didUpdateWidget(IslandActiveTabPaint oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!widget.active && oldWidget.active) _releaseFoot();
+    if (widget.active != oldWidget.active ||
+        widget.topAuraColor != oldWidget.topAuraColor) {
+      _bindSync(
+        widget.active && widget.topAuraColor != null
+            ? OpticalSyncScope.maybeOf(context)
+            : null,
+      );
+    }
   }
 
   @override
   void dispose() {
+    _bindSync(null);
+    _syncNotifier.dispose();
     _releaseFoot();
     super.dispose();
   }
@@ -737,9 +799,7 @@ class _IslandActiveTabPaintState extends State<IslandActiveTabPaint> {
   @override
   Widget build(BuildContext context) {
     if (!widget.active) return widget.child;
-    final sync = widget.topAuraColor != null
-        ? OpticalSyncScope.maybeOf(context)
-        : null;
+    final sync = _sync;
     return CustomPaint(
       key: _paintKey,
       painter: IslandTabShape(
@@ -753,11 +813,10 @@ class _IslandActiveTabPaintState extends State<IslandActiveTabPaint> {
         topAuraColor: widget.topAuraColor,
         resolveCard: widget.topAuraColor != null ? _resolveCard : null,
         onFootMeasured: widget.topAuraColor != null ? _reportFoot : null,
-        syncRepaint: sync != null
-            ? Listenable.merge([sync.globalPointer, sync.opacity])
-            : null,
+        syncRepaint: sync != null ? _syncNotifier : null,
         resolveCursor: sync != null ? () => _localSyncCursor(sync) : null,
         resolveOpacity: sync != null ? () => sync.opacity.value : null,
+        onSpecularPainted: sync != null ? () => _syncHot = true : null,
         specularPeak: widget.specularPeak,
         specularMid: widget.specularMid,
       ),
@@ -786,9 +845,69 @@ class IslandTabShape extends CustomPainter {
     Listenable? syncRepaint,
     this.resolveCursor,
     this.resolveOpacity,
+    this.onSpecularPainted,
     this.specularPeak,
     this.specularMid,
   }) : super(repaint: syncRepaint);
+
+  // Separate solid vs shader Paints so solid alpha never darkens shaders.
+  static final _solidFillP = Paint();
+  static final _shaderFillP = Paint();
+  static final _solidStrokeP = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1;
+  static final _shaderStrokeP = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1;
+
+  static final _pathCache =
+      <(Size, bool, double), ({Path outline, Path shape})>{};
+
+  static ({Path outline, Path shape}) _pathsFor(
+    Size size,
+    bool flareLeft,
+    double overhang,
+  ) {
+    final key = (size, flareLeft, overhang);
+    return _pathCache[key] ??= (() {
+      if (_pathCache.length >= 16) _pathCache.clear();
+      const r = IslandTab.radius;
+      const f = IslandTab.flare;
+      final w = size.width;
+      final h = size.height;
+      // Flush, its side half a pixel in: on the card's outline.
+      final left = flareLeft ? 0.0 : .5;
+      final outline = Path();
+      if (flareLeft) {
+        outline
+          ..moveTo(-f, h)
+          ..arcToPoint(
+            Offset(0, h - f),
+            radius: const Radius.circular(f),
+            clockwise: false,
+          );
+      } else {
+        outline.moveTo(left, h + overhang);
+      }
+      outline
+        ..lineTo(left, r)
+        ..arcToPoint(Offset(r, left), radius: Radius.circular(r - left))
+        ..lineTo(w - r, 0)
+        ..arcToPoint(Offset(w, r), radius: const Radius.circular(r))
+        ..lineTo(w, h - f)
+        ..arcToPoint(
+          Offset(w + f, h),
+          radius: const Radius.circular(f),
+          clockwise: false,
+        );
+      // Down over the card's outline under it.
+      final shape = Path.from(outline)
+        ..lineTo(w + f, h + overhang)
+        ..lineTo(flareLeft ? -f : 0, h + overhang)
+        ..close();
+      return (outline: outline, shape: shape);
+    })();
+  }
 
   final Color fill;
   final Color? seamCover;
@@ -807,6 +926,7 @@ class IslandTabShape extends CustomPainter {
   final void Function(double left, double right)? onFootMeasured;
   final Offset? Function()? resolveCursor;
   final double Function()? resolveOpacity;
+  final VoidCallback? onSpecularPainted;
   final Color? specularPeak;
   final Color? specularMid;
 
@@ -816,36 +936,7 @@ class IslandTabShape extends CustomPainter {
     const f = IslandTab.flare;
     final w = size.width;
     final h = size.height;
-    // Flush, its side half a pixel in: on the card's outline.
-    final left = flareLeft ? 0.0 : .5;
-    final outline = Path();
-    if (flareLeft) {
-      outline
-        ..moveTo(-f, h)
-        ..arcToPoint(
-          Offset(0, h - f),
-          radius: const Radius.circular(f),
-          clockwise: false,
-        );
-    } else {
-      outline.moveTo(left, h + overhang);
-    }
-    outline
-      ..lineTo(left, r)
-      ..arcToPoint(Offset(r, left), radius: Radius.circular(r - left))
-      ..lineTo(w - r, 0)
-      ..arcToPoint(Offset(w, r), radius: const Radius.circular(r))
-      ..lineTo(w, h - f)
-      ..arcToPoint(
-        Offset(w + f, h),
-        radius: const Radius.circular(f),
-        clockwise: false,
-      );
-    // Down over the card's outline under it.
-    final shape = Path.from(outline)
-      ..lineTo(w + f, h + overhang)
-      ..lineTo(flareLeft ? -f : 0, h + overhang)
-      ..close();
+    final (:outline, :shape) = _pathsFor(size, flareLeft, overhang);
     if (topAuraColor case final aura?) {
       final card = resolveCard?.call();
       if (card != null) {
@@ -862,7 +953,8 @@ class IslandTabShape extends CustomPainter {
       if (card != null && card.cardTop < h + overhang) {
         canvas.clipRect(Rect.fromLTRB(-f, 0, w + f, card.cardTop));
       }
-      canvas.drawPath(shape, Paint()..color = fill);
+      _solidFillP.color = fill;
+      canvas.drawPath(shape, _solidFillP);
       // Paint the exact same top radial aura as OpticalCardSurface, aligned in
       // card coordinates so the tab and card fuse with zero color step.
       final cardW = card?.cardWidth ?? w;
@@ -871,89 +963,86 @@ class IslandTabShape extends CustomPainter {
       final rx = math.max(cardW * 0.66, 160.0);
       const ry = 170.0;
       final clear = aura.withValues(alpha: 0.0);
+      _shaderFillP.shader = ui.Gradient.radial(
+        Offset.zero,
+        rx,
+        [aura, clear, clear],
+        const [0.0, 0.74, 1.0],
+      );
       canvas
         ..save()
         ..translate(cx, cy)
         ..scale(1, ry / rx)
         ..drawRect(
           Rect.fromCircle(center: Offset.zero, radius: rx),
-          Paint()
-            ..shader = ui.Gradient.radial(
-              Offset.zero,
-              rx,
-              [aura, clear, clear],
-              const [0.0, 0.74, 1.0],
-            ),
+          _shaderFillP,
         )
         ..restore()
         ..restore();
     } else {
-      canvas.drawPath(shape, Paint()..color = fill);
+      _solidFillP.color = fill;
+      canvas.drawPath(shape, _solidFillP);
       if (seamCover != null && w > 4) {
+        _solidFillP.color = seamCover!;
         canvas.drawRect(
           Rect.fromLTRB(1.0, h - 0.5, w - 1.0, h + overhang + 0.5),
-          Paint()..color = seamCover!,
+          _solidFillP,
         );
       }
     }
-    final strokePaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1;
     if (lineBottom != null) {
-      strokePaint.shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [line, lineBottom!],
-      ).createShader(Rect.fromLTWH(-f, 0, w + f * 2, h + overhang));
+      _shaderStrokeP.shader = ui.Gradient.linear(
+        Offset.zero,
+        Offset(0, h + overhang),
+        [line, lineBottom!],
+      );
+      canvas.drawPath(outline, _shaderStrokeP);
     } else {
-      strokePaint.color = line;
+      _solidStrokeP.color = line;
+      canvas.drawPath(outline, _solidStrokeP);
     }
-    canvas.drawPath(outline, strokePaint);
 
     // Synchronized cursor-tracked specular refraction along the active tab's
     // open-bottom contour (left, top, right + flares — zero bottom line).
     final opacity = resolveOpacity?.call() ?? 0.0;
     final cursor = opacity > 0.001 ? resolveCursor?.call() : null;
     if (cursor != null && specularPeak != null && specularMid != null) {
-      final clearMid = specularMid!.withValues(alpha: 0.0);
-      canvas.drawPath(
-        outline,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.0
-          ..shader = RadialGradient(
-            center: Alignment.center,
-            radius: 0.5,
-            stops: const [0.0, 0.38, 0.74, 1.0],
-            colors: [
-              specularPeak!.withValues(alpha: 0.40 * opacity),
-              specularMid!.withValues(alpha: 0.24 * opacity),
-              clearMid,
-              clearMid,
-            ],
-          ).createShader(Rect.fromCircle(center: cursor, radius: 190.0)),
-      );
+      const specR = 190.0;
+      if (cursor.dx >= -specR &&
+          cursor.dx <= w + specR &&
+          cursor.dy >= -specR &&
+          cursor.dy <= h + specR) {
+        final clearMid = specularMid!.withValues(alpha: 0.0);
+        _shaderStrokeP.shader = ui.Gradient.radial(
+          cursor,
+          specR,
+          [
+            specularPeak!.withValues(alpha: 0.40 * opacity),
+            specularMid!.withValues(alpha: 0.24 * opacity),
+            clearMid,
+            clearMid,
+          ],
+          const [0.0, 0.38, 0.74, 1.0],
+        );
+        canvas.drawPath(outline, _shaderStrokeP);
+        onSpecularPainted?.call();
+      }
     }
 
     if (topGlowCore != null && topGlowFlank != null && w > r * 2 + 8) {
-      final glowRect = Rect.fromLTWH(r, 0.5, w - r * 2, 1.0);
-      canvas.drawLine(
+      _shaderStrokeP.shader = ui.Gradient.linear(
         Offset(r, 0.5),
         Offset(w - r, 0.5),
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.0
-          ..shader = LinearGradient(
-            stops: const [0.0, 0.22, 0.50, 0.78, 1.0],
-            colors: [
-              const Color(0x00FFFFFF),
-              topGlowFlank!,
-              topGlowCore!,
-              topGlowFlank!,
-              const Color(0x00FFFFFF),
-            ],
-          ).createShader(glowRect),
+        [
+          const Color(0x00FFFFFF),
+          topGlowFlank!,
+          topGlowCore!,
+          topGlowFlank!,
+          const Color(0x00FFFFFF),
+        ],
+        const [0.0, 0.22, 0.50, 0.78, 1.0],
       );
+      canvas.drawLine(Offset(r, 0.5), Offset(w - r, 0.5), _shaderStrokeP);
     }
   }
 

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import 'hover_builder.dart';
 
@@ -132,6 +133,7 @@ class _UndoToastState extends State<_UndoToast>
               blurSigma: 18,
               showTopHighlight: false,
               showTopAura: false,
+              shadows: ThemeSurfaceStyle.current?.elev2Shadows,
               fallbackDecoration: BoxDecoration(
                 color: colors['menu.background'],
                 borderRadius: BorderRadius.circular(8),

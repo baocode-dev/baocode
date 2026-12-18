@@ -3198,9 +3198,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                       Expanded(child: _buildContent(narrow)),
                     ],
                   );
-                  if (!WindowControls.drawsHeader || _showsIde) return column;
+                  if (!WindowControls.drawsHeader) return column;
                   return ColoredBox(
-                    color: AppColors.sidebarSurface,
+                    color: _showsIde
+                        ? IdeModernUI.shell
+                        : AppColors.sidebarSurface,
                     child: OpticalAmbientBackdrop(child: column),
                   );
                 },

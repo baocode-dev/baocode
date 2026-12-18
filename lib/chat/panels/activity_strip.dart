@@ -308,6 +308,7 @@ class _ActivityStripState extends State<ActivityStrip> {
               borderRadius: borderRadius,
               margin: const EdgeInsets.symmetric(horizontal: 10),
               showInnerTopHighlight: true,
+              enabled: false,
               clipBehavior: Clip.antiAlias,
               fallbackDecoration: BoxDecoration(
                 color: AppColors.bubbleFill,

@@ -50,6 +50,7 @@ class _SettingsDropdownState extends State<SettingsDropdown> {
       showIdeMenu(
         context,
         anchor: box.localToGlobal(Offset.zero) & box.size,
+        secondary: true,
         entries: widget.entries(),
       ).whenComplete(() {
         if (mounted) setState(() => _openMenu = false);

@@ -167,6 +167,7 @@ class ChatLayoutPicker extends StatelessWidget {
         borderRadius: BorderRadius.circular(Islands.controlRadius + 2),
         blurSigma: 18,
         showTopAura: false,
+        shadows: ThemeSurfaceStyle.current?.menuShadows,
         fallbackDecoration: BoxDecoration(
           color: IdeMenuColors.background,
           borderRadius: BorderRadius.circular(Islands.controlRadius + 2),

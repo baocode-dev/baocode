@@ -13,6 +13,7 @@ import 'package:flutter/services.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
 import '../../theme/theme_optical_widgets.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../ide_hover.dart';
 import '../ide_input.dart';
@@ -402,6 +403,7 @@ class _IdeGitBranchPopupState extends State<IdeGitBranchPopup> {
       borderRadius: BorderRadius.circular(8),
       blurSigma: 18,
       showTopAura: false,
+      shadows: ThemeSurfaceStyle.current?.menuShadows,
       fallbackDecoration: BoxDecoration(
         color: IdeMenuColors.background,
         border: Border.all(color: IdeMenuColors.border),

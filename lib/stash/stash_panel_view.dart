@@ -377,38 +377,61 @@ class _StashPanelViewState extends State<StashPanelView> {
     // slides in/out identically to the main chat window's sidebar, with the
     // collapse toggle anchored at top-left and note actions + pin/close in
     // the right top bar above the island.
-    return IdeMotion(
-      lively: true,
-      child: Focus(
-        focusNode: _focus,
-        onKeyEvent: _key,
-        child: ColoredBox(
-          color: AppColors.sidebarSurface,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final narrow = constraints.maxWidth < _narrow;
-              if (narrow != _wasNarrow) {
-                _wasNarrow = narrow;
-                _sidebarClosing = false;
-              }
-              final showAll = _controller.showAll;
-              final showSidebar = showAll && !narrow;
-              final keepSidebar = showSidebar || (_sidebarClosing && !narrow);
-              final slideDuration = _dragging
-                  ? Duration.zero
-                  : _sidebarDuration;
-              final island = AnimatedPadding(
-                duration: slideDuration,
-                curve: Curves.easeOutCubic,
-                // 1px top inset keeps ThicknessBorderDecoration's 0.5px outer
-                // top hairline clear of the top bar edge.
-                padding: EdgeInsets.fromLTRB(
-                  showSidebar ? 0 : Islands.gap,
-                  1,
-                  Islands.gap,
-                  Islands.gap,
-                ),
-                child: DecoratedBox(
+    final style = ThemeSurfaceStyle.current;
+    final layout = LayoutBuilder(
+      builder: (context, constraints) {
+        final narrow = constraints.maxWidth < _narrow;
+        if (narrow != _wasNarrow) {
+          _wasNarrow = narrow;
+          _sidebarClosing = false;
+        }
+        final showAll = _controller.showAll;
+        final showSidebar = showAll && !narrow;
+        final keepSidebar = showSidebar || (_sidebarClosing && !narrow);
+        final slideDuration = _dragging ? Duration.zero : _sidebarDuration;
+        final islandRadius = BorderRadius.circular(Islands.radius);
+        final islandContent = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(child: editor),
+            _Footer(
+              status: _saved ? l10n.stashSaved : null,
+              hints: [
+                (mac ? '⌘S' : 'Ctrl+S', l10n.stashHintSave),
+                (mac ? '⌘N' : 'Ctrl+N', l10n.stashHintNew),
+                (mac ? '⌘W' : 'Ctrl+W', l10n.stashHintClose),
+              ],
+            ),
+          ],
+        );
+        final island = AnimatedPadding(
+          duration: slideDuration,
+          curve: Curves.easeOutCubic,
+          // 1px top inset keeps ThicknessBorderDecoration's 0.5px outer
+          // top hairline clear of the top bar edge.
+          padding: EdgeInsets.fromLTRB(
+            showSidebar ? 0 : Islands.gap,
+            1,
+            Islands.gap,
+            Islands.gap,
+          ),
+          child: style != null
+              ? OpticalHoverRim(
+                  scale: SpecularScale.surface,
+                  borderRadius: islandRadius,
+                  showStaticRim: true,
+                  showTopHighlight: true,
+                  outsetShadows: style.islandShadows,
+                  child: ClipRRect(
+                    borderRadius: islandRadius,
+                    child: OpticalCardSurface(
+                      style: style,
+                      frosted: true,
+                      child: islandContent,
+                    ),
+                  ),
+                )
+              : DecoratedBox(
                   position: DecorationPosition.foreground,
                   decoration: ThicknessBorderDecoration.fromSurface(
                     color: AppColors.code,
@@ -417,163 +440,153 @@ class _StashPanelViewState extends State<StashPanelView> {
                     paintFill: false,
                   ),
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(Islands.radius),
+                    borderRadius: islandRadius,
                     child: ColoredBox(
                       color: AppColors.conversationSurface,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Expanded(child: editor),
-                          _Footer(
-                            status: _saved ? l10n.stashSaved : null,
-                            hints: [
-                              (mac ? '⌘S' : 'Ctrl+S', l10n.stashHintSave),
-                              (mac ? '⌘N' : 'Ctrl+N', l10n.stashHintNew),
-                              (mac ? '⌘W' : 'Ctrl+W', l10n.stashHintClose),
-                            ],
-                          ),
-                        ],
-                      ),
+                      child: islandContent,
                     ),
                   ),
                 ),
-              );
-              final main = Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _TopBar(
+        );
+        final main = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _TopBar(
+              viewId: widget.viewId,
+              note: note,
+              // Reserve space for the fixed top-left toggle when the
+              // sidebar is collapsed in a wide panel.
+              leadingReserve: !showSidebar && !narrow ? 28.0 : 0.0,
+              slideDuration: slideDuration,
+              onNew: showSidebar ? null : _new,
+              onSearch: showSidebar ? null : () => unawaited(_openSearch()),
+              onClose: _close,
+              projectLabel: _projectLabel(note),
+              onProject: _pickProject,
+              headline: note == null ? '' : _controller.store.headline(note),
+              pinned: _controller.pinned,
+              onPinned: (pinned) => _controller.pinned = pinned,
+              clarify: switch (note) {
+                final note? when !note.isBlank => (compact) => _ClarifyPill(
+                  clarifying: _controller.clarifying(note.id),
+                  failure: _controller.clarifyFailure(note.id),
+                  onClarify: () => _clarify(note.id),
+                  onCancel: () => _controller.cancelClarify(note.id),
+                  compact: compact,
+                ),
+                _ => null,
+              },
+              implement: switch (note) {
+                final note? when !note.isBlank => (anchor) => unawaited(
+                  _implement(note.id, anchor),
+                ),
+                _ => null,
+              },
+            ),
+            Expanded(child: island),
+          ],
+        );
+        // Built once across the widths a drag goes through (see
+        // [_listWidth]).
+        final sidebar = keepSidebar
+            ? IgnorePointer(
+                ignoring: !showSidebar,
+                child: FocusScope(
+                  canRequestFocus: showSidebar,
+                  child: _AllStashes(
                     viewId: widget.viewId,
-                    note: note,
-                    // Reserve space for the fixed top-left toggle when the
-                    // sidebar is collapsed in a wide panel.
-                    leadingReserve: !showSidebar && !narrow ? 28.0 : 0.0,
-                    slideDuration: slideDuration,
-                    onNew: showSidebar ? null : _new,
-                    onSearch: showSidebar
-                        ? null
-                        : () => unawaited(_openSearch()),
-                    onClose: _close,
-                    projectLabel: _projectLabel(note),
-                    onProject: _pickProject,
-                    headline: note == null
-                        ? ''
-                        : _controller.store.headline(note),
-                    pinned: _controller.pinned,
-                    onPinned: (pinned) => _controller.pinned = pinned,
-                    clarify: switch (note) {
-                      final note? when !note.isBlank =>
-                        (compact) => _ClarifyPill(
-                          clarifying: _controller.clarifying(note.id),
-                          failure: _controller.clarifyFailure(note.id),
-                          onClarify: () => _clarify(note.id),
-                          onCancel: () => _controller.cancelClarify(note.id),
-                          compact: compact,
-                        ),
-                      _ => null,
-                    },
-                    implement: switch (note) {
-                      final note? when !note.isBlank => (anchor) => unawaited(
-                        _implement(note.id, anchor),
-                      ),
-                      _ => null,
-                    },
+                    controller: _controller,
+                    focusNode: _listFocus,
+                    onNew: _new,
+                    onSearch: () => unawaited(_openSearch()),
+                    onPick: (id) => unawaited(_controller.edit(id)),
+                    onEdit: () => _editor.currentState?.focusEnd(),
+                    flush: _flush,
                   ),
-                  Expanded(child: island),
-                ],
-              );
-              // Built once across the widths a drag goes through (see
-              // [_listWidth]).
-              final sidebar = keepSidebar
-                  ? IgnorePointer(
-                      ignoring: !showSidebar,
-                      child: FocusScope(
-                        canRequestFocus: showSidebar,
-                        child: _AllStashes(
-                          viewId: widget.viewId,
-                          controller: _controller,
-                          focusNode: _listFocus,
-                          onNew: _new,
-                          onSearch: () => unawaited(_openSearch()),
-                          onPick: (id) => unawaited(_controller.edit(id)),
-                          onEdit: () => _editor.currentState?.focusEnd(),
-                          flush: _flush,
-                        ),
-                      ),
-                    )
-                  : null;
-              final row = ValueListenableBuilder<double>(
-                valueListenable: _listWidth,
-                builder: (context, _, _) {
-                  final width = _shownWidthFor(constraints.maxWidth);
-                  return Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      AnimatedContainer(
-                        duration: slideDuration,
-                        curve: Curves.easeOutCubic,
-                        width: showSidebar ? width : 0,
-                        onEnd: () {
-                          if (!showSidebar && _sidebarClosing && mounted) {
-                            setState(() => _sidebarClosing = false);
-                          }
-                        },
-                        child: ClipRect(
-                          child: OverflowBox(
-                            // Its edge by the island seen first, as it slides
-                            // in, matching the chat sidebar.
-                            alignment: Alignment.centerRight,
-                            minWidth: width,
-                            maxWidth: width,
-                            child: sidebar ?? const SizedBox.shrink(),
-                          ),
-                        ),
-                      ),
-                      Expanded(
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            main,
-                            if (showSidebar)
-                              Positioned(
-                                left: 0,
-                                top: 0,
-                                bottom: 0,
-                                child: _buildResizeHandle(constraints.maxWidth),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  );
-                },
-              );
-              return Stack(
-                fit: StackFit.expand,
-                children: [
-                  row,
-                  if (!narrow)
-                    Positioned(
-                      left: 8,
-                      top: (_barHeight - 22) / 2,
-                      child: SidebarIconButton(
-                        key: const ValueKey('stash-sidebar-toggle'),
-                        icon: showSidebar
-                            ? Codicons.layoutSidebarLeft
-                            : Codicons.layoutSidebarLeftOff,
-                        tooltip: showSidebar
-                            ? l10n.windowHideSidebar
-                            : l10n.windowShowSidebar,
-                        size: 22,
-                        iconSize: 16,
-                        color: IdeActionButton.foreground,
-                        onTap: _toggleSidebar,
-                      ),
+                ),
+              )
+            : null;
+        final row = ValueListenableBuilder<double>(
+          valueListenable: _listWidth,
+          builder: (context, _, _) {
+            final width = _shownWidthFor(constraints.maxWidth);
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                AnimatedContainer(
+                  duration: slideDuration,
+                  curve: Curves.easeOutCubic,
+                  width: showSidebar ? width : 0,
+                  onEnd: () {
+                    if (!showSidebar && _sidebarClosing && mounted) {
+                      setState(() => _sidebarClosing = false);
+                    }
+                  },
+                  child: ClipRect(
+                    child: OverflowBox(
+                      // Its edge by the island seen first, as it slides
+                      // in, matching the chat sidebar.
+                      alignment: Alignment.centerRight,
+                      minWidth: width,
+                      maxWidth: width,
+                      child: sidebar ?? const SizedBox.shrink(),
                     ),
-                  if (_dragging) _resizeCursorLayer,
-                ],
-              );
-            },
-          ),
+                  ),
+                ),
+                Expanded(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      main,
+                      if (showSidebar)
+                        Positioned(
+                          left: 0,
+                          top: 0,
+                          bottom: 0,
+                          child: _buildResizeHandle(constraints.maxWidth),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            row,
+            if (!narrow)
+              Positioned(
+                left: 8,
+                top: (_barHeight - 22) / 2,
+                child: SidebarIconButton(
+                  key: const ValueKey('stash-sidebar-toggle'),
+                  icon: showSidebar
+                      ? Codicons.layoutSidebarLeft
+                      : Codicons.layoutSidebarLeftOff,
+                  tooltip: showSidebar
+                      ? l10n.windowHideSidebar
+                      : l10n.windowShowSidebar,
+                  size: 22,
+                  iconSize: 16,
+                  color: IdeActionButton.foreground,
+                  onTap: _toggleSidebar,
+                ),
+              ),
+            if (_dragging) _resizeCursorLayer,
+          ],
+        );
+      },
+    );
+    return IdeMotion(
+      lively: true,
+      child: Focus(
+        focusNode: _focus,
+        onKeyEvent: _key,
+        child: ColoredBox(
+          color: AppColors.sidebarSurface,
+          child: style != null ? OpticalAmbientBackdrop(child: layout) : layout,
         ),
       ),
     );
@@ -2520,38 +2533,54 @@ class _NewStashButtonState extends State<_NewStashButton> {
         cursor: SystemMouseCursors.click,
         builder: (context, hovered) {
           final surface = hovered ? hoverCard : baseCard;
+          final style = ThemeSurfaceStyle.current;
+          final row = Row(
+            children: [
+              Icon(Codicons.add, size: 15, color: foreground),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  l10n.stashNew,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: foreground, fontSize: 12.5),
+                ),
+              ),
+            ],
+          );
           return GestureDetector(
             key: const ValueKey('stash-sidebar-new'),
             onTap: widget.onTap,
             onTapDown: (_) => setState(() => _pressed = true),
             onTapUp: (_) => setState(() => _pressed = false),
             onTapCancel: () => setState(() => _pressed = false),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 120),
-              transform: Matrix4.translationValues(0, _pressed ? 0.5 : 0, 0),
-              height: 30,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              decoration: ThicknessBorderDecoration.fromSurface(
-                color: surface,
-                borderRadius: radius,
-                isDark: isDark,
-                emphasized: hovered,
-              ),
-              child: Row(
-                children: [
-                  Icon(Codicons.add, size: 15, color: foreground),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      l10n.stashNew,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: foreground, fontSize: 12.5),
+            child: style != null
+                ? OpticalControlSurface(
+                    tier: OpticalControlTier.glass,
+                    hovered: hovered,
+                    pressed: _pressed,
+                    height: 30,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    borderRadius: BorderRadius.circular(radius),
+                    child: row,
+                  )
+                : AnimatedContainer(
+                    duration: const Duration(milliseconds: 120),
+                    transform: Matrix4.translationValues(
+                      0,
+                      _pressed ? 0.5 : 0,
+                      0,
                     ),
+                    height: 30,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    decoration: ThicknessBorderDecoration.fromSurface(
+                      color: surface,
+                      borderRadius: radius,
+                      isDark: isDark,
+                      emphasized: hovered,
+                    ),
+                    child: row,
                   ),
-                ],
-              ),
-            ),
           );
         },
       ),

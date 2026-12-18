@@ -818,6 +818,7 @@ class _ProjectIconPickerState extends State<ProjectIconPicker>
       highlighted: _dropping,
       showTopAura: false,
       blurSigma: 18,
+      shadows: ThemeSurfaceStyle.current?.menuShadows,
       fallbackDecoration: BoxDecoration(
         color: colors['menu.background'],
         borderRadius: BorderRadius.circular(8),

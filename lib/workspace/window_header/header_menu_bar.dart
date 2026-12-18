@@ -120,7 +120,7 @@ class _HeaderMenuBarState extends State<HeaderMenuBar> {
       placement: (side: FloatingSide.right, align: FloatingAlign.start),
       gap: 6,
       tapRegionGroupId: _tapRegion,
-      builder: (context) => _buildCommands(menu),
+      builder: (context) => _buildCommands(menu, secondary: true),
       child: MouseRegion(
         onEnter: (_) => setState(() => _open = menu),
         child: _MenuRow(
@@ -212,8 +212,9 @@ class _HeaderMenuBarState extends State<HeaderMenuBar> {
   }
 
   /// The menu's commands.
-  Widget _buildCommands(HeaderMenu menu) => _panel(
+  Widget _buildCommands(HeaderMenu menu, {bool secondary = false}) => _panel(
     width: 224,
+    secondary: secondary,
     children: [
       for (final item in widget.items(menu))
         if (item.rule)
@@ -225,13 +226,18 @@ class _HeaderMenuBarState extends State<HeaderMenuBar> {
             ),
           )
         else
-          _MenuRow(item: item, onSelected: _select),
+          _MenuRow(item: item, onSelected: _select, secondary: secondary),
     ],
   );
 
   /// A panel of the same make as the app's other menus (see SidebarMenu).
-  Widget _panel({required double width, required List<Widget> children}) {
+  Widget _panel({
+    required double width,
+    required List<Widget> children,
+    bool secondary = false,
+  }) {
     final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
     return OpticalDialogSurface.wrap(
       width: width,
       padding: const EdgeInsets.all(4),
@@ -239,6 +245,7 @@ class _HeaderMenuBarState extends State<HeaderMenuBar> {
       blurSigma: 18,
       showTopHighlight: false,
       showTopAura: false,
+      shadows: secondary ? style?.elev2Shadows : style?.menuShadows,
       fallbackDecoration: BoxDecoration(
         color: colors['menu.background'],
         borderRadius: BorderRadius.circular(8),
@@ -273,6 +280,7 @@ class _MenuRow extends StatelessWidget {
     required this.onSelected,
     this.selected = false,
     this.submenu = false,
+    this.secondary = false,
   });
 
   final HeaderMenuItem item;
@@ -281,6 +289,7 @@ class _MenuRow extends StatelessWidget {
   /// Shown as hovered: the menu whose commands are open beside it.
   final bool selected;
   final bool submenu;
+  final bool secondary;
 
   @override
   Widget build(BuildContext context) {
@@ -308,6 +317,8 @@ class _MenuRow extends StatelessWidget {
             tier: OpticalControlTier.row,
             hovered: hovered,
             selected: item.checked,
+            enableHoverRim: !secondary,
+            showSelectedOutline: false,
             height: 28,
             padding: const EdgeInsets.symmetric(horizontal: 8),
             borderRadius: BorderRadius.circular(6),
