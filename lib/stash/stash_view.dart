@@ -36,7 +36,8 @@ import '../workspace/islands.dart';
 import '../workspace/title_bar_double_click.dart';
 import '../workspace/window_controls.dart';
 import '../workspace/workspace.dart';
-import '../workspace/workspace_page_header.dart' show SearchQueryDebouncer;
+import '../workspace/workspace_page_header.dart'
+    show SearchQueryDebouncer, WorkspaceWidthBuilder;
 import 'stash_actions.dart';
 import 'stash_ai.dart';
 import 'stash_controller.dart';
@@ -49,10 +50,6 @@ import 'stash_note_editor.dart';
 import 'stash_settings.dart';
 import 'stash_thread_view.dart';
 import 'stash_welcome.dart';
-
-const double _stashBrowseMaxWidth = 960.0;
-
-double _stashSideInset(double width) => width < 720 ? 18.0 : 36.0;
 
 /// The stashes, in place of the conversations (see docs/stash.md): a centered
 /// single-column inbox grouped into borderless [SettingsCard] time buckets that
@@ -772,21 +769,16 @@ class StashViewState extends State<StashView> with _StashActions {
     final syncBanners = _syncStatus(l10n);
     final modifier = AppPlatform.isMacOS ? '⌘' : 'Ctrl';
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final baseSide = _stashSideInset(width);
-        final side = math.max(
-          baseSide,
-          (width - _stashBrowseMaxWidth) / 2 + baseSide,
-        );
+    return WorkspaceWidthBuilder(
+      builder: (context, side, width) {
+        final contentWidth = width - side * 2;
         return Stack(
           fit: StackFit.expand,
           children: [
             Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _buildBrowseHeader(l10n, width: width, side: side),
+                _buildBrowseHeader(l10n, width: contentWidth, side: side),
                 Expanded(
                   child: ScrollEdgeFade(
                     fadeLength: 24,
@@ -938,8 +930,8 @@ class StashViewState extends State<StashView> with _StashActions {
     required double width,
     required double side,
   }) {
-    final compact = width < 820;
-    final narrow = width < 500;
+    final compact = width < 748;
+    final narrow = width < 464;
 
     final title = Text(
       l10n.stashTitle,
@@ -1899,7 +1891,6 @@ class _StashDetailState extends State<StashDetail> with _StashActions {
       Builder(
         builder: (context) => PluginPillButton(
           label: compact ? l10n.stashImplementShort : l10n.stashImplement,
-          leading: const BaoCodeLogo(size: 13),
           trailingIcon: Codicons.chevronDown,
           primary: true,
           compact: true,
@@ -2166,9 +2157,9 @@ class _StashDetailState extends State<StashDetail> with _StashActions {
     final clarifying = _controller.clarifying(note.id);
 
     if (widget.onClose case final close?) {
-      return LayoutBuilder(
-        builder: (context, constraints) {
-          final compact = constraints.maxWidth < 560;
+      return WorkspaceWidthBuilder(
+        builder: (context, side, width) {
+          final compact = width - side * 2 < 524;
           return PluginDetailFrame(
             title: '${note.tag} ${note.displayTitle}',
             backLabel: l10n.stashTitle,
@@ -2188,15 +2179,9 @@ class _StashDetailState extends State<StashDetail> with _StashActions {
       );
     }
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final baseSide = width < 600 ? 18.0 : 28.0;
-        final side = math.max(
-          baseSide,
-          (width - PluginDetailFrame.maxWidth) / 2 + baseSide,
-        );
-        final compact = width < 520;
+    return WorkspaceWidthBuilder(
+      builder: (context, side, width) {
+        final compact = width - side * 2 < 484;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [

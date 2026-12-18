@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart'
@@ -59,13 +58,8 @@ import '../theme/theme_optical_widgets.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart' show openExternal;
 import '../workspace/window_controls.dart';
+import '../workspace/workspace_page_header.dart' show WorkspaceWidthBuilder;
 import 'customizations.dart';
-
-/// Shared width cap for the centered plugins browse header and grid.
-const double pluginBrowseMaxWidth = 1120.0;
-
-/// Responsive horizontal inset for the centered plugins browse header and grid.
-double pluginBrowseSideInset(double width) => width < 820 ? 20.0 : 36.0;
 
 /// Responsive grid delegate used across plugins and Claude Code extensions.
 SliverGridDelegateWithMaxCrossAxisExtent pluginGridDelegate() =>
@@ -733,14 +727,8 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
       children: [
         ?header,
         Expanded(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final width = constraints.maxWidth;
-              final baseSide = pluginBrowseSideInset(width);
-              final side = math.max(
-                baseSide,
-                (width - pluginBrowseMaxWidth) / 2 + baseSide,
-              );
+          child: WorkspaceWidthBuilder(
+            builder: (context, side, _) {
               final slivers = <Widget>[];
               var firstSection = true;
 
@@ -1503,7 +1491,10 @@ class PluginPillButton extends StatelessWidget {
                       ),
                       if (!iconOnly) const SizedBox(width: 6),
                     ] else if (leading case final leading?) ...[
-                      leading,
+                      IconTheme.merge(
+                        data: IconThemeData(color: fg),
+                        child: leading,
+                      ),
                       if (!iconOnly) const SizedBox(width: 5),
                     ] else if (icon case final icon?) ...[
                       Icon(icon, size: compact ? 13 : 14, color: fg),
@@ -1783,8 +1774,6 @@ class PluginDetailFrame extends StatefulWidget {
   /// manage their own scrolling). Receives the computed horizontal inset.
   final Widget Function(BuildContext context, double side)? body;
 
-  static const maxWidth = 784.0;
-
   @override
   State<PluginDetailFrame> createState() => _PluginDetailFrameState();
 }
@@ -1840,14 +1829,8 @@ class _PluginDetailFrameState extends State<PluginDetailFrame> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final baseSide = width < 600 ? 18.0 : 32.0;
-        final side = math.max(
-          baseSide,
-          (width - PluginDetailFrame.maxWidth) / 2 + baseSide,
-        );
+    return WorkspaceWidthBuilder(
+      builder: (context, side, _) {
         final isScrolled = widget.body != null ? widget.scrolled : _scrolled;
         final isShowMini = widget.body != null ? widget.showMini : _showMini;
         return Column(

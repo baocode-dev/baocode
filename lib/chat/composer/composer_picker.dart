@@ -1797,11 +1797,7 @@ class _RailRow extends StatelessWidget {
           height: 30,
           padding: const EdgeInsets.symmetric(horizontal: 8),
           fallbackDecoration: BoxDecoration(
-            color: viewed
-                ? AppColors.hover
-                : hovered
-                ? AppColors.hover.withValues(alpha: 0.6)
-                : Colors.transparent,
+            color: viewed || hovered ? AppColors.hover : Colors.transparent,
             borderRadius: BorderRadius.circular(5),
           ),
           child: Row(

@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -43,7 +42,8 @@ import '../workspace/editor_launcher.dart';
 import '../workspace/islands.dart';
 import '../workspace/title_bar_double_click.dart';
 import '../workspace/workspace.dart';
-import '../workspace/workspace_page_header.dart' show SearchQueryDebouncer;
+import '../workspace/workspace_page_header.dart'
+    show SearchQueryDebouncer, WorkspaceWidthBuilder;
 import 'agent_plugins_pane.dart';
 import 'customization_store.dart';
 import 'customizations.dart';
@@ -770,18 +770,13 @@ class CustomizeViewState extends State<CustomizeView> {
     final searching = _search.text.trim().isNotEmpty;
     final scopes = _scopesFor(_kind);
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final baseSide = pluginBrowseSideInset(width);
-        final side = math.max(
-          baseSide,
-          (width - pluginBrowseMaxWidth) / 2 + baseSide,
-        );
+    return WorkspaceWidthBuilder(
+      builder: (context, side, width) {
+        final contentWidth = width - side * 2;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _buildBrowseHeader(l10n, width: width, side: side),
+            _buildBrowseHeader(l10n, width: contentWidth, side: side),
             Expanded(
               child: ScrollEdgeFade(
                 fadeLength: 24,
@@ -842,8 +837,8 @@ class CustomizeViewState extends State<CustomizeView> {
     required double width,
     required double side,
   }) {
-    final compact = width < 720;
-    final narrow = width < 480;
+    final compact = width < 680;
+    final narrow = width < 440;
     final project = _project;
     final probeable = [
       for (final item in _items ?? const <Customization>[])

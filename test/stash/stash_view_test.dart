@@ -1,11 +1,14 @@
 import 'dart:async';
 
+import 'package:baocode/chat/chat_width.dart';
 import 'package:baocode/customize/agent_plugins_pane.dart'
     show PluginDetailFrame;
+import 'package:baocode/customize/plugins_view.dart' show CompactSearchField;
 import 'package:baocode/settings/pages/settings_widgets.dart' show SettingsCard;
 import 'package:baocode/workspace/workspace_page_header.dart'
     show WorkspaceSearchHeader;
 import 'package:baocode/forge/forge_accounts.dart';
+import 'package:baocode/icons/brand_logos.dart' show BaoCodeLogo;
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/models/secret_store.dart';
@@ -329,6 +332,9 @@ void main() {
   testWidgets('Stash centers grouped SettingsCard rows without a split sash '
       'and returns from detail on Back or Esc', (tester) async {
     final note = await tester.runAsync(() => store.create(body: 'something'));
+    final prevWidth = ChatWidth.current.value;
+    ChatWidth.current.value = ChatWidth.fallback;
+    addTearDown(() => ChatWidth.current.value = prevWidth);
     await pumpView(tester);
     tester.view.physicalSize = const Size(2000, 800);
     await tester.pumpAndSettle();
@@ -337,8 +343,16 @@ void main() {
     expect(find.byType(WorkspaceSearchHeader), findsNothing);
     expect(find.byType(StashDetail), findsNothing);
     final cardRect = tester.getRect(find.byType(SettingsCard).first);
-    expect(cardRect.width, lessThanOrEqualTo(960));
-    expect(cardRect.left, greaterThan(450));
+    expect(cardRect.width, ChatWidth.fallback);
+    expect(cardRect.left, (2000 - ChatWidth.fallback) / 2);
+
+    ChatWidth.current.value = double.infinity;
+    await tester.pump();
+    final fullRect = tester.getRect(find.byType(SettingsCard).first);
+    expect(fullRect.left, 24);
+    expect(fullRect.width, 2000 - 48);
+    ChatWidth.current.value = ChatWidth.fallback;
+    await tester.pump();
 
     await tester.tap(find.text('something'));
     await tester.pumpAndSettle();
@@ -729,6 +743,13 @@ void main() {
     await tester.pump();
     expect(find.byType(StashDetail), findsOneWidget);
     expect(find.text('Clarify'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(StashDetail),
+        matching: find.byType(BaoCodeLogo),
+      ),
+      findsNothing,
+    );
     // In a tab: closed with it, no button of its own.
     expect(find.byIcon(Codicons.close), findsNothing);
     expect(StashNoteEditorState.showing(note.id)?.markdown, 'see the sidebar');
@@ -877,20 +898,31 @@ void main() {
   testWidgets(
     'stash search field keeps constant size across focus and input changes',
     (tester) async {
+      final prevWidth = ChatWidth.current.value;
+      ChatWidth.current.value = ChatWidth.fallback;
+      addTearDown(() => ChatWidth.current.value = prevWidth);
       await pumpView(tester);
+      final boxFinder = find.byType(CompactSearchField);
       final searchFinder = find.byType(TextField).first;
       final editableFinder = find.byType(EditableText).first;
+      final iconFinder = find.descendant(
+        of: boxFinder,
+        matching: find.byIcon(Codicons.search),
+      );
       final field = tester.widget<TextField>(searchFinder);
 
-      final idleRect = tester.getRect(searchFinder);
+      final idleRect = tester.getRect(boxFinder);
       final idleEditable = tester.getRect(editableFinder);
+      final idleIcon = tester.getRect(iconFinder);
       expect(idleRect.size, const Size(280, 32));
 
-      // Focus without text: outer rect and text baseline stay fixed.
-      await tester.tap(searchFinder);
+      // Focus without text: outer rect, icon, and text baseline stay fixed.
+      await tester.tap(boxFinder);
       await tester.pump(const Duration(milliseconds: 250));
       expect(field.focusNode!.hasFocus, isTrue);
-      expect(tester.getRect(searchFinder), idleRect);
+      expect(tester.getRect(boxFinder), idleRect);
+      expect(tester.getRect(iconFinder), idleIcon);
+      expect(tester.getRect(editableFinder).left, idleEditable.left);
       expect(tester.getRect(editableFinder).top, idleEditable.top);
       expect(tester.getRect(editableFinder).height, idleEditable.height);
 
@@ -898,23 +930,27 @@ void main() {
       await tester.enterText(searchFinder, 'hello');
       await tester.pump(const Duration(milliseconds: 250));
       expect(find.text(englishLocalizations.stashAiSearch), findsOneWidget);
-      expect(tester.getRect(searchFinder), idleRect);
+      expect(tester.getRect(boxFinder), idleRect);
+      expect(tester.getRect(iconFinder), idleIcon);
+      expect(tester.getRect(editableFinder).top, idleEditable.top);
 
       // Blurring while filled and clearing both keep the same size.
       field.focusNode!.unfocus();
       await tester.pump(const Duration(milliseconds: 250));
-      expect(tester.getRect(searchFinder), idleRect);
+      expect(tester.getRect(boxFinder), idleRect);
+      expect(tester.getRect(iconFinder), idleIcon);
 
       field.controller!.clear();
       await tester.pump(const Duration(milliseconds: 250));
-      expect(tester.getRect(searchFinder), idleRect);
+      expect(tester.getRect(boxFinder), idleRect);
+      expect(tester.getRect(iconFinder), idleIcon);
 
-      // Stays on a single header row at standard desktop width.
+      // Stays on a single header row at default desktop ChatWidth.
       final titleCenterY = tester
           .getCenter(find.text(englishLocalizations.stashTitle).last)
           .dy;
       expect(
-        (tester.getCenter(searchFinder).dy - titleCenterY).abs(),
+        (tester.getCenter(boxFinder).dy - titleCenterY).abs(),
         lessThan(12),
       );
 

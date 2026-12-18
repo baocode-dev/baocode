@@ -8,9 +8,10 @@ import 'package:bao_editor/monaco/flutter/editor_surface.dart';
 import 'package:bao_editor/monaco/flutter/editor_surface_controller.dart';
 
 import 'package:baocode/chat/chat_screen.dart';
+import 'package:baocode/chat/chat_width.dart';
 import 'package:baocode/chat/side_panel/side_panel_view.dart';
 import 'package:baocode/customize/agent_plugins_pane.dart'
-    show PluginDetailFrame, PluginGridCard, pluginBrowseMaxWidth;
+    show PluginDetailFrame, PluginGridCard;
 import 'package:baocode/customize/customization_store.dart';
 import 'package:baocode/customize/customizations.dart';
 import 'package:baocode/customize/customize_view.dart';
@@ -566,6 +567,9 @@ void main() {
       tester.view.physicalSize = const Size(1800, 800);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
+      final prevWidth = ChatWidth.current.value;
+      ChatWidth.current.value = ChatWidth.fallback;
+      addTearDown(() => ChatWidth.current.value = prevWidth);
       final store = _MemoryStore();
       await tester.pumpWidget(
         MaterialApp(
@@ -585,8 +589,13 @@ void main() {
       expect(find.byIcon(Icons.more_horiz_rounded), findsNothing);
       final cardRect = tester.getRect(find.byType(PluginGridCard).first);
       expect(cardRect.height, 68);
-      // Centered within pluginBrowseMaxWidth on wide screens.
-      expect(cardRect.left, greaterThan((1800 - pluginBrowseMaxWidth) / 2));
+      // Follows ChatWidth.current on wide screens and expands on full width.
+      expect(cardRect.left, (1800 - ChatWidth.fallback) / 2);
+      ChatWidth.current.value = double.infinity;
+      await tester.pump();
+      expect(tester.getRect(find.byType(PluginGridCard).first).left, 24);
+      ChatWidth.current.value = ChatWidth.fallback;
+      await tester.pump();
 
       // Slash focuses the search field.
       await tester.sendKeyEvent(LogicalKeyboardKey.slash);

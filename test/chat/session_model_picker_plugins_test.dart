@@ -16,7 +16,7 @@ import 'package:baocode/settings/settings_dialog.dart'
     show SettingsOpener, SettingsSection;
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/theme_optical_widgets.dart'
-    show OpticalDialogSurface;
+    show OpticalControlSurface, OpticalDialogSurface;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -578,6 +578,23 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
       expect(find.text('Amp One'), findsNothing);
       expect(manager.refreshCalls, isEmpty);
+
+      // Hovered rail row matches the right pane's hover fill instead of
+      // overwriting AppColors.hover's alpha channel.
+      BoxDecoration rowDecoration(String label) =>
+          tester
+                  .widget<OpticalControlSurface>(
+                    find
+                        .ancestor(
+                          of: find.text(label).last,
+                          matching: find.byType(OpticalControlSurface),
+                        )
+                        .first,
+                  )
+                  .fallbackDecoration!
+              as BoxDecoration;
+      expect(rowDecoration('Amp').color, AppColors.hover);
+      expect(rowDecoration('Amp').color, rowDecoration('Opus').color);
 
       // Clicking Amp switches immediately and triggers refresh.
       await tester.tap(find.text('Amp'));

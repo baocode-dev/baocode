@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart'
@@ -8,9 +7,9 @@ import 'package:flutter/material.dart'
         Icons,
         InputBorder,
         InputDecoration,
-        OutlineInputBorder,
         SelectableText,
-        TextField;
+        TextField,
+        VisualDensity;
 import 'package:flutter/services.dart'
     show
         Clipboard,
@@ -42,13 +41,13 @@ import '../sidebar/sidebar_menu.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/theme_optical_widgets.dart';
-import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart';
 import '../workspace/islands.dart';
 import '../workspace/title_bar_double_click.dart';
 import '../workspace/workspace.dart';
-import '../workspace/workspace_page_header.dart' show SearchQueryDebouncer;
+import '../workspace/workspace_page_header.dart'
+    show SearchQueryDebouncer, WorkspaceWidthBuilder;
 import 'agent_plugins_pane.dart';
 import 'customization_store.dart';
 import 'customizations.dart';
@@ -498,16 +497,11 @@ class PluginsViewState extends State<PluginsView> {
     final canManageLocal = showFiltersAndActions && _effectiveManager != null;
     final createWithChat = canManageLocal ? widget.onCreateWithChat : null;
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final compact = width < 860;
-        final narrow = width < 520;
-        final baseSide = pluginBrowseSideInset(width);
-        final side = math.max(
-          baseSide,
-          (width - pluginBrowseMaxWidth) / 2 + baseSide,
-        );
+    return WorkspaceWidthBuilder(
+      builder: (context, side, width) {
+        final contentWidth = width - side * 2;
+        final compact = contentWidth < 788;
+        final narrow = contentWidth < 480;
 
         final title = Text(
           l10n.sidebarPlugins,
@@ -811,85 +805,76 @@ class PluginsViewState extends State<PluginsView> {
           showFiltersAndActions: false,
         ),
         Expanded(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final width = constraints.maxWidth;
-              final baseSide = pluginBrowseSideInset(width);
-              final side = math.max(
-                baseSide,
-                (width - pluginBrowseMaxWidth) / 2 + baseSide,
-              );
-              return ScrollEdgeFade(
-                fadeLength: 24,
-                repaint: _remoteScroll,
-                child: CustomScrollView(
-                  controller: _remoteScroll,
-                  slivers: [
-                    SliverPadding(
-                      padding: EdgeInsets.fromLTRB(side + 4, 8, side, 10),
-                      sliver: SliverToBoxAdapter(
-                        child: PluginSectionHeading(
-                          title: l10n.pluginsSectionExtensions,
-                          count: filtered.length,
-                        ),
+          child: WorkspaceWidthBuilder(
+            builder: (context, side, _) => ScrollEdgeFade(
+              fadeLength: 24,
+              repaint: _remoteScroll,
+              child: CustomScrollView(
+                controller: _remoteScroll,
+                slivers: [
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(side + 4, 8, side, 10),
+                    sliver: SliverToBoxAdapter(
+                      child: PluginSectionHeading(
+                        title: l10n.pluginsSectionExtensions,
+                        count: filtered.length,
                       ),
                     ),
-                    if (filtered.isEmpty)
-                      SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Text(
-                              searching
-                                  ? l10n.pluginsNoMatches
-                                  : l10n.customizeEmptyPlugins,
-                              textAlign: TextAlign.center,
-                              style: SettingsText.label.copyWith(
-                                color: SettingsColors.textTertiary,
-                              ),
+                  ),
+                  if (filtered.isEmpty)
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Text(
+                            searching
+                                ? l10n.pluginsNoMatches
+                                : l10n.customizeEmptyPlugins,
+                            textAlign: TextAlign.center,
+                            style: SettingsText.label.copyWith(
+                              color: SettingsColors.textTertiary,
                             ),
                           ),
                         ),
-                      )
-                    else
-                      SliverPadding(
-                        padding: EdgeInsets.symmetric(horizontal: side),
-                        sliver: SliverGrid(
-                          gridDelegate: pluginGridDelegate(),
-                          delegate: SliverChildListDelegate([
-                            for (final item in filtered)
-                              _ExtensionCard(
-                                item: item,
-                                toggling: _togglingExtensions.contains(
-                                  _extIdentity(item),
-                                ),
-                                onSelect: () => setState(
+                      ),
+                    )
+                  else
+                    SliverPadding(
+                      padding: EdgeInsets.symmetric(horizontal: side),
+                      sliver: SliverGrid(
+                        gridDelegate: pluginGridDelegate(),
+                        delegate: SliverChildListDelegate([
+                          for (final item in filtered)
+                            _ExtensionCard(
+                              item: item,
+                              toggling: _togglingExtensions.contains(
+                                _extIdentity(item),
+                              ),
+                              onSelect: () => setState(
+                                () => _remoteSelectedId = _extIdentity(item),
+                              ),
+                              onToggle:
+                                  widget.onToggleExtension != null &&
+                                      item.enabled != null
+                                  ? (enabled) => unawaited(
+                                      _toggleExtension(item, enabled),
+                                    )
+                                  : null,
+                              menu: () => _extensionMenu(
+                                item,
+                                onOpen: () => setState(
                                   () => _remoteSelectedId = _extIdentity(item),
                                 ),
-                                onToggle:
-                                    widget.onToggleExtension != null &&
-                                        item.enabled != null
-                                    ? (enabled) => unawaited(
-                                        _toggleExtension(item, enabled),
-                                      )
-                                    : null,
-                                menu: () => _extensionMenu(
-                                  item,
-                                  onOpen: () => setState(
-                                    () =>
-                                        _remoteSelectedId = _extIdentity(item),
-                                  ),
-                                ),
                               ),
-                          ]),
-                        ),
+                            ),
+                        ]),
                       ),
-                    const SliverToBoxAdapter(child: SizedBox(height: 64)),
-                  ],
-                ),
-              );
-            },
+                    ),
+                  const SliverToBoxAdapter(child: SizedBox(height: 64)),
+                ],
+              ),
+            ),
           ),
         ),
       ],
@@ -928,122 +913,116 @@ class CompactSearchField extends StatefulWidget {
 class _CompactSearchFieldState extends State<CompactSearchField> {
   @override
   Widget build(BuildContext context) {
-    final optical = ThemeSurfaceStyle.current;
     final radius = BorderRadius.circular(16);
+    final textStyle = TextStyle(
+      color: SettingsColors.textPrimary,
+      fontSize: 12.5,
+      height: 1.2,
+    );
     return ListenableBuilder(
       listenable: Listenable.merge([widget.controller, widget.focusNode]),
       builder: (context, _) {
         final focused = widget.focusNode.hasFocus;
         final hasValue = widget.controller.text.isNotEmpty;
-        final field = TextField(
-          controller: widget.controller,
-          focusNode: widget.focusNode,
-          onSubmitted: (_) => widget.onSubmit(),
-          style: TextStyle(color: SettingsColors.textPrimary, fontSize: 12.5),
-          cursorColor: AppColors.text,
-          cursorHeight: 14,
-          decoration: InputDecoration(
-            isDense: true,
-            hintText: widget.placeholder,
-            hintStyle: TextStyle(
-              color: SettingsColors.textTertiary,
-              fontSize: 12.5,
-            ),
-            prefixIcon: Icon(
-              Codicons.search,
-              size: 14,
-              color: SettingsColors.textTertiary,
-            ),
-            prefixIconConstraints: const BoxConstraints(
-              minWidth: 32,
-              minHeight: 28,
-            ),
-            suffixIcon: hasValue
-                ? Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (widget.inlineTrailing case final extra?) ...[
-                        extra,
-                        const SizedBox(width: 2),
-                      ],
-                      MouseRegion(
-                        cursor: SystemMouseCursors.click,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: widget.onClear,
-                          child: SizedBox(
-                            width: 26,
-                            height: 28,
-                            child: Icon(
-                              Codicons.close,
-                              size: 13,
-                              color: SettingsColors.textTertiary,
-                            ),
+        return MouseRegion(
+          cursor: SystemMouseCursors.text,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.focusNode.requestFocus,
+            child: OpticalInputSurface.wrap(
+              focused: focused,
+              borderRadius: radius,
+              width: widget.expand ? null : widget.width,
+              height: 32,
+              fallbackDecoration: BoxDecoration(
+                color: focused ? SettingsColors.hover : SettingsColors.card,
+                borderRadius: radius,
+                border: Border.all(
+                  color: focused ? AppColors.accent : Colors.transparent,
+                ),
+              ),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 32,
+                    child: Icon(
+                      Codicons.search,
+                      size: 14,
+                      color: SettingsColors.textTertiary,
+                    ),
+                  ),
+                  Expanded(
+                    child: TextField(
+                      controller: widget.controller,
+                      focusNode: widget.focusNode,
+                      onSubmitted: (_) => widget.onSubmit(),
+                      maxLines: 1,
+                      style: textStyle,
+                      cursorColor: AppColors.text,
+                      cursorHeight: 14,
+                      decoration: InputDecoration(
+                        isDense: true,
+                        isCollapsed: true,
+                        border: InputBorder.none,
+                        contentPadding: EdgeInsets.only(
+                          right: hasValue ? 4 : (!focused ? 6 : 12),
+                        ),
+                        visualDensity: VisualDensity.standard,
+                        hintText: widget.placeholder,
+                        hintStyle: textStyle.copyWith(
+                          color: SettingsColors.textTertiary,
+                        ),
+                        hintMaxLines: 1,
+                      ),
+                    ),
+                  ),
+                  if (hasValue) ...[
+                    if (widget.inlineTrailing case final extra?) ...[
+                      extra,
+                      const SizedBox(width: 2),
+                    ],
+                    MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: widget.onClear,
+                        child: SizedBox(
+                          width: 26,
+                          height: double.infinity,
+                          child: Icon(
+                            Codicons.close,
+                            size: 13,
+                            color: SettingsColors.textTertiary,
                           ),
                         ),
                       ),
-                    ],
-                  )
-                : (!focused
-                      ? IgnorePointer(
-                          child: Center(
-                            widthFactor: 1,
-                            child: Container(
-                              margin: const EdgeInsets.only(right: 9),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 5,
-                                vertical: 1,
-                              ),
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(4),
-                                border: Border.all(
-                                  color: SettingsColors.stroke,
-                                ),
-                              ),
-                              child: Text(
-                                '/',
-                                style: AppFonts.uiCodeStyle(10.5).copyWith(
-                                  color: SettingsColors.textQuaternary,
-                                  height: 1.2,
-                                ),
-                              ),
-                            ),
+                    ),
+                    const SizedBox(width: 2),
+                  ] else if (!focused)
+                    IgnorePointer(
+                      child: Container(
+                        margin: const EdgeInsets.only(right: 9),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(color: SettingsColors.stroke),
+                        ),
+                        child: Text(
+                          '/',
+                          style: AppFonts.uiCodeStyle(10.5).copyWith(
+                            color: SettingsColors.textQuaternary,
+                            height: 1.2,
                           ),
-                        )
-                      : null),
-            suffixIconConstraints: const BoxConstraints(
-              minWidth: 28,
-              minHeight: 28,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
-            contentPadding: const EdgeInsets.symmetric(vertical: 8),
-            filled: optical == null,
-            fillColor: focused ? SettingsColors.hover : SettingsColors.card,
-            enabledBorder: optical == null
-                ? OutlineInputBorder(
-                    borderRadius: radius,
-                    borderSide: const BorderSide(color: Colors.transparent),
-                  )
-                : InputBorder.none,
-            focusedBorder: optical == null
-                ? OutlineInputBorder(
-                    borderRadius: radius,
-                    borderSide: BorderSide(color: AppColors.accent),
-                  )
-                : InputBorder.none,
           ),
-        );
-        final wrapped = optical == null
-            ? field
-            : OpticalInputSurface(
-                style: optical,
-                focused: focused,
-                borderRadius: radius,
-                child: field,
-              );
-        return SizedBox(
-          width: widget.expand ? null : widget.width,
-          height: 32,
-          child: wrapped,
         );
       },
     );

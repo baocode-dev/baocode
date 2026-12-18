@@ -1,4 +1,5 @@
 import 'package:baocode/chat/chat_screen.dart';
+import 'package:baocode/chat/chat_width.dart';
 import 'package:baocode/customize/agent_plugins_pane.dart';
 import 'package:baocode/customize/customization_store.dart';
 import 'package:baocode/customize/customizations.dart';
@@ -14,7 +15,9 @@ import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/keybindings/keybinding_service.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/sidebar/sidebar.dart';
+import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/codicons.dart';
+import 'package:baocode/theme/workbench_theme.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -258,6 +261,9 @@ void main() {
       tester.view.physicalSize = const Size(1280, 820);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
+      final prevWidth = ChatWidth.current.value;
+      ChatWidth.current.value = ChatWidth.fallback;
+      addTearDown(() => ChatWidth.current.value = prevWidth);
 
       final manager = _FakePluginManager(
         installed: [_record('codex', 'Codex'), _record('gemini', 'Gemini CLI')],
@@ -287,6 +293,15 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(SliverGrid), findsWidgets);
+      expect(
+        tester.getRect(find.byType(PluginGridCard).first).left,
+        (1280 - ChatWidth.fallback) / 2,
+      );
+      ChatWidth.current.value = double.infinity;
+      await tester.pump();
+      expect(tester.getRect(find.byType(PluginGridCard).first).left, 24);
+      ChatWidth.current.value = ChatWidth.fallback;
+      await tester.pump();
       expect(find.text('Codex'), findsOneWidget);
       expect(find.text('Pi'), findsOneWidget);
 
@@ -312,6 +327,9 @@ void main() {
       tester.view.physicalSize = const Size(1280, 820);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
+      final prevWidth = ChatWidth.current.value;
+      ChatWidth.current.value = ChatWidth.fallback;
+      addTearDown(() => ChatWidth.current.value = prevWidth);
 
       var createCalls = 0;
       final manager = _FakePluginManager(
@@ -389,6 +407,9 @@ void main() {
       tester.view.physicalSize = const Size(1280, 820);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
+      final prevWidth = ChatWidth.current.value;
+      ChatWidth.current.value = ChatWidth.fallback;
+      addTearDown(() => ChatWidth.current.value = prevWidth);
 
       final key = GlobalKey<PluginsViewState>();
       final manager = _FakePluginManager(
@@ -442,6 +463,9 @@ void main() {
       tester.view.physicalSize = const Size(1280, 820);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
+      final prevWidth = ChatWidth.current.value;
+      ChatWidth.current.value = ChatWidth.fallback;
+      addTearDown(() => ChatWidth.current.value = prevWidth);
 
       final toggled = <(String, bool)>[];
       final store = _FakeStore(
@@ -752,67 +776,78 @@ void main() {
     },
   );
 
-  testWidgets('CompactSearchField keeps fixed size on focus and typing', (
-    tester,
-  ) async {
-    final controller = TextEditingController();
-    final focusNode = FocusNode();
-    addTearDown(controller.dispose);
-    addTearDown(focusNode.dispose);
+  testWidgets(
+    'CompactSearchField keeps fixed geometry across focus and typing in dark and optical themes',
+    (tester) async {
+      final themes = WorkbenchThemeService.instance;
+      final prevTheme = themes.colorTheme.settingsId;
+      addTearDown(() => tester.runAsync(() => themes.setColorTheme(prevTheme)));
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: Center(
-            child: CompactSearchField(
-              controller: controller,
-              focusNode: focusNode,
-              placeholder: 'Search',
-              expand: false,
-              onSubmit: () {},
-              onClear: controller.clear,
-            ),
-          ),
-        ),
-      ),
-    );
+      for (final themeId in [
+        ThemeSettingDefaults.colorThemeDark,
+        ThemeSettingDefaults.colorThemeObsidianIndigo,
+      ]) {
+        await tester.runAsync(() => themes.setColorTheme(themeId));
+        for (final expand in [false, true]) {
+          final controller = TextEditingController();
+          final focusNode = FocusNode();
+          addTearDown(controller.dispose);
+          addTearDown(focusNode.dispose);
 
-    final fieldFinder = find.byType(CompactSearchField);
-    final idleSize = tester.getSize(fieldFinder);
-    expect(idleSize, const Size(228, 32));
-
-    await tester.tap(fieldFinder);
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(focusNode.hasFocus, isTrue);
-    expect(tester.getSize(fieldFinder), idleSize);
-
-    await tester.enterText(find.byType(TextField), 'codex');
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(tester.getSize(fieldFinder), idleSize);
-
-    // Expanded (compact header) mode also holds its assigned width and height.
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: Center(
-            child: SizedBox(
-              width: 400,
-              child: CompactSearchField(
-                controller: controller,
-                focusNode: focusNode,
-                placeholder: 'Search',
-                expand: true,
-                onSubmit: () {},
-                onClear: controller.clear,
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: buildAppTheme(),
+              home: Scaffold(
+                body: Center(
+                  child: SizedBox(
+                    width: expand ? 400 : null,
+                    child: CompactSearchField(
+                      controller: controller,
+                      focusNode: focusNode,
+                      placeholder: 'Search',
+                      expand: expand,
+                      onSubmit: () {},
+                      onClear: controller.clear,
+                    ),
+                  ),
+                ),
               ),
             ),
-          ),
-        ),
-      ),
-    );
-    expect(tester.getSize(fieldFinder), const Size(400, 32));
-    focusNode.unfocus();
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(tester.getSize(fieldFinder), const Size(400, 32));
-  });
+          );
+
+          final fieldFinder = find.byType(CompactSearchField);
+          final editableFinder = find.byType(EditableText);
+          final iconFinder = find.byIcon(Codicons.search);
+
+          final idleRect = tester.getRect(fieldFinder);
+          final idleEditable = tester.getRect(editableFinder);
+          final idleIcon = tester.getRect(iconFinder);
+          expect(idleRect.size, Size(expand ? 400 : 228, 32));
+
+          await tester.tap(fieldFinder);
+          await tester.pump();
+          expect(focusNode.hasFocus, isTrue);
+          expect(tester.getRect(fieldFinder), idleRect);
+          expect(tester.getRect(iconFinder), idleIcon);
+          expect(tester.getRect(editableFinder).top, idleEditable.top);
+          expect(tester.getRect(editableFinder).height, idleEditable.height);
+          expect(tester.getRect(editableFinder).left, idleEditable.left);
+
+          await tester.enterText(find.byType(TextField), 'codex');
+          await tester.pump();
+          expect(tester.getRect(fieldFinder), idleRect);
+          expect(tester.getRect(iconFinder), idleIcon);
+          expect(tester.getRect(editableFinder).top, idleEditable.top);
+
+          focusNode.unfocus();
+          await tester.pump();
+          controller.clear();
+          await tester.pump();
+          expect(tester.getRect(fieldFinder), idleRect);
+          expect(tester.getRect(iconFinder), idleIcon);
+          expect(tester.getRect(editableFinder).top, idleEditable.top);
+        }
+      }
+    },
+  );
 }
