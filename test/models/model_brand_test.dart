@@ -41,6 +41,10 @@ void main() {
     expect(ModelBrand.ofModel('my-model'), isNull);
     expect(ModelBrand.ofModel('photo3-large'), isNull);
     expect(ModelBrand.ofModel('foo-o1x'), isNull);
+    // Repeated lookups (hits and misses, mixed case) stay consistent via cache.
+    expect(ModelBrand.ofModel('CLAUDE-SONNET-4-5'), 'claude');
+    expect(ModelBrand.ofModel('DeepSeek-AI/deepseek-v3.1'), 'deepseek');
+    expect(ModelBrand.ofModel('MY-MODEL'), isNull);
   });
 
   test('an upstream is its maker\'s, as its base URL says', () {

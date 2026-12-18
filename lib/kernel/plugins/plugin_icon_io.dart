@@ -11,8 +11,34 @@ import 'plugin_icon.dart';
 import 'plugin_manifest.dart';
 
 const _maxMonochromeCacheEntries = 256;
+const _maxIconBuilderCacheEntries = 256;
 final LinkedHashMap<String, bool> _monochromeCache =
     LinkedHashMap<String, bool>();
+
+typedef _IconBuilderKey = (
+  String packageDir,
+  String relativePath,
+  bool isSvg,
+  String? darkRelativePath,
+  bool? monochrome,
+  bool forceMonochrome,
+);
+
+final LinkedHashMap<_IconBuilderKey, Widget Function(double size, Color color)>
+_iconBuilderCache =
+    LinkedHashMap<_IconBuilderKey, Widget Function(double size, Color color)>();
+
+/// Clears cached icon builders and SVG monochrome detection for [packageDir],
+/// or all entries when [packageDir] is null.
+void invalidatePluginIconCache([String? packageDir]) {
+  if (packageDir == null) {
+    _iconBuilderCache.clear();
+    _monochromeCache.clear();
+    return;
+  }
+  _iconBuilderCache.removeWhere((key, _) => key.$1 == packageDir);
+  _monochromeCache.clear();
+}
 
 final _xmlCommentPattern = RegExp(r'<!--[\s\S]*?-->');
 final _paintAttrPattern = RegExp(
@@ -100,6 +126,18 @@ Widget Function(double size, Color color)? buildFilePluginIcon(
   bool? monochrome,
   bool forceMonochrome = false,
 }) {
+  final cacheKey = (
+    packageDir,
+    relativePath,
+    isSvg,
+    darkRelativePath,
+    monochrome,
+    forceMonochrome,
+  );
+  if (_iconBuilderCache[cacheKey] case final cached?) {
+    return cached;
+  }
+
   final String realRoot;
   try {
     realRoot = Directory(packageDir).resolveSymbolicLinksSync();
@@ -128,7 +166,7 @@ Widget Function(double size, Color color)? buildFilePluginIcon(
           forceMonochrome: forceMonochrome,
         );
 
-  return (size, color) {
+  Widget builder(double size, Color color) {
     final isDarkSurface = color.computeLuminance() > 0.5;
     final target = (isDarkSurface && dark != null) ? dark : primary;
     if (isSvg) {
@@ -155,7 +193,13 @@ Widget Function(double size, Color color)? buildFilePluginIcon(
       errorBuilder: (_, _, _) =>
           Icon(Icons.hub_outlined, size: size, color: color),
     );
-  };
+  }
+
+  if (_iconBuilderCache.length >= _maxIconBuilderCacheEntries) {
+    _iconBuilderCache.remove(_iconBuilderCache.keys.first);
+  }
+  _iconBuilderCache[cacheKey] = builder;
+  return builder;
 }
 
 _ResolvedIcon? _resolveContainedIcon(

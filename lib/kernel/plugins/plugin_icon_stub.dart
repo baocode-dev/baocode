@@ -8,3 +8,5 @@ Widget Function(double size, Color color)? buildFilePluginIcon(
   bool? monochrome,
   bool forceMonochrome = false,
 }) => null;
+
+void invalidatePluginIconCache([String? packageDir]) {}

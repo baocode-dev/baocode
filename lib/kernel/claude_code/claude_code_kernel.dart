@@ -3267,11 +3267,11 @@ class ClaudeCodeKernel
       }
       final manager = KernelPluginManager.current;
       if (manager == null) return Future.value();
-      return manager
-          .refreshPluginQuota(plugin.record.id, force: force)
-          .then((_) {
-            if (!_disposed) _reportStats();
-          });
+      return manager.refreshPluginQuota(plugin.record.id, force: force).then((
+        _,
+      ) {
+        if (!_disposed) _reportStats();
+      });
     }
     if (!force &&
         _usageFetchedAt != null &&
@@ -4734,61 +4734,90 @@ class ClaudeCodeKernel
     return _variantOf(model)?.effortLevels ?? const [];
   }
 
+  static final _recommendedSuffix = RegExp(
+    r'\s*\(recommended\)$',
+    caseSensitive: false,
+  );
+
+  bool _modelOptionsDirty = true;
+  bool? _modelOptionsBuiltinOffered;
+  KernelPluginManager? _modelOptionsManager;
+  String? _modelOptionsPicked;
+  List<_ModelInfo>? _modelOptionsCatalogModels;
+  List<KernelOption> _modelOptionsCache = const [];
+
+  List<KernelOption> _modelOptions() {
+    final builtinOffered = _builtinOffered;
+    final manager = KernelPluginManager.current;
+    final picked = _pickedModel;
+    final catalogModels = _catalog.models;
+    if (!_modelOptionsDirty &&
+        builtinOffered == _modelOptionsBuiltinOffered &&
+        identical(manager, _modelOptionsManager) &&
+        picked == _modelOptionsPicked &&
+        identical(catalogModels, _modelOptionsCatalogModels)) {
+      return _modelOptionsCache;
+    }
+    final providers = _providers.enabled;
+    final fresh = [
+      // Shown unless turned off in Settings → Models; never on BaoCode's
+      // own core, which runs on the upstreams alone.
+      if (builtinOffered)
+        if (_models.isEmpty)
+          // Its models not known (it is not logged in, or no session has
+          // started on it yet): picking this starts one, which lists them.
+          KernelOption(
+            'default',
+            'Default',
+            Icons.bolt_rounded,
+            '',
+            group: _builtinGroup,
+            iconBuilder: _modelIcon(builtinProviderId, 'default'),
+          )
+        else
+          for (final MapEntry(key: id, value: variants) in _models.entries)
+            KernelOption(
+              id,
+              // "Default (recommended)": the recommending goes without
+              // saying.
+              variants.first.label.replaceFirst(_recommendedSuffix, ''),
+              Icons.bolt_rounded,
+              variants.first.description,
+              group: _builtinGroup,
+              iconBuilder: _modelIcon(builtinProviderId, id),
+            ),
+      for (final provider in providers)
+        for (final info in provider.enabledModels)
+          KernelOption(
+            modelRef(provider.id, info.id),
+            provider.labelOf(info),
+            Icons.hub_outlined,
+            [
+              info.id,
+              if (info.contextWindow case final tokens?) formatTokens(tokens),
+            ].join(' · '),
+            group: KernelOptionGroup(
+              provider.id,
+              provider.name,
+              warning: _providers.error(provider.id),
+              iconBuilder: _providerIcon(provider.id),
+            ),
+            iconBuilder: _modelIcon(provider.id, info.id),
+          ),
+      ..._pluginModelOptions(),
+    ];
+    _modelOptionsDirty = false;
+    _modelOptionsBuiltinOffered = builtinOffered;
+    _modelOptionsManager = manager;
+    _modelOptionsPicked = picked;
+    _modelOptionsCatalogModels = catalogModels;
+    if (!listEquals(fresh, _modelOptionsCache)) _modelOptionsCache = fresh;
+    return _modelOptionsCache;
+  }
+
   @override
   late final KernelChoiceSource model = _Choice(
-    options: () {
-      final providers = _providers.enabled;
-      return [
-        // Shown unless turned off in Settings → Models; never on BaoCode's
-        // own core, which runs on the upstreams alone.
-        if (_builtinOffered)
-          if (_models.isEmpty)
-            // Its models not known (it is not logged in, or no session has
-            // started on it yet): picking this starts one, which lists them.
-            KernelOption(
-              'default',
-              'Default',
-              Icons.bolt_rounded,
-              '',
-              group: _builtinGroup,
-              iconBuilder: _modelIcon(builtinProviderId, 'default'),
-            )
-          else
-            for (final MapEntry(key: id, value: variants) in _models.entries)
-              KernelOption(
-                id,
-                // "Default (recommended)": the recommending goes without
-                // saying.
-                variants.first.label.replaceFirst(
-                  RegExp(r'\s*\(recommended\)$', caseSensitive: false),
-                  '',
-                ),
-                Icons.bolt_rounded,
-                variants.first.description,
-                group: _builtinGroup,
-                iconBuilder: _modelIcon(builtinProviderId, id),
-              ),
-        for (final provider in providers)
-          for (final info in provider.enabledModels)
-            KernelOption(
-              modelRef(provider.id, info.id),
-              provider.labelOf(info),
-              Icons.hub_outlined,
-              [
-                info.id,
-                if (info.contextWindow case final tokens?) formatTokens(tokens),
-              ].join(' · '),
-              group: KernelOptionGroup(
-                provider.id,
-                provider.name,
-                warning: _providers.error(provider.id),
-                iconBuilder: _providerIcon(provider.id),
-              ),
-              iconBuilder: _modelIcon(provider.id, info.id),
-            ),
-        ..._pluginModelOptions(),
-      ];
-    },
+    options: _modelOptions,
     selected: () {
       if (_custom != null || _plugin != null) return _model;
       // BaoCode's own core with no upstream: none to run on.
@@ -5079,9 +5108,9 @@ class ClaudeCodeKernel
   /// real `bypassPermissions` mode so their remote MCP server tracks it.
   String get _cliApproval =>
       !(_onPlugin && RemoteLocation.isRemote(_cwd)) &&
-              _approval == 'bypassPermissions'
-          ? 'acceptEdits'
-          : _approval;
+          _approval == 'bypassPermissions'
+      ? 'acceptEdits'
+      : _approval;
 
   /// What is still asked in full access: the user's own ask rules, tools
   /// that require user interaction, and what a host is told to act on
@@ -5135,8 +5164,7 @@ class ClaudeCodeKernel
           mode == _cliApproval ||
           (_onPlugin &&
               (mode == 'default' ||
-                  (_approval == 'bypassPermissions' &&
-                      mode == 'acceptEdits')));
+                  (_approval == 'bypassPermissions' && mode == 'acceptEdits')));
       if (!keepApproval) {
         _approval = mode;
         _applyPlanReview();
@@ -5338,6 +5366,7 @@ class ClaudeCodeKernel
   @override
   void emitInfoChanged() {
     _commandCache = null;
+    _modelOptionsDirty = true;
     super.emitInfoChanged();
   }
 }
@@ -5465,7 +5494,7 @@ class _Choice implements KernelChoiceSource {
   @override
   List<KernelOption> get options {
     final fresh = _options();
-    if (!listEquals(fresh, _cache)) _cache = fresh;
+    if (!identical(fresh, _cache) && !listEquals(fresh, _cache)) _cache = fresh;
     return _cache;
   }
 

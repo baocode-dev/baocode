@@ -106,6 +106,7 @@ class IoKernelPluginManager extends KernelPluginManager {
   late final PluginInstaller _installer;
 
   final List<InstalledPluginRecord> _installed = [];
+  List<InstalledPluginRecord>? _enabledPluginsCache;
   List<CatalogEntry> _catalog = const [];
   String? _catalogIconDir;
   Map<String, PluginCliProbe> _cliProbes = const {};
@@ -160,12 +161,13 @@ class IoKernelPluginManager extends KernelPluginManager {
   List<InstalledPluginRecord> get installed => List.unmodifiable(_installed);
 
   @override
-  List<InstalledPluginRecord> get enabledPlugins => [
-    for (final record in _installed)
-      if (record.enabled &&
-          record.manifest.supportsPlatform(Platform.operatingSystem))
-        record,
-  ];
+  List<InstalledPluginRecord> get enabledPlugins =>
+      _enabledPluginsCache ??= List.unmodifiable([
+        for (final record in _installed)
+          if (record.enabled &&
+              record.manifest.supportsPlatform(Platform.operatingSystem))
+            record,
+      ]);
 
   @override
   List<CatalogEntry> get catalog => _catalog;
@@ -297,7 +299,14 @@ class IoKernelPluginManager extends KernelPluginManager {
     await _loadModelsCache();
     await _loadQuotaCache();
     _catalog = await _assets.loadCatalog();
+    final prevCatalogIconDir = _catalogIconDir;
     _catalogIconDir = await _assets.ensureCatalogIcons();
+    if (prevCatalogIconDir != null) {
+      invalidatePluginIconCache(prevCatalogIconDir);
+    }
+    if (_catalogIconDir case final dir? when dir != prevCatalogIconDir) {
+      invalidatePluginIconCache(dir);
+    }
     _initialized = true;
     _notify();
   }
@@ -634,8 +643,11 @@ class IoKernelPluginManager extends KernelPluginManager {
     final removedCache = _clearModelState(canonicalId, includeCache: true);
     final removedQuota = _quotas.remove(canonicalId) != null;
     _clearScopedState(canonicalId);
+    final removedDir = _installer.installDirFor(existing);
     await _installer.uninstall(existing, deleteData: deleteData);
     _installed.removeWhere((record) => record.id == canonicalId);
+    _enabledPluginsCache = null;
+    invalidatePluginIconCache(removedDir);
     await _saveInstalled();
     if (removedCache) await _saveModelsCacheNow();
     if (removedQuota) await _saveQuotaCacheNow();
@@ -673,6 +685,7 @@ class IoKernelPluginManager extends KernelPluginManager {
       await _stopAndDropProcess(id);
     }
     _installed[index] = current.copyWith(enabled: enabled);
+    _enabledPluginsCache = null;
     await _saveInstalled();
     _notify();
   }
@@ -692,6 +705,8 @@ class IoKernelPluginManager extends KernelPluginManager {
       version: refreshed.version,
       manifest: refreshed,
     );
+    _enabledPluginsCache = null;
+    invalidatePluginIconCache(dir);
     await _saveInstalled();
     _notify();
   }
@@ -1354,10 +1369,13 @@ class IoKernelPluginManager extends KernelPluginManager {
     } else {
       _installed.add(record);
     }
+    _enabledPluginsCache = null;
+    invalidatePluginIconCache(_installer.installDirFor(record));
   }
 
   Future<void> _loadInstalled() async {
     _installed.clear();
+    _enabledPluginsCache = null;
     try {
       if (!await _installedFile.exists()) return;
       final decoded = jsonDecode(await _installedFile.readAsString());

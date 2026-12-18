@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
@@ -1525,4 +1526,88 @@ void main() {
     expect(kernel.contextWindow, 200000);
     kernel.dispose();
   });
+
+  test('model.options reuses cached list across repeated reads until '
+      'plugins, providers, or selection change', () async {
+    final previousPlugins = KernelPluginManager.current;
+    final manager = _CountingPluginManager();
+    KernelPluginManager.current = manager;
+    addTearDown(() => KernelPluginManager.current = previousPlugins);
+
+    final (:kernel, launches: _, clis: _, environments: _) = start(
+      providers,
+      const {},
+    );
+
+    final first = kernel.model.options;
+    final afterFirst = manager.cachedModelsCalls;
+    expect(afterFirst, greaterThan(0));
+
+    for (var i = 0; i < 20; i++) {
+      expect(identical(kernel.model.options, first), isTrue);
+    }
+    expect(manager.cachedModelsCalls, afterFirst);
+
+    // Plugin update invalidates and refreshes options.
+    manager.replaceModels([
+      ...FakeAntigravityPluginManager.defaultModels,
+      KernelOption(
+        'extra-model',
+        'Extra Model',
+        MockKernels.claudeCode.icon,
+        '',
+      ),
+    ]);
+    final updated = kernel.model.options;
+    expect(manager.cachedModelsCalls, greaterThan(afterFirst));
+    expect(
+      updated.map((o) => o.id),
+      contains('@plugin:antigravity/extra-model'),
+    );
+
+    // ChatSession.models reuses the same KernelChoice while unchanged, and
+    // refreshes when selection changes.
+    final session = ChatSession(
+      kernel: KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: MockKernels.claudeCode.icon,
+        description: '',
+        create: (_) => kernel,
+      ),
+      kernelContext: const KernelContext(cwd: '/p'),
+      historyCount: 0,
+    );
+    addTearDown(session.dispose);
+    final choiceA = session.models;
+    final choiceB = session.models;
+    expect(identical(choiceA, choiceB), isTrue);
+    choiceA!.onSelected(
+      updated.firstWhere((o) => o.id == '@plugin:antigravity/extra-model'),
+    );
+    expect(
+      session.selected(KernelChoiceKind.model),
+      '@plugin:antigravity/extra-model',
+    );
+    expect(identical(session.models, choiceA), isFalse);
+  });
+}
+
+class _CountingPluginManager extends FakeAntigravityPluginManager {
+  _CountingPluginManager()
+    : _currentModels = List.of(FakeAntigravityPluginManager.defaultModels);
+
+  List<KernelOption> _currentModels;
+  int cachedModelsCalls = 0;
+
+  void replaceModels(List<KernelOption> next) {
+    _currentModels = next;
+    notifyListeners();
+  }
+
+  @override
+  List<KernelOption> cachedModelsOf(String pluginId, {String? host}) {
+    cachedModelsCalls++;
+    return pluginId == 'antigravity' ? _currentModels : const [];
+  }
 }

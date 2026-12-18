@@ -47,3 +47,8 @@ Widget Function(double size, Color color)? buildPluginIcon(
     ),
   FilePluginIcon() => null,
 };
+
+/// Drops cached file-backed icon resolution for [packageDir], or all cached
+/// plugin icons when [packageDir] is null.
+void invalidatePluginIconCache([String? packageDir]) =>
+    platform.invalidatePluginIconCache(packageDir);

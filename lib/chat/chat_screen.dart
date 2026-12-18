@@ -12,6 +12,7 @@ import '../base/mouse_navigation.dart';
 import '../ide/ide_menu.dart';
 import '../ide/ide_notifications.dart';
 import '../platform/native_path.dart';
+import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../kernel/claude_code/claude_code_translator.dart'
     show ClaudeTranslator;
 import '../kernel/kernel_types.dart';
@@ -1680,7 +1681,7 @@ class _ChatScreenState extends State<ChatScreen>
               Builder(
                 builder: (context) {
                   final location = _session.kernelContext.cwd;
-                  final model = _session.models?.selected.id;
+                  final model = _session.selected(KernelChoiceKind.model);
                   final pluginSetupController =
                       RemotePluginSetupCard.resolveController(
                         location: location,
@@ -1755,7 +1756,9 @@ class _ChatScreenState extends State<ChatScreen>
                 BaoBashHint(bash: bash),
               // Reset credits of the model's ChatGPT accounts about to
               // expire: a plan to use them.
-              ResetCreditsHint(model: _session.models?.selected.id),
+              ResetCreditsHint(
+                model: _session.selected(KernelChoiceKind.model),
+              ),
               _PanelSlot(
                 child: switch (_session.pendingInteraction) {
                   final request? => InteractionPanel(

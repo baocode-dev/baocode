@@ -866,6 +866,31 @@ void main() {
         forceMonochrome: true,
       )!;
       expect((overridden(16, Colors.black) as SvgPicture).colorFilter, isNull);
+
+      // Repeated lookups hit the resolved-icon cache; invalidating picks up
+      // on-disk updates (e.g. plugin reload or hot update).
+      final cachedA = buildPluginIcon(
+        const FilePluginIcon('./icon.svg', isSvg: true),
+        packageDir: devPlug.path,
+      );
+      final cachedB = buildPluginIcon(
+        const FilePluginIcon('./icon.svg', isSvg: true),
+        packageDir: devPlug.path,
+      );
+      expect(identical(cachedA, cachedB), isTrue);
+      expect((cachedA!(16, Colors.white) as SvgPicture).colorFilter, isNull);
+
+      File(p.join(devPlug.path, 'icon.svg')).writeAsStringSync(monoSvg);
+      invalidatePluginIconCache(devPlug.path);
+      final refreshed = buildPluginIcon(
+        const FilePluginIcon('./icon.svg', isSvg: true),
+        packageDir: devPlug.path,
+      );
+      expect(identical(cachedA, refreshed), isFalse);
+      expect(
+        (refreshed!(16, Colors.white) as SvgPicture).colorFilter,
+        const ColorFilter.mode(Colors.white, BlendMode.srcIn),
+      );
     });
 
     test(
