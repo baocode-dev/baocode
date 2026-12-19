@@ -39,19 +39,21 @@ class _IdeSpinningState extends State<IdeSpinning> {
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: _clock,
-    builder: (context, child) => Transform.rotate(
-      angle: _still
-          ? 0
-          : _clock.time.inMicroseconds %
-                IdeSpinning.turn.inMicroseconds /
-                IdeSpinning.turn.inMicroseconds *
-                2 *
-                math.pi,
-      child: child,
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: ListenableBuilder(
+      listenable: _clock,
+      builder: (context, child) => Transform.rotate(
+        angle: _still
+            ? 0
+            : _clock.time.inMicroseconds %
+                  IdeSpinning.turn.inMicroseconds /
+                  IdeSpinning.turn.inMicroseconds *
+                  2 *
+                  math.pi,
+        child: child,
+      ),
+      child: widget.child,
     ),
-    child: widget.child,
   );
 }
 

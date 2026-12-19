@@ -358,11 +358,21 @@ enum PixelLoaderStyle {
   ];
 
   static const _levels = {'#': 1.0, '+': 0.55, '-': 0.25, '.': 0.0};
+  static final _alphaCache = <PixelLoaderStyle, List<List<double>>>{};
 
   /// [frame]'s pixels, row by row, as how lit they are.
-  List<double> alphas(int frame) => [
-    for (final ch in frames[frame].replaceAll('/', '').split('')) _levels[ch]!,
-  ];
+  List<double> alphas(int frame) {
+    final table = _alphaCache.putIfAbsent(
+      this,
+      () => List<List<double>>.unmodifiable([
+        for (final f in frames)
+          List<double>.unmodifiable([
+            for (final ch in f.replaceAll('/', '').split('')) _levels[ch]!,
+          ]),
+      ]),
+    );
+    return table[frame];
+  }
 }
 
 class _PixelAnimation extends StatefulWidget {
@@ -414,14 +424,16 @@ class _PixelAnimationState extends State<_PixelAnimation> {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox.square(
-      dimension: widget.size,
-      child: CustomPaint(
-        painter: _PixelPainter(
-          _clock,
-          widget.style,
-          widget.color,
-          still: _still,
+    return RepaintBoundary(
+      child: SizedBox.square(
+        dimension: widget.size,
+        child: CustomPaint(
+          painter: _PixelPainter(
+            _clock,
+            widget.style,
+            widget.color,
+            still: _still,
+          ),
         ),
       ),
     );
@@ -436,6 +448,8 @@ class _PixelPainter extends CustomPainter {
   final PixelLoaderStyle style;
   final Color color;
   final bool still;
+
+  static final _paint = Paint();
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -452,13 +466,15 @@ class _PixelPainter extends CustomPainter {
         Offset((size.width - side) / 2, (size.height - side) / 2) +
         Offset(inset, inset);
     final alphas = style.alphas(frame);
+    final baseA = color.a;
     for (var i = 0; i < 9; i++) {
       final alpha = alphas[i];
       if (alpha == 0) continue;
+      _paint.color = color.withValues(alpha: baseA * alpha);
       canvas.drawRect(
         origin + Offset(i % 3 * (cell + gap), i ~/ 3 * (cell + gap)) &
             Size.square(cell),
-        Paint()..color = color.withValues(alpha: color.a * alpha),
+        _paint,
       );
     }
   }

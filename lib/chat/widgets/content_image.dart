@@ -428,33 +428,35 @@ class _ImageShimmerState extends State<ImageShimmer> {
       Colors.white.withValues(alpha: dark ? .07 : .6),
       base,
     );
-    return ColoredBox(
-      color: base,
-      child: AnimatedBuilder(
-        animation: _clock,
-        builder: (context, _) {
-          if (!_clock.isRunning) return const SizedBox.expand();
-          final period = ImageShimmer.period.inMicroseconds;
-          final swept = _clock.time.inMicroseconds % period / period;
-          return SizedBox.expand(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: const Alignment(-1, -.3),
-                  end: const Alignment(1, .3),
-                  colors: [
-                    base.withValues(alpha: 0),
-                    light,
-                    base.withValues(alpha: 0),
-                  ],
-                  stops: const [.3, .5, .7],
-                  // From wholly before it to wholly past it.
-                  transform: _Sliding(swept * 2 - 1),
+    return RepaintBoundary(
+      child: ColoredBox(
+        color: base,
+        child: AnimatedBuilder(
+          animation: _clock,
+          builder: (context, _) {
+            if (!_clock.isRunning) return const SizedBox.expand();
+            final period = ImageShimmer.period.inMicroseconds;
+            final swept = _clock.time.inMicroseconds % period / period;
+            return SizedBox.expand(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: const Alignment(-1, -.3),
+                    end: const Alignment(1, .3),
+                    colors: [
+                      base.withValues(alpha: 0),
+                      light,
+                      base.withValues(alpha: 0),
+                    ],
+                    stops: const [.3, .5, .7],
+                    // From wholly before it to wholly past it.
+                    transform: _Sliding(swept * 2 - 1),
+                  ),
                 ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }

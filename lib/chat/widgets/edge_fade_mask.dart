@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
@@ -190,6 +191,15 @@ class RenderEdgeFadeMask extends RenderProxyBox {
     if (attached) _repaint?.addListener(markNeedsPaint);
   }
 
+  ui.Shader? _cachedShader;
+  Object? _shaderKey;
+
+  void _releaseShader() {
+    retireShader(_cachedShader);
+    _cachedShader = null;
+    _shaderKey = null;
+  }
+
   @override
   void attach(PipelineOwner owner) {
     super.attach(owner);
@@ -199,7 +209,16 @@ class RenderEdgeFadeMask extends RenderProxyBox {
   @override
   void detach() {
     _repaint?.removeListener(markNeedsPaint);
+    layer = null;
+    _releaseShader();
     super.detach();
+  }
+
+  @override
+  void dispose() {
+    layer = null;
+    _releaseShader();
+    super.dispose();
   }
 
   // Covered or not is only known at paint: with a cover, masked throughout;
@@ -213,13 +232,32 @@ class RenderEdgeFadeMask extends RenderProxyBox {
   /// Over the child's [size] plus [_overshoot] before and after along [_axis];
   /// hidden down to [cover] when there is one, the fade at the top eased
   /// [amount] of the way in.
-  Shader _shader(
+  ///
+  /// Always produces <= 8 gradient stops (relying on `TileMode.clamp` beyond
+  /// the first/last stop) so Skia stays on its GPU-analytic uniform shader
+  /// path with zero per-frame CPU 1D LUT texture uploads.
+  ui.Shader _shader(
     Size size,
     double? cover,
     double amount, {
     required bool top,
     required bool bottom,
   }) {
+    final hasCover = cover != null && cover > 0;
+    final key = (
+      size,
+      _axis,
+      hasCover ? cover : null,
+      amount,
+      top,
+      bottom,
+      _fadeLength,
+      _topFadeLength,
+      _fadeOffset,
+      _coverFade,
+    );
+    if (_cachedShader != null && _shaderKey == key) return _cachedShader!;
+
     final vertical = _axis == Axis.vertical;
     final extent = vertical ? size.height : size.width;
     final height = extent + 2 * _overshoot;
@@ -237,41 +275,73 @@ class RenderEdgeFadeMask extends RenderProxyBox {
     void stop(double y, double opacity) {
       colors.add(Color.fromRGBO(255, 255, 255, opacity));
       // In order, should a cover reach into the bottom fade.
-      stops.add(math.max(y / height, stops.lastOrNull ?? 0));
+      stops.add(
+        math.max((y / height).clamp(0.0, 1.0), stops.lastOrNull ?? 0.0),
+      );
     }
 
     double atTop(double opacity) => 1 - amount * (1 - opacity);
-    if (cover != null && cover > 0) {
-      stop(0, 0);
-      stop(_overshoot + cover, 0);
-      for (final (t, opacity) in easedFade()) {
-        stop(_overshoot + cover + t * _coverFade, atTop(opacity));
+    final hasTop = hasCover || top;
+    final coverStep = hasCover && amount < 1.0;
+
+    if (hasTop && bottom) {
+      // Two-sided mask: keep total stops strictly <= 8 (4 top + 4 bottom).
+      if (coverStep) {
+        final y0 = _overshoot + cover;
+        stop(y0, 0);
+        stop(y0, atTop(0));
+        stop(y0 + 0.5 * _coverFade, atTop(0.5));
+        stop(y0 + _coverFade, 1);
+      } else if (hasCover) {
+        final y0 = _overshoot + cover;
+        for (final (t, opacity) in easedFade4) {
+          stop(y0 + t * _coverFade, atTop(opacity));
+        }
+      } else {
+        for (final (t, opacity) in easedFade4) {
+          stop(hidden + t * topLength, atTop(opacity));
+        }
       }
-    } else if (top) {
-      stop(0, atTop(0));
-      for (final (t, opacity) in easedFade()) {
-        stop(hidden + t * topLength, atTop(opacity));
-      }
-    } else {
-      stop(0, 1);
-    }
-    if (bottom) {
-      for (final (t, opacity) in easedFade().toList().reversed) {
+      for (var i = easedFade4.length - 1; i >= 0; i--) {
+        final (t, opacity) = easedFade4[i];
         stop(height - hidden - t * length, opacity);
       }
-      stop(height, 0);
+    } else if (hasTop) {
+      // Top-only mask: <= 7 stops (TileMode.clamp holds 0 above and 1 below).
+      final y0 = hasCover ? _overshoot + cover : hidden;
+      final span = hasCover ? _coverFade : topLength;
+      if (coverStep) {
+        stop(y0, 0);
+        for (final (t, opacity) in easedFade(samples: 5)) {
+          stop(y0 + t * span, atTop(opacity));
+        }
+      } else {
+        for (final (t, opacity) in easedFade(samples: 6)) {
+          stop(y0 + t * span, atTop(opacity));
+        }
+      }
     } else {
-      stop(height, 1);
+      // Bottom-only mask: 7 stops (TileMode.clamp holds 1 above and 0 below).
+      final pts = easedFade(samples: 6).toList(growable: false);
+      for (var i = pts.length - 1; i >= 0; i--) {
+        final (t, opacity) = pts[i];
+        stop(height - hidden - t * length, opacity);
+      }
     }
-    return LinearGradient(
-      begin: vertical ? Alignment.topCenter : Alignment.centerLeft,
-      end: vertical ? Alignment.bottomCenter : Alignment.centerRight,
-      colors: colors,
-      stops: stops,
-    ).createShader(
-      Offset.zero &
-          (vertical ? Size(size.width, height) : Size(height, size.height)),
-    );
+
+    assert(stops.length <= 8);
+    _releaseShader();
+    _shaderKey = key;
+    return _cachedShader =
+        LinearGradient(
+          begin: vertical ? Alignment.topCenter : Alignment.centerLeft,
+          end: vertical ? Alignment.bottomCenter : Alignment.centerRight,
+          colors: colors,
+          stops: stops,
+        ).createShader(
+          Offset.zero &
+              (vertical ? Size(size.width, height) : Size(height, size.height)),
+        );
   }
 
   @override
@@ -283,6 +353,7 @@ class RenderEdgeFadeMask extends RenderProxyBox {
     if (!_masked ||
         ((cover == null || cover <= 0) && (!top || amount == 0) && !bottom)) {
       layer = null;
+      _releaseShader();
       super.paint(context, offset);
       return;
     }

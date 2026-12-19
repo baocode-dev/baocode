@@ -1,0 +1,301 @@
+part of '../theme_optical_widgets.dart';
+
+const _kCurve = Cubic(0.25, 0.46, 0.45, 0.94);
+
+Color _a(Color c, double a) => c.withValues(alpha: a);
+Color _mix(Color a, Color b, double t) => Color.lerp(a, b, t)!;
+BoxShadow _bs(Color c, double b, [double sp = 0, double dy = 0]) =>
+    BoxShadow(color: c, blurRadius: b, spreadRadius: sp, offset: Offset(0, dy));
+LinearGradient _vg(Color t, Color b) => LinearGradient(
+  begin: Alignment.topCenter,
+  end: Alignment.bottomCenter,
+  colors: [t, b],
+);
+LinearGradient _hg(Color l, Color r) => LinearGradient(colors: [l, r]);
+ui.Shader _vSh(double h, List<Color> c, [List<double>? st]) =>
+    ui.Gradient.linear(Offset.zero, Offset(0, h), c, st);
+ui.Shader _rSh(
+  Offset c,
+  double r,
+  List<Color> cols,
+  List<double> stops, [
+  Float64List? m,
+]) => ui.Gradient.radial(c, r, cols, stops, TileMode.clamp, m);
+
+void _disposeShader(ui.Shader? sh) {
+  if (sh == null) return;
+  try {
+    sh.dispose();
+  } catch (_) {}
+}
+
+void _withShader(Paint p, ui.Shader sh, void Function() draw) {
+  p.shader = sh;
+  try {
+    draw();
+  } finally {
+    p.shader = null;
+    _disposeShader(sh);
+  }
+}
+
+final _ellipticMat = Float64List(16)
+  ..[0] = 1.0
+  ..[10] = 1.0
+  ..[15] = 1.0;
+
+/// Creates an axis-aligned elliptical radial gradient shader using a shader
+/// localMatrix instead of `Canvas.scale`, keeping rounded-rect clips on the
+/// hardware analytic path.
+ui.Shader createEllipticRadialShader(
+  Offset center,
+  double rx,
+  double ry,
+  List<Color> colors,
+  List<double> stops,
+) {
+  if ((rx - ry).abs() <= 1e-4) return _rSh(center, rx, colors, stops);
+  _ellipticMat
+    ..[5] = ry / rx
+    ..[12] = center.dx
+    ..[13] = center.dy;
+  return _rSh(Offset.zero, rx, colors, stops, _ellipticMat);
+}
+
+double _step(double cur, double tgt, double d) =>
+    tgt > cur ? math.min(tgt, cur + d) : math.max(tgt, cur - d);
+double _ease(double raw, double tgt) =>
+    (tgt > 0.5 ? Curves.easeOutCubic : Curves.easeInCubic).transform(raw);
+
+// ---------------------------------------------------------------------------
+// Shared on-demand animation, frame-coalescing & app lifecycle hub
+// ---------------------------------------------------------------------------
+
+abstract interface class _AnimClient {
+  bool tick(Duration ts);
+}
+
+abstract interface class _HoverClient {
+  void onWindowBackgrounded({required bool immediate});
+}
+
+final class _MotionHub with WidgetsBindingObserver {
+  static final _instance = _MotionHub();
+  static final _active = <_AnimClient>{};
+  static final _hovering = <_HoverClient>{};
+  static var _scheduled = false;
+  static var _observing = false;
+
+  static void add(_AnimClient c) {
+    _active.add(c);
+    if (!_scheduled) {
+      _scheduled = true;
+      SchedulerBinding.instance.scheduleFrameCallback(_frame);
+    }
+  }
+
+  static void remove(_AnimClient c) => _active.remove(c);
+
+  static void trackHover(_HoverClient c) {
+    _hovering.add(c);
+    syncObserver();
+  }
+
+  static void untrackHover(_HoverClient c) {
+    if (_hovering.remove(c)) syncObserver();
+  }
+
+  static void syncObserver() {
+    final need =
+        _hovering.isNotEmpty ||
+        _ShadowAtlas.hasCachedTextures ||
+        _GlowAtlas.hasCachedTextures;
+    if (need == _observing) return;
+    try {
+      final wb = WidgetsBinding.instance;
+      need ? wb.addObserver(_instance) : wb.removeObserver(_instance);
+      _observing = need;
+    } catch (_) {}
+  }
+
+  static void _frame(Duration ts) {
+    _scheduled = false;
+    for (final c in _active.toList(growable: false)) {
+      if (_active.contains(c) && !c.tick(ts)) _active.remove(c);
+    }
+    if (_active.isNotEmpty && !_scheduled) {
+      _scheduled = true;
+      SchedulerBinding.instance.scheduleFrameCallback(_frame);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) return;
+    final hidden = state != AppLifecycleState.inactive;
+    for (final c in _hovering.toList(growable: false)) {
+      c.onWindowBackgrounded(immediate: hidden);
+    }
+    if (hidden) {
+      _ShadowAtlas.trimTransient();
+      _GlowAtlas.clear();
+    }
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    _ShadowAtlas.clear();
+    _GlowAtlas.clear();
+    _Cache.clear();
+    _RunningBorderPainter.clearStaticCaches();
+  }
+}
+
+final class _Cache {
+  static final _blur = <double, ui.ImageFilter>{};
+  static final _frostedDecs = <(int, int), BoxDecoration>{};
+
+  static ui.ImageFilter blur(double s) => _blur.putIfAbsent(
+    s,
+    () => ui.ImageFilter.blur(sigmaX: s, sigmaY: s, tileMode: TileMode.clamp),
+  );
+
+  static BoxDecoration frostedDecoration(Color top, Color bot) {
+    final key = (top.toARGB32(), bot.toARGB32());
+    return _frostedDecs[key] ??= (() {
+      if (_frostedDecs.length >= 32) _frostedDecs.clear();
+      return BoxDecoration(gradient: _vg(top, bot));
+    })();
+  }
+
+  static void clear() => _frostedDecs.clear();
+}
+
+bool _sameShadows(List<BoxShadow>? a, List<BoxShadow>? b) {
+  if (identical(a, b)) return true;
+  if (a == null || b == null || a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+Widget _fallback(
+  Widget child, {
+  Key? key,
+  double? w,
+  double? h,
+  BoxConstraints? cs,
+  EdgeInsetsGeometry? pad,
+  EdgeInsetsGeometry? mar,
+  AlignmentGeometry? align,
+  Decoration? dec,
+  Color? col,
+  Clip clip = Clip.none,
+  bool mat = false,
+}) {
+  final bare =
+      (key ?? dec ?? col ?? w ?? h ?? cs ?? pad ?? mar ?? align) == null &&
+      clip == Clip.none;
+  final box = bare
+      ? child
+      : Container(
+          key: key,
+          width: w,
+          height: h,
+          constraints: cs,
+          padding: pad,
+          margin: mar,
+          alignment: align,
+          color: dec == null ? col : null,
+          decoration: dec,
+          clipBehavior: clip,
+          child: child,
+        );
+  return mat ? Material(type: MaterialType.transparency, child: box) : box;
+}
+
+RRect _rrectFor(Rect r, BorderRadius br, BoxShape sh, double stroke) {
+  if (sh != BoxShape.circle) return br.toRRect(r).deflate(stroke * 0.5);
+  final d = math.min(r.width, r.height), s = math.max(0.0, d - stroke);
+  return RRect.fromRectAndRadius(
+    Rect.fromCenter(center: r.center, width: s, height: s),
+    Radius.circular(d * 0.5),
+  );
+}
+
+double _defaultDpr() =>
+    ui.PlatformDispatcher.instance.implicitView?.devicePixelRatio ?? 2.0;
+
+double _contextDpr(BuildContext context) =>
+    MediaQuery.maybeDevicePixelRatioOf(context) ?? _defaultDpr();
+
+// ---------------------------------------------------------------------------
+// Dynamic repaint boundary
+// ---------------------------------------------------------------------------
+
+class _OpticalBoundary extends SingleChildRenderObjectWidget {
+  const _OpticalBoundary({
+    required this.enabled,
+    this.paintOutset = EdgeInsets.zero,
+    required super.child,
+  }) : _auto = false;
+
+  const _OpticalBoundary.auto({required super.child})
+    : enabled = false,
+      paintOutset = EdgeInsets.zero,
+      _auto = true;
+
+  final bool enabled, _auto;
+  final EdgeInsets paintOutset;
+
+  @override
+  _RenderOpticalBoundary createRenderObject(BuildContext context) =>
+      _RenderOpticalBoundary(enabled, paintOutset);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderOpticalBoundary renderObject,
+  ) {
+    if (_auto) return;
+    renderObject
+      ..enabled = enabled
+      ..paintOutset = paintOutset;
+  }
+}
+
+class _RenderOpticalBoundary extends RenderProxyBox {
+  _RenderOpticalBoundary(this._enabled, [this._paintOutset = EdgeInsets.zero]);
+  bool _enabled;
+  EdgeInsets _paintOutset;
+
+  set enabled(bool value) {
+    if (_enabled == value) return;
+    _enabled = value;
+    markNeedsCompositingBitsUpdate();
+    markNeedsPaint();
+    parent?.markNeedsPaint();
+  }
+
+  set paintOutset(EdgeInsets value) {
+    if (_paintOutset == value) return;
+    _paintOutset = value;
+    if (_enabled) markNeedsPaint();
+  }
+
+  @override
+  bool get isRepaintBoundary => _enabled;
+
+  @override
+  Rect get paintBounds {
+    final base = super.paintBounds;
+    if (_paintOutset == EdgeInsets.zero || base.isEmpty) return base;
+    return Rect.fromLTRB(
+      base.left - _paintOutset.left,
+      base.top - _paintOutset.top,
+      base.right + _paintOutset.right,
+      base.bottom + _paintOutset.bottom,
+    );
+  }
+}

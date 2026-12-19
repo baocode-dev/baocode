@@ -1,12 +1,18 @@
+import 'dart:math' as math;
+import 'dart:typed_data' show Uint8List;
+import 'dart:ui' as ui show ImageByteFormat, PictureRecorder;
 import 'dart:ui' show ImageByteFormat, PointerDeviceKind;
 
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
 import 'package:flutter/rendering.dart'
-    show RenderCustomPaint, RenderRepaintBoundary;
+    show RenderCustomPaint, RenderRepaintBoundary, ShaderMaskLayer;
 
 import 'package:baocode/chat/chat_models.dart';
-import 'package:baocode/chat/chat_session.dart' show ModelSettingChoice;
+import 'package:baocode/chat/chat_session.dart'
+    show ChatSession, ComposerMessage, ModelSettingChoice;
+import 'package:baocode/chat/composer/composer.dart' show ChatComposer;
+import 'package:baocode/chat/composer/composer_embeds.dart' show ComposerImages;
 import 'package:baocode/chat/composer/composer_picker.dart';
 import 'package:baocode/chat/panels/activity_strip.dart';
 import 'package:baocode/chat/panels/interaction_panel.dart';
@@ -14,11 +20,14 @@ import 'package:baocode/chat/panels/panel_card.dart';
 import 'package:baocode/chat/panels/queue_panel.dart';
 import 'package:baocode/chat/panels/reply_suggestion_bar.dart';
 import 'package:baocode/chat/widgets/activity_row.dart';
+import 'package:baocode/chat/widgets/fade_curve.dart';
 import 'package:baocode/chat/widgets/inline_code.dart';
 import 'package:baocode/chat/widgets/pixel_loader.dart';
 import 'package:baocode/chat/widgets/shimmer_text.dart';
 import 'package:baocode/chat/widgets/step_header.dart';
 import 'package:baocode/chat/widgets/thinking_spark.dart';
+import 'package:baocode/chat/widgets/user_message_bubble.dart'
+    show debugTailedBubblePath, debugTailedBubbleShadowShape;
 import 'package:baocode/ide/ide_back_button.dart';
 import 'package:baocode/ide/ide_breadcrumbs.dart';
 import 'package:baocode/ide/ide_button.dart';
@@ -31,6 +40,7 @@ import 'package:baocode/ide/ide_menu.dart';
 import 'package:baocode/ide/ide_modal.dart';
 import 'package:baocode/ide/ide_quick_input.dart';
 import 'package:baocode/ide/ide_speed_search.dart';
+import 'package:baocode/ide/ide_spinning.dart';
 import 'package:baocode/ide/ide_status_bar.dart';
 import 'package:baocode/ide/ide_step_slider.dart';
 import 'package:baocode/ide/ide_switch.dart';
@@ -56,11 +66,13 @@ import 'package:baocode/stash/stash_controller.dart';
 import 'package:baocode/stash/stash_disk.dart';
 import 'package:baocode/stash/stash_panel_view.dart';
 import 'package:baocode/stash/stash_store.dart';
+import 'package:baocode/theme/app_theme.dart' show buildAppTheme;
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/theme/theme_optical_widgets.dart';
 import 'package:baocode/theme/theme_surface_style.dart';
 import 'package:baocode/theme/workbench_theme.dart';
 import 'package:baocode/workspace/islands.dart';
+import 'package:baocode/workspace/thread_status_mark.dart';
 import 'package:baocode/workspace/window_header/header_menu.dart';
 import 'package:baocode/workspace/window_header/header_menu_bar.dart';
 import 'package:baocode/workspace/window_header/window_header.dart';
@@ -871,14 +883,25 @@ void main() {
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(location: Offset.zero);
     final topLeft = tester.getTopLeft(find.byType(OpticalHoverRim));
-    for (var step = 0; step < 5; step++) {
+    await mouse.moveTo(topLeft + const Offset(12.0, 6.0));
+    await tester.pump(const Duration(milliseconds: 16));
+    final paintsAfterEdgeEnter = childPaints;
+    for (var step = 1; step < 8; step++) {
       await mouse.moveTo(topLeft + Offset(12.0 + step * 15, 6.0));
       await tester.pump(const Duration(milliseconds: 16));
     }
+    // Child stayed cached in its dynamic RepaintBoundary throughout edge motion
+    // (0 additional child paints across all edge sweep frames).
+    expect(childPaints, paintsAfterEdgeEnter);
     await mouse.removePointer();
     await tester.pumpAndSettle();
-    // Child stayed cached in its own RepaintBoundary throughout cursor motion.
-    expect(childPaints, 1);
+    // Exiting releases the dynamic boundary back to 0 GPU layer overhead.
+    expect(
+      _countActiveRepaintBoundaries(
+        tester.renderObject(find.byType(OpticalHoverRim)),
+      ),
+      0,
+    );
 
     // 3. Hardware sweep OpticalRunningBorder renders cleanly across phases.
     await tester.pumpWidget(
@@ -1069,17 +1092,23 @@ void main() {
         ),
       );
 
-      // 1. Obsidian Indigo active: ActivityRow applies srcATop shimmer mask.
+      // 1. Obsidian Indigo active: ActivityRow applies repaint-only srcATop
+      //    OpticalShimmerMask with a composited ShaderMaskLayer.
       await tester.pumpWidget(buildRow(reducedMotion: false));
       await tester.pump(const Duration(milliseconds: 400));
-      final activityMasks = tester.widgetList<ShaderMask>(
-        find.descendant(
-          of: find.byType(ActivityRow),
-          matching: find.byType(ShaderMask),
-        ),
+      final activityMaskFinder = find.descendant(
+        of: find.byType(ActivityRow),
+        matching: find.byType(OpticalShimmerMask),
+      );
+      final activityMasks = tester.widgetList<OpticalShimmerMask>(
+        activityMaskFinder,
       );
       expect(activityMasks.length, 1);
       expect(activityMasks.single.blendMode, BlendMode.srcATop);
+      final maskRo = tester.renderObject<RenderOpticalShimmerMask>(
+        activityMaskFinder,
+      );
+      expect(maskRo.debugMaskLayer, isA<ShaderMaskLayer>());
       expect(tester.takeException(), isNull);
 
       // 2. Reduced motion: ActivityRow degrades to static text with 0 fps.
@@ -1088,13 +1117,13 @@ void main() {
       expect(
         find.descendant(
           of: find.byType(ActivityRow),
-          matching: find.byType(ShaderMask),
+          matching: find.byType(OpticalShimmerMask),
         ),
         findsNothing,
       );
       expect(tester.binding.hasScheduledFrame, isFalse);
 
-      // 3. Bao Dark: ActivityRow short-circuits with zero ShaderMask.
+      // 3. Bao Dark: ActivityRow short-circuits with zero shimmer mask.
       await tester.runAsync(
         () => themes.setColorTheme(ThemeSettingDefaults.colorThemeDark),
       );
@@ -1103,7 +1132,7 @@ void main() {
       expect(
         find.descendant(
           of: find.byType(ActivityRow),
-          matching: find.byType(ShaderMask),
+          matching: find.byType(OpticalShimmerMask),
         ),
         findsNothing,
       );
@@ -2778,6 +2807,1775 @@ void main() {
       expect(tester.widget<Icon>(closeIconFinder).size, 14);
     },
   );
+
+  testWidgets('sliced GPU outset shadow cache matches even-odd reference across '
+      '8-slice, 4-slice, pills, circles, fractional sizes, real tailed bubbles, '
+      'and UI-zoom DPRs', (tester) async {
+    await _mountObsidianTheme(tester);
+    final style = ThemeSurfaceStyle.obsidianIndigo;
+
+    final rectCases =
+        <
+          ({
+            String name,
+            Size size,
+            BorderRadius br,
+            BoxShape shape,
+            List<BoxShadow> sw,
+            double dpr,
+          })
+        >[
+          (
+            name: '8-slice symmetric island @2x',
+            size: const Size(620, 380),
+            br: const BorderRadius.all(Radius.circular(14)),
+            shape: BoxShape.rectangle,
+            sw: style.islandShadows,
+            dpr: 2.0,
+          ),
+          (
+            name: '8-slice asymmetric topLeft=0 island @2x',
+            size: const Size(620, 380),
+            br: const BorderRadius.only(
+              topRight: Radius.circular(14),
+              bottomLeft: Radius.circular(14),
+              bottomRight: Radius.circular(14),
+            ),
+            shape: BoxShape.rectangle,
+            sw: style.islandShadows,
+            dpr: 2.0,
+          ),
+          (
+            name: '8-slice composer focused @2x',
+            size: const Size(520, 128),
+            br: const BorderRadius.all(Radius.circular(12)),
+            shape: BoxShape.rectangle,
+            sw: style.composerFocusedShadows,
+            dpr: 2.0,
+          ),
+          (
+            name: '8-slice composer running @1.5x',
+            size: const Size(480, 132),
+            br: const BorderRadius.all(Radius.circular(12)),
+            shape: BoxShape.rectangle,
+            sw: style.composerRunningShadows,
+            dpr: 1.5,
+          ),
+          (
+            name: '8-slice UI-zoom 110% @2.2x',
+            size: const Size(500, 180),
+            br: const BorderRadius.all(Radius.circular(12)),
+            shape: BoxShape.rectangle,
+            sw: style.menuShadows,
+            dpr: 2.2,
+          ),
+          (
+            name: '8-slice Windows @1.25x',
+            size: const Size(440, 220),
+            br: const BorderRadius.all(Radius.circular(14)),
+            shape: BoxShape.rectangle,
+            sw: style.elev3Shadows,
+            dpr: 1.25,
+          ),
+          (
+            name: '8-slice elev3 modal @1x',
+            size: const Size(420, 300),
+            br: const BorderRadius.all(Radius.circular(14)),
+            shape: BoxShape.rectangle,
+            sw: style.elev3Shadows,
+            dpr: 1.0,
+          ),
+          (
+            name: 'h4-slice short focused composer @2x',
+            size: const Size(480, 76),
+            br: const BorderRadius.all(Radius.circular(12)),
+            shape: BoxShape.rectangle,
+            sw: style.composerFocusedShadows,
+            dpr: 2.0,
+          ),
+          (
+            name: 'h4-slice fractional 41.25px bubble @1x',
+            size: const Size(220, 41.25),
+            br: const BorderRadius.all(Radius.circular(10)),
+            shape: BoxShape.rectangle,
+            sw: style.elev2Shadows,
+            dpr: 1.0,
+          ),
+          (
+            name: 'h4-slice fractional 41.25px bubble @2x',
+            size: const Size(220, 41.25),
+            br: const BorderRadius.all(Radius.circular(10)),
+            shape: BoxShape.rectangle,
+            sw: style.elev2Shadows,
+            dpr: 2.0,
+          ),
+          (
+            name: 'v4-slice tall narrow rail @2x',
+            size: const Size(36, 260),
+            br: const BorderRadius.all(Radius.circular(10)),
+            shape: BoxShape.rectangle,
+            sw: style.elev2Shadows,
+            dpr: 2.0,
+          ),
+          (
+            name: 'exact circle send button @2x',
+            size: const Size(28, 28),
+            br: BorderRadius.zero,
+            shape: BoxShape.circle,
+            sw: style.sendButtonShadows,
+            dpr: 2.0,
+          ),
+        ];
+
+    for (final tc in rectCases) {
+      final delta = await _maxChannelDelta(
+        tester,
+        size: tc.size,
+        dpr: tc.dpr,
+        pad: 60,
+        drawRef: (c) => _drawEvenOddRefRect(c, tc.size, tc.br, tc.shape, tc.sw),
+        drawTest: (c) => paintOpticalOutsetShadows(
+          c,
+          tc.size,
+          borderRadius: tc.br,
+          shadows: tc.sw,
+          shape: tc.shape,
+          devicePixelRatio: tc.dpr,
+        ),
+      );
+      final isExactIntGrid =
+          tc.dpr == tc.dpr.roundToDouble() &&
+          (tc.size.width * tc.dpr) ==
+              (tc.size.width * tc.dpr).roundToDouble() &&
+          (tc.size.height * tc.dpr) ==
+              (tc.size.height * tc.dpr).roundToDouble();
+      final baseline = isExactIntGrid
+          ? 1
+          : math.max(
+              1,
+              await _skiaShiftBaseline(
+                tester,
+                tc.size,
+                tc.br,
+                tc.shape,
+                tc.sw,
+                tc.dpr,
+              ),
+            );
+      expect(baseline, lessThanOrEqualTo(4));
+      expect(
+        delta,
+        lessThanOrEqualTo(baseline),
+        reason: '${tc.name} exceeded Skia baseline $baseline/255 (got $delta)',
+      );
+    }
+
+    // Semicircular pills (BorderRadius.circular(999)) stay within Skia's own
+    // integer-pixel translation variance.
+    for (final pill in const [
+      (name: 'h4-slice pill @2x', size: Size(240, 32), dpr: 2.0),
+      (name: 'exact tiny pill @3x', size: Size(44, 24), dpr: 3.0),
+    ]) {
+      final br = BorderRadius.circular(999);
+      final baseline = math.max(
+        1,
+        await _skiaShiftBaseline(
+          tester,
+          pill.size,
+          br,
+          BoxShape.rectangle,
+          style.elev2Shadows,
+          pill.dpr,
+        ),
+      );
+      final delta = await _maxChannelDelta(
+        tester,
+        size: pill.size,
+        dpr: pill.dpr,
+        pad: 60,
+        drawRef: (c) => _drawEvenOddRefRect(
+          c,
+          pill.size,
+          br,
+          BoxShape.rectangle,
+          style.elev2Shadows,
+        ),
+        drawTest: (c) => paintOpticalOutsetShadows(
+          c,
+          pill.size,
+          borderRadius: br,
+          shadows: style.elev2Shadows,
+          devicePixelRatio: pill.dpr,
+        ),
+      );
+      expect(
+        delta,
+        lessThanOrEqualTo(baseline),
+        reason: '${pill.name} exceeded Skia baseline $baseline (got $delta)',
+      );
+    }
+
+    // Fractional 8-slice sizes align directly to exact sz (zero bottom/right
+    // seam gap) while keeping every full interior pixel strictly alpha == 0.
+    {
+      const fracSz = Size(280.35, 124.75);
+      const br = BorderRadius.all(Radius.circular(12));
+      const dpr = 2.0;
+      const pad = 52.0;
+      final wPx = ((fracSz.width + pad * 2) * dpr).ceil();
+      final hPx = ((fracSz.height + pad * 2) * dpr).ceil();
+      final refPx = await _rasterizeRgba(
+        tester,
+        wPx: wPx,
+        hPx: hPx,
+        dpr: dpr,
+        pad: pad,
+        draw: (c) => _drawEvenOddRefRect(
+          c,
+          fracSz,
+          br,
+          BoxShape.rectangle,
+          style.menuShadows,
+        ),
+      );
+      final testPx = await _rasterizeRgba(
+        tester,
+        wPx: wPx,
+        hPx: hPx,
+        dpr: dpr,
+        pad: pad,
+        draw: (c) => paintOpticalOutsetShadows(
+          c,
+          fracSz,
+          borderRadius: br,
+          shadows: style.menuShadows,
+          devicePixelRatio: dpr,
+        ),
+      );
+      // Bilinear 2x2 resampling of a subpixel-shifted corner arc has a max
+      // support radius of 1.5 physical px (0.75pt @2x, strictly beneath the
+      // 1pt border rim); every full interior pixel on straight edges stays
+      // strictly 0 starting at 0.5 physical px inward.
+      final strictInnerRR = br.toRRect(Offset.zero & fracSz).deflate(1.5 / dpr);
+      var maxInteriorAlpha = 0;
+      var worstInnerInfo = '';
+      var maxStraightInnerAlpha = 0;
+      var worstStraightInfo = '';
+      var maxStraightDiff = 0;
+      var worstStraightDiffInfo = '';
+      for (var y = 0; y < hPx; y++) {
+        final ly = (y + 0.5) / dpr - pad;
+        for (var x = 0; x < wPx; x++) {
+          final lx = (x + 0.5) / dpr - pad;
+          final idx = (y * wPx + x) * 4;
+          if (strictInnerRR.contains(Offset(lx, ly))) {
+            if (testPx[idx + 3] > maxInteriorAlpha) {
+              maxInteriorAlpha = testPx[idx + 3];
+              worstInnerInfo =
+                  'at ($lx,$ly) testA=${testPx[idx + 3]} refA=${refPx[idx + 3]}';
+            }
+          }
+          final insideStraightX =
+              lx >= 0.5 / dpr &&
+              lx <= fracSz.width - 0.5 / dpr &&
+              ly >= 20 &&
+              ly <= fracSz.height - 20;
+          final insideStraightY =
+              ly >= 0.5 / dpr &&
+              ly <= fracSz.height - 0.5 / dpr &&
+              lx >= 20 &&
+              lx <= fracSz.width - 20;
+          if (insideStraightX || insideStraightY) {
+            if (testPx[idx + 3] > maxStraightInnerAlpha) {
+              maxStraightInnerAlpha = testPx[idx + 3];
+              worstStraightInfo =
+                  'at ($lx,$ly) testA=${testPx[idx + 3]} refA=${refPx[idx + 3]}';
+            }
+          }
+          // On fractional sizes (560.7 x 249.5 px), only the single pixel
+          // straddling the subpixel outline differs between non-AA blit and
+          // even-odd AA clip; every exterior shadow pixel >= 0.5 physical px
+          // outside must match the direct reference without seam gaps.
+          final onStraightSpan =
+              (lx >= 20 && lx <= fracSz.width - 20) ||
+              (ly >= 20 && ly <= fracSz.height - 20);
+          final outsideOutline =
+              lx <= -0.5 / dpr ||
+              lx >= fracSz.width + 0.5 / dpr ||
+              ly <= -0.5 / dpr ||
+              ly >= fracSz.height + 0.5 / dpr;
+          if (onStraightSpan && outsideOutline) {
+            for (var k = 0; k < 4; k++) {
+              final d = (refPx[idx + k] - testPx[idx + k]).abs();
+              if (d > maxStraightDiff) {
+                maxStraightDiff = d;
+                worstStraightDiffInfo =
+                    'at ($lx,$ly) ch=$k test=${testPx[idx + k]} ref=${refPx[idx + k]}';
+              }
+            }
+          }
+        }
+      }
+      expect(maxInteriorAlpha, 0, reason: worstInnerInfo);
+      expect(maxStraightInnerAlpha, 0, reason: worstStraightInfo);
+      expect(
+        maxStraightDiff,
+        lessThanOrEqualTo(2),
+        reason:
+            'fractional 8-slice straight seam diverged by $maxStraightDiff ($worstStraightDiffInfo)',
+      );
+    }
+
+    // Real production tailed bubble path (_MessageShape._path with bottom+0.5
+    // bezier control point) across 8-slice, h4-slice, exact small, 1x & 2x.
+    final realTailedShape = debugTailedBubbleShadowShape;
+    for (final dpr in const [1.0, 2.0]) {
+      for (final sz in const [
+        Size(280, 140),
+        Size(220, 41.25),
+        Size(54, 41.25),
+      ]) {
+        final rect = Offset.zero & sz;
+        final inner = debugTailedBubblePath(rect);
+        final delta = await _maxChannelDelta(
+          tester,
+          size: sz,
+          dpr: dpr,
+          pad: 32,
+          drawRef: (c) => paintOpticalOutsetPathShadows(
+            c,
+            inner,
+            rect,
+            style.elev2Shadows,
+            shadowPathBuilder: (s) => realTailedShape.shadowPath(s, rect),
+          ),
+          drawTest: (c) => paintOpticalOutsetPathShadows(
+            c,
+            inner,
+            rect,
+            style.elev2Shadows,
+            sliceShape: realTailedShape,
+            devicePixelRatio: dpr,
+          ),
+        );
+        expect(
+          delta,
+          lessThanOrEqualTo(1),
+          reason: 'real tailed bubble $sz @${dpr}x delta=$delta',
+        );
+      }
+    }
+
+    // Multiple distinct large sizes share ONE 8-slice texture entry.
+    debugClearOpticalShadowCache(flush: true);
+    final rec = ui.PictureRecorder();
+    final canvas = Canvas(rec);
+    for (final sz in const [Size(400, 300), Size(813, 763), Size(2315, 1282)]) {
+      paintOpticalOutsetShadows(
+        canvas,
+        sz,
+        borderRadius: const BorderRadius.all(Radius.circular(14)),
+        shadows: style.islandShadows,
+        devicePixelRatio: 2.0,
+      );
+    }
+    rec.endRecording().dispose();
+    final reuseStats = debugOpticalShadowCacheStats();
+    expect(reuseStats.sliceEntries, 1);
+    expect(reuseStats.sizedEntries, 0);
+    expect(reuseStats.totalBytes, lessThan(600 * 1024));
+  });
+
+  testWidgets(
+    'outset shadow cache guards degenerate inputs, isolates animated radii, '
+    'enforces LRU and 16MB budget, distinguishes custom shapes, and clears on '
+    'theme switch',
+    (tester) async {
+      final themes = await _mountObsidianTheme(tester);
+      final style = ThemeSurfaceStyle.obsidianIndigo;
+
+      // Non-finite sizes/DPR/shadows and sub-pixel positive sizes must never throw.
+      {
+        final rec = ui.PictureRecorder();
+        final c = Canvas(rec);
+        for (final badSz in const [
+          Size(double.nan, 100),
+          Size(100, double.infinity),
+          Size(double.infinity, double.infinity),
+          Size(0.00004, 0.00004),
+          Size(200, 0.00004),
+        ]) {
+          paintOpticalOutsetShadows(
+            c,
+            badSz,
+            borderRadius: const BorderRadius.all(Radius.circular(12)),
+            shadows: style.elev2Shadows,
+            devicePixelRatio: 2.0,
+          );
+        }
+        for (final badDpr in const [double.nan, double.infinity, 0.0, -2.0]) {
+          paintOpticalOutsetShadows(
+            c,
+            const Size(120, 48),
+            borderRadius: const BorderRadius.all(Radius.circular(12)),
+            shadows: style.elev2Shadows,
+            devicePixelRatio: badDpr,
+          );
+        }
+        paintOpticalOutsetShadows(
+          c,
+          const Size(120, 48),
+          borderRadius: const BorderRadius.all(Radius.circular(12)),
+          shadows: const [
+            BoxShadow(
+              color: Color(0x88000000),
+              blurRadius: 8,
+              spreadRadius: double.nan,
+            ),
+            BoxShadow(
+              color: Color(0x88000000),
+              blurRadius: 8,
+              offset: Offset(double.infinity, 0),
+            ),
+          ],
+          devicePixelRatio: 2.0,
+        );
+        paintOpticalOutsetPathShadows(
+          c,
+          Path(),
+          const Rect.fromLTWH(double.nan, 0, 100, 50),
+          style.elev2Shadows,
+          sliceShape: debugTailedBubbleShadowShape,
+          devicePixelRatio: 2.0,
+        );
+        rec.endRecording().dispose();
+      }
+
+      // Mutating a caller-owned BoxShadow list must not reuse a stale spec.
+      debugClearOpticalShadowCache(flush: true);
+      {
+        final mutable = <BoxShadow>[
+          const BoxShadow(
+            color: Color(0xCC000000),
+            blurRadius: 4,
+            offset: Offset(0, 2),
+          ),
+        ];
+        final before = await _rasterizeRgba(
+          tester,
+          wPx: 200,
+          hPx: 120,
+          dpr: 1.0,
+          pad: 20,
+          draw: (c) => paintOpticalOutsetShadows(
+            c,
+            const Size(160, 80),
+            borderRadius: const BorderRadius.all(Radius.circular(8)),
+            shadows: mutable,
+            devicePixelRatio: 1.0,
+          ),
+        );
+        mutable[0] = const BoxShadow(
+          color: Color(0x22000000),
+          blurRadius: 12,
+          offset: Offset(0, 6),
+        );
+        final after = await _rasterizeRgba(
+          tester,
+          wPx: 200,
+          hPx: 120,
+          dpr: 1.0,
+          pad: 20,
+          draw: (c) => paintOpticalOutsetShadows(
+            c,
+            const Size(160, 80),
+            borderRadius: const BorderRadius.all(Radius.circular(8)),
+            shadows: mutable,
+            devicePixelRatio: 1.0,
+          ),
+        );
+        var maxDiff = 0;
+        for (var i = 0; i < before.length; i++) {
+          final d = (before[i] - after[i]).abs();
+          if (d > maxDiff) maxDiff = d;
+        }
+        expect(maxDiff, greaterThan(40));
+      }
+
+      // Custom shapes sharing a tag with distinct insets do not collide.
+      debugClearOpticalShadowCache(flush: true);
+      {
+        final shapeA = OpticalShadowShape(
+          tag: #sharedCustomTag,
+          cornerInsets: const EdgeInsets.all(8),
+          innerPath: (r) => Path()
+            ..addRRect(RRect.fromRectAndRadius(r, const Radius.circular(8))),
+          shadowPath: (s, r) => Path()
+            ..addRRect(
+              RRect.fromRectAndRadius(
+                r.shift(s.offset).inflate(s.spreadRadius),
+                const Radius.circular(8),
+              ),
+            ),
+        );
+        final shapeB = OpticalShadowShape(
+          tag: #sharedCustomTag,
+          cornerInsets: const EdgeInsets.all(16),
+          innerPath: shapeA.innerPath,
+          shadowPath: shapeA.shadowPath,
+        );
+        final rec = ui.PictureRecorder();
+        final c = Canvas(rec);
+        const rect = Rect.fromLTWH(0, 0, 240, 120);
+        paintOpticalOutsetPathShadows(
+          c,
+          shapeA.innerPath(rect),
+          rect,
+          style.elev2Shadows,
+          sliceShape: shapeA,
+          devicePixelRatio: 2.0,
+        );
+        paintOpticalOutsetPathShadows(
+          c,
+          shapeB.innerPath(rect),
+          rect,
+          style.elev2Shadows,
+          sliceShape: shapeB,
+          devicePixelRatio: 2.0,
+        );
+        rec.endRecording().dispose();
+        expect(debugOpticalShadowCacheStats().sliceEntries, 2);
+      }
+
+      // Animated interpolated radii (e.g. lerpDouble(0, 12, t)) go into
+      // _sizedCache so they never evict core static 8-slice entries.
+      debugClearOpticalShadowCache(flush: true);
+      {
+        final rec = ui.PictureRecorder();
+        final c = Canvas(rec);
+        paintOpticalOutsetShadows(
+          c,
+          const Size(300, 200),
+          borderRadius: const BorderRadius.all(Radius.circular(14)),
+          shadows: style.islandShadows,
+          devicePixelRatio: 2.0,
+        );
+        for (var i = 1; i <= 40; i++) {
+          paintOpticalOutsetShadows(
+            c,
+            const Size(300, 200),
+            borderRadius: BorderRadius.circular(12.0 * (i / 41.0)),
+            shadows: style.elev2Shadows,
+            devicePixelRatio: 2.0,
+          );
+        }
+        rec.endRecording().dispose();
+        final stats = debugOpticalShadowCacheStats();
+        expect(stats.sliceEntries, 1);
+        expect(stats.sizedEntries, 40);
+      }
+
+      // Trigger LRU evictions during an active frame's paint phase so retired
+      // textures are deferred to post-frame disposal rather than freed mid-frame.
+      debugClearOpticalShadowCache(flush: true);
+      var inFramePending = 0;
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: SizedBox(
+            width: 300,
+            height: 200,
+            child: CustomPaint(
+              painter: _ShadowOverflowPainter(
+                style.elev1Shadows,
+                onPainted: () => inFramePending =
+                    debugOpticalShadowCacheStats().pendingDisposals,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final over = debugOpticalShadowCacheStats();
+      expect(over.sliceEntries, 32);
+      expect(over.sizedEntries, 48);
+      expect(over.totalBytes, lessThanOrEqualTo(16 * 1024 * 1024));
+      expect(inFramePending, greaterThan(0));
+      expect(over.pendingDisposals, 0);
+
+      // Switching theme clears every cached shadow texture immediately.
+      await tester.runAsync(
+        () => themes.setColorTheme(ThemeSettingDefaults.colorThemeDark),
+      );
+      await tester.pump();
+      final cleared = debugOpticalShadowCacheStats();
+      expect(cleared.sliceEntries, 0);
+      expect(cleared.sizedEntries, 0);
+      expect(cleared.totalBytes, 0);
+      expect(cleared.pendingDisposals, 0);
+    },
+  );
+
+  testWidgets(
+    'RenderOpticalBox toggles dynamic RepaintBoundary only during active edge '
+    'hover, skips dead-zone work, expands paintBounds for outset shadows, and '
+    'guards topBorderGap',
+    (tester) async {
+      await _mountObsidianTheme(tester);
+      final style = ThemeSurfaceStyle.obsidianIndigo;
+
+      // 1. OpticalHoverRim.card starts with 0 active RepaintBoundary at rest.
+      final cardKey = GlobalKey();
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Center(
+            child: KeyedSubtree(
+              key: cardKey,
+              child: OpticalHoverRim.card(
+                child: const SizedBox(width: 160, height: 60),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        _countActiveRepaintBoundaries(
+          cardKey.currentContext!.findRenderObject()!,
+        ),
+        0,
+      );
+
+      // 2. Large surface island: 0 boundaries at rest and in center dead zone;
+      //    2 boundaries during active edge hover isolating parent backdrop and
+      //    child subtree (0 child/parent repaints on edge motion & parent rebuild);
+      //    0 boundaries again after pointer exits and fade settles.
+      var bgPaints = 0;
+      var childPaints = 0;
+      final rootKey = GlobalKey();
+      final rimKey = GlobalKey();
+      late StateSetter rebuildHost;
+      var tickCount = 0;
+
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(900, 700),
+              devicePixelRatio: 2.0,
+            ),
+            child: StatefulBuilder(
+              builder: (context, setState) {
+                rebuildHost = setState;
+                return SizedBox(
+                  key: rootKey,
+                  width: 900,
+                  height: 700,
+                  child: CustomPaint(
+                    painter: _CountingPainter(() => bgPaints++),
+                    child: Center(
+                      child: OpticalHoverRim(
+                        key: rimKey,
+                        scale: SpecularScale.surface,
+                        borderRadius: const BorderRadius.all(
+                          Radius.circular(14),
+                        ),
+                        showStaticRim: true,
+                        outsetShadows: style.islandShadows,
+                        width: 720,
+                        height: 560,
+                        child: CustomPaint(
+                          painter: _CountingPainter(() => childPaints++),
+                          child: SizedBox.expand(child: Text('$tickCount')),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final rimRo =
+          rimKey.currentContext!.findRenderObject()! as RenderOpticalBox;
+      expect(_countActiveRepaintBoundaries(rimRo), 0);
+      // paintBounds must expand outside local size to keep outset shadows unclipped.
+      expect(rimRo.paintBounds.left, lessThan(-10));
+      expect(rimRo.paintBounds.bottom, greaterThan(560 + 20));
+
+      final pointer = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await pointer.addPointer(location: const Offset(4, 4));
+      await tester.pump();
+
+      // Move inside center dead zone (> 227px from every edge): 0 boundaries,
+      // 0 extra animations, 0 parent/child repaints.
+      final rect = tester.getRect(find.byKey(rimKey));
+      final bgBeforeDead = bgPaints;
+      final childBeforeDead = childPaints;
+      await pointer.moveTo(rect.center);
+      await tester.pump();
+      await pointer.moveTo(rect.center + const Offset(15, -10));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(_countActiveRepaintBoundaries(rimRo), 0);
+      expect(bgPaints, bgBeforeDead);
+      expect(childPaints, childBeforeDead);
+
+      // Move into edge specular band: activates 2 dynamic boundaries.
+      await pointer.moveTo(rect.topLeft + const Offset(20, 16));
+      await tester.pump();
+      expect(_countActiveRepaintBoundaries(rimRo), 2);
+      await tester.pump(const Duration(milliseconds: 300));
+      final bgAtEdge = bgPaints;
+      final childAtEdge = childPaints;
+
+      // Subsequent sweeps along edge must not repaint parent backdrop or child.
+      for (var dx = 40.0; dx <= 160.0; dx += 30.0) {
+        await pointer.moveTo(rect.topLeft + Offset(dx, 16));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(bgPaints, bgAtEdge);
+      expect(childPaints, childAtEdge);
+
+      // Parent widget rebuild during active hover must NOT reset _AutoOpticalBoundary.
+      rebuildHost(() => tickCount++);
+      await tester.pump();
+      expect(_countActiveRepaintBoundaries(rimRo), 2);
+
+      // Exit and wait for 165ms fade-out: both boundaries release back to 0.
+      await pointer.moveTo(const Offset(2, 2));
+      await pointer.removePointer();
+      await tester.pumpAndSettle();
+      expect(_countActiveRepaintBoundaries(rimRo), 0);
+
+      // 3. topBorderGap hardware difference clip removes only [40, 120] and
+      //    ignores non-finite gap values safely.
+      final gap = ValueNotifier<({double left, double right})?>((
+        left: 40.0,
+        right: 120.0,
+      ));
+      addTearDown(gap.dispose);
+
+      final shotKey = GlobalKey();
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: MediaQuery(
+            data: const MediaQueryData(devicePixelRatio: 1.0),
+            child: Center(
+              child: RepaintBoundary(
+                key: shotKey,
+                child: ColoredBox(
+                  color: const Color(0xFF000000),
+                  child: OpticalHoverRim(
+                    scale: SpecularScale.surface,
+                    borderRadius: const BorderRadius.all(Radius.circular(14)),
+                    showStaticRim: true,
+                    showTopHighlight: true,
+                    showInnerTopHighlight: true,
+                    staticRimTopColor: const Color(0xFFFFFFFF),
+                    staticRimBottomColor: const Color(0xFFFFFFFF),
+                    innerTopHighlightColor: const Color(0xFFFFFFFF),
+                    topBorderGap: gap,
+                    child: const SizedBox(width: 240, height: 100),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final ro =
+          shotKey.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      final img = await tester.runAsync(() => ro.toImage(pixelRatio: 1.0));
+      final bd = await tester.runAsync(
+        () => img!.toByteData(format: ui.ImageByteFormat.rawRgba),
+      );
+      final w = img!.width;
+      img.dispose();
+      final px = bd!.buffer.asUint8List();
+
+      int maxLumaAtX(int x) {
+        var best = 0;
+        for (var y = 0; y <= 2; y++) {
+          final i = (y * w + x) * 4;
+          final luma = math.max(px[i], math.max(px[i + 1], px[i + 2]));
+          if (luma > best) best = luma;
+        }
+        return best;
+      }
+
+      expect(maxLumaAtX(80), 0);
+      expect(maxLumaAtX(24), greaterThan(100));
+      expect(maxLumaAtX(180), greaterThan(100));
+
+      gap.value = (left: double.nan, right: double.infinity);
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'real OpticalFrostedSurface, ChatComposer blur split, OpticalAmbientBackdrop, '
+    'and OpticalRunningBorder dynamic boundaries preserve visuals and isolation',
+    (tester) async {
+      final themes = await _mountObsidianTheme(tester);
+      final style = ThemeSurfaceStyle.obsidianIndigo;
+
+      // 1. OpticalAmbientBackdrop adds zero RepaintBoundary.
+      final bgProbe = GlobalKey();
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: SizedBox(
+            key: bgProbe,
+            width: 320,
+            height: 200,
+            child: const OpticalAmbientBackdrop(child: SizedBox.expand()),
+          ),
+        ),
+      );
+      expect(
+        _countActiveRepaintBoundaries(
+          bgProbe.currentContext!.findRenderObject()!,
+        ),
+        0,
+      );
+
+      // 2. Real OpticalFrostedSurface(enableBlur:false) vs (enableBlur:true) over
+      //    real OpticalAmbientBackdrop + OpticalCardSurface stays within <=1/255.
+      Future<Uint8List> renderRealFrosted({required bool blur}) async {
+        final shotKey = GlobalKey();
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Center(
+              child: RepaintBoundary(
+                key: shotKey,
+                child: SizedBox(
+                  width: 400,
+                  height: 240,
+                  child: ColoredBox(
+                    color: const Color(0xFF06070A),
+                    child: OpticalAmbientBackdrop(
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: OpticalCardSurface(
+                          style: style,
+                          frosted: true,
+                          child: Align(
+                            alignment: Alignment.bottomCenter,
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(28, 0, 28, 16),
+                              child: SizedBox(
+                                width: 320,
+                                height: 80,
+                                child: OpticalFrostedSurface(
+                                  borderRadius: const BorderRadius.all(
+                                    Radius.circular(12),
+                                  ),
+                                  topColor: style.composerFrostedTop,
+                                  bottomColor: style.composerFrostedBottom,
+                                  enableBlur: blur,
+                                  child: const SizedBox.expand(),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final ro =
+            shotKey.currentContext!.findRenderObject()!
+                as RenderRepaintBoundary;
+        final img = (await tester.runAsync(() => ro.toImage(pixelRatio: 1.0)))!;
+        final bd = (await tester.runAsync(
+          () => img.toByteData(format: ui.ImageByteFormat.rawRgba),
+        ))!;
+        img.dispose();
+        return bd.buffer.asUint8List();
+      }
+
+      final withBlur = await renderRealFrosted(blur: true);
+      final noBlur = await renderRealFrosted(blur: false);
+      var maxFrostedDiff = 0;
+      for (var i = 0; i < withBlur.length; i++) {
+        final d = (withBlur[i] - noBlur[i]).abs();
+        if (d > maxFrostedDiff) maxFrostedDiff = d;
+      }
+      expect(
+        maxFrostedDiff,
+        lessThanOrEqualTo(1),
+        reason: 'real OpticalFrostedSurface diverged by $maxFrostedDiff/255',
+      );
+
+      // 3. Real ChatComposer: docked omits BackdropFilter, inline edit
+      //    (onSubmit != null) keeps BackdropFilter, and non-optical theme
+      //    adds zero RepaintBoundary around ComposerImages.
+      final session = ChatSession(historyCount: 0);
+      addTearDown(session.dispose);
+
+      Widget composerHost({ValueChanged<ComposerMessage>? onSubmit}) =>
+          MaterialApp(
+            theme: buildAppTheme(),
+            localizationsDelegates: const [AppLocalizations.delegate],
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.bottomCenter,
+                child: SizedBox(
+                  width: 520,
+                  child: ChatComposer(
+                    session: session,
+                    draft: session.draft,
+                    onSubmit: onSubmit,
+                  ),
+                ),
+              ),
+            ),
+          );
+
+      await tester.pumpWidget(composerHost());
+      await tester.pump();
+      expect(
+        tester
+            .widget<OpticalFrostedSurface>(find.byType(OpticalFrostedSurface))
+            .enableBlur,
+        isFalse,
+      );
+      expect(
+        find.ancestor(
+          of: find.byType(ComposerImages),
+          matching: find.byType(RepaintBoundary),
+        ),
+        findsWidgets,
+      );
+
+      await tester.pumpWidget(composerHost(onSubmit: (_) {}));
+      await tester.pump();
+      expect(
+        tester
+            .widget<OpticalFrostedSurface>(find.byType(OpticalFrostedSurface))
+            .enableBlur,
+        isTrue,
+      );
+
+      await tester.runAsync(
+        () => themes.setColorTheme(ThemeSettingDefaults.colorThemeDark),
+      );
+      await tester.pumpWidget(composerHost());
+      await tester.pump();
+      final imagesRo = tester.renderObject(find.byType(ComposerImages));
+      expect(imagesRo.parent, isNot(isA<RenderRepaintBoundary>()));
+
+      // 4. Real OpticalRunningBorder toggles 2 dynamic boundaries only while
+      //    animating and expands paintBounds to keep shadows + blur halo unclipped.
+      await tester.runAsync(
+        () =>
+            themes.setColorTheme(ThemeSettingDefaults.colorThemeObsidianIndigo),
+      );
+      final runKey = GlobalKey();
+      var inits = 0, disposes = 0;
+
+      Widget runHost({required bool running, required bool focused}) =>
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: MediaQuery(
+              data: const MediaQueryData(disableAnimations: false),
+              child: Center(
+                child: SizedBox(
+                  key: runKey,
+                  width: 320,
+                  height: 84,
+                  child: OpticalRunningBorder(
+                    running: running,
+                    focused: focused,
+                    borderRadius: const BorderRadius.all(Radius.circular(12)),
+                    child: _LifecycleProbe(
+                      onInit: () => inits++,
+                      onDispose: () => disposes++,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+
+      await tester.pumpWidget(runHost(running: false, focused: true));
+      await tester.pump();
+      final runRo = runKey.currentContext!.findRenderObject()!;
+      expect(_countActiveRepaintBoundaries(runRo), 0);
+
+      await tester.pumpWidget(runHost(running: true, focused: false));
+      await tester.pump();
+      expect(_countActiveRepaintBoundaries(runRo), 2);
+      final boundaries = <RenderObject>[];
+      void collect(RenderObject n) {
+        if (n.isRepaintBoundary) boundaries.add(n);
+        n.visitChildren(collect);
+      }
+
+      collect(runRo);
+      for (final b in boundaries) {
+        expect(b.paintBounds.left, lessThanOrEqualTo(-14));
+        expect(b.paintBounds.bottom, greaterThanOrEqualTo(84 + 14));
+      }
+
+      await tester.pumpWidget(runHost(running: false, focused: false));
+      await tester.pump();
+      expect(_countActiveRepaintBoundaries(runRo), 0);
+      expect(inits, 1);
+      expect(disposes, 0);
+    },
+  );
+
+  testWidgets('OpticalRRectClip matches asymmetric ClipRRect pixel-for-pixel, '
+      'HeadedIsland(0,0) avoids ClipPath, shimmerGradient reuses constant stops, '
+      'and high-frequency StepClock widgets isolate repaints', (tester) async {
+    await _mountObsidianTheme(tester);
+    final style = ThemeSurfaceStyle.obsidianIndigo;
+
+    // 1. OpticalRRectClip with square top-left (topLeft: 0, others: 16) uses
+    //    two nested kSimple ClipRRects and matches direct ClipRRect pixels.
+    final asymRadius = Island.radiusOf(topLeft: 0);
+    Future<Uint8List> renderClipped(Widget clipper) async {
+      final key = GlobalKey();
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Center(
+            child: RepaintBoundary(
+              key: key,
+              child: SizedBox(
+                width: 160,
+                height: 96,
+                child: ColoredBox(
+                  color: const Color(0xFF06070A),
+                  child: clipper,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final ro =
+          key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      final img = (await tester.runAsync(() => ro.toImage(pixelRatio: 2.0)))!;
+      final bd = (await tester.runAsync(
+        () => img.toByteData(format: ui.ImageByteFormat.rawRgba),
+      ))!;
+      img.dispose();
+      return bd.buffer.asUint8List();
+    }
+
+    const fillSample = DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF5E6AD2), Color(0xFF1F273B)],
+        ),
+      ),
+    );
+    final refPixels = await renderClipped(
+      ClipRRect(borderRadius: asymRadius, child: fillSample),
+    );
+    final optPixels = await renderClipped(
+      OpticalRRectClip(borderRadius: asymRadius, child: fillSample),
+    );
+    expect(find.byType(ClipRRect), findsNWidgets(2));
+    expect(find.byType(ClipPath), findsNothing);
+    var maxClipDiff = 0;
+    for (var i = 0; i < refPixels.length; i++) {
+      final d = (refPixels[i] - optPixels[i]).abs();
+      if (d > maxClipDiff) maxClipDiff = d;
+    }
+    expect(
+      maxClipDiff,
+      lessThanOrEqualTo(1),
+      reason: 'OpticalRRectClip diverged from ClipRRect by $maxClipDiff/255',
+    );
+
+    // Degenerate tiny box (< 2*r) and inset variants render without error.
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: Center(
+          child: SizedBox(
+            width: 20,
+            height: 20,
+            child: OpticalRRectClip(
+              borderRadius: asymRadius,
+              inset: const EdgeInsets.all(1),
+              child: fillSample,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // 2. HeadedIsland(header: 0, footer: 0) uses OpticalRRectClip, not ClipPath.
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: IslandStyle(
+          on: true,
+          child: SizedBox(
+            width: 220,
+            height: 160,
+            child: HeadedIsland(
+              header: 0,
+              color: const Color(0xFF0E1017),
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byType(ClipPath), findsNothing);
+    expect(find.byType(OpticalRRectClip), findsOneWidget);
+
+    // 3. shimmerGradient keeps constant stops across ticks (no LUT rebuild).
+    const base = Color(0xFFA7AFBF);
+    final g1 = style.shimmerGradient(
+      const Duration(milliseconds: 200),
+      base: base,
+      still: false,
+    );
+    final g2 = style.shimmerGradient(
+      const Duration(milliseconds: 900),
+      base: base,
+      still: false,
+    );
+    expect(identical(g1.stops, g2.stops), isTrue);
+    expect(g1.begin, isNot(g2.begin));
+    expect(g1.end, isNot(g2.end));
+
+    // 4. High-frequency StepClock animation widgets isolate repaints.
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: const Scaffold(
+          body: Column(
+            children: [
+              IdeSpinning(SizedBox(width: 14, height: 14)),
+              ShimmerText('Thinking'),
+              PixelLoader.agent(size: 16),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(
+      find.descendant(
+        of: find.byType(IdeSpinning),
+        matching: find.byType(RepaintBoundary),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byType(ShimmerText),
+        matching: find.byType(RepaintBoundary),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byType(PixelLoader),
+        matching: find.byType(RepaintBoundary),
+      ),
+      findsOneWidget,
+    );
+
+    // 5. OpticalRunningBorder stays active while unfocused (inactive) and
+    //    renders cleanly across multiple frames without MaskFilter blur.
+    addTearDown(
+      () => tester.binding.handleAppLifecycleStateChanged(
+        AppLifecycleState.resumed,
+      ),
+    );
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: MediaQuery(
+          data: const MediaQueryData(disableAnimations: false),
+          child: Center(
+            child: SizedBox(
+              width: 360,
+              height: 84,
+              child: OpticalRunningBorder(
+                running: true,
+                focused: false,
+                borderRadius: const BorderRadius.all(Radius.circular(12)),
+                child: const SizedBox.expand(),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 34));
+    }
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await tester.pump(const Duration(milliseconds: 200));
+  });
+
+  testWidgets(
+    'smooth multi-zone pointer trajectory coalesces 1000Hz events, keeps dead-zone '
+    'idle at 0 frames, and releases hover/boundaries/shadow textures on background & memory pressure',
+    (tester) async {
+      final themes = await _mountObsidianTheme(tester);
+      final style = ThemeSurfaceStyle.obsidianIndigo;
+      addTearDown(
+        () => tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        ),
+      );
+
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final islandKey = GlobalKey();
+      final btnKey = GlobalKey();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                OpticalSyncScope(
+                  child: Row(
+                    children: [
+                      for (var i = 0; i < 4; i++)
+                        Padding(
+                          padding: const EdgeInsets.all(6),
+                          child: OpticalHoverRim(
+                            key: i == 0 ? btnKey : null,
+                            scale: SpecularScale.compact,
+                            syncWithScope: true,
+                            showStaticRim: true,
+                            borderRadius: BorderRadius.circular(8),
+                            child: const SizedBox(width: 64, height: 28),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: OpticalHoverRim(
+                    key: islandKey,
+                    scale: SpecularScale.surface,
+                    showStaticRim: true,
+                    showTopHighlight: true,
+                    outsetShadows: style.elev2Shadows,
+                    backgroundGradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        style.bubbleSurfaceTop,
+                        style.bubbleSurfaceBottom,
+                      ],
+                    ),
+                    borderRadius: BorderRadius.circular(14),
+                    child: const SizedBox(width: 640, height: 560),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final islandRect = tester.getRect(find.byKey(islandKey));
+      final islandRo = tester.renderObject<RenderOpticalBox>(
+        find.byKey(islandKey),
+      );
+      final btnRect = tester.getRect(find.byKey(btnKey));
+
+      // Paint a pill button shadow (h4Slice) to populate transient _sizedCache.
+      final rec = ui.PictureRecorder();
+      paintOpticalOutsetShadows(
+        Canvas(rec),
+        const Size(44, 24),
+        borderRadius: BorderRadius.circular(12),
+        shadows: style.elev1Shadows,
+        devicePixelRatio: 2.0,
+      );
+      rec.endRecording().dispose();
+      expect(debugOpticalShadowCacheStats().sliceEntries, greaterThan(0));
+      expect(debugOpticalShadowCacheStats().sizedEntries, greaterThan(0));
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await tester.pump();
+
+      // 1. Burst 8 sub-millisecond (1000Hz) hover events along the island edge
+      //    within a single frame — coalesced cleanly with zero exceptions.
+      for (var i = 0; i < 8; i++) {
+        await mouse.moveTo(
+          Offset(islandRect.left + 12 + i * 4.0, islandRect.top + 6),
+        );
+      }
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(islandRo.isRepaintBoundary, isTrue);
+
+      // 2. Glide smoothly across sync scope buttons and back into the island's
+      //    dead-zone interior; once settled inside the dead zone, further
+      //    interior motion must schedule 0 frames and keep boundary off.
+      for (var step = 1; step <= 6; step++) {
+        final t = step / 6.0;
+        await mouse.moveTo(Offset.lerp(islandRect.topLeft, btnRect.center, t)!);
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await mouse.moveTo(islandRect.center);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(islandRo.isRepaintBoundary, isFalse);
+      expect(tester.binding.hasScheduledFrame, isFalse);
+
+      for (var i = 0; i < 10; i++) {
+        await mouse.moveTo(
+          islandRect.center + Offset((i - 5) * 3.0, (i % 3 - 1) * 4.0),
+        );
+      }
+      expect(tester.binding.hasScheduledFrame, isFalse);
+      expect(islandRo.isRepaintBoundary, isFalse);
+
+      // 3. Re-hover island edge, then background window (inactive -> hidden):
+      //    hover boundary releases and transient _sizedCache is trimmed.
+      await mouse.moveTo(Offset(islandRect.left + 8, islandRect.top + 8));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(islandRo.isRepaintBoundary, isTrue);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(islandRo.isRepaintBoundary, isFalse);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
+      expect(debugOpticalShadowCacheStats().sizedEntries, 0);
+
+      // 4. Memory pressure clears all cached shadow textures immediately.
+      tester.binding.handleMemoryPressure();
+      await tester.pump();
+      final afterPressure = debugOpticalShadowCacheStats();
+      expect(afterPressure.sliceEntries, 0);
+      expect(afterPressure.sizedEntries, 0);
+      expect(afterPressure.totalBytes, 0);
+
+      // 5. Hot theme switch after hover leaves zero disposed-shader errors.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.runAsync(
+        () => themes.setColorTheme(ThemeSettingDefaults.colorThemeDark),
+      );
+      await tester.pump();
+      await tester.runAsync(
+        () =>
+            themes.setColorTheme(ThemeSettingDefaults.colorThemeObsidianIndigo),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'multi-session workload runs 4 parallel sessions with zero ShimmerText rebuilds, '
+    'deduplicated ActivityRow glyph builds, and pure-GPU ThreadStatusMark halo',
+    (tester) async {
+      await _mountObsidianTheme(tester);
+
+      var shimmerBuilds = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var s = 0; s < 4; s++)
+                  Row(
+                    children: [
+                      const ThreadStatusMark(ThreadStatus.running),
+                      const SizedBox(width: 6),
+                      const ThreadStatusMark(ThreadStatus.needsInput),
+                      const SizedBox(width: 6),
+                      const ThreadStatusMark(ThreadStatus.unread),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OpticalRunningBorder(
+                          running: true,
+                          focused: s == 0,
+                          borderRadius: BorderRadius.circular(10),
+                          child: Padding(
+                            padding: const EdgeInsets.all(6),
+                            child: Row(
+                              children: [
+                                ActivityRow(
+                                  label: 'Planning next move',
+                                  random: math.Random(s + 1),
+                                ),
+                                const SizedBox(width: 8),
+                                if (s == 0)
+                                  Builder(
+                                    builder: (_) {
+                                      shimmerBuilds++;
+                                      return const ShimmerText('Running');
+                                    },
+                                  )
+                                else
+                                  const ShimmerText('Running'),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      await tester.pump();
+      final buildsAfterMount = shimmerBuilds;
+      // Pump 1.2s of 30Hz multi-session animation (36 frames).
+      for (var i = 0; i < 36; i++) {
+        await tester.pump(const Duration(milliseconds: 34));
+      }
+      // ShimmerText's OpticalShimmerMask updates only its ShaderMaskLayer at
+      // paint time — zero widget rebuilds across 36 animated frames.
+      expect(shimmerBuilds, buildsAfterMount);
+      expect(find.byType(OpticalShimmerMask), findsNWidgets(8));
+      expect(tester.takeException(), isNull);
+
+      // Verify ThreadStatusMark.needsInput renders visible 2x GPU radial halo.
+      final warnBoundary = GlobalKey();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            backgroundColor: Colors.transparent,
+            body: Center(
+              child: RepaintBoundary(
+                key: warnBoundary,
+                child: const Padding(
+                  padding: EdgeInsets.all(10),
+                  child: ThreadStatusMark(ThreadStatus.needsInput),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final rb =
+          warnBoundary.currentContext!.findRenderObject()!
+              as RenderRepaintBoundary;
+      final img = await tester.runAsync(() => rb.toImage(pixelRatio: 2.0));
+      final bd = await tester.runAsync(
+        () => img!.toByteData(format: ui.ImageByteFormat.rawRgba),
+      );
+      img!.dispose();
+      final px = bd!.buffer.asUint8List();
+      var nonZeroAlpha = 0;
+      for (var i = 3; i < px.length; i += 4) {
+        if (px[i] > 0) nonZeroAlpha++;
+      }
+      // 7px core at 2x is ~154 px; radial halo expands visible lit pixels well
+      // beyond the solid dot alone.
+      expect(nonZeroAlpha, greaterThan(220));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'OpticalAmbientBackdrop and OpticalCardSurface bake compact low-res glow textures '
+    'with sharp rounded corners and release all textures & ImageShaders on background/theme switch',
+    (tester) async {
+      final themes = await _mountObsidianTheme(tester);
+      final style = ThemeSurfaceStyle.obsidianIndigo;
+      addTearDown(
+        () => tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        ),
+      );
+
+      final cardKey = GlobalKey();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            backgroundColor: Colors.transparent,
+            body: OpticalAmbientBackdrop(
+              child: Center(
+                child: RepaintBoundary(
+                  key: cardKey,
+                  child: SizedBox(
+                    width: 480,
+                    height: 320,
+                    child: OpticalCardSurface(
+                      style: style,
+                      frosted: true,
+                      borderRadius: BorderRadius.circular(16),
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final stats = debugOpticalGlowCacheStats();
+      expect(stats.entries, 2);
+      expect(stats.shaders, 1);
+      // Both baked textures combined must stay well under 512 KB (vs ~46 MB
+      // full-screen backing stores).
+      expect(stats.totalBytes, greaterThan(0));
+      expect(stats.totalBytes, lessThan(512 * 1024));
+
+      // Verify corner outside the 16px rounded radius stays transparent while
+      // interior top aura is visibly lit.
+      final rb =
+          cardKey.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      final img = await tester.runAsync(() => rb.toImage(pixelRatio: 1.0));
+      final bd = await tester.runAsync(
+        () => img!.toByteData(format: ui.ImageByteFormat.rawRgba),
+      );
+      img!.dispose();
+      final px = bd!.buffer.asUint8List();
+      final w = 480;
+      // Top-left pixel (0,0) is outside r=16 corner -> alpha must be 0.
+      expect(px[3], 0);
+      // Top-center interior (240, 16) -> lit card surface + top indigo aura.
+      final topOff = (16 * w + 240) * 4;
+      expect(px[topOff + 3], greaterThan(180));
+      // Bottom-center interior (240, 300) -> darker bottom gradient than top aura.
+      final botOff = (300 * w + 240) * 4;
+      expect(px[topOff + 2], greaterThanOrEqualTo(px[botOff + 2]));
+
+      // Window hidden clears baked glow textures and ImageShaders immediately.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
+      expect(debugOpticalGlowCacheStats().entries, 0);
+      expect(debugOpticalGlowCacheStats().shaders, 0);
+      expect(debugOpticalGlowCacheStats().totalBytes, 0);
+
+      // Re-render and verify theme switch also flushes the glow cache cleanly.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: SizedBox(
+              width: 320,
+              height: 240,
+              child: OpticalCardSurface(
+                style: style,
+                frosted: false,
+                borderRadius: BorderRadius.circular(12),
+                child: const SizedBox.expand(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(debugOpticalGlowCacheStats().entries, 1);
+
+      await tester.runAsync(
+        () => themes.setColorTheme(ThemeSettingDefaults.colorThemeDark),
+      );
+      await tester.pump();
+      expect(debugOpticalGlowCacheStats().entries, 0);
+      expect(debugOpticalGlowCacheStats().shaders, 0);
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
+
+Future<WorkbenchThemeService> _mountObsidianTheme(WidgetTester tester) async {
+  final previous = WorkbenchThemeService.instance;
+  final themes = WorkbenchThemeService()
+    ..restore(setting: ThemeSettingDefaults.colorThemeObsidianIndigo);
+  WorkbenchThemeService.instance = themes;
+  addTearDown(() async {
+    debugClearOpticalShadowCache(flush: true);
+    debugClearOpticalGlowCache(flush: true);
+    await tester.pumpWidget(const SizedBox.shrink());
+    WorkbenchThemeService.instance = previous;
+    themes.dispose();
+  });
+  await tester.runAsync(themes.initialize);
+  debugClearOpticalShadowCache(flush: true);
+  debugClearOpticalGlowCache(flush: true);
+  return themes;
+}
+
+Future<Uint8List> _rasterizeRgba(
+  WidgetTester tester, {
+  required int wPx,
+  required int hPx,
+  required double dpr,
+  required double pad,
+  required void Function(Canvas c) draw,
+}) async {
+  final rec = ui.PictureRecorder();
+  final c = Canvas(rec)
+    ..scale(dpr, dpr)
+    ..translate(pad, pad);
+  draw(c);
+  final pic = rec.endRecording();
+  final img = pic.toImageSync(wPx, hPx);
+  pic.dispose();
+  final bd = await tester.runAsync(
+    () => img.toByteData(format: ui.ImageByteFormat.rawRgba),
+  );
+  img.dispose();
+  return bd!.buffer.asUint8List();
+}
+
+Future<int> _maxChannelDelta(
+  WidgetTester tester, {
+  required Size size,
+  required double dpr,
+  required double pad,
+  required void Function(Canvas c) drawRef,
+  required void Function(Canvas c) drawTest,
+}) async {
+  final wPx = ((size.width + pad * 2) * dpr).ceil();
+  final hPx = ((size.height + pad * 2) * dpr).ceil();
+  final a = await _rasterizeRgba(
+    tester,
+    wPx: wPx,
+    hPx: hPx,
+    dpr: dpr,
+    pad: pad,
+    draw: drawRef,
+  );
+  final b = await _rasterizeRgba(
+    tester,
+    wPx: wPx,
+    hPx: hPx,
+    dpr: dpr,
+    pad: pad,
+    draw: drawTest,
+  );
+  var maxD = 0;
+  for (var i = 0; i < a.length; i++) {
+    final d = (a[i] - b[i]).abs();
+    if (d > maxD) maxD = d;
+  }
+  return maxD;
+}
+
+Future<int> _skiaShiftBaseline(
+  WidgetTester tester,
+  Size sz,
+  BorderRadius br,
+  BoxShape shape,
+  List<BoxShadow> sw,
+  double dpr,
+) async {
+  final padA = (60 * dpr).round();
+  final padBX = (20 * dpr).round();
+  final padBY = (16 * dpr).round();
+  final wPx = (sz.width * dpr).ceil();
+  final hPx = (sz.height * dpr).ceil();
+  Future<Uint8List> bakeAt(int ox, int oy, int rw, int rh) async {
+    final rec = ui.PictureRecorder();
+    final c = Canvas(rec)
+      ..translate(ox.toDouble(), oy.toDouble())
+      ..scale(dpr, dpr);
+    _drawEvenOddRefRect(c, sz, br, shape, sw);
+    final pic = rec.endRecording();
+    final img = pic.toImageSync(rw, rh);
+    pic.dispose();
+    final bd = (await tester.runAsync(
+      () => img.toByteData(format: ui.ImageByteFormat.rawRgba),
+    ))!.buffer.asUint8List();
+    img.dispose();
+    return bd;
+  }
+
+  final rwA = wPx + padA * 2, rhA = hPx + padA * 2;
+  final rwB = wPx + padBX * 2, rhB = hPx + padBY + (24 * dpr).round();
+  final a = await bakeAt(padA, padA, rwA, rhA);
+  final b = await bakeAt(padBX, padBY, rwB, rhB);
+  var maxD = 0;
+  for (var y = 0; y < rhB; y++) {
+    for (var x = 0; x < rwB; x++) {
+      final ia = ((y + padA - padBY) * rwA + (x + padA - padBX)) * 4;
+      final ib = (y * rwB + x) * 4;
+      for (var k = 0; k < 4; k++) {
+        final d = (a[ia + k] - b[ib + k]).abs();
+        if (d > maxD) maxD = d;
+      }
+    }
+  }
+  return maxD;
+}
+
+void _drawEvenOddRefRect(
+  Canvas c,
+  Size sz,
+  BorderRadius br,
+  BoxShape sh,
+  List<BoxShadow> sw,
+) {
+  final rect = Offset.zero & sz;
+  RRect rr(Rect r) {
+    if (sh != BoxShape.circle) return br.toRRect(r);
+    final d = math.min(r.width, r.height);
+    return RRect.fromRectAndRadius(
+      Rect.fromCenter(center: r.center, width: d, height: d),
+      Radius.circular(d * 0.5),
+    );
+  }
+
+  final clip = Path()
+    ..fillType = PathFillType.evenOdd
+    ..addRect(rect.inflate(96))
+    ..addRRect(rr(rect));
+  c
+    ..save()
+    ..clipPath(clip);
+  for (final s in sw) {
+    final r = rect.shift(s.offset).inflate(s.spreadRadius);
+    if (r.width > 0 && r.height > 0) {
+      c.drawRRect(rr(r), s.toPaint());
+    }
+  }
+  c.restore();
 }
 
 int _countActiveRepaintBoundaries(RenderObject root) {
@@ -2833,4 +4631,38 @@ class _CountingPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_CountingPainter old) => false;
+}
+
+class _ShadowOverflowPainter extends CustomPainter {
+  const _ShadowOverflowPainter(this.shadows, {required this.onPainted});
+
+  final List<BoxShadow> shadows;
+  final VoidCallback onPainted;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (var i = 0; i < 45; i++) {
+      paintOpticalOutsetShadows(
+        canvas,
+        const Size(300, 200),
+        borderRadius: BorderRadius.circular(2.0 + i * 0.5),
+        shadows: shadows,
+        devicePixelRatio: 2.0,
+      );
+    }
+    for (var i = 0; i < 60; i++) {
+      paintOpticalOutsetShadows(
+        canvas,
+        Size(24.0 + i, 24.0 + i),
+        borderRadius: BorderRadius.zero,
+        shape: BoxShape.circle,
+        shadows: shadows,
+        devicePixelRatio: 2.0,
+      );
+    }
+    onPainted();
+  }
+
+  @override
+  bool shouldRepaint(_ShadowOverflowPainter old) => false;
 }

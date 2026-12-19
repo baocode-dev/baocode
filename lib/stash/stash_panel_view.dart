@@ -422,13 +422,11 @@ class _StashPanelViewState extends State<StashPanelView> {
                   showStaticRim: true,
                   showTopHighlight: true,
                   outsetShadows: style.islandShadows,
-                  child: ClipRRect(
+                  child: OpticalCardSurface(
+                    style: style,
+                    frosted: true,
                     borderRadius: islandRadius,
-                    child: OpticalCardSurface(
-                      style: style,
-                      frosted: true,
-                      child: islandContent,
-                    ),
+                    child: islandContent,
                   ),
                 )
               : DecoratedBox(

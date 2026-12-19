@@ -111,6 +111,7 @@ class Island extends StatelessWidget {
     this.borderColor,
     this.topLeft = Islands.radius,
     this.cardLink,
+    this.clipChild = true,
     required this.child,
   });
 
@@ -128,6 +129,11 @@ class Island extends StatelessWidget {
   /// so the active tab aligns its optical top aura with the card and opens a
   /// gap in the card's top rim where the tab foot joins it.
   final IslandCardLink? cardLink;
+
+  /// Whether [child] is clipped to the card's rounded corners. Set to `false`
+  /// when [Island] only paints a background card behind an independently
+  /// clipped foreground (e.g. [HeadedIsland]).
+  final bool clipChild;
   final Widget child;
 
   static BorderRadius radiusOf({required double topLeft}) => BorderRadius.only(
@@ -152,9 +158,12 @@ class Island extends StatelessWidget {
         outsetShadows: style.islandShadows,
         syncWithScope: hasSync,
         topBorderGap: cardLink?.tabFoot,
-        child: ClipRRect(
+        child: OpticalCardSurface(
+          style: style,
+          frosted: true,
           borderRadius: radius,
-          child: OpticalCardSurface(style: style, frosted: true, child: child),
+          clipChild: clipChild,
+          child: child,
         ),
       );
       if (cardLink case final link?) {
@@ -169,9 +178,11 @@ class Island extends StatelessWidget {
         borderRadius: radius,
         border: Border.all(color: borderColor ?? Islands.border),
       ),
-      child: ClipRRect(
-        borderRadius: radius,
-        child: ColoredBox(color: color, child: child),
+      child: DecoratedBox(
+        decoration: BoxDecoration(color: color, borderRadius: radius),
+        child: clipChild
+            ? OpticalRRectClip(borderRadius: radius, child: child)
+            : child,
       ),
     );
   }
@@ -945,40 +956,41 @@ class IslandTabShape extends CustomPainter {
           card.tabLeft + w + f - 0.5,
         );
       }
-      canvas
-        ..save()
-        ..clipPath(shape);
       // Keep the translucent tab fill strictly above the card's top edge so
       // it never double-composites over the frosted card surface.
-      if (card != null && card.cardTop < h + overhang) {
-        canvas.clipRect(Rect.fromLTRB(-f, 0, w + f, card.cardTop));
+      final clipBottom = card != null && card.cardTop < h + overhang;
+      if (clipBottom) {
+        canvas
+          ..save()
+          ..clipRect(Rect.fromLTRB(-f, 0, w + f, card.cardTop));
       }
       _solidFillP.color = fill;
       canvas.drawPath(shape, _solidFillP);
       // Paint the exact same top radial aura as OpticalCardSurface, aligned in
-      // card coordinates so the tab and card fuse with zero color step.
+      // card coordinates so the tab and card fuse with zero color step. Drawing
+      // `shape` directly with a shader localMatrix avoids both ClipPath SW
+      // rasterization and non-uniform Canvas.scale.
       final cardW = card?.cardWidth ?? w;
       final cx = card != null ? cardW * 0.5 - card.tabLeft : w * 0.5;
       final cy = (card?.cardTop ?? h) - 28.0;
       final rx = math.max(cardW * 0.66, 160.0);
       const ry = 170.0;
       final clear = aura.withValues(alpha: 0.0);
-      _shaderFillP.shader = ui.Gradient.radial(
-        Offset.zero,
+      final auraShader = createEllipticRadialShader(
+        Offset(cx, cy),
         rx,
+        ry,
         [aura, clear, clear],
         const [0.0, 0.74, 1.0],
       );
-      canvas
-        ..save()
-        ..translate(cx, cy)
-        ..scale(1, ry / rx)
-        ..drawRect(
-          Rect.fromCircle(center: Offset.zero, radius: rx),
-          _shaderFillP,
-        )
-        ..restore()
-        ..restore();
+      _shaderFillP.shader = auraShader;
+      try {
+        canvas.drawPath(shape, _shaderFillP);
+      } finally {
+        _shaderFillP.shader = null;
+        auraShader.dispose();
+      }
+      if (clipBottom) canvas.restore();
     } else {
       _solidFillP.color = fill;
       canvas.drawPath(shape, _solidFillP);
@@ -991,12 +1003,18 @@ class IslandTabShape extends CustomPainter {
       }
     }
     if (lineBottom != null) {
-      _shaderStrokeP.shader = ui.Gradient.linear(
+      final lineShader = ui.Gradient.linear(
         Offset.zero,
         Offset(0, h + overhang),
         [line, lineBottom!],
       );
-      canvas.drawPath(outline, _shaderStrokeP);
+      _shaderStrokeP.shader = lineShader;
+      try {
+        canvas.drawPath(outline, _shaderStrokeP);
+      } finally {
+        _shaderStrokeP.shader = null;
+        lineShader.dispose();
+      }
     } else {
       _solidStrokeP.color = line;
       canvas.drawPath(outline, _solidStrokeP);
@@ -1013,7 +1031,7 @@ class IslandTabShape extends CustomPainter {
           cursor.dy >= -specR &&
           cursor.dy <= h + specR) {
         final clearMid = specularMid!.withValues(alpha: 0.0);
-        _shaderStrokeP.shader = ui.Gradient.radial(
+        final specShader = ui.Gradient.radial(
           cursor,
           specR,
           [
@@ -1024,13 +1042,19 @@ class IslandTabShape extends CustomPainter {
           ],
           const [0.0, 0.38, 0.74, 1.0],
         );
-        canvas.drawPath(outline, _shaderStrokeP);
+        _shaderStrokeP.shader = specShader;
+        try {
+          canvas.drawPath(outline, _shaderStrokeP);
+        } finally {
+          _shaderStrokeP.shader = null;
+          specShader.dispose();
+        }
         onSpecularPainted?.call();
       }
     }
 
     if (topGlowCore != null && topGlowFlank != null && w > r * 2 + 8) {
-      _shaderStrokeP.shader = ui.Gradient.linear(
+      final topGlowShader = ui.Gradient.linear(
         Offset(r, 0.5),
         Offset(w - r, 0.5),
         [
@@ -1042,7 +1066,13 @@ class IslandTabShape extends CustomPainter {
         ],
         const [0.0, 0.22, 0.50, 0.78, 1.0],
       );
-      canvas.drawLine(Offset(r, 0.5), Offset(w - r, 0.5), _shaderStrokeP);
+      _shaderStrokeP.shader = topGlowShader;
+      try {
+        canvas.drawLine(Offset(r, 0.5), Offset(w - r, 0.5), _shaderStrokeP);
+      } finally {
+        _shaderStrokeP.shader = null;
+        topGlowShader.dispose();
+      }
     }
   }
 
@@ -1340,27 +1370,44 @@ class _HeadedIslandState extends State<HeadedIsland> {
       footer: widget.footer,
       child: IslandCornerRadius(
         square: _link.square,
-        builder: (context, topLeft, child) => Stack(
-          fit: StackFit.expand,
-          children: [
-            Positioned.fill(
-              top: math.max(0.0, widget.header - 1),
-              bottom: widget.footer,
-              child: Island(
-                color: widget.color,
-                topLeft: topLeft,
-                cardLink: _link,
-                child: const SizedBox.expand(),
+        builder: (context, topLeft, child) {
+          final hasBands = widget.header > 0 || widget.footer > 0;
+          const inner = Radius.circular(Islands.radius - 1);
+          final clipped = hasBands
+              ? ClipPath(
+                  clipper: _HeadedClip(widget.header, widget.footer, topLeft),
+                  child: child,
+                )
+              : OpticalRRectClip(
+                  inset: const EdgeInsets.all(1),
+                  borderRadius: BorderRadius.only(
+                    topLeft: Radius.circular(math.max(0.0, topLeft - 1)),
+                    topRight: inner,
+                    bottomLeft: inner,
+                    bottomRight: inner,
+                  ),
+                  child: child!,
+                );
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              Positioned.fill(
+                top: math.max(0.0, widget.header - 1),
+                bottom: widget.footer,
+                child: Island(
+                  color: widget.color,
+                  topLeft: topLeft,
+                  cardLink: _link,
+                  clipChild: false,
+                  child: const SizedBox.expand(),
+                ),
               ),
-            ),
-            // Inside the outline, with its corners; the header and the
-            // footer as they are.
-            ClipPath(
-              clipper: _HeadedClip(widget.header, widget.footer, topLeft),
-              child: child,
-            ),
-          ],
-        ),
+              // Inside the outline, with its corners; the header and the
+              // footer as they are.
+              clipped,
+            ],
+          );
+        },
         child: widget.child,
       ),
     ),

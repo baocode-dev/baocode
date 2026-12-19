@@ -1889,7 +1889,12 @@ class ChatComposerState extends State<ChatComposer>
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            ComposerImages(images: _pool, child: _editor!),
+            if (style != null)
+              RepaintBoundary(
+                child: ComposerImages(images: _pool, child: _editor!),
+              )
+            else
+              ComposerImages(images: _pool, child: _editor!),
             _buildToolbar(),
           ],
         ),
@@ -1921,7 +1926,7 @@ class ChatComposerState extends State<ChatComposer>
           borderRadius: radius,
           topColor: style.composerFrostedTop,
           bottomColor: style.composerFrostedBottom,
-          blurSigma: 18,
+          enableBlur: widget.onSubmit != null,
           child: box,
         ),
       ),
@@ -2548,24 +2553,25 @@ class _CircularTopHighlightPainter extends CustomPainter {
   const _CircularTopHighlightPainter(this.color);
 
   final Color color;
+  static final _paint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 0.9
+    ..strokeCap = StrokeCap.round;
 
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Rect.fromLTWH(0.75, 0.75, size.width - 1.5, size.height - 1.5);
-    canvas.drawArc(
-      rect,
-      -math.pi * 0.82,
-      math.pi * 0.64,
-      false,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.9
-        ..strokeCap = StrokeCap.round
-        ..shader = LinearGradient(
-          stops: const [0.0, 0.5, 1.0],
-          colors: [const Color(0x00FFFFFF), color, const Color(0x00FFFFFF)],
-        ).createShader(rect),
-    );
+    final shader = LinearGradient(
+      stops: const [0.0, 0.5, 1.0],
+      colors: [const Color(0x00FFFFFF), color, const Color(0x00FFFFFF)],
+    ).createShader(rect);
+    _paint.shader = shader;
+    try {
+      canvas.drawArc(rect, -math.pi * 0.82, math.pi * 0.64, false, _paint);
+    } finally {
+      _paint.shader = null;
+      shader.dispose();
+    }
   }
 
   @override

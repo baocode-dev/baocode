@@ -281,6 +281,16 @@ class ThemeSurfaceStyle {
 
   static final obsidianIndigo = ThemeSurfaceStyle._();
   static const shimmerSweepDuration = Duration(milliseconds: 2400);
+  // Constant stop positions so Skia reuses a single cached 5-stop gradient LUT
+  // across frames instead of uploading a new texture every tick; the sweep
+  // position moves purely via begin/end Alignment (uniform matrix).
+  static const _shimmerStops = [
+    0.0,
+    0.31 / 0.91,
+    0.42 / 0.91,
+    0.55 / 0.91,
+    1.0,
+  ];
 
   LinearGradient shimmerGradient(
     Duration elapsed, {
@@ -291,8 +301,10 @@ class ThemeSurfaceStyle {
     final p = shimmerSweepDuration.inMicroseconds;
     final k = -0.35 + ((elapsed.inMicroseconds % p) / p) * 1.90;
     return LinearGradient(
+      begin: Alignment(-1.0 + 2.0 * (k - 0.55), 0.0),
+      end: Alignment(-1.0 + 2.0 * (k + 0.36), 0.0),
       colors: [base, _indigo, _indigo, shimmerPeakColor, base],
-      stops: [k - 0.55, k - 0.24, k - 0.13, k, k + 0.36],
+      stops: _shimmerStops,
     );
   }
 
