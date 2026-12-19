@@ -1277,87 +1277,91 @@ class StashViewState extends State<StashView> with _StashActions {
 
   Widget _buildBatchBar(AppLocalizations l10n) {
     final ids = [..._picked];
-    return Material(
-      type: MaterialType.transparency,
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(14, 5, 6, 5),
-        decoration: BoxDecoration(
-          color: AppColors.surfaceRaised,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: SettingsColors.stroke),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(
-                alpha: themeColors.dark ? 0.5 : 0.16,
-              ),
-              blurRadius: 24,
-              offset: const Offset(0, 10),
+    final radius = BorderRadius.circular(999);
+    return OpticalDialogSurface.wrap(
+      padding: const EdgeInsets.fromLTRB(14, 5, 6, 5),
+      borderRadius: radius,
+      blurSigma: 18,
+      showTopHighlight: false,
+      showTopAura: false,
+      withMaterial: true,
+      shadows: ThemeSurfaceStyle.current?.elev2Shadows,
+      fallbackDecoration: BoxDecoration(
+        color: AppColors.surfaceRaised,
+        borderRadius: radius,
+        border: Border.all(color: SettingsColors.stroke),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(
+              alpha: themeColors.dark ? 0.5 : 0.16,
             ),
-          ],
-        ),
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                l10n.stashPicked(ids.length),
-                style: SettingsText.label.copyWith(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w500,
-                ),
+            blurRadius: 24,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              l10n.stashPicked(ids.length),
+              style: SettingsText.label.copyWith(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
               ),
-              Container(
-                width: 1,
-                height: 16,
-                margin: const EdgeInsets.symmetric(horizontal: 10),
-                color: SettingsColors.divider,
-              ),
-              if (ids.length >= 2)
-                _BatchAction(
-                  label: l10n.stashMerge,
-                  onTap: () => unawaited(_merge(ids)),
-                ),
-              Builder(
-                builder: (context) => _BatchAction(
-                  label: l10n.stashLinkProject,
-                  onTap: () {
-                    final anchor = anchorOf(context);
-                    if (anchor == null) return;
-                    unawaited(
-                      _filterMenu(
-                        anchor,
-                        _projectEntries((project) {
-                          setState(_picked.clear);
-                          unawaited(_setProject(ids, project));
-                        }),
-                        projects: true,
-                      ),
-                    );
-                  },
-                ),
-              ),
+            ),
+            Container(
+              width: 1,
+              height: 16,
+              margin: const EdgeInsets.symmetric(horizontal: 10),
+              color: SettingsColors.divider,
+            ),
+            if (ids.length >= 2)
               _BatchAction(
-                label: l10n.stashMarkDone,
+                label: l10n.stashMerge,
+                onTap: () => unawaited(_merge(ids)),
+              ),
+            Builder(
+              builder: (context) => _BatchAction(
+                label: l10n.stashLinkProject,
                 onTap: () {
-                  setState(_picked.clear);
-                  unawaited(_setStatus(ids, StashStatus.done));
+                  final anchor = anchorOf(context);
+                  if (anchor == null) return;
+                  unawaited(
+                    _filterMenu(
+                      anchor,
+                      _projectEntries((project) {
+                        setState(_picked.clear);
+                        unawaited(_setProject(ids, project));
+                      }),
+                      projects: true,
+                    ),
+                  );
                 },
               ),
-              _BatchAction(
-                label: l10n.stashDelete,
-                destructive: true,
-                onTap: () => unawaited(_delete(ids)),
-              ),
-              const SizedBox(width: 2),
-              SidebarIconButton(
-                icon: Codicons.close,
-                tooltip: l10n.stashClearPicked,
-                size: 26,
-                onTap: () => setState(_picked.clear),
-              ),
-            ],
-          ),
+            ),
+            _BatchAction(
+              label: l10n.stashMarkDone,
+              onTap: () {
+                setState(_picked.clear);
+                unawaited(_setStatus(ids, StashStatus.done));
+              },
+            ),
+            _BatchAction(
+              label: l10n.stashDelete,
+              destructive: true,
+              onTap: () => unawaited(_delete(ids)),
+            ),
+            const SizedBox(width: 2),
+            SidebarIconButton(
+              icon: Codicons.close,
+              tooltip: l10n.stashClearPicked,
+              size: 26,
+              onTap: () => setState(_picked.clear),
+            ),
+          ],
         ),
       ),
     );
@@ -2814,14 +2818,21 @@ class _DragFeedback extends StatelessWidget {
   final String label;
 
   @override
-  Widget build(BuildContext context) => Material(
-    type: MaterialType.transparency,
-    child: Container(
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(6);
+    return OpticalDialogSurface.wrap(
       constraints: const BoxConstraints(maxWidth: 260),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
+      borderRadius: radius,
+      blurSigma: 0,
+      showTopHighlight: false,
+      showTopAura: false,
+      enableHoverRim: false,
+      withMaterial: true,
+      shadows: ThemeSurfaceStyle.current?.elev2Shadows,
+      fallbackDecoration: BoxDecoration(
         color: AppColors.surfaceRaised,
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: radius,
         border: Border.all(color: SettingsColors.stroke),
       ),
       child: Row(
@@ -2839,8 +2850,8 @@ class _DragFeedback extends StatelessWidget {
           ),
         ],
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// A card's small mark: an icon and a word (reused by forge sub-views).
