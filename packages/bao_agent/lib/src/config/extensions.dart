@@ -393,42 +393,51 @@ String _realPath(String path) {
   }
 }
 
+PromptCommand? _readSkillDir(
+  Directory skillDir,
+  String source,
+  Plugin? plugin,
+) {
+  final file = File(p.join(skillDir.path, 'SKILL.md'));
+  if (!file.existsSync()) return null;
+  final String text;
+  try {
+    text = file.readAsStringSync();
+  } on FileSystemException {
+    return null;
+  }
+  final front = Frontmatter.parse(text);
+  final base = front.string('name') ?? p.basename(skillDir.path);
+  final name = plugin == null ? base : '${plugin.name}:$base';
+  return PromptCommand(
+    name: name,
+    description: front.string('description') ?? _firstLine(front.body) ?? name,
+    body: front.body,
+    path: file.path,
+    source: source,
+    isSkill: true,
+    origin: plugin?.name ?? source,
+    argumentHint: front.string('argument-hint'),
+    allowedTools: front.list('allowed-tools') ?? const [],
+    model: front.string('model'),
+    modelInvocable: !(front.flag('disable-model-invocation') ?? false),
+    userInvocable: front.flag('user-invocable') ?? true,
+    whenToUse: front.string('when_to_use') ?? front.string('when-to-use'),
+    plugin: plugin,
+  );
+}
+
 List<PromptCommand> _skills(String folder, String source, Plugin? plugin) {
   final dir = Directory(folder);
   if (!dir.existsSync()) return const [];
+  if (_readSkillDir(dir, source, plugin) case final direct?) {
+    return [direct];
+  }
   final out = <PromptCommand>[];
-  final entries = _childDirs(dir);
-  for (final skillDir in entries) {
-    final file = File(p.join(skillDir.path, 'SKILL.md'));
-    if (!file.existsSync()) continue;
-    final String text;
-    try {
-      text = file.readAsStringSync();
-    } on FileSystemException {
-      continue;
+  for (final skillDir in _childDirs(dir)) {
+    if (_readSkillDir(skillDir, source, plugin) case final skill?) {
+      out.add(skill);
     }
-    final front = Frontmatter.parse(text);
-    final base = front.string('name') ?? p.basename(skillDir.path);
-    final name = plugin == null ? base : '${plugin.name}:$base';
-    out.add(
-      PromptCommand(
-        name: name,
-        description:
-            front.string('description') ?? _firstLine(front.body) ?? name,
-        body: front.body,
-        path: file.path,
-        source: source,
-        isSkill: true,
-        origin: plugin?.name ?? source,
-        argumentHint: front.string('argument-hint'),
-        allowedTools: front.list('allowed-tools') ?? const [],
-        model: front.string('model'),
-        modelInvocable: !(front.flag('disable-model-invocation') ?? false),
-        userInvocable: front.flag('user-invocable') ?? true,
-        whenToUse: front.string('when_to_use') ?? front.string('when-to-use'),
-        plugin: plugin,
-      ),
-    );
   }
   return out;
 }
