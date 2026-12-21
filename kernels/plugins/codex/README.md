@@ -1,40 +1,80 @@
 # @baocode/kernel-codex
 
-BaoCode kernel plugin for **OpenAI Codex CLI**, speaking the native `codex app-server --stdio` newline-delimited JSON-RPC protocol.
+BaoCode kernel plugin for the [OpenAI Codex CLI](https://github.com/openai/codex).
+Uses the native newline-delimited JSON-RPC connection to `codex app-server --stdio`
+and the BaoCode v2 events API. The CLI owns account credentials and thread storage.
 
-## CLI details
+## Getting started
 
-- **Binary:** `codex`
-- **Launch command:** `codex app-server --stdio`
-- **Install:**
-  - npm: `npm install -g @openai/codex`
-  - Bun: `bun add -g @openai/codex`
-  - Homebrew: `brew install --cask codex`
-- **Authentication:** Run `codex login` in a terminal.
-- **Homepage:** https://github.com/openai/codex
-- **Icon:** `icon.svg` is derived from `codex-color.svg` in [`@lobehub/icons-static-svg`](https://github.com/lobehub/lobe-icons) (MIT license; outer white square removed and `viewBox` tightened; Codex/OpenAI trademark belongs to OpenAI).
+Use a BaoCode build with kernel plugin API 2. Select Codex, check its status panel,
+and sign in there or run `codex login` on the machine that runs the plugin.
+The installation action uses npm in the plugin's data directory. A CLI installed
+with `npm install -g @openai/codex` also works. Update an external CLI with its
+original installer. For SSH sessions, install the CLI on the remote machine and
+use the device sign-in flow when supported.
 
-## Supported protocol features
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `binaryPath` | empty | An explicit path takes precedence. Otherwise the plugin tries PATH, its managed installation and known macOS desktop app paths in order. A broken explicit path is reported. |
+| `sandboxMode` | `workspace-write` | Agent can use `read-only`, `workspace-write` or `danger-full-access`. Ask and Plan request a read-only local sandbox. |
+| `approvalPolicy` | `on-request` | Agent accepts `untrusted`, `on-request` or `never`. Disabling prompts keeps the sandbox in place. |
+| `extraArgs` | empty | Additional quoted arguments for app-server, such as `-c model_reasoning_summary=auto`. Avoid secrets in process arguments. |
 
-- Lifecycle: `initialize`, `initialized` notification, `model/list` (with graceful fallback to defaults), `thread/start`, `thread/resume`, `thread/list` (for session catalog), `thread/rollback` (for rewind), `turn/start` (text, notes, base64 data-URI images, `model`, `effort`, `approvalPolicy`, `sandboxPolicy`), `turn/interrupt`.
-- Streaming notifications: `item/started`, `item/completed`, `item/agentMessage/delta`, `item/reasoning/summaryTextDelta`, `item/reasoning/textDelta`, `item/commandExecution/outputDelta`, `item/plan/delta`, `thread/tokenUsage/updated`, `thread/name/updated`, `turn/started`, `turn/completed`, `error`.
-- Approvals: `item/commandExecution/requestApproval` and `item/fileChange/requestApproval` mapped to `accept` / `acceptForSession` / `decline`.
-- File changes parsed via `parseUnifiedDiff` and emitted as both diff cards and `fileEdited` events.
-- Note: `codex app-server` omits `"jsonrpc": "2.0"` on outbound frames; the client accepts frames with or without that field.
+## Supported workflows
 
-## Configuration
+- Discover models and per-model reasoning effort. Send text, notes and images.
+  Stream replies, reasoning summaries, terminal output, file changes and tool results.
+- Queue, reorder or cancel follow-ups. Send a queued message to the active turn
+  using native steering when possible. Interrupt, release or resume the thread.
+- List sessions by project, rename, fork, roll back or archive them.
+  Forking at an earlier message requires a known Codex turn ID. Rollback changes
+  the conversation history. It does not undo file writes.
+- Use `/review [instructions]` in Agent mode or `/compact` for native operations.
+  Use `/diff` and `/init` for guided prompts. `/new` switches to a fresh thread.
+  Plan mode uses native collaboration settings. An approved plan starts an Agent turn.
+- Show approvals, structured questions, MCP elicitation, plan steps, Codex
+  subagents, and background terminal tasks. Stop only terminals reported by the
+  current thread. The UI depends on the host adapter in the matching BaoCode build.
+- Discover MCP tools, refresh, reconnect and initiate authentication. Reconnect
+  reloads MCP registrations in the current app-server. Per-server enable/disable
+  is unavailable because the CLI exposes no session-local switch. Review MCP
+  permissions separately from the local filesystem sandbox.
+- Display account and quota information when available, context size, token
+  counts and rate-limit resets. API-key and custom-provider sessions can lack
+  subscription quotas. Title and commit-message helpers use ephemeral,
+  isolated threads and decline requests for tools or privileges.
 
-| Key | Type | Default | Description |
-| --- | --- | --- | --- |
-| `binaryPath` | string | — | Custom path to `codex` (defaults to `PATH` lookup). |
-| `sandboxMode` | enum | `workspace-write` | `read-only`, `workspace-write`, or `danger-full-access` (Agent mode; Ask mode always uses `read-only`). |
-| `approvalPolicy` | enum | `on-request` | `untrusted`, `on-request`, or `never` (Agent mode; Ask mode always uses `never`). |
-| `extraArgs` | string | — | Additional shell-quoted arguments appended after `codex app-server --stdio`. |
+Some RPCs depend on the installed CLI version and its experimental API. Older
+servers may omit background tasks or reject isolated auxiliary requests.
+Codex collaboration uses native subagent events. Antigravity-specific swarm files
+and the Claude stream transport are not part of this plugin.
 
-## Verification status
+## Verification
 
-- **Verified against a live CLI binary on this machine** plus full mock `app-server` subprocess tests.
-- Live binary: `/usr/local/bin/codex` (`codex-cli 0.145.0`).
-  - Verified `codex --version`, `codex --help`, `codex app-server --help` (`--stdio` / `--listen stdio://`).
-  - Verified exact v2 request/notification schemas via `codex app-server generate-ts`.
-  - Verified live `codex app-server --stdio` handshake (`initialize` → `initialized` → `model/list` → `thread/list`).
+From the BaoCode repository root, with Bun and project dependencies available:
+
+```sh
+(cd kernels && bun test --timeout 15000 plugins/codex host sdk)
+dart run tool/bundle_kernel_host.dart --check
+dart run tool/publish_plugins.dart --no-sign --smoke --out /tmp/baocode-plugins
+bun kernels/plugins/codex/test/live.ts --replay
+bun kernels/plugins/codex/test/live.ts --codex /absolute/path/to/codex
+```
+
+The regular suite includes real subprocess pipes, scripted RPC responses and
+HTTP relay tests requiring permission to listen on ephemeral loopback ports.
+The opt-in live smoke test starts BaoCode's actual runner with a temporary
+home and an unreachable local provider. It exercises startup, model discovery,
+a real turn, retry and cancellation without using a personal account.
+On POSIX, `--replay` uses a scripted app-server to check a complete successful
+stream, UTF-8, usage deduplication and the final host event.
+Pass `--plugin /absolute/path/to/unpacked/codex` to test a release directory.
+A successful online model response, OAuth consent and remote hosts require
+separate end-to-end checks.
+
+## License
+
+GPL-3.0-only. The icon is derived from `codex-color.svg` in
+[@lobehub/icons-static-svg](https://github.com/lobehub/lobe-icons) (MIT license).
+The outer white square was removed and the viewBox tightened. Codex and OpenAI
+trademarks belong to OpenAI.

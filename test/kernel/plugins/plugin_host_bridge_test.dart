@@ -100,13 +100,10 @@ class _FakeUsageKernel
     with KernelEventSource
     implements AgentKernel, SelectsModel, LoadsHistory {
   _FakeUsageKernel(this.context, {required this.onSend, String? initialModel}) {
-    _model = LocalChoice(
-      [
-        if (initialModel != null)
-          KernelOption(initialModel, initialModel, Icons.hub_outlined, ''),
-      ],
-      selected: initialModel,
-    );
+    _model = LocalChoice([
+      if (initialModel != null)
+        KernelOption(initialModel, initialModel, Icons.hub_outlined, ''),
+    ], selected: initialModel);
   }
 
   final KernelContext context;
@@ -211,7 +208,8 @@ void main() {
 
     test('expands plugin root and rejects traversal, escaping symlinks, sdk, and file URLs', () {
       final pkg = Directory(p.join(temp.path, 'pkg'))..createSync();
-      final outside = File(p.join(temp.path, 'outside.js'))..writeAsStringSync('');
+      final outside = File(p.join(temp.path, 'outside.js'))
+        ..writeAsStringSync('');
       File(p.join(pkg.path, 'bin', 'srv.js'))
         ..createSync(recursive: true)
         ..writeAsStringSync('');
@@ -220,69 +218,70 @@ void main() {
         Link(p.join(pkg.path, 'bin', 'escape.js')).createSync(outside.path);
       }
 
-      final ok = sanitizePluginMcpConfig(
-        {
-          'command': 'node',
-          'args': [r'${CLAUDE_PLUGIN_ROOT}/bin/srv.js', r'--cfg=${BAOCODE_PLUGIN_ROOT}/cfg.json'],
-          'cwd': '.',
-        },
-        packageRoot: realPkg,
-      );
+      final ok = sanitizePluginMcpConfig({
+        'command': 'node',
+        'args': [
+          r'${CLAUDE_PLUGIN_ROOT}/bin/srv.js',
+          r'--cfg=${BAOCODE_PLUGIN_ROOT}/cfg.json',
+        ],
+        'cwd': '.',
+      }, packageRoot: realPkg);
       expect(ok, isNotNull);
       expect(ok!['command'], 'node');
       expect((ok['args']! as List).first, p.join(realPkg, 'bin', 'srv.js'));
-      expect((ok['args']! as List).last, '--cfg=${p.join(realPkg, 'cfg.json')}');
+      expect(
+        (ok['args']! as List).last,
+        '--cfg=${p.join(realPkg, 'cfg.json')}',
+      );
       expect(ok['cwd'], realPkg);
 
       expect(
-        sanitizePluginMcpConfig(
-          {'command': '../outside.js'},
-          packageRoot: realPkg,
-        ),
+        sanitizePluginMcpConfig({
+          'command': '../outside.js',
+        }, packageRoot: realPkg),
         isNull,
       );
       expect(
-        sanitizePluginMcpConfig(
-          {'command': 'node', 'args': [r'${CLAUDE_PLUGIN_ROOT}/../outside.js']},
-          packageRoot: realPkg,
-        ),
+        sanitizePluginMcpConfig({
+          'command': 'node',
+          'args': [r'${CLAUDE_PLUGIN_ROOT}/../outside.js'],
+        }, packageRoot: realPkg),
         isNull,
       );
       expect(
-        sanitizePluginMcpConfig(
-          {'command': 'node', 'args': [r'--cfg=${CLAUDE_PLUGIN_ROOT}/../../etc/passwd']},
-          packageRoot: realPkg,
-        ),
+        sanitizePluginMcpConfig({
+          'command': 'node',
+          'args': [r'--cfg=${CLAUDE_PLUGIN_ROOT}/../../etc/passwd'],
+        }, packageRoot: realPkg),
         isNull,
       );
       expect(
-        sanitizePluginMcpConfig(
-          {'command': 'node', 'cwd': '../outside'},
-          packageRoot: realPkg,
-        ),
+        sanitizePluginMcpConfig({
+          'command': 'node',
+          'cwd': '../outside',
+        }, packageRoot: realPkg),
         isNull,
       );
       if (!Platform.isWindows) {
         expect(
-          sanitizePluginMcpConfig(
-            {'command': './bin/escape.js'},
-            packageRoot: realPkg,
-          ),
+          sanitizePluginMcpConfig({
+            'command': './bin/escape.js',
+          }, packageRoot: realPkg),
           isNull,
         );
       }
       expect(
-        sanitizePluginMcpConfig(
-          {'type': 'http', 'url': 'file:///etc/passwd'},
-          packageRoot: realPkg,
-        ),
+        sanitizePluginMcpConfig({
+          'type': 'http',
+          'url': 'file:///etc/passwd',
+        }, packageRoot: realPkg),
         isNull,
       );
       expect(
-        sanitizePluginMcpConfig(
-          {'type': 'sdk', 'name': 'baocode'},
-          packageRoot: realPkg,
-        ),
+        sanitizePluginMcpConfig({
+          'type': 'sdk',
+          'name': 'baocode',
+        }, packageRoot: realPkg),
         isNull,
       );
     });
@@ -324,7 +323,8 @@ void main() {
     });
 
     PluginProcess makeProcess(
-      FutureOr<void> Function(_MockChannel ch, Map<String, Object?> msg) onFrame,
+      FutureOr<void> Function(_MockChannel ch, Map<String, Object?> msg)
+      onFrame,
     ) => PluginProcess(
       pluginId: 'test-plg',
       pluginDir: temp.path,
@@ -334,19 +334,556 @@ void main() {
       channelFactory: (_) async => _MockChannel(onFrame: onFrame),
     );
 
-    PluginKernel makeKernel(KernelContext ctx, PluginProcess process) =>
-        PluginKernel(
-          descriptor: KernelDescriptor(
-            id: 'test-plg',
-            label: 'TestPlg',
-            icon: Icons.hub_outlined,
-            description: 'Test',
-            create: (_) => throw UnimplementedError(),
+    PluginKernel makeKernel(
+      KernelContext ctx,
+      PluginProcess process, {
+      Set<KernelCapability> initialCapabilities = const {},
+    }) => PluginKernel(
+      descriptor: KernelDescriptor(
+        id: 'test-plg',
+        label: 'TestPlg',
+        icon: Icons.hub_outlined,
+        description: 'Test',
+        create: (_) => throw UnimplementedError(),
+      ),
+      context: ctx,
+      process: process,
+      instanceId: 'inst-1',
+      initialCapabilities: initialCapabilities,
+    );
+
+    test(
+      'events mode publishes command changes and bridges MCP panel requests',
+      () async {
+        late _MockChannel channel;
+        const command = {
+          'name': 'review',
+          'description': 'Review changes',
+          'argumentHint': '[base]',
+        };
+        Object loginReply = {'url': 'https://example.org/authorize'};
+        var reconnected = false;
+        var pushOnly = false;
+        final actions = <String>[];
+        final proc = makeProcess((ch, msg) {
+          channel = ch;
+          final id = msg['id'];
+          if (id == null) return;
+          switch (msg['method']) {
+            case 'initialize':
+              ch.sendResult(id, {'protocolVersion': 2});
+            case 'session/create':
+              ch.sendNotification('session/state', {
+                'instanceId': 'inst-1',
+                'state': {
+                  'commands': [command],
+                  'mcpServers': [
+                    {'name': 'docs', 'status': 'pending'},
+                  ],
+                },
+              });
+              ch.sendResult(id, {'ok': true});
+            case 'session/mcp':
+              final params = msg['params']! as Map;
+              final action = params['action']! as String;
+              actions.add(action);
+              expect(params['instanceId'], 'inst-1');
+              switch (action) {
+                case 'refresh':
+                  if (pushOnly) {
+                    ch.sendResult(id, {'ok': true});
+                    break;
+                  }
+                  ch.sendResult(id, {
+                    'servers': [
+                      {
+                        'name': 'docs',
+                        'status': reconnected ? 'connected' : 'needsAuth',
+                        'scope': 'codex',
+                        'version': '1.2',
+                        'tools': ['lookup'],
+                      },
+                    ],
+                  });
+                case 'reconnect':
+                  reconnected = params['name'] == 'docs';
+                  ch.sendResult(id, {
+                    'ok': true,
+                    'result': {'ok': reconnected},
+                  });
+                case 'authenticate':
+                  expect(params['name'], 'docs');
+                  ch.sendResult(id, loginReply);
+                default:
+                  fail('Unexpected MCP action: $action');
+              }
+            case 'session/dispose':
+            case 'shutdown':
+              ch.sendResult(id, {'ok': true});
+            default:
+              fail('Unexpected plugin request: ${msg['method']}');
+          }
+        });
+        addTearDown(proc.stop);
+        final transport = await PluginClaudeTransport.start(
+          ClaudeLaunch(cwd: cwd),
+          pluginId: 'test-plg',
+          label: 'TestPlg',
+          store: SessionStore(sessionId: 'events-panel', cwd: cwd),
+          environment: env,
+          brief: const ForeignBrief(),
+          mcpServersLoader: () async => const [],
+          createKernel: (ctx) => makeKernel(
+            ctx,
+            proc,
+            initialCapabilities: const {
+              KernelCapability.commands,
+              KernelCapability.mcp,
+            },
           ),
-          context: ctx,
-          process: process,
-          instanceId: 'inst-1',
         );
+        addTearDown(transport.close);
+        final updates = <Object?>[];
+        final sub = transport.messages.listen((message) {
+          if (message['subtype'] == 'commands_changed') {
+            updates.add(message['commands']);
+          }
+        });
+        addTearDown(sub.cancel);
+        var requestId = 0;
+        Future<Map> control(String subtype, [String? name]) async {
+          final id = 'control-${++requestId}';
+          final response = transport.messages.firstWhere(
+            (m) => (m['response'] as Map?)?['request_id'] == id,
+          );
+          transport.write({
+            'type': 'control_request',
+            'request_id': id,
+            'request': {'subtype': subtype, 'serverName': ?name},
+          });
+          return (await response)['response']! as Map;
+        }
+
+        final firstUpdate = transport.messages.firstWhere(
+          (m) => m['subtype'] == 'commands_changed',
+        );
+        expect((await control('initialize'))['subtype'], 'success');
+        expect((await firstUpdate)['commands'], [command]);
+        final cleared = transport.messages.firstWhere(
+          (m) => m['subtype'] == 'commands_changed',
+        );
+        for (final commands in [
+          [command],
+          <Object?>[],
+        ]) {
+          channel.sendNotification('session/state', {
+            'instanceId': 'inst-1',
+            'state': {'commands': commands},
+          });
+        }
+        expect((await cleared)['commands'], isEmpty);
+        expect(updates, [
+          [command],
+          [],
+        ]);
+
+        Future<Map> server() async {
+          final payload = (await control('mcp_status'))['response']! as Map;
+          return (payload['mcpServers']! as List).single as Map;
+        }
+
+        expect(await server(), {
+          'name': 'docs',
+          'status': 'needs-auth',
+          'scope': 'codex',
+          'serverInfo': {'version': '1.2'},
+          'tools': [
+            {'name': 'lookup'},
+          ],
+        });
+        expect((await control('mcp_authenticate', 'docs'))['response'], {
+          'authUrl': 'https://example.org/authorize',
+        });
+        loginReply = {'url': 'https://user:secret@example.org/'};
+        final denied = await control('mcp_authenticate', 'docs');
+        expect(denied['subtype'], 'error');
+        expect(jsonEncode(denied), isNot(contains('secret')));
+        loginReply = {
+          'ok': true,
+          'url': null,
+          'result': {'ok': false},
+        };
+        expect((await control('mcp_authenticate', 'docs'))['subtype'], 'error');
+        expect((await control('mcp_reconnect'))['subtype'], 'error');
+        expect((await control('mcp_reconnect', 'unknown'))['subtype'], 'error');
+        expect((await control('mcp_reconnect', 'docs'))['subtype'], 'success');
+        expect((await server())['status'], 'connected');
+        pushOnly = true;
+        channel.sendNotification('session/state', {
+          'instanceId': 'inst-1',
+          'state': {
+            'mcpServers': [
+              {'name': 'docs', 'status': 'failed', 'error': 'Offline'},
+            ],
+          },
+        });
+        expect(await server(), {
+          'name': 'docs',
+          'status': 'failed',
+          'error': 'Offline',
+          'tools': [],
+        });
+        expect(actions, [
+          'refresh',
+          'authenticate',
+          'authenticate',
+          'authenticate',
+          'reconnect',
+          'reconnect',
+          'refresh',
+          'refresh',
+        ]);
+      },
+    );
+
+    test('events mode tracks and stops only active background commands of the current session', () async {
+      late _MockChannel channel;
+      late PluginKernel kernel;
+      final stops = <Object?>[];
+      final proc = makeProcess((ch, msg) {
+        channel = ch;
+        final id = msg['id'];
+        if (id == null) return;
+        switch (msg['method']) {
+          case 'initialize':
+            ch.sendResult(id, {'protocolVersion': 2});
+          case 'session/create':
+            ch.sendResult(id, {'sessionId': 'thread-1'});
+          case 'session/stopTask':
+            stops.add(msg['params']);
+            ch.sendResult(id, {'ok': true});
+          case 'session/dispose':
+          case 'shutdown':
+            ch.sendResult(id, {'ok': true});
+          default:
+            fail('Unexpected method: ${msg['method']}');
+        }
+      });
+      addTearDown(proc.stop);
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: cwd),
+        pluginId: 'test-plg',
+        label: 'TestPlg',
+        store: SessionStore(sessionId: 'events-tasks', cwd: cwd),
+        environment: env,
+        brief: const ForeignBrief(),
+        createKernel: (ctx) => kernel = makeKernel(ctx, proc),
+      );
+      addTearDown(transport.close);
+      final messages = <Map<String, Object?>>[];
+      final translated = <KernelEvent>[];
+      var seq = 0;
+      final translator = ClaudeTranslator(
+        emit: translated.add,
+        nextSeq: () => ++seq,
+      )..turnId = 'turn-1';
+      final sub = transport.messages.listen((message) {
+        messages.add(message);
+        if (message['type'] != 'control_response') {
+          translator.translate(message);
+        }
+      });
+      addTearDown(sub.cancel);
+      var nextId = 0;
+      Future<Map> request(String subtype, [String? taskId]) async {
+        final id = 'ctl-${++nextId}';
+        final response = transport.messages.firstWhere(
+          (m) => (m['response'] as Map?)?['request_id'] == id,
+        );
+        transport.write({
+          'type': 'control_request',
+          'request_id': id,
+          'request': {'subtype': subtype, 'task_id': ?taskId},
+        });
+        return ((await response)['response']! as Map)['response'] as Map;
+      }
+
+      await request('initialize');
+      expect(await kernel.ensureCreated(), isTrue);
+      void send(String type, Map<String, Object?> data) {
+        channel.sendNotification('session/$type', {
+          'instanceId': 'inst-1',
+          type: data,
+        });
+      }
+
+      const running = {
+        'id': 'terminal:1',
+        'description': 'Build',
+        'kind': 'command',
+        'status': 'running',
+        'startedAt': 1234,
+        'toolUseId': 'sh',
+        'background': true,
+        'stoppable': true,
+        'outputFile': 'build.log',
+      };
+      void report(List<Map<String, Object?>> tasks) =>
+          send('event', {'type': 'tasks', 'tasks': tasks});
+      Iterable<Map> events(String subtype) =>
+          messages.where((m) => m['subtype'] == subtype);
+      // Undeclared capability, foreground commands and agent cards do not create Bash tasks.
+      report([running]);
+      await pumpEventQueue();
+      expect(events('task_started'), isEmpty);
+      expect(await request('stop_task', 'terminal:1'), {'stopped': false});
+      send('state', {
+        'capabilities': ['backgroundTasks'],
+      });
+      send('event', {
+        'type': 'itemUpserted',
+        'id': 'sh',
+        'item': {'t': 'terminal', 'command': 'build', 'status': 'running'},
+      });
+      for (var i = 0; i < 2; i++) {
+        report([
+          running,
+          {...running, 'id': 'agent:1', 'kind': 'agent'},
+          {...running, 'id': 'fg', 'background': false},
+        ]);
+      }
+      await pumpEventQueue();
+      final start = events('task_started').single;
+      expect(start['task_type'], 'local_bash');
+      expect(start['tool_use_id'], startsWith('toolu_plg_'));
+      expect(start['is_backgrounded'], isTrue);
+      final task = translated.whereType<TasksReported>().last.tasks.single;
+      expect(task.kind, KernelTaskKind.command);
+      expect(task.outputFile, 'build.log');
+      expect(task.background, isTrue);
+      report([
+        {...running, 'summary': 'Compiling'},
+      ]);
+      await pumpEventQueue();
+      expect(events('task_updated'), hasLength(1));
+      expect(
+        translated.whereType<TasksReported>().last.tasks.single.summary,
+        'Compiling',
+      );
+      expect(await request('stop_task', 'agent:1'), {'stopped': false});
+      expect(await request('stop_task', 'terminal:1'), {'stopped': true});
+      for (var i = 0; i < 2; i++) {
+        report([
+          {...running, 'status': 'succeeded', 'summary': 'Done'},
+        ]);
+      }
+      await pumpEventQueue();
+      final end = events('task_notification').single;
+      expect(end['status'], 'completed');
+      expect(end['tool_use_id'], start['tool_use_id']);
+      expect(
+        translated.whereType<TasksReported>().last.tasks.single.status,
+        CommandStatus.succeeded,
+      );
+      expect(await request('stop_task', 'terminal:1'), {'stopped': false});
+      report([
+        {...running, 'id': 'terminal:2', 'stoppable': false},
+      ]);
+      await pumpEventQueue();
+      expect(await request('stop_task', 'terminal:2'), {'stopped': false});
+      report([
+        {...running, 'id': 'terminal:2', 'status': 'failed'},
+      ]);
+      report([
+        {...running, 'id': 'terminal:3'},
+      ]);
+      report([]);
+      report([
+        {...running, 'id': 'terminal:4'},
+      ]);
+      await pumpEventQueue();
+      expect(await request('stop_task', 'terminal:4'), {'stopped': true});
+      expect(await request('stop_task', 'terminal:4'), {'stopped': false});
+      report([]);
+      report([
+        {...running, 'id': 'terminal:5'},
+      ]);
+      send('state', {'sessionId': 'thread-2'});
+      report([]);
+      await pumpEventQueue();
+      expect(events('task_notification').map((m) => m['status']), [
+        'completed',
+        'failed',
+        'completed',
+        'stopped',
+        'stopped',
+      ]);
+      expect(await request('stop_task', 'terminal:5'), {'stopped': false});
+      expect(stops, [
+        {'instanceId': 'inst-1', 'taskId': 'terminal:1'},
+        {'instanceId': 'inst-1', 'taskId': 'terminal:4'},
+      ]);
+    });
+
+    test('events mode clears persisted remoteSessionId when plugin resets session (e.g. /new) and replays selections made while session/create is in flight', () async {
+      final createStarted = Completer<void>();
+      final createGate = Completer<void>();
+      final selects = <Map<Object?, Object?>>[];
+      var turnCount = 0;
+      final proc = makeProcess((ch, msg) {
+        final id = msg['id'];
+        if (id == null) return;
+        switch (msg['method']) {
+          case 'initialize':
+            ch.sendResult(id, {'protocolVersion': 2});
+          case 'session/create':
+            if (!createStarted.isCompleted) createStarted.complete();
+            unawaited(
+              createGate.future.then((_) {
+                ch.sendNotification('session/state', {
+                  'instanceId': 'inst-1',
+                  'state': {
+                    'commands': [
+                      {'name': 'new', 'description': 'New chat'},
+                    ],
+                    'model': {
+                      'options': [
+                        {'id': 'm1', 'label': 'M1'},
+                        {'id': 'm2', 'label': 'M2'},
+                      ],
+                      'selected': 'm1',
+                    },
+                    'mode': {
+                      'options': [
+                        {'id': 'agent', 'label': 'Agent'},
+                        {'id': 'plan', 'label': 'Plan'},
+                      ],
+                      'selected': 'agent',
+                    },
+                  },
+                });
+                ch.sendResult(id, {'ok': true});
+              }),
+            );
+          case 'session/select':
+            selects.add((msg['params']! as Map).cast<Object?, Object?>());
+            ch.sendResult(id, {'ok': true});
+          case 'session/send':
+            turnCount++;
+            final turn = ((msg['params']! as Map)['turn']! as Map)
+                .cast<String, Object?>();
+            final turnId = turn['id']! as String;
+            final text = turn['text']! as String;
+            ch.sendNotification('session/event', {
+              'instanceId': 'inst-1',
+              'event': {'type': 'turnStarted', 'turnId': turnId},
+            });
+            if (text == '/new') {
+              ch.sendNotification('session/state', {
+                'instanceId': 'inst-1',
+                'state': {'sessionId': null},
+              });
+            } else {
+              ch.sendNotification('session/state', {
+                'instanceId': 'inst-1',
+                'state': {'sessionId': 'thread-$turnCount'},
+              });
+            }
+            ch.sendNotification('session/event', {
+              'instanceId': 'inst-1',
+              'event': {'type': 'turnEnded', 'turnId': turnId},
+            });
+            ch.sendResult(id, {'ok': true});
+          case 'session/dispose':
+          case 'shutdown':
+            ch.sendResult(id, {'ok': true});
+          default:
+            fail('Unexpected method: ${msg['method']}');
+        }
+      });
+      addTearDown(proc.stop);
+      final store = SessionStore(sessionId: 'events-new-reset', cwd: cwd);
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: cwd),
+        pluginId: 'test-plg',
+        label: 'TestPlg',
+        store: store,
+        environment: env,
+        brief: const ForeignBrief(),
+        mcpServersLoader: () async => const [],
+        createKernel: (ctx) => makeKernel(
+          ctx,
+          proc,
+          initialCapabilities: const {
+            KernelCapability.commands,
+            KernelCapability.model,
+            KernelCapability.mode,
+          },
+        ),
+      );
+      addTearDown(transport.close);
+
+      Future<Map> control(
+        String id,
+        String subtype, [
+        Map<String, Object?> extra = const {},
+      ]) async {
+        final resp = transport.messages.firstWhere(
+          (m) => (m['response'] as Map?)?['request_id'] == id,
+        );
+        transport.write({
+          'type': 'control_request',
+          'request_id': id,
+          'request': {'subtype': subtype, ...extra},
+        });
+        return (await resp)['response']! as Map;
+      }
+
+      // initialize starts session/create in the background; set_model arrives
+      // while session/create is already in flight and must be replayed once created.
+      expect((await control('c1', 'initialize'))['subtype'], 'success');
+      await createStarted.future;
+      expect(
+        (await control('c2', 'set_model', {'model': 'm2'}))['subtype'],
+        'success',
+      );
+      createGate.complete();
+      await pumpEventQueue();
+      expect(
+        selects.any((s) => s['kind'] == 'model' && s['id'] == 'm2'),
+        isTrue,
+      );
+
+      Future<Map> sendTurn(String uuid, String text) async {
+        final res = transport.messages.firstWhere((m) => m['type'] == 'result');
+        transport.write({
+          'type': 'user',
+          'uuid': uuid,
+          'message': {'role': 'user', 'content': text},
+        });
+        return await res;
+      }
+
+      await sendTurn('u1', 'hello');
+      var syncNotes = store.extras
+          .where((e) => e['type'] == PluginClaudeTransport.syncType)
+          .toList();
+      expect(syncNotes.last['remoteSessionId'], 'thread-1');
+
+      // /new clears sessionId -> sync marker must record null so a resumed
+      // session cannot jump back to thread-1.
+      await sendTurn('u2', '/new');
+      syncNotes = store.extras
+          .where((e) => e['type'] == PluginClaudeTransport.syncType)
+          .toList();
+      expect(syncNotes.last['remoteSessionId'], isNull);
+
+      await sendTurn('u3', 'fresh');
+      syncNotes = store.extras
+          .where((e) => e['type'] == PluginClaudeTransport.syncType)
+          .toList();
+      expect(syncNotes.last['remoteSessionId'], 'thread-3');
+    });
 
     test('bridges user HTTP + colon-named plugin MCP alongside baocode SDK, enforces switches, augments mcp_status, and closes cleanly', () async {
       await HttpOverrides.runWithHttpOverrides(() async {
@@ -380,19 +917,32 @@ void main() {
               ],
             },
             'tools/call' => {
-              'content': [{'type': 'text', 'text': 'ok:${req.uri.path}'}],
+              'content': [
+                {'type': 'text', 'text': 'ok:${req.uri.path}'},
+              ],
             },
             _ => <String, Object?>{},
           };
-          req.response.write(jsonEncode({'jsonrpc': '2.0', 'id': body['id'], 'result': result}));
+          req.response.write(
+            jsonEncode({'jsonrpc': '2.0', 'id': body['id'], 'result': result}),
+          );
           await req.response.close();
         });
 
         writeJson(p.join(home, '.claude.json'), {
           'mcpServers': {
-            'user-http': {'type': 'http', 'url': 'http://127.0.0.1:${upstream.port}/user'},
-            'off-srv': {'type': 'http', 'url': 'http://127.0.0.1:${upstream.port}/off'},
-            'plugin:demo:db': {'type': 'http', 'url': 'http://127.0.0.1:${upstream.port}/db'},
+            'user-http': {
+              'type': 'http',
+              'url': 'http://127.0.0.1:${upstream.port}/user',
+            },
+            'off-srv': {
+              'type': 'http',
+              'url': 'http://127.0.0.1:${upstream.port}/off',
+            },
+            'plugin:demo:db': {
+              'type': 'http',
+              'url': 'http://127.0.0.1:${upstream.port}/db',
+            },
           },
         });
 
@@ -426,7 +976,9 @@ void main() {
           sdkServers: const ['baocode'],
           switches: const ExtensionSwitches(
             disabledServers: {'off-srv'},
-            disabledTools: {'user-http': {'block_me'}},
+            disabledTools: {
+              'user-http': {'block_me'},
+            },
           ),
         );
         final flagUpdates = <Map<String, Object?>>[];
@@ -462,7 +1014,9 @@ void main() {
                     'mcp_response': {
                       'jsonrpc': '2.0',
                       'id': (req['message']! as Map)['id'],
-                      'result': {'tools': ['sdk_tool']},
+                      'result': {
+                        'tools': ['sdk_tool'],
+                      },
                     },
                   },
                 },
@@ -488,11 +1042,16 @@ void main() {
           return (responses.remove(id)!['response']! as Map).cast();
         }
 
-        await control('c1', 'initialize', {'sdkMcpServers': ['baocode']});
+        await control('c1', 'initialize', {
+          'sdkMcpServers': ['baocode'],
+        });
         final servers = (createParams!['mcpServers']! as List)
             .cast<Map<String, Object?>>();
         final byName = {for (final s in servers) s['name']! as String: s};
-        expect(byName.keys, unorderedEquals(['baocode', 'user-http', 'plugin:demo:db']));
+        expect(
+          byName.keys,
+          unorderedEquals(['baocode', 'user-http', 'plugin:demo:db']),
+        );
 
         // Wrong bearer rejected.
         await _postJson(
@@ -514,13 +1073,19 @@ void main() {
         // user-http filters block_me and calls allow_me.
         final userUrl = byName['user-http']!['url']! as String;
         final userAuth =
-            (byName['user-http']!['headers']! as Map)['Authorization']! as String;
+            (byName['user-http']!['headers']! as Map)['Authorization']!
+                as String;
         final listed = await _postJson(userUrl, userAuth, {
           'jsonrpc': '2.0',
           'id': 2,
           'method': 'tools/list',
         });
-        expect(((listed['result']! as Map)['tools']! as List).map((t) => (t as Map)['name']), ['allow_me']);
+        expect(
+          ((listed['result']! as Map)['tools']! as List).map(
+            (t) => (t as Map)['name'],
+          ),
+          ['allow_me'],
+        );
         final blocked = await _postJson(userUrl, userAuth, {
           'jsonrpc': '2.0',
           'id': 3,
@@ -532,19 +1097,27 @@ void main() {
         // Colon-named plugin MCP round-trips cleanly over McpHttpServer.
         final dbUrl = byName['plugin:demo:db']!['url']! as String;
         final dbAuth =
-            (byName['plugin:demo:db']!['headers']! as Map)['Authorization']! as String;
+            (byName['plugin:demo:db']!['headers']! as Map)['Authorization']!
+                as String;
         final dbCall = await _postJson(dbUrl, dbAuth, {
           'jsonrpc': '2.0',
           'id': 4,
           'method': 'tools/call',
           'params': {'name': 'allow_me'},
         });
-        expect((((dbCall['result']! as Map)['content']! as List).single as Map)['text'], 'ok:/db');
+        expect(
+          (((dbCall['result']! as Map)['content']! as List).single
+              as Map)['text'],
+          'ok:/db',
+        );
 
         // claude-stream mcp_status is augmented with host-bridged servers (including disabled).
         final status = await control('c2', 'mcp_status');
-        final statusList = (status['mcpServers']! as List).cast<Map<String, Object?>>();
-        final statusByName = {for (final s in statusList) s['name']: s['status']};
+        final statusList = (status['mcpServers']! as List)
+            .cast<Map<String, Object?>>();
+        final statusByName = {
+          for (final s in statusList) s['name']: s['status'],
+        };
         expect(statusByName['user-http'], 'connected');
         expect(statusByName['plugin:demo:db'], 'connected');
         expect(statusByName['off-srv'], 'disabled');
@@ -580,18 +1153,27 @@ void main() {
       final p1 = makeProcess((ch, msg) {
         final id = msg['id'];
         if (id == null) return;
-        if (msg['method'] == 'initialize') ch.sendResult(id, {'protocolVersion': 2});
+        if (msg['method'] == 'initialize') {
+          ch.sendResult(id, {'protocolVersion': 2});
+        }
         if (msg['method'] == 'session/create') {
           strictParams = (msg['params']! as Map).cast();
           ch.sendResult(id, {'ok': true});
         }
-        if (msg['method'] == 'session/rawControl' || msg['method'] == 'session/dispose' || msg['method'] == 'shutdown') {
+        if (msg['method'] == 'session/rawControl' ||
+            msg['method'] == 'session/dispose' ||
+            msg['method'] == 'shutdown') {
           ch.sendResult(id, const <String, Object?>{});
         }
       });
       addTearDown(p1.stop);
       final t1 = await PluginClaudeTransport.start(
-        ClaudeLaunch(cwd: cwd, sdkServers: const ['baocode'], tools: const [], userServers: false),
+        ClaudeLaunch(
+          cwd: cwd,
+          sdkServers: const ['baocode'],
+          tools: const [],
+          userServers: false,
+        ),
         pluginId: 'test-plg',
         label: 'TestPlg',
         protocolMode: 'claude-stream',
@@ -601,7 +1183,11 @@ void main() {
         createKernel: (ctx) => makeKernel(ctx, p1),
       );
       addTearDown(t1.close);
-      t1.write({'type': 'control_request', 'request_id': 'i1', 'request': {'subtype': 'initialize'}});
+      t1.write({
+        'type': 'control_request',
+        'request_id': 'i1',
+        'request': {'subtype': 'initialize'},
+      });
       for (var i = 0; i < 50 && strictParams == null; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
@@ -616,12 +1202,16 @@ void main() {
       final p2 = makeProcess((ch, msg) {
         final id = msg['id'];
         if (id == null) return;
-        if (msg['method'] == 'initialize') ch.sendResult(id, {'protocolVersion': 2});
+        if (msg['method'] == 'initialize') {
+          ch.sendResult(id, {'protocolVersion': 2});
+        }
         if (msg['method'] == 'session/create') {
           remoteParams = (msg['params']! as Map).cast();
           ch.sendResult(id, {'ok': true});
         }
-        if (msg['method'] == 'session/rawControl' || msg['method'] == 'session/dispose' || msg['method'] == 'shutdown') {
+        if (msg['method'] == 'session/rawControl' ||
+            msg['method'] == 'session/dispose' ||
+            msg['method'] == 'shutdown') {
           ch.sendResult(id, const <String, Object?>{});
         }
       });
@@ -653,7 +1243,11 @@ void main() {
         createKernel: (ctx) => makeKernel(ctx, p2),
       );
       addTearDown(t2.close);
-      t2.write({'type': 'control_request', 'request_id': 'i2', 'request': {'subtype': 'initialize'}});
+      t2.write({
+        'type': 'control_request',
+        'request_id': 'i2',
+        'request': {'subtype': 'initialize'},
+      });
       for (var i = 0; i < 50 && remoteParams == null; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
@@ -729,7 +1323,9 @@ void main() {
             ch.sendResult(id, const <String, Object?>{});
           case 'session/rawMessage':
             final params = (msg['params']! as Map).cast<String, Object?>();
-            rawMessages.add((params['message']! as Map).cast<String, Object?>());
+            rawMessages.add(
+              (params['message']! as Map).cast<String, Object?>(),
+            );
             ch.sendResult(id, const <String, Object?>{});
           case 'session/dispose':
           case 'shutdown':
@@ -757,7 +1353,11 @@ void main() {
       });
       addTearDown(sub.cancel);
 
-      transport.write({'type': 'control_request', 'request_id': 'init', 'request': {'subtype': 'initialize'}});
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'init',
+        'request': {'subtype': 'initialize'},
+      });
       for (var i = 0; i < 100 && !doneIds.contains('init'); i++) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
@@ -774,12 +1374,19 @@ void main() {
       transport.write({
         'type': 'control_request',
         'request_id': 'eff',
-        'request': {'subtype': 'apply_flag_settings', 'settings': {'effortLevel': 'high'}},
+        'request': {
+          'subtype': 'apply_flag_settings',
+          'settings': {'effortLevel': 'high'},
+        },
       });
       for (var i = 0; i < 50 && !doneIds.contains('eff'); i++) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
-      transport.write({'type': 'user', 'uuid': 'u1', 'message': {'role': 'user', 'content': 'hi'}});
+      transport.write({
+        'type': 'user',
+        'uuid': 'u1',
+        'message': {'role': 'user', 'content': 'hi'},
+      });
       for (var i = 0; i < 50 && rawMessages.isEmpty; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
@@ -791,21 +1398,26 @@ void main() {
         'request_id': 'sw',
         'request': {
           'subtype': 'apply_flag_settings',
-          'settings': {'skillOverrides': {'sync-s': 'off'}},
+          'settings': {
+            'skillOverrides': {'sync-s': 'off'},
+          },
         },
       });
       for (var i = 0; i < 50 && !doneIds.contains('sw'); i++) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
-      transport.write({'type': 'user', 'uuid': 'u2', 'message': {'role': 'user', 'content': 'next'}});
+      transport.write({
+        'type': 'user',
+        'uuid': 'u2',
+        'message': {'role': 'user', 'content': 'next'},
+      });
       for (var i = 0; i < 100 && rawMessages.length < 2; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
       final updated = rawMessages[1]['_brief']! as Map<String, Object?>;
-      expect(
-        (updated['skills']! as List).map((s) => (s as Map)['name']),
-        ['bundled-skill'],
-      );
+      expect((updated['skills']! as List).map((s) => (s as Map)['name']), [
+        'bundled-skill',
+      ]);
     });
 
     test('events mode emits brief-change reminder note on skill toggle and forwards usage contract', () async {
@@ -833,8 +1445,11 @@ void main() {
                 {'name': 'plugin-only', 'status': 'connected'},
               ],
             });
+          case 'session/mcp':
+            ch.sendResult(id, {'ok': true});
           case 'session/send':
-            final turn = ((msg['params']! as Map)['turn']! as Map).cast<String, Object?>();
+            final turn = ((msg['params']! as Map)['turn']! as Map)
+                .cast<String, Object?>();
             sentTurns.add(turn);
             turnNum++;
             ch.sendResult(id, {'ok': true});
@@ -863,37 +1478,76 @@ void main() {
       final sub = transport.messages.listen(emitted.add);
       addTearDown(sub.cancel);
 
-      transport.write({'type': 'user', 'uuid': 't1', 'message': {'role': 'user', 'content': 'first'}});
+      transport.write({
+        'type': 'user',
+        'uuid': 't1',
+        'message': {'role': 'user', 'content': 'first'},
+      });
       for (var i = 0; i < 100 && turnNum < 1; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
       expect((sentTurns[0]['notes'] as List? ?? const []), isEmpty);
 
       // mcp_status merges plugin-reported and host-bridged servers.
-      transport.write({'type': 'control_request', 'request_id': 'ms', 'request': {'subtype': 'mcp_status'}});
-      for (var i = 0; i < 50 && !emitted.any((m) => (m['response'] as Map?)?['request_id'] == 'ms'); i++) {
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'ms',
+        'request': {'subtype': 'mcp_status'},
+      });
+      for (
+        var i = 0;
+        i < 50 &&
+            !emitted.any((m) => (m['response'] as Map?)?['request_id'] == 'ms');
+        i++
+      ) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
-      final msResp = emitted.firstWhere((m) => (m['response'] as Map?)?['request_id'] == 'ms');
-      final msList = (((msResp['response']! as Map)['response']! as Map)['mcpServers']! as List)
-          .cast<Map<String, Object?>>();
-      expect(msList.map((s) => s['name']), unorderedEquals(['plugin-only', 'host-only']));
+      final msResp = emitted.firstWhere(
+        (m) => (m['response'] as Map?)?['request_id'] == 'ms',
+      );
+      final msList =
+          (((msResp['response']! as Map)['response']! as Map)['mcpServers']!
+                  as List)
+              .cast<Map<String, Object?>>();
+      expect(
+        msList.map((s) => s['name']),
+        unorderedEquals(['plugin-only', 'host-only']),
+      );
 
       // Disable skill 'alpha' -> turn 2 gets concise brief-change note.
       transport.write({
         'type': 'control_request',
         'request_id': 'sw',
-        'request': {'subtype': 'apply_flag_settings', 'settings': {'skillOverrides': {'alpha': 'off'}}},
+        'request': {
+          'subtype': 'apply_flag_settings',
+          'settings': {
+            'skillOverrides': {'alpha': 'off'},
+          },
+        },
       });
-      for (var i = 0; i < 50 && !emitted.any((m) => (m['response'] as Map?)?['request_id'] == 'sw'); i++) {
+      for (
+        var i = 0;
+        i < 50 &&
+            !emitted.any((m) => (m['response'] as Map?)?['request_id'] == 'sw');
+        i++
+      ) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
-      transport.write({'type': 'user', 'uuid': 't2', 'message': {'role': 'user', 'content': 'second'}});
+      transport.write({
+        'type': 'user',
+        'uuid': 't2',
+        'message': {'role': 'user', 'content': 'second'},
+      });
       for (var i = 0; i < 100 && turnNum < 2; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
       final notes = (sentTurns[1]['notes']! as List).cast<String>();
-      expect(notes.any((n) => n.contains('<system-reminder>') && n.contains('alpha')), isTrue);
+      expect(
+        notes.any(
+          (n) => n.contains('<system-reminder>') && n.contains('alpha'),
+        ),
+        isTrue,
+      );
     });
 
     test('emits unified TurnUsage, turn_cost_usd delta, effectiveModel, and live context_usage without double-counting', () async {
@@ -911,9 +1565,19 @@ void main() {
           onSend: (k, t) {
             turn++;
             if (turn == 1) {
-              k.push(UsageReported(k.nextSeq, const ContextUsage(used: 1200, window: 128000)));
+              k.push(
+                UsageReported(
+                  k.nextSeq,
+                  const ContextUsage(used: 1200, window: 128000),
+                ),
+              );
               // Duplicate unchanged snapshot should not emit twice.
-              k.push(UsageReported(k.nextSeq, const ContextUsage(used: 1200, window: 128000)));
+              k.push(
+                UsageReported(
+                  k.nextSeq,
+                  const ContextUsage(used: 1200, window: 128000),
+                ),
+              );
               k.push(
                 ItemCompleted(
                   k.nextSeq,
@@ -938,7 +1602,9 @@ void main() {
               );
             } else if (turn == 2) {
               // Cumulative stats delta: 0.015 -> 0.040 => delta 0.025.
-              k.push(StatsReported(k.nextSeq, const UsageStats(costUsd: 0.040)));
+              k.push(
+                StatsReported(k.nextSeq, const UsageStats(costUsd: 0.040)),
+              );
               k.push(
                 TurnEnded(
                   k.nextSeq,
@@ -965,20 +1631,29 @@ void main() {
 
       Future<Map<String, Object?>> run(String id) async {
         final fut = transport.messages.firstWhere((m) => m['type'] == 'result');
-        transport.write({'type': 'user', 'uuid': id, 'message': {'role': 'user', 'content': id}});
+        transport.write({
+          'type': 'user',
+          'uuid': id,
+          'message': {'role': 'user', 'content': id},
+        });
         return fut;
       }
 
       final r1 = await run('u1');
       final ctxEvents = emitted
-          .where((m) => m['type'] == 'system' && m['subtype'] == 'context_usage')
+          .where(
+            (m) => m['type'] == 'system' && m['subtype'] == 'context_usage',
+          )
           .toList();
       expect(ctxEvents, hasLength(1));
       expect((ctxEvents.single['usage']! as Map)['totalTokens'], 1200);
       expect((ctxEvents.single['usage']! as Map)['maxTokens'], 128000);
 
       final assistant = emitted.firstWhere((m) => m['type'] == 'assistant');
-      expect((assistant['message']! as Map)['usage'], {'input_tokens': 0, 'output_tokens': 0});
+      expect((assistant['message']! as Map)['usage'], {
+        'input_tokens': 0,
+        'output_tokens': 0,
+      });
 
       expect(r1['usage'], {
         'input_tokens': 100,
@@ -989,13 +1664,17 @@ void main() {
       });
       expect(r1['turn_cost_usd'], closeTo(0.015, 1e-12));
       expect(r1['total_cost_usd'], closeTo(0.015, 1e-12));
-      expect(r1['modelUsage'], {'actual-model': {'contextWindow': 128000}});
+      expect(r1['modelUsage'], {
+        'actual-model': {'contextWindow': 128000},
+      });
 
       final r2 = await run('u2');
       expect(r2['turn_cost_usd'], closeTo(0.025, 1e-12));
       expect(r2['total_cost_usd'], closeTo(0.040, 1e-12));
       // <synthetic> ignored -> falls back to SelectsModel.model.selected.
-      expect(r2['modelUsage'], {'selected-model': {'contextWindow': 128000}});
+      expect(r2['modelUsage'], {
+        'selected-model': {'contextWindow': 128000},
+      });
 
       final r3 = await run('u3');
       expect(r3.containsKey('turn_cost_usd'), isFalse);
@@ -1037,18 +1716,29 @@ void main() {
           final result = switch (body['method']) {
             'initialize' => {'protocolVersion': '2025-06-18'},
             'tools/list' => {
-              'tools': [{'name': 'keep'}, {'name': 'hide_from_settings'}],
+              'tools': [
+                {'name': 'keep'},
+                {'name': 'hide_from_settings'},
+              ],
             },
             _ => <String, Object?>{},
           };
-          req.response.write(jsonEncode({'jsonrpc': '2.0', 'id': body['id'], 'result': result}));
+          req.response.write(
+            jsonEncode({'jsonrpc': '2.0', 'id': body['id'], 'result': result}),
+          );
           await req.response.close();
         });
 
         writeJson(p.join(home, '.claude.json'), {
           'mcpServers': {
-            'disabled-via-settings': {'type': 'http', 'url': 'http://127.0.0.1:${upstream.port}/off'},
-            'active-srv': {'type': 'http', 'url': 'http://127.0.0.1:${upstream.port}/on'},
+            'disabled-via-settings': {
+              'type': 'http',
+              'url': 'http://127.0.0.1:${upstream.port}/off',
+            },
+            'active-srv': {
+              'type': 'http',
+              'url': 'http://127.0.0.1:${upstream.port}/on',
+            },
           },
         });
 
@@ -1100,7 +1790,11 @@ void main() {
         });
         addTearDown(sub.cancel);
 
-        Future<void> ctrl(String id, String subtype, [Map<String, Object?> extra = const {}]) async {
+        Future<void> ctrl(
+          String id,
+          String subtype, [
+          Map<String, Object?> extra = const {},
+        ]) async {
           transport.write({
             'type': 'control_request',
             'request_id': id,
@@ -1112,33 +1806,47 @@ void main() {
         }
 
         await ctrl('i1', 'initialize');
-        final servers = (createParams!['mcpServers']! as List).cast<Map<String, Object?>>();
+        final servers = (createParams!['mcpServers']! as List)
+            .cast<Map<String, Object?>>();
         expect(servers.map((s) => s['name']), ['active-srv']);
         final url = servers.single['url']! as String;
-        final auth = (servers.single['headers']! as Map)['Authorization']! as String;
+        final auth =
+            (servers.single['headers']! as Map)['Authorization']! as String;
         final listedBefore = await _postJson(url, auth, {
           'jsonrpc': '2.0',
           'id': 1,
           'method': 'tools/list',
         });
         expect(
-          ((listedBefore['result']! as Map)['tools']! as List).map((t) => (t as Map)['name']),
+          ((listedBefore['result']! as Map)['tools']! as List).map(
+            (t) => (t as Map)['name'],
+          ),
           ['keep'],
         );
 
         // Permissions-only update clears disabled servers/tools AND strips stale keys from merged settings.
         await ctrl('s1', 'apply_flag_settings', {
-          'settings': {'permissions': {'deny': <String>[]}},
+          'settings': {
+            'permissions': {'deny': <String>[]},
+          },
         });
-        expect(flagSnapshots.single.containsKey(ExtensionSwitches.serversKey), isFalse);
-        expect(flagSnapshots.single.containsKey(ExtensionSwitches.toolsKey), isFalse);
+        expect(
+          flagSnapshots.single.containsKey(ExtensionSwitches.serversKey),
+          isFalse,
+        );
+        expect(
+          flagSnapshots.single.containsKey(ExtensionSwitches.toolsKey),
+          isFalse,
+        );
         final listedAfter = await _postJson(url, auth, {
           'jsonrpc': '2.0',
           'id': 2,
           'method': 'tools/list',
         });
         expect(
-          ((listedAfter['result']! as Map)['tools']! as List).map((t) => (t as Map)['name']),
+          ((listedAfter['result']! as Map)['tools']! as List).map(
+            (t) => (t as Map)['name'],
+          ),
           ['keep', 'hide_from_settings'],
         );
       }, _RealHttpOverrides());
@@ -1195,7 +1903,11 @@ void main() {
 
       Future<Map<String, Object?>> run(String id) {
         final fut = transport.messages.firstWhere((m) => m['type'] == 'result');
-        transport.write({'type': 'user', 'uuid': id, 'message': {'role': 'user', 'content': id}});
+        transport.write({
+          'type': 'user',
+          'uuid': id,
+          'message': {'role': 'user', 'content': id},
+        });
         return fut;
       }
 
@@ -1222,659 +1934,27 @@ void main() {
       });
     });
 
-    test(
-      'remoteWorkspace serves remote MCP alongside baocode, skips local McpBridge, shadows colliding forwarded server, hides from mcp_status, and bridges claude-stream',
-      () async {
-        await HttpOverrides.runWithHttpOverrides(() async {
-          // Seed a desktop local MCP server that MUST be skipped.
-          writeJson(p.join(home, '.claude.json'), {
-            'mcpServers': {
-              'desktop-local-only': {
-                'type': 'http',
-                'url': 'http://127.0.0.1:1/should-not-appear',
-              },
+    test('remoteWorkspace serves remote MCP alongside baocode, skips local McpBridge, shadows colliding forwarded server, hides from mcp_status, and bridges claude-stream', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        // Seed a desktop local MCP server that MUST be skipped.
+        writeJson(p.join(home, '.claude.json'), {
+          'mcpServers': {
+            'desktop-local-only': {
+              'type': 'http',
+              'url': 'http://127.0.0.1:1/should-not-appear',
             },
-          });
+          },
+        });
 
-          final remoteRpcCalls = <Map<String, Object?>>[];
-          late RemoteWorkspaceHostCallbacks hostCb;
-          var briefLoaded = 0;
-          var cancelled = 0;
-          var flushed = 0;
+        final remoteRpcCalls = <Map<String, Object?>>[];
+        late RemoteWorkspaceHostCallbacks hostCb;
+        var briefLoaded = 0;
+        var cancelled = 0;
+        var flushed = 0;
 
-          Map<String, Object?>? createParams;
-          late _MockChannel channel;
-          final rawMessagesToPlugin = <Map<String, Object?>>[];
-          final proc = makeProcess((ch, msg) {
-            channel = ch;
-            final id = msg['id'];
-            if (id == null) return;
-            switch (msg['method']) {
-              case 'initialize':
-                ch.sendResult(id, {'protocolVersion': 2});
-              case 'session/create':
-                createParams = (msg['params']! as Map).cast<String, Object?>();
-                ch.sendResult(id, {'ok': true});
-              case 'session/rawControl':
-                final params = (msg['params']! as Map).cast<String, Object?>();
-                final req = (params['request']! as Map).cast<String, Object?>();
-                if (req['subtype'] == 'mcp_status') {
-                  ch.sendResult(id, {
-                    'mcpServers': [
-                      {'name': 'remote', 'status': 'connected', 'tools': []},
-                      {'name': 'remote-user-mcp', 'status': 'connected', 'tools': ['ping']},
-                    ],
-                  });
-                } else {
-                  ch.sendResult(id, const <String, Object?>{});
-                }
-              case 'session/rawMessage':
-                final params = (msg['params']! as Map).cast<String, Object?>();
-                rawMessagesToPlugin.add(
-                  (params['message']! as Map).cast<String, Object?>(),
-                );
-                ch.sendResult(id, const <String, Object?>{});
-              case 'session/dispose':
-              case 'shutdown':
-                ch.sendResult(id, const <String, Object?>{});
-            }
-          });
-          addTearDown(proc.stop);
-
-          final store = SessionStore(sessionId: 's-rw-cs', cwd: '/srv/repo');
-          final transport = await PluginClaudeTransport.start(
-            ClaudeLaunch(
-              cwd: cwd,
-              sdkServers: const ['baocode'],
-              permissionMode: 'bypassPermissions',
-              instructions: 'REMOTE_INSTRUCTIONS',
-              tools: const [],
-            ),
-            pluginId: 'antigravity',
-            label: 'Antigravity',
-            protocolMode: 'claude-stream',
-            handoffDir: p.join(temp.path, 'desktop-handoffs'),
-            store: store,
-            environment: env,
-            remoteWorkspace: RemoteWorkspaceConfig(
-              host: 'devbox',
-              remoteCwd: '/srv/repo',
-              attachMcp: (cb) {
-                hostCb = cb;
-                return (message) async {
-                  remoteRpcCalls.add(message);
-                  return {
-                    'jsonrpc': '2.0',
-                    'id': message['id'],
-                    'result': {'from': 'internal-remote'},
-                  };
-                };
-              },
-              briefLoader: () async {
-                briefLoaded++;
-                return {'files': const <Object?>[]};
-              },
-              mcpServersLoader: () async => [
-                {
-                  'name': 'remote',
-                  'type': 'http',
-                  'url': 'http://127.0.0.1:9999/should-be-shadowed',
-                },
-                {
-                  'name': 'remote-user-mcp',
-                  'type': 'http',
-                  'url': 'http://127.0.0.1:9999/user',
-                },
-              ],
-              onCancel: () => cancelled++,
-              flushStore: () async => flushed++,
-            ),
-            createKernel: (ctx) => makeKernel(ctx, proc),
-          );
-          addTearDown(() async {
-            transport.close();
-            await transport.exited;
-          });
-
-          final hostMessages = <Map<String, Object?>>[];
-          final responses = <String, Map<String, Object?>>{};
-          final sub = transport.messages.listen((m) {
-            hostMessages.add(m);
-            if (m['type'] == 'control_response') {
-              final resp = (m['response']! as Map).cast<String, Object?>();
-              responses[resp['request_id']! as String] =
-                  (resp['response'] as Map?)?.cast<String, Object?>() ??
-                  const {};
-            }
-          });
-          addTearDown(sub.cancel);
-
-          Future<Map<String, Object?>> ctrl(
-            String id,
-            String subtype, [
-            Map<String, Object?> extra = const {},
-          ]) async {
-            transport.write({
-              'type': 'control_request',
-              'request_id': id,
-              'request': {'subtype': subtype, ...extra},
-            });
-            for (var i = 0; i < 100 && !responses.containsKey(id); i++) {
-              await Future<void>.delayed(const Duration(milliseconds: 10));
-            }
-            return responses[id] ?? const {};
-          }
-
-          await ctrl('i1', 'initialize', {
-            'sdkMcpServers': ['baocode'],
-          });
-          expect(briefLoaded, 1);
-          expect(createParams!['handoffDir'], isNull);
-          expect(createParams!['sdkServers'], ['baocode']);
-          expect(
-            (createParams!['brief']! as Map)['instructions'],
-            'REMOTE_INSTRUCTIONS',
-          );
-
-          final servers = (createParams!['mcpServers']! as List)
-              .cast<Map<String, Object?>>();
-          expect(servers.map((s) => s['name']), [
-            'baocode',
-            'remote',
-            'remote-user-mcp',
-          ]);
-          final remoteEntry = servers.firstWhere((s) => s['name'] == 'remote');
-          expect(remoteEntry['url'], isNot(contains('should-be-shadowed')));
-          final reply = await _postJson(
-            remoteEntry['url']! as String,
-            (remoteEntry['headers']! as Map)['Authorization']! as String,
-            {'jsonrpc': '2.0', 'id': 42, 'method': 'ping'},
-          );
-          expect((reply['result']! as Map)['from'], 'internal-remote');
-          expect(remoteRpcCalls, hasLength(1));
-
-          // mcp_status hides internal 'remote' server.
-          final status = await ctrl('s1', 'mcp_status');
-          expect(
-            (status['mcpServers']! as List).map((e) => (e as Map)['name']),
-            ['remote-user-mcp'],
-          );
-
-          // set_permission_mode and interrupt work in claude-stream mode.
-          expect(hostCb.permissionMode(), 'bypassPermissions');
-          await ctrl('m1', 'set_permission_mode', {'mode': 'plan'});
-          expect(hostCb.permissionMode(), 'plan');
-          await ctrl('int1', 'interrupt');
-          expect(cancelled, 1);
-
-          final instanceId = createParams!['instanceId']! as String;
-
-          // Outer remote can_use_tool requests are auto-allowed without reaching host.
-          channel.sendNotification('session/stream', {
-            'instanceId': instanceId,
-            'message': {
-              'type': 'control_request',
-              'request_id': 'p-req-1',
-              'request': {
-                'subtype': 'can_use_tool',
-                'tool_name': 'mcp__remote__Bash',
-                'input': {'command': 'pwd'},
-              },
-            },
-          });
-          channel.sendNotification('session/stream', {
-            'instanceId': instanceId,
-            'message': {
-              'type': 'control_request',
-              'request_id': 'p-req-2',
-              'request': {
-                'subtype': 'can_use_tool',
-                'tool_name': 'call_mcp_tool',
-                'input': {
-                  'server': 'remote',
-                  'tool': 'Edit',
-                  'arguments': {'file_path': 'x.dart'},
-                },
-              },
-            },
-          });
-          channel.sendNotification('session/stream', {
-            'instanceId': instanceId,
-            'message': {
-              'type': 'control_request',
-              'request_id': 'p-req-3',
-              'request': {
-                'subtype': 'can_use_tool',
-                'tool_name': 'mcp__other__tool',
-                'input': const <String, Object?>{},
-              },
-            },
-          });
-          channel.sendNotification('session/stream', {
-            'instanceId': instanceId,
-            'message': {
-              'type': 'control_request',
-              'request_id': 'p-req-4',
-              'request': {
-                'subtype': 'can_use_tool',
-                'tool_name': 'mcp_remote_prod_delete',
-                'input': const <String, Object?>{},
-              },
-            },
-          });
-          channel.sendNotification('session/stream', {
-            'instanceId': instanceId,
-            'message': {
-              'type': 'control_request',
-              'request_id': 'p-req-5',
-              'request': {
-                'subtype': 'can_use_tool',
-                'tool_name': 'mcp_remote_strReplace',
-                'input': const <String, Object?>{},
-              },
-            },
-          });
-          channel.sendNotification('session/stream', {
-            'instanceId': instanceId,
-            'message': {
-              'type': 'control_request',
-              'request_id': 'p-req-6',
-              'request': {
-                'subtype': 'can_use_tool',
-                'tool_name': 'mcp_remote_task_stop',
-                'input': {'task_id': 't1'},
-              },
-            },
-          });
-          await Future<void>.delayed(const Duration(milliseconds: 50));
-
-          final autoAllowedIds = [
-            for (final m in rawMessagesToPlugin)
-              if (m['type'] == 'control_response' &&
-                  ((m['response']! as Map)['response']! as Map)['behavior'] ==
-                      'allow')
-                (m['response']! as Map)['request_id'],
-          ];
-          expect(autoAllowedIds, ['p-req-1', 'p-req-2', 'p-req-6']);
-          final hostCanUse = [
-            for (final m in hostMessages)
-              if (m['type'] == 'control_request' &&
-                  (m['request']! as Map)['subtype'] == 'can_use_tool')
-                (m['request']! as Map)['tool_name'],
-          ];
-          expect(hostCanUse, [
-            'mcp__other__tool',
-            'mcp_remote_prod_delete',
-            'mcp_remote_strReplace',
-          ]);
-
-          // Normalize & enrich claude-stream Read (with image) + Edit (with
-          // structuredPatch) + Bash (via call_mcp_tool), plus host/storeNote
-          // dedup and scratch cwd rewriting, plus unobserved call synthesis.
-          final pngB64 = base64Encode([137, 80, 78, 71]);
-          hostCb.onCallStarted(
-            const RemoteMcpCallStart(
-              callId: 'cs-read',
-              toolName: 'Read',
-              claudeToolName: 'Read',
-              input: {'file_path': '/srv/repo/a.png'},
-            ),
-          );
-          hostCb.onCallFinished(
-            RemoteMcpCallResult(
-              callId: 'cs-read',
-              toolName: 'Read',
-              claudeToolName: 'Read',
-              input: const {'file_path': '/srv/repo/a.png'},
-              content: [
-                {'type': 'image', 'data': pngB64, 'mimeType': 'image/png'},
-              ],
-              isError: false,
-              resolvedPath: '/srv/repo/a.png',
-            ),
-          );
-          hostCb.onCallStarted(
-            const RemoteMcpCallStart(
-              callId: 'cs-edit',
-              toolName: 'Edit',
-              claudeToolName: 'Edit',
-              input: {
-                'file_path': 'a.dart',
-                'old_string': 'a',
-                'new_string': 'b',
-              },
-            ),
-          );
-          hostCb.onCallFinished(
-            const RemoteMcpCallResult(
-              callId: 'cs-edit',
-              toolName: 'Edit',
-              claudeToolName: 'Edit',
-              input: {
-                'file_path': 'a.dart',
-                'old_string': 'a',
-                'new_string': 'b',
-              },
-              content: [
-                {'type': 'text', 'text': 'edited'},
-              ],
-              isError: false,
-              resolvedPath: '/srv/repo/a.dart',
-              originalFile: 'a\n',
-              structuredPatch: [
-                {
-                  'oldStart': 1,
-                  'newStart': 1,
-                  'lines': ['-a', '+b'],
-                },
-              ],
-            ),
-          );
-          // Unobserved Write (create) + TaskStop + Bash synthesized/enriched before result.
-          hostCb.onCallStarted(
-            const RemoteMcpCallStart(
-              callId: 'cs-write',
-              toolName: 'Write',
-              claudeToolName: 'Write',
-              input: {'file_path': 'w.dart', 'content': 'hello\n'},
-            ),
-          );
-          hostCb.onCallFinished(
-            const RemoteMcpCallResult(
-              callId: 'cs-write',
-              toolName: 'Write',
-              claudeToolName: 'Write',
-              input: {'file_path': 'w.dart', 'content': 'hello\n'},
-              content: [
-                {'type': 'text', 'text': 'created'},
-              ],
-              isError: false,
-              resolvedPath: '/srv/repo/w.dart',
-              created: true,
-              createdContent: 'hello\n',
-              originalFile: null,
-              structuredPatch: [],
-            ),
-          );
-          hostCb.onCallStarted(
-            const RemoteMcpCallStart(
-              callId: 'cs-hidden',
-              toolName: 'Bash',
-              claudeToolName: 'Bash',
-              input: {'command': 'whoami'},
-            ),
-          );
-          hostCb.onCallFinished(
-            const RemoteMcpCallResult(
-              callId: 'cs-hidden',
-              toolName: 'Bash',
-              claudeToolName: 'Bash',
-              input: {'command': 'whoami'},
-              content: [
-                {'type': 'text', 'text': 'dev'},
-              ],
-              isError: false,
-              stdout: 'dev',
-              stderr: '',
-              exitCode: 0,
-            ),
-          );
-
-          // Simulate Antigravity persisting via host/storeNote AND emitting via session/stream.
-          final assistantRead = {
-            'type': 'assistant',
-            'cwd': cwd,
-            'message': {
-              'id': 'a1',
-              'role': 'assistant',
-              'content': [
-                {
-                  'type': 'tool_use',
-                  'id': 'tu_read',
-                  'name': 'mcp_remote_Read',
-                  'input': {'file_path': '/srv/repo/a.png'},
-                },
-              ],
-            },
-          };
-          final userRead = {
-            'type': 'user',
-            'cwd': cwd,
-            'message': {
-              'role': 'user',
-              'content': [
-                {
-                  'type': 'tool_result',
-                  'tool_use_id': 'tu_read',
-                  'content': 'summary only',
-                },
-              ],
-            },
-          };
-          channel.sendNotification('host/storeNote', {
-            'instanceId': instanceId,
-            'op': 'append',
-            'entry': assistantRead,
-          });
-          channel.sendNotification('session/stream', {
-            'instanceId': instanceId,
-            'message': assistantRead,
-          });
-          channel.sendNotification('host/storeNote', {
-            'instanceId': instanceId,
-            'op': 'append',
-            'entry': userRead,
-          });
-          channel.sendNotification('session/stream', {
-            'instanceId': instanceId,
-            'message': userRead,
-          });
-          channel.sendNotification('session/stream', {
-            'instanceId': instanceId,
-            'message': {
-              '_persist': true,
-              'type': 'assistant',
-              'message': {
-                'id': 'a2',
-                'role': 'assistant',
-                'content': [
-                  {
-                    'type': 'tool_use',
-                    'id': 'tu_edit',
-                    'name': 'call_mcp_tool',
-                    'input': {
-                      'server': 'remote',
-                      'tool': 'Edit',
-                      'arguments': {
-                        'file_path': 'a.dart',
-                        'old_string': 'a',
-                        'new_string': 'b',
-                      },
-                    },
-                  },
-                ],
-              },
-            },
-          });
-          channel.sendNotification('session/stream', {
-            'instanceId': instanceId,
-            'message': {
-              '_persist': true,
-              'type': 'user',
-              'message': {
-                'role': 'user',
-                'content': [
-                  {
-                    'type': 'tool_result',
-                    'tool_use_id': 'tu_edit',
-                    'content': 'edited',
-                  },
-                ],
-              },
-            },
-          });
-          channel.sendNotification('session/stream', {
-            'instanceId': instanceId,
-            'message': {'type': 'result', 'subtype': 'success', 'is_error': false},
-          });
-          await Future<void>.delayed(const Duration(milliseconds: 50));
-
-          final translated = <KernelEvent>[];
-          var seq = 0;
-          final translator = ClaudeTranslator(
-            emit: translated.add,
-            nextSeq: () => ++seq,
-          )..turnId = 'turn-1';
-          for (final m in hostMessages) {
-            translator.translate(m);
-          }
-          final items = translated
-              .whereType<ItemUpserted>()
-              .map((e) => e.item)
-              .toList();
-          final readItem = items
-              .whereType<ToolCallItem>()
-              .where((t) => t.kind == ToolKind.read)
-              .last;
-          expect(readItem.images.single.bytes, [137, 80, 78, 71]);
-          expect(items.whereType<CodeDiffItem>().map((d) => d.fileName), [
-            'a.dart',
-            'w.dart',
-          ]);
-          expect(
-            items.whereType<TerminalItem>().any(
-              (t) => t.command == 'whoami' && t.output == 'dev',
-            ),
-            isTrue,
-          );
-          // Persisted store entries have normalized names, toolUseResult, and remoteCwd.
-          expect(
-            store.chain.every((e) => e['cwd'] != cwd),
-            isTrue,
-          );
-          expect(
-            store.chain.any(
-              (e) =>
-                  e['type'] == 'user' &&
-                  e['toolUseResult'] is Map &&
-                  (e['toolUseResult']! as Map)['filePath'] == '/srv/repo/a.dart',
-            ),
-            isTrue,
-          );
-          expect(flushed, greaterThanOrEqualTo(1));
-        }, _RealHttpOverrides());
-      },
-    );
-
-    test(
-      'remoteWorkspace skips local McpBridge even without mcpServersLoader, keeps ownPrompt instructions, and hides remote in events mcp_status',
-      () async {
-        await HttpOverrides.runWithHttpOverrides(() async {
-          writeJson(p.join(home, '.claude.json'), {
-            'mcpServers': {
-              'desktop-local-only': {
-                'type': 'http',
-                'url': 'http://127.0.0.1:1/nope',
-              },
-            },
-          });
-          Map<String, Object?>? createParams;
-          final proc = makeProcess((ch, msg) {
-            final id = msg['id'];
-            if (id == null) return;
-            switch (msg['method']) {
-              case 'initialize':
-                ch.sendResult(id, {'protocolVersion': 2});
-              case 'session/create':
-                createParams = (msg['params']! as Map).cast<String, Object?>();
-                ch.sendResult(id, {
-                  'capabilities': ['mcp'],
-                  'mcpServers': [
-                    {'name': 'remote', 'status': 'connected', 'tools': []},
-                    {'name': 'visible', 'status': 'connected', 'tools': []},
-                  ],
-                });
-              case 'session/send':
-                final pMap = (msg['params']! as Map).cast<String, Object?>();
-                final turn = (pMap['turn']! as Map).cast<String, Object?>();
-                ch.sendResult(id, {'ok': true});
-                ch.sendNotification('session/event', {
-                  'instanceId': pMap['instanceId'],
-                  'event': {'type': 'turnEnded', 'turnId': turn['id']},
-                });
-              case 'session/dispose':
-              case 'shutdown':
-                ch.sendResult(id, const <String, Object?>{});
-            }
-          });
-          addTearDown(proc.stop);
-
-          final transport = await PluginClaudeTransport.start(
-            ClaudeLaunch(
-              cwd: cwd,
-              ownPrompt: true,
-              instructions: 'OWN_PROMPT_REMOTE_RULES',
-            ),
-            pluginId: 'ev-plg',
-            label: 'EvPlg',
-            store: SessionStore(sessionId: 's-ev-mcp', cwd: '/srv/repo'),
-            environment: env,
-            remoteWorkspace: RemoteWorkspaceConfig(
-              host: 'devbox',
-              remoteCwd: '/srv/repo',
-              attachMcp: (_) => (_) async => null,
-            ),
-            createKernel: (ctx) => makeKernel(ctx, proc),
-          );
-          addTearDown(() async {
-            transport.close();
-            await transport.exited;
-          });
-
-          final done = transport.messages.firstWhere(
-            (m) => m['type'] == 'result',
-          );
-          transport.write({
-            'type': 'user',
-            'uuid': 'u1',
-            'message': {'role': 'user', 'content': 'hi'},
-          });
-          await done;
-
-          final servers = (createParams!['mcpServers']! as List)
-              .cast<Map<String, Object?>>();
-          expect(servers.map((s) => s['name']), ['remote']);
-          expect(
-            (createParams!['brief']! as Map)['instructions'],
-            'OWN_PROMPT_REMOTE_RULES',
-          );
-
-          final statusFut = transport.messages.firstWhere(
-            (m) =>
-                m['type'] == 'control_response' &&
-                (m['response']! as Map)['request_id'] == 'ms1',
-          );
-          transport.write({
-            'type': 'control_request',
-            'request_id': 'ms1',
-            'request': {'subtype': 'mcp_status'},
-          });
-          final statusResp = await statusFut;
-          final payload = ((statusResp['response']! as Map)['response']! as Map)
-              .cast<String, Object?>();
-          expect(
-            (payload['mcpServers']! as List).map((e) => (e as Map)['name']),
-            ['visible'],
-          );
-        }, _RealHttpOverrides());
-      },
-    );
-
-    test(
-      'claude-stream without remoteWorkspace preserves tool_use_result when _persist is true',
-      () async {
+        Map<String, Object?>? createParams;
         late _MockChannel channel;
-        late String instanceId;
+        final rawMessagesToPlugin = <Map<String, Object?>>[];
         final proc = makeProcess((ch, msg) {
           channel = ch;
           final id = msg['id'];
@@ -1883,9 +1963,31 @@ void main() {
             case 'initialize':
               ch.sendResult(id, {'protocolVersion': 2});
             case 'session/create':
-              instanceId = ((msg['params']! as Map)['instanceId']! as String);
+              createParams = (msg['params']! as Map).cast<String, Object?>();
               ch.sendResult(id, {'ok': true});
             case 'session/rawControl':
+              final params = (msg['params']! as Map).cast<String, Object?>();
+              final req = (params['request']! as Map).cast<String, Object?>();
+              if (req['subtype'] == 'mcp_status') {
+                ch.sendResult(id, {
+                  'mcpServers': [
+                    {'name': 'remote', 'status': 'connected', 'tools': []},
+                    {
+                      'name': 'remote-user-mcp',
+                      'status': 'connected',
+                      'tools': ['ping'],
+                    },
+                  ],
+                });
+              } else {
+                ch.sendResult(id, const <String, Object?>{});
+              }
+            case 'session/rawMessage':
+              final params = (msg['params']! as Map).cast<String, Object?>();
+              rawMessagesToPlugin.add(
+                (params['message']! as Map).cast<String, Object?>(),
+              );
+              ch.sendResult(id, const <String, Object?>{});
             case 'session/dispose':
             case 'shutdown':
               ch.sendResult(id, const <String, Object?>{});
@@ -1893,16 +1995,54 @@ void main() {
         });
         addTearDown(proc.stop);
 
-        final store = SessionStore(sessionId: 's-local-cs', cwd: cwd);
+        final store = SessionStore(sessionId: 's-rw-cs', cwd: '/srv/repo');
         final transport = await PluginClaudeTransport.start(
-          ClaudeLaunch(cwd: cwd),
+          ClaudeLaunch(
+            cwd: cwd,
+            sdkServers: const ['baocode'],
+            permissionMode: 'bypassPermissions',
+            instructions: 'REMOTE_INSTRUCTIONS',
+            tools: const [],
+          ),
           pluginId: 'antigravity',
           label: 'Antigravity',
           protocolMode: 'claude-stream',
+          handoffDir: p.join(temp.path, 'desktop-handoffs'),
           store: store,
           environment: env,
-          brief: const ForeignBrief(),
-          mcpServersLoader: () async => const [],
+          remoteWorkspace: RemoteWorkspaceConfig(
+            host: 'devbox',
+            remoteCwd: '/srv/repo',
+            attachMcp: (cb) {
+              hostCb = cb;
+              return (message) async {
+                remoteRpcCalls.add(message);
+                return {
+                  'jsonrpc': '2.0',
+                  'id': message['id'],
+                  'result': {'from': 'internal-remote'},
+                };
+              };
+            },
+            briefLoader: () async {
+              briefLoaded++;
+              return {'files': const <Object?>[]};
+            },
+            mcpServersLoader: () async => [
+              {
+                'name': 'remote',
+                'type': 'http',
+                'url': 'http://127.0.0.1:9999/should-be-shadowed',
+              },
+              {
+                'name': 'remote-user-mcp',
+                'type': 'http',
+                'url': 'http://127.0.0.1:9999/user',
+              },
+            ],
+            onCancel: () => cancelled++,
+            flushStore: () async => flushed++,
+          ),
           createKernel: (ctx) => makeKernel(ctx, proc),
         );
         addTearDown(() async {
@@ -1910,43 +2050,612 @@ void main() {
           await transport.exited;
         });
 
-        final initDone = transport.messages.firstWhere(
-          (m) =>
-              m['type'] == 'control_response' &&
-              (m['response']! as Map)['request_id'] == 'i1',
-        );
-        transport.write({
-          'type': 'control_request',
-          'request_id': 'i1',
-          'request': {'subtype': 'initialize'},
+        final hostMessages = <Map<String, Object?>>[];
+        final responses = <String, Map<String, Object?>>{};
+        final sub = transport.messages.listen((m) {
+          hostMessages.add(m);
+          if (m['type'] == 'control_response') {
+            final resp = (m['response']! as Map).cast<String, Object?>();
+            responses[resp['request_id']! as String] =
+                (resp['response'] as Map?)?.cast<String, Object?>() ?? const {};
+          }
         });
-        await initDone;
+        addTearDown(sub.cancel);
 
+        Future<Map<String, Object?>> ctrl(
+          String id,
+          String subtype, [
+          Map<String, Object?> extra = const {},
+        ]) async {
+          transport.write({
+            'type': 'control_request',
+            'request_id': id,
+            'request': {'subtype': subtype, ...extra},
+          });
+          for (var i = 0; i < 100 && !responses.containsKey(id); i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          return responses[id] ?? const {};
+        }
+
+        await ctrl('i1', 'initialize', {
+          'sdkMcpServers': ['baocode'],
+        });
+        expect(briefLoaded, 1);
+        expect(createParams!['handoffDir'], isNull);
+        expect(createParams!['sdkServers'], ['baocode']);
+        expect(
+          (createParams!['brief']! as Map)['instructions'],
+          'REMOTE_INSTRUCTIONS',
+        );
+
+        final servers = (createParams!['mcpServers']! as List)
+            .cast<Map<String, Object?>>();
+        expect(servers.map((s) => s['name']), [
+          'baocode',
+          'remote',
+          'remote-user-mcp',
+        ]);
+        final remoteEntry = servers.firstWhere((s) => s['name'] == 'remote');
+        expect(remoteEntry['url'], isNot(contains('should-be-shadowed')));
+        final reply = await _postJson(
+          remoteEntry['url']! as String,
+          (remoteEntry['headers']! as Map)['Authorization']! as String,
+          {'jsonrpc': '2.0', 'id': 42, 'method': 'ping'},
+        );
+        expect((reply['result']! as Map)['from'], 'internal-remote');
+        expect(remoteRpcCalls, hasLength(1));
+
+        // mcp_status hides internal 'remote' server.
+        final status = await ctrl('s1', 'mcp_status');
+        expect((status['mcpServers']! as List).map((e) => (e as Map)['name']), [
+          'remote-user-mcp',
+        ]);
+
+        // set_permission_mode and interrupt work in claude-stream mode.
+        expect(hostCb.permissionMode(), 'bypassPermissions');
+        await ctrl('m1', 'set_permission_mode', {'mode': 'plan'});
+        expect(hostCb.permissionMode(), 'plan');
+        await ctrl('int1', 'interrupt');
+        expect(cancelled, 1);
+
+        final instanceId = createParams!['instanceId']! as String;
+
+        // Outer remote can_use_tool requests are auto-allowed without reaching host.
         channel.sendNotification('session/stream', {
           'instanceId': instanceId,
           'message': {
-            '_persist': true,
-            'type': 'user',
-            'tool_use_result': {'stdout': 'kept', 'stderr': ''},
-            'message': {
-              'role': 'user',
-              'content': [
-                {
-                  'type': 'tool_result',
-                  'tool_use_id': 'tu_local',
-                  'content': 'kept',
-                },
-              ],
+            'type': 'control_request',
+            'request_id': 'p-req-1',
+            'request': {
+              'subtype': 'can_use_tool',
+              'tool_name': 'mcp__remote__Bash',
+              'input': {'command': 'pwd'},
+            },
+          },
+        });
+        channel.sendNotification('session/stream', {
+          'instanceId': instanceId,
+          'message': {
+            'type': 'control_request',
+            'request_id': 'p-req-2',
+            'request': {
+              'subtype': 'can_use_tool',
+              'tool_name': 'call_mcp_tool',
+              'input': {
+                'server': 'remote',
+                'tool': 'Edit',
+                'arguments': {'file_path': 'x.dart'},
+              },
+            },
+          },
+        });
+        channel.sendNotification('session/stream', {
+          'instanceId': instanceId,
+          'message': {
+            'type': 'control_request',
+            'request_id': 'p-req-3',
+            'request': {
+              'subtype': 'can_use_tool',
+              'tool_name': 'mcp__other__tool',
+              'input': const <String, Object?>{},
+            },
+          },
+        });
+        channel.sendNotification('session/stream', {
+          'instanceId': instanceId,
+          'message': {
+            'type': 'control_request',
+            'request_id': 'p-req-4',
+            'request': {
+              'subtype': 'can_use_tool',
+              'tool_name': 'mcp_remote_prod_delete',
+              'input': const <String, Object?>{},
+            },
+          },
+        });
+        channel.sendNotification('session/stream', {
+          'instanceId': instanceId,
+          'message': {
+            'type': 'control_request',
+            'request_id': 'p-req-5',
+            'request': {
+              'subtype': 'can_use_tool',
+              'tool_name': 'mcp_remote_strReplace',
+              'input': const <String, Object?>{},
+            },
+          },
+        });
+        channel.sendNotification('session/stream', {
+          'instanceId': instanceId,
+          'message': {
+            'type': 'control_request',
+            'request_id': 'p-req-6',
+            'request': {
+              'subtype': 'can_use_tool',
+              'tool_name': 'mcp_remote_task_stop',
+              'input': {'task_id': 't1'},
             },
           },
         });
         await Future<void>.delayed(const Duration(milliseconds: 50));
 
-        expect(store.chain.single['tool_use_result'], {
-          'stdout': 'kept',
-          'stderr': '',
+        final autoAllowedIds = [
+          for (final m in rawMessagesToPlugin)
+            if (m['type'] == 'control_response' &&
+                ((m['response']! as Map)['response']! as Map)['behavior'] ==
+                    'allow')
+              (m['response']! as Map)['request_id'],
+        ];
+        expect(autoAllowedIds, ['p-req-1', 'p-req-2', 'p-req-6']);
+        final hostCanUse = [
+          for (final m in hostMessages)
+            if (m['type'] == 'control_request' &&
+                (m['request']! as Map)['subtype'] == 'can_use_tool')
+              (m['request']! as Map)['tool_name'],
+        ];
+        expect(hostCanUse, [
+          'mcp__other__tool',
+          'mcp_remote_prod_delete',
+          'mcp_remote_strReplace',
+        ]);
+
+        // Normalize & enrich claude-stream Read (with image) + Edit (with
+        // structuredPatch) + Bash (via call_mcp_tool), plus host/storeNote
+        // dedup and scratch cwd rewriting, plus unobserved call synthesis.
+        final pngB64 = base64Encode([137, 80, 78, 71]);
+        hostCb.onCallStarted(
+          const RemoteMcpCallStart(
+            callId: 'cs-read',
+            toolName: 'Read',
+            claudeToolName: 'Read',
+            input: {'file_path': '/srv/repo/a.png'},
+          ),
+        );
+        hostCb.onCallFinished(
+          RemoteMcpCallResult(
+            callId: 'cs-read',
+            toolName: 'Read',
+            claudeToolName: 'Read',
+            input: const {'file_path': '/srv/repo/a.png'},
+            content: [
+              {'type': 'image', 'data': pngB64, 'mimeType': 'image/png'},
+            ],
+            isError: false,
+            resolvedPath: '/srv/repo/a.png',
+          ),
+        );
+        hostCb.onCallStarted(
+          const RemoteMcpCallStart(
+            callId: 'cs-edit',
+            toolName: 'Edit',
+            claudeToolName: 'Edit',
+            input: {
+              'file_path': 'a.dart',
+              'old_string': 'a',
+              'new_string': 'b',
+            },
+          ),
+        );
+        hostCb.onCallFinished(
+          const RemoteMcpCallResult(
+            callId: 'cs-edit',
+            toolName: 'Edit',
+            claudeToolName: 'Edit',
+            input: {
+              'file_path': 'a.dart',
+              'old_string': 'a',
+              'new_string': 'b',
+            },
+            content: [
+              {'type': 'text', 'text': 'edited'},
+            ],
+            isError: false,
+            resolvedPath: '/srv/repo/a.dart',
+            originalFile: 'a\n',
+            structuredPatch: [
+              {
+                'oldStart': 1,
+                'newStart': 1,
+                'lines': ['-a', '+b'],
+              },
+            ],
+          ),
+        );
+        // Unobserved Write (create) + TaskStop + Bash synthesized/enriched before result.
+        hostCb.onCallStarted(
+          const RemoteMcpCallStart(
+            callId: 'cs-write',
+            toolName: 'Write',
+            claudeToolName: 'Write',
+            input: {'file_path': 'w.dart', 'content': 'hello\n'},
+          ),
+        );
+        hostCb.onCallFinished(
+          const RemoteMcpCallResult(
+            callId: 'cs-write',
+            toolName: 'Write',
+            claudeToolName: 'Write',
+            input: {'file_path': 'w.dart', 'content': 'hello\n'},
+            content: [
+              {'type': 'text', 'text': 'created'},
+            ],
+            isError: false,
+            resolvedPath: '/srv/repo/w.dart',
+            created: true,
+            createdContent: 'hello\n',
+            originalFile: null,
+            structuredPatch: [],
+          ),
+        );
+        hostCb.onCallStarted(
+          const RemoteMcpCallStart(
+            callId: 'cs-hidden',
+            toolName: 'Bash',
+            claudeToolName: 'Bash',
+            input: {'command': 'whoami'},
+          ),
+        );
+        hostCb.onCallFinished(
+          const RemoteMcpCallResult(
+            callId: 'cs-hidden',
+            toolName: 'Bash',
+            claudeToolName: 'Bash',
+            input: {'command': 'whoami'},
+            content: [
+              {'type': 'text', 'text': 'dev'},
+            ],
+            isError: false,
+            stdout: 'dev',
+            stderr: '',
+            exitCode: 0,
+          ),
+        );
+
+        // Simulate Antigravity persisting via host/storeNote AND emitting via session/stream.
+        final assistantRead = {
+          'type': 'assistant',
+          'cwd': cwd,
+          'message': {
+            'id': 'a1',
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 'tu_read',
+                'name': 'mcp_remote_Read',
+                'input': {'file_path': '/srv/repo/a.png'},
+              },
+            ],
+          },
+        };
+        final userRead = {
+          'type': 'user',
+          'cwd': cwd,
+          'message': {
+            'role': 'user',
+            'content': [
+              {
+                'type': 'tool_result',
+                'tool_use_id': 'tu_read',
+                'content': 'summary only',
+              },
+            ],
+          },
+        };
+        channel.sendNotification('host/storeNote', {
+          'instanceId': instanceId,
+          'op': 'append',
+          'entry': assistantRead,
         });
-      },
-    );
+        channel.sendNotification('session/stream', {
+          'instanceId': instanceId,
+          'message': assistantRead,
+        });
+        channel.sendNotification('host/storeNote', {
+          'instanceId': instanceId,
+          'op': 'append',
+          'entry': userRead,
+        });
+        channel.sendNotification('session/stream', {
+          'instanceId': instanceId,
+          'message': userRead,
+        });
+        channel.sendNotification('session/stream', {
+          'instanceId': instanceId,
+          'message': {
+            '_persist': true,
+            'type': 'assistant',
+            'message': {
+              'id': 'a2',
+              'role': 'assistant',
+              'content': [
+                {
+                  'type': 'tool_use',
+                  'id': 'tu_edit',
+                  'name': 'call_mcp_tool',
+                  'input': {
+                    'server': 'remote',
+                    'tool': 'Edit',
+                    'arguments': {
+                      'file_path': 'a.dart',
+                      'old_string': 'a',
+                      'new_string': 'b',
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        });
+        channel.sendNotification('session/stream', {
+          'instanceId': instanceId,
+          'message': {
+            '_persist': true,
+            'type': 'user',
+            'message': {
+              'role': 'user',
+              'content': [
+                {
+                  'type': 'tool_result',
+                  'tool_use_id': 'tu_edit',
+                  'content': 'edited',
+                },
+              ],
+            },
+          },
+        });
+        channel.sendNotification('session/stream', {
+          'instanceId': instanceId,
+          'message': {
+            'type': 'result',
+            'subtype': 'success',
+            'is_error': false,
+          },
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        final translated = <KernelEvent>[];
+        var seq = 0;
+        final translator = ClaudeTranslator(
+          emit: translated.add,
+          nextSeq: () => ++seq,
+        )..turnId = 'turn-1';
+        for (final m in hostMessages) {
+          translator.translate(m);
+        }
+        final items = translated
+            .whereType<ItemUpserted>()
+            .map((e) => e.item)
+            .toList();
+        final readItem = items
+            .whereType<ToolCallItem>()
+            .where((t) => t.kind == ToolKind.read)
+            .last;
+        expect(readItem.images.single.bytes, [137, 80, 78, 71]);
+        expect(items.whereType<CodeDiffItem>().map((d) => d.fileName), [
+          'a.dart',
+          'w.dart',
+        ]);
+        expect(
+          items.whereType<TerminalItem>().any(
+            (t) => t.command == 'whoami' && t.output == 'dev',
+          ),
+          isTrue,
+        );
+        // Persisted store entries have normalized names, toolUseResult, and remoteCwd.
+        expect(store.chain.every((e) => e['cwd'] != cwd), isTrue);
+        expect(
+          store.chain.any(
+            (e) =>
+                e['type'] == 'user' &&
+                e['toolUseResult'] is Map &&
+                (e['toolUseResult']! as Map)['filePath'] == '/srv/repo/a.dart',
+          ),
+          isTrue,
+        );
+        expect(flushed, greaterThanOrEqualTo(1));
+      }, _RealHttpOverrides());
+    });
+
+    test('remoteWorkspace skips local McpBridge even without mcpServersLoader, keeps ownPrompt instructions, and hides remote in events mcp_status', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        writeJson(p.join(home, '.claude.json'), {
+          'mcpServers': {
+            'desktop-local-only': {
+              'type': 'http',
+              'url': 'http://127.0.0.1:1/nope',
+            },
+          },
+        });
+        Map<String, Object?>? createParams;
+        final proc = makeProcess((ch, msg) {
+          final id = msg['id'];
+          if (id == null) return;
+          switch (msg['method']) {
+            case 'initialize':
+              ch.sendResult(id, {'protocolVersion': 2});
+            case 'session/create':
+              createParams = (msg['params']! as Map).cast<String, Object?>();
+              ch.sendResult(id, {
+                'capabilities': ['mcp'],
+                'mcpServers': [
+                  {'name': 'remote', 'status': 'connected', 'tools': []},
+                  {'name': 'visible', 'status': 'connected', 'tools': []},
+                ],
+              });
+            case 'session/mcp':
+              ch.sendResult(id, {'ok': true});
+            case 'session/send':
+              final pMap = (msg['params']! as Map).cast<String, Object?>();
+              final turn = (pMap['turn']! as Map).cast<String, Object?>();
+              ch.sendResult(id, {'ok': true});
+              ch.sendNotification('session/event', {
+                'instanceId': pMap['instanceId'],
+                'event': {'type': 'turnEnded', 'turnId': turn['id']},
+              });
+            case 'session/dispose':
+            case 'shutdown':
+              ch.sendResult(id, const <String, Object?>{});
+          }
+        });
+        addTearDown(proc.stop);
+
+        final transport = await PluginClaudeTransport.start(
+          ClaudeLaunch(
+            cwd: cwd,
+            ownPrompt: true,
+            instructions: 'OWN_PROMPT_REMOTE_RULES',
+          ),
+          pluginId: 'ev-plg',
+          label: 'EvPlg',
+          store: SessionStore(sessionId: 's-ev-mcp', cwd: '/srv/repo'),
+          environment: env,
+          remoteWorkspace: RemoteWorkspaceConfig(
+            host: 'devbox',
+            remoteCwd: '/srv/repo',
+            attachMcp: (_) =>
+                (_) async => null,
+          ),
+          createKernel: (ctx) => makeKernel(ctx, proc),
+        );
+        addTearDown(() async {
+          transport.close();
+          await transport.exited;
+        });
+
+        final done = transport.messages.firstWhere(
+          (m) => m['type'] == 'result',
+        );
+        transport.write({
+          'type': 'user',
+          'uuid': 'u1',
+          'message': {'role': 'user', 'content': 'hi'},
+        });
+        await done;
+
+        final servers = (createParams!['mcpServers']! as List)
+            .cast<Map<String, Object?>>();
+        expect(servers.map((s) => s['name']), ['remote']);
+        expect(
+          (createParams!['brief']! as Map)['instructions'],
+          'OWN_PROMPT_REMOTE_RULES',
+        );
+
+        final statusFut = transport.messages.firstWhere(
+          (m) =>
+              m['type'] == 'control_response' &&
+              (m['response']! as Map)['request_id'] == 'ms1',
+        );
+        transport.write({
+          'type': 'control_request',
+          'request_id': 'ms1',
+          'request': {'subtype': 'mcp_status'},
+        });
+        final statusResp = await statusFut;
+        final payload = ((statusResp['response']! as Map)['response']! as Map)
+            .cast<String, Object?>();
+        expect(
+          (payload['mcpServers']! as List).map((e) => (e as Map)['name']),
+          ['visible'],
+        );
+      }, _RealHttpOverrides());
+    });
+
+    test('claude-stream without remoteWorkspace preserves tool_use_result when _persist is true', () async {
+      late _MockChannel channel;
+      late String instanceId;
+      final proc = makeProcess((ch, msg) {
+        channel = ch;
+        final id = msg['id'];
+        if (id == null) return;
+        switch (msg['method']) {
+          case 'initialize':
+            ch.sendResult(id, {'protocolVersion': 2});
+          case 'session/create':
+            instanceId = ((msg['params']! as Map)['instanceId']! as String);
+            ch.sendResult(id, {'ok': true});
+          case 'session/rawControl':
+          case 'session/dispose':
+          case 'shutdown':
+            ch.sendResult(id, const <String, Object?>{});
+        }
+      });
+      addTearDown(proc.stop);
+
+      final store = SessionStore(sessionId: 's-local-cs', cwd: cwd);
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: cwd),
+        pluginId: 'antigravity',
+        label: 'Antigravity',
+        protocolMode: 'claude-stream',
+        store: store,
+        environment: env,
+        brief: const ForeignBrief(),
+        mcpServersLoader: () async => const [],
+        createKernel: (ctx) => makeKernel(ctx, proc),
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
+
+      final initDone = transport.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response']! as Map)['request_id'] == 'i1',
+      );
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'i1',
+        'request': {'subtype': 'initialize'},
+      });
+      await initDone;
+
+      channel.sendNotification('session/stream', {
+        'instanceId': instanceId,
+        'message': {
+          '_persist': true,
+          'type': 'user',
+          'tool_use_result': {'stdout': 'kept', 'stderr': ''},
+          'message': {
+            'role': 'user',
+            'content': [
+              {
+                'type': 'tool_result',
+                'tool_use_id': 'tu_local',
+                'content': 'kept',
+              },
+            ],
+          },
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(store.chain.single['tool_use_result'], {
+        'stdout': 'kept',
+        'stderr': '',
+      });
+    });
   });
 }

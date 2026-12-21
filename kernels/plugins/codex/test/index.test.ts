@@ -312,7 +312,10 @@ describe("@baocode/kernel-codex", () => {
     expect(pkg.dependencies).toBeUndefined();
     expect(pkg.peerDependencies["@baocode/kernel-sdk"]).toBe("^0.1.0");
     expect(pkg.baocode.type).toBe("kernel");
-    expect(pkg.baocode.apiVersion).toBe(1);
+    expect(pkg.baocode.apiVersion).toBe(2);
+    expect(pkg.baocode.capabilities).toEqual(plugin.capabilities);
+    const catalog = JSON.parse(readFileSync(join(PKG_DIR, "..", "..", "catalog.json"), "utf8"));
+    expect(catalog.find((c: { id: string }) => c.id === "codex").capabilities).toEqual(plugin.capabilities);
     expect(pkg.baocode.id).toBe("codex");
     expect(pkg.baocode.icon).toEqual({ svg: "./icon.svg" });
     expect(existsSync(resolve(PKG_DIR, pkg.baocode.entry))).toBe(true);

@@ -24,6 +24,7 @@ import '../extension_switches.dart';
 import '../kernel_event.dart';
 import '../kernel_types.dart';
 import 'kernel_plugin_manager.dart';
+import 'plugin_event_codec.dart';
 import 'plugin_kernel.dart';
 import 'plugin_mcp_config.dart';
 
@@ -486,6 +487,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
 
   List<String> _sdkServers;
   AgentKernel? _plugin;
+  String? _reportedCommands;
+  final _backgroundCommands = <String, ({KernelTask task, String? toolId})>{};
+  final _stoppingCommands = <String>{};
+  String? _backgroundSession;
   StreamSubscription<KernelEvent>? _pluginSub;
   _ActiveTurn? _turn;
   _ActiveBlock? _block;
@@ -670,14 +675,60 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
     switch (subtype) {
       case 'initialize':
+        // Event plugins can publish their first command list in session/create.
+        // Subscribe before a user turn, without starting a model request.
+        try {
+          final plugin = _ensurePlugin();
+          if (plugin is PluginKernel &&
+              _hasCapability(plugin, KernelCapability.commands)) {
+            unawaited(plugin.ensureCreated());
+          }
+        } on Object catch (error) {
+          _refuse(id, _cleanError(error));
+          return;
+        }
+        final commands = _serializedCommands();
+        _reportedCommands = jsonEncode(commands);
         _respond(id, {
-          'commands': _serializedCommands(),
+          'commands': commands,
           'models': const <Object?>[],
           'current_permission_mode': _mode,
         });
       case 'interrupt':
         _respond(id);
         _interrupt();
+      case 'stop_task':
+        final taskId = request['task_id'];
+        final plugin = _plugin;
+        if (taskId is! String ||
+            _backgroundCommands[taskId]?.task.stoppable != true ||
+            plugin == null ||
+            plugin is! RunsBackgroundTasks ||
+            !_hasCapability(plugin, KernelCapability.backgroundTasks) ||
+            plugin.sessionId != _backgroundSession ||
+            !_stoppingCommands.add(taskId)) {
+          _respond(id, {'stopped': false});
+          return;
+        }
+        try {
+          if (plugin is PluginKernel) {
+            // Wait for the RPC so a failed stop can be retried from the panel.
+            final result = await plugin.process.request('session/stopTask', {
+              'instanceId': plugin.instanceId,
+              'taskId': taskId,
+            }, const Duration(seconds: 15));
+            if (result case {'ok': false}) throw StateError('Stop failed');
+          } else {
+            (plugin as RunsBackgroundTasks).stopTask(taskId);
+          }
+          if (!_closed) _respond(id, {'stopped': true});
+        } on Object {
+          if (identical(plugin, _plugin) &&
+              plugin.sessionId == _backgroundSession) {
+            _stoppingCommands.remove(taskId);
+          }
+          if (!_closed) _respond(id, {'stopped': false});
+        }
       case 'set_model':
         final raw = request['model'];
         if (raw is String && raw.isNotEmpty && raw != pluginDefaultModelId) {
@@ -731,7 +782,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           _refuse(id, 'Context usage not reported by $label');
         }
       case 'mcp_status':
-        final pluginServers = _serializedMcpServers();
+        final pluginServers = await _serializedMcpServers();
         final bridged = await _bridgedMcpStatuses();
         if (_closed) return;
         _respond(id, {
@@ -739,6 +790,13 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             _mergeMcpStatuses(pluginServers, bridged),
           ),
         });
+      case 'mcp_authenticate':
+      case 'mcp_reconnect':
+        await _handleMcpAction(
+          id,
+          request['serverName'],
+          authenticate: subtype == 'mcp_authenticate',
+        );
       case 'rename_session':
         final title = '${request['title'] ?? ''}'.trim();
         if (title.isEmpty) {
@@ -794,24 +852,127 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     ];
   }
 
-  List<Map<String, Object?>> _serializedMcpServers() {
+  // The panel reads status immediately after an action. Await the plugin RPC
+  // here because the kernel's refresh and reconnect methods return void.
+  Future<Object?> _requestMcp(
+    PluginKernel plugin,
+    String action, {
+    String? name,
+  }) async {
+    if (!await plugin.ensureCreated() ||
+        _closed ||
+        !identical(plugin, _plugin)) {
+      throw StateError('MCP session unavailable');
+    }
+    final reply = await plugin.process.request('session/mcp', {
+      'instanceId': plugin.instanceId,
+      'action': action,
+      'name': ?name,
+    }, Duration(seconds: action == 'refresh' ? 5 : 15));
+    if (_closed || !identical(plugin, _plugin)) {
+      throw StateError('MCP session unavailable');
+    }
+    // The host wraps the plugin's own result in a successful RPC response.
+    if (reply case {'ok': false} || {'result': {'ok': false}}) {
+      throw StateError('MCP operation failed');
+    }
+    return reply;
+  }
+
+  Future<List<Map<String, Object?>>> _serializedMcpServers() async {
     final plugin = _plugin;
     if (plugin is! ManagesMcpServers ||
         !_hasCapability(plugin, KernelCapability.mcp)) {
       return const [];
     }
+    final source = plugin as ManagesMcpServers;
+    List<McpServer>? refreshed;
+    try {
+      if (plugin is PluginKernel) {
+        final reply = await _requestMcp(plugin, 'refresh');
+        if (reply case {'servers': final List servers} || final List servers) {
+          refreshed = PluginEventCodec.decodeMcpServers(servers);
+        }
+      } else {
+        source.refreshMcpServers();
+      }
+    } on Object {
+      // Keep the last snapshot if a plugin only supports pushed status updates.
+    }
+    if (_closed || !identical(plugin, _plugin)) return const [];
     return [
       for (final server
-          in (plugin as ManagesMcpServers).mcpServers ?? const <McpServer>[])
+          in refreshed ?? source.mcpServers ?? const <McpServer>[])
         {
           'name': server.name,
-          'status': server.status.name,
+          'status': server.status == McpServerStatus.needsAuth
+              ? 'needs-auth'
+              : server.status.name,
           if (server.error != null) 'error': server.error,
           if (server.scope != null) 'scope': server.scope,
-          if (server.version != null) 'version': server.version,
-          'tools': server.tools,
+          if (server.version != null) 'serverInfo': {'version': server.version},
+          'tools': [
+            for (final name in server.tools) {'name': name},
+          ],
         },
     ];
+  }
+
+  Future<void> _handleMcpAction(
+    String id,
+    Object? name, {
+    required bool authenticate,
+  }) async {
+    final plugin = _plugin;
+    if (plugin is! ManagesMcpServers ||
+        !_hasCapability(plugin, KernelCapability.mcp) ||
+        name is! String ||
+        name.trim().isEmpty ||
+        name == _remoteServerName) {
+      _refuse(id, 'MCP server unavailable');
+      return;
+    }
+    final source = plugin as ManagesMcpServers;
+    try {
+      Uri? url;
+      if (plugin is PluginKernel) {
+        final reply = await _requestMcp(
+          plugin,
+          authenticate ? 'authenticate' : 'reconnect',
+          name: name,
+        );
+        if (authenticate) {
+          if (reply case {'url': final String raw} || final String raw) {
+            url = Uri.parse(raw);
+          }
+        }
+      } else if (authenticate) {
+        url = await source.authenticateMcpServer(name);
+      } else {
+        source.reconnectMcpServer(name);
+      }
+      if (_closed) return;
+      if (!identical(plugin, _plugin)) {
+        _refuse(id, 'MCP session unavailable');
+        return;
+      }
+      if (authenticate) {
+        if (url != null &&
+            (!url.hasAuthority ||
+                url.host.isEmpty ||
+                url.userInfo.isNotEmpty ||
+                (url.scheme != 'https' && url.scheme != 'http'))) {
+          _refuse(id, 'Invalid MCP sign-in response');
+          return;
+        }
+        _respond(id, {if (url != null) 'authUrl': url.toString()});
+        return;
+      }
+      _respond(id);
+    } on Object {
+      // OAuth and transport errors may contain sensitive URLs.
+      if (!_closed) _refuse(id, 'MCP operation failed');
+    }
   }
 
   Future<Map<String, Object?>> _rewind(Map<String, Object?> request) async {
@@ -1002,15 +1163,29 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
 
     if (error == null && !interrupted) {
       final sid = _plugin?.sessionId;
-      if (sid != null && sid.isNotEmpty) _remoteSessionId = sid;
-      _syncedUuid = _store.leaf;
-      if (_remoteSessionId != null) {
+      if (sid != null && sid.isNotEmpty) {
+        _remoteSessionId = sid;
+        _syncedUuid = _store.leaf;
         _store.note({
           'type': syncType,
           'kernelId': pluginId,
           'remoteSessionId': _remoteSessionId,
           'syncedUuid': _syncedUuid,
         });
+      } else if (_remoteSessionId != null) {
+        // The plugin explicitly cleared its remote session (e.g. /new). Clear
+        // our persisted pointer so a resumed chat never jumps back to the old
+        // thread, while advancing _syncedUuid so subsequent turns start fresh.
+        _remoteSessionId = null;
+        _syncedUuid = _store.leaf;
+        _store.note({
+          'type': syncType,
+          'kernelId': pluginId,
+          'remoteSessionId': null,
+          'syncedUuid': null,
+        });
+      } else {
+        _syncedUuid = _store.leaf;
       }
     }
 
@@ -1259,6 +1434,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   }
 
   void _disposePlugin({bool deferDispose = false}) {
+    _clearBackgroundCommands();
     unawaited(_pluginSub?.cancel());
     _pluginSub = null;
     final plugin = _plugin;
@@ -1307,6 +1483,23 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   void _onPluginInfoChanged() {
     final plugin = _plugin;
     if (plugin == null || _closed) return;
+    if (_backgroundCommands.isNotEmpty &&
+        (plugin.sessionId != _backgroundSession ||
+            !_hasCapability(plugin, KernelCapability.backgroundTasks))) {
+      _clearBackgroundCommands();
+    }
+    if (!_isClaudeStream && _reportedCommands != null) {
+      final commands = _serializedCommands();
+      final encoded = jsonEncode(commands);
+      if (_reportedCommands != encoded) {
+        _reportedCommands = encoded;
+        _emit({
+          'type': 'system',
+          'subtype': 'commands_changed',
+          'commands': commands,
+        });
+      }
+    }
     if (plugin.sessionId case final sid? when sid.isNotEmpty) {
       _remoteSessionId = sid;
     }
@@ -1490,6 +1683,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       KernelCapability.commands => plugin is ProvidesCommands,
       KernelCapability.rename => plugin is RenamesSession,
       KernelCapability.mcp => plugin is ManagesMcpServers,
+      KernelCapability.backgroundTasks => plugin is RunsBackgroundTasks,
       _ => false,
     };
   }
@@ -1585,6 +1779,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             'swarm': swarm.toJson(),
           });
         }
+      case TasksReported(:final tasks):
+        if (!_isClaudeStream &&
+            _hasCapability(_plugin, KernelCapability.backgroundTasks)) {
+          _reportBackgroundCommands(tasks);
+        }
       case ItemRemoved() ||
           HistoryPrepended() ||
           QueueReordered() ||
@@ -1593,10 +1792,89 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           ChangesReverted() ||
           Rewound() ||
           OutputReported() ||
-          TasksReported() ||
           GoalReported():
         break;
     }
+  }
+
+  // TasksReported is a complete snapshot. Only background commands need Bash
+  // task messages here. Subagents already have their own cards and swarm state.
+  void _reportBackgroundCommands(List<KernelTask> tasks, {bool reset = false}) {
+    _backgroundSession = _plugin?.sessionId;
+    final reported = {
+      for (final task in tasks)
+        if (task.background && task.kind == KernelTaskKind.command)
+          task.id: task,
+    };
+    for (final (:task, :toolId) in _backgroundCommands.values.toList()) {
+      final next = reported[task.id];
+      if (next?.status == CommandStatus.running) continue;
+      _backgroundCommands.remove(task.id);
+      final stopped = _stoppingCommands.remove(task.id);
+      final call = _calls[task.toolUseId];
+      final output = call?.claudeId == toolId ? call?.lastOutput : null;
+      _emit({
+        'type': 'system',
+        'subtype': 'task_notification',
+        'task_id': task.id,
+        'tool_use_id': ?toolId,
+        'status': switch (next?.status) {
+          CommandStatus.succeeded => 'completed',
+          CommandStatus.failed => 'failed',
+          _ => reset || stopped ? 'stopped' : 'completed',
+        },
+        'summary': ?(next?.summary ?? task.summary ?? output),
+        'output_file': ?(next?.outputFile ?? task.outputFile),
+      });
+    }
+    for (final task in reported.values) {
+      if (task.status != CommandStatus.running) continue;
+      final previous = _backgroundCommands[task.id]?.task;
+      // Tool ids are rewritten by the transport. Retain that id across turns
+      // because the per-turn call map is reset before the next prompt.
+      final toolId =
+          _backgroundCommands[task.id]?.toolId ??
+          _calls[task.toolUseId]?.claudeId ??
+          task.toolUseId;
+      _backgroundCommands[task.id] = (task: task, toolId: toolId);
+      if (previous == null) {
+        _emit({
+          'type': 'system',
+          'subtype': 'task_started',
+          'task_id': task.id,
+          'task_type': 'local_bash',
+          'tool_use_id': ?toolId,
+          'description': task.description,
+          'is_backgrounded': true,
+          'stoppable': task.stoppable,
+          'output_file': ?task.outputFile,
+        });
+      } else if (previous.summary != task.summary ||
+          previous.description != task.description ||
+          previous.stoppable != task.stoppable ||
+          previous.outputFile != task.outputFile) {
+        _emit({
+          'type': 'system',
+          'subtype': 'task_updated',
+          'task_id': task.id,
+          'patch': {
+            'summary': ?task.summary,
+            'description': task.description,
+            'stoppable': task.stoppable,
+            'output_file': ?task.outputFile,
+          },
+        });
+      }
+    }
+  }
+
+  void _clearBackgroundCommands() {
+    if (!_closed && _backgroundCommands.isNotEmpty) {
+      _reportBackgroundCommands(const [], reset: true);
+    }
+    _backgroundCommands.clear();
+    _stoppingCommands.clear();
+    _backgroundSession = null;
   }
 
   void _handleItem(

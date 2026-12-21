@@ -233,7 +233,7 @@ export function createSessionEmitter(
 
     userMessage(id: string, turn: KernelTurn) {
       const item: UserMessageItem = compact({
-        t: "user",
+        t: "user" as const,
         text: turn.text,
         images: turn.images && turn.images.length > 0 ? turn.images : undefined,
         at: Date.now(),
@@ -251,7 +251,7 @@ export function createSessionEmitter(
         return;
       }
       const item: AssistantTextItem = compact({
-        t: "text",
+        t: "text" as const,
         text,
         at: opts?.at ?? Date.now(),
         suggest: opts?.suggest,

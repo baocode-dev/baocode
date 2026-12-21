@@ -1,6 +1,6 @@
 {
   "name": "@baocode/kernel-codex",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "BaoCode kernel plugin for OpenAI Codex CLI (native app-server JSON-RPC)",
   "type": "module",
   "license": "GPL-3.0-only",
@@ -18,13 +18,13 @@
   },
   "baocode": {
     "type": "kernel",
-    "apiVersion": 1,
+    "apiVersion": 2,
     "id": "codex",
     "label": "Codex",
     "description": {
-      "en": "OpenAI Codex coding agent over native app-server JSON-RPC",
-      "zh": "基于原生 app-server JSON-RPC 的 OpenAI Codex 编程智能体",
-      "vi": "Tác nhân lập trình OpenAI Codex qua JSON-RPC app-server gốc"
+      "en": "OpenAI Codex CLI with native app-server streaming, plans, approvals, subagents, MCP and account quotas",
+      "zh": "基于原生 app-server 的 OpenAI Codex CLI，支持流式对话、计划、审批、子代理、MCP 与账号额度",
+      "vi": "OpenAI Codex CLI qua app-server gốc với kế hoạch, phê duyệt, tác nhân phụ, MCP và hạn mức tài khoản"
     },
     "icon": {
       "svg": "./icon.svg"
@@ -33,13 +33,25 @@
     "capabilities": [
       "model",
       "mode",
+      "permission",
       "effort",
       "commands",
       "context",
       "usage",
+      "backgroundTasks",
+      "watchEdits",
       "rewind",
+      "rename",
       "images",
-      "catalog"
+      "catalog",
+      "mcp",
+      "subagents",
+      "quota",
+      "auxiliary",
+      "remote",
+      "auth",
+      "actions",
+      "statusPanel"
     ],
     "platforms": [
       "macos",
@@ -66,9 +78,9 @@
           "vi": "Đường dẫn CLI"
         },
         "description": {
-          "en": "Optional path to the codex executable. Defaults to searching PATH.",
-          "zh": "可选的 codex 可执行文件路径。默认在 PATH 中查找。",
-          "vi": "Đường dẫn tùy chọn tới tệp thực thi codex. Mặc định tìm trong PATH."
+          "en": "Optional Codex CLI executable. Otherwise use PATH, the managed install or the local macOS desktop CLI.",
+          "zh": "可选的 Codex CLI 路径。默认依次查找 PATH、插件管理的安装和 macOS 桌面端附带的 CLI。",
+          "vi": "Để trống để tìm CLI qua PATH, bản được quản lý hoặc ứng dụng macOS."
         },
         "pathKind": "file"
       },
@@ -80,9 +92,9 @@
           "vi": "Chế độ sandbox"
         },
         "description": {
-          "en": "Filesystem and execution sandbox applied in Agent mode (Ask mode always uses read-only).",
-          "zh": "Agent 模式下应用的文件系统与执行沙箱（Ask 模式始终使用只读）。",
-          "vi": "Sandbox hệ thống tệp và thực thi áp dụng ở chế độ Agent (chế độ Ask luôn chỉ đọc)."
+          "en": "Sandbox for Agent mode. Ask and Plan are always read-only.",
+          "zh": "Agent 模式的沙箱。问答和计划模式始终只读。",
+          "vi": "Sandbox của chế độ Agent. Ask và Plan luôn chỉ đọc."
         },
         "enum": [
           "read-only",
@@ -157,6 +169,7 @@
           "vi": "Các tham số CLI bổ sung được thêm sau `codex app-server --stdio` (ví dụ `-c model_reasoning_summary=auto`)."
         }
       }
-    }
+    },
+    "protocolMode": "events"
   }
 }

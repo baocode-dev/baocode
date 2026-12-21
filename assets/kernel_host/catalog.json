@@ -4,9 +4,9 @@
     "name": "@baocode/kernel-codex",
     "label": "Codex",
     "description": {
-      "en": "OpenAI Codex coding agent over native app-server JSON-RPC",
-      "zh": "基于原生 app-server JSON-RPC 的 OpenAI Codex 编程智能体",
-      "vi": "Tác nhân lập trình OpenAI Codex qua JSON-RPC app-server gốc"
+      "en": "OpenAI Codex CLI with native app-server streaming, plans, approvals, subagents, MCP and account quotas",
+      "zh": "基于原生 app-server 的 OpenAI Codex CLI，支持流式对话、计划、审批、子代理、MCP 与账号额度",
+      "vi": "OpenAI Codex CLI qua app-server gốc với kế hoạch, phê duyệt, tác nhân phụ, MCP và hạn mức tài khoản"
     },
     "icon": {
       "svg": "./icon.svg"
@@ -29,14 +29,28 @@
     "capabilities": [
       "model",
       "mode",
+      "permission",
       "effort",
       "commands",
       "context",
       "usage",
+      "backgroundTasks",
+      "watchEdits",
       "rewind",
+      "rename",
       "images",
-      "catalog"
-    ]
+      "catalog",
+      "mcp",
+      "subagents",
+      "quota",
+      "auxiliary",
+      "remote",
+      "auth",
+      "actions",
+      "statusPanel"
+    ],
+    "version": "0.2.0",
+    "protocolMode": "events"
   },
   {
     "id": "antigravity",

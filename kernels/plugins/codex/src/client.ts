@@ -12,6 +12,8 @@ export interface CodexRpcMessage {
 
 export interface CodexClientOptions {
   executable: string;
+  /** Aborting also stops an already running server and cancels pending requests. */
+  signal?: AbortSignal;
   extraArgs?: string[];
   cwd?: string;
   env?: Record<string, string | undefined>;
@@ -22,8 +24,18 @@ export interface CodexClientOptions {
   onLog?: (line: string) => void;
 }
 
+export class CodexRpcError extends Error {
+  constructor(
+    readonly code: number,
+    message: string,
+    readonly data?: unknown,
+  ) {
+    super(message);
+    this.name = "CodexRpcError";
+  }
+}
+
 interface PendingRequest {
-  method: string;
   resolve: (value: unknown) => void;
   reject: (reason: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -31,6 +43,28 @@ interface PendingRequest {
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_STDERR_LINES = 200;
+const MAX_STDERR_CHARS = 32 * 1024;
+const EXIT_GRACE_MS = 1_000;
+
+function abortError(): Error {
+  const error = new Error("Codex app-server aborted");
+  error.name = "AbortError";
+  return error;
+}
+
+async function settledWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.then(() => true, () => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 function cleanEnv(
   env: Record<string, string | undefined> | undefined,
@@ -53,13 +87,17 @@ export class CodexClient {
   private readonly proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
   private readonly pending = new Map<RpcId, PendingRequest>();
   private readonly stderrLines: string[] = [];
+  private stderrLength = 0;
   private readonly requestTimeoutMs: number;
   private readonly opts: CodexClientOptions;
   private nextId = 0;
   private closed = false;
-  private exitNotified = false;
+  private readonly exited: Promise<void>;
+  private closing: Promise<void> | null = null;
+  private readonly onAbort = () => { void this.stop(abortError()); };
 
   constructor(opts: CodexClientOptions) {
+    if (opts.signal?.aborted) throw abortError();
     this.opts = opts;
     this.requestTimeoutMs = opts.requestTimeoutMs ?? DEFAULT_TIMEOUT_MS;
     const args = [opts.executable, "app-server", "--stdio", ...(opts.extraArgs ?? [])];
@@ -70,9 +108,8 @@ export class CodexClient {
       stdout: "pipe",
       stderr: "pipe",
     });
-    void this.readStdout();
-    void this.readStderr();
-    void this.proc.exited.then((code) => this.handleExit(code));
+    opts.signal?.addEventListener("abort", this.onAbort, { once: true });
+    this.exited = this.monitor();
   }
 
   get isClosed(): boolean {
@@ -98,14 +135,13 @@ export class CodexClient {
         reject(new Error(`Codex RPC request timed out: ${method}`));
       }, timeoutMs ?? this.requestTimeoutMs);
       this.pending.set(id, {
-        method,
         resolve: resolve as (value: unknown) => void,
         reject,
         timer,
       });
       const payload: Record<string, unknown> = { jsonrpc: "2.0", id, method };
       if (params !== undefined) payload.params = params;
-      this.write(payload);
+      void this.write(payload, id);
     });
   }
 
@@ -113,104 +149,155 @@ export class CodexClient {
     if (this.closed) return;
     const payload: Record<string, unknown> = { jsonrpc: "2.0", method };
     if (params !== undefined) payload.params = params;
-    this.write(payload);
+    void this.write(payload);
   }
 
   respond(id: RpcId, result: unknown): void {
     if (this.closed) return;
-    this.write({ jsonrpc: "2.0", id, result });
+    void this.write({ jsonrpc: "2.0", id, result });
   }
 
   respondError(id: RpcId, code: number, message: string): void {
     if (this.closed) return;
-    this.write({ jsonrpc: "2.0", id, error: { code, message } });
+    void this.write({ jsonrpc: "2.0", id, error: { code, message } });
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    return this.stop(new Error("Codex app-server closed"));
+  }
+
+  private stop(error: Error): Promise<void> {
+    if (this.closing) return this.closing;
+    if (this.closed) return this.exited;
+    this.markClosed(error);
+    this.closing = this.terminate();
+    return this.closing;
+  }
+
+  private async terminate(): Promise<void> {
+    // A stuck child may never drain stdin, so never await end() before killing.
+    try {
+      void Promise.resolve(this.proc.stdin.end()).catch(() => {});
+    } catch {
+      // Already closed.
+    }
+    try {
+      this.proc.kill("SIGTERM");
+    } catch {
+      // Already exited.
+    }
+    if (!(await settledWithin(this.proc.exited, EXIT_GRACE_MS))) {
+      try {
+        this.proc.kill("SIGKILL");
+      } catch {
+        // The process exited during the grace period.
+      }
+    }
+    await settledWithin(this.exited, EXIT_GRACE_MS);
+  }
+
+  private async write(message: Record<string, unknown>, requestId?: RpcId): Promise<void> {
+    let frame: string;
+    try {
+      frame = JSON.stringify(message) + "\n";
+    } catch (err) {
+      // A non-serializable parameter affects only this request, not the pipe.
+      const error = new Error(`Codex RPC serialization failed: ${String(err)}`);
+      if (requestId !== undefined) this.takePending(requestId)?.reject(error);
+      else this.pushStderr(error.message);
+      return;
+    }
+    try {
+      await this.proc.stdin.write(frame);
+      await this.proc.stdin.flush();
+    } catch (err) {
+      if (this.closed) return;
+      const error = new Error(`Codex app-server write error: ${String(err)}`);
+      this.pushStderr(error.message);
+      void this.stop(error);
+      this.reportExit(null);
+    }
+  }
+
+  private async monitor(): Promise<void> {
+    const stdout = this.proc.stdout.getReader();
+    const stderr = this.proc.stderr.getReader();
+    const drained = Promise.allSettled([
+      this.readLines(stdout, "stdout"),
+      this.readLines(stderr, "stderr"),
+    ]);
+    const code = await this.proc.exited.catch(() => null);
+    // Bun can observe process exit before the final response and diagnostics.
+    // A descendant may inherit a pipe, so also bound the wait for EOF.
+    if (!(await settledWithin(drained, EXIT_GRACE_MS))) {
+      void stdout.cancel().catch(() => {});
+      void stderr.cancel().catch(() => {});
+    }
     if (this.closed) return;
-    this.closed = true;
-    this.rejectAll(new Error("Codex app-server closed"));
-    try {
-      await this.proc.stdin.end();
-    } catch {
-      // Ignore already-closed stdin.
-    }
-    try {
-      this.proc.kill();
-    } catch {
-      // Ignore already-exited process.
-    }
+    // Callers surface these errors in chat and status cards. Keep diagnostics
+    // on the dedicated exit observer so raw CLI logs never reach those views.
+    this.markClosed(new Error(`Codex app-server exited (code ${code ?? "null"})`));
+    this.reportExit(code);
   }
 
-  private write(message: Record<string, unknown>): void {
-    try {
-      this.proc.stdin.write(`${JSON.stringify(message)}\n`);
-      void this.proc.stdin.flush();
-    } catch (err) {
-      this.pushStderr(`write error: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
-  private async readStdout(): Promise<void> {
-    const reader = this.proc.stdout.getReader();
+  private async readLines(
+    reader: ReadableStreamDefaultReader<Uint8Array>,
+    channel: "stdout" | "stderr",
+  ): Promise<void> {
     const decoder = new TextDecoder();
+    const consume = (line: string) => {
+      if (channel === "stderr") {
+        if (line) this.pushStderr(line);
+      } else if (!this.closed && line.trim()) {
+        this.handleLine(line.trim());
+      }
+    };
     let buffer = "";
     try {
       while (true) {
         const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let newline = buffer.indexOf("\n");
+        const offset = buffer.length;
+        buffer += decoder.decode(value, { stream: !done });
+        let start = 0;
+        let newline = buffer.indexOf("\n", offset);
         while (newline >= 0) {
-          const line = buffer.slice(0, newline).replace(/\r$/, "").trim();
-          buffer = buffer.slice(newline + 1);
-          if (line.length > 0) this.handleLine(line);
-          newline = buffer.indexOf("\n");
+          consume(buffer.slice(start, newline).replace(/\r$/, ""));
+          start = newline + 1;
+          newline = buffer.indexOf("\n", start);
+        }
+        buffer = buffer.slice(start);
+        if (channel === "stderr" && buffer.length > MAX_STDERR_CHARS) {
+          buffer = buffer.slice(-MAX_STDERR_CHARS);
+        }
+        if (done) {
+          consume(buffer.replace(/\r$/, ""));
+          break;
         }
       }
-      const trailing = (buffer + decoder.decode()).replace(/\r$/, "").trim();
-      if (trailing.length > 0) this.handleLine(trailing);
     } catch (err) {
-      if (!this.closed) {
-        this.pushStderr(`stdout read error: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    } finally {
-      reader.releaseLock();
-    }
-  }
-
-  private async readStderr(): Promise<void> {
-    const reader = this.proc.stderr.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let newline = buffer.indexOf("\n");
-        while (newline >= 0) {
-          const line = buffer.slice(0, newline).replace(/\r$/, "");
-          buffer = buffer.slice(newline + 1);
-          if (line.length > 0) this.pushStderr(line);
-          newline = buffer.indexOf("\n");
-        }
-      }
-      const trailing = (buffer + decoder.decode()).replace(/\r$/, "");
-      if (trailing.length > 0) this.pushStderr(trailing);
-    } catch {
-      // Ignore stream shutdown errors.
+      if (!this.closed) this.pushStderr(`${channel} read error: ${String(err)}`);
     } finally {
       reader.releaseLock();
     }
   }
 
   private pushStderr(line: string): void {
-    this.stderrLines.push(line);
-    if (this.stderrLines.length > MAX_STDERR_LINES) {
-      this.stderrLines.shift();
+    const tail = line.slice(-MAX_STDERR_CHARS);
+    this.stderrLines.push(tail);
+    this.stderrLength += tail.length + 1;
+    while (this.stderrLines.length > MAX_STDERR_LINES || this.stderrLength > MAX_STDERR_CHARS + 1) {
+      this.stderrLength -= this.stderrLines.shift()!.length + 1;
     }
-    this.opts.onLog?.(line);
+    if (this.opts.onLog) void observe(() => this.opts.onLog?.(tail));
+  }
+
+  private takePending(id: RpcId): PendingRequest | undefined {
+    const entry = this.pending.get(id);
+    if (entry) {
+      this.pending.delete(id);
+      clearTimeout(entry.timer);
+    }
+    return entry;
   }
 
   private handleLine(line: string): void {
@@ -230,50 +317,59 @@ export class CodexClient {
     const method = typeof parsed.method === "string" ? parsed.method : undefined;
     if (!method) {
       if (parsed.id === undefined) return;
-      const entry = this.pending.get(parsed.id);
+      const entry = this.takePending(parsed.id);
       if (!entry) return;
-      this.pending.delete(parsed.id);
-      clearTimeout(entry.timer);
       if (parsed.error) {
-        const msg = parsed.error.message ?? `Codex RPC error (${parsed.error.code ?? -1})`;
-        entry.reject(new Error(msg));
-      } else {
+        const code = parsed.error.code ?? -1;
+        const message = parsed.error.message ?? `Codex RPC error (${code})`;
+        entry.reject(new CodexRpcError(code, message, parsed.error.data));
+      } else if ("result" in parsed) {
         entry.resolve(parsed.result ?? {});
+      } else {
+        entry.reject(new Error("Malformed Codex RPC response"));
       }
       return;
     }
 
-    const params =
-      parsed.params && typeof parsed.params === "object" && !Array.isArray(parsed.params)
-        ? parsed.params
-        : {};
-
-    if (parsed.id !== undefined) {
-      this.opts.onRequest?.(parsed.id, method, params);
-      return;
-    }
-
-    this.opts.onNotification?.(method, params);
+    const params = parsed.params && typeof parsed.params === "object" && !Array.isArray(parsed.params)
+      ? parsed.params
+      : {};
+    const id = typeof parsed.id === "string" || typeof parsed.id === "number" ? parsed.id : undefined;
+    void this.dispatch(method, params, id);
   }
 
-  private handleExit(code: number | null): void {
-    if (this.exitNotified) return;
-    this.exitNotified = true;
-    const wasClosed = this.closed;
-    this.closed = true;
+  private async dispatch(method: string, params: Record<string, unknown>, id?: RpcId): Promise<void> {
+    try {
+      if (id === undefined) await this.opts.onNotification?.(method, params);
+      else if (this.opts.onRequest) await this.opts.onRequest(id, method, params);
+      else this.respondError(id, -32601, `Unsupported server request: ${method}`);
+    } catch (err) {
+      this.pushStderr(`Codex handler failed for ${method}: ${String(err)}`);
+      if (id !== undefined) this.respondError(id, -32603, "Codex request handler failed");
+    }
+  }
+
+  private reportExit(code: number | null): void {
     const tail = this.stderrTail;
-    const detail = tail ? `: ${tail}` : "";
-    this.rejectAll(new Error(`Codex app-server exited (code ${code ?? "null"})${detail}`));
-    if (!wasClosed) {
-      this.opts.onExit?.(code, tail);
-    }
+    void observe(() => this.opts.onExit?.(code, tail));
   }
 
-  private rejectAll(error: Error): void {
+  private markClosed(error: Error): void {
+    this.closed = true;
+    this.opts.signal?.removeEventListener("abort", this.onAbort);
     for (const entry of this.pending.values()) {
       clearTimeout(entry.timer);
       entry.reject(error);
     }
     this.pending.clear();
+  }
+}
+
+// Observers may throw or return a rejected promise. Neither should stop the reader.
+async function observe(callback: () => void): Promise<void> {
+  try {
+    await callback();
+  } catch {
+    // Never log through a failing observer.
   }
 }

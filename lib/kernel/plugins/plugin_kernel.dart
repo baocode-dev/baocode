@@ -59,6 +59,7 @@ class PluginKernel
   final String instanceId;
 
   final Map<String, String> _pendingSettings = {};
+  final Map<String, ({String id, String? model})> _pendingSelects = {};
   final Set<String> _sentTurnIds = {};
   final Set<String> _activeTurnIds = {};
   final Completer<void> _stopped = Completer<void>();
@@ -348,6 +349,7 @@ class PluginKernel
 
   void _select(String kind, String id) {
     _pendingSettings[kind] = id;
+    _pendingSelects[kind] = (id: id, model: null);
     emitInfoChanged();
     if (_disposed || !_created) return;
     unawaited(
@@ -363,6 +365,7 @@ class PluginKernel
 
   void _selectForModel(String kind, String modelId, String id) {
     _pendingSettings[kind] = id;
+    _pendingSelects[kind] = (id: id, model: modelId);
     emitInfoChanged();
     if (_disposed || !_created) return;
     unawaited(
@@ -812,7 +815,6 @@ class PluginKernel
       ),
     );
     try {
-      final settings = {...context.settings, ..._pendingSettings};
       final workspace = context.workspace?.call();
       final mcpServers = mcpServersProvider == null
           ? const <Map<String, Object?>>[]
@@ -823,6 +825,10 @@ class PluginKernel
         process.detachSession(instanceId);
         return false;
       }
+      final settings = {...context.settings, ..._pendingSettings};
+      final sentSelects = Map<String, ({String id, String? model})>.of(
+        _pendingSelects,
+      );
       final result = await process.request('session/create', {
         'instanceId': instanceId,
         'cwd': ?context.cwd,
@@ -858,6 +864,21 @@ class PluginKernel
           _sessionId = id;
         }
         _applyStateRaw(result['state'] ?? result);
+      }
+      // Replay any selections that arrived while session/create was in flight.
+      for (final MapEntry(key: kind, value: pending)
+          in _pendingSelects.entries) {
+        if (sentSelects[kind] == pending) continue;
+        unawaited(
+          _fireAndIgnore(
+            process.request('session/select', {
+              'instanceId': instanceId,
+              'kind': kind,
+              'id': pending.id,
+              'model': ?pending.model,
+            }),
+          ),
+        );
       }
       if (_health.status == KernelHealthStatus.starting) {
         _health = KernelHealth.ready;
