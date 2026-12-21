@@ -1417,32 +1417,37 @@ async function main() {
     log("error", "Uncaught exception in plugin", { message: msg });
   });
   const decoder = new TextDecoder("utf-8");
-  let buffer = "";
+  const parts = [];
   let stdinClosed = false;
+  const flush = (tail) => {
+    if (parts.length === 0)
+      return handleLine(tail);
+    if (tail.length > 0)
+      parts.push(tail);
+    handleLine(parts.splice(0).join(""));
+  };
   const onStdinEnded = () => {
     if (stdinClosed)
       return;
     stdinClosed = true;
-    buffer += decoder.decode();
-    if (buffer.length > 0) {
-      const remaining = buffer;
-      buffer = "";
-      handleLine(remaining);
-    }
+    const tail = decoder.decode();
+    if (parts.length > 0 || tail.length > 0)
+      flush(tail);
     handleExitSignal();
   };
   process.stdin.on("data", (chunk) => {
     const text = typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
-    buffer += text;
-    let newlineIndex = buffer.indexOf(`
+    let start = 0;
+    let newlineIndex = text.indexOf(`
 `);
     while (newlineIndex !== -1) {
-      const line = buffer.slice(0, newlineIndex);
-      buffer = buffer.slice(newlineIndex + 1);
-      handleLine(line);
-      newlineIndex = buffer.indexOf(`
-`);
+      flush(text.slice(start, newlineIndex));
+      start = newlineIndex + 1;
+      newlineIndex = text.indexOf(`
+`, start);
     }
+    if (start < text.length)
+      parts.push(text.slice(start));
   });
   process.stdin.on("end", onStdinEnded);
   process.stdin.on("close", onStdinEnded);
