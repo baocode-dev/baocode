@@ -1,5 +1,6 @@
 import { existsSync, statSync } from "node:fs";
-import { mkdir, readFile, unlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   ACP_CLOSED_CODE,
@@ -9,13 +10,23 @@ import {
   AcpError,
 } from "@baocode/kernel-acp";
 import type {
+  AccountBalanceCustomResolver,
   DownloadAssetOptions,
   KernelHostContext,
   LocalizedText,
+  PluginAccountSelectParams,
+  PluginAccountSelectResult,
+  PluginAccountsManifest,
+  PluginAccountsSnapshot,
   PluginQuotaSnapshot,
   PluginStatusPanel,
   PromptInputOptions,
 } from "@baocode/kernel-sdk";
+import {
+  AgyAccountStore,
+  type StoredAgyAccount,
+  readGeminiDirTokenIdentity,
+} from "./accounts.ts";
 import {
   AgyAccountCache,
   type AgyModel,
@@ -42,6 +53,7 @@ import {
   markSignedOut,
   probeLocalAgyCredential,
   readTargetTokenMeta,
+  readWindowsAgyCredentialBytes,
   syncUserFileTokens,
 } from "./credentials.ts";
 import {
@@ -664,6 +676,12 @@ export interface AgyRuntimeOptions {
   now?: () => Date;
   binaryPath?: string;
   autoWarm?: boolean;
+  /** Force isolated file-based token storage across all platforms (default true). */
+  forceFileTokenStorage?: boolean;
+  /** Override declared multi-account manifest options (primarily for tests). */
+  accountsManifest?: PluginAccountsManifest;
+  /** Optional custom balance strategy resolvers registered on the store balancer. */
+  customBalanceResolvers?: Record<string, AccountBalanceCustomResolver>;
 }
 
 /**
@@ -687,6 +705,7 @@ export class AgyRuntimeManager {
 
   readonly root: string;
   readonly managed: ManagedAgy;
+  readonly accountStore: AgyAccountStore;
 
   private readonly live = new Set<AgyProcessTransport>();
   private spare: AgyProcessTransport | null = null;
@@ -731,6 +750,12 @@ export class AgyRuntimeManager {
     this.managed = new ManagedAgy(this.root, {
       platform: this.platform,
       systemCandidates: options.systemCandidates,
+    });
+    this.accountStore = new AgyAccountStore(this.root, {
+      isWindows: this.isWindows,
+      now: () => this.now(),
+      manifest: options.accountsManifest,
+      customBalanceResolvers: options.customBalanceResolvers,
     });
   }
 
@@ -866,7 +891,11 @@ export class AgyRuntimeManager {
   }
 
   get acpArguments(): string[] {
-    return ["acp", "--disable-telemetry", "--gemini-dir", this.home];
+    return this.acpArgumentsFor(this.home);
+  }
+
+  acpArgumentsFor(geminiDir: string): string[] {
+    return ["acp", "--disable-telemetry", "--gemini-dir", geminiDir];
   }
 
   get liveCount(): number {
@@ -920,6 +949,7 @@ export class AgyRuntimeManager {
       : this.ctx.env;
     return buildProcessEnvironment(toRecordEnv(base), this.ctx.proxyEnv, {
       isLinux: this.isLinux,
+      forceFileTokenStorage: this.options.forceFileTokenStorage ?? true,
     });
   }
 
@@ -1292,16 +1322,22 @@ export class AgyRuntimeManager {
       processEnvironment?: Record<string, string>;
       extraArguments?: string[];
       sync?: boolean;
+      geminiDir?: string;
     },
   ): Promise<AgyProcessTransport> {
     const resolvedEnv = opts?.env ?? (await this.runEnvironment());
     if (opts?.sync) await this.syncCredentials(resolvedEnv);
     const executable = await this.resolveExecutable(resolvedEnv);
-    await mkdir(this.home, { recursive: true });
+    const geminiDir = opts?.geminiDir ?? this.home;
+    await mkdir(geminiDir, { recursive: true });
     let proc: ReturnType<typeof Bun.spawn>;
     try {
       proc = Bun.spawn(
-        [executable, ...this.acpArguments, ...(opts?.extraArguments ?? [])],
+        [
+          executable,
+          ...this.acpArgumentsFor(geminiDir),
+          ...(opts?.extraArguments ?? []),
+        ],
         {
           cwd,
           env: opts?.processEnvironment ?? resolvedEnv,
@@ -1420,15 +1456,18 @@ export class AgyRuntimeManager {
       env?: Record<string, string>;
       processEnvironment?: Record<string, string>;
       extraArguments?: string[];
+      geminiDir?: string;
     },
   ): Promise<T> {
-    this.dropSpare();
-    await mkdir(this.home, { recursive: true });
-    const transport = await this.launch(this.home, {
+    const geminiDir = opts?.geminiDir ?? this.home;
+    if (geminiDir === this.home) this.dropSpare();
+    await mkdir(geminiDir, { recursive: true });
+    const transport = await this.launch(geminiDir, {
       env: opts?.env,
       processEnvironment: opts?.processEnvironment,
       extraArguments: opts?.extraArguments,
       sync: opts?.sync ?? false,
+      geminiDir,
     });
     const connection = this.queryConnection(transport);
     try {
@@ -1446,8 +1485,17 @@ export class AgyRuntimeManager {
   private ensureCacheLoaded(): void {
     if (this.cacheLoaded) return;
     this.cacheLoaded = true;
-    this.modelsCache = new AgyAccountCache(this.root).readSync();
-    this.quotaCache = new AgyQuotaCache(this.root).readSync();
+    this.accountStore.adoptExistingHomeIfNeeded(this.home);
+    const active = this.accountStore.activeAccount();
+    this.modelsCache =
+      (active ? this.accountStore.readSlotModels(active.id) : null) ??
+      new AgyAccountCache(this.root).readSync();
+    this.quotaCache =
+      (active ? this.accountStore.readSlotQuota(active.id) : null) ??
+      new AgyQuotaCache(this.root).readSync();
+    if (active?.email) {
+      this.lastCredentialAccount ??= active.email;
+    }
     if (this.modelsCache && this.modelsCache.models.length > 0 && this._signedIn === null) {
       this._signedIn = true;
     }
@@ -1724,6 +1772,13 @@ export class AgyRuntimeManager {
       this._signedIn = true;
       this._error = null;
       await new AgyAccountCache(this.root).write(updated);
+      const active =
+        this.accountStore.activeAccount() ??
+        this.accountStore.adoptExistingHomeIfNeeded(this.home);
+      if (active) {
+        await this.accountStore.writeSlotModels(active.id, updated);
+        this.emitAccounts();
+      }
       this.ctx.reportModelsUpdated?.(
         toModelListResult(result.models, this.signedInAccount),
       );
@@ -1790,6 +1845,13 @@ export class AgyRuntimeManager {
       this.quotaCache = fetched;
       this._quotaError = null;
       await new AgyQuotaCache(this.root).write(fetched);
+      const active =
+        this.accountStore.activeAccount() ??
+        this.accountStore.adoptExistingHomeIfNeeded(this.home);
+      if (active) {
+        await this.accountStore.writeSlotQuota(active.id, fetched);
+        this.emitAccounts();
+      }
       const snapshot: PluginQuotaSnapshot = buildAgyQuotaSnapshot(
         fetched,
         this.signedInAccount,
@@ -1818,6 +1880,126 @@ export class AgyRuntimeManager {
 
   // --- Sign in / sign out ----------------------------------------------------
 
+  private async runOAuthSignIn(
+    targetGeminiDir: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (signal?.aborted) {
+      throw new AgyUnavailable("Signing in to Antigravity was cancelled", {
+        cancelled: true,
+      });
+    }
+    const baseEnv = await this.runEnvironment();
+    const openUrl =
+      this.options.openUrl ?? ((url: string) => this.ctx.openUrl(url));
+
+    if (this.isRemote) {
+      const executable = await this.resolveExecutable(baseEnv);
+      if (this.activeRemoteSignInProc) {
+        killProcessBestEffort(this.activeRemoteSignInProc);
+        this.activeRemoteSignInProc = null;
+      }
+      await runHeadlessRemoteSignIn({
+        executable,
+        geminiDir: targetGeminiDir,
+        environment: baseEnv,
+        openUrl,
+        promptInput:
+          this.options.promptInput ??
+          (typeof this.ctx.promptInput === "function"
+            ? (opts) => this.ctx.promptInput(opts)
+            : undefined),
+        forwardLoopback:
+          this.options.forwardLoopback ??
+          (typeof this.ctx.forwardLoopback === "function"
+            ? (port) => this.ctx.forwardLoopback(port)
+            : undefined),
+        closeLoopback:
+          this.options.closeLoopback ??
+          (typeof this.ctx.closeLoopback === "function"
+            ? (id) => this.ctx.closeLoopback(id)
+            : undefined),
+        signal,
+        timeoutMs: this.signInTimeoutMs,
+        hostName: this.hostName,
+        onProcess: (proc) => {
+          this.activeRemoteSignInProc = proc;
+        },
+      });
+      return;
+    }
+
+    const shim = await AgySignInBrowserShim.prepare(baseEnv, {
+      platform: this.platform,
+    });
+    let logWatcher: AgyOnboardingLogWatcher | null = null;
+    if (
+      !shim &&
+      this.isWindows &&
+      isAgyWebSocketOnboardingRegression(await this.version())
+    ) {
+      logWatcher = await AgyOnboardingLogWatcher.start({
+        onUrl: (url) => openUrl(url),
+      });
+    }
+    try {
+      await this.withSession(
+        async (connection) => {
+          if (signal?.aborted) {
+            await connection.close();
+            throw new AgyUnavailable(
+              "Signing in to Antigravity was cancelled",
+              { cancelled: true },
+            );
+          }
+          const onAbort = () => {
+            void connection.close();
+          };
+          signal?.addEventListener("abort", onAbort, { once: true });
+          try {
+            await connection.request(
+              "authenticate",
+              { methodId: "oauth-personal" },
+              { timeoutMs: this.signInTimeoutMs },
+            );
+          } catch (error) {
+            if (signal?.aborted) {
+              throw new AgyUnavailable(
+                "Signing in to Antigravity was cancelled",
+                { cancelled: true, cause: error },
+              );
+            }
+            if (error instanceof AcpError && error.code === ACP_TIMEOUT_CODE) {
+              throw new AgyUnavailable(
+                "Signing in to Antigravity timed out",
+                { cause: error },
+              );
+            }
+            if (error instanceof AcpError) {
+              throw new AgyUnavailable(
+                "Signing in to Antigravity did not finish",
+                { detail: error.message, cause: error },
+              );
+            }
+            throw error;
+          } finally {
+            signal?.removeEventListener("abort", onAbort);
+          }
+        },
+        {
+          sync: false,
+          env: baseEnv,
+          processEnvironment: shim?.environment ?? baseEnv,
+          extraArguments: logWatcher?.arguments ?? [],
+          geminiDir: targetGeminiDir,
+        },
+      );
+    } finally {
+      await logWatcher?.dispose();
+      await shim?.dispose();
+    }
+  }
+
   async signIn(signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) {
       throw new AgyUnavailable("Signing in to Antigravity was cancelled", {
@@ -1827,129 +2009,21 @@ export class AgyRuntimeManager {
     this._signingIn = true;
     this._error = null;
     this.emitStatus();
-    const baseEnv = await this.runEnvironment();
-    const openUrl =
-      this.options.openUrl ?? ((url: string) => this.ctx.openUrl(url));
-
     try {
-      if (this.isRemote) {
-        const executable = await this.resolveExecutable(baseEnv);
-        if (this.activeRemoteSignInProc) {
-          killProcessBestEffort(this.activeRemoteSignInProc);
-          this.activeRemoteSignInProc = null;
-        }
-        await runHeadlessRemoteSignIn({
-          executable,
-          geminiDir: this.home,
-          environment: baseEnv,
-          openUrl,
-          promptInput:
-            this.options.promptInput ??
-            (typeof this.ctx.promptInput === "function"
-              ? (opts) => this.ctx.promptInput(opts)
-              : undefined),
-          forwardLoopback:
-            this.options.forwardLoopback ??
-            (typeof this.ctx.forwardLoopback === "function"
-              ? (port) => this.ctx.forwardLoopback(port)
-              : undefined),
-          closeLoopback:
-            this.options.closeLoopback ??
-            (typeof this.ctx.closeLoopback === "function"
-              ? (id) => this.ctx.closeLoopback(id)
-              : undefined),
-          signal,
-          timeoutMs: this.signInTimeoutMs,
-          hostName: this.hostName,
-          onProcess: (proc) => {
-            this.activeRemoteSignInProc = proc;
-          },
-        });
-        clearSignedOut(this.root);
-        const tokenMeta = readTargetTokenMeta(this.home);
-        this.lastTokenHash = tokenMeta?.fingerprint ?? null;
-        if (tokenMeta?.email) this.lastCredentialAccount = tokenMeta.email;
-        this.dropSpare();
-        this._signedIn = true;
-        await this.refreshModelsAfterSignIn(signal);
-        return;
-      }
-
-      // Local interactive ACP authenticate sign-in with useWebSocket=false fix.
-      const shim = await AgySignInBrowserShim.prepare(baseEnv, {
-        platform: this.platform,
+      await this.runOAuthSignIn(this.home, signal);
+      clearSignedOut(this.root);
+      const tokenMeta =
+        readGeminiDirTokenIdentity(this.home) ?? readTargetTokenMeta(this.home);
+      this.lastTokenHash = tokenMeta?.fingerprint ?? null;
+      if (tokenMeta?.email) this.lastCredentialAccount = tokenMeta.email;
+      this.dropSpare();
+      this._signedIn = true;
+      this.accountStore.upsertFromGeminiDir(this.home, {
+        email: tokenMeta?.email ?? null,
+        makeActive: true,
       });
-      let logWatcher: AgyOnboardingLogWatcher | null = null;
-      if (
-        !shim &&
-        this.isWindows &&
-        isAgyWebSocketOnboardingRegression(await this.version())
-      ) {
-        logWatcher = await AgyOnboardingLogWatcher.start({
-          onUrl: (url) => openUrl(url),
-        });
-      }
-      try {
-        await this.withSession(
-          async (connection) => {
-            if (signal?.aborted) {
-              await connection.close();
-              throw new AgyUnavailable(
-                "Signing in to Antigravity was cancelled",
-                { cancelled: true },
-              );
-            }
-            const onAbort = () => {
-              void connection.close();
-            };
-            signal?.addEventListener("abort", onAbort, { once: true });
-            try {
-              await connection.request(
-                "authenticate",
-                { methodId: "oauth-personal" },
-                { timeoutMs: this.signInTimeoutMs },
-              );
-            } catch (error) {
-              if (signal?.aborted) {
-                throw new AgyUnavailable(
-                  "Signing in to Antigravity was cancelled",
-                  { cancelled: true, cause: error },
-                );
-              }
-              if (error instanceof AcpError && error.code === ACP_TIMEOUT_CODE) {
-                throw new AgyUnavailable(
-                  "Signing in to Antigravity timed out",
-                  { cause: error },
-                );
-              }
-              if (error instanceof AcpError) {
-                throw new AgyUnavailable(
-                  "Signing in to Antigravity did not finish",
-                  { detail: error.message, cause: error },
-                );
-              }
-              throw error;
-            } finally {
-              signal?.removeEventListener("abort", onAbort);
-            }
-          },
-          {
-            sync: false,
-            env: baseEnv,
-            processEnvironment: shim?.environment ?? baseEnv,
-            extraArguments: logWatcher?.arguments ?? [],
-          },
-        );
-        clearSignedOut(this.root);
-        const tokenMeta = readTargetTokenMeta(this.home);
-        this.lastTokenHash = tokenMeta?.fingerprint ?? null;
-        if (tokenMeta?.email) this.lastCredentialAccount = tokenMeta.email;
-        this._signedIn = true;
-      } finally {
-        await logWatcher?.dispose();
-        await shim?.dispose();
-      }
       await this.refreshModelsAfterSignIn(signal);
+      this.emitAccounts();
     } catch (error) {
       if (!(error instanceof AgyUnavailable && error.cancelled)) {
         this._error = error instanceof Error ? error.message : String(error);
@@ -1959,6 +2033,351 @@ export class AgyRuntimeManager {
       this._signingIn = false;
       this.emitStatus();
     }
+  }
+
+  // --- Multi-Account Management & Load Balancing -----------------------------
+
+  private emitAccounts(): void {
+    this.ctx.reportAccountsUpdated?.(this.accountStore.toSnapshot());
+  }
+
+  private async ensureAccountsMigrated(): Promise<void> {
+    this.ensureCacheLoaded();
+    if (this.accountStore.accounts.length === 0 && this.isWindows) {
+      try {
+        const bytes = await readWindowsAgyCredentialBytes(
+          "gemini:antigravity",
+          this.platform,
+        );
+        if (bytes && bytes.byteLength > 0) {
+          this.accountStore.adoptRawTokenBytesIfNeeded(bytes, this.home);
+        }
+      } catch {
+        // Best-effort Windows Credential Manager migration.
+      }
+    }
+  }
+
+  private async syncRuntimeCachesToActiveSlot(): Promise<void> {
+    const active = this.accountStore.activeAccount();
+    this.cacheLoaded = true;
+    if (!active) {
+      this.modelsCache = null;
+      this.quotaCache = null;
+      this.lastCredentialAccount = null;
+      this.lastTokenHash = null;
+      this._signedIn = false;
+      this._quotaError = null;
+      await new AgyAccountCache(this.root).clear();
+      await new AgyQuotaCache(this.root).clear();
+      this.ctx.reportQuotaUpdated?.(null);
+      return;
+    }
+    this.lastCredentialAccount = active.email;
+    this.lastTokenHash = active.fingerprint;
+    this._signedIn = active.status !== "signedOut";
+    this._quotaError = active.error;
+    const slotModels = this.accountStore.readSlotModels(active.id);
+    this.modelsCache = slotModels;
+    if (slotModels && slotModels.models.length > 0) {
+      await new AgyAccountCache(this.root).write(slotModels);
+      this.ctx.reportModelsUpdated?.(
+        toModelListResult(slotModels.models, active.email),
+      );
+    } else {
+      await new AgyAccountCache(this.root).clear();
+    }
+    const slotQuota = this.accountStore.readSlotQuota(active.id);
+    this.quotaCache = slotQuota;
+    if (slotQuota && !isAgyQuotaEmpty(slotQuota)) {
+      await new AgyQuotaCache(this.root).write(slotQuota);
+      this.ctx.reportQuotaUpdated?.(
+        buildAgyQuotaSnapshot(slotQuota, active.email),
+      );
+    } else {
+      await new AgyQuotaCache(this.root).clear();
+      this.ctx.reportQuotaUpdated?.(null);
+    }
+  }
+
+  async getAccounts(opts?: { refresh?: boolean }): Promise<PluginAccountsSnapshot> {
+    await this.ensureAccountsMigrated();
+    this.accountStore.syncActiveToVault(this.home);
+    if (opts?.refresh) {
+      await this.refreshAccountQuota(undefined);
+    }
+    return this.accountStore.toSnapshot();
+  }
+
+  async addAccount(
+    signal?: AbortSignal,
+    opts?: { label?: string },
+  ): Promise<{ account: StoredAgyAccount | null; accounts: PluginAccountsSnapshot }> {
+    await this.ensureAccountsMigrated();
+    if (signal?.aborted) {
+      throw new AgyUnavailable("Signing in to Antigravity was cancelled", {
+        cancelled: true,
+      });
+    }
+    this._signingIn = true;
+    this._error = null;
+    this.emitStatus();
+
+    let stagingDir: string | null = null;
+    try {
+      // Save latest refreshed token of the current active slot before switching.
+      this.accountStore.syncActiveToVault(this.home);
+
+      stagingDir = await mkdtemp(path.join(tmpdir(), "baocode-agy-add-"));
+      await this.runOAuthSignIn(stagingDir, signal);
+
+      // Some stub/test runtimes ignore `--gemini-dir` and write to `this.home`.
+      const tokenDir = readGeminiDirTokenIdentity(stagingDir)
+        ? stagingDir
+        : this.home;
+      const identity = readGeminiDirTokenIdentity(tokenDir);
+
+      // Best-effort model + email probe on the newly signed-in dir when email
+      // is not embedded inside the token file.
+      let probedModels: AgyModelsCache | null = null;
+      const env = await this.runEnvironment();
+      if (!identity?.email || this.accountStore.accounts.length === 0) {
+        try {
+          const executable = await this.resolveExecutable(env);
+          const runner = this.options.runModels ?? runAgyModels;
+          const res = await runner({
+            executable,
+            environment: env,
+            geminiDir: tokenDir,
+            timeoutMs: this.waitMs,
+            isWindows: this.isWindows,
+          });
+          probedModels = { models: res.models, account: res.account };
+        } catch {
+          // Best-effort; sign-in still succeeds.
+        }
+      }
+
+      const slot = this.accountStore.upsertFromGeminiDir(tokenDir, {
+        email: identity?.email ?? probedModels?.account ?? null,
+        label: opts?.label,
+        makeActive: true,
+      });
+      if (slot) {
+        if (probedModels && probedModels.models.length > 0) {
+          await this.accountStore.writeSlotModels(slot.id, probedModels);
+        }
+        this.accountStore.applySlotToHome(slot.id, this.home);
+      }
+      clearSignedOut(this.root);
+      this.dropSpare();
+      await this.syncRuntimeCachesToActiveSlot();
+      if (!probedModels) {
+        await this.refreshModelsAfterSignIn(signal);
+      }
+      const snapshot = this.accountStore.toSnapshot();
+      this.emitAccounts();
+      this.emitStatus();
+      return { account: slot, accounts: snapshot };
+    } catch (error) {
+      if (!(error instanceof AgyUnavailable && error.cancelled)) {
+        this._error = error instanceof Error ? error.message : String(error);
+      }
+      throw error;
+    } finally {
+      if (stagingDir) {
+        await rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+      }
+      this._signingIn = false;
+      this.emitStatus();
+    }
+  }
+
+  async activateAccount(accountId: string): Promise<PluginAccountsSnapshot> {
+    await this.ensureAccountsMigrated();
+    const currentId = this.accountStore.activeAccountId;
+    if (currentId !== accountId) {
+      this.accountStore.activate(accountId, this.home);
+      clearSignedOut(this.root);
+      this.dropSpare();
+      await this.syncRuntimeCachesToActiveSlot();
+    }
+    const snapshot = this.accountStore.toSnapshot();
+    this.emitAccounts();
+    this.emitStatus();
+    return snapshot;
+  }
+
+  async removeAccount(
+    accountId: string,
+  ): Promise<{ removedLabel: string; accounts: PluginAccountsSnapshot }> {
+    await this.ensureAccountsMigrated();
+    const { removed, nextActive } = this.accountStore.remove(
+      accountId,
+      this.home,
+    );
+    this.dropSpare();
+    if (!nextActive) {
+      try {
+        const env = await this.runEnvironment();
+        markSignedOut({
+          environment: env,
+          root: this.root,
+          geminiDir: this.home,
+          isWindows: this.isWindows,
+        });
+      } catch {
+        // Best-effort.
+      }
+    }
+    await this.syncRuntimeCachesToActiveSlot();
+    const snapshot = this.accountStore.toSnapshot();
+    this.emitAccounts();
+    this.emitStatus();
+    return { removedLabel: removed.label, accounts: snapshot };
+  }
+
+  async setAccountEnabled(
+    accountId: string,
+    enabled: boolean,
+  ): Promise<PluginAccountsSnapshot> {
+    await this.ensureAccountsMigrated();
+    this.accountStore.setEnabled(accountId, enabled);
+    const snapshot = this.accountStore.toSnapshot();
+    this.emitAccounts();
+    this.emitStatus();
+    return snapshot;
+  }
+
+  async renameAccount(
+    accountId: string,
+    label: string,
+  ): Promise<PluginAccountsSnapshot> {
+    await this.ensureAccountsMigrated();
+    this.accountStore.rename(accountId, label);
+    const snapshot = this.accountStore.toSnapshot();
+    this.emitAccounts();
+    this.emitStatus();
+    return snapshot;
+  }
+
+  async reorderAccounts(
+    order: readonly string[],
+  ): Promise<PluginAccountsSnapshot> {
+    await this.ensureAccountsMigrated();
+    this.accountStore.reorder(order);
+    const snapshot = this.accountStore.toSnapshot();
+    this.emitAccounts();
+    return snapshot;
+  }
+
+  async setBalanceStrategy(strategy: string): Promise<PluginAccountsSnapshot> {
+    await this.ensureAccountsMigrated();
+    this.accountStore.setBalanceStrategy(strategy);
+    const snapshot = this.accountStore.toSnapshot();
+    this.emitAccounts();
+    return snapshot;
+  }
+
+  async refreshAccountQuota(
+    accountId?: string,
+    signal?: AbortSignal,
+  ): Promise<PluginAccountsSnapshot> {
+    await this.ensureAccountsMigrated();
+    this.accountStore.syncActiveToVault(this.home);
+    const env = await this.runEnvironment();
+    const executable = await this.resolveExecutable(env);
+    const runner = this.options.runQuota ?? runAgyQuota;
+    const targets = accountId
+      ? [this.accountStore.find(accountId)].filter(
+          (a): a is StoredAgyAccount => a !== undefined,
+        )
+      : this.accountStore.accounts.filter((a) => a.enabled);
+
+    for (const slot of targets) {
+      if (signal?.aborted) break;
+      const slotGemini = this.accountStore.slotGeminiDir(slot.id);
+      try {
+        const fetched = await runner({
+          executable,
+          environment: env,
+          geminiDir: slotGemini,
+          timeoutMs: this.waitMs,
+          isWindows: this.isWindows,
+        });
+        await this.accountStore.writeSlotQuota(slot.id, fetched);
+        if (slot.id === this.accountStore.activeAccountId) {
+          this.quotaCache = fetched;
+          this._quotaError = null;
+          await new AgyQuotaCache(this.root).write(fetched);
+          this.ctx.reportQuotaUpdated?.(
+            buildAgyQuotaSnapshot(fetched, slot.email),
+          );
+        }
+      } catch (error) {
+        if (error instanceof AgyUnavailable && error.signIn) {
+          this.accountStore.markSlotError(slot.id, "Sign in required", {
+            signedOut: true,
+          });
+        } else {
+          this.accountStore.markSlotError(
+            slot.id,
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      }
+    }
+
+    const snapshot = this.accountStore.toSnapshot();
+    this.emitAccounts();
+    this.emitStatus();
+    return snapshot;
+  }
+
+  async selectAccount(
+    params: Pick<
+      PluginAccountSelectParams,
+      "sessionId" | "model" | "strategy" | "exclude"
+    > & { peek?: boolean },
+  ): Promise<PluginAccountSelectResult> {
+    await this.ensureAccountsMigrated();
+    return this.accountStore.selectAccount(params);
+  }
+
+  /**
+   * Ensures the active token in `this.home` matches `accountId` before a new
+   * ACP session launches.
+   */
+  async prepareSessionAccount(
+    accountId?: string,
+  ): Promise<{
+    switched: boolean;
+    fromAccount: string | null;
+    toAccount: string | null;
+  }> {
+    await this.ensureAccountsMigrated();
+    if (!accountId) {
+      return {
+        switched: false,
+        fromAccount: null,
+        toAccount: this.signedInAccount,
+      };
+    }
+    const target = this.accountStore.find(accountId);
+    if (!target || target.id === this.accountStore.activeAccountId) {
+      return {
+        switched: false,
+        fromAccount: null,
+        toAccount: target?.email ?? this.signedInAccount,
+      };
+    }
+    const fromAccount = this.signedInAccount;
+    await this.activateAccount(target.id);
+    return {
+      switched: true,
+      fromAccount,
+      toAccount: this.signedInAccount,
+    };
   }
 
   private async refreshModelsAfterSignIn(signal?: AbortSignal): Promise<void> {
@@ -2017,7 +2436,12 @@ export class AgyRuntimeManager {
         this._quotaError = null;
         await new AgyAccountCache(this.root).clear();
         await new AgyQuotaCache(this.root).clear();
+        const activeId = this.accountStore.activeAccountId;
+        if (activeId) {
+          this.accountStore.remove(activeId, this.home);
+        }
         this.ctx.reportQuotaUpdated?.(null);
+        this.emitAccounts();
         this.emitStatus();
       },
       { sync: false, env },

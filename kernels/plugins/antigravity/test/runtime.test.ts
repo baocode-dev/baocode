@@ -302,6 +302,7 @@ describe("package.json manifest", () => {
       "swarm",
       "subagents",
       "quota",
+      "accounts",
       "auxiliary",
       "remote",
       "auth",
@@ -646,7 +647,8 @@ describe("credentials", () => {
     const env = { HOME: home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" };
 
     expect(usesFileTokenStorage(env, false)).toBe(true);
-    expect(usesFileTokenStorage(env, true)).toBe(false);
+    expect(usesFileTokenStorage(env, true)).toBe(true);
+    expect(usesFileTokenStorage({ USERPROFILE: home, SSH_CONNECTION: "1" }, true)).toBe(false);
     expect(usesFileTokenStorage({ HOME: home, SSH_CONNECTION: "1" }, false)).toBe(true);
 
     // Fallback to jetski-standalone-oauth-token when primary is missing

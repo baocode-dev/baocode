@@ -44,6 +44,7 @@ import 'composer_mock_data.dart';
 import 'composer_picker.dart';
 import 'composer_polish.dart';
 import 'pickers_row.dart';
+import 'plugin_account_picker.dart';
 import 'session_model_picker.dart';
 import 'kernel_option_text.dart';
 import 'file_drop.dart';
@@ -2270,6 +2271,14 @@ class ChatComposerState extends State<ChatComposer>
                             tapRegionGroupId: widget.tapRegionGroupId,
                             focusNode: _focusNode,
                             onSelected: permission.onSelected,
+                          ),
+                          const SizedBox(width: 2),
+                        ],
+                        if (widget.onSubmit == null) ...[
+                          PluginAccountPicker(
+                            session: session,
+                            tapRegionGroupId: widget.tapRegionGroupId,
+                            focusNode: _focusNode,
                           ),
                           const SizedBox(width: 2),
                         ],

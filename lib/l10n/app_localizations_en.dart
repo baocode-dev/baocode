@@ -15692,6 +15692,32 @@ class AppLocalizationsEn extends AppLocalizations {
   String get pluginsCapQuota => 'Quota';
 
   @override
+  String get pluginsCapAccounts => 'Multi-account';
+
+  @override
+  String get pluginsAccountUse => 'Use';
+
+  @override
+  String get pluginsAccountActive => 'Active';
+
+  @override
+  String get pluginsAccountRenameTitle => 'Rename account';
+
+  @override
+  String get pluginsAccountRenamePlaceholder => 'Account label';
+
+  @override
+  String get pluginsAccountMoveUp => 'Move up';
+
+  @override
+  String get pluginsAccountMoveDown => 'Move down';
+
+  @override
+  String pluginsAccountRemoveConfirm(String label) {
+    return 'Remove account \"$label\"? Its stored credentials in BaoCode will be deleted.';
+  }
+
+  @override
   String get pluginsCapAuxiliary => 'Auxiliary prompts';
 
   @override

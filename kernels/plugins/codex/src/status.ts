@@ -64,6 +64,10 @@ export function rateLimitWindows(raw: unknown): RateLimitWindow[] {
   return windows;
 }
 
+export function parseCodexQuotaGroups(result: Record<string, unknown>): PluginQuotaGroup[] {
+  return quotaGroups(result);
+}
+
 function quotaGroups(result: Record<string, unknown>): PluginQuotaGroup[] {
   // The single rateLimits field usually mirrors an entry in the keyed view.
   const groups = new Map<string, PluginQuotaGroup>();
@@ -307,7 +311,12 @@ function readStatus(ctx: KernelHostContext): Promise<Status> {
   return task;
 }
 
-async function signIn(ctx: KernelHostContext, signal: AbortSignal): Promise<void> {
+export async function signInCodexHome(
+  ctx: KernelHostContext,
+  codexHome: string | undefined,
+  signal: AbortSignal,
+  progressActionId = "signIn",
+): Promise<void> {
   // The app-server owns the browser callback, token exchange and credential store.
   // Device authorization avoids forwarding a callback listener over SSH.
   const remote = ctx.hostInfo?.isRemote;
@@ -328,6 +337,7 @@ async function signIn(ctx: KernelHostContext, signal: AbortSignal): Promise<void
   let success = false;
   try {
     client = await openCodex(ctx, startup.signal, {
+      ...(codexHome ? { codexHome } : {}),
       onNotification(method, params) {
         if (method !== "account/login/completed" || typeof params.loginId !== "string") return;
         // A notification can arrive in the same read as the start reply.
@@ -346,7 +356,7 @@ async function signIn(ctx: KernelHostContext, signal: AbortSignal): Promise<void
     }
     const code = text(login.userCode);
     if (remote && !code) throw new Error("Missing device code");
-    ctx.reportActionProgress("signIn", null, remote
+    ctx.reportActionProgress(progressActionId, null, remote
       ? t(`Enter ${code} at auth.openai.com`, `在 auth.openai.com 输入 ${code}`, `Nhập ${code} tại auth.openai.com`)
       : t("Continue in your browser…", "请在浏览器中继续登录…", "Tiếp tục trong trình duyệt…"));
     if (early.has(loginId)) complete(early.get(loginId)!);
@@ -360,6 +370,10 @@ async function signIn(ctx: KernelHostContext, signal: AbortSignal): Promise<void
     }
     await client?.close();
   }
+}
+
+async function signIn(ctx: KernelHostContext, signal: AbortSignal): Promise<void> {
+  await signInCodexHome(ctx, undefined, signal, "signIn");
 }
 
 async function npm(ctx: KernelHostContext, args: string[], signal: AbortSignal): Promise<string> {

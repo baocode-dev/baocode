@@ -48,6 +48,7 @@ import {
   getModels,
   listModels,
 } from "./models.ts";
+import { codexAccountsHandler, resolveCodexHomeForAccount } from "./accounts.ts";
 import { codexStatusHooks, rateLimitWindows } from "./status.ts";
 import { CodexClient, CodexRpcError } from "./client.ts";
 import { prepareCodexMcpConfig, type CodexMcpConfig } from "./mcp.ts";
@@ -339,6 +340,7 @@ export const CODEX_CAPABILITIES = [
   "mcp",
   "subagents",
   "quota",
+  "accounts",
   "auxiliary",
   "remote",
   "auth",
@@ -1219,6 +1221,10 @@ class CodexSession implements KernelSession {
         throw new Error("Codex session disposed");
       }
       const mcpConfig = prepareCodexMcpConfig(this.ctx);
+      const accountCodexHome = resolveCodexHomeForAccount(
+        this.ctx.host,
+        this.ctx.accountId,
+      );
       let client: CodexClient;
       try {
         client = new CodexClient({
@@ -1227,7 +1233,11 @@ class CodexSession implements KernelSession {
           // extraArgs) so Codex's clap parser never drops pre-subcommand `-c`.
           extraArgs: [...mcpConfig.args, ...resolveExtraArgs(this.ctx.host)],
           cwd: this.ctx.cwd,
-          env: { ...this.ctx.host.env, ...mcpConfig.env },
+          env: {
+            ...this.ctx.host.env,
+            ...(accountCodexHome ? { CODEX_HOME: accountCodexHome } : {}),
+            ...mcpConfig.env,
+          },
           onNotification: (method, params) => {
             if (this.client === client) this.handleNotification(method, params);
           },
@@ -2272,6 +2282,7 @@ export default defineKernel({
   capabilities: [...CODEX_CAPABILITIES],
   checkHealth: checkCodexHealth,
   ...codexStatusHooks,
+  accounts: codexAccountsHandler,
   getModels,
   auxiliaryPrompt,
   catalog: {

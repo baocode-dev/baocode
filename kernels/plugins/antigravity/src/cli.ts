@@ -275,7 +275,7 @@ export async function withAgyGeminiHome<T>(opts: {
   const win = opts.isWindows ?? isWindowsPlatform();
   const target = opts.geminiDir?.trim();
 
-  if (win || !target || !usesFileTokenStorage(baseEnv, win)) {
+  if (!target || !usesFileTokenStorage(baseEnv, win)) {
     return opts.action(baseEnv);
   }
 
@@ -285,21 +285,33 @@ export async function withAgyGeminiHome<T>(opts: {
     await mkdir(target, { recursive: true });
     tempHome = await mkdtemp(path.join(tmpdir(), "baocode-agy-home-"));
     geminiLink = path.join(tempHome, ".gemini");
-    await symlink(target, geminiLink);
-    const adjusted: Record<string, string> = { ...baseEnv };
-    const origHome = (baseEnv.HOME ?? "").trim();
-    if (origHome) {
-      if (!adjusted.XDG_CONFIG_HOME) {
-        adjusted.XDG_CONFIG_HOME = path.join(origHome, ".config");
+    await symlink(target, geminiLink, win ? "junction" : undefined);
+    const adjusted: Record<string, string> = {};
+    for (const [k, v] of Object.entries(baseEnv)) {
+      if (win) {
+        const upper = k.toUpperCase();
+        if (upper === "HOME" || upper === "USERPROFILE") continue;
       }
-      if (!adjusted.XDG_CACHE_HOME) {
-        adjusted.XDG_CACHE_HOME = path.join(origHome, ".cache");
-      }
-      if (!adjusted.XDG_DATA_HOME) {
-        adjusted.XDG_DATA_HOME = path.join(origHome, ".local", "share");
+      adjusted[k] = v;
+    }
+    if (!win) {
+      const origHome = (baseEnv.HOME ?? "").trim();
+      if (origHome) {
+        if (!adjusted.XDG_CONFIG_HOME) {
+          adjusted.XDG_CONFIG_HOME = path.join(origHome, ".config");
+        }
+        if (!adjusted.XDG_CACHE_HOME) {
+          adjusted.XDG_CACHE_HOME = path.join(origHome, ".cache");
+        }
+        if (!adjusted.XDG_DATA_HOME) {
+          adjusted.XDG_DATA_HOME = path.join(origHome, ".local", "share");
+        }
       }
     }
     adjusted.HOME = tempHome;
+    if (win) {
+      adjusted.USERPROFILE = tempHome;
+    }
     return await opts.action(adjusted);
   } finally {
     if (geminiLink) {
@@ -986,7 +998,7 @@ export function agyQuotaLimitedUntil(
   return latest;
 }
 
-function groupsForModel(
+export function groupsForModel(
   groups: readonly AgyQuotaGroup[],
   model: string,
   models: ReadonlyArray<{ id: string; label?: string | null }>,

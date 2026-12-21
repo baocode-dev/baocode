@@ -77,6 +77,7 @@ class PluginProcess {
     onReadStoreChain,
     void Function(PluginActionProgress progress)? onActionProgress,
     void Function(PluginQuotaSnapshot? quota)? onQuotaUpdated,
+    void Function(PluginAccountsSnapshot? accounts)? onAccountsUpdated,
     void Function(PluginStatusPanel status)? onStatusUpdated,
     void Function(PluginModelListResult result)? onModelsUpdated,
     Duration idleTtl = const Duration(seconds: 60),
@@ -141,6 +142,32 @@ class PluginProcess {
 
   Future<PluginQuotaSnapshot?> getQuota({
     bool refresh = false,
+    Duration timeout = const Duration(seconds: 15),
+  }) => _unsupported();
+
+  Future<PluginAccountsSnapshot?> getAccounts({
+    bool refresh = false,
+    Duration timeout = const Duration(seconds: 15),
+  }) => _unsupported();
+
+  Future<PluginAccountActionResult> runAccountAction({
+    required String action,
+    String? accountId,
+    bool? enabled,
+    String? label,
+    List<String>? order,
+    String? strategy,
+    Map<String, Object?> params = const {},
+    Future<void>? cancel,
+    Duration? timeout,
+  }) => _unsupported();
+
+  Future<PluginAccountSelectResult?> selectAccount({
+    String? sessionId,
+    String? model,
+    String? strategy,
+    List<String>? exclude,
+    bool peek = false,
     Duration timeout = const Duration(seconds: 15),
   }) => _unsupported();
 

@@ -9842,6 +9842,21 @@
   "pluginsCapSwarm": "Multi-agent swarm",
   "pluginsCapSubagents": "Subagents",
   "pluginsCapQuota": "Quota",
+  "pluginsCapAccounts": "Multi-account",
+  "pluginsAccountUse": "Use",
+  "pluginsAccountActive": "Active",
+  "pluginsAccountRenameTitle": "Rename account",
+  "pluginsAccountRenamePlaceholder": "Account label",
+  "pluginsAccountMoveUp": "Move up",
+  "pluginsAccountMoveDown": "Move down",
+  "pluginsAccountRemoveConfirm": "Remove account \"{label}\"? Its stored credentials in BaoCode will be deleted.",
+  "@pluginsAccountRemoveConfirm": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
   "pluginsCapAuxiliary": "Auxiliary prompts",
   "pluginsCapRemote": "Remote hosts",
   "pluginsCapAuth": "Authentication",

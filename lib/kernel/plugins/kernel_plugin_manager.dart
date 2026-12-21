@@ -206,6 +206,54 @@ abstract class KernelPluginManager extends ChangeNotifier {
     String? host,
   }) async => null;
 
+  /// Last known multi-account snapshot for [id] (optionally scoped to [host]).
+  PluginAccountsSnapshot? accountsOf(String id, {String? host}) => null;
+
+  /// Whether [refreshPluginAccounts] is currently running for [id]/[host].
+  bool isLoadingAccounts(String id, {String? host}) => false;
+
+  /// Last user-facing error from [refreshPluginAccounts] for [id]/[host].
+  String? accountsError(String id, {String? host}) => null;
+
+  /// Refreshes the multi-account snapshot for [id] (locally or on [host]).
+  Future<PluginAccountsSnapshot?> refreshPluginAccounts(
+    String id, {
+    bool refresh = false,
+    String? host,
+  }) async => null;
+
+  /// Executes a multi-account protocol action (`add`, `activate`, `remove`,
+  /// `setEnabled`, `rename`, `reorder`, `refreshQuota`, `setBalance`) on [id].
+  Future<PluginAccountActionResult> runPluginAccountAction(
+    String id, {
+    required String action,
+    String? accountId,
+    bool? enabled,
+    String? label,
+    List<String>? order,
+    String? strategy,
+    Map<String, Object?> params = const {},
+    String? host,
+    Future<void>? cancel,
+  }) async => const PluginAccountActionResult(
+    ok: false,
+    message: LocalizedText.plain(
+      'Plugin multi-account actions are not available.',
+    ),
+  );
+
+  /// Queries or previews which account [id] selects under its active (or
+  /// overridden) load-balancing strategy.
+  Future<PluginAccountSelectResult?> selectPluginAccount(
+    String id, {
+    String? sessionId,
+    String? model,
+    String? strategy,
+    List<String>? exclude,
+    bool peek = false,
+    String? host,
+  }) async => null;
+
   /// Last known dynamic status panel for [id] (optionally scoped to [host]).
   PluginStatusPanel? statusOf(String id, {String? host}) => null;
 

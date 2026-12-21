@@ -1194,4 +1194,162 @@ describe("kernels/host runner", () => {
     await harness.request("shutdown");
     expect(await harness.proc.exited).toBe(0);
   });
+
+  test("supports multi-account RPCs with both declarative balancing and plugin-custom selectAccount", async () => {
+    const pluginDir = makeTempDir();
+    writeFileSync(
+      join(pluginDir, "index.ts"),
+      `import { defineKernel } from "@baocode/kernel-sdk";
+      let strategy = "round-robin";
+      let activeId = "acc-1";
+      const items = [
+        {
+          id: "acc-1",
+          label: "Primary",
+          email: "a@example.com",
+          enabled: true,
+          active: true,
+          quotaGroups: [{ name: "Default", buckets: [{ id: "5h", window: "5h", name: "5h", remainingFraction: 0.2 }] }],
+        },
+        {
+          id: "acc-2",
+          label: "Backup",
+          email: "b@example.com",
+          enabled: true,
+          active: false,
+          quotaGroups: [{ name: "Default", buckets: [{ id: "5h", window: "5h", name: "5h", remainingFraction: 0.9 }] }],
+        },
+      ];
+      function snap() {
+        return {
+          accounts: items.map((a) => ({ ...a, active: a.id === activeId })),
+          activeAccountId: activeId,
+          balanceStrategy: strategy,
+          balanceOptions: [
+            { id: "manual", label: "Manual" },
+            { id: "round-robin", label: "Round robin" },
+            { id: "most-remaining", label: "Most remaining" },
+            { id: "custom-backup", label: "Backup first", custom: true },
+          ],
+        };
+      }
+      export default defineKernel({
+        capabilities: ["accounts", "quota"],
+        accounts: {
+          async list() { return snap(); },
+          async setBalance(ctx, next) {
+            strategy = next;
+            const s = snap();
+            ctx.reportAccountsUpdated(s);
+            return { ok: true, accounts: s };
+          },
+          async activate(ctx, id) {
+            activeId = id;
+            const s = snap();
+            ctx.reportAccountsUpdated(s);
+            return { ok: true, accounts: s };
+          },
+          async setEnabled(ctx, id, enabled) {
+            const hit = items.find((a) => a.id === id);
+            if (hit) hit.enabled = enabled;
+            const s = snap();
+            ctx.reportAccountsUpdated(s);
+            return { ok: true, accounts: s };
+          },
+          async rename(ctx, id, label) {
+            const hit = items.find((a) => a.id === id);
+            if (hit) hit.label = label;
+            const s = snap();
+            ctx.reportAccountsUpdated(s);
+            return { ok: true, accounts: s };
+          },
+          async selectAccount(_ctx, params) {
+            // Custom strategy handled by plugin; built-in strategies return undefined
+            // to delegate cleanly to the runner's declarative AccountBalancer.
+            if (params.strategy === "custom-backup") {
+              return { accountId: "acc-2", reason: "plugin-custom" };
+            }
+            return undefined;
+          },
+        },
+        createSession(ctx) {
+          ctx.emit.state({ sessionId: "acct=" + (ctx.accountId ?? "none") });
+          return { send() {} };
+        },
+      });`,
+    );
+
+    const harness = new RunnerHarness({
+      pluginDir,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+    });
+    const init = (await harness.request("initialize", { protocolVersion: 2 })) as {
+      hasAccounts: boolean;
+      capabilities: string[];
+    };
+    expect(init.hasAccounts).toBe(true);
+    expect(init.capabilities).toContain("accounts");
+
+    const list = (await harness.request("plugin/accounts", { refresh: false })) as {
+      accounts: Array<{ id: string }>;
+      balanceStrategy: string;
+    };
+    expect(list.accounts.map((a) => a.id)).toEqual(["acc-1", "acc-2"]);
+    expect(list.balanceStrategy).toBe("round-robin");
+
+    // Declarative round-robin via runner's AccountBalancer
+    await harness.request("session/create", { instanceId: "i1", sessionId: "s1" });
+    await harness.request("session/create", { instanceId: "i2", sessionId: "s2" });
+    const sessionStates = () =>
+      harness.notifications
+        .filter((n) => n.method === "session/state")
+        .map((n) => (n.params as { instanceId: string; state: { sessionId?: string } }));
+    expect(sessionStates().find((s) => s.instanceId === "i1")?.state.sessionId).toBe("acct=acc-1");
+    expect(sessionStates().find((s) => s.instanceId === "i2")?.state.sessionId).toBe("acct=acc-2");
+
+    // Switch to declarative most-remaining
+    await harness.request("plugin/accountAction", {
+      action: "setBalance",
+      strategy: "most-remaining",
+    });
+    const mostRem = (await harness.request("plugin/selectAccount", {
+      sessionId: "s3",
+      peek: true,
+    })) as { accountId: string; strategy: string };
+    expect(mostRem.accountId).toBe("acc-2");
+    expect(mostRem.strategy).toBe("most-remaining");
+
+    // Switch to plugin-custom strategy
+    await harness.request("plugin/accountAction", {
+      action: "setBalance",
+      strategy: "custom-backup",
+    });
+    await harness.request("session/create", { instanceId: "i3", sessionId: "s4" });
+    expect(sessionStates().find((s) => s.instanceId === "i3")?.state.sessionId).toBe("acct=acc-2");
+    const customPick = (await harness.request("plugin/selectAccount", {
+      sessionId: "s5",
+    })) as { accountId: string; reason?: string };
+    expect(customPick).toEqual({
+      accountId: "acc-2",
+      strategy: "custom-backup",
+      reason: "plugin-custom",
+    });
+
+    // Rename & plugin/accountsUpdated notification
+    const renamed = (await harness.request("plugin/accountAction", {
+      action: "rename",
+      accountId: "acc-1",
+      label: "大王",
+    })) as { ok: boolean; accounts: { accounts: Array<{ id: string; label: string }> } };
+    expect(renamed.ok).toBe(true);
+    expect(renamed.accounts.accounts[0]?.label).toBe("大王");
+    expect(
+      harness.notifications.some((n) => n.method === "plugin/accountsUpdated"),
+    ).toBe(true);
+
+    await harness.request("shutdown");
+    expect(await harness.proc.exited).toBe(0);
+  });
 });

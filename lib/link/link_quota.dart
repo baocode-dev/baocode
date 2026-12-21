@@ -77,8 +77,12 @@ class LinkQuota {
     final hasQuota =
         (record != null &&
             record.enabled &&
-            record.manifest.capabilities.contains(KernelCapability.quota)) ||
-        manager.quotaOf(canonicalId, host: host) != null;
+            (record.manifest.capabilities.contains(KernelCapability.quota) ||
+                record.manifest.capabilities.contains(
+                  KernelCapability.accounts,
+                ))) ||
+        manager.quotaOf(canonicalId, host: host) != null ||
+        manager.accountsOf(canonicalId, host: host) != null;
     if (!hasQuota) return null;
     return (
       manager: manager,
@@ -135,11 +139,25 @@ class LinkQuota {
     if (_provider(session) case final provider?) {
       await codex.refreshUsage(provider, force: force);
     } else if (_plugin(session) case final plugin?) {
-      await plugin.manager.refreshPluginQuota(
-        plugin.pluginId,
-        force: force,
-        host: plugin.host,
-      );
+      final supportsAccounts =
+          (plugin.record?.manifest.capabilities.contains(
+                KernelCapability.accounts,
+              ) ??
+              false) ||
+          plugin.manager.accountsOf(plugin.pluginId, host: plugin.host) != null;
+      if (supportsAccounts) {
+        await plugin.manager.refreshPluginAccounts(
+          plugin.pluginId,
+          refresh: force,
+          host: plugin.host,
+        );
+      } else {
+        await plugin.manager.refreshPluginQuota(
+          plugin.pluginId,
+          force: force,
+          host: plugin.host,
+        );
+      }
     } else if (force &&
         parseModelRef(session.selected(KernelChoiceKind.model)) == null) {
       await session.refreshUsage();
@@ -151,15 +169,82 @@ class LinkQuota {
     _PluginQuotaRef plugin,
   ) {
     final manager = plugin.manager;
-    final quota = manager.quotaOf(plugin.pluginId, host: plugin.host);
+    final accountsSnapshot = manager.accountsOf(
+      plugin.pluginId,
+      host: plugin.host,
+    );
     final options = <KernelOption>[
       ...manager.cachedModelsOf(plugin.pluginId, host: plugin.host),
       ...?session.models?.options,
     ];
+    final providerName =
+        plugin.record?.manifest.label ??
+        manager.endpointOf(plugin.pluginId)?.label ??
+        plugin.pluginId;
+    final now = DateTime.now();
+
+    if (accountsSnapshot != null && accountsSnapshot.accounts.isNotEmpty) {
+      final activeId = accountsSnapshot.activeAccount?.id;
+      DateTime? backAt;
+      var allLimited = true;
+      final accountPayloads = <Map<String, Object?>>[];
+      for (final account in accountsSnapshot.accounts) {
+        final acctQuota = account.quotaSnapshot;
+        final windows = acctQuota == null
+            ? const <CodexWindow>[]
+            : pluginQuotaWindowsFor(
+                acctQuota,
+                plugin.rawModel,
+                options: options,
+              );
+        final windowUntil = pluginQuotaLimitedUntil(windows, now);
+        final explicitUntil = account.limitedUntilDateTime;
+        final until =
+            explicitUntil != null &&
+                explicitUntil.isAfter(now) &&
+                (windowUntil == null || explicitUntil.isAfter(windowUntil))
+            ? explicitUntil
+            : windowUntil;
+        final isOff =
+            !account.enabled || account.status == PluginAccountStatus.signedOut;
+        if (!isOff) {
+          if (until == null) {
+            allLimited = false;
+          } else if (backAt == null || until.isBefore(backAt)) {
+            backAt = until;
+          }
+        }
+        accountPayloads.add({
+          'name': maskPluginAccount(account.label),
+          'plan': ?account.plan,
+          if (account.id == activeId) 'current': true,
+          if (isOff) 'off': true,
+          'until': ?until?.millisecondsSinceEpoch,
+          'error': ?account.error,
+          'at': ?account.quotaUpdatedAt,
+          'windows': [
+            for (final window in windows)
+              {
+                'minutes': ?window.minutes,
+                'name': ?window.name,
+                'left': window.leftPercent.round(),
+                'resets': ?window.resetsAt?.millisecondsSinceEpoch,
+              },
+          ],
+        });
+      }
+      return {
+        'provider': providerName,
+        'back': ?(allLimited ? backAt?.millisecondsSinceEpoch : null),
+        'accounts': accountPayloads,
+      };
+    }
+
+    final quota = manager.quotaOf(plugin.pluginId, host: plugin.host);
     final windows = quota == null
         ? const <CodexWindow>[]
         : pluginQuotaWindowsFor(quota, plugin.rawModel, options: options);
-    final until = pluginQuotaLimitedUntil(windows, DateTime.now());
+    final until = pluginQuotaLimitedUntil(windows, now);
     final rawAccount =
         quota?.account?.trim() ??
         manager.statusOf(plugin.pluginId, host: plugin.host)?.account?.trim();
@@ -167,10 +252,6 @@ class LinkQuota {
         ? maskPluginAccount(rawAccount)
         : null;
     final error = manager.quotaError(plugin.pluginId, host: plugin.host);
-    final providerName =
-        plugin.record?.manifest.label ??
-        manager.endpointOf(plugin.pluginId)?.label ??
-        plugin.pluginId;
     return {
       'provider': providerName,
       'back': ?until?.millisecondsSinceEpoch,

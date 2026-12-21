@@ -169,6 +169,10 @@ class IoKernelPluginManager extends KernelPluginManager {
   final Set<String> _loadingQuotas = {};
   final Map<String, String> _quotaErrors = {};
   final Map<String, Future<PluginQuotaSnapshot?>> _quotaRefreshes = {};
+  final Map<String, PluginAccountsSnapshot> _accounts = {};
+  final Set<String> _loadingAccounts = {};
+  final Map<String, String> _accountsErrors = {};
+  final Map<String, Future<PluginAccountsSnapshot?>> _accountsRefreshes = {};
   final Map<String, PluginStatusPanel> _statuses = {};
   final Set<String> _loadingStatuses = {};
   final Map<String, String> _statusErrors = {};
@@ -279,6 +283,18 @@ class IoKernelPluginManager extends KernelPluginManager {
 
   @override
   Listenable get quotaChanges => _quotaChanges;
+
+  @override
+  PluginAccountsSnapshot? accountsOf(String id, {String? host}) =>
+      _accounts[_scopeKey(_canonicalId(id), host)];
+
+  @override
+  bool isLoadingAccounts(String id, {String? host}) =>
+      _loadingAccounts.contains(_scopeKey(_canonicalId(id), host));
+
+  @override
+  String? accountsError(String id, {String? host}) =>
+      _accountsErrors[_scopeKey(_canonicalId(id), host)];
 
   @override
   PluginStatusPanel? statusOf(String id, {String? host}) =>
@@ -1459,6 +1475,236 @@ class IoKernelPluginManager extends KernelPluginManager {
   }
 
   @override
+  Future<PluginAccountsSnapshot?> refreshPluginAccounts(
+    String id, {
+    bool refresh = false,
+    String? host,
+  }) {
+    if ((host == null || host.isEmpty) &&
+        !_initialized &&
+        _initializing != null) {
+      return ready.then((_) {
+        if (_disposed) return null;
+        return refreshPluginAccounts(id, refresh: refresh, host: host);
+      });
+    }
+    final record = _find(id);
+    if (record == null || _disposed) return Future.value(null);
+    final key = _scopeKey(record.id, host);
+    if (!refresh) {
+      if (_accountsRefreshes[key] case final existing?) return existing;
+    }
+    late final Future<PluginAccountsSnapshot?> future;
+    future = _refreshPluginAccounts(record, refresh: refresh, host: host)
+        .whenComplete(() {
+          if (identical(_accountsRefreshes[key], future)) {
+            _accountsRefreshes.remove(key);
+          }
+        });
+    _accountsRefreshes[key] = future;
+    return future;
+  }
+
+  Future<PluginAccountsSnapshot?> _refreshPluginAccounts(
+    InstalledPluginRecord record, {
+    required bool refresh,
+    required String? host,
+  }) async {
+    final canonicalId = record.id;
+    final key = _scopeKey(canonicalId, host);
+    final isRemote = host != null && host.isNotEmpty;
+    _loadingAccounts.add(key);
+    _accountsErrors.remove(key);
+    _notify();
+    try {
+      if (!isRemote) await _ensureLocalRuntimeIfNeeded(canonicalId);
+      final current = _find(canonicalId);
+      if (current == null || _disposed) return _accounts[key];
+      final process = _processForScope(current, host);
+      if (process == null) return _accounts[key];
+      final snapshot = await process.getAccounts(refresh: refresh);
+      if (_disposed) return snapshot;
+      if (snapshot != null) {
+        _accounts[key] = snapshot;
+        _notifyQuota();
+      }
+      return snapshot ?? _accounts[key];
+    } on Object catch (error) {
+      if (!_isMethodUnsupported(error) && !_disposed) {
+        _accountsErrors[key] = _sanitizeMessage(
+          error is PluginInstallException ? error.message : '$error',
+        );
+      }
+      return _accounts[key];
+    } finally {
+      _loadingAccounts.remove(key);
+      _notify();
+    }
+  }
+
+  @override
+  Future<PluginAccountActionResult> runPluginAccountAction(
+    String id, {
+    required String action,
+    String? accountId,
+    bool? enabled,
+    String? label,
+    List<String>? order,
+    String? strategy,
+    Map<String, Object?> params = const {},
+    String? host,
+    Future<void>? cancel,
+  }) async {
+    final isRemote = host != null && host.isNotEmpty;
+    if (!isRemote) await ready;
+    if (_disposed) {
+      return const PluginAccountActionResult(
+        ok: false,
+        message: LocalizedText.plain('Cancelled.'),
+      );
+    }
+    final record = _find(id);
+    if (record == null) {
+      return PluginAccountActionResult(
+        ok: false,
+        message: LocalizedText.plain('Plugin "$id" is not installed.'),
+      );
+    }
+    final canonicalId = record.id;
+    final key = _scopeKey(canonicalId, host);
+    try {
+      if (!isRemote) await _ensureLocalRuntimeIfNeeded(canonicalId);
+      if (_disposed) {
+        return const PluginAccountActionResult(
+          ok: false,
+          message: LocalizedText.plain('Cancelled.'),
+        );
+      }
+      final current = _find(canonicalId);
+      if (current == null) {
+        return PluginAccountActionResult(
+          ok: false,
+          message: LocalizedText.plain('Plugin "$id" is not installed.'),
+        );
+      }
+      final process = _processForScope(current, host);
+      if (process == null) {
+        return const PluginAccountActionResult(
+          ok: false,
+          message: LocalizedText.plain(
+            'Remote plugins are not configured on this host.',
+          ),
+        );
+      }
+      final result = await process.runAccountAction(
+        action: action,
+        accountId: accountId,
+        enabled: enabled,
+        label: label,
+        order: order,
+        strategy: strategy,
+        params: params,
+        cancel: cancel,
+      );
+      if (result.accounts case final updated?) {
+        _accounts[key] = updated;
+        _accountsErrors.remove(key);
+        _notifyQuota();
+        _notify();
+      }
+      if (result.openUrl case final rawUrl? when rawUrl.isNotEmpty) {
+        final uri = Uri.tryParse(rawUrl);
+        if (uri != null &&
+            (uri.scheme == 'http' || uri.scheme == 'https') &&
+            uri.host.isNotEmpty) {
+          unawaited(_onOpenUrl(uri).catchError((Object _) => false));
+        }
+      }
+      final followUps = <Future<void>>[
+        if (result.accounts == null && result.ok)
+          refreshPluginAccounts(
+            canonicalId,
+            refresh: false,
+            host: host,
+          ).then((_) {}, onError: (Object _) {}),
+        if (result.refreshStatus)
+          refreshPluginStatus(
+            canonicalId,
+            refresh: true,
+            host: host,
+          ).then((_) {}, onError: (Object _) {}),
+        if (result.refreshModels)
+          (host != null && host.isNotEmpty
+                  ? _refreshRemotePluginModels(current, host)
+                  : refreshPluginModels(canonicalId))
+              .catchError((Object _) {}),
+        if (result.refreshQuota)
+          refreshPluginQuota(
+            canonicalId,
+            force: true,
+            host: host,
+          ).then((_) {}, onError: (Object _) {}),
+      ];
+      if (followUps.isNotEmpty) {
+        await Future.wait(followUps);
+      }
+      return result;
+    } on RpcCancelled {
+      return const PluginAccountActionResult(
+        ok: false,
+        message: LocalizedText.plain('Cancelled.'),
+      );
+    } on PluginInstallException catch (error) {
+      return PluginAccountActionResult(
+        ok: false,
+        message: LocalizedText.plain(_sanitizeMessage(error.message)),
+      );
+    } on Object catch (error) {
+      return PluginAccountActionResult(
+        ok: false,
+        message: LocalizedText.plain(_sanitizeMessage('$error')),
+      );
+    } finally {
+      _actionProgress[key]?.remove(action);
+      if (!_disposed) _notify();
+    }
+  }
+
+  @override
+  Future<PluginAccountSelectResult?> selectPluginAccount(
+    String id, {
+    String? sessionId,
+    String? model,
+    String? strategy,
+    List<String>? exclude,
+    bool peek = false,
+    String? host,
+  }) async {
+    final isRemote = host != null && host.isNotEmpty;
+    if (!isRemote) await ready;
+    if (_disposed) return null;
+    final record = _find(id);
+    if (record == null) return null;
+    try {
+      if (!isRemote) await _ensureLocalRuntimeIfNeeded(record.id);
+      if (_disposed) return null;
+      final current = _find(record.id);
+      if (current == null) return null;
+      final process = _processForScope(current, host);
+      if (process == null) return null;
+      return await process.selectAccount(
+        sessionId: sessionId,
+        model: model,
+        strategy: strategy,
+        exclude: exclude,
+        peek: peek,
+      );
+    } on Object {
+      return null;
+    }
+  }
+
+  @override
   Future<PluginStatusPanel?> refreshPluginStatus(
     String id, {
     bool refresh = false,
@@ -1850,6 +2096,9 @@ class IoKernelPluginManager extends KernelPluginManager {
     _quotas.removeWhere((k, _) => matches(k));
     _quotaErrors.removeWhere((k, _) => matches(k));
     _loadingQuotas.removeWhere(matches);
+    _accounts.removeWhere((k, _) => matches(k));
+    _accountsErrors.removeWhere((k, _) => matches(k));
+    _loadingAccounts.removeWhere(matches);
     _statuses.removeWhere((k, _) => matches(k));
     _statusErrors.removeWhere((k, _) => matches(k));
     _loadingStatuses.removeWhere(matches);
@@ -2221,6 +2470,8 @@ class IoKernelPluginManager extends KernelPluginManager {
             _recordActionProgress(record.id, null, progress),
         onQuotaUpdated: (snapshot) =>
             _recordQuotaUpdated(record.id, null, snapshot),
+        onAccountsUpdated: (snapshot) =>
+            _recordAccountsUpdated(record.id, null, snapshot),
         onStatusUpdated: (panel) =>
             _recordStatusUpdated(record.id, null, panel),
         onModelsUpdated: (result) => recordPluginModels(
@@ -2271,6 +2522,8 @@ class IoKernelPluginManager extends KernelPluginManager {
             _recordActionProgress(record.id, host, progress),
         onQuotaUpdated: (snapshot) =>
             _recordQuotaUpdated(record.id, host, snapshot),
+        onAccountsUpdated: (snapshot) =>
+            _recordAccountsUpdated(record.id, host, snapshot),
         onStatusUpdated: (panel) =>
             _recordStatusUpdated(record.id, host, panel),
         onModelsUpdated: (result) => recordPluginModels(
@@ -2352,6 +2605,23 @@ class IoKernelPluginManager extends KernelPluginManager {
     _quotaErrors.remove(key);
     if (host == null || host.isEmpty) _scheduleSaveQuotaCache();
     _notifyQuota();
+  }
+
+  void _recordAccountsUpdated(
+    String pluginId,
+    String? host,
+    PluginAccountsSnapshot? snapshot,
+  ) {
+    if (_disposed) return;
+    final key = _scopeKey(pluginId, host);
+    if (snapshot == null) {
+      _accounts.remove(key);
+    } else {
+      _accounts[key] = snapshot;
+    }
+    _accountsErrors.remove(key);
+    _notifyQuota();
+    _notify();
   }
 
   void _recordStatusUpdated(

@@ -109,6 +109,7 @@ enum KernelCapability {
   swarm,
   subagents,
   quota,
+  accounts,
   auxiliary,
   remote,
   auth,

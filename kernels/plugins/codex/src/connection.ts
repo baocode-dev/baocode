@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   findExecutable,
@@ -164,22 +165,45 @@ export async function initializeCodex(client: CodexClient, ctx: KernelHostContex
   client.notify("initialized");
 }
 
+function readActiveCodexHomeSync(pluginDataDir: string | undefined): string | undefined {
+  if (!pluginDataDir) return undefined;
+  const indexPath = join(pluginDataDir, "accounts.json");
+  if (!existsSync(indexPath)) return undefined;
+  try {
+    const raw = JSON.parse(readFileSync(indexPath, "utf8")) as Record<string, unknown>;
+    const activeId =
+      typeof raw.activeAccountId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(raw.activeAccountId)
+        ? raw.activeAccountId
+        : null;
+    if (!activeId) return undefined;
+    const dir = join(pluginDataDir, "accounts", activeId, "codex-home");
+    return existsSync(dir) ? dir : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Short-lived connections for host requests, never shared with a chat. */
 export async function openCodex(
   ctx: KernelHostContext,
   signal?: AbortSignal,
-  hooks: Pick<CodexClientOptions, "onNotification" | "onExit" | "onRequest" | "cwd"> = {},
+  hooks: Pick<CodexClientOptions, "onNotification" | "onExit" | "onRequest" | "cwd"> & {
+    codexHome?: string;
+  } = {},
 ): Promise<CodexClient> {
   const executable = resolveCodexBinary(ctx);
   if (!executable) throw new Error(`Codex not found. Install with: ${INSTALL_COMMAND}`);
+  const { codexHome, ...clientHooks } = hooks;
+  const effectiveHome = codexHome ?? readActiveCodexHomeSync(ctx.pluginDataDir);
+  const env = effectiveHome ? { ...ctx.env, CODEX_HOME: effectiveHome } : ctx.env;
   const client = new CodexClient({
     executable,
     signal,
-    env: ctx.env,
+    env,
     extraArgs: resolveExtraArgs(ctx),
     requestTimeoutMs: CATALOG_TIMEOUT_MS,
     onRequest: (id, method) => client.respondError(id, -32601, `Unsupported request: ${method}`),
-    ...hooks,
+    ...clientHooks,
   });
   try {
     await initializeCodex(client, ctx);

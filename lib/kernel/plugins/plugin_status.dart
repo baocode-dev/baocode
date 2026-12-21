@@ -688,6 +688,579 @@ class PluginActionResult {
   };
 }
 
+/// One load-balancing strategy option declared by a multi-account plugin
+/// (either built-in declarative or plugin-custom).
+@immutable
+class PluginAccountBalanceOption {
+  const PluginAccountBalanceOption({
+    required this.id,
+    required this.label,
+    this.description,
+    this.custom = false,
+  });
+
+  factory PluginAccountBalanceOption.fromJson(
+    Map<Object?, Object?> json, {
+    Map<String, Map<String, String>> locales = const {},
+  }) {
+    final id = _optionalNonEmpty(json['id']);
+    if (id == null) {
+      throw const FormatException('Balance strategy "id" must be non-empty.');
+    }
+    final label = LocalizedText.parse(json['label'], locales: locales);
+    return PluginAccountBalanceOption(
+      id: id,
+      label: label.isEmpty ? LocalizedText.plain(id) : label,
+      description: LocalizedText.parseOptional(
+        json['description'],
+        locales: locales,
+      ),
+      custom: json['custom'] == true,
+    );
+  }
+
+  static PluginAccountBalanceOption? tryFromJson(
+    Object? raw, {
+    Map<String, Map<String, String>> locales = const {},
+  }) {
+    if (raw is! Map) return null;
+    try {
+      return PluginAccountBalanceOption.fromJson(raw, locales: locales);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  final String id;
+  final LocalizedText label;
+  final LocalizedText? description;
+  final bool custom;
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'label': label.toJson(),
+    if (description case final d?) 'description': d.toJson(),
+    if (custom) 'custom': true,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is PluginAccountBalanceOption &&
+      other.id == id &&
+      other.label == label &&
+      other.description == description &&
+      other.custom == custom;
+
+  @override
+  int get hashCode => Object.hash(id, label, description, custom);
+}
+
+/// Built-in declarative balance strategy metadata shared with the TS SDK.
+const Map<String, PluginAccountBalanceOption>
+builtinPluginAccountBalanceOptions = {
+  'manual': PluginAccountBalanceOption(
+    id: 'manual',
+    label: LocalizedText({'en': 'Manual', 'zh': '手动指定', 'vi': 'Thủ công'}),
+    description: LocalizedText({
+      'en':
+          'Always use the selected active account without automatic switching.',
+      'zh': '始终使用当前手动选中的账号，不自动切换。',
+      'vi': 'Luôn dùng tài khoản đang chọn mà không tự động chuyển.',
+    }),
+  ),
+  'fill-first': PluginAccountBalanceOption(
+    id: 'fill-first',
+    label: LocalizedText({
+      'en': 'Fill first',
+      'zh': '优先用完第一个',
+      'vi': 'Dùng hết tài khoản đầu',
+    }),
+    description: LocalizedText({
+      'en': 'Use the first available account in order until it hits its limit, then move to the next.',
+      'zh': '按顺序优先使用第一个可用账号，达到限额后再切换到下一个。',
+      'vi': 'Dùng tài khoản khả dụng đầu tiên theo thứ tự cho tới khi hết hạn mức rồi chuyển sang tài khoản tiếp theo.',
+    }),
+  ),
+  'round-robin': PluginAccountBalanceOption(
+    id: 'round-robin',
+    label: LocalizedText({
+      'en': 'Round robin',
+      'zh': '轮询分配',
+      'vi': 'Xoay vòng',
+    }),
+    description: LocalizedText({
+      'en': 'Assign each new conversation to the next enabled account and keep it sticky.',
+      'zh': '为每个新对话轮流分配下一个可用账号，并在同一对话内保持粘性。',
+      'vi': 'Gán mỗi cuộc trò chuyện mới cho tài khoản khả dụng tiếp theo và giữ cố định trong phiên.',
+    }),
+  ),
+  'most-remaining': PluginAccountBalanceOption(
+    id: 'most-remaining',
+    label: LocalizedText({
+      'en': 'Most remaining',
+      'zh': '剩余额度最多',
+      'vi': 'Còn nhiều hạn mức nhất',
+    }),
+    description: LocalizedText({
+      'en': 'Pick the enabled account with the highest remaining quota for each new conversation.',
+      'zh': '为每个新对话优先选择当前剩余额度最高的可用账号。',
+      'vi': 'Chọn tài khoản khả dụng còn nhiều hạn mức nhất cho mỗi cuộc trò chuyện mới.',
+    }),
+  ),
+};
+
+/// Declarative multi-account configuration block in `package.json` under
+/// `baocode.accounts`.
+@immutable
+class PluginAccountsManifest {
+  const PluginAccountsManifest({
+    this.strategies = const ['manual'],
+    this.customStrategies = const [],
+    this.defaultStrategy,
+    this.canToggle = true,
+    this.canActivate = true,
+    this.canRename = false,
+    this.canReorder = false,
+    this.supportsConcurrent = false,
+  });
+
+  factory PluginAccountsManifest.fromJson(
+    Map<Object?, Object?> json, {
+    Map<String, Map<String, String>> locales = const {},
+  }) {
+    final strategies = <String>[];
+    if (json['strategies'] is List) {
+      for (final item in json['strategies']! as List) {
+        if (item is String &&
+            item.trim().isNotEmpty &&
+            !strategies.contains(item.trim())) {
+          strategies.add(item.trim());
+        }
+      }
+    }
+    final customStrategies = <PluginAccountBalanceOption>[];
+    if (json['customStrategies'] is List) {
+      for (final item in json['customStrategies']! as List) {
+        if (item is Map) {
+          final opt = PluginAccountBalanceOption.tryFromJson(
+            item,
+            locales: locales,
+          );
+          if (opt != null) {
+            customStrategies.add(
+              PluginAccountBalanceOption(
+                id: opt.id,
+                label: opt.label,
+                description: opt.description,
+                custom: true,
+              ),
+            );
+          }
+        }
+      }
+    }
+    return PluginAccountsManifest(
+      strategies: strategies.isEmpty
+          ? const ['manual']
+          : List.unmodifiable(strategies),
+      customStrategies: customStrategies.isEmpty
+          ? const []
+          : List.unmodifiable(customStrategies),
+      defaultStrategy: _optionalNonEmpty(json['defaultStrategy']),
+      canToggle: json['canToggle'] != false,
+      canActivate: json['canActivate'] != false,
+      canRename: json['canRename'] == true,
+      canReorder: json['canReorder'] == true,
+      supportsConcurrent: json['supportsConcurrent'] == true,
+    );
+  }
+
+  static PluginAccountsManifest? tryFromJson(
+    Object? raw, {
+    Map<String, Map<String, String>> locales = const {},
+  }) {
+    if (raw is! Map) return null;
+    return PluginAccountsManifest.fromJson(raw, locales: locales);
+  }
+
+  final List<String> strategies;
+  final List<PluginAccountBalanceOption> customStrategies;
+  final String? defaultStrategy;
+  final bool canToggle;
+  final bool canActivate;
+  final bool canRename;
+  final bool canReorder;
+  final bool supportsConcurrent;
+
+  /// Resolved strategy options combining declared built-ins and custom options.
+  List<PluginAccountBalanceOption> get resolvedBalanceOptions {
+    final seen = <String>{};
+    final out = <PluginAccountBalanceOption>[];
+    for (final id in strategies) {
+      if (!seen.add(id)) continue;
+      out.add(
+        builtinPluginAccountBalanceOptions[id] ??
+            PluginAccountBalanceOption(id: id, label: LocalizedText.plain(id)),
+      );
+    }
+    for (final custom in customStrategies) {
+      if (!seen.add(custom.id)) continue;
+      out.add(custom);
+    }
+    if (out.isEmpty) {
+      out.add(builtinPluginAccountBalanceOptions['manual']!);
+    }
+    return out;
+  }
+
+  Map<String, Object?> toJson() => {
+    if (strategies.isNotEmpty) 'strategies': strategies,
+    if (customStrategies.isNotEmpty)
+      'customStrategies': [for (final s in customStrategies) s.toJson()],
+    'defaultStrategy': ?defaultStrategy,
+    if (!canToggle) 'canToggle': false,
+    if (!canActivate) 'canActivate': false,
+    if (canRename) 'canRename': true,
+    if (canReorder) 'canReorder': true,
+    if (supportsConcurrent) 'supportsConcurrent': true,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is PluginAccountsManifest &&
+      listEquals(other.strategies, strategies) &&
+      listEquals(other.customStrategies, customStrategies) &&
+      other.defaultStrategy == defaultStrategy &&
+      other.canToggle == canToggle &&
+      other.canActivate == canActivate &&
+      other.canRename == canRename &&
+      other.canReorder == canReorder &&
+      other.supportsConcurrent == supportsConcurrent;
+
+  @override
+  int get hashCode => Object.hash(
+    Object.hashAll(strategies),
+    Object.hashAll(customStrategies),
+    defaultStrategy,
+    canToggle,
+    canActivate,
+    canRename,
+    canReorder,
+    supportsConcurrent,
+  );
+}
+
+/// Lifecycle/availability hint for one account in a [PluginAccountsSnapshot].
+enum PluginAccountStatus {
+  ready,
+  limited,
+  signedOut,
+  error;
+
+  static PluginAccountStatus? parse(Object? raw) =>
+      raw is String ? values.asNameMap()[raw] : null;
+}
+
+/// One managed account reported by a multi-account kernel plugin.
+@immutable
+class PluginAccountInfo {
+  const PluginAccountInfo({
+    required this.id,
+    required this.label,
+    this.email,
+    this.plan,
+    this.enabled = true,
+    this.active = false,
+    this.quotaGroups = const [],
+    this.quotaUpdatedAt,
+    this.limitedUntil,
+    this.error,
+    this.status,
+  });
+
+  factory PluginAccountInfo.fromJson(Map<Object?, Object?> json) =>
+      PluginAccountInfo(
+        id: _optionalNonEmpty(json['id']) ?? '',
+        label:
+            _optionalNonEmpty(json['label']) ??
+            _optionalNonEmpty(json['email']) ??
+            _optionalNonEmpty(json['id']) ??
+            '',
+        email: _optionalNonEmpty(json['email']),
+        plan: _optionalNonEmpty(json['plan']),
+        enabled: json['enabled'] != false,
+        active: json['active'] == true,
+        quotaGroups: [
+          for (final item in (json['quotaGroups'] as List?) ?? const [])
+            if (item is Map) PluginQuotaGroup.fromJson(item),
+        ],
+        quotaUpdatedAt: json['quotaUpdatedAt'] is num
+            ? (json['quotaUpdatedAt']! as num).toInt()
+            : null,
+        limitedUntil: json['limitedUntil'] is num
+            ? (json['limitedUntil']! as num).toInt()
+            : null,
+        error: _optionalNonEmpty(json['error']),
+        status: PluginAccountStatus.parse(json['status']),
+      );
+
+  final String id;
+  final String label;
+  final String? email;
+  final String? plan;
+  final bool enabled;
+  final bool active;
+  final List<PluginQuotaGroup> quotaGroups;
+  final int? quotaUpdatedAt;
+  final int? limitedUntil;
+  final String? error;
+  final PluginAccountStatus? status;
+
+  DateTime? get limitedUntilDateTime => limitedUntil == null
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(limitedUntil!, isUtc: true);
+
+  DateTime? get quotaUpdatedAtDateTime => quotaUpdatedAt == null
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(quotaUpdatedAt!, isUtc: true);
+
+  PluginQuotaSnapshot? get quotaSnapshot => quotaGroups.isEmpty
+      ? null
+      : PluginQuotaSnapshot(
+          account: email ?? label,
+          updatedAt: quotaUpdatedAt,
+          groups: quotaGroups,
+        );
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'label': label,
+    'email': ?email,
+    'plan': ?plan,
+    'enabled': enabled,
+    if (active) 'active': true,
+    if (quotaGroups.isNotEmpty)
+      'quotaGroups': [for (final g in quotaGroups) g.toJson()],
+    'quotaUpdatedAt': ?quotaUpdatedAt,
+    'limitedUntil': ?limitedUntil,
+    'error': ?error,
+    if (status case final s?) 'status': s.name,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is PluginAccountInfo &&
+      other.id == id &&
+      other.label == label &&
+      other.email == email &&
+      other.plan == plan &&
+      other.enabled == enabled &&
+      other.active == active &&
+      listEquals(other.quotaGroups, quotaGroups) &&
+      other.quotaUpdatedAt == quotaUpdatedAt &&
+      other.limitedUntil == limitedUntil &&
+      other.error == error &&
+      other.status == status;
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    label,
+    email,
+    plan,
+    enabled,
+    active,
+    Object.hashAll(quotaGroups),
+    quotaUpdatedAt,
+    limitedUntil,
+    error,
+    status,
+  );
+}
+
+/// Full multi-account snapshot returned by `plugin/accounts` or
+/// `plugin/accountsUpdated`.
+@immutable
+class PluginAccountsSnapshot {
+  const PluginAccountsSnapshot({
+    this.accounts = const [],
+    this.activeAccountId,
+    this.balanceStrategy = 'manual',
+    this.balanceOptions = const [],
+    this.canToggle,
+    this.canActivate,
+    this.canRename,
+    this.canReorder,
+    this.supportsConcurrent,
+    this.updatedAt,
+  });
+
+  factory PluginAccountsSnapshot.fromJson(
+    Map<Object?, Object?> json,
+  ) => PluginAccountsSnapshot(
+    accounts: [
+      for (final item in (json['accounts'] as List?) ?? const [])
+        if (item is Map) PluginAccountInfo.fromJson(item),
+    ],
+    activeAccountId: _optionalNonEmpty(json['activeAccountId']),
+    balanceStrategy: _optionalNonEmpty(json['balanceStrategy']) ?? 'manual',
+    balanceOptions: [
+      for (final item in (json['balanceOptions'] as List?) ?? const [])
+        ?PluginAccountBalanceOption.tryFromJson(item),
+    ],
+    canToggle: json['canToggle'] is bool ? json['canToggle']! as bool : null,
+    canActivate: json['canActivate'] is bool
+        ? json['canActivate']! as bool
+        : null,
+    canRename: json['canRename'] is bool ? json['canRename']! as bool : null,
+    canReorder: json['canReorder'] is bool ? json['canReorder']! as bool : null,
+    supportsConcurrent: json['supportsConcurrent'] is bool
+        ? json['supportsConcurrent']! as bool
+        : null,
+    updatedAt: json['updatedAt'] is num
+        ? (json['updatedAt']! as num).toInt()
+        : null,
+  );
+
+  static PluginAccountsSnapshot? tryFromJson(Object? raw) {
+    if (raw is! Map) return null;
+    if (raw['accounts'] is! List) return null;
+    return PluginAccountsSnapshot.fromJson(raw);
+  }
+
+  final List<PluginAccountInfo> accounts;
+  final String? activeAccountId;
+  final String balanceStrategy;
+  final List<PluginAccountBalanceOption> balanceOptions;
+  final bool? canToggle;
+  final bool? canActivate;
+  final bool? canRename;
+  final bool? canReorder;
+  final bool? supportsConcurrent;
+  final int? updatedAt;
+
+  PluginAccountInfo? get activeAccount {
+    if (activeAccountId != null) {
+      for (final a in accounts) {
+        if (a.id == activeAccountId) return a;
+      }
+    }
+    for (final a in accounts) {
+      if (a.active) return a;
+    }
+    return accounts.isNotEmpty ? accounts.first : null;
+  }
+
+  /// Resolves available balance options, preferring dynamic snapshot options
+  /// over manifest defaults.
+  List<PluginAccountBalanceOption> effectiveBalanceOptions(
+    PluginAccountsManifest? manifest,
+  ) {
+    if (balanceOptions.isNotEmpty) return balanceOptions;
+    if (manifest != null) return manifest.resolvedBalanceOptions;
+    return [
+      builtinPluginAccountBalanceOptions[balanceStrategy] ??
+          PluginAccountBalanceOption(
+            id: balanceStrategy,
+            label: LocalizedText.plain(balanceStrategy),
+          ),
+    ];
+  }
+
+  Map<String, Object?> toJson() => {
+    'accounts': [for (final a in accounts) a.toJson()],
+    'activeAccountId': ?activeAccountId,
+    'balanceStrategy': balanceStrategy,
+    if (balanceOptions.isNotEmpty)
+      'balanceOptions': [for (final o in balanceOptions) o.toJson()],
+    'canToggle': ?canToggle,
+    'canActivate': ?canActivate,
+    'canRename': ?canRename,
+    'canReorder': ?canReorder,
+    'supportsConcurrent': ?supportsConcurrent,
+    'updatedAt': ?updatedAt,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is PluginAccountsSnapshot &&
+      listEquals(other.accounts, accounts) &&
+      other.activeAccountId == activeAccountId &&
+      other.balanceStrategy == balanceStrategy &&
+      listEquals(other.balanceOptions, balanceOptions) &&
+      other.canToggle == canToggle &&
+      other.canActivate == canActivate &&
+      other.canRename == canRename &&
+      other.canReorder == canReorder &&
+      other.supportsConcurrent == supportsConcurrent &&
+      other.updatedAt == updatedAt;
+
+  @override
+  int get hashCode => Object.hash(
+    Object.hashAll(accounts),
+    activeAccountId,
+    balanceStrategy,
+    Object.hashAll(balanceOptions),
+    canToggle,
+    canActivate,
+    canRename,
+    canReorder,
+    supportsConcurrent,
+    updatedAt,
+  );
+}
+
+/// Outcome returned by `plugin/accountAction`.
+@immutable
+class PluginAccountActionResult extends PluginActionResult {
+  const PluginAccountActionResult({
+    required super.ok,
+    super.message,
+    super.openUrl,
+    super.refreshStatus = false,
+    super.refreshModels = false,
+    super.refreshQuota = false,
+    super.data,
+    this.accounts,
+  });
+
+  factory PluginAccountActionResult.fromJson(Map<Object?, Object?> json) =>
+      PluginAccountActionResult(
+        ok: json['ok'] == true,
+        message: LocalizedText.parseOptional(json['message']),
+        openUrl: _optionalNonEmpty(json['openUrl']),
+        refreshStatus: json['refreshStatus'] == true,
+        refreshModels: json['refreshModels'] == true,
+        refreshQuota: json['refreshQuota'] == true,
+        data: json['data'],
+        accounts: PluginAccountsSnapshot.tryFromJson(json['accounts']),
+      );
+
+  final PluginAccountsSnapshot? accounts;
+}
+
+/// Result returned by `plugin/selectAccount`.
+@immutable
+class PluginAccountSelectResult {
+  const PluginAccountSelectResult({this.accountId, this.strategy, this.reason});
+
+  factory PluginAccountSelectResult.fromJson(Map<Object?, Object?> json) =>
+      PluginAccountSelectResult(
+        accountId: _optionalNonEmpty(json['accountId']),
+        strategy: _optionalNonEmpty(json['strategy']),
+        reason: _optionalNonEmpty(json['reason']),
+      );
+
+  static PluginAccountSelectResult? tryFromJson(Object? raw) {
+    if (raw is! Map) return null;
+    return PluginAccountSelectResult.fromJson(raw);
+  }
+
+  final String? accountId;
+  final String? strategy;
+  final String? reason;
+}
+
 /// Live progress update reported via `host/actionProgress`.
 @immutable
 class PluginActionProgress {

@@ -14817,6 +14817,32 @@ class AppLocalizationsZh extends AppLocalizations {
   String get pluginsCapQuota => '配额';
 
   @override
+  String get pluginsCapAccounts => '多账号';
+
+  @override
+  String get pluginsAccountUse => '使用';
+
+  @override
+  String get pluginsAccountActive => '当前';
+
+  @override
+  String get pluginsAccountRenameTitle => '重命名账号';
+
+  @override
+  String get pluginsAccountRenamePlaceholder => '账号备注名';
+
+  @override
+  String get pluginsAccountMoveUp => '上移';
+
+  @override
+  String get pluginsAccountMoveDown => '下移';
+
+  @override
+  String pluginsAccountRemoveConfirm(String label) {
+    return '确定移除账号「$label」吗？BaoCode 中保存的该账号凭据将被删除。';
+  }
+
+  @override
   String get pluginsCapAuxiliary => '辅助提示';
 
   @override

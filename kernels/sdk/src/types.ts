@@ -68,6 +68,7 @@ export type KernelCapability =
   | "swarm"
   | "subagents"
   | "quota"
+  | "accounts"
   | "auxiliary"
   | "remote"
   | "auth"
@@ -190,6 +191,7 @@ export interface PluginManifest {
   skills?: string;
   mcpServers?: Record<string, unknown>;
   actions?: PluginActionSpec[];
+  accounts?: PluginAccountsManifest;
   supportsRemote?: boolean;
   usesAppModels?: boolean;
 }
@@ -898,6 +900,109 @@ export interface PluginQuotaSnapshot {
   groups: PluginQuotaGroup[];
 }
 
+// --- Multi-Account & Load Balancing Protocol ---------------------------------
+
+export type BuiltinAccountBalanceStrategy =
+  | "manual"
+  | "round-robin"
+  | "fill-first"
+  | "most-remaining";
+
+export interface PluginAccountBalanceOption {
+  id: string;
+  label: LocalizedText;
+  description?: LocalizedText;
+  custom?: boolean;
+}
+
+export interface PluginAccountsManifest {
+  /** Built-in declarative strategies supported (defaults to `["manual"]`). */
+  strategies?: BuiltinAccountBalanceStrategy[];
+  /** Optional plugin-defined custom load-balancing strategies. */
+  customStrategies?: PluginAccountBalanceOption[];
+  /** Default strategy id when not configured by the user. */
+  defaultStrategy?: string;
+  /** Whether accounts can be individually enabled/disabled (default true). */
+  canToggle?: boolean;
+  /** Whether an account can be manually activated as the default (default true). */
+  canActivate?: boolean;
+  /** Whether accounts can be renamed by the user (default false). */
+  canRename?: boolean;
+  /** Whether accounts can be reordered (default false). */
+  canReorder?: boolean;
+  /** Whether concurrent sessions on different accounts are supported (default false). */
+  supportsConcurrent?: boolean;
+}
+
+export type PluginAccountStatus = "ready" | "limited" | "signedOut" | "error";
+
+export interface PluginAccountInfo {
+  id: string;
+  label: string;
+  email?: string | null;
+  plan?: string | null;
+  enabled: boolean;
+  active?: boolean;
+  quotaGroups?: PluginQuotaGroup[];
+  quotaUpdatedAt?: number | null;
+  limitedUntil?: number | null;
+  error?: string | null;
+  status?: PluginAccountStatus;
+  metadata?: Record<string, unknown>;
+}
+
+export interface PluginAccountsSnapshot {
+  accounts: PluginAccountInfo[];
+  activeAccountId?: string | null;
+  balanceStrategy: string;
+  balanceOptions?: PluginAccountBalanceOption[];
+  canToggle?: boolean;
+  canActivate?: boolean;
+  canRename?: boolean;
+  canReorder?: boolean;
+  supportsConcurrent?: boolean;
+  updatedAt?: number;
+}
+
+export type PluginAccountActionKind =
+  | "add"
+  | "activate"
+  | "remove"
+  | "setEnabled"
+  | "rename"
+  | "reorder"
+  | "refreshQuota"
+  | "setBalance";
+
+export interface PluginAccountActionParams {
+  action: PluginAccountActionKind;
+  accountId?: string;
+  enabled?: boolean;
+  label?: string;
+  order?: string[];
+  strategy?: string;
+  params?: Record<string, unknown>;
+}
+
+export interface PluginAccountActionResult extends PluginActionResult {
+  accounts?: PluginAccountsSnapshot;
+}
+
+export interface PluginAccountSelectParams {
+  sessionId?: string;
+  model?: string;
+  strategy: string;
+  accounts: PluginAccountInfo[];
+  activeAccountId?: string | null;
+  exclude?: string[];
+}
+
+export interface PluginAccountSelectResult {
+  accountId: string | null;
+  strategy?: string;
+  reason?: string;
+}
+
 export interface PluginStatusBadge {
   label: LocalizedText;
   tone?: "neutral" | "success" | "warning" | "error" | "accent";
@@ -1049,6 +1154,7 @@ export interface KernelHostContext {
     message?: LocalizedText,
   ): void;
   reportQuotaUpdated(quota: PluginQuotaSnapshot | null): void;
+  reportAccountsUpdated(accounts: PluginAccountsSnapshot | null): void;
   reportStatusUpdated(status: PluginStatusPanel): void;
   reportModelsUpdated(result: ModelListResult): void;
   promptInput(opts: PromptInputOptions): Promise<string | null>;
@@ -1109,6 +1215,8 @@ export interface KernelSessionContext {
   effort?: string;
   thinking?: boolean;
   model?: string;
+  /** Account id selected for this session when multi-account is enabled. */
+  accountId?: string;
   /** Shared BaoCode `SessionStore` session identifier. */
   sessionId?: string;
   handoffDir?: string;
@@ -1183,8 +1291,63 @@ export interface InitializeResult {
   };
 }
 
+export interface KernelAccountsHandler {
+  list(
+    ctx: KernelHostContext,
+    opts?: { refresh?: boolean },
+  ): Promise<PluginAccountsSnapshot>;
+  add?(
+    ctx: KernelHostContext,
+    params: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<PluginAccountActionResult>;
+  remove?(
+    ctx: KernelHostContext,
+    accountId: string,
+    signal: AbortSignal,
+  ): Promise<PluginAccountActionResult>;
+  activate?(
+    ctx: KernelHostContext,
+    accountId: string,
+    signal: AbortSignal,
+  ): Promise<PluginAccountActionResult>;
+  setEnabled?(
+    ctx: KernelHostContext,
+    accountId: string,
+    enabled: boolean,
+  ): Promise<PluginAccountActionResult>;
+  rename?(
+    ctx: KernelHostContext,
+    accountId: string,
+    label: string,
+  ): Promise<PluginAccountActionResult>;
+  reorder?(
+    ctx: KernelHostContext,
+    order: string[],
+  ): Promise<PluginAccountActionResult>;
+  refreshQuota?(
+    ctx: KernelHostContext,
+    accountId?: string,
+    signal?: AbortSignal,
+  ): Promise<PluginAccountActionResult>;
+  setBalance?(
+    ctx: KernelHostContext,
+    strategy: string,
+  ): Promise<PluginAccountActionResult>;
+  /**
+   * Optional plugin-custom load-balancing hook. Invoked before `createSession`
+   * and on `plugin/selectAccount`. Returning `undefined` delegates selection to
+   * the runner's built-in declarative `AccountBalancer`.
+   */
+  selectAccount?(
+    ctx: KernelHostContext,
+    params: PluginAccountSelectParams,
+  ): Promise<PluginAccountSelectResult | string | null | undefined>;
+}
+
 export interface KernelDefinition {
   capabilities?: KernelCapability[];
+  accounts?: KernelAccountsHandler;
   initialize?(
     ctx: KernelHostContext,
   ): Promise<void | InitializeResult> | void | InitializeResult;

@@ -2190,6 +2190,10 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
   bool get _supportsQuota =>
       widget.record.manifest.capabilities.contains(KernelCapability.quota);
 
+  bool get _supportsAccounts =>
+      widget.record.manifest.capabilities.contains(KernelCapability.accounts) ||
+      widget.record.manifest.accounts != null;
+
   @override
   void initState() {
     super.initState();
@@ -2261,7 +2265,8 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
     if (!widget.record.enabled && !force) return;
     final wantsStatus = _supportsStatusPanel;
     final wantsQuota = _supportsQuota;
-    if (!wantsStatus && !wantsQuota) return;
+    final wantsAccounts = _supportsAccounts;
+    if (!wantsStatus && !wantsQuota && !wantsAccounts) return;
     final gen = ++_statusRefreshGen;
     final pluginId = widget.record.id;
     final manager = widget.manager;
@@ -2291,7 +2296,161 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
           }),
         );
       }
+      if (wantsAccounts) {
+        unawaited(
+          manager.refreshPluginAccounts(pluginId, refresh: force).catchError((
+            Object error,
+          ) {
+            debugPrint('Plugin accounts refresh failed for $pluginId: $error');
+            return null;
+          }),
+        );
+      }
     });
+  }
+
+  Future<void> _runAccountAction({
+    required String action,
+    String? accountId,
+    bool? enabled,
+    String? label,
+    List<String>? order,
+    String? strategy,
+  }) async {
+    if (_busy || _runningActionId != null) return;
+    final pluginId = widget.record.id;
+    final manager = widget.manager;
+    final cancel = Completer<void>();
+    final trackingId = accountId == null
+        ? 'account:$action'
+        : 'account:$action:$accountId';
+    setState(() {
+      _runningActionId = trackingId;
+      _actionCancel = cancel;
+      _actionBanner = null;
+    });
+    try {
+      final result = await manager.runPluginAccountAction(
+        pluginId,
+        action: action,
+        accountId: accountId,
+        enabled: enabled,
+        label: label,
+        order: order,
+        strategy: strategy,
+        cancel: cancel.future,
+      );
+      if (!mounted ||
+          widget.record.id != pluginId ||
+          !identical(widget.manager, manager)) {
+        return;
+      }
+      if (cancel.isCompleted) {
+        setState(() {
+          _actionBanner = (
+            ok: false,
+            isInfo: true,
+            message: context.l10n.pluginsActionCancelled,
+          );
+        });
+        return;
+      }
+      final rawMsg = result.message?.resolve(_localeTag(context)).trim();
+      final msg = (rawMsg != null && rawMsg.isNotEmpty)
+          ? _sanitizeText(context.l10n, rawMsg)
+          : (result.ok ? null : context.l10n.pluginsActionFailed);
+      setState(() {
+        _actionBanner = msg == null
+            ? null
+            : (ok: result.ok, isInfo: false, message: msg);
+      });
+    } on Object catch (error) {
+      if (!mounted ||
+          widget.record.id != pluginId ||
+          !identical(widget.manager, manager)) {
+        return;
+      }
+      setState(() {
+        _actionBanner = cancel.isCompleted
+            ? (
+                ok: false,
+                isInfo: true,
+                message: context.l10n.pluginsActionCancelled,
+              )
+            : (
+                ok: false,
+                isInfo: false,
+                message: _formatError(context.l10n, error),
+              );
+      });
+    } finally {
+      if (mounted && identical(_actionCancel, cancel)) {
+        setState(() {
+          _runningActionId = null;
+          _actionCancel = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _renameAccount(PluginAccountInfo account) async {
+    final nextLabel = await showIdeModal<String>(
+      context,
+      builder: (_) => _RenameAccountModal(initialLabel: account.label),
+    );
+    if (!mounted || nextLabel == null || nextLabel.isEmpty) return;
+    if (nextLabel == account.label) return;
+    await _runAccountAction(
+      action: 'rename',
+      accountId: account.id,
+      label: nextLabel,
+    );
+  }
+
+  Future<void> _removeAccount(PluginAccountInfo account) async {
+    final l10n = context.l10n;
+    final confirmed = await showIdeModal<bool>(
+      context,
+      builder: (context) => IdeModal(
+        title: l10n.pluginsActionConfirmTitle(l10n.commonDelete),
+        maxWidth: 420,
+        actions: [
+          IdeButton(
+            label: l10n.commonCancel,
+            secondary: true,
+            onPressed: () => Navigator.of(context).pop(false),
+          ),
+          IdeButton(
+            label: l10n.commonDelete,
+            onPressed: () => Navigator.of(context).pop(true),
+          ),
+        ],
+        child: Text(
+          l10n.pluginsAccountRemoveConfirm(account.label),
+          style: SettingsText.description,
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _runAccountAction(action: 'remove', accountId: account.id);
+  }
+
+  Future<void> _moveAccount(
+    List<PluginAccountInfo> list,
+    int fromIndex,
+    int toIndex,
+  ) async {
+    if (fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= list.length ||
+        toIndex >= list.length ||
+        fromIndex == toIndex) {
+      return;
+    }
+    final next = [for (final a in list) a.id];
+    final moved = next.removeAt(fromIndex);
+    next.insert(toIndex, moved);
+    await _runAccountAction(action: 'reorder', order: next);
   }
 
   Future<void> _runPluginAction(PluginActionSpec action) async {
@@ -2818,8 +2977,10 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
         (loginHint != null && loginHint.isNotEmpty);
 
     final statusPanel = widget.manager.statusOf(record.id);
+    final accountsSnapshot = widget.manager.accountsOf(record.id);
     final loadingStatus = widget.manager.isLoadingStatus(record.id);
     final statusError = widget.manager.statusError(record.id);
+    final showAccountsSection = _supportsAccounts || accountsSnapshot != null;
     final showStatusSection =
         _supportsStatusPanel ||
         _supportsQuota ||
@@ -2834,31 +2995,74 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
       if (showStatusSection)
         ListenableBuilder(
           listenable: widget.manager.quotaChanges,
-          builder: (context, _) => _PluginStatusSection(
+          builder: (context, _) {
+            final liveAccounts = widget.manager.accountsOf(record.id);
+            final hideAccountCards =
+                showAccountsSection && liveAccounts != null;
+            return _PluginStatusSection(
+              pluginId: record.id,
+              locale: locale,
+              panel: widget.manager.statusOf(record.id),
+              quota: widget.manager.quotaOf(record.id),
+              supportsStatusPanel: _supportsStatusPanel,
+              supportsQuota: _supportsQuota && !hideAccountCards,
+              hideAccountCards: hideAccountCards,
+              loadingStatus: widget.manager.isLoadingStatus(record.id),
+              loadingQuota: widget.manager.isLoadingQuota(record.id),
+              statusError: widget.manager.statusError(record.id),
+              quotaError: widget.manager.quotaError(record.id),
+              manifestActions: manifest.actions,
+              runningActionId: _runningActionId,
+              cancellingAction: _actionCancel?.isCompleted == true,
+              actionProgress: _runningActionId == null
+                  ? null
+                  : widget.manager.actionProgressOf(
+                      record.id,
+                      _runningActionId!,
+                    ),
+              actionBanner: _actionBanner,
+              disableActions: _busy || !record.enabled,
+              onRefresh:
+                  _supportsStatusPanel || _supportsQuota || _supportsAccounts
+                  ? () => _scheduleStatusRefresh(force: true)
+                  : null,
+              onRunAction: (action) => unawaited(_runPluginAction(action)),
+              onCancelAction: _cancelRunningAction,
+              onDismissBanner: () => setState(() => _actionBanner = null),
+            );
+          },
+        ),
+      if (showAccountsSection)
+        ListenableBuilder(
+          listenable: widget.manager.quotaChanges,
+          builder: (context, _) => _PluginAccountsSection(
             pluginId: record.id,
             locale: locale,
-            panel: widget.manager.statusOf(record.id),
-            quota: widget.manager.quotaOf(record.id),
-            supportsStatusPanel: _supportsStatusPanel,
-            supportsQuota: _supportsQuota,
-            loadingStatus: widget.manager.isLoadingStatus(record.id),
-            loadingQuota: widget.manager.isLoadingQuota(record.id),
-            statusError: widget.manager.statusError(record.id),
-            quotaError: widget.manager.quotaError(record.id),
-            manifestActions: manifest.actions,
+            manifest: manifest.accounts,
+            snapshot: widget.manager.accountsOf(record.id),
+            loading: widget.manager.isLoadingAccounts(record.id),
+            error: widget.manager.accountsError(record.id),
             runningActionId: _runningActionId,
-            cancellingAction: _actionCancel?.isCompleted == true,
-            actionProgress: _runningActionId == null
-                ? null
-                : widget.manager.actionProgressOf(record.id, _runningActionId!),
-            actionBanner: _actionBanner,
-            disableActions: _busy || !record.enabled,
-            onRefresh: _supportsStatusPanel || _supportsQuota
-                ? () => _scheduleStatusRefresh(force: true)
-                : null,
-            onRunAction: (action) => unawaited(_runPluginAction(action)),
-            onCancelAction: _cancelRunningAction,
-            onDismissBanner: () => setState(() => _actionBanner = null),
+            disabled: _busy || !record.enabled,
+            onAdd: () => unawaited(_runAccountAction(action: 'add')),
+            onActivate: (id) =>
+                unawaited(_runAccountAction(action: 'activate', accountId: id)),
+            onToggleEnabled: (id, value) => unawaited(
+              _runAccountAction(
+                action: 'setEnabled',
+                accountId: id,
+                enabled: value,
+              ),
+            ),
+            onRename: (account) => unawaited(_renameAccount(account)),
+            onRemove: (account) => unawaited(_removeAccount(account)),
+            onMove: (list, from, to) => unawaited(_moveAccount(list, from, to)),
+            onRefreshQuota: (accountId) => unawaited(
+              _runAccountAction(action: 'refreshQuota', accountId: accountId),
+            ),
+            onSelectBalance: (strategy) => unawaited(
+              _runAccountAction(action: 'setBalance', strategy: strategy),
+            ),
           ),
         ),
       if (showCliSection)
@@ -4815,6 +5019,7 @@ class _PluginStatusSection extends StatelessWidget {
     required this.quota,
     required this.supportsStatusPanel,
     required this.supportsQuota,
+    this.hideAccountCards = false,
     required this.loadingStatus,
     required this.loadingQuota,
     required this.statusError,
@@ -4837,6 +5042,7 @@ class _PluginStatusSection extends StatelessWidget {
   final PluginQuotaSnapshot? quota;
   final bool supportsStatusPanel;
   final bool supportsQuota;
+  final bool hideAccountCards;
   final bool loadingStatus;
   final bool loadingQuota;
   final String? statusError;
@@ -4897,7 +5103,13 @@ class _PluginStatusSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final now = DateTime.now();
-    final cards = panel?.cards ?? const <PluginStatusCard>[];
+    final allCards = panel?.cards ?? const <PluginStatusCard>[];
+    final cards = hideAccountCards
+        ? [
+            for (final card in allCards)
+              if (card.id != 'account' && card.id != 'quota') card,
+          ]
+        : allCards;
     final cardActionIds = <String>{
       for (final card in cards) ...[
         for (final action in card.actions) action.id,
@@ -5124,6 +5336,433 @@ class _PluginStatusSection extends StatelessWidget {
             ],
           ),
       ],
+    );
+  }
+}
+
+class _PluginAccountsSection extends StatelessWidget {
+  const _PluginAccountsSection({
+    required this.pluginId,
+    required this.locale,
+    required this.manifest,
+    required this.snapshot,
+    required this.loading,
+    required this.error,
+    required this.runningActionId,
+    required this.disabled,
+    required this.onAdd,
+    required this.onActivate,
+    required this.onToggleEnabled,
+    required this.onRename,
+    required this.onRemove,
+    required this.onMove,
+    required this.onRefreshQuota,
+    required this.onSelectBalance,
+  });
+
+  final String pluginId;
+  final String locale;
+  final PluginAccountsManifest? manifest;
+  final PluginAccountsSnapshot? snapshot;
+  final bool loading;
+  final String? error;
+  final String? runningActionId;
+  final bool disabled;
+  final VoidCallback onAdd;
+  final ValueChanged<String> onActivate;
+  final void Function(String accountId, bool enabled) onToggleEnabled;
+  final ValueChanged<PluginAccountInfo> onRename;
+  final ValueChanged<PluginAccountInfo> onRemove;
+  final void Function(List<PluginAccountInfo> list, int from, int to) onMove;
+  final ValueChanged<String?> onRefreshQuota;
+  final ValueChanged<String> onSelectBalance;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final now = DateTime.now();
+    final snap = snapshot;
+    final accounts = snap?.accounts ?? const <PluginAccountInfo>[];
+    final activeId = snap?.activeAccount?.id;
+    final canToggle = snap?.canToggle ?? manifest?.canToggle ?? true;
+    final canActivate = snap?.canActivate ?? manifest?.canActivate ?? true;
+    final canRename = snap?.canRename ?? manifest?.canRename ?? false;
+    final canReorder = snap?.canReorder ?? manifest?.canReorder ?? false;
+    final balanceOptions = snap != null
+        ? snap.effectiveBalanceOptions(manifest)
+        : (manifest?.resolvedBalanceOptions ??
+              const <PluginAccountBalanceOption>[]);
+    final currentStrategy =
+        snap?.balanceStrategy ?? manifest?.defaultStrategy ?? 'manual';
+    PluginAccountBalanceOption? selectedOption;
+    for (final opt in balanceOptions) {
+      if (opt.id == currentStrategy) {
+        selectedOption = opt;
+        break;
+      }
+    }
+    selectedOption ??= balanceOptions.isNotEmpty ? balanceOptions.first : null;
+    final busy = disabled || runningActionId != null;
+
+    return SettingsGroup(
+      title: l10n.modelsAccounts,
+      children: [
+        if (error != null && error!.trim().isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: _Banner(
+              message: _sanitizeText(l10n, error!.trim()),
+              tone: _BannerTone.error,
+            ),
+          ),
+        if (accounts.isEmpty)
+          SettingsRow(
+            label: loading
+                ? l10n.pluginsStatusLoading
+                : l10n.modelsAccountsNone,
+          )
+        else
+          for (final (index, account) in accounts.indexed)
+            _PluginAccountRow(
+              key: ValueKey('plugin-account:$pluginId:${account.id}'),
+              account: account,
+              locale: locale,
+              now: now,
+              isActive: account.id == activeId,
+              canActivate: canActivate,
+              canToggle: canToggle,
+              canRename: canRename,
+              canMoveUp: canReorder && index > 0,
+              canMoveDown: canReorder && index + 1 < accounts.length,
+              busy: busy,
+              refreshing:
+                  runningActionId == 'account:refreshQuota:${account.id}',
+              onActivate: () => onActivate(account.id),
+              onToggleEnabled: (value) => onToggleEnabled(account.id, value),
+              onRefreshQuota: () => onRefreshQuota(account.id),
+              onRename: () => onRename(account),
+              onMoveUp: () => onMove(accounts, index, index - 1),
+              onMoveDown: () => onMove(accounts, index, index + 1),
+              onRemove: () => onRemove(account),
+            ),
+        if (balanceOptions.length > 1 && selectedOption != null)
+          SettingsRow(
+            label: l10n.modelsBalance,
+            description: selectedOption.description?.resolve(locale),
+            trailing: SettingsDropdown(
+              current: selectedOption.label.resolve(locale),
+              semanticLabel: l10n.modelsChoiceLabel(
+                l10n.modelsBalance,
+                selectedOption.label.resolve(locale),
+              ),
+              entries: () => [
+                for (final option in balanceOptions)
+                  IdeMenuAction(
+                    option.label.resolve(locale),
+                    checked: option.id == currentStrategy,
+                    enabled: !busy,
+                    onSelected: () {
+                      if (option.id != currentStrategy) {
+                        onSelectBalance(option.id);
+                      }
+                    },
+                  ),
+              ],
+            ),
+          ),
+        SettingsRow(
+          label: l10n.modelsAddAccount,
+          trailing: SettingsButtons(
+            children: [
+              if (accounts.isNotEmpty)
+                IdeButton(
+                  label: l10n.modelsRefreshQuota,
+                  icon: Codicons.refresh,
+                  secondary: true,
+                  onPressed: busy ? null : () => onRefreshQuota(null),
+                ),
+              IdeButton(
+                label: l10n.modelsAddAccount,
+                icon: Codicons.add,
+                onPressed: busy ? null : onAdd,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _PluginAccountRow extends StatelessWidget {
+  const _PluginAccountRow({
+    super.key,
+    required this.account,
+    required this.locale,
+    required this.now,
+    required this.isActive,
+    required this.canActivate,
+    required this.canToggle,
+    required this.canRename,
+    required this.canMoveUp,
+    required this.canMoveDown,
+    required this.busy,
+    required this.refreshing,
+    required this.onActivate,
+    required this.onToggleEnabled,
+    required this.onRefreshQuota,
+    required this.onRename,
+    required this.onMoveUp,
+    required this.onMoveDown,
+    required this.onRemove,
+  });
+
+  final PluginAccountInfo account;
+  final String locale;
+  final DateTime now;
+  final bool isActive;
+  final bool canActivate;
+  final bool canToggle;
+  final bool canRename;
+  final bool canMoveUp;
+  final bool canMoveDown;
+  final bool busy;
+  final bool refreshing;
+  final VoidCallback onActivate;
+  final ValueChanged<bool> onToggleEnabled;
+  final VoidCallback onRefreshQuota;
+  final VoidCallback onRename;
+  final VoidCallback onMoveUp;
+  final VoidCallback onMoveDown;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final email = account.email?.trim();
+    final showEmail =
+        email != null && email.isNotEmpty && email != account.label;
+    final limitedUntil = account.limitedUntilDateTime;
+    final isLimited = limitedUntil != null && limitedUntil.isAfter(now);
+    final menuItems = <SidebarMenuItem>[
+      if (canRename)
+        SidebarMenuItem(
+          l10n.commonRename,
+          icon: Codicons.edit,
+          onSelected: onRename,
+        ),
+      if (canMoveUp)
+        SidebarMenuItem(
+          l10n.pluginsAccountMoveUp,
+          icon: Codicons.arrowUp,
+          onSelected: onMoveUp,
+        ),
+      if (canMoveDown)
+        SidebarMenuItem(
+          l10n.pluginsAccountMoveDown,
+          icon: Codicons.arrowDown,
+          onSelected: onMoveDown,
+        ),
+      if (canRename || canMoveUp || canMoveDown)
+        const SidebarMenuItem.divider(),
+      SidebarMenuItem(
+        l10n.commonDelete,
+        icon: Codicons.trash,
+        destructive: true,
+        onSelected: onRemove,
+      ),
+    ];
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      account.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: SettingsText.label.copyWith(
+                        fontWeight: isActive ? FontWeight.w600 : null,
+                        color: account.enabled
+                            ? null
+                            : SettingsColors.textSecondary,
+                      ),
+                    ),
+                    if (isActive)
+                      _Badge(
+                        label: l10n.pluginsAccountActive,
+                        tone: _BadgeTone.accent,
+                        compact: true,
+                      ),
+                    if (account.plan case final plan? when plan.isNotEmpty)
+                      _Badge(
+                        label: plan,
+                        tone: _BadgeTone.neutral,
+                        compact: true,
+                      ),
+                    if (isLimited)
+                      _Badge(
+                        label: l10n.modelsAccountLimited,
+                        tone: _BadgeTone.warning,
+                        compact: true,
+                      ),
+                  ],
+                ),
+                if (showEmail) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    email,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: SettingsText.description.copyWith(
+                      fontSize: 11.5,
+                      color: SettingsColors.textSecondary,
+                    ),
+                  ),
+                ],
+                if (account.quotaGroups.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  for (final group in account.quotaGroups)
+                    _PluginQuotaGroupRow(
+                      group: group,
+                      locale: locale,
+                      now: now,
+                    ),
+                ] else if (account.error == null) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    l10n.modelsAccountQuotaUnknown,
+                    style: SettingsText.description.copyWith(fontSize: 11.5),
+                  ),
+                ],
+                if (account.error case final err?
+                    when err.trim().isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  SelectableText(
+                    _sanitizeText(l10n, err.trim()),
+                    maxLines: 2,
+                    style: SettingsText.description.copyWith(
+                      fontSize: 11.5,
+                      color: themeColors['errorForeground'],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (canActivate && !isActive && account.enabled) ...[
+                IdeButton(
+                  label: l10n.pluginsAccountUse,
+                  secondary: true,
+                  onPressed: busy ? null : onActivate,
+                ),
+                const SizedBox(width: 6),
+              ],
+              IdeActionButton(
+                icon: Codicons.refresh,
+                iconWidget: refreshing
+                    ? IdeSpinning(
+                        Icon(
+                          Codicons.sync,
+                          size: 14,
+                          color: IdeActionButton.foreground,
+                        ),
+                      )
+                    : null,
+                tooltip: l10n.modelsAccountRefreshQuota(account.label),
+                iconSize: 14,
+                onPressed: busy ? null : onRefreshQuota,
+              ),
+              if (canToggle) ...[
+                const SizedBox(width: 6),
+                IdeSwitch(
+                  value: account.enabled,
+                  enabled: !busy,
+                  height: 18,
+                  semanticLabel: l10n.modelsAccountEnable(account.label),
+                  onChanged: onToggleEnabled,
+                ),
+              ],
+              const SizedBox(width: 4),
+              SidebarMenu(
+                width: 160,
+                placement: (
+                  side: FloatingSide.bottom,
+                  align: FloatingAlign.end,
+                ),
+                items: () => menuItems,
+                builder: (context, menuState) => IdeActionButton(
+                  icon: Codicons.ellipsis,
+                  tooltip: l10n.modelsMore,
+                  iconSize: 14,
+                  onPressed: busy ? null : menuState.open,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RenameAccountModal extends StatefulWidget {
+  const _RenameAccountModal({required this.initialLabel});
+
+  final String initialLabel;
+
+  @override
+  State<_RenameAccountModal> createState() => _RenameAccountModalState();
+}
+
+class _RenameAccountModalState extends State<_RenameAccountModal> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialLabel,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    return IdeModal(
+      title: l10n.pluginsAccountRenameTitle,
+      maxWidth: 400,
+      actions: [
+        IdeButton(
+          label: l10n.commonCancel,
+          secondary: true,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        IdeButton(
+          label: l10n.commonSave,
+          onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
+        ),
+      ],
+      child: IdeInputBox(
+        controller: _controller,
+        autofocus: true,
+        placeholder: l10n.pluginsAccountRenamePlaceholder,
+        onSubmitted: (value) => Navigator.of(context).pop(value.trim()),
+      ),
     );
   }
 }
@@ -5725,6 +6364,7 @@ String _capabilityLabel(AppLocalizations l10n, KernelCapability capability) =>
       KernelCapability.swarm => l10n.pluginsCapSwarm,
       KernelCapability.subagents => l10n.pluginsCapSubagents,
       KernelCapability.quota => l10n.pluginsCapQuota,
+      KernelCapability.accounts => l10n.pluginsCapAccounts,
       KernelCapability.auxiliary => l10n.pluginsCapAuxiliary,
       KernelCapability.remote => l10n.pluginsCapRemote,
       KernelCapability.auth => l10n.pluginsCapAuth,

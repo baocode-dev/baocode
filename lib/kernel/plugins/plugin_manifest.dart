@@ -5,9 +5,14 @@ import '../../update/version.dart' show AppVersion;
 import '../agent_kernel.dart';
 import '../kernel_types.dart';
 import 'plugin_locales.dart';
-import 'plugin_status.dart' show PluginActionSpec;
+import 'plugin_status.dart' show PluginAccountsManifest, PluginActionSpec;
 
-export 'plugin_status.dart' show PluginActionSpec, PluginActionStyle;
+export 'plugin_status.dart'
+    show
+        PluginAccountBalanceOption,
+        PluginAccountsManifest,
+        PluginActionSpec,
+        PluginActionStyle;
 
 /// A user-facing string that may carry either a single default string or a map
 /// of BCP-47 locale tags to localized strings (with optional `%key%` lookup
@@ -535,6 +540,7 @@ class KernelPluginManifest {
     this.skillsDir,
     this.mcpServers = const {},
     this.actions = const [],
+    this.accounts,
   });
 
   static const supportedApiVersion = 2;
@@ -592,6 +598,10 @@ class KernelPluginManifest {
 
   /// Static actions declared under `baocode.actions`.
   final List<PluginActionSpec> actions;
+
+  /// Optional declarative multi-account / load-balancing configuration under
+  /// `baocode.accounts`.
+  final PluginAccountsManifest? accounts;
 
   LocalizedText get localizedLabel =>
       _localizedLabel ?? LocalizedText.plain(label);
@@ -833,6 +843,14 @@ class KernelPluginManifest {
       }
     }
 
+    final rawAccounts = baocode['accounts'];
+    if (rawAccounts != null && rawAccounts is! Map) {
+      throw const FormatException('baocode.accounts must be an object.');
+    }
+    final accounts = rawAccounts is Map
+        ? PluginAccountsManifest.fromJson(rawAccounts, locales: resolvedLocales)
+        : null;
+
     final hasRuntimeDeps =
         _hasRuntimeDeps(packageJson['dependencies']) ||
         _hasRuntimeDeps(packageJson['optionalDependencies']);
@@ -861,6 +879,7 @@ class KernelPluginManifest {
       skillsDir: skillsDir,
       mcpServers: mcpServers,
       actions: actions.isEmpty ? const [] : List.unmodifiable(actions),
+      accounts: accounts,
     );
   }
 
@@ -946,6 +965,7 @@ class KernelPluginManifest {
       skillsDir: skillsDir,
       mcpServers: mcpServers,
       actions: actions.isEmpty ? const [] : List.unmodifiable(actions),
+      accounts: PluginAccountsManifest.tryFromJson(json['accounts']),
     );
   }
 
@@ -974,6 +994,7 @@ class KernelPluginManifest {
     'skillsDir': ?skillsDir,
     if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
     if (actions.isNotEmpty) 'actions': [for (final a in actions) a.toJson()],
+    if (accounts case final acc?) 'accounts': acc.toJson(),
   };
 
   static List<String> _parseLegacyIds(Object? raw) {

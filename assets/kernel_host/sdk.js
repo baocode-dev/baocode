@@ -1,6 +1,241 @@
 // @bun
 // sdk/src/types.ts
 var PROTOCOL_VERSION = 2;
+// sdk/src/balancer.ts
+var BUILTIN_ACCOUNT_BALANCE_STRATEGIES = Object.freeze({
+  manual: {
+    id: "manual",
+    label: {
+      en: "Manual",
+      zh: "\u624B\u52A8\u6307\u5B9A",
+      vi: "Th\u1EE7 c\xF4ng"
+    },
+    description: {
+      en: "Always use the selected active account without automatic switching.",
+      zh: "\u59CB\u7EC8\u4F7F\u7528\u5F53\u524D\u624B\u52A8\u9009\u4E2D\u7684\u8D26\u53F7\uFF0C\u4E0D\u81EA\u52A8\u5207\u6362\u3002",
+      vi: "Lu\xF4n d\xF9ng t\xE0i kho\u1EA3n \u0111ang ch\u1ECDn m\xE0 kh\xF4ng t\u1EF1 \u0111\u1ED9ng chuy\u1EC3n."
+    }
+  },
+  "fill-first": {
+    id: "fill-first",
+    label: {
+      en: "Fill first",
+      zh: "\u4F18\u5148\u7528\u5B8C\u7B2C\u4E00\u4E2A",
+      vi: "D\xF9ng h\u1EBFt t\xE0i kho\u1EA3n \u0111\u1EA7u"
+    },
+    description: {
+      en: "Use the first available account in order until it hits its limit, then move to the next.",
+      zh: "\u6309\u987A\u5E8F\u4F18\u5148\u4F7F\u7528\u7B2C\u4E00\u4E2A\u53EF\u7528\u8D26\u53F7\uFF0C\u8FBE\u5230\u9650\u989D\u540E\u518D\u5207\u6362\u5230\u4E0B\u4E00\u4E2A\u3002",
+      vi: "D\xF9ng t\xE0i kho\u1EA3n kh\u1EA3 d\u1EE5ng \u0111\u1EA7u ti\xEAn theo th\u1EE9 t\u1EF1 cho t\u1EDBi khi h\u1EBFt h\u1EA1n m\u1EE9c r\u1ED3i chuy\u1EC3n sang t\xE0i kho\u1EA3n ti\u1EBFp theo."
+    }
+  },
+  "round-robin": {
+    id: "round-robin",
+    label: {
+      en: "Round robin",
+      zh: "\u8F6E\u8BE2\u5206\u914D",
+      vi: "Xoay v\xF2ng"
+    },
+    description: {
+      en: "Assign each new conversation to the next enabled account and keep it sticky.",
+      zh: "\u4E3A\u6BCF\u4E2A\u65B0\u5BF9\u8BDD\u8F6E\u6D41\u5206\u914D\u4E0B\u4E00\u4E2A\u53EF\u7528\u8D26\u53F7\uFF0C\u5E76\u5728\u540C\u4E00\u5BF9\u8BDD\u5185\u4FDD\u6301\u7C98\u6027\u3002",
+      vi: "G\xE1n m\u1ED7i cu\u1ED9c tr\xF2 chuy\u1EC7n m\u1EDBi cho t\xE0i kho\u1EA3n kh\u1EA3 d\u1EE5ng ti\u1EBFp theo v\xE0 gi\u1EEF c\u1ED1 \u0111\u1ECBnh trong phi\xEAn."
+    }
+  },
+  "most-remaining": {
+    id: "most-remaining",
+    label: {
+      en: "Most remaining",
+      zh: "\u5269\u4F59\u989D\u5EA6\u6700\u591A",
+      vi: "C\xF2n nhi\u1EC1u h\u1EA1n m\u1EE9c nh\u1EA5t"
+    },
+    description: {
+      en: "Pick the enabled account with the highest remaining quota for each new conversation.",
+      zh: "\u4E3A\u6BCF\u4E2A\u65B0\u5BF9\u8BDD\u4F18\u5148\u9009\u62E9\u5F53\u524D\u5269\u4F59\u989D\u5EA6\u6700\u9AD8\u7684\u53EF\u7528\u8D26\u53F7\u3002",
+      vi: "Ch\u1ECDn t\xE0i kho\u1EA3n kh\u1EA3 d\u1EE5ng c\xF2n nhi\u1EC1u h\u1EA1n m\u1EE9c nh\u1EA5t cho m\u1ED7i cu\u1ED9c tr\xF2 chuy\u1EC7n m\u1EDBi."
+    }
+  }
+});
+function isBuiltinBalanceStrategy(id) {
+  return Object.prototype.hasOwnProperty.call(BUILTIN_ACCOUNT_BALANCE_STRATEGIES, id);
+}
+function buildBalanceOptions(manifest) {
+  const seen = new Set;
+  const out = [];
+  const builtinIds = manifest?.strategies && manifest.strategies.length > 0 ? manifest.strategies : ["manual"];
+  for (const id of builtinIds) {
+    if (!isBuiltinBalanceStrategy(id) || seen.has(id))
+      continue;
+    seen.add(id);
+    out.push(BUILTIN_ACCOUNT_BALANCE_STRATEGIES[id]);
+  }
+  for (const custom of manifest?.customStrategies ?? []) {
+    const id = custom.id.trim();
+    if (!id || seen.has(id))
+      continue;
+    seen.add(id);
+    out.push({
+      ...custom,
+      id,
+      custom: true
+    });
+  }
+  return out;
+}
+function isAccountAvailable(account, nowMs = Date.now()) {
+  if (!account.enabled)
+    return false;
+  if (account.status === "signedOut")
+    return false;
+  if (typeof account.limitedUntil === "number" && Number.isFinite(account.limitedUntil) && account.limitedUntil > nowMs) {
+    return false;
+  }
+  return true;
+}
+function defaultAccountUsedFraction(account, nowMs = Date.now()) {
+  const groups = account.quotaGroups;
+  if (!groups || groups.length === 0)
+    return null;
+  let maxUsed = null;
+  for (const group of groups) {
+    for (const bucket of group.buckets) {
+      if (!Number.isFinite(bucket.remainingFraction))
+        continue;
+      let used = Math.max(0, Math.min(1, 1 - bucket.remainingFraction));
+      if (bucket.resetTime) {
+        const resetMs = Date.parse(bucket.resetTime);
+        if (Number.isFinite(resetMs) && resetMs <= nowMs) {
+          used = 0;
+        }
+      }
+      if (maxUsed === null || used > maxUsed) {
+        maxUsed = used;
+      }
+    }
+  }
+  return maxUsed;
+}
+
+class AccountBalancer {
+  static maxRememberedSessions = 2000;
+  sticky = new Map;
+  customResolvers = new Map;
+  turn = 0;
+  constructor(customResolvers) {
+    if (customResolvers) {
+      for (const [id, fn] of Object.entries(customResolvers)) {
+        this.registerStrategy(id, fn);
+      }
+    }
+  }
+  registerStrategy(id, resolver) {
+    const trimmed = id.trim();
+    if (!trimmed)
+      return;
+    this.customResolvers.set(trimmed, resolver);
+  }
+  pick(opts) {
+    return this.choose(opts, true);
+  }
+  peek(opts) {
+    return this.choose(opts, false);
+  }
+  forgetAccount(accountId) {
+    for (const [sessionId, bound] of this.sticky) {
+      if (bound === accountId) {
+        this.sticky.delete(sessionId);
+      }
+    }
+  }
+  forgetSession(sessionId) {
+    this.sticky.delete(sessionId);
+  }
+  reset() {
+    this.sticky.clear();
+    this.turn = 0;
+  }
+  choose(opts, take) {
+    const nowMs = opts.nowMs ?? Date.now();
+    const excluded = opts.exclude instanceof Set ? opts.exclude : new Set(opts.exclude ?? []);
+    const checkAvailable = opts.isAvailable ?? ((account, _model, now) => isAccountAvailable(account, now));
+    const evalUsed = opts.usedFraction ?? ((account, _model, now) => defaultAccountUsedFraction(account, now));
+    const available = opts.accounts.filter((account) => !excluded.has(account.id) && checkAvailable(account, opts.model, nowMs));
+    const strategy = (opts.strategy || "manual").trim() || "manual";
+    const custom = this.customResolvers.get(strategy);
+    if (custom) {
+      const raw = custom({
+        accounts: opts.accounts,
+        available,
+        activeAccountId: opts.activeAccountId,
+        sessionId: opts.sessionId,
+        model: opts.model,
+        nowMs,
+        usedFraction: (account) => evalUsed(account, opts.model, nowMs)
+      });
+      if (raw === null) {
+        return { accountId: null, strategy };
+      }
+      const res = typeof raw === "string" ? { accountId: raw, strategy } : { ...raw, strategy: raw.strategy ?? strategy };
+      if (take && opts.sessionId && res.accountId) {
+        this.remember(opts.sessionId, res.accountId);
+      }
+      return res;
+    }
+    if (available.length === 0) {
+      return { accountId: null, strategy, reason: "no_available_account" };
+    }
+    if (strategy === "manual") {
+      const active = opts.activeAccountId ? available.find((a) => a.id === opts.activeAccountId) : undefined;
+      if (active) {
+        return { accountId: active.id, strategy };
+      }
+      const explicit = opts.activeAccountId ? opts.accounts.find((a) => a.id === opts.activeAccountId && !excluded.has(a.id) && a.enabled && a.status !== "signedOut") : undefined;
+      if (explicit) {
+        return { accountId: explicit.id, strategy };
+      }
+      return { accountId: available[0].id, strategy };
+    }
+    if (strategy === "fill-first") {
+      return { accountId: available[0].id, strategy };
+    }
+    if (opts.sessionId) {
+      const kept = this.sticky.get(opts.sessionId);
+      if (kept) {
+        const hit = available.find((a) => a.id === kept);
+        if (hit) {
+          return { accountId: hit.id, strategy, reason: "sticky" };
+        }
+      }
+    }
+    let picked;
+    if (strategy === "most-remaining") {
+      picked = available.reduce((best, next) => {
+        const bestUsed = evalUsed(best, opts.model, nowMs) ?? 0;
+        const nextUsed = evalUsed(next, opts.model, nowMs) ?? 0;
+        return nextUsed < bestUsed ? next : best;
+      });
+    } else {
+      const idx = this.turn % available.length;
+      if (take)
+        this.turn++;
+      picked = available[idx];
+    }
+    if (take && opts.sessionId) {
+      this.remember(opts.sessionId, picked.id);
+    }
+    return { accountId: picked.id, strategy };
+  }
+  remember(sessionId, accountId) {
+    this.sticky.delete(sessionId);
+    this.sticky.set(sessionId, accountId);
+    if (this.sticky.size > AccountBalancer.maxRememberedSessions) {
+      const oldest = this.sticky.keys().next().value;
+      if (oldest !== undefined) {
+        this.sticky.delete(oldest);
+      }
+    }
+  }
+}
 // sdk/src/brief.ts
 var DIR_BOUNDARY = /[\s`'",;:)\]}]/;
 function mentionsDirectory(text, dir) {
@@ -921,14 +1156,20 @@ function defineKernel(def) {
   return def;
 }
 export {
+  AccountBalancer,
+  BUILTIN_ACCOUNT_BALANCE_STRATEGIES,
   PROTOCOL_VERSION,
+  buildBalanceOptions,
   buildMcpEnvBindings,
   createSessionEmitter,
+  defaultAccountUsedFraction,
   defineKernel,
   extractBearerToken,
   findExecutable,
   formatForeignBriefBody,
   formatForeignBriefReminder,
+  isAccountAvailable,
+  isBuiltinBalanceStrategy,
   parseCliArgs,
   parseUnifiedDiff,
   resolveLocalized,

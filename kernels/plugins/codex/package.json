@@ -48,6 +48,7 @@
       "mcp",
       "subagents",
       "quota",
+      "accounts",
       "auxiliary",
       "remote",
       "auth",
@@ -59,6 +60,20 @@
       "windows",
       "linux"
     ],
+    "accounts": {
+      "strategies": [
+        "manual",
+        "fill-first",
+        "round-robin",
+        "most-remaining"
+      ],
+      "defaultStrategy": "manual",
+      "canToggle": true,
+      "canActivate": true,
+      "canRename": true,
+      "canReorder": true,
+      "supportsConcurrent": true
+    },
     "supportsRemote": true,
     "cli": {
       "binary": "codex",

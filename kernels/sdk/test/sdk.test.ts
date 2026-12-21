@@ -695,3 +695,137 @@ describe("MCP loopback & header helpers", () => {
     await noCall.close();
   });
 });
+
+import {
+  AccountBalancer,
+  buildBalanceOptions,
+  defaultAccountUsedFraction,
+  isAccountAvailable,
+  type PluginAccountInfo,
+} from "../src/index.ts";
+
+describe("@baocode/kernel-sdk AccountBalancer", () => {
+  const mkAccount = (
+    id: string,
+    opts: Partial<PluginAccountInfo> = {},
+  ): PluginAccountInfo => ({
+    id,
+    label: id,
+    enabled: true,
+    ...opts,
+  });
+
+  test("buildBalanceOptions merges built-in declarative and custom strategies", () => {
+    const opts = buildBalanceOptions({
+      strategies: ["manual", "fill-first", "round-robin", "most-remaining"],
+      customStrategies: [
+        {
+          id: "workspace-first",
+          label: { en: "Workspace first", zh: "工作号优先" },
+          description: { en: "Prefer team seats", zh: "优先用团队席位" },
+        },
+        // Duplicate id ignored
+        { id: "manual", label: "Dup" },
+      ],
+    });
+    expect(opts.map((o) => o.id)).toEqual([
+      "manual",
+      "fill-first",
+      "round-robin",
+      "most-remaining",
+      "workspace-first",
+    ]);
+    expect(opts[4]?.custom).toBe(true);
+    expect(buildBalanceOptions(undefined).map((o) => o.id)).toEqual(["manual"]);
+  });
+
+  test("supports manual, fill-first, round-robin (sticky), most-remaining, and custom resolvers", () => {
+    const now = 1_700_000_000_000;
+    const accounts: PluginAccountInfo[] = [
+      mkAccount("a1", {
+        active: true,
+        quotaGroups: [
+          {
+            name: "Gemini",
+            buckets: [{ id: "5h", window: "5h", name: "5h", remainingFraction: 0.3 }],
+          },
+        ],
+      }),
+      mkAccount("a2", {
+        quotaGroups: [
+          {
+            name: "Gemini",
+            buckets: [{ id: "5h", window: "5h", name: "5h", remainingFraction: 0.9 }],
+          },
+        ],
+      }),
+      mkAccount("a3", { enabled: false }),
+      mkAccount("a4", { limitedUntil: now + 60_000 }),
+    ];
+
+    expect(isAccountAvailable(accounts[0]!, now)).toBe(true);
+    expect(isAccountAvailable(accounts[2]!, now)).toBe(false);
+    expect(isAccountAvailable(accounts[3]!, now)).toBe(false);
+    expect(defaultAccountUsedFraction(accounts[0]!, now)).toBeCloseTo(0.7, 5);
+    expect(defaultAccountUsedFraction(accounts[1]!, now)).toBeCloseTo(0.1, 5);
+
+    const balancer = new AccountBalancer();
+
+    // manual honors activeAccountId
+    expect(
+      balancer.pick({ accounts, strategy: "manual", activeAccountId: "a1", nowMs: now }).accountId,
+    ).toBe("a1");
+
+    // fill-first picks first enabled available account
+    expect(
+      balancer.pick({ accounts, strategy: "fill-first", activeAccountId: "a2", nowMs: now }).accountId,
+    ).toBe("a1");
+    expect(
+      balancer.pick({
+        accounts,
+        strategy: "fill-first",
+        exclude: ["a1"],
+        nowMs: now,
+      }).accountId,
+    ).toBe("a2");
+
+    // most-remaining picks highest remaining (lowest used) and keeps session sticky
+    expect(
+      balancer.pick({ accounts, strategy: "most-remaining", sessionId: "s1", nowMs: now }).accountId,
+    ).toBe("a2");
+    expect(
+      balancer.pick({ accounts, strategy: "most-remaining", sessionId: "s1", nowMs: now }),
+    ).toEqual({ accountId: "a2", strategy: "most-remaining", reason: "sticky" });
+
+    // round-robin rotates across distinct sessions and stays sticky per session
+    balancer.reset();
+    expect(
+      balancer.pick({ accounts, strategy: "round-robin", sessionId: "r1", nowMs: now }).accountId,
+    ).toBe("a1");
+    expect(
+      balancer.pick({ accounts, strategy: "round-robin", sessionId: "r2", nowMs: now }).accountId,
+    ).toBe("a2");
+    expect(
+      balancer.pick({ accounts, strategy: "round-robin", sessionId: "r1", nowMs: now }).accountId,
+    ).toBe("a1");
+
+    // forgetAccount breaks stickiness
+    balancer.forgetAccount("a1");
+    expect(
+      balancer.peek({ accounts, strategy: "round-robin", sessionId: "r1", nowMs: now }).accountId,
+    ).toBe("a1");
+
+    // custom resolver takes precedence for registered strategy id
+    balancer.registerStrategy("always-last", ({ available }) => ({
+      accountId: available[available.length - 1]?.id ?? null,
+      reason: "custom-last",
+    }));
+    expect(
+      balancer.pick({ accounts, strategy: "always-last", nowMs: now }),
+    ).toEqual({
+      accountId: "a2",
+      strategy: "always-last",
+      reason: "custom-last",
+    });
+  });
+});

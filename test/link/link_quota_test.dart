@@ -367,21 +367,124 @@ void main() {
       expect(quota.of(_Session(pluginModelRef('codex', 'o3'))), isNull);
     },
   );
+
+  test(
+    'Multi-account plugin exports all accounts to phone and refreshes accounts',
+    () async {
+      final now = DateTime.now();
+      final reset5h = now.add(const Duration(hours: 2));
+      final manager = _FakePluginLinkManager(
+        records: [
+          InstalledPluginRecord(
+            id: 'antigravity',
+            name: '@baocode/kernel-antigravity',
+            version: '0.2.0',
+            source: 'bundled:antigravity',
+            enabled: true,
+            installedAt: now,
+            manifest: const KernelPluginManifest(
+              id: 'antigravity',
+              name: '@baocode/kernel-antigravity',
+              version: '0.2.0',
+              label: 'Antigravity',
+              description: 'Antigravity CLI',
+              entry: 'index.js',
+              capabilities: {KernelCapability.accounts},
+            ),
+          ),
+        ],
+        nextQuota: const PluginQuotaSnapshot(),
+        nextAccounts: PluginAccountsSnapshot(
+          activeAccountId: 'a1',
+          balanceStrategy: 'round-robin',
+          accounts: [
+            PluginAccountInfo(
+              id: 'a1',
+              label: 'Antigravity大王',
+              plan: 'Ultra',
+              enabled: true,
+              active: true,
+              quotaGroups: [
+                PluginQuotaGroup(
+                  name: const LocalizedText.plain('Gemini'),
+                  buckets: [
+                    PluginQuotaBucket(
+                      id: 'g5',
+                      window: '5h',
+                      name: const LocalizedText.plain('5h'),
+                      remainingFraction: 0.86,
+                      resetTime: reset5h.toUtc().toIso8601String(),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            PluginAccountInfo(
+              id: 'a2',
+              label: 'Antigravity小王',
+              plan: 'Pro',
+              enabled: true,
+              active: false,
+              quotaGroups: [
+                PluginQuotaGroup(
+                  name: const LocalizedText.plain('Gemini'),
+                  buckets: [
+                    PluginQuotaBucket(
+                      id: 'g5',
+                      window: '5h',
+                      name: const LocalizedText.plain('5h'),
+                      remainingFraction: 1.0,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+      final quota = LinkQuota(
+        providers: ModelProviders.memory(providers: const []),
+        codex: _Accounts(),
+        plugins: () => manager,
+      );
+      final session = _Session(pluginModelRef('antigravity', 'gemini-4-neon'));
+
+      await quota.refresh(session, force: true);
+      expect(manager.accountRefreshCalls, [
+        (id: 'antigravity', refresh: true, host: null),
+      ]);
+      expect(manager.quotaCalls, isEmpty);
+
+      final payload = quota.of(session)!;
+      expect(payload['provider'], 'Antigravity');
+      final accounts = payload['accounts']! as List;
+      expect(accounts, hasLength(2));
+      expect((accounts[0] as Map)['name'], 'Antigravity大王');
+      expect((accounts[0] as Map)['current'], isTrue);
+      expect((accounts[1] as Map)['name'], 'Antigravity小王');
+      expect(jsonDecode(jsonEncode(payload)), payload);
+    },
+  );
 }
 
 class _FakePluginLinkManager extends KernelPluginManager {
   _FakePluginLinkManager({
     required this.records,
     required this.nextQuota,
+    this.nextAccounts,
     this.cachedModels = const {},
   });
 
   final List<InstalledPluginRecord> records;
   final Map<String, List<KernelOption>> cachedModels;
   final PluginQuotaSnapshot nextQuota;
+  final PluginAccountsSnapshot? nextAccounts;
   final Map<String, PluginQuotaSnapshot> _quotas = {};
+  final Map<String, PluginAccountsSnapshot> _accounts = {};
   final _quotaNotifier = ChangeNotifier();
   final List<({String id, bool force, String? host})> quotaCalls = [];
+  final List<({String id, bool refresh, String? host})> accountRefreshCalls =
+      [];
 
   String _key(String id, String? host) => '$id\u0000${host ?? ''}';
 
@@ -393,8 +496,27 @@ class _FakePluginLinkManager extends KernelPluginManager {
       _quotas[_key(id, host)];
 
   @override
+  PluginAccountsSnapshot? accountsOf(String id, {String? host}) =>
+      _accounts[_key(id, host)];
+
+  @override
   List<KernelOption> cachedModelsOf(String pluginId, {String? host}) =>
       cachedModels[pluginId] ?? const [];
+
+  @override
+  Future<PluginAccountsSnapshot?> refreshPluginAccounts(
+    String id, {
+    bool refresh = false,
+    String? host,
+  }) async {
+    accountRefreshCalls.add((id: id, refresh: refresh, host: host));
+    if (nextAccounts != null) {
+      _accounts[_key(id, host)] = nextAccounts!;
+      // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+      _quotaNotifier.notifyListeners();
+    }
+    return nextAccounts;
+  }
 
   @override
   Future<PluginQuotaSnapshot?> refreshPluginQuota(

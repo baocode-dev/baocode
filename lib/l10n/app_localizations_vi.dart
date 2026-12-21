@@ -15763,6 +15763,32 @@ class AppLocalizationsVi extends AppLocalizations {
   String get pluginsCapQuota => 'Hạn mức';
 
   @override
+  String get pluginsCapAccounts => 'Đa tài khoản';
+
+  @override
+  String get pluginsAccountUse => 'Dùng';
+
+  @override
+  String get pluginsAccountActive => 'Đang dùng';
+
+  @override
+  String get pluginsAccountRenameTitle => 'Đổi tên tài khoản';
+
+  @override
+  String get pluginsAccountRenamePlaceholder => 'Tên hiển thị tài khoản';
+
+  @override
+  String get pluginsAccountMoveUp => 'Di chuyển lên';
+
+  @override
+  String get pluginsAccountMoveDown => 'Di chuyển xuống';
+
+  @override
+  String pluginsAccountRemoveConfirm(String label) {
+    return 'Xóa tài khoản \"$label\"? Thông tin đăng nhập đã lưu trong BaoCode sẽ bị xóa.';
+  }
+
+  @override
   String get pluginsCapAuxiliary => 'Lời nhắc phụ';
 
   @override

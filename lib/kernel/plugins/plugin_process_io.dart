@@ -90,6 +90,7 @@ class PluginProcess {
     this._onReadStoreChain,
     this._onActionProgress,
     this._onQuotaUpdated,
+    this._onAccountsUpdated,
     this._onStatusUpdated,
     this._onModelsUpdated,
     this.idleTtl = const Duration(seconds: 60),
@@ -185,6 +186,7 @@ class PluginProcess {
   _onReadStoreChain;
   final void Function(PluginActionProgress progress)? _onActionProgress;
   final void Function(PluginQuotaSnapshot? quota)? _onQuotaUpdated;
+  final void Function(PluginAccountsSnapshot? accounts)? _onAccountsUpdated;
   final void Function(PluginStatusPanel status)? _onStatusUpdated;
   final void Function(PluginModelListResult result)? _onModelsUpdated;
   final ChildProcessRegistry? _registry;
@@ -763,6 +765,18 @@ class PluginProcess {
       }
     };
 
+    peer.notificationHandlers['plugin/accountsUpdated'] = (params) {
+      final raw = params is Map && params.containsKey('accounts')
+          ? params['accounts']
+          : params;
+      final snapshot = raw == null
+          ? null
+          : PluginAccountsSnapshot.tryFromJson(raw);
+      if (raw == null || snapshot != null) {
+        _onAccountsUpdated?.call(snapshot);
+      }
+    };
+
     peer.notificationHandlers['plugin/statusUpdated'] = (params) {
       final raw =
           params is Map &&
@@ -870,6 +884,63 @@ class PluginProcess {
   }) async {
     final result = await request('plugin/quota', {'refresh': refresh}, timeout);
     return PluginQuotaSnapshot.tryFromJson(result);
+  }
+
+  Future<PluginAccountsSnapshot?> getAccounts({
+    bool refresh = false,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    final result = await request('plugin/accounts', {
+      'refresh': refresh,
+    }, timeout);
+    return PluginAccountsSnapshot.tryFromJson(result);
+  }
+
+  Future<PluginAccountActionResult> runAccountAction({
+    required String action,
+    String? accountId,
+    bool? enabled,
+    String? label,
+    List<String>? order,
+    String? strategy,
+    Map<String, Object?> params = const {},
+    Future<void>? cancel,
+    Duration? timeout,
+  }) async {
+    final result = await request(
+      'plugin/accountAction',
+      {
+        'action': action,
+        'accountId': ?accountId,
+        'enabled': ?enabled,
+        'label': ?label,
+        'order': ?order,
+        'strategy': ?strategy,
+        if (params.isNotEmpty) 'params': params,
+      },
+      timeout,
+      cancel,
+    );
+    if (result is Map) return PluginAccountActionResult.fromJson(result);
+    return const PluginAccountActionResult(ok: true);
+  }
+
+  Future<PluginAccountSelectResult?> selectAccount({
+    String? sessionId,
+    String? model,
+    String? strategy,
+    List<String>? exclude,
+    bool peek = false,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    final result = await request('plugin/selectAccount', {
+      'sessionId': ?sessionId,
+      'model': ?model,
+      'strategy': ?strategy,
+      if (exclude != null && exclude.isNotEmpty) 'exclude': exclude,
+      if (peek) 'peek': true,
+    }, timeout);
+    return PluginAccountSelectResult.tryFromJson(result);
   }
 
   Future<({String text, Map<String, Object?>? usage})?> auxiliaryPrompt({

@@ -10,6 +10,10 @@ import {
   type KernelSessionContext,
   type LocalizedText,
   type ModelListResult,
+  type PluginAccountActionResult,
+  type PluginAccountSelectParams,
+  type PluginAccountSelectResult,
+  type PluginAccountsSnapshot,
   type PluginActionResult,
   type PluginQuotaSnapshot,
   type PluginStatusPanel,
@@ -49,6 +53,7 @@ export const ANTIGRAVITY_CAPABILITIES: readonly KernelCapability[] = [
   "swarm",
   "subagents",
   "quota",
+  "accounts",
   "auxiliary",
   "remote",
   "auth",
@@ -115,6 +120,17 @@ export type AntigravityRuntimeLike = Pick<
   | "stopAll"
   | "exportLocalCredentials"
   | "getStatus"
+  | "getAccounts"
+  | "addAccount"
+  | "activateAccount"
+  | "removeAccount"
+  | "setAccountEnabled"
+  | "renameAccount"
+  | "reorderAccounts"
+  | "setBalanceStrategy"
+  | "refreshAccountQuota"
+  | "selectAccount"
+  | "prepareSessionAccount"
 >;
 
 export interface CreateAntigravityKernelOptions {
@@ -434,6 +450,199 @@ export function createAntigravityKernel(
       return buildAgyQuotaSnapshot(quota, rt.signedInAccount);
     },
 
+    accounts: {
+      async list(
+        ctx: KernelHostContext,
+        opts?: { refresh?: boolean },
+      ): Promise<PluginAccountsSnapshot> {
+        const rt = ensureRuntime(ctx);
+        return rt.getAccounts(opts);
+      },
+
+      async add(
+        ctx: KernelHostContext,
+        params: Record<string, unknown>,
+        signal: AbortSignal,
+      ): Promise<PluginAccountActionResult> {
+        const rt = ensureRuntime(ctx);
+        try {
+          const label =
+            typeof params.label === "string" && params.label.trim().length > 0
+              ? params.label.trim()
+              : undefined;
+          const res = await rt.addAccount(signal, { label });
+          const display = res.account?.email
+            ? maskEmail(res.account.email)
+            : res.account?.label ?? null;
+          return {
+            ok: true,
+            message: display
+              ? t(
+                  `Added account ${display}.`,
+                  `已添加账号：${display}。`,
+                  `Đã thêm tài khoản ${display}.`,
+                )
+              : t(
+                  "Added Antigravity account.",
+                  "已添加 Antigravity 账号。",
+                  "Đã thêm tài khoản Antigravity.",
+                ),
+            refreshStatus: true,
+            refreshModels: true,
+            refreshQuota: true,
+            accounts: res.accounts,
+          };
+        } catch (err) {
+          if (signal.aborted || isAbortError(err)) {
+            return {
+              ok: false,
+              message: t("Cancelled.", "已取消。", "Đã hủy."),
+            };
+          }
+          return {
+            ok: false,
+            message: localizedErrorMessage(err),
+          };
+        }
+      },
+
+      async activate(
+        ctx: KernelHostContext,
+        accountId: string,
+      ): Promise<PluginAccountActionResult> {
+        const rt = ensureRuntime(ctx);
+        try {
+          const accounts = await rt.activateAccount(accountId);
+          const active = accounts.accounts.find((a) => a.id === accountId);
+          const label = active?.label ?? accountId;
+          return {
+            ok: true,
+            message: t(
+              `Switched account to ${label}.`,
+              `已切换账号至 ${label}。`,
+              `Đã chuyển sang tài khoản ${label}.`,
+            ),
+            refreshStatus: true,
+            refreshModels: true,
+            refreshQuota: true,
+            accounts,
+          };
+        } catch (err) {
+          return { ok: false, message: localizedErrorMessage(err) };
+        }
+      },
+
+      async remove(
+        ctx: KernelHostContext,
+        accountId: string,
+      ): Promise<PluginAccountActionResult> {
+        const rt = ensureRuntime(ctx);
+        try {
+          const res = await rt.removeAccount(accountId);
+          return {
+            ok: true,
+            message: t(
+              `Removed account ${res.removedLabel}.`,
+              `已移除账号 ${res.removedLabel}。`,
+              `Đã xóa tài khoản ${res.removedLabel}.`,
+            ),
+            refreshStatus: true,
+            refreshModels: true,
+            refreshQuota: true,
+            accounts: res.accounts,
+          };
+        } catch (err) {
+          return { ok: false, message: localizedErrorMessage(err) };
+        }
+      },
+
+      async setEnabled(
+        ctx: KernelHostContext,
+        accountId: string,
+        enabled: boolean,
+      ): Promise<PluginAccountActionResult> {
+        const rt = ensureRuntime(ctx);
+        try {
+          const accounts = await rt.setAccountEnabled(accountId, enabled);
+          return { ok: true, accounts };
+        } catch (err) {
+          return { ok: false, message: localizedErrorMessage(err) };
+        }
+      },
+
+      async rename(
+        ctx: KernelHostContext,
+        accountId: string,
+        label: string,
+      ): Promise<PluginAccountActionResult> {
+        const rt = ensureRuntime(ctx);
+        try {
+          const accounts = await rt.renameAccount(accountId, label);
+          return { ok: true, accounts };
+        } catch (err) {
+          return { ok: false, message: localizedErrorMessage(err) };
+        }
+      },
+
+      async reorder(
+        ctx: KernelHostContext,
+        order: string[],
+      ): Promise<PluginAccountActionResult> {
+        const rt = ensureRuntime(ctx);
+        try {
+          const accounts = await rt.reorderAccounts(order);
+          return { ok: true, accounts };
+        } catch (err) {
+          return { ok: false, message: localizedErrorMessage(err) };
+        }
+      },
+
+      async refreshQuota(
+        ctx: KernelHostContext,
+        accountId?: string,
+        signal?: AbortSignal,
+      ): Promise<PluginAccountActionResult> {
+        const rt = ensureRuntime(ctx);
+        try {
+          const accounts = await rt.refreshAccountQuota(accountId, signal);
+          return {
+            ok: true,
+            message: t(
+              "Usage refreshed.",
+              "用量已刷新。",
+              "Đã làm mới hạn mức.",
+            ),
+            refreshStatus: true,
+            refreshQuota: true,
+            accounts,
+          };
+        } catch (err) {
+          return { ok: false, message: localizedErrorMessage(err) };
+        }
+      },
+
+      async setBalance(
+        ctx: KernelHostContext,
+        strategy: string,
+      ): Promise<PluginAccountActionResult> {
+        const rt = ensureRuntime(ctx);
+        try {
+          const accounts = await rt.setBalanceStrategy(strategy);
+          return { ok: true, accounts };
+        } catch (err) {
+          return { ok: false, message: localizedErrorMessage(err) };
+        }
+      },
+
+      async selectAccount(
+        ctx: KernelHostContext,
+        params: PluginAccountSelectParams,
+      ): Promise<PluginAccountSelectResult> {
+        const rt = ensureRuntime(ctx);
+        return rt.selectAccount(params);
+      },
+    },
+
     async auxiliaryPrompt(
       ctx: KernelHostContext,
       params: AuxiliaryPromptParams,
@@ -511,6 +720,18 @@ export function createAntigravityKernel(
         throw new Error(
           "Antigravity is not installed. Install it in Plugins → Antigravity.",
         );
+      }
+      if (ctx.accountId && typeof rt.prepareSessionAccount === "function") {
+        const switched = await rt.prepareSessionAccount(ctx.accountId);
+        if (switched.switched && switched.toAccount) {
+          ctx.emit.accountSwitched({
+            account: maskEmail(switched.toAccount),
+            fromAccount: switched.fromAccount
+              ? maskEmail(switched.fromAccount)
+              : null,
+            name: "Antigravity",
+          });
+        }
       }
       return new AgyTransport(ctx, {
         runtime: rt,

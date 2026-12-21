@@ -40,6 +40,10 @@ export interface LocalAgyCredential {
 export const SIGNED_OUT_MARKER_NAME = ".signed-out";
 
 export const PRIMARY_TOKEN_RELATIVE = "antigravity-cli/antigravity-oauth-token";
+export const UNIFIED_TOKEN_RELATIVE =
+  "antigravity-cli/antigravity-oauth-token-unified";
+export const UNIFIED_SESSION_RELATIVE =
+  "antigravity-cli/antigravity-oauth-token-unified-session";
 export const COMPANION_TOKEN_RELATIVE = "jetski-standalone-oauth-token";
 
 const KEYCHAIN_MDAT_PATTERN =
@@ -383,20 +387,27 @@ export async function probeLocalAgyCredential(
 
 /**
  * Whether `antigravity` uses file-based OAuth token storage under `environment`
- * rather than the OS keyring (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, or POSIX SSH
- * session).
+ * rather than the OS keyring (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE` on all
+ * platforms, or POSIX SSH session).
  */
 export function usesFileTokenStorage(
   environment: Record<string, string | undefined>,
   isWindows: boolean = isWindowsPlatform(),
 ): boolean {
+  for (const [key, value] of Object.entries(environment)) {
+    const upper = key.toUpperCase();
+    const trimmed = (value ?? "").trim().toLowerCase();
+    if (
+      upper === "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" &&
+      trimmed.length > 0 &&
+      trimmed !== "0" &&
+      trimmed !== "false"
+    ) {
+      return true;
+    }
+  }
   if (isWindows) return false;
-  for (const key of [
-    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
-    "SSH_CONNECTION",
-    "SSH_CLIENT",
-    "SSH_TTY",
-  ]) {
+  for (const key of ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]) {
     if ((environment[key] ?? "").trim().length > 0) return true;
   }
   return false;
@@ -694,22 +705,38 @@ export function clearSignedOut(root: string): void {
 
 /**
  * Merges base and extra environments, forces `AGY_CLI_DISABLE_AUTO_UPDATE=true`,
- * and sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` on headless Linux so D-Bus
- * keyring probes do not hang.
+ * sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` when `forceFileTokenStorage` is
+ * requested (or on headless Linux so D-Bus keyring probes do not hang).
  */
 export function buildProcessEnvironment(
   base: Record<string, string | undefined>,
   extra: Record<string, string | undefined> = {},
-  opts?: { isLinux?: boolean },
+  opts?: { isLinux?: boolean; forceFileTokenStorage?: boolean },
 ): Record<string, string> {
   const merged: Record<string, string> = {};
+  const stripForceKeys = opts?.forceFileTokenStorage === true;
   for (const [k, v] of Object.entries(base)) {
-    if (v !== undefined) merged[k] = v;
+    if (v === undefined) continue;
+    if (stripForceKeys) {
+      const upper = k.toUpperCase();
+      if (
+        upper === "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" ||
+        upper === "AGY_ACP_FORCE_FILE_STORAGE"
+      ) {
+        continue;
+      }
+    }
+    merged[k] = v;
   }
   for (const [k, v] of Object.entries(extra)) {
     if (v !== undefined) merged[k] = v;
   }
   merged.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
+  if (opts?.forceFileTokenStorage) {
+    merged.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "1";
+    merged.AGY_ACP_FORCE_FILE_STORAGE = "1";
+    return merged;
+  }
   const linux = opts?.isLinux ?? isLinuxPlatform();
   if (
     linux &&

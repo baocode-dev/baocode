@@ -22,6 +22,7 @@ import 'usage_charts.dart';
 import 'usage_context.dart';
 import 'usage_filters.dart';
 import 'usage_prices_card.dart';
+import 'usage_plugin_accounts_section.dart';
 import 'usage_quota_section.dart';
 import 'usage_sections.dart';
 import 'usage_style.dart';
@@ -477,6 +478,7 @@ class _UsageSettingsPageState extends State<UsageSettingsPage> {
       UsageOverview(summary: summary),
       UsageTimeSection(summary: summary, height: 160, onPickBucket: _pin),
       if (_quota case final quota?) UsageQuotaSection(quota: quota),
+      const UsagePluginAccountsSection(),
       UsageColumns(
         children: [
           UsageRankCard(
