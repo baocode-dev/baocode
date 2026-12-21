@@ -276,7 +276,7 @@ void main() {
       if (temp.existsSync()) temp.deleteSync(recursive: true);
     });
 
-    test('loads assets/kernel_host via BAOCODE_KERNEL_HOST_DIR, installs bundled:codex offline, and validates all 19 icons + SVGs', () async {
+    test('loads assets/kernel_host via BAOCODE_KERNEL_HOST_DIR, installs bundled:codex offline, and validates official icons + SVGs', () async {
       // Verify required bundled host artifacts exist on disk.
       for (final name in const [
         'runner.js',
@@ -310,8 +310,9 @@ void main() {
       expect(paths.bundledArchivePath, p.join(hostDir, 'bundled.tar.gz'));
       expect(paths.catalogPath, p.join(hostDir, 'catalog.json'));
 
-      // Catalog contains all 19 official plugins.
-      expect(manager.catalog, hasLength(19));
+      // Catalog contains the official plugins (codex & antigravity).
+      expect(manager.catalog, hasLength(2));
+      expect(manager.catalog.map((e) => e.id), ['codex', 'antigravity']);
       final iconDir = manager.catalogIconDir;
       expect(iconDir, isNotNull);
       expect(Directory(iconDir!).existsSync(), isTrue);
@@ -326,7 +327,7 @@ void main() {
       expect(codexDir, isNotNull);
       expect(File(p.join(codexDir!, 'package.json')).existsSync(), isTrue);
 
-      // catalogIconOf returns valid icon widgets for all 19 plugins on
+      // catalogIconOf returns valid icon widgets for all official plugins on
       // both dark (light foreground) and light (dark foreground) themes.
       var darkVariantCount = 0;
       var svgIconCount = 0;
@@ -374,7 +375,7 @@ void main() {
           );
         }
       }
-      expect(darkVariantCount, greaterThan(0));
+      expect(svgIconCount, greaterThan(0));
 
       // Compile every extracted catalog SVG (<id>.svg and <id>-dark.svg).
       final extractedCatalogSvgs =
@@ -1859,66 +1860,6 @@ export default defineKernel({
         skip: _isExecutable('/usr/local/bin/codex')
             ? null
             : '/usr/local/bin/codex absent',
-      );
-
-      test(
-        'auggie: checkHealth ready',
-        () async {
-          await manager.install(const BundledPluginSource('auggie'));
-          final health = await manager.checkHealth('auggie');
-          expect(
-            health.isReady,
-            isTrue,
-            reason:
-                'auggie health failed: status=${health.status} '
-                'message=${health.message} detail=${health.detail}',
-          );
-          // ignore: avoid_print
-          print('[auggie smoke] version=${health.version}');
-        },
-        skip: _isExecutable('/usr/local/bin/auggie')
-            ? null
-            : '/usr/local/bin/auggie absent',
-      );
-
-      test(
-        'amp: checkHealth ready',
-        () async {
-          await manager.install(const BundledPluginSource('amp'));
-          final health = await manager.checkHealth('amp');
-          expect(
-            health.isReady,
-            isTrue,
-            reason:
-                'amp health failed: status=${health.status} '
-                'message=${health.message} detail=${health.detail}',
-          );
-          // ignore: avoid_print
-          print('[amp smoke] version=${health.version}');
-        },
-        skip: _isExecutable('/usr/local/bin/amp')
-            ? null
-            : '/usr/local/bin/amp absent',
-      );
-
-      test(
-        'droid: checkHealth ready',
-        () async {
-          await manager.install(const BundledPluginSource('droid'));
-          final health = await manager.checkHealth('droid');
-          expect(
-            health.isReady,
-            isTrue,
-            reason:
-                'droid health failed: status=${health.status} '
-                'message=${health.message} detail=${health.detail}',
-          );
-          // ignore: avoid_print
-          print('[droid smoke] version=${health.version}');
-        },
-        skip: _isExecutable('/Users/leokun/.local/bin/droid')
-            ? null
-            : '/Users/leokun/.local/bin/droid absent',
       );
     });
   });

@@ -1102,7 +1102,7 @@ void main() {
     });
 
     test(
-      'validates real kernels/catalog.json and icons for all 18 plugins',
+      'validates real kernels/catalog.json and icons for all official plugins',
       () async {
         final saved = List.of(KernelRegistry.all);
         addTearDown(() => KernelRegistry.use(saved));
@@ -1134,10 +1134,8 @@ void main() {
         });
 
         await manager.initialize();
-        expect(manager.catalog, hasLength(19));
-        expect(manager.catalog.first.id, 'codex');
-        expect(manager.catalog[2].id, 'antigravity');
-        expect(manager.catalog[9].id, 'acp-generic');
+        expect(manager.catalog, hasLength(2));
+        expect(manager.catalog.map((e) => e.id), ['codex', 'antigravity']);
         for (final entry in manager.catalog) {
           expect(entry.bundled, isTrue, reason: entry.id);
           expect(entry.source, 'bundled:${entry.id}', reason: entry.id);

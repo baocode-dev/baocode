@@ -259,7 +259,10 @@ class _FakePluginChannel implements PluginTransportChannel {
   }
 
   void emitEvent(String instanceId, Map<String, Object?> event) {
-    sendNotification('session/event', {'instanceId': instanceId, 'event': event});
+    sendNotification('session/event', {
+      'instanceId': instanceId,
+      'event': event,
+    });
   }
 
   @override
@@ -317,10 +320,7 @@ class _SessionDriver {
     this._pluginId,
     this._createStartIndex,
   ) {
-    _translator = ClaudeTranslator(
-      emit: events.add,
-      nextSeq: () => ++_seq,
-    );
+    _translator = ClaudeTranslator(emit: events.add, nextSeq: () => ++_seq);
     _sub = transport.messages.listen(_onMessage);
   }
 
@@ -344,13 +344,15 @@ class _SessionDriver {
   final Map<String, Map<String, Object?>> _controlResponses = {};
   final List<({String eventName, String toolName, String filePath})> editHooks =
       [];
-  final List<({
-    String requestId,
-    String toolName,
-    Map<String, Object?> input,
-    List<Object?> permissionSuggestions,
-    Map<String, Object?> rawRequest,
-  })>
+  final List<
+    ({
+      String requestId,
+      String toolName,
+      Map<String, Object?> input,
+      List<Object?> permissionSuggestions,
+      Map<String, Object?> rawRequest,
+    })
+  >
   permissionRequests = [];
   final List<String> sdkServerCalls = [];
   String? sessionId;
@@ -492,10 +494,14 @@ class _SessionDriver {
       if (withEditHooks)
         'hooks': {
           'PreToolUse': [
-            {'hookCallbackIds': ['cb-pre']},
+            {
+              'hookCallbackIds': ['cb-pre'],
+            },
           ],
           'PostToolUse': [
-            {'hookCallbackIds': ['cb-post']},
+            {
+              'hookCallbackIds': ['cb-post'],
+            },
           ],
         },
     });
@@ -515,7 +521,8 @@ class _SessionDriver {
       'message': {'role': 'user', 'content': text},
     });
     await until(
-      () => (_channels[_pluginId]?.creates.length ?? 0) > _createStartIndex &&
+      () =>
+          (_channels[_pluginId]?.creates.length ?? 0) > _createStartIndex &&
           (_channels[_pluginId]?.sends.length ?? 0) > beforeSends,
       timeout: const Duration(seconds: 15),
     );
@@ -573,11 +580,11 @@ class _SessionDriver {
     Map<String, Object?> params = const {},
   ]) async {
     final entry = mcpServersByName[serverName]!;
-    await _postMcp(
-      entry,
-      {'jsonrpc': '2.0', 'method': method, 'params': params},
-      expectBody: false,
-    );
+    await _postMcp(entry, {
+      'jsonrpc': '2.0',
+      'method': method,
+      'params': params,
+    }, expectBody: false);
   }
 
   Future<Map<String, Object?>> callTool(
@@ -586,13 +593,15 @@ class _SessionDriver {
     String serverName = RemoteMcpServer.serverName,
     Object? id,
   }) async {
-    final resp = await callMcp(
-      serverName,
-      'tools/call',
-      {'name': name, 'arguments': arguments},
-      id,
+    final resp = await callMcp(serverName, 'tools/call', {
+      'name': name,
+      'arguments': arguments,
+    }, id);
+    expect(
+      resp['error'],
+      isNull,
+      reason: 'Unexpected RPC error for $name: $resp',
     );
-    expect(resp['error'], isNull, reason: 'Unexpected RPC error for $name: $resp');
     return (resp['result']! as Map).cast<String, Object?>();
   }
 
@@ -700,8 +709,10 @@ void main() {
       'ops';
   final portStr = readOptional('BAOCODE_REMOTE_PLUGIN_E2E_PORT', 'port');
   final sshPort = bastionPort != null ? null : int.parse(portStr!);
-  final container =
-      readOptional('BAOCODE_REMOTE_PLUGIN_E2E_CONTAINER', 'container')!;
+  final container = readOptional(
+    'BAOCODE_REMOTE_PLUGIN_E2E_CONTAINER',
+    'container',
+  )!;
   final repoRoot = Directory.current.path;
 
   final previousHosts = SshHosts.instance;
@@ -758,10 +769,7 @@ void main() {
   Future<void> writeRemoteFile(String remotePath, List<int> bytes) async {
     final quoted = "'${remotePath.replaceAll("'", "'\\''")}'";
     final parent = "'${p.posix.dirname(remotePath).replaceAll("'", "'\\''")}'";
-    await dockerExec(
-      'mkdir -p $parent && cat > $quoted',
-      stdinBytes: bytes,
-    );
+    await dockerExec('mkdir -p $parent && cat > $quoted', stdinBytes: bytes);
   }
 
   Future<void> writeRemoteText(String remotePath, String text) =>
@@ -981,10 +989,7 @@ void main() {
     await installFakePlugin(_pluginAId, 'E2E Plugin A');
     await installFakePlugin(_pluginBId, 'E2E Plugin B');
 
-    pluginHost = RemotePluginHost(
-      hosts: hosts,
-      runtimeAssets: runtimeAssets,
-    );
+    pluginHost = RemotePluginHost(hosts: hosts, runtimeAssets: runtimeAssets);
     manager.remoteBridge = pluginHost;
     RemotePluginHost.instance = pluginHost;
     KernelPluginManager.current = manager;
@@ -1046,7 +1051,8 @@ void main() {
       expect(known, contains('[127.0.0.1]:$sshPort'));
     }
 
-    final deployed = '$_remoteHome/.baocode-server/$expectedVersion/baocode-server';
+    final deployed =
+        '$_remoteHome/.baocode-server/$expectedVersion/baocode-server';
     final stat = await dockerExec('test -x "$deployed" && echo OK');
     expect('${stat.stdout}'.trim(), 'OK');
   }, timeout: _e2eTimeout);
@@ -1064,10 +1070,18 @@ void main() {
       '$_remoteProj/longline.txt',
       'START_${'Z' * 2500}_END',
     );
-    await writeRemoteFile(
-      '$_remoteProj/data.bin',
-      <int>[0x7f, 0x45, 0x4c, 0x46, 0x00, 0x01, 0x02, 0x00, 0xde, 0xad],
-    );
+    await writeRemoteFile('$_remoteProj/data.bin', <int>[
+      0x7f,
+      0x45,
+      0x4c,
+      0x46,
+      0x00,
+      0x01,
+      0x02,
+      0x00,
+      0xde,
+      0xad,
+    ]);
     await writeRemoteText('$_remoteHome/tilde_file.txt', 'FROM_TILDE_HOME');
     await writeRemoteFile('$_remoteProj/sample.pdf', _minimalPdfBytes());
 
@@ -1075,15 +1089,28 @@ void main() {
     addTearDown(session.close);
 
     // initialize & tools/list on `remote` MCP endpoint.
-    final init = await session.callMcp(RemoteMcpServer.serverName, 'initialize', {
-      'protocolVersion': '2024-11-05',
-      'capabilities': const <String, Object?>{},
-      'clientInfo': const {'name': 'e2e-test', 'version': '1.0.0'},
-    });
-    expect((init['result']! as Map)['serverInfo'], containsPair('name', 'baocode-remote'));
-    await session.notifyMcp(RemoteMcpServer.serverName, 'notifications/initialized');
+    final init = await session.callMcp(
+      RemoteMcpServer.serverName,
+      'initialize',
+      {
+        'protocolVersion': '2024-11-05',
+        'capabilities': const <String, Object?>{},
+        'clientInfo': const {'name': 'e2e-test', 'version': '1.0.0'},
+      },
+    );
+    expect(
+      (init['result']! as Map)['serverInfo'],
+      containsPair('name', 'baocode-remote'),
+    );
+    await session.notifyMcp(
+      RemoteMcpServer.serverName,
+      'notifications/initialized',
+    );
 
-    final listed = await session.callMcp(RemoteMcpServer.serverName, 'tools/list');
+    final listed = await session.callMcp(
+      RemoteMcpServer.serverName,
+      'tools/list',
+    );
     final toolNames = [
       for (final t in ((listed['result']! as Map)['tools']! as List))
         (t! as Map)['name']! as String,
@@ -1246,7 +1273,12 @@ void main() {
     final noteText = _resultText(bigRes).toLowerCase();
     expect(
       noteText,
-      anyOf(contains('2600'), contains('resiz'), contains('scale'), contains('coordinate')),
+      anyOf(
+        contains('2600'),
+        contains('resiz'),
+        contains('scale'),
+        contains('coordinate'),
+      ),
       reason: 'Expected resize coordinate note in big.png response: $bigBlocks',
     );
 
@@ -1271,7 +1303,9 @@ void main() {
     final hasReadToolUse = session.messages.any((m) {
       if (m['type'] != 'assistant') return false;
       final content = ((m['message'] as Map?)?['content'] as List?) ?? const [];
-      return content.any((b) => (b as Map)['type'] == 'tool_use' && b['name'] == 'Read');
+      return content.any(
+        (b) => (b as Map)['type'] == 'tool_use' && b['name'] == 'Read',
+      );
     });
     expect(hasReadToolUse, isTrue, reason: 'Expected normalized Read tool_use');
 
@@ -1288,7 +1322,11 @@ void main() {
       }
       return false;
     });
-    expect(hasImageToolResult, isTrue, reason: 'Expected image block on Read tool_result');
+    expect(
+      hasImageToolResult,
+      isTrue,
+      reason: 'Expected image block on Read tool_result',
+    );
 
     // Verify ClaudeTranslator emitted a normalized Read ToolCallItem with the image.
     final readItemsWithImages = <ToolCallItem>[];
@@ -1305,7 +1343,9 @@ void main() {
       }
     }
     expect(readItemsWithImages, isNotEmpty);
-    final translatedImg = img.decodePng(readItemsWithImages.last.images.first.bytes);
+    final translatedImg = img.decodePng(
+      readItemsWithImages.last.images.first.bytes,
+    );
     expect(translatedImg, isNotNull);
     expect(translatedImg!.width, lessThanOrEqualTo(2000));
   }, timeout: _e2eTimeout);
@@ -1328,10 +1368,16 @@ void main() {
       'new_string': 'docker',
     });
     expect(unread['isError'], isTrue);
-    expect(session.editHooks.where((h) => h.eventName == 'PostToolUse'), isEmpty);
+    expect(
+      session.editHooks.where((h) => h.eventName == 'PostToolUse'),
+      isEmpty,
+    );
 
     // Read, then externally modify + advance mtime → stale rejection.
-    expect((await session.callTool('Read', {'file_path': 'app.txt'}))['isError'], isNot(isTrue));
+    expect(
+      (await session.callTool('Read', {'file_path': 'app.txt'}))['isError'],
+      isNot(isTrue),
+    );
     await dockerExec(
       'printf "hello external\\nfoo bar\\n" > $_remoteProj/app.txt && '
       'touch -d "+2 seconds" $_remoteProj/app.txt',
@@ -1345,7 +1391,10 @@ void main() {
 
     // Re-read and perform exact replace inside a plugin turn to check
     // structuredPatch, originalFile, ClaudeTranslator CodeDiffItem, and hooks.
-    expect((await session.callTool('Read', {'file_path': 'app.txt'}))['isError'], isNot(isTrue));
+    expect(
+      (await session.callTool('Read', {'file_path': 'app.txt'}))['isError'],
+      isNot(isTrue),
+    );
     session.editHooks.clear();
 
     final sendParams = await session.sendUserAndWaitTurn('Edit app.txt');
@@ -1400,14 +1449,17 @@ void main() {
     // beforeEdit / afterEdit hooks fired with the resolved remote path.
     expect(
       session.editHooks.any(
-        (h) => h.eventName == 'PreToolUse' && h.filePath == '$_remoteProj/app.txt',
+        (h) =>
+            h.eventName == 'PreToolUse' && h.filePath == '$_remoteProj/app.txt',
       ),
       isTrue,
       reason: 'Missing PreToolUse hook: ${session.editHooks}',
     );
     expect(
       session.editHooks.any(
-        (h) => h.eventName == 'PostToolUse' && h.filePath == '$_remoteProj/app.txt',
+        (h) =>
+            h.eventName == 'PostToolUse' &&
+            h.filePath == '$_remoteProj/app.txt',
       ),
       isTrue,
       reason: 'Missing PostToolUse hook: ${session.editHooks}',
@@ -1421,7 +1473,8 @@ void main() {
           (m['tool_use_result']! as Map)['structuredPatch'] is List,
       orElse: () => fail('Expected tool_use_result with structuredPatch'),
     );
-    final tur = (editUserMsg['tool_use_result']! as Map).cast<String, Object?>();
+    final tur = (editUserMsg['tool_use_result']! as Map)
+        .cast<String, Object?>();
     expect((tur['structuredPatch']! as List), isNotEmpty);
     expect(tur['originalFile'], 'hello external\nfoo bar\n');
 
@@ -1437,7 +1490,10 @@ void main() {
     );
 
     // replace_all.
-    expect((await session.callTool('Read', {'file_path': 'dup.txt'}))['isError'], isNot(isTrue));
+    expect(
+      (await session.callTool('Read', {'file_path': 'dup.txt'}))['isError'],
+      isNot(isTrue),
+    );
     final repAll = await session.callTool('Edit', {
       'file_path': 'dup.txt',
       'old_string': 'x=1',
@@ -1447,7 +1503,10 @@ void main() {
     expect(repAll['isError'], isNot(isTrue));
 
     // Preserve CRLF (\r\n).
-    expect((await session.callTool('Read', {'file_path': 'crlf.txt'}))['isError'], isNot(isTrue));
+    expect(
+      (await session.callTool('Read', {'file_path': 'crlf.txt'}))['isError'],
+      isNot(isTrue),
+    );
     final crlfRes = await session.callTool('Edit', {
       'file_path': 'crlf.txt',
       'old_string': 'beta',
@@ -1474,7 +1533,8 @@ void main() {
       '"created": read("$_remoteProj/nested/a/b/created.txt")'
       '}))\'',
     );
-    final files = (jsonDecode('${check.stdout}'.trim()) as Map).cast<String, String>();
+    final files = (jsonDecode('${check.stdout}'.trim()) as Map)
+        .cast<String, String>();
     expect(files['app'], 'hello docker\nfoo bar\n');
     expect(files['dup'], 'x=9\nx=9\nx=2\n');
     expect(files['crlf'], 'alpha\r\nBETA\r\ngamma\r\n');
@@ -1571,11 +1631,16 @@ void main() {
       'content': 'should-fail\n',
     });
     expect(unreadWrite['isError'], isTrue);
-    expect(session.editHooks.where((h) => h.eventName == 'PostToolUse'), isEmpty);
+    expect(
+      session.editHooks.where((h) => h.eventName == 'PostToolUse'),
+      isEmpty,
+    );
 
     // Read, externally modify + advance mtime → reject stale Write.
     expect(
-      (await session.callTool('Read', {'file_path': 'existing.txt'}))['isError'],
+      (await session.callTool('Read', {
+        'file_path': 'existing.txt',
+      }))['isError'],
       isNot(isTrue),
     );
     await dockerExec(
@@ -1590,7 +1655,9 @@ void main() {
 
     // Re-read, then overwrite inside a plugin turn → structuredPatch + hooks.
     expect(
-      (await session.callTool('Read', {'file_path': 'existing.txt'}))['isError'],
+      (await session.callTool('Read', {
+        'file_path': 'existing.txt',
+      }))['isError'],
       isNot(isTrue),
     );
     session.editHooks.clear();
@@ -1611,10 +1678,7 @@ void main() {
         'target': 'existing.txt',
         'callId': 'call-write-over',
         'status': 'running',
-        'input': {
-          'file_path': 'existing.txt',
-          'content': 'ext-1\nupdated-2\n',
-        },
+        'input': {'file_path': 'existing.txt', 'content': 'ext-1\nupdated-2\n'},
       },
     });
     final writeOver = await session.callTool('Write', {
@@ -1632,10 +1696,7 @@ void main() {
         'target': 'existing.txt',
         'callId': 'call-write-over',
         'status': 'succeeded',
-        'input': {
-          'file_path': 'existing.txt',
-          'content': 'ext-1\nupdated-2\n',
-        },
+        'input': {'file_path': 'existing.txt', 'content': 'ext-1\nupdated-2\n'},
         'output': _resultText(writeOver),
       },
     });
@@ -1657,15 +1718,18 @@ void main() {
       ),
       isTrue,
     );
-    final overUserMsg = session.messages.skip(msgStart).firstWhere(
-      (m) =>
-          m['type'] == 'user' &&
-          m['tool_use_result'] is Map &&
-          (m['tool_use_result']! as Map)['structuredPatch'] is List,
-      orElse: () => fail('Expected Write tool_use_result with structuredPatch'),
-    );
-    final overTur =
-        (overUserMsg['tool_use_result']! as Map).cast<String, Object?>();
+    final overUserMsg = session.messages
+        .skip(msgStart)
+        .firstWhere(
+          (m) =>
+              m['type'] == 'user' &&
+              m['tool_use_result'] is Map &&
+              (m['tool_use_result']! as Map)['structuredPatch'] is List,
+          orElse: () =>
+              fail('Expected Write tool_use_result with structuredPatch'),
+        );
+    final overTur = (overUserMsg['tool_use_result']! as Map)
+        .cast<String, Object?>();
     expect(overTur['structuredPatch']! as List, isNotEmpty);
     expect(overTur['originalFile'], 'ext-1\next-2\n');
 
@@ -1678,8 +1742,8 @@ void main() {
       '"existing": read("$_remoteProj/existing.txt")'
       '}))\'',
     );
-    final files =
-        (jsonDecode('${check.stdout}'.trim()) as Map).cast<String, String>();
+    final files = (jsonDecode('${check.stdout}'.trim()) as Map)
+        .cast<String, String>();
     expect(files['new'], 'created-line-1\ncreated-line-2\n');
     expect(files['existing'], 'ext-1\nupdated-2\n');
   }, timeout: _e2eTimeout);
@@ -1717,7 +1781,8 @@ void main() {
 
     // Large output > 30,000 chars is middle-truncated.
     final bigOut = await session.callTool('Bash', {
-      'command': 'python3 -c \'print("HEAD_MARKER_" + "X"*45000 + "_TAIL_MARKER")\'',
+      'command':
+          'python3 -c \'print("HEAD_MARKER_" + "X"*45000 + "_TAIL_MARKER")\'',
     });
     expect(bigOut['isError'], isNot(isTrue));
     final bigText = _resultText(bigOut);
@@ -1743,18 +1808,18 @@ void main() {
       }
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
-    expect(childDead, isTrue, reason: 'Child sleep PID $childPid survived timeout killTree');
+    expect(
+      childDead,
+      isTrue,
+      reason: 'Child sleep PID $childPid survived timeout killTree',
+    );
 
     // $/cancel aborting a running command cleanly (triggered via transport interrupt -> cancelActive -> $/cancel).
     final sw = Stopwatch()..start();
-    final pendingCancel = session.callTool(
-      'Bash',
-      {
-        'command': 'sleep 60 & echo \$! > /tmp/e2e_cancel.pid; wait',
-        'timeout': 30000,
-      },
-      id: 9901,
-    );
+    final pendingCancel = session.callTool('Bash', {
+      'command': 'sleep 60 & echo \$! > /tmp/e2e_cancel.pid; wait',
+      'timeout': 30000,
+    }, id: 9901);
     var cancelPidStr = '';
     final pidDeadline = DateTime.now().add(const Duration(seconds: 10));
     while (DateTime.now().isBefore(pidDeadline)) {
@@ -1768,7 +1833,11 @@ void main() {
       }
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
-    expect(cancelPidStr, isNotEmpty, reason: 'Cancel test child PID never appeared');
+    expect(
+      cancelPidStr,
+      isNotEmpty,
+      reason: 'Cancel test child PID never appeared',
+    );
     final cancelPid = int.parse(cancelPidStr);
     await session.interrupt();
     final cancelRes = await pendingCancel.timeout(const Duration(seconds: 15));
@@ -1786,16 +1855,24 @@ void main() {
       }
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
-    expect(cancelChildDead, isTrue, reason: 'Child sleep PID $cancelPid survived \$/cancel killTree');
+    expect(
+      cancelChildDead,
+      isTrue,
+      reason: 'Child sleep PID $cancelPid survived \$/cancel killTree',
+    );
   }, timeout: _e2eTimeout);
 
   test('5b. Bash(run_in_background: true) + TaskStop: non-mutating cwd, survives interrupt, output_file Read, PortForwards notice, dontAsk TaskStop, shell_id alias, closeSession cleanup', () async {
-    final session = await startRemoteSession(permissionMode: 'bypassPermissions');
+    final session = await startRemoteSession(
+      permissionMode: 'bypassPermissions',
+    );
     addTearDown(session.close);
 
     // Establish a persistent cwd first so we can verify background runs do not mutate it.
     expect(
-      (await session.callTool('Bash', {'command': 'mkdir -p bgcwd && cd bgcwd'}))['isError'],
+      (await session.callTool('Bash', {
+        'command': 'mkdir -p bgcwd && cd bgcwd',
+      }))['isError'],
       isNot(isTrue),
     );
     expect(
@@ -1818,11 +1895,14 @@ void main() {
 
     final startText = _resultText(bgStart);
     final taskIdMatch = RegExp(r'task_id:\s*([^,\)\s]+)').firstMatch(startText);
-    final outFileMatch = RegExp(
-      r'Output is being written to:\s*(\S+?)\.\s',
-    ).firstMatch(startText);
+    final outFileMatch = RegExp(r'Output is being written to:\s*(\S+?)\.\s')
+        .firstMatch(startText);
     expect(taskIdMatch, isNotNull, reason: 'Missing task_id in: $startText');
-    expect(outFileMatch, isNotNull, reason: 'Missing output_file in: $startText');
+    expect(
+      outFileMatch,
+      isNotNull,
+      reason: 'Missing output_file in: $startText',
+    );
     final taskId = taskIdMatch!.group(1)!;
     final outputFile = outFileMatch!.group(1)!;
 
@@ -1838,7 +1918,11 @@ void main() {
     await session.interrupt();
     await Future<void>.delayed(const Duration(milliseconds: 400));
     final stillAlive = await dockerExec('kill -0 $bgPid', check: false);
-    expect(stillAlive.exitCode, 0, reason: 'Background PID $bgPid died on foreground interrupt');
+    expect(
+      stillAlive.exitCode,
+      0,
+      reason: 'Background PID $bgPid died on foreground interrupt',
+    );
 
     // Background stdout/stderr reaches PortForwards.notice via tool/taskUpdate.
     await until(
@@ -1882,9 +1966,9 @@ void main() {
       'run_in_background': true,
     });
     expect(bg2['isError'], isNot(isTrue));
-    final taskId2 = RegExp(
-      r'task_id:\s*([^,\)\s]+)',
-    ).firstMatch(_resultText(bg2))!.group(1)!;
+    final taskId2 = RegExp(r'task_id:\s*([^,\)\s]+)')
+        .firstMatch(_resultText(bg2))!
+        .group(1)!;
     final bgPid2 = await waitForPidFile('/tmp/e2e_bg2.pid');
     final stopped2 = await session.callTool('TaskStop', {'shell_id': taskId2});
     expect(stopped2['isError'], isNot(isTrue), reason: '$stopped2');
@@ -1913,10 +1997,24 @@ void main() {
         : {'behavior': 'deny', 'message': 'Denied by E2E test'};
 
     // Read & safe in-workspace read-only Bash are auto-allowed in `plan`.
-    expect((await session.callTool('Read', {'file_path': 'perm.txt'}))['isError'], isNot(isTrue));
-    expect((await session.callTool('Bash', {'command': 'ls'}))['isError'], isNot(isTrue));
-    expect((await session.callTool('Bash', {'command': 'pwd'}))['isError'], isNot(isTrue));
-    expect((await session.callTool('Bash', {'command': 'grep v1 perm.txt'}))['isError'], isNot(isTrue));
+    expect(
+      (await session.callTool('Read', {'file_path': 'perm.txt'}))['isError'],
+      isNot(isTrue),
+    );
+    expect(
+      (await session.callTool('Bash', {'command': 'ls'}))['isError'],
+      isNot(isTrue),
+    );
+    expect(
+      (await session.callTool('Bash', {'command': 'pwd'}))['isError'],
+      isNot(isTrue),
+    );
+    expect(
+      (await session.callTool('Bash', {
+        'command': 'grep v1 perm.txt',
+      }))['isError'],
+      isNot(isTrue),
+    );
     expect(session.permissionRequests, isEmpty);
 
     // `plan` blocks Edit and Write without prompting.
@@ -1938,7 +2036,10 @@ void main() {
     // `acceptEdits`: Read, Edit, Write, read-only Bash, and safe in-workspace
     // filesystem programs (mkdir/cp) auto-allow; redirecting Bash still prompts.
     await session.setPermissionMode('acceptEdits');
-    expect((await session.callTool('Read', {'file_path': 'perm.txt'}))['isError'], isNot(isTrue));
+    expect(
+      (await session.callTool('Read', {'file_path': 'perm.txt'}))['isError'],
+      isNot(isTrue),
+    );
     final aeEdit = await session.callTool('Edit', {
       'file_path': 'perm.txt',
       'old_string': 'v1',
@@ -1952,21 +2053,33 @@ void main() {
       }))['isError'],
       isNot(isTrue),
     );
-    expect((await session.callTool('Bash', {'command': 'ls'}))['isError'], isNot(isTrue));
-    expect((await session.callTool('Bash', {'command': 'mkdir fsdir'}))['isError'], isNot(isTrue));
     expect(
-      (await session.callTool('Bash', {'command': 'cp perm.txt fsdir/copy.txt'}))['isError'],
+      (await session.callTool('Bash', {'command': 'ls'}))['isError'],
+      isNot(isTrue),
+    );
+    expect(
+      (await session.callTool('Bash', {'command': 'mkdir fsdir'}))['isError'],
+      isNot(isTrue),
+    );
+    expect(
+      (await session.callTool('Bash', {
+        'command': 'cp perm.txt fsdir/copy.txt',
+      }))['isError'],
       isNot(isTrue),
     );
     expect(session.permissionRequests, isEmpty);
 
-    final aeBash = await session.callTool('Bash', {'command': 'echo x > out.txt'});
+    final aeBash = await session.callTool('Bash', {
+      'command': 'echo x > out.txt',
+    });
     expect(aeBash['isError'], isNot(isTrue));
     expect(session.permissionRequests.map((r) => r.toolName), ['Bash']);
 
     // Verify denial propagates as isError.
     allowNext = false;
-    final deniedBash = await session.callTool('Bash', {'command': 'echo nope > out2.txt'});
+    final deniedBash = await session.callTool('Bash', {
+      'command': 'echo nope > out2.txt',
+    });
     expect(deniedBash['isError'], isTrue);
     allowNext = true;
 
@@ -1974,10 +2087,24 @@ void main() {
     // redirects, outside-workspace reads, command substitutions, Edit, Write prompt.
     session.permissionRequests.clear();
     await session.setPermissionMode('default');
-    expect((await session.callTool('Read', {'file_path': 'perm.txt'}))['isError'], isNot(isTrue));
-    expect((await session.callTool('Bash', {'command': 'ls'}))['isError'], isNot(isTrue));
-    expect((await session.callTool('Bash', {'command': 'pwd'}))['isError'], isNot(isTrue));
-    expect((await session.callTool('Bash', {'command': 'grep v2 perm.txt'}))['isError'], isNot(isTrue));
+    expect(
+      (await session.callTool('Read', {'file_path': 'perm.txt'}))['isError'],
+      isNot(isTrue),
+    );
+    expect(
+      (await session.callTool('Bash', {'command': 'ls'}))['isError'],
+      isNot(isTrue),
+    );
+    expect(
+      (await session.callTool('Bash', {'command': 'pwd'}))['isError'],
+      isNot(isTrue),
+    );
+    expect(
+      (await session.callTool('Bash', {
+        'command': 'grep v2 perm.txt',
+      }))['isError'],
+      isNot(isTrue),
+    );
     expect(session.permissionRequests, isEmpty);
 
     await session.callTool('Bash', {'command': 'echo def > def.txt'});
@@ -1992,10 +2119,13 @@ void main() {
       'file_path': 'perm-def.txt',
       'content': 'def\n',
     });
-    expect(
-      session.permissionRequests.map((r) => r.toolName),
-      ['Bash', 'Bash', 'Bash', 'Edit', 'Write'],
-    );
+    expect(session.permissionRequests.map((r) => r.toolName), [
+      'Bash',
+      'Bash',
+      'Bash',
+      'Edit',
+      'Write',
+    ]);
     final normalBashReq = session.permissionRequests.first;
     expect(normalBashReq.permissionSuggestions, isNotEmpty);
 
@@ -2013,7 +2143,10 @@ void main() {
     final inject = _InjectControlTransport();
     final permKernel = ClaudeCodeKernel(
       MockKernels.claudeCode,
-      const KernelContext(cwd: _remoteProjUri, settings: {'permission': 'default'}),
+      const KernelContext(
+        cwd: _remoteProjUri,
+        settings: {'permission': 'default'},
+      ),
       start: (_) async => inject,
       providers: ModelProviders.memory(providers: const []),
     );
@@ -2064,7 +2197,9 @@ void main() {
     );
     expect(session.permissionRequests, isEmpty);
 
-    final innerBash = await session.callTool('Bash', {'command': 'echo once > once.txt'});
+    final innerBash = await session.callTool('Bash', {
+      'command': 'echo once > once.txt',
+    });
     expect(innerBash['isError'], isNot(isTrue));
     expect(session.permissionRequests.map((r) => r.toolName), ['Bash']);
     await session.finishTurn(turnId, assistantText: 'Ran.');
@@ -2072,8 +2207,16 @@ void main() {
     // `bypassPermissions`: auto-allows Read, Bash, Edit, and Write (0 prompts).
     session.permissionRequests.clear();
     await session.setPermissionMode('bypassPermissions');
-    expect((await session.callTool('Read', {'file_path': 'perm.txt'}))['isError'], isNot(isTrue));
-    expect((await session.callTool('Bash', {'command': 'echo bp > bp.txt'}))['isError'], isNot(isTrue));
+    expect(
+      (await session.callTool('Read', {'file_path': 'perm.txt'}))['isError'],
+      isNot(isTrue),
+    );
+    expect(
+      (await session.callTool('Bash', {
+        'command': 'echo bp > bp.txt',
+      }))['isError'],
+      isNot(isTrue),
+    );
     expect(
       (await session.callTool('Edit', {
         'file_path': 'perm.txt',
@@ -2162,7 +2305,11 @@ void main() {
 
     // Remote user MCP server is forwarded over local loopback HTTP; desktop decoy excluded.
     final servers = session.mcpServersByName;
-    expect(servers.containsKey('docker-echo'), isTrue, reason: 'Servers: ${servers.keys}');
+    expect(
+      servers.containsKey('docker-echo'),
+      isTrue,
+      reason: 'Servers: ${servers.keys}',
+    );
     expect(servers.containsKey('desktop-decoy'), isFalse);
     final echoUrl = Uri.parse(servers['docker-echo']!['url']! as String);
     expect(echoUrl.scheme, 'http');
@@ -2182,11 +2329,9 @@ void main() {
     ];
     expect(echoToolNames, contains('remote_echo'));
 
-    final echoCall = await session.callTool(
-      'remote_echo',
-      {'msg': 'hello-ssh'},
-      serverName: 'docker-echo',
-    );
+    final echoCall = await session.callTool('remote_echo', {
+      'msg': 'hello-ssh',
+    }, serverName: 'docker-echo');
     expect(echoCall['isError'], isNot(isTrue));
     expect(_resultText(echoCall), contains('ECHO:hello-ssh:FROM_DOCKER'));
   }, timeout: _e2eTimeout);
@@ -2196,15 +2341,17 @@ void main() {
       pluginId: _pluginAId,
       bootstrap: false,
     );
-    final sendA = await sessionA.sendUserAndWaitTurn('Remember secret alpha-42');
+    final sendA = await sessionA.sendUserAndWaitTurn(
+      'Remember secret alpha-42',
+    );
     final turnAId = (sendA['turn']! as Map)['id']! as String;
     sessionA.channel.emitEvent(sessionA.instanceId, {
       'type': 'turnStarted',
       'turnId': turnAId,
     });
     await sessionA.finishTurn(turnAId, assistantText: 'Noted: alpha-42.');
-    final persistedId = sessionA.sessionId ??
-        sessionA.createParams['sessionId'] as String?;
+    final persistedId =
+        sessionA.sessionId ?? sessionA.createParams['sessionId'] as String?;
     expect(persistedId, isNotNull);
     await sessionA.close();
 
@@ -2215,9 +2362,7 @@ void main() {
     expect(raw!.text, contains('alpha-42'));
     expect(raw.text, contains('Noted: alpha-42.'));
 
-    final cat = await dockerExec(
-      'cat "${raw.file.replaceAll('"', '\\"')}"',
-    );
+    final cat = await dockerExec('cat "${raw.file.replaceAll('"', '\\"')}"');
     expect('${cat.stdout}', contains('alpha-42'));
     expect('${cat.stdout}', contains('Noted: alpha-42.'));
 
@@ -2308,156 +2453,5 @@ void main() {
     expect(nonPluginTransport, isA<RemoteClaudeTransport>());
     expect(nonPluginTransport, isNot(isA<PluginClaudeTransport>()));
     expect(totalLocalChannelStarts, startsBefore);
-  }, timeout: _e2eTimeout);
-
-  test('10. Real /usr/local/bin/pi offline smoke test with generated mcp-bridge.mjs', () async {
-    const piBin = '/usr/local/bin/pi';
-    if (!File(piBin).existsSync()) {
-      markTestSkipped('$piBin is not installed');
-      return;
-    }
-    final bunWhich = await Process.run('which', ['bun']);
-    final bunBin = '${bunWhich.stdout}'.trim();
-    if (bunWhich.exitCode != 0 || bunBin.isEmpty) {
-      markTestSkipped('bun is not installed');
-      return;
-    }
-
-    final session = await startRemoteSession();
-    addTearDown(session.close);
-
-    final remoteEntry = session.mcpServersByName[RemoteMcpServer.serverName]!;
-    final remoteUrl = remoteEntry['url']! as String;
-    final authHeader =
-        ((remoteEntry['headers'] as Map?)?['Authorization'] as String?) ?? '';
-    final bearerToken = authHeader.startsWith('Bearer ')
-        ? authHeader.substring('Bearer '.length)
-        : authHeader;
-
-    final piDir = Directory(p.join(localTmp.path, 'pi-smoke'))
-      ..createSync(recursive: true);
-    final bridgePath = p.join(piDir.path, 'mcp-bridge.mjs');
-    final probePath = p.join(piDir.path, 'probe.mjs');
-
-    final specJson = jsonEncode([
-      {
-        'name': 'remote',
-        'url': remoteUrl,
-        if (bearerToken.isNotEmpty) 'bearerEnvVar': 'E2E_REMOTE_TOKEN',
-      },
-    ]);
-    final gen = await Process.run(
-      bunBin,
-      [
-        '-e',
-        'import { buildPiMcpExtensionSource } from "./kernels/plugins/pi/src/mcp-bridge.ts"; '
-            'const src = buildPiMcpExtensionSource(JSON.parse(process.env.SPEC)); '
-            'process.stdout.write(src);',
-      ],
-      workingDirectory: repoRoot,
-      environment: {...Platform.environment, 'SPEC': specJson},
-    );
-    expect(gen.exitCode, 0, reason: 'Failed generating mcp-bridge.mjs: ${gen.stderr}');
-    final bridgeSource = '${gen.stdout}';
-    expect(bridgeSource, contains('CALL_TIMEOUT_MS = 660_000'));
-    File(bridgePath).writeAsStringSync(bridgeSource);
-
-    File(probePath).writeAsStringSync('''
-export default function (pi) {
-  pi.on("session_start", () => {
-    const active = pi.getActiveTools();
-    const all = pi.getAllTools().map((t) => ({ name: t.name, description: t.description || "" }));
-    console.error("E2E_PI_TOOLS=" + JSON.stringify({ active, all }));
-  });
-}
-''');
-
-    final proc = await Process.start(
-      piBin,
-      [
-        '--mode',
-        'rpc',
-        '--no-session',
-        '--offline',
-        '--no-builtin-tools',
-        '--no-extensions',
-        '--no-skills',
-        '--no-prompt-templates',
-        '--no-context-files',
-        '--extension',
-        bridgePath,
-        '--extension',
-        probePath,
-      ],
-      workingDirectory: session.createParams['cwd']! as String,
-      environment: {
-        ...Platform.environment,
-        if (bearerToken.isNotEmpty) 'E2E_REMOTE_TOKEN': bearerToken,
-      },
-    );
-    addTearDown(() async {
-      proc.kill();
-      await proc.exitCode.timeout(
-        const Duration(seconds: 5),
-        onTimeout: () => -1,
-      );
-    });
-
-    final stdoutLines = <String>[];
-    final stderrLines = <String>[];
-    final outSub = proc.stdout
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen(stdoutLines.add);
-    final errSub = proc.stderr
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen(stderrLines.add);
-    addTearDown(outSub.cancel);
-    addTearDown(errSub.cancel);
-
-    proc.stdin.writeln(jsonEncode({'id': '1', 'type': 'get_state'}));
-    await until(
-      () =>
-          stdoutLines.any((l) => l.contains('"command":"get_state"')) &&
-          stderrLines.any((l) => l.startsWith('E2E_PI_TOOLS=')),
-      timeout: const Duration(seconds: 20),
-    );
-    await proc.stdin.close();
-
-    final stateLine = stdoutLines.firstWhere(
-      (l) => l.contains('"command":"get_state"'),
-    );
-    final state = (jsonDecode(stateLine) as Map).cast<String, Object?>();
-    expect(state['success'], isTrue);
-
-    final toolsLine = stderrLines.firstWhere(
-      (l) => l.startsWith('E2E_PI_TOOLS='),
-    );
-    final payload = (jsonDecode(toolsLine.substring('E2E_PI_TOOLS='.length)) as Map)
-        .cast<String, Object?>();
-    final active = (payload['active']! as List).cast<String>();
-    final all = (payload['all']! as List)
-        .map((e) => (e! as Map).cast<String, Object?>())
-        .toList();
-
-    expect(
-      active,
-      containsAll([
-        'mcp__remote__Read',
-        'mcp__remote__Edit',
-        'mcp__remote__Write',
-        'mcp__remote__Bash',
-        'mcp__remote__TaskStop',
-      ]),
-    );
-    for (final builtin in const ['read', 'edit', 'write', 'bash', 'grep', 'find', 'ls']) {
-      expect(active, isNot(contains(builtin)));
-    }
-    final remoteBashDesc = all.firstWhere(
-      (t) => t['name'] == 'mcp__remote__Bash',
-    )['description']! as String;
-    expect(remoteBashDesc, contains(_hostAlias));
-    expect(remoteBashDesc, contains(_remoteProj));
   }, timeout: _e2eTimeout);
 }
