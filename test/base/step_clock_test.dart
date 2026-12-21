@@ -107,7 +107,7 @@ void main() {
   });
 
   testWidgets(
-    'throttles while unfocused, pauses while hidden, and resumes immediately',
+    'keeps 30 Hz while unfocused, pauses while hidden, and resumes immediately',
     (tester) async {
       final stepClock = StepClock(StepClock.frame);
       addTearDown(stepClock.dispose);
@@ -123,7 +123,7 @@ void main() {
 
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       await tester.pump(const Duration(seconds: 1));
-      expect(told.length, inInclusiveRange(4, 6));
+      expect(told.length, inInclusiveRange(28, 31));
       expect(
         told.every((at) => at % StepClock.frame.inMicroseconds == 0),
         isTrue,

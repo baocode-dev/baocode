@@ -20,18 +20,14 @@ class StepClock extends ChangeNotifier {
   /// What every step waits for the next of: a 30th of a second.
   static const frame = Duration(microseconds: 33333);
 
-  /// Slower shared grid while the app sits unfocused behind another window
-  /// (~5 Hz, aligned to [frame]), matching the unwatched chat-stream throttle
-  /// so animations do not repaint the whole window at 30 Hz in the background.
-  static const inactiveFrame = Duration(microseconds: 33333 * 6);
-
   static final Set<StepClock> _running = {};
   static final _StepClockLifecycle _lifecycle = _StepClockLifecycle();
 
   static int? get _activeFrameMicros =>
       switch (WidgetsBinding.instance.lifecycleState) {
-        null || AppLifecycleState.resumed => frame.inMicroseconds,
-        AppLifecycleState.inactive => inactiveFrame.inMicroseconds,
+        null ||
+        AppLifecycleState.resumed ||
+        AppLifecycleState.inactive => frame.inMicroseconds,
         AppLifecycleState.hidden ||
         AppLifecycleState.paused ||
         AppLifecycleState.detached => null,

@@ -931,7 +931,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   // What came meanwhile is in the feed already: only showing it waits.
 
   /// The least time between showings of streamed words: while watched (at
-  /// the end of the conversation, the app in front), and otherwise.
+  /// the end of the conversation in a visible window), and otherwise (scrolled
+  /// up or hidden).
   static const _wordsGap = Duration(milliseconds: 66);
   static const _wordsGapUnwatched = Duration(milliseconds: 250);
 
@@ -947,8 +948,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   bool get _watched =>
       _atBottom &&
       switch (SchedulerBinding.instance.lifecycleState) {
-        null || AppLifecycleState.resumed => true,
-        _ => false,
+        null || AppLifecycleState.resumed || AppLifecycleState.inactive => true,
+        AppLifecycleState.hidden ||
+        AppLifecycleState.paused ||
+        AppLifecycleState.detached => false,
       };
 
   /// Shows a change at once; streamed words waiting show with it.
