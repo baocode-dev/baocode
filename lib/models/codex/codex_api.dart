@@ -126,32 +126,52 @@ Map<String, String> codexHeaders(
   if (session != null && session.isNotEmpty) 'session-id': session,
 };
 
-// Keep the mode's instructions independent of tools specific to the Codex CLI.
-const _persistentInstructions = '''
-<persistent_mode>
-Keep working toward the user's goal across tool calls. Check the result and
-try another approach if needed. Respect the user's scope and time limits.
-Stop when the work is complete, the user asks you to stop, or you need
-input or approval to proceed.
-</persistent_mode>''';
+/// Normalizes Codex catalog UI aliases (`persistent`, `ultra`) to the effort
+/// value the Responses backend accepts (`ModelInfo::resolve_reasoning_effort`
+/// in codex-rs).
+String _resolveCodexEffort(
+  String rawEffort, {
+  Iterable<String>? supportedEfforts,
+}) {
+  final normalized = rawEffort.trim().toLowerCase();
+  if (normalized == 'persistent') return 'disabled';
+  if (normalized == 'ultra') {
+    if (supportedEfforts != null) {
+      final candidates = [
+        for (final effort in supportedEfforts)
+          if (effort.trim().toLowerCase() case final level
+              when level.isNotEmpty &&
+                  level != 'ultra' &&
+                  level != 'persistent')
+            level,
+      ];
+      if (candidates.contains('max')) return 'max';
+      if (candidates.isNotEmpty) return candidates.last;
+    }
+    return 'medium';
+  }
+  return rawEffort;
+}
 
 /// [request] (a Responses request) as the backend takes it: instructions
 /// set, even empty (the system prompt is a developer message), streamed,
 /// nothing stored, the reasoning encrypted to be replayed; without the
 /// fields it refuses.
-Map<String, Object?> prepareCodexRequest(Map<String, Object?> request) {
+Map<String, Object?> prepareCodexRequest(
+  Map<String, Object?> request, {
+  Iterable<String>? supportedEfforts,
+}) {
   request['instructions'] ??= '';
-  // The catalog calls this mode 'persistent'. The Codex CLI sends 'disabled'
-  // for the effort (ModelInfo::resolve_reasoning_effort) and supplies the
-  // instructions separately.
-  if (request['reasoning'] case final Map<String, Object?> reasoning
-      when reasoning['effort'] == 'persistent') {
-    request['reasoning'] = {...reasoning, 'effort': 'disabled'};
-    request['instructions'] = [
-      if (request['instructions'] case final String text when text.isNotEmpty)
-        text,
-      _persistentInstructions,
-    ].join('\n\n');
+  if (request['reasoning'] case final Map<String, Object?> reasoning) {
+    if (reasoning['effort'] case final String rawEffort) {
+      final resolved = _resolveCodexEffort(
+        rawEffort,
+        supportedEfforts: supportedEfforts,
+      );
+      if (resolved != rawEffort) {
+        request['reasoning'] = {...reasoning, 'effort': resolved};
+      }
+    }
   }
   request['stream'] = true;
   request['store'] = false;
@@ -286,7 +306,9 @@ List<RemoteModel> parseCodexModels(Object? json) {
                 final String effort => effort,
                 _ => null,
               }
-              case final effort? when effort.trim().isNotEmpty)
+              case final effort?
+              when effort.trim().isNotEmpty &&
+                  effort.trim().toLowerCase() != 'ultra')
             effort.trim(),
       ],
       _ => null,

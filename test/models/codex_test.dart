@@ -514,7 +514,7 @@ void main() {
       );
     });
 
-    test('Persistent preserves instructions and reasoning options', () {
+    test('Persistent and Ultra normalize reasoning effort without touching instructions', () {
       final request = prepareCodexRequest({
         'instructions': 'Be brief.',
         'reasoning': const {'effort': 'persistent', 'summary': 'detailed'},
@@ -523,10 +523,41 @@ void main() {
         'effort': 'disabled',
         'summary': 'detailed',
       });
-      final instructions = request['instructions'] as String;
-      expect(instructions, startsWith('Be brief.'));
-      expect(instructions, contains('<persistent_mode>'));
-      expect(prepareCodexRequest(request)['instructions'], instructions);
+      expect(request['instructions'], 'Be brief.');
+
+      final capitalized = prepareCodexRequest({
+        'reasoning': const {'effort': 'Persistent', 'summary': 'auto'},
+      });
+      expect(capitalized['reasoning'], {
+        'effort': 'disabled',
+        'summary': 'auto',
+      });
+      expect(capitalized['instructions'], '');
+
+      expect(
+        prepareCodexRequest(
+          {
+            'reasoning': const {'effort': 'ultra', 'summary': 'auto'},
+          },
+          supportedEfforts: const ['low', 'high', 'max', 'persistent', 'ultra'],
+        )['reasoning'],
+        {'effort': 'max', 'summary': 'auto'},
+      );
+      expect(
+        prepareCodexRequest(
+          {
+            'reasoning': const {'effort': 'ultra'},
+          },
+          supportedEfforts: const ['low', 'high', 'xhigh', 'ultra'],
+        )['reasoning'],
+        {'effort': 'xhigh'},
+      );
+      expect(
+        prepareCodexRequest({
+          'reasoning': const {'effort': 'ultra'},
+        })['reasoning'],
+        {'effort': 'medium'},
+      );
     });
 
     test('reasoning items are dropped for another account', () {
@@ -567,6 +598,8 @@ void main() {
             'supported_reasoning_levels': [
               {'effort': 'low'},
               {'effort': 'high'},
+              {'effort': 'persistent'},
+              {'effort': 'ultra'},
             ],
             'input_modalities': ['text', 'image'],
           },
@@ -579,7 +612,7 @@ void main() {
       final model = models.single;
       expect(model.label, 'GPT-5.5');
       expect(model.contextWindow, 272000);
-      expect(model.efforts, ['low', 'high']);
+      expect(model.efforts, ['low', 'high', 'persistent']);
       expect(model.images, isTrue);
     });
   });
@@ -1794,7 +1827,7 @@ void main() {
           final body = jsonDecode(sent.body) as Map;
           expect(body['model'], 'gpt-6.3-astra');
           expect(body['reasoning'], {'effort': 'disabled', 'summary': 'auto'});
-          expect(body['instructions'], contains('<persistent_mode>'));
+          expect(body['instructions'], isEmpty);
           expect(body['service_tier'], tier);
         }
 
