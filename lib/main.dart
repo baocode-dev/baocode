@@ -21,6 +21,8 @@ import 'bots/bots.dart';
 import 'browser/browser_bridge.dart';
 import 'browser/browser_tools.dart' show BrowserHistory;
 import 'chat/composer/composer_files.dart' show ComposerFile, pastedAsPicture;
+import 'chat/composer/session_model_picker.dart'
+    show ModelPickerRailOrderSetting;
 import 'chat/chat_width.dart';
 import 'chat/chat_word_wrap.dart';
 import 'chat/reply_scroll.dart';
@@ -599,6 +601,23 @@ void followSettingsFiles(SettingsFiles files) {
           // A settings file that does not parse is left as it is; its
           // error is shown.
           debugPrint('${ResumeAfterResetSetting.settingKey} not kept: $error');
+        }),
+  );
+  // Order of the model picker's left source rail, set by dragging rows.
+  ModelPickerRailOrderSetting.current = () => ModelPickerRailOrderSetting.parse(
+    files.settings[ModelPickerRailOrderSetting.settingKey],
+  );
+  ModelPickerRailOrderSetting.changes = files.settings;
+  ModelPickerRailOrderSetting.write = (order) => unawaited(
+    files.settings
+        .update(
+          ModelPickerRailOrderSetting.settingKey,
+          order.isEmpty ? null : order,
+        )
+        .catchError((Object error) {
+          debugPrint(
+            '${ModelPickerRailOrderSetting.settingKey} not kept: $error',
+          );
         }),
   );
   // A message edited and sent again: whether the files changed after it

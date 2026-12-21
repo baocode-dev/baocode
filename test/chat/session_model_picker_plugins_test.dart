@@ -1126,4 +1126,141 @@ void main() {
       expect(harness.kernel.selectedHistory, ['opus']);
     },
   );
+
+  testWidgets(
+    'dragging rail rows reorders them, persists order, and keeps clicks working',
+    (tester) async {
+      final stored = ValueNotifier<List<String>>(const [
+        '_builtin',
+        'hidden-plugin',
+        'codex',
+        'amp',
+      ]);
+      final prevCurrent = ModelPickerRailOrderSetting.current;
+      final prevChanges = ModelPickerRailOrderSetting.changes;
+      final prevWrite = ModelPickerRailOrderSetting.write;
+      ModelPickerRailOrderSetting.current = () => stored.value;
+      ModelPickerRailOrderSetting.changes = stored;
+      ModelPickerRailOrderSetting.write = (order) => stored.value = order;
+      addTearDown(() {
+        ModelPickerRailOrderSetting.current = prevCurrent;
+        ModelPickerRailOrderSetting.changes = prevChanges;
+        ModelPickerRailOrderSetting.write = prevWrite;
+        stored.dispose();
+      });
+
+      final manager = _FakePluginManager([
+        _pluginRecord('codex', 'Codex'),
+        _pluginRecord('amp', 'Amp'),
+      ])..loaded.addAll(['codex', 'amp']);
+      KernelPluginManager.current = manager;
+      final options = [
+        _builtin('opus', 'Opus'),
+        _pluginOpt('codex', 'default', 'Codex', _codexGroup),
+        _pluginOpt('amp', 'a1', 'Amp One', _ampGroup),
+      ];
+      await _pumpPicker(tester, options: options);
+      await tester.tap(find.byType(SessionModelPicker));
+      await tester.pumpAndSettle();
+
+      List<String> railOrder() {
+        final labels = ['Claude Code', 'Codex', 'Amp'];
+        labels.sort(
+          (a, b) => tester
+              .getTopLeft(find.text(a))
+              .dy
+              .compareTo(tester.getTopLeft(find.text(b)).dy),
+        );
+        return labels;
+      }
+
+      expect(railOrder(), ['Claude Code', 'Codex', 'Amp']);
+
+      // A tiny 2px trackpad wobble during a mouse click still switches rails.
+      final mouse = await tester.startGesture(
+        tester.getCenter(find.text('Codex')),
+        kind: PointerDeviceKind.mouse,
+      );
+      await mouse.moveBy(const Offset(1, 2));
+      await tester.pump();
+      await mouse.up();
+      await tester.pumpAndSettle();
+      expect(find.text('Default'), findsOneWidget);
+      expect(railOrder(), ['Claude Code', 'Codex', 'Amp']);
+
+      // Dragging Amp above Claude Code moves it to the top, leaves the menu
+      // open on the currently viewed rail, and preserves hidden-plugin's slot.
+      final ampStart = tester.getCenter(find.text('Amp'));
+      final codexCenter = tester.getCenter(find.text('Codex'));
+      final topTarget = tester.getTopLeft(find.text('Claude Code'));
+      final drag = await tester.startGesture(
+        ampStart,
+        kind: PointerDeviceKind.mouse,
+      );
+      await drag.moveTo(Offset(ampStart.dx, ampStart.dy - 10));
+      await tester.pump();
+      await drag.moveTo(Offset(ampStart.dx, codexCenter.dy));
+      await tester.pump(const Duration(milliseconds: 250));
+      await drag.moveTo(Offset(ampStart.dx, topTarget.dy - 10));
+      await tester.pump(const Duration(milliseconds: 250));
+      await drag.up();
+      await tester.pumpAndSettle();
+
+      expect(railOrder(), ['Amp', 'Claude Code', 'Codex']);
+      expect(stored.value, ['amp', 'hidden-plugin', '_builtin', 'codex']);
+      expect(find.text('Default'), findsOneWidget);
+
+      // Dragging Claude Code downward in a single jump past Codex (and into
+      // the empty rail space below) still moves it cleanly to the end.
+      final claudeStart = tester.getCenter(find.text('Claude Code'));
+      final dragDown = await tester.startGesture(
+        claudeStart,
+        kind: PointerDeviceKind.mouse,
+      );
+      await dragDown.moveTo(Offset(claudeStart.dx, claudeStart.dy + 10));
+      await tester.pump();
+      await dragDown.moveTo(
+        Offset(claudeStart.dx, _menuCardRect(tester).bottom - 20),
+      );
+      await tester.pump();
+      await dragDown.up();
+      await tester.pumpAndSettle();
+
+      expect(railOrder(), ['Amp', 'Codex', 'Claude Code']);
+      expect(stored.value, ['amp', 'hidden-plugin', 'codex', '_builtin']);
+
+      // Reopening reflects the persisted order, and cross-rail search follows it.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(SessionModelPicker));
+      await tester.pumpAndSettle();
+      expect(railOrder(), ['Amp', 'Codex', 'Claude Code']);
+
+      await tester.enterText(find.byType(EditableText), 'o');
+      await tester.pump();
+      expect(
+        tester.getTopLeft(find.text('Amp One').last).dy,
+        lessThan(tester.getTopLeft(find.text('Opus').last).dy),
+      );
+      expect(
+        tester.getTopLeft(find.text('Opus').last).dy,
+        lessThan(_menuCardRect(tester).bottom),
+      );
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
+
+  test('ModelPickerRailOrderSetting.parse and merge handle duplicates', () {
+    expect(
+      ModelPickerRailOrderSetting.parse(['amp', '', 42, '_builtin', 'amp']),
+      ['amp', '_builtin'],
+    );
+    expect(
+      ModelPickerRailOrderSetting.merge(
+        ['_builtin', '_builtin', 'hidden', 'codex'],
+        ['codex', 'new-one', '_builtin'],
+      ),
+      ['codex', 'hidden', 'new-one', '_builtin'],
+    );
+  });
 }
