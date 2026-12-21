@@ -678,10 +678,15 @@ describe("kernels/host runner", () => {
         async runAction(ctx, actionId, params, signal) {
           if (actionId === "waitCancel") {
             return await new Promise((resolve) => {
-              signal.addEventListener("abort", () => {
+              const onAbort = () => {
                 recordAbort("action");
                 resolve({ ok: false });
-              });
+              };
+              if (signal.aborted) {
+                onAbort();
+              } else {
+                signal.addEventListener("abort", onAbort, { once: true });
+              }
             });
           }
           ctx.reportActionProgress(actionId, 0.5, { en: "Halfway", zh: "完成一半" });
@@ -743,10 +748,15 @@ describe("kernels/host runner", () => {
         async auxiliaryPrompt(_ctx, params, signal) {
           if (params.prompt === "hang") {
             return await new Promise((resolve) => {
-              signal.addEventListener("abort", () => {
+              const onAbort = () => {
                 recordAbort("aux");
                 resolve({ text: "" });
-              });
+              };
+              if (signal.aborted) {
+                onAbort();
+              } else {
+                signal.addEventListener("abort", onAbort, { once: true });
+              }
             });
           }
           return {
@@ -1115,11 +1125,24 @@ describe("kernels/host runner", () => {
       prompt: "hang",
     });
     const auxCancelId = (harness as unknown as { nextId: number }).nextId;
+    // Attach rejection handlers before sending $/cancel so two -32800 replies
+    // arriving in the same stdout chunk never trigger an unhandled rejection.
+    const cancelResults = Promise.all([
+      actionCancelPromise.then(
+        () => null,
+        (err) => err,
+      ),
+      auxCancelPromise.then(
+        () => null,
+        (err) => err,
+      ),
+    ]);
     await new Promise((r) => setTimeout(r, 30));
     harness.notify("$/cancel", { id: actionCancelId });
     harness.notify("$/cancel", { id: auxCancelId });
-    await expect(actionCancelPromise).rejects.toMatchObject({ code: -32800 });
-    await expect(auxCancelPromise).rejects.toMatchObject({ code: -32800 });
+    const [actionErr, auxErr] = await cancelResults;
+    expect(actionErr).toMatchObject({ code: -32800 });
+    expect(auxErr).toMatchObject({ code: -32800 });
     await new Promise((r) => setTimeout(r, 30));
     const aborted = JSON.parse(readFileSync(abortedMarker, "utf-8")) as string[];
     expect(aborted.sort()).toEqual(["action", "aux"]);
