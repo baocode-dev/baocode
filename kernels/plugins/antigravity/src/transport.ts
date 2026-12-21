@@ -1401,6 +1401,7 @@ interface ActiveTurn {
   begun: Date;
   heard: Date;
   cancelled: boolean;
+  takenUp: boolean;
   stalled: boolean;
   compacting: boolean;
   compactingPreUsed: number | null;
@@ -1425,6 +1426,7 @@ function createTurn(uuid: string): ActiveTurn {
     begun: now,
     heard: now,
     cancelled: false,
+    takenUp: false,
     stalled: false,
     compacting: false,
     compactingPreUsed: null,
@@ -1564,6 +1566,7 @@ export class AgyTransport implements KernelSession {
   private chain: Record<string, unknown>[] = [];
   private extras: Record<string, unknown>[] = [];
   private storeHydrated = false;
+  private hydrating: Promise<void> | null = null;
 
   private readonly kernel: ControlChannel;
   private mode: string;
@@ -2011,10 +2014,18 @@ export class AgyTransport implements KernelSession {
 
   private async hydrateStore(forceRefresh = false): Promise<void> {
     if (this.storeHydrated && !forceRefresh) return;
+    if (this.hydrating) return this.hydrating;
     if (typeof this.ctx.host.readStoreChain !== "function") {
       this.storeHydrated = true;
       return;
     }
+    const job = (this.hydrating = this.readHostStore().finally(() => {
+      if (this.hydrating === job) this.hydrating = null;
+    }));
+    return job;
+  }
+
+  private async readHostStore(): Promise<void> {
     try {
       const res = (await this.ctx.host.readStoreChain(
         this.ctx.instanceId,
@@ -2069,7 +2080,7 @@ export class AgyTransport implements KernelSession {
       }
       this.storeHydrated = true;
     } catch {
-      this.storeHydrated = true;
+      // Leave storeHydrated unchanged so later turns/rewinds can retry.
     }
   }
 
@@ -2249,7 +2260,6 @@ export class AgyTransport implements KernelSession {
         return ok(this.computeContextUsage());
       }
       case "rewind_conversation": {
-        await this.hydrateStore();
         return ok(await this.rewind(request));
       }
       case "rewind_files":
@@ -2303,6 +2313,7 @@ export class AgyTransport implements KernelSession {
     content: Record<string, unknown>[],
     opts: { localOnly?: boolean } = {},
   ): void {
+    if (this.turn?.uuid === uuid) this.turn.takenUp = true;
     const entry = this.storeAppend({
       type: "user",
       message: { role: "user", content },
@@ -2407,12 +2418,23 @@ export class AgyTransport implements KernelSession {
       callerDone?.resolve();
     };
 
-    await this.hydrateStore(/* forceRefresh */ true);
-    if (this.closed) {
+    const abortEarly = (): void => {
       this.turn = null;
+      if (!this.closed) {
+        this.emitStream({
+          type: "result",
+          subtype: "error_during_execution",
+          is_error: false,
+          duration_ms: Date.now() - turn.begun.getTime(),
+        });
+        this.emitStream({ type: "system", subtype: "session_state_changed", state: "idle" });
+      }
       resolveTurn();
-      return;
-    }
+      this.next();
+    };
+
+    await this.hydrateStore(/* forceRefresh */ true);
+    if (this.closed || turn.cancelled) return abortEarly();
 
     this.lastUsed = new Date();
     if (this.connection) {
@@ -2476,8 +2498,10 @@ export class AgyTransport implements KernelSession {
     const syncedBeforeTurn = this.synced;
     if (!isBarePlan) {
       await this.syncCredentials({ hasHistory: before.length > 0 });
+      if (this.closed || turn.cancelled) return abortEarly();
       await this.ensureAvailableAccountForTurn({ hasHistory: before.length > 0 });
     }
+    if (this.closed || turn.cancelled) return abortEarly();
     this.takeUp(uuid, content, { localOnly: isBarePlan });
 
     if (enteredPlanBySlash || isBarePlan || exitedPlanBySwarm) {
@@ -2567,9 +2591,11 @@ export class AgyTransport implements KernelSession {
         stopReason = null;
         try {
           const session = await this.ensureSession();
+          if (this.closed || (turn.cancelled && !turn.stalled)) break;
           await this.applyAcpMode();
           preCheckpoints = (await this.readMainCheckpointsAsync()).length;
-          if (this.closed || this.connection === null) {
+          if (this.closed || (turn.cancelled && !turn.stalled)) break;
+          if (this.connection === null) {
             throw new AcpError(ACP_CLOSED_CODE, "Antigravity stopped");
           }
 
@@ -2720,7 +2746,10 @@ export class AgyTransport implements KernelSession {
           if (!classified) break;
 
           await this.drainNotifications();
-          if (this.closed || turn.cancelled) break;
+          if (this.closed || turn.cancelled) {
+            if (turn.cancelled && !turn.stalled) error = null;
+            break;
+          }
           this.closeOpen();
           const hadPartialProgress = turn.emittedText || turn.calls.size > 0;
           if (hadPartialProgress) {
@@ -2746,6 +2775,7 @@ export class AgyTransport implements KernelSession {
               refreshedExhausted = true;
             }
           } catch {
+            if (turn.cancelled && !turn.stalled) error = null;
             break;
           }
           if (failover.fromAccountId) {
@@ -2759,8 +2789,16 @@ export class AgyTransport implements KernelSession {
               toFingerprint: failover.toFingerprint,
               hasHistory: true,
             });
+            if (this.closed || turn.cancelled) {
+              if (turn.cancelled && !turn.stalled) error = null;
+              break;
+            }
             turn.heard = new Date();
             continue;
+          }
+          if (this.closed || turn.cancelled) {
+            if (turn.cancelled && !turn.stalled) error = null;
+            break;
           }
 
           if (
@@ -3980,16 +4018,34 @@ export class AgyTransport implements KernelSession {
         ? request.target_message_uuid
         : null;
     if (!target) return { rewound: false, error: "No message given" };
+    const dropQueueFrom = (index: number): void => {
+      for (const m of this.queue.splice(index)) {
+        if (typeof m.uuid === "string") {
+          this.queuedTurnDone.get(m.uuid)?.resolve();
+          this.queuedTurnDone.delete(m.uuid);
+        }
+      }
+    };
+    const qIdx = this.queue.findIndex((m) => m.uuid === target);
+    if (qIdx >= 0) {
+      dropQueueFrom(qIdx);
+      return { rewound: true };
+    }
     if (this.turn !== null) {
       if (request.interrupt_if_running !== true) {
         return { rewound: false, error: "A turn is running" };
       }
+      dropQueueFrom(0);
       const active = this.turn;
       this.interrupt();
       await active.done.promise;
+      if (active.uuid === target && !active.takenUp) return { rewound: true };
     }
     if (!this.storeRewindTo(target)) {
-      return { rewound: false, error: `Message not found: ${target}` };
+      await this.hydrateStore(/* forceRefresh */ true);
+      if (!this.storeRewindTo(target)) {
+        return { rewound: false, error: `Message not found: ${target}` };
+      }
     }
     if (this.synced !== null && !this.onChain(this.synced)) {
       this.synced = null;
@@ -4016,7 +4072,7 @@ export class AgyTransport implements KernelSession {
     this.synced = null;
     this.handedOff = 0;
     this.used = null;
-    if (!opts.hasHistory) return;
+    if (!opts.hasHistory || this.closed) return;
     const account = trimmedString(opts.toAccount);
     const fromAccount = trimmedString(opts.fromAccount);
     const masked = account ? maskEmail(account) : null;

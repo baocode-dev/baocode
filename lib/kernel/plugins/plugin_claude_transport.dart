@@ -3796,6 +3796,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       }
     }
     try {
+      if (subtype == 'rewind_conversation') {
+        await _rawMessageChain.catchError((_) {});
+        if (_closed) return;
+      }
       final plugin = _ensurePlugin();
       if (plugin is! PluginKernel) {
         _refuse(id, 'Not supported by $label');

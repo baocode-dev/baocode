@@ -4066,4 +4066,241 @@ exec "${process.execPath}" run "${fakeScript}" "$@"
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("hydrateStore retries after failure and rewind handles queued/pre-takeUp turns", async () => {
+    const rt = new FakeRuntime(() => new FakeAcpTransport(defaultAgent("Ok.")), brainDir);
+    const gate = deferred<void>();
+    let reads = 0;
+    const c = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "sess-rw-race",
+      initialChain: [{ type: "user", uuid: "u0", message: { role: "user", content: [{ type: "text", text: "hi" }] } }],
+    });
+    const origRead = c.host.readStoreChain!.bind(c.host);
+    c.host.readStoreChain = async (id) => {
+      if (++reads === 1) {
+        await gate.promise;
+        throw new Error("timeout");
+      }
+      return origRead(id);
+    };
+    const t = new AgyTransport(c.ctx, { runtime: rt, brainDir, timings: FAST_TIMINGS });
+    const msg = (uuid: string) => ({ type: "user", uuid, message: { role: "user", content: [{ type: "text", text: uuid }] } });
+    t.write(msg("u1"));
+    t.write(msg("u2"));
+    t.write(msg("u3"));
+    await waitFor(() => reads === 1);
+    expect(await t.rawControl("rewind_conversation", { target_message_uuid: "u3", interrupt_if_running: true })).toEqual({ rewound: true });
+    const rwActive = t.rawControl("rewind_conversation", { target_message_uuid: "u1", interrupt_if_running: true });
+    gate.resolve();
+    expect(await rwActive).toEqual({ rewound: true });
+    expect(rt.started).toHaveLength(0);
+    expect(await t.rawControl("rewind_conversation", { target_message_uuid: "u0" })).toEqual({ rewound: true });
+    expect(reads).toBe(2);
+    await t.end();
+  });
+
+  test("cancel/rewind during pre-turn and mid-turn account failover aborts without spawning retry prompt", async () => {
+    const msg = (uuid: string) => ({
+      type: "user",
+      uuid,
+      message: { role: "user", content: [{ type: "text", text: uuid }] },
+    });
+
+    // 1. Rewind while awaiting syncCredentials skips ensureTurnAccount and takeUp.
+    const syncGate = deferred<void>();
+    let syncStarted = false;
+    let ensureCalls = 0;
+    const rt1 = new FakeRuntime(() => new FakeAcpTransport(defaultAgent("Ok.")), brainDir);
+    rt1.onSync = async () => {
+      syncStarted = true;
+      await syncGate.promise;
+      return { changed: false, switched: false, account: "a@gmail.com", fingerprint: "fp-a" };
+    };
+    (rt1 as AgyTransportRuntime).ensureTurnAccount = async () => {
+      ensureCalls++;
+      return {
+        switched: false,
+        fromAccountId: "acc-a",
+        fromAccount: "a@gmail.com",
+        toAccountId: "acc-a",
+        toAccount: "a@gmail.com",
+        toFingerprint: "fp-a",
+      };
+    };
+    const c1 = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "sess-fo-cancel-sync",
+      initialChain: [msg("u0")],
+    });
+    const t1 = new AgyTransport(c1.ctx, { runtime: rt1, brainDir, timings: FAST_TIMINGS });
+    t1.write(msg("u1"));
+    await waitFor(() => syncStarted);
+    const rw1 = t1.rawControl("rewind_conversation", { target_message_uuid: "u1", interrupt_if_running: true });
+    syncGate.resolve();
+    expect(await rw1).toEqual({ rewound: true });
+    expect(ensureCalls).toBe(0);
+    expect(rt1.started).toHaveLength(0);
+    await t1.end();
+
+    // 2. Rewind while awaiting ensureTurnAccount skips takeUp while retaining the switched credential state.
+    const ensureGate = deferred<void>();
+    let ensureStarted = false;
+    const rt2 = new FakeRuntime(() => new FakeAcpTransport(defaultAgent("Ok.")), brainDir);
+    (rt2 as AgyTransportRuntime).ensureTurnAccount = async () => {
+      ensureStarted = true;
+      await ensureGate.promise;
+      return {
+        switched: true,
+        fromAccountId: "acc-a",
+        fromAccount: "a@gmail.com",
+        toAccountId: "acc-b",
+        toAccount: "b@gmail.com",
+        toFingerprint: "fp-b",
+      };
+    };
+    const c2 = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "sess-fo-cancel-ensure",
+      initialChain: [msg("u0")],
+    });
+    const t2 = new AgyTransport(c2.ctx, { runtime: rt2, brainDir, timings: FAST_TIMINGS });
+    t2.write(msg("u2"));
+    await waitFor(() => ensureStarted);
+    const rw2 = t2.rawControl("rewind_conversation", { target_message_uuid: "u2", interrupt_if_running: true });
+    ensureGate.resolve();
+    expect(await rw2).toEqual({ rewound: true });
+    expect(rt2.started).toHaveLength(0);
+    expect(c2.store.chain.some((e) => e.uuid === "u2")).toBe(false);
+    expect(c2.stream.some((m) => m.type === "system" && m.subtype === "account_switch")).toBe(true);
+    await t2.end();
+
+    // 3. Rewind while awaiting mid-turn failoverAccount stops without retrying on account B or leaking quota error.
+    let activeAccount = "alpha@gmail.com";
+    let activeFp = "fp-alpha";
+    let promptsSeen = 0;
+    const failoverGate = deferred<void>();
+    let failoverStarted = false;
+    const rt3 = new FakeRuntime(() => {
+      const who = activeAccount;
+      return new FakeAcpTransport(async (agent, method, params) => {
+        if (method === "initialize") return { protocolVersion: 1, agentCapabilities: {} };
+        if (method === "session/new") return { sessionId: `agy-${who}-${promptsSeen}` };
+        if (method === "session/set_config_option") return {};
+        if (method === "session/prompt") {
+          promptsSeen++;
+          if (who === "alpha@gmail.com") {
+            throw new AcpError(429, "RESOURCE_EXHAUSTED: quota hit on alpha");
+          }
+          agent.say(String(params.sessionId), {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: `reply from ${who}` },
+          });
+          return { stopReason: "end_turn" };
+        }
+        return {};
+      });
+    }, brainDir);
+    rt3.onSync = () => ({
+      changed: false,
+      switched: false,
+      account: activeAccount,
+      fingerprint: activeFp,
+    });
+    (rt3 as AgyTransportRuntime).failoverAccount = async () => {
+      failoverStarted = true;
+      await failoverGate.promise;
+      activeAccount = "beta@gmail.com";
+      activeFp = "fp-beta";
+      return {
+        switched: true,
+        fromAccountId: "acc-alpha",
+        fromAccount: "alpha@gmail.com",
+        toAccountId: "acc-beta",
+        toAccount: "beta@gmail.com",
+        toFingerprint: activeFp,
+      };
+    };
+    const c3 = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "sess-fo-cancel-mid",
+      model: "gemini-4-neon",
+    });
+    const t3 = new AgyTransport(c3.ctx, { runtime: rt3, brainDir, timings: FAST_TIMINGS });
+    t3.write(msg("u1"));
+    await waitFor(() => failoverStarted);
+    const rw3 = t3.rawControl("rewind_conversation", { target_message_uuid: "u1", interrupt_if_running: true });
+    failoverGate.resolve();
+    expect(await rw3).toEqual({ rewound: true });
+    expect(promptsSeen).toBe(1);
+    expect(rt3.started).toHaveLength(1);
+    const midResults = c3.stream.filter((m) => m.type === "result");
+    expect(midResults).toHaveLength(1);
+    expect(midResults[0]?.is_error).toBe(false);
+    expect(
+      c3.storeNotes.some(
+        (n) =>
+          n.op === "note" &&
+          (n.entry as Record<string, unknown>).op === "rewindTo" &&
+          ((n.entry as Record<string, unknown>).entry as Record<string, unknown>)?.uuid === "u1",
+      ),
+    ).toBe(true);
+
+    // Follow-up turn runs cleanly on beta without redundant switching.
+    const h3 = new KernelHarness(t3, c3.stream, c3.onStream);
+    await h3.send("after rewind");
+    await t3.end();
+    expect(promptsSeen).toBe(2);
+    const allResults = c3.stream.filter((m) => m.type === "result");
+    expect(allResults).toHaveLength(2);
+    expect(allResults[1]?.is_error).toBe(false);
+    expect(
+      c3.stream.filter((m) => m.type === "system" && m.subtype === "account_switch"),
+    ).toHaveLength(1);
+
+    // 4. Rewind while ensureSession is starting aborts before sending session/prompt.
+    const startGate = deferred<void>();
+    let startCalled = false;
+    let promptCalled = false;
+    const rt4 = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (_agent, method) => {
+          if (method === "initialize") return { protocolVersion: 1, agentCapabilities: {} };
+          if (method === "session/new") return { sessionId: "agy-cold-1" };
+          if (method === "session/set_config_option") return {};
+          if (method === "session/prompt") {
+            promptCalled = true;
+            return { stopReason: "end_turn" };
+          }
+          return {};
+        }),
+      brainDir,
+    );
+    const origStart = rt4.start.bind(rt4);
+    rt4.start = async (dir) => {
+      startCalled = true;
+      await startGate.promise;
+      return origStart(dir);
+    };
+    const c4 = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "sess-fo-cancel-start",
+    });
+    const t4 = new AgyTransport(c4.ctx, { runtime: rt4, brainDir, timings: FAST_TIMINGS });
+    t4.write(msg("u4"));
+    await waitFor(() => startCalled);
+    const rw4 = t4.rawControl("rewind_conversation", { target_message_uuid: "u4", interrupt_if_running: true });
+    startGate.resolve();
+    expect(await rw4).toEqual({ rewound: true });
+    expect(promptCalled).toBe(false);
+    const startResults = c4.stream.filter((m) => m.type === "result");
+    expect(startResults).toHaveLength(1);
+    expect(startResults[0]?.is_error).toBe(false);
+    await t4.end();
+  });
 });

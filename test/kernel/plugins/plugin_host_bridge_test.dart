@@ -2972,5 +2972,113 @@ void main() {
         'standard',
       ]);
     });
+
+    test('claude-stream rewind_conversation awaits in-flight raw user message before sending control', () async {
+      final order = <String>[];
+      final rawMsgStarted = Completer<void>();
+      final rawMsgGate = Completer<void>();
+      final proc = makeProcess((ch, msg) {
+        final id = msg['id'];
+        if (id == null) return;
+        switch (msg['method']) {
+          case 'initialize':
+            ch.sendResult(id, {'protocolVersion': 2});
+          case 'session/create':
+            ch.sendResult(id, {'ok': true});
+          case 'session/rawMessage':
+            order.add('rawMessage:start');
+            if (!rawMsgStarted.isCompleted) rawMsgStarted.complete();
+            rawMsgGate.future.then((_) {
+              order.add('rawMessage:done');
+              ch.sendResult(id, {'ok': true});
+            });
+          case 'session/rawControl':
+            final params = (msg['params']! as Map).cast<String, Object?>();
+            order.add('rawControl:${params['subtype']}');
+            ch.sendResult(
+              id,
+              params['subtype'] == 'rewind_conversation'
+                  ? {'rewound': true}
+                  : const <String, Object?>{},
+            );
+          case 'session/dispose':
+          case 'shutdown':
+            ch.sendResult(id, const <String, Object?>{});
+        }
+      });
+      addTearDown(proc.stop);
+
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: cwd),
+        pluginId: 'antigravity',
+        label: 'Antigravity',
+        protocolMode: 'claude-stream',
+        store: SessionStore(sessionId: 's-rw-order', cwd: cwd),
+        environment: env,
+        brief: const ForeignBrief(),
+        mcpServersLoader: () async => const [],
+        createKernel: (ctx) => makeKernel(ctx, proc),
+      );
+      addTearDown(() async {
+        if (!rawMsgGate.isCompleted) rawMsgGate.complete();
+        transport.close();
+        await transport.exited;
+      });
+
+      final initDone = transport.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response']! as Map)['request_id'] == 'i1',
+      );
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'i1',
+        'request': {'subtype': 'initialize'},
+      });
+      await initDone;
+      order.clear();
+
+      final rewindReply = transport.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response']! as Map)['request_id'] == 'rw1',
+      );
+
+      transport.write({
+        'type': 'user',
+        'uuid': 'u1',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'hello'},
+          ],
+        },
+      });
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'rw1',
+        'request': {
+          'subtype': 'rewind_conversation',
+          'target_message_uuid': 'u1',
+          'interrupt_if_running': true,
+        },
+      });
+
+      await rawMsgStarted.future.timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(order, ['rawMessage:start']);
+
+      rawMsgGate.complete();
+      final reply = await rewindReply;
+      expect(
+        ((reply['response']! as Map)['response']! as Map)['rewound'],
+        isTrue,
+      );
+      expect(order, [
+        'rawMessage:start',
+        'rawMessage:done',
+        'rawControl:rewind_conversation',
+      ]);
+    });
   });
 }
