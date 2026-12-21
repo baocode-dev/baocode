@@ -1064,8 +1064,14 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
                 }
                 return git.state == null
                     // Not a repository (yet): Source Control's welcome, but
-                    // for a change opened.
-                    ? card(_overlay() ?? _rescanEmpty(widget.changes))
+                    // for a change opened. Wait for the first load so a real
+                    // repository does not flash the empty-state rescan button.
+                    ? card(
+                        _overlay() ??
+                            (git.loaded
+                                ? _rescanEmpty(widget.changes)
+                                : widget.changes),
+                      )
                     : _page(git, git.state!);
               },
             ),

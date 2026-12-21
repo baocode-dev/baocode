@@ -142,4 +142,31 @@ void main() {
       expect(find.text('Found 1 new repository.'), findsWidgets);
     },
   );
+
+  testWidgets(
+    'empty-state rescan button waits for initial repository status load',
+    (tester) async {
+      final status = Completer<void>();
+      root
+        ..isRepository = false
+        ..hold = (arguments) =>
+            FakeGit.subcommand(arguments) == 'rev-parse' ? status.future : null;
+      await pumpWorkbench(
+        tester,
+        const {'a.txt': 'a'},
+        git: root.repository(),
+        repositoryDetection: IdeRepositoryDetection(
+          find: (_) async => const [],
+          open: (path) => FakeGit(path).repository(),
+        ),
+      );
+      await tester.pump();
+      await chord(tester, LogicalKeyboardKey.keyG, control: true, shift: true);
+      await tester.pump();
+      expect(find.text('Rescan Project Repositories'), findsNothing);
+      status.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Rescan Project Repositories'), findsOneWidget);
+    },
+  );
 }
