@@ -124,9 +124,15 @@ void main() {
 
     await chord(tester, LogicalKeyboardKey.keyG, control: true, shift: true);
     await tester.pumpAndSettle();
-    // Every repository under its header in the local changes (#76): its
-    // branch after its name, and its changes.
-    expect(find.text('Repositories'), findsNothing);
+    // The log shows the selected repository alone; other repositories are
+    // available in its dropdown, not simultaneously in the changes tree.
+    expect(find.text('README.md'), findsWidgets);
+    expect(find.text('new.dart'), findsNothing);
+    expect(_statusBar('dev'), findsNothing);
+    await tester.tap(find.byTooltip('Repository'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining(RegExp(r'^app(\s+\(2\))?$')));
+    await tester.pumpAndSettle();
     final appHeader = find.byKey(ValueKey('r:${inRoot('app')}')).first;
     expect(
       find.descendant(
@@ -138,13 +144,8 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(find.text('README.md'), findsWidgets);
+    expect(find.text('README.md'), findsNothing);
     expect(find.text('new.dart'), findsOneWidget);
-
-    // The one clicked is the one shown (the status bar's branch).
-    expect(_statusBar('dev'), findsNothing);
-    await tester.tap(appHeader);
-    await tester.pumpAndSettle();
     expect(_statusBar('dev'), findsOneWidget);
   });
 }
