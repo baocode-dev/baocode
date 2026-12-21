@@ -205,7 +205,7 @@ const DEFAULT_BUILTIN_COMMANDS: ReadonlyArray<Record<string, unknown>> = [
 ];
 
 const SLASH_COMMAND_PATTERN =
-  /^\/([A-Za-z0-9][A-Za-z0-9:_-]*)(?:\s+([\s\S]*))?$/;
+  /^\/([A-Za-z0-9_][A-Za-z0-9_:.\-]*)(?:\s+([\s\S]*))?$/;
 
 const BRAIN_ARTIFACT_PATTERN =
   /[/\\]antigravity-cli[/\\]brain[/\\]([^/\\]+)[/\\](.+)$/;
@@ -1333,12 +1333,13 @@ function expandBriefCommand(
   command: ForeignBriefCommand,
   args: string,
   sessionId = "",
+  allowLocalRead = true,
 ): string {
   const trimmedArgs = args.trim();
   const baseDir = dirname(command.path);
   let raw: string | null = null;
   try {
-    raw = readFileSync(command.path, "utf-8");
+    raw = allowLocalRead ? readFileSync(command.path, "utf-8") : null;
   } catch {
     raw = null;
   }
@@ -2360,7 +2361,7 @@ export class AgyTransport implements KernelSession {
       "session/prompt",
       {
         sessionId: session,
-        prompt: AgyTransport.acpPrompt(this.expandSlashContent(content)),
+        prompt: this.buildAcpPrompt(content),
       },
       { timeoutMs: 0 },
     );
@@ -2590,10 +2591,7 @@ export class AgyTransport implements KernelSession {
         "session/prompt",
         {
           sessionId: session,
-          prompt: AgyTransport.acpPrompt(
-            this.expandSlashContent(content),
-            handoff,
-          ),
+          prompt: this.buildAcpPrompt(content, handoff),
         },
         { timeoutMs: 0 },
       );
@@ -2795,8 +2793,9 @@ export class AgyTransport implements KernelSession {
   static acpPrompt(
     content: ReadonlyArray<Record<string, unknown>>,
     handoff?: string | null,
+    skipSlash = false,
   ): Record<string, unknown>[] {
-    const slash = AgyTransport.slashCommandIn(content);
+    const slash = skipSlash ? null : AgyTransport.slashCommandIn(content);
     if (!slash) {
       const out: Record<string, unknown>[] = [];
       if (handoff) out.push({ type: "text", text: handoff });
@@ -4925,6 +4924,11 @@ export class AgyTransport implements KernelSession {
     return null;
   }
 
+  private buildAcpPrompt(content: ReadonlyArray<Record<string, unknown>>, handoff?: string | null) {
+    const expanded = this.expandSlashContent(content);
+    return AgyTransport.acpPrompt(expanded, handoff, expanded !== content);
+  }
+
   private expandSlashContent(
     content: ReadonlyArray<Record<string, unknown>>,
   ): ReadonlyArray<Record<string, unknown>> {
@@ -4932,7 +4936,9 @@ export class AgyTransport implements KernelSession {
     if (!slash) return content;
     const command = this.resolveBriefCommand(slash.name);
     if (!command) return content;
-    const expanded = expandBriefCommand(command, slash.args, this.sessionId);
+    const allowLocalRead =
+      !this.disablesBuiltinTools || !this.hostMcpServers.some((s) => s.name === "remote");
+    const expanded = expandBriefCommand(command, slash.args, this.sessionId, allowLocalRead);
     return content.map((block, i) =>
       i === slash.index ? { ...block, text: expanded } : block,
     );

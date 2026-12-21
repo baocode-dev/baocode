@@ -1389,6 +1389,39 @@ exec "${process.execPath}" run "${fakeScript}" "$@"
     expect(latestCmds.some((c) => c.name === "hotfix")).toBe(true);
     expect(latestCmds.some((c) => c.name === "review")).toBe(false);
 
+    // Dotted/underscore names expand, and bodies starting with `/compact` are not re-parsed by acpPrompt.
+    const slashBodyFile = join(root, "commands", "_v1.2.md");
+    writeFileSync(slashBodyFile, "/compact keep this literal");
+    await kernel.sendContent(
+      [
+        { type: "text", text: "<system-reminder>keep-me</system-reminder>" },
+        { type: "text", text: "/_v1.2" },
+      ],
+      { _brief: { files: [], skills: [{ name: "model-only", text: "- model-only: Internal helper (/skills/model-only/SKILL.md)" }], commands: [{ name: "_v1.2", path: slashBodyFile, isSkill: false }] } },
+    );
+    const literalBlocks = runtime.started[0].requests
+      .filter((r) => r.method === "session/prompt")
+      .at(-1)!.params.prompt as Array<{ text: string }>;
+    expect(literalBlocks.map((b) => b.text)).toEqual([
+      "<system-reminder>keep-me</system-reminder>",
+      "/compact keep this literal",
+    ]);
+
+    // Remote workspace skips local readFileSync even when a local file exists at command.path.
+    const rRuntime = new FakeRuntime(() => new FakeAcpTransport(defaultAgent("ok")));
+    const r = createHostAndSessionCtx({
+      root, cwd, sessionId: "remote-slash-1",
+      mcpServers: [{ name: "remote", type: "http", url: "http://127.0.0.1:1/mcp" }],
+      brief: { files: [], skills: [], commands: [{ name: "review", path: reviewCmdFile, isSkill: false }] },
+    });
+    r.ctx.workspace = { ...r.ctx.workspace, tools: [] };
+    const rTransport = new AgyTransport(r.ctx, { runtime: rRuntime, timings: FAST_TIMINGS });
+    await new KernelHarness(rTransport, r.stream, r.onStream).send("/review main");
+    const rPrompt = (rRuntime.started[0].requests.find((req) => req.method === "session/prompt")!.params.prompt as Array<{ text: string }>)[0]!.text;
+    expect(rPrompt).toContain(`Follow the instructions in ${reviewCmdFile} for /review.`);
+    expect(rPrompt).not.toContain("Inspect the git diff carefully.");
+    rTransport.close();
+
     transport.close();
   });
 

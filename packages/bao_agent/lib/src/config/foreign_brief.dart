@@ -43,6 +43,7 @@ class ForeignBrief {
     this.files = const [],
     this.skills = const [],
     this.commands = const [],
+    this.commandsKnown = true,
     this.autoMemoryDir,
   });
 
@@ -212,6 +213,9 @@ class ForeignBrief {
     })
   >
   commands;
+
+  /// False when decoded from an older remote server that omitted `commands`.
+  final bool commandsKnown;
 
   /// The folder the agent's own memory of this project is kept in; null when
   /// auto memory is turned off.

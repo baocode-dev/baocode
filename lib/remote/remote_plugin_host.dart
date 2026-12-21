@@ -1151,7 +1151,7 @@ class RemotePluginHost implements RemotePluginBridge {
         }
         return PluginClaudeTransport.encodeForeignBrief(
           encodedBriefLaunch,
-          _decodeForeignBrief(raw),
+          decodeForeignBrief(raw),
         );
       } on Object catch (error) {
         if (client != null && _isMethodNotFound(error)) {
@@ -1402,7 +1402,8 @@ class RemotePluginHost implements RemotePluginBridge {
     return copy;
   }
 
-  static ForeignBrief _decodeForeignBrief(Map<String, Object?> raw) {
+  @visibleForTesting
+  static ForeignBrief decodeForeignBrief(Map<String, Object?> raw) {
     final files = <({String path, String type, String text})>[];
     if (raw['files'] case final List rawFiles) {
       for (final item in rawFiles) {
@@ -1437,6 +1438,7 @@ class RemotePluginHost implements RemotePluginBridge {
             String? pluginRoot,
           })
         >[];
+    final hasCommands = raw['commands'] is List;
     if (raw['commands'] case final List rawCommands) {
       for (final item in rawCommands) {
         if (item is! Map) continue;
@@ -1466,6 +1468,7 @@ class RemotePluginHost implements RemotePluginBridge {
       files: files,
       skills: skills,
       commands: commands,
+      commandsKnown: hasCommands,
     );
   }
 
