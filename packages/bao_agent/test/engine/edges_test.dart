@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart';
-import 'package:bao_agent/src/tools/file_state.dart';
 import 'package:bao_agent/src/tools/tool.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
