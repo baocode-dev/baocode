@@ -7,6 +7,9 @@ import type {
   ToolCallItem,
 } from "@baocode/kernel-sdk";
 
+import { snapshot } from "./swarm.ts";
+import { visibleMessage } from "./items.ts";
+
 type RecordValue = Record<string, unknown>;
 type Tool = Omit<ToolCallItem, "t">;
 
@@ -45,12 +48,6 @@ function webTool(item: RecordValue): Tool {
     ...(pattern ? { detail: pattern } : {}),
     ...(results.length ? { output: short(`Results: ${JSON.stringify(results)}`) } : {}),
   };
-}
-
-function visibleMessage(item: RecordValue | undefined): string | undefined {
-  if (item?.type !== "agentMessage") return;
-  const display = record(record(item.moderation)?.display)?.mode;
-  if (display !== "hide" && display !== "block") return text(item.text);
 }
 
 /** Only inline image data travels over the wire. Never fetch URLs or open files here. */
@@ -435,6 +432,29 @@ export class CodexActivity {
     if (!this.deferred.size) return;
     for (const run of this.deferred.values()) this.emit().agent(run.id, { ...run.card });
     this.deferred.clear();
+    const parent = this.mainThread();
+    if (parent) {
+      this.emit().swarmReported(
+        snapshot(
+          parent,
+          [...this.runs.entries()].map(([conversationId, { card }], i) => ({
+            conversationId,
+            role: "worker",
+            name: (card.agentType || "worker") + "-" + (i + 1),
+            model: card.model,
+            brief: card.prompt,
+            startedAt: card.startedAt ?? 0,
+            status:
+              card.status === "running"
+                ? "working"
+                : card.status === "failed"
+                  ? "killed"
+                  : "stopped",
+            currentActivity: card.activity ?? card.result?.slice(0, 500),
+          })),
+        ),
+      );
+    }
     this.publishTasks(
       [...this.runs.values()].map(({ card, id }) => ({
         id,

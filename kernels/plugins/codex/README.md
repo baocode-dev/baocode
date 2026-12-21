@@ -34,9 +34,13 @@ use the device sign-in flow when supported.
   sessions page through saved turns. Shared chats use BaoCode's transcript.
   Rewind uses `thread/revert` for paginated threads and `thread/rollback` for older
   CLIs. File changes are preserved. The CLI must support the requested operation.
+- Run explicitly listed skill and command prompts with quoted arguments, numbered
+  placeholders and skill directories. The original slash command stays in the chat.
+  A remote workspace resolves its own paths through its MCP bridge.
 - Use `/review [instructions]` in Agent mode or `/compact` for native operations.
   Use `/diff` and `/init` for guided prompts. `/new` switches to a fresh thread.
-  Plan mode uses native collaboration settings. An approved plan starts an Agent turn.
+  Plan mode uses native collaboration settings. Completed plans appear as
+  actionable cards in compatible shared chats. Older hosts receive plain text.
 - Show approvals, structured questions, MCP elicitation, plan steps, Codex
   subagents, and background terminal tasks. Stop only terminals reported by the
   current thread. The UI depends on the host adapter in the matching BaoCode build.
@@ -51,8 +55,8 @@ use the device sign-in flow when supported.
 
 Some RPCs depend on the installed CLI version and its experimental API. Older
 servers may omit background tasks or reject isolated auxiliary requests.
-Codex collaboration uses native subagent events. Antigravity-specific swarm files
-and the Claude stream transport are not part of this plugin.
+Codex collaboration uses native child-thread events for the swarm view. Reopening
+a conversation restores direct children visible to the current account.
 
 ## Verification
 
@@ -61,6 +65,7 @@ From the BaoCode repository root, with Bun and project dependencies available:
 ```sh
 (cd kernels && bun test --timeout 15000 plugins/codex host sdk)
 BAOCODE_CODEX_TEST_BINARY=/absolute/path/to/codex bun test kernels/plugins/codex/test/native.test.ts
+flutter test test/kernel/plugins/codex_plugin_test.dart
 dart run tool/bundle_kernel_host.dart --check
 dart run tool/publish_plugins.dart --no-sign --smoke --out /tmp/baocode-plugins
 bun kernels/plugins/codex/test/live.ts --replay

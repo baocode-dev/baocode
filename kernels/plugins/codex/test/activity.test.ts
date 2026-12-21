@@ -317,7 +317,22 @@ describe("Codex activity", () => {
     ).toBeTrue();
     expect(agents().at(-1)).toMatchObject({ result: "Clean tree", status: "succeeded" });
     expect(tools()).toBeEmpty();
-    expect(events.every((e) => e.type === "itemUpserted" || e.type === "tasks")).toBeTrue();
+    expect(
+      events.every(
+        (e) => e.type === "itemUpserted" || e.type === "tasks" || e.type === "swarmReported",
+      ),
+    ).toBeTrue();
+    expect(events.filter((e) => e.type === "swarmReported").at(-1)?.swarm).toMatchObject({
+      members: [
+        { role: "coordinator" },
+        {
+          role: "worker",
+          conversationId: "child",
+          status: "stopped",
+          currentActivity: "Clean tree",
+        },
+      ],
+    });
     expect(notify("turn/completed", { turn: { id: "parent-turn" } })).toBeFalse();
     expect(notify("turn/plan/updated", { threadId: "unrelated", plan: [] })).toBeFalse();
   });

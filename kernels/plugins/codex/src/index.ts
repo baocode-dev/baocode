@@ -10,7 +10,6 @@ import {
   type ForeignBrief,
   type ImageAttachment,
   type InteractionAnswer,
-  type KernelCommand,
   type KernelHostContext,
   type KernelOption,
   type KernelSession,
@@ -37,6 +36,8 @@ import {
 } from "./connection.ts";
 import { fileDiff } from "./items.ts";
 import { renderHistoryTurn, type ThreadResult, type HistoryTurn, type Row } from "./history.ts";
+import { builtins, commandsFor, expandCommand } from "./commands.ts";
+import { restoreSwarm, readSwarmTranscript } from "./swarm.ts";
 import { CodexActivity } from "./activity.ts";
 import { auxiliaryPrompt } from "./auxiliary.ts";
 import { CodexInteractions } from "./interactions.ts";
@@ -346,6 +347,8 @@ export const CODEX_CAPABILITIES = [
   "contextSize",
   "fast",
   "commands",
+  "startPlans",
+  "suggestFiles",
   "context",
   "usage",
   "backgroundTasks",
@@ -359,6 +362,7 @@ export const CODEX_CAPABILITIES = [
   "catalog",
   "mcp",
   "subagents",
+  "swarm",
   "quota",
   "accounts",
   "auxiliary",
@@ -399,14 +403,6 @@ interface QueuedTurn {
   resolve: () => void;
   reject: (err: unknown) => void;
 }
-
-const COMMANDS: KernelCommand[] = [
-  { name: "review", description: "Review uncommitted changes" },
-  { name: "compact", description: "Summarize the conversation" },
-  { name: "init", description: "Write an AGENTS.md for this project" },
-  { name: "diff", description: "Ask Codex to summarize the current Git diff" },
-  { name: "new", description: "Start a new chat" },
-];
 
 function configuredString(config: Record<string, unknown>, key: string): string | undefined {
   const value = config[key];
@@ -642,7 +638,12 @@ class CodexSession implements KernelSession {
       effort: this.buildEffortState(),
       contextSize: this.buildContextState(),
       fast: this.buildFastState(),
-      commands: COMMANDS,
+      commands: [
+        ...builtins,
+        ...[...commandsFor(this.resolveBrief()).values()].map(
+          ({ name, description, argumentHint }) => ({ name, description, argumentHint }),
+        ),
+      ],
       contextWindow: this.contextWindow,
     });
   }
@@ -855,7 +856,12 @@ class CodexSession implements KernelSession {
         ? "Inspect this project and create or update AGENTS.md with concise repository-specific instructions."
         : command === "/diff"
           ? "Inspect and summarize the staged and unstaged Git diff in this workspace. Do not modify any files."
-          : turn.text;
+          : expandCommand(
+              turn.text,
+              commandsFor(this.resolveBrief()),
+              this.ctx.sessionId || this.threadId || "",
+              !this.disablesBuiltinTools || !this.ctx.mcpServers?.some((s) => s.name === "remote"),
+            );
     const texts = [prompt];
     if (reminder) {
       if (SLASH_COMMAND_PATTERN.test(command)) texts.push(reminder);
@@ -1198,7 +1204,7 @@ class CodexSession implements KernelSession {
     const plan = this.pendingPlan;
     this.pendingPlan = undefined;
     this.currentEmit.plan(plan.id, {
-      path: "plan:" + plan.id,
+      path: "",
       text: plan.text,
       status: "approved",
     });
@@ -2121,7 +2127,7 @@ class CodexSession implements KernelSession {
         const nextText = (this.planText.get(id) ?? "") + delta;
         this.planText.set(id, nextText);
         this.currentEmit.plan(id, {
-          path: `plan:${id}`,
+          path: "",
           text: nextText,
           status: "drafting",
         });
@@ -2251,7 +2257,7 @@ class CodexSession implements KernelSession {
       case "plan": {
         const text = typeof item.text === "string" ? item.text : "";
         this.planText.set(id, text);
-        this.currentEmit.plan(id, { path: `plan:${id}`, text, status: "drafting" });
+        this.currentEmit.plan(id, { path: "", text, status: "drafting" });
       }
     }
   }
@@ -2359,9 +2365,9 @@ class CodexSession implements KernelSession {
         const text = typeof item.text === "string" ? item.text : (this.planText.get(id) ?? "");
         this.planText.delete(id);
         this.pendingPlan = text.trim() ? { id, text } : undefined;
-        this.currentEmit.plan(id, { path: `plan:${id}`, text, status: "awaiting" });
-        // The events-to-Claude adapter renders assistant text, not PlanItem.
-        if (text) this.currentEmit.assistantDone(id + ":body", text, { at: Date.now() });
+        // Wait for turn/completed. A finished item may still be followed
+        // by an interrupted turn, which must not offer a runnable plan.
+        if (!this.pendingPlan) this.currentEmit.itemRemoved(id);
       }
     }
   }
@@ -2550,12 +2556,20 @@ class CodexSession implements KernelSession {
       this.planText.clear();
       if (this.pendingPlan) {
         const { id, text } = this.pendingPlan;
-        this.currentEmit.plan(id, { path: "plan:" + id, text, status: "sentBack" });
+        this.currentEmit.plan(id, { path: "", text, status: "sentBack" });
         this.pendingPlan = undefined;
       }
     } else {
       for (const id of [...this.planText.keys()]) {
         this.handleItemCompleted({ type: "plan", id });
+      }
+      if (this.pendingPlan) {
+        const { id, text } = this.pendingPlan;
+        this.currentEmit.plan(id, { path: "", text, status: "awaiting" });
+        // Older shared-chat adapters render only assistant text.
+        if (this.ctx.switches?.planCards !== true) {
+          this.currentEmit.assistantDone(id + ":body", text, { at: Date.now() });
+        }
       }
     }
     this.interactions?.clear();
@@ -2622,6 +2636,8 @@ export default defineKernel({
   accounts: codexAccountsHandler,
   getModels,
   auxiliaryPrompt,
+  restoreSwarm,
+  readSwarmTranscript,
   catalog: {
     async delete(id: string, ctx: KernelHostContext): Promise<void> {
       const client = await openCodex(ctx);
