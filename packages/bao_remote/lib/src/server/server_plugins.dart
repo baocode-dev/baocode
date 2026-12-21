@@ -880,11 +880,27 @@ class ServerPlugins {
             for (final skill in brief.skills)
               {'name': skill.name, 'text': skill.text},
           ],
+          'commands': [
+            for (final command in brief.commands)
+              {
+                'name': command.name,
+                'description': command.description,
+                'path': command.path,
+                if (command.argumentHint != null &&
+                    command.argumentHint!.isNotEmpty)
+                  'argumentHint': command.argumentHint,
+                'isSkill': command.isSkill,
+                if (command.pluginRoot != null &&
+                    command.pluginRoot!.isNotEmpty)
+                  'pluginRoot': command.pluginRoot,
+              },
+          ],
         };
       } on Object {
         return const <String, Object?>{
           'files': <Object?>[],
           'skills': <Object?>[],
+          'commands': <Object?>[],
         };
       }
     });

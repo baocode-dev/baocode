@@ -42,6 +42,7 @@ class ForeignBrief {
     this.text,
     this.files = const [],
     this.skills = const [],
+    this.commands = const [],
     this.autoMemoryDir,
   });
 
@@ -96,21 +97,36 @@ class ForeignBrief {
       }
     }
     final overrides = settings.skillOverrides;
+    final loaded = loadPromptCommands(
+      paths: paths,
+      cwd: cwd,
+      plugins: loadPlugins(paths, settings),
+      additional: additional,
+      extraSkillDirs: extraSkillDirs,
+      includeSyncedSkills: includeSyncedSkills,
+    );
     final skills = [
-      for (final command in loadPromptCommands(
-        paths: paths,
-        cwd: cwd,
-        plugins: loadPlugins(paths, settings),
-        additional: additional,
-        extraSkillDirs: extraSkillDirs,
-        includeSyncedSkills: includeSyncedSkills,
-      ))
+      for (final command in loaded)
         if (command.isSkill &&
             command.modelInvocable &&
             command.source != 'bundled' &&
             overrides[command.name] != 'off' &&
             overrides[command.name] != 'user-invocable-only')
           command,
+    ];
+    final commands = [
+      for (final command in loaded)
+        if (command.userInvocable &&
+            command.source != 'bundled' &&
+            overrides[command.name] != 'off')
+          (
+            name: command.name,
+            description: command.description,
+            path: command.path,
+            argumentHint: command.argumentHint,
+            isSkill: command.isSkill,
+            pluginRoot: command.plugin?.root,
+          ),
     ];
     final files = [
       for (final file in memory)
@@ -165,6 +181,7 @@ class ForeignBrief {
       text: parts.isEmpty ? null : parts.join('\n\n'),
       files: files,
       skills: listed,
+      commands: commands,
       autoMemoryDir: autoMemoryDir,
     );
   }
@@ -176,8 +193,25 @@ class ForeignBrief {
   /// name), and its heading and content as told.
   final List<({String path, String type, String text})> files;
 
-  /// Each skill's line.
+  /// Each model-invocable skill's line (advertised in `# Skills`).
   final List<({String name, String text})> skills;
+
+  /// Each user-invocable slash command or skill (including skills with
+  /// `disable-model-invocation: true`, `user-invocable-only`, and custom
+  /// `.claude/commands/*.md` files), kept separate from [skills] so plugins
+  /// expose `/name` completion and expand on explicit invocation without
+  /// advertising model-disabled skills in the system prompt.
+  final List<
+    ({
+      String name,
+      String description,
+      String path,
+      String? argumentHint,
+      bool isSkill,
+      String? pluginRoot,
+    })
+  >
+  commands;
 
   /// The folder the agent's own memory of this project is kept in; null when
   /// auto memory is turned off.

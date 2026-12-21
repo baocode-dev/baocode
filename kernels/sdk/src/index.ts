@@ -28,6 +28,7 @@ export type {
   FileEditedOptions,
   FileOriginal,
   ForeignBrief,
+  ForeignBriefCommand,
   ForeignBriefFile,
   ForeignBriefSkill,
   HealthCheckResult,

@@ -3057,6 +3057,19 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         {'path': file.path, 'type': file.type, 'text': file.text},
     ],
     'skills': [for (final skill in brief.skills) _encodeBriefSkill(skill)],
+    'commands': [
+      for (final command in brief.commands)
+        {
+          'name': command.name,
+          'description': command.description,
+          'path': command.path,
+          if (command.argumentHint != null && command.argumentHint!.isNotEmpty)
+            'argumentHint': command.argumentHint,
+          'isSkill': command.isSkill,
+          if (command.pluginRoot != null && command.pluginRoot!.isNotEmpty)
+            'pluginRoot': command.pluginRoot,
+        },
+    ],
     if (!launch.ownPrompt) 'skillsDirectory': ?launch.skillsDirectory,
     'directories': launch.directories,
     'readable': launch.readable,

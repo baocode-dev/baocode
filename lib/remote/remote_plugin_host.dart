@@ -1427,11 +1427,46 @@ class RemotePluginHost implements RemotePluginBridge {
         }
       }
     }
+    final commands =
+        <
+          ({
+            String name,
+            String description,
+            String path,
+            String? argumentHint,
+            bool isSkill,
+            String? pluginRoot,
+          })
+        >[];
+    if (raw['commands'] case final List rawCommands) {
+      for (final item in rawCommands) {
+        if (item is! Map) continue;
+        final name = item['name'];
+        final path = item['path'];
+        if (name is String && path is String) {
+          commands.add((
+            name: name,
+            description: item['description'] is String
+                ? item['description'] as String
+                : '',
+            path: path,
+            argumentHint: item['argumentHint'] is String
+                ? item['argumentHint'] as String
+                : null,
+            isSkill: item['isSkill'] is bool ? item['isSkill'] as bool : true,
+            pluginRoot: item['pluginRoot'] is String
+                ? item['pluginRoot'] as String
+                : null,
+          ));
+        }
+      }
+    }
     return ForeignBrief(
       text: raw['text'] as String?,
       autoMemoryDir: raw['autoMemoryDir'] as String?,
       files: files,
       skills: skills,
+      commands: commands,
     );
   }
 

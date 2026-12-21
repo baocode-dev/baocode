@@ -209,6 +209,74 @@ void main() {
       expect(brief.text, contains('conditional rule'));
       expect(brief.text, isNot(contains('SECRET_CONDITIONAL_BODY')));
     });
+
+    test('separates model-disabled skills, user-invocable-only overrides, user-invocable: false skills, and commands', () {
+      write(
+        p.join(cwd, '.claude', 'skills', 'normal', 'SKILL.md'),
+        '---\ndescription: Normal skill\nargument-hint: "[topic]"\n---\nNormal body',
+      );
+      write(
+        p.join(cwd, '.claude', 'skills', 'release', 'SKILL.md'),
+        '---\ndescription: Release build\ndisable-model-invocation: true\nargument-hint: "<version>"\n---\nRelease \$ARGUMENTS',
+      );
+      write(
+        p.join(cwd, '.claude', 'skills', 'hidden-slash', 'SKILL.md'),
+        '---\ndescription: Model only\nuser-invocable: false\n---\nHidden body',
+      );
+      write(
+        p.join(cwd, '.claude', 'skills', 'manual-override', 'SKILL.md'),
+        '---\ndescription: Manual via override\n---\nOverride body',
+      );
+      write(
+        p.join(cwd, '.claude', 'skills', 'disabled-override', 'SKILL.md'),
+        '---\ndescription: Turned off\n---\nOff body',
+      );
+      write(
+        p.join(cwd, '.claude', 'commands', 'review.md'),
+        '---\ndescription: Review diff\nargument-hint: "[branch]"\n---\nReview \$1',
+      );
+
+      final brief = ForeignBrief.of(
+        environment: env,
+        cwd: cwd,
+        prepareAutoMemory: false,
+        flagSettings: const {
+          'skillOverrides': {
+            'manual-override': 'user-invocable-only',
+            'disabled-override': 'off',
+          },
+        },
+      );
+
+      // Model-invocable skills only (no disable-model-invocation, user-invocable-only, or commands).
+      expect(
+        brief.skills.map((s) => s.name),
+        unorderedEquals(['normal', 'hidden-slash']),
+      );
+      expect(brief.text, contains('normal'));
+      expect(brief.text, contains('hidden-slash'));
+      expect(brief.text, isNot(contains('release')));
+      expect(brief.text, isNot(contains('manual-override')));
+      expect(brief.text, isNot(contains('review')));
+
+      // User-invocable commands list includes disable-model-invocation: true,
+      // user-invocable-only, and .claude/commands, while excluding user-invocable: false and off.
+      final byName = {for (final c in brief.commands) c.name: c};
+      expect(
+        byName.keys,
+        unorderedEquals(['normal', 'release', 'manual-override', 'review']),
+      );
+      expect(byName['release']!.description, 'Release build');
+      expect(byName['release']!.argumentHint, '<version>');
+      expect(byName['release']!.isSkill, isTrue);
+      expect(
+        byName['release']!.path,
+        p.join(cwd, '.claude', 'skills', 'release', 'SKILL.md'),
+      );
+      expect(byName['review']!.description, 'Review diff');
+      expect(byName['review']!.argumentHint, '[branch]');
+      expect(byName['review']!.isSkill, isFalse);
+    });
   });
 
   group('McpBridge', () {

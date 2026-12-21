@@ -200,6 +200,25 @@ function parseForeignBrief(raw) {
       }
     }
   }
+  let commands;
+  if (Array.isArray(rec.commands)) {
+    commands = [];
+    for (const entry of rec.commands) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry))
+        continue;
+      const c = entry;
+      if (typeof c.name === "string" && typeof c.path === "string") {
+        commands.push({
+          name: c.name,
+          path: c.path,
+          ...typeof c.description === "string" ? { description: c.description } : {},
+          ...typeof c.argumentHint === "string" ? { argumentHint: c.argumentHint } : {},
+          ...typeof c.isSkill === "boolean" ? { isSkill: c.isSkill } : {},
+          ...typeof c.pluginRoot === "string" ? { pluginRoot: c.pluginRoot } : {}
+        });
+      }
+    }
+  }
   return {
     ...typeof rec.systemPrompt === "string" ? { systemPrompt: rec.systemPrompt } : {},
     ...typeof rec.instructions === "string" ? { instructions: rec.instructions } : {},
@@ -209,6 +228,7 @@ function parseForeignBrief(raw) {
     ...typeof rec.autoMemoryDir === "string" ? { autoMemoryDir: rec.autoMemoryDir } : {},
     files,
     skills,
+    ...commands !== undefined ? { commands } : {},
     ...typeof rec.skillsDirectory === "string" ? { skillsDirectory: rec.skillsDirectory } : {},
     ...Array.isArray(rec.directories) ? { directories: asStringArray(rec.directories) } : {},
     ...Array.isArray(rec.readable) ? { readable: asStringArray(rec.readable) } : {},

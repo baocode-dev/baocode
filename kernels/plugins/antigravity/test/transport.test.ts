@@ -1204,6 +1204,194 @@ exec "${process.execPath}" run "${fakeScript}" "$@"
     expect(sentenceEnd.split(stagedDir).length - 1).toBe(1);
   });
 
+  test("exposes disable-model-invocation skills and commands via brief.commands without advertising them in systemPrompt, and expands slash calls", async () => {
+    const releaseDir = join(root, "skills", "release");
+    const releaseSkill = join(releaseDir, "SKILL.md");
+    mkdirSync(releaseDir, { recursive: true });
+    writeFileSync(
+      releaseSkill,
+      [
+        "---",
+        "name: release",
+        "description: Cut a release",
+        "disable-model-invocation: true",
+        "argument-hint: <version> <note>",
+        "---",
+        "Skill dir: ${CLAUDE_SKILL_DIR}",
+        "Plugin root: ${CLAUDE_PLUGIN_ROOT}",
+        "Version: $1, Note: $2, All: $ARGUMENTS",
+      ].join("\n"),
+    );
+
+    const reviewCmdFile = join(root, "commands", "review.md");
+    mkdirSync(join(root, "commands"), { recursive: true });
+    writeFileSync(
+      reviewCmdFile,
+      [
+        "---",
+        "description: Review current diff",
+        "---",
+        "Inspect the git diff carefully.",
+      ].join("\n"),
+    );
+
+    const runtime = new FakeRuntime(() => new FakeAcpTransport(defaultAgent("ok")));
+    const { ctx, stream, onStream } = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "manual-skill-1",
+      brief: {
+        files: [],
+        skills: [
+          {
+            name: "model-only",
+            text: "- model-only: Internal helper (/skills/model-only/SKILL.md)",
+          },
+        ],
+        commands: [
+          {
+            name: "release",
+            description: "Cut a release",
+            path: releaseSkill,
+            argumentHint: "<version> <note>",
+            isSkill: true,
+            pluginRoot: "/plugins/rel",
+          },
+          {
+            name: "review",
+            description: "Review current diff",
+            path: reviewCmdFile,
+            isSkill: false,
+          },
+          {
+            name: "missing",
+            description: "Fallback when file is absent",
+            path: join(root, "skills", "missing", "SKILL.md"),
+            isSkill: true,
+          },
+          {
+            name: "plan",
+            description: "Should not shadow builtin /plan",
+            path: releaseSkill,
+            isSkill: true,
+          },
+        ],
+      },
+    });
+    const transport = new AgyTransport(ctx, { runtime, timings: FAST_TIMINGS });
+    const kernel = new KernelHarness(transport, stream, onStream);
+
+    const init = (await kernel.control("initialize")).response as {
+      commands: Array<{
+        name: string;
+        builtin: boolean;
+        description: string;
+        argumentHint: string;
+      }>;
+    };
+    expect(init.commands.find((c) => c.name === "release")).toEqual({
+      name: "release",
+      builtin: false,
+      description: "Cut a release",
+      argumentHint: "<version> <note>",
+    });
+    expect(init.commands.find((c) => c.name === "review")).toEqual({
+      name: "review",
+      builtin: false,
+      description: "Review current diff",
+      argumentHint: "",
+    });
+    // user-invocable: false skills in brief.skills alone do not show up when brief.commands is present.
+    expect(init.commands.find((c) => c.name === "model-only")).toBeUndefined();
+    // Builtin commands are not shadowed by brief.commands.
+    expect(init.commands.find((c) => c.name === "plan")?.builtin).toBe(true);
+
+    // Invoke disable-model-invocation skill with quoted args.
+    await kernel.send('/release v2.0 "hotfix build"');
+    const newParams = runtime.started[0].requests.find(
+      (r) => r.method === "session/new",
+    )!.params;
+    const append = (
+      ((newParams._meta as Record<string, unknown>).antigravity as Record<
+        string,
+        unknown
+      >).systemPrompt as { append: string }
+    ).append;
+    expect(append).toContain("model-only");
+    expect(append).not.toContain("Cut a release");
+    expect(append).not.toContain(releaseSkill);
+
+    const prompts = runtime.started[0].requests
+      .filter((r) => r.method === "session/prompt")
+      .map((r) => r.params.prompt as Array<{ text: string }>);
+    expect(prompts[0]![0]!.text).toContain(`Base directory for this skill: ${releaseDir}`);
+    expect(prompts[0]![0]!.text).toContain(`Skill dir: ${releaseDir}`);
+    expect(prompts[0]![0]!.text).toContain("Plugin root: /plugins/rel");
+    expect(prompts[0]![0]!.text).toContain('Version: v2.0, Note: hotfix build, All: v2.0 "hotfix build"');
+    expect(prompts[0]![0]!.text).not.toContain("disable-model-invocation");
+
+    // Non-skill command expands body without skill base-dir prefix and appends ARGUMENTS when no placeholder exists.
+    await kernel.send("/review main");
+    const promptsAfterReview = runtime.started[0].requests
+      .filter((r) => r.method === "session/prompt")
+      .map((r) => r.params.prompt as Array<{ text: string }>);
+    expect(promptsAfterReview[1]![0]!.text).toBe(
+      "Inspect the git diff carefully.\n\nARGUMENTS: main",
+    );
+
+    // Missing file falls back cleanly to path pointer.
+    await kernel.send("/missing extra");
+    const promptsAfterMissing = runtime.started[0].requests
+      .filter((r) => r.method === "session/prompt")
+      .map((r) => r.params.prompt as Array<{ text: string }>);
+    expect(promptsAfterMissing[2]![0]!.text).toContain(
+      `Follow the instructions in ${join(root, "skills", "missing", "SKILL.md")} for /missing.`,
+    );
+    expect(promptsAfterMissing[2]![0]!.text).toContain("ARGUMENTS: extra");
+
+    // Updating _brief with new commands emits commands_changed without leaking them into system/diff prompt.
+    const beforeChanged = stream.filter(
+      (m) => m.type === "system" && m.subtype === "commands_changed",
+    ).length;
+    await kernel.send("plain follow-up", {
+      _brief: {
+        files: [],
+        skills: [
+          {
+            name: "model-only",
+            text: "- model-only: Internal helper (/skills/model-only/SKILL.md)",
+          },
+        ],
+        commands: [
+          {
+            name: "release",
+            description: "Cut a release",
+            path: releaseSkill,
+            argumentHint: "<version> <note>",
+            isSkill: true,
+          },
+          {
+            name: "hotfix",
+            description: "Emergency fix",
+            path: reviewCmdFile,
+            isSkill: false,
+          },
+        ],
+      },
+    });
+    const changedEvents = stream.filter(
+      (m) => m.type === "system" && m.subtype === "commands_changed",
+    );
+    expect(changedEvents.length).toBeGreaterThan(beforeChanged);
+    const latestCmds = changedEvents[changedEvents.length - 1]!.commands as Array<{
+      name: string;
+    }>;
+    expect(latestCmds.some((c) => c.name === "hotfix")).toBe(true);
+    expect(latestCmds.some((c) => c.name === "review")).toBe(false);
+
+    transport.close();
+  });
+
   test("AskUserQuestion elicitation, permissions, hooks, updatedPermissions, and approvesAll bot mode", async () => {
     let elicitResult: unknown;
     let perm2Result: unknown;

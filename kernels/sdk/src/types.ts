@@ -835,6 +835,15 @@ export interface ForeignBriefSkill {
   path?: string;
 }
 
+export interface ForeignBriefCommand {
+  name: string;
+  description?: string;
+  path: string;
+  argumentHint?: string;
+  isSkill?: boolean;
+  pluginRoot?: string;
+}
+
 export interface ForeignBrief {
   systemPrompt?: string;
   instructions?: string;
@@ -844,6 +853,7 @@ export interface ForeignBrief {
   autoMemoryDir?: string;
   files: ForeignBriefFile[];
   skills: ForeignBriefSkill[];
+  commands?: ForeignBriefCommand[];
   skillsDirectory?: string;
   directories?: string[];
   readable?: string[];

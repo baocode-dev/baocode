@@ -1496,6 +1496,129 @@ describe("@baocode/kernel-acp", () => {
     expect(ownRes.handoffFile).toEqual({ ok: true, res: { content: "handoff-body" } });
   });
 
+  test("brief.commands grants read access to manual skill dirs and exact command files only", async () => {
+    const outer = makeTempDir("baocode-acp-commands-");
+    const workDir = join(outer, "work");
+    const manualSkillDir = join(outer, "manual-skill");
+    const manualSkillFile = join(manualSkillDir, "SKILL.md");
+    const manualSkillHelper = join(manualSkillDir, "ref.md");
+    const commandsDir = join(outer, "commands-dir");
+    const cmdFile = join(commandsDir, "review.md");
+    const cmdSibling = join(commandsDir, "secret.md");
+    mkdirSync(workDir, { recursive: true });
+    mkdirSync(manualSkillDir, { recursive: true });
+    mkdirSync(commandsDir, { recursive: true });
+    writeFileSync(manualSkillFile, "manual-skill-body");
+    writeFileSync(manualSkillHelper, "manual-helper-body");
+    writeFileSync(cmdFile, "cmd-body");
+    writeFileSync(cmdSibling, "cmd-secret");
+
+    const agentScript = join(outer, "cmd-probe-agent.ts");
+    writeFileSync(
+      agentScript,
+      `
+      let nextReq = 0;
+      const pending = new Map<number, { resolve: (v: any) => void; reject: (e: any) => void }>();
+      const send = (o: unknown) => process.stdout.write(JSON.stringify(o) + "\\n");
+      const req = (method: string, params: unknown) =>
+        new Promise((resolve, reject) => {
+          const id = ++nextReq;
+          pending.set(id, { resolve, reject });
+          send({ jsonrpc: "2.0", id, method, params });
+        });
+      const probe = async (method: string, params: unknown) => {
+        try { return { ok: true, res: await req(method, params) }; }
+        catch (err: any) { return { ok: false, code: err?.code }; }
+      };
+      const dec = new TextDecoder();
+      let buf = "";
+      process.stdin.on("data", (c: Uint8Array) => {
+        buf += dec.decode(c, { stream: true });
+        for (;;) {
+          const nl = buf.indexOf("\\n");
+          if (nl === -1) break;
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          const msg = JSON.parse(line);
+          if (msg.id !== undefined && !msg.method) {
+            const p = pending.get(msg.id);
+            if (p) {
+              pending.delete(msg.id);
+              if (msg.error) p.reject(msg.error); else p.resolve(msg.result);
+            }
+            continue;
+          }
+          if (msg.method === "initialize") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+          } else if (msg.method === "session/new") {
+            send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s-cmd" } });
+          } else if (msg.method === "session/prompt") {
+            void (async () => {
+              const results = {
+                manualSkillFile: await probe("fs/read_text_file", { path: ${JSON.stringify(manualSkillFile)} }),
+                manualSkillHelper: await probe("fs/read_text_file", { path: ${JSON.stringify(manualSkillHelper)} }),
+                cmdFile: await probe("fs/read_text_file", { path: ${JSON.stringify(cmdFile)} }),
+                cmdSibling: await probe("fs/read_text_file", { path: ${JSON.stringify(cmdSibling)} }),
+              };
+              send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: "s-cmd",
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: JSON.stringify(results) },
+                  },
+                },
+              });
+              send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+            })();
+          }
+        }
+      });
+      process.stdin.resume();
+      `,
+    );
+
+    const kernel = createAcpKernel({
+      id: "cmd-probe",
+      binary: "cmd-probe",
+      resolveLaunch: (_ctx, cwd) => ({ command: process.execPath, args: ["run", agentScript], cwd }),
+    });
+    const { ctx: host } = makeHostCtx();
+    const events: KernelEvent[] = [];
+    const emit = createSessionEmitter((e) => events.push(e), () => {});
+    const session = await kernel.createSession(
+      makeSessionCtx({
+        instanceId: "cmd-1",
+        cwd: workDir,
+        host,
+        emit,
+        brief: {
+          files: [],
+          skills: [],
+          commands: [
+            { name: "manual", path: manualSkillFile, isSkill: true },
+            { name: "review", path: cmdFile, isSkill: false },
+          ],
+        },
+      }),
+    );
+    await session.send({ id: "t1", text: "probe" }, emit);
+    await session.dispose!();
+
+    const text = events
+      .filter((e): e is Extract<KernelEvent, { type: "textDelta" }> => e.type === "textDelta")
+      .map((e) => e.text)
+      .join("");
+    const res = JSON.parse(text) as Record<string, { ok: boolean; res?: { content: string } }>;
+    expect(res.manualSkillFile).toEqual({ ok: true, res: { content: "manual-skill-body" } });
+    expect(res.manualSkillHelper).toEqual({ ok: true, res: { content: "manual-helper-body" } });
+    expect(res.cmdFile).toEqual({ ok: true, res: { content: "cmd-body" } });
+    expect(res.cmdSibling.ok).toBe(false);
+  });
+
   test("parses expanded ACP TurnUsage, tracks usage_update cost deltas without double-counting, and respects resumed baseline", async () => {
     const dir = makeTempDir("baocode-acp-usage-");
     const agentScript = join(dir, "usage-agent.ts");

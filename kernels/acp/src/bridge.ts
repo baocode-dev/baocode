@@ -366,6 +366,39 @@ function resolveReadablePath(
           }
         }
       }
+      if (Array.isArray(brief.commands)) {
+        for (const cmd of brief.commands) {
+          if (!cmd || typeof cmd !== "object") continue;
+          if (typeof cmd.path !== "string" || !cmd.path.trim()) continue;
+          const canonicalCmd = tryCanonical(cmd.path);
+          if (canonicalCmd) {
+            allowedFiles.add(canonicalCmd);
+            if (cmd.isSkill !== false) {
+              const canonicalParent = dirname(canonicalCmd);
+              if (!isFilesystemRoot(canonicalParent)) {
+                allowedDirs.push(canonicalParent);
+              }
+            }
+          }
+          if (cmd.isSkill !== false) {
+            try {
+              const parsed = parseAcpFilePath(cmd.path.trim());
+              const abs = isAbsolute(parsed)
+                ? parsed
+                : resolve(workspaceRoot, parsed);
+              const rawParent = dirname(abs);
+              if (!isFilesystemRoot(rawParent)) {
+                const parentReal = realpathWithMissingTail(rawParent);
+                if (!isFilesystemRoot(parentReal)) {
+                  allowedDirs.push(parentReal);
+                }
+              }
+            } catch {
+              // Fail closed on unresolvable parent directory.
+            }
+          }
+        }
+      }
       addDir(brief.skillsDirectory);
       addDir(brief.autoMemoryDir);
     }

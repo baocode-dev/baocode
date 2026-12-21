@@ -22,6 +22,7 @@ import type {
   ConfigUpdateEvent,
   DownloadAssetOptions,
   ForeignBrief,
+  ForeignBriefCommand,
   ForeignBriefFile,
   ForeignBriefSkill,
   HealthCheckResult,
@@ -287,6 +288,30 @@ function parseForeignBrief(raw: unknown): ForeignBrief | undefined {
       }
     }
   }
+  let commands: ForeignBriefCommand[] | undefined;
+  if (Array.isArray(rec.commands)) {
+    commands = [];
+    for (const entry of rec.commands) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const c = entry as Record<string, unknown>;
+      if (typeof c.name === "string" && typeof c.path === "string") {
+        commands.push({
+          name: c.name,
+          path: c.path,
+          ...(typeof c.description === "string"
+            ? { description: c.description }
+            : {}),
+          ...(typeof c.argumentHint === "string"
+            ? { argumentHint: c.argumentHint }
+            : {}),
+          ...(typeof c.isSkill === "boolean" ? { isSkill: c.isSkill } : {}),
+          ...(typeof c.pluginRoot === "string"
+            ? { pluginRoot: c.pluginRoot }
+            : {}),
+        });
+      }
+    }
+  }
   return {
     ...(typeof rec.systemPrompt === "string"
       ? { systemPrompt: rec.systemPrompt }
@@ -304,6 +329,7 @@ function parseForeignBrief(raw: unknown): ForeignBrief | undefined {
       : {}),
     files,
     skills,
+    ...(commands !== undefined ? { commands } : {}),
     ...(typeof rec.skillsDirectory === "string"
       ? { skillsDirectory: rec.skillsDirectory }
       : {}),
