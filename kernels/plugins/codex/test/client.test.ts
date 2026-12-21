@@ -62,7 +62,7 @@ describe("Codex app-server transport", () => {
     });
     const [waiting, final] = await Promise.allSettled([
       client.request("wait"),
-      client.request("last"),
+      client.request<string>("last"),
     ]);
     expect(final).toEqual({ status: "fulfilled", value: "完毕🌍" });
     expect(waiting.status).toBe("rejected");
@@ -95,7 +95,7 @@ describe("Codex app-server transport", () => {
       },
       onRequest() { throw new Error("request failed"); },
     });
-    expect(await client.request("trigger")).toBe(-32603);
+    expect(await client.request<number>("trigger")).toBe(-32603);
     expect(seen).toEqual(["first", "second"]);
     expect(client.stderrTail).toContain("banner\n{invalid");
     expect(client.stderrTail).toContain("notify failed");
@@ -111,7 +111,7 @@ describe("Codex app-server transport", () => {
         send({ id: pending, result: msg.error.code });
       }
     `);
-    expect(await client.request("trigger")).toBe(-32601);
+    expect(await client.request<number>("trigger")).toBe(-32601);
   });
 
   test("correlates out-of-order replies and ignores stale replies after a timeout", async () => {
@@ -125,8 +125,8 @@ describe("Codex app-server transport", () => {
     `);
     await expect(client.request("delayed", {}, 20)).rejects.toThrow("timed out: delayed");
     const results = await Promise.all([
-      client.request("echo", { value: "slow", wait: 20 }),
-      client.request("echo", { value: "fast", wait: 1 }),
+      client.request<string>("echo", { value: "slow", wait: 20 }),
+      client.request<string>("echo", { value: "fast", wait: 1 }),
     ]);
     expect(results).toEqual(["slow", "fast"]);
   });
@@ -144,7 +144,9 @@ describe("Codex app-server transport", () => {
     const failure = await client.request("unknown").catch((error) => error);
     expect(failure).toBeInstanceOf(CodexRpcError);
     expect(failure).toMatchObject({ code: -32601, message: "missing", data: 42 });
-    expect(await client.request("echo", { value: "ok" })).toEqual({ value: "ok" });
+    expect(await client.request<{ value: string }>("echo", { value: "ok" })).toEqual({
+      value: "ok",
+    });
   });
 
   test("bounds retained diagnostics even for unterminated stderr", async () => {

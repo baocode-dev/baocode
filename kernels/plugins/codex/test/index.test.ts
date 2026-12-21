@@ -44,6 +44,37 @@ function makeHost(overrides: Partial<KernelHostContext> = {}): KernelHostContext
     onConfigUpdated() {
       return () => {};
     },
+    hostInfo: { isRemote: false, platform: process.platform, arch: process.arch },
+    reportActionProgress() {},
+    reportStatusUpdated() {},
+    reportQuotaUpdated() {},
+    reportAccountsUpdated() {},
+    reportModelsUpdated() {},
+    async promptInput() {
+      return null;
+    },
+    async downloadAsset() {
+      throw Error("Unexpected download");
+    },
+    async forwardLoopback() {
+      throw Error("Unexpected port forwarding");
+    },
+    async closeLoopback() {},
+    async readLocalCredentials() {
+      return null;
+    },
+    async mcpCall() {
+      return null;
+    },
+    storeNote() {},
+    async readStoreChain() {
+      return { chain: [] };
+    },
+    async getSecret() {
+      return null;
+    },
+    async setSecret() {},
+    async deleteSecret() {},
     ...overrides,
   };
 }
@@ -365,6 +396,10 @@ describe("@baocode/kernel-codex", () => {
       cwd: repoA,
       settings: {},
       host,
+      hostInfo: host.hostInfo,
+      mcpServers: [],
+      sdkServers: [],
+      emitStream() {},
       emit,
       async beforeEdit() {},
       async afterEdit() {},
@@ -488,6 +523,10 @@ describe("@baocode/kernel-codex", () => {
       resume: { id: "thr-a", title: "Fix bug", updatedAt: 0, cwd: "/repo/a" },
       settings: {},
       host,
+      hostInfo: host.hostInfo,
+      mcpServers: [],
+      sdkServers: [],
+      emitStream() {},
       emit,
       async beforeEdit() {},
       async afterEdit() {},

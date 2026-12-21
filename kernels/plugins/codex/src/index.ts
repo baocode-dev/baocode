@@ -2,7 +2,6 @@ import {
   defineKernel,
   formatForeignBriefBody,
   formatForeignBriefReminder,
-  parseUnifiedDiff,
   splitPath,
   type McpActionParams,
   type CommandStatus,
@@ -36,6 +35,8 @@ import {
   openCodex,
   redactDiagnostics,
 } from "./connection.ts";
+import { fileDiff } from "./items.ts";
+import { renderHistoryTurn, type ThreadResult, type HistoryTurn, type Row } from "./history.ts";
 import { CodexActivity } from "./activity.ts";
 import { auxiliaryPrompt } from "./auxiliary.ts";
 import { CodexInteractions } from "./interactions.ts";
@@ -348,10 +349,13 @@ export const CODEX_CAPABILITIES = [
   "context",
   "usage",
   "backgroundTasks",
+  "queue",
   "watchEdits",
   "rewind",
+  "fork",
   "rename",
   "images",
+  "loadHistory",
   "catalog",
   "mcp",
   "subagents",
@@ -464,7 +468,11 @@ async function listCodexThreads(ctx: KernelHostContext, cwd?: string): Promise<S
     const ids = new Set<string>();
     let cursor: string | null | undefined = null;
     for (let page = 0; page < MAX_CATALOG_PAGES; page++) {
-      const params: Record<string, unknown> = { archived: false, limit: 100 };
+      const params: Record<string, unknown> = {
+        archived: false,
+        limit: 100,
+        sortKey: "updated_at",
+      };
       if (cwd) params.cwd = cwd;
       if (cursor) params.cursor = cursor;
       const response =
@@ -508,7 +516,11 @@ class CodexSession implements KernelSession {
   private generation = 0;
   private readonly queue: QueuedTurn[] = [];
   private running = false;
-  private readonly turnIds = new Map<string, string>();
+  private turnIds = new Map<string, string>();
+  private historyMode?: string;
+  private loadedHistory = false;
+  private historyCursor?: string;
+  private loadingHistory = false;
   private readonly finishedIds = new Set<string>();
   private agentTasks: KernelTask[] = [];
   private terminalTasks: KernelTask[] = [];
@@ -626,7 +638,7 @@ class CodexSession implements KernelSession {
       model: { options: this.models, selected: this.selectedModel },
       mode: { options: MODES, selected: this.selectedMode },
       permission: { options: PERMISSIONS, selected: this.selectedPermission },
-      canFork: this.ctx.persist !== false,
+      canFork: false,
       effort: this.buildEffortState(),
       contextSize: this.buildContextState(),
       fast: this.buildFastState(),
@@ -1017,7 +1029,10 @@ class CodexSession implements KernelSession {
       return;
     }
     this.serverTurnId = serverId;
-    this.turnIds.set(id, serverId);
+    if (this.ctx.persist !== false && !this.turnIds.has(id)) {
+      this.turnIds.set(id, serverId);
+      if (this.turnIds.size === 1) this.currentEmit.state({ canFork: true });
+    }
   }
 
   async cancel(): Promise<void> {
@@ -1093,6 +1108,59 @@ class CodexSession implements KernelSession {
     return (result.files ?? []).map((item) => item.path).filter(Boolean);
   }
 
+  private prependHistory(turns: HistoryTurn[], cursor?: string | null) {
+    const rows: Row[] = [];
+    const ids = new Map<string, string>();
+    for (const turn of turns) {
+      const ref = renderHistoryTurn(turn, rows);
+      if (ref) ids.set(ref.itemId, ref.turnId);
+    }
+    this.turnIds = new Map([...ids, ...this.turnIds]);
+    this.historyCursor = cursor ?? undefined;
+    if (rows.length && (this.loadedHistory || this.ctx.settings.historyAlreadyShown !== "true"))
+      this.currentEmit.historyPrepended(rows);
+    this.loadedHistory = true;
+    this.currentEmit.state({
+      canFork: !!this.turnIds.size,
+      hasEarlierHistory: !!this.historyCursor,
+    });
+  }
+
+  async loadEarlier(): Promise<void> {
+    const { client, threadId, historyCursor: cursor } = this;
+    if (!client || !threadId || this.loadingHistory || (!cursor && this.loadedHistory)) return;
+    this.loadingHistory = true;
+    this.currentEmit.state(
+      this.loadedHistory ? { loadingEarlier: true } : { loadingHistory: true },
+    );
+    try {
+      const page = await client.request<{ data: HistoryTurn[]; nextCursor?: string }>(
+        "thread/turns/list",
+        {
+          threadId,
+          cursor,
+          limit: 30,
+          sortDirection: "desc",
+          itemsView: "full",
+        },
+        10000,
+      );
+      if (this.client !== client || threadId !== this.threadId) return;
+      this.prependHistory(
+        page.data.slice().reverse(),
+        page.nextCursor === cursor ? null : page.nextCursor,
+      );
+    } catch (err) {
+      if (this.client === client && threadId === this.threadId) {
+        this.currentEmit.notice("codex:history", "warning", redactDiagnostics(String(err)));
+        this.currentEmit.state({ hasEarlierHistory: true });
+      }
+    } finally {
+      this.loadingHistory = false;
+      this.currentEmit.state({ loadingHistory: false, loadingEarlier: false });
+    }
+  }
+
   async rename(title: string): Promise<void> {
     if (!title.trim()) return;
     const threadId = await this.ensureThread(this.currentEmit);
@@ -1100,7 +1168,12 @@ class CodexSession implements KernelSession {
   }
 
   async fork({ before, title }: { before?: string; title: string }): Promise<SessionRecord | null> {
-    if (this.activeTurnId || this.ctx.persist === false) return null;
+    if (
+      this.activeTurnId ||
+      this.ctx.persist === false ||
+      (!this.resumeId && !this.threadHasRollout)
+    )
+      return null;
     const threadId = await this.ensureThread(this.currentEmit);
     const beforeTurnId = before ? this.turnIds.get(before) : undefined;
     if (before && !beforeTurnId) return null;
@@ -1219,22 +1292,43 @@ class CodexSession implements KernelSession {
     }
   }
 
-  async rewind(params: { itemId: string; index: number; turns: number }): Promise<boolean> {
-    if (this.activeTurnId || params.turns < 1 || (!this.threadId && !this.resumeId)) return false;
+  async rewind(params: {
+    itemId: string;
+    index: number;
+    turns: number;
+    lastSeen?: string;
+  }): Promise<boolean> {
+    if (
+      this.activeTurnId ||
+      this.loadingHistory ||
+      this.ctx.persist === false ||
+      !Number.isInteger(params.turns) ||
+      params.turns < 1 ||
+      (!this.threadId && !this.resumeId)
+    )
+      return false;
     try {
-      await this.ensureThread(this.currentEmit);
-      await this.client!.request("thread/rollback", {
-        threadId: this.threadId,
-        numTurns: params.turns,
-      });
+      const threadId = await this.ensureThread(this.currentEmit);
+      const keys = [...this.turnIds.keys()];
+      const beforeTurnId = this.turnIds.get(params.itemId);
+      const index = keys.indexOf(params.itemId);
+      if (!beforeTurnId || (params.lastSeen && params.lastSeen !== keys.at(-1))) return false;
+      // Paginated Codex sessions use a stable native turn boundary. Only
+      // legacy servers understand count-based rollback. Never retry a failed
+      // mutation after an ambiguous result or timeout.
+      if (this.historyMode === "paginated") {
+        await this.client!.request("thread/revert", { threadId, beforeTurnId });
+      } else {
+        if (keys.length - index !== params.turns) return false;
+        await this.client!.request("thread/rollback", { threadId, numTurns: params.turns });
+      }
       this.lastTotalUsage = null;
       this.contextUsed = 0;
       this.pendingPlan = undefined;
-      for (const id of [...this.turnIds.keys()].slice(-params.turns)) this.turnIds.delete(id);
+      for (const id of keys.slice(index)) this.turnIds.delete(id);
+      this.currentEmit.state({ canFork: !!this.turnIds.size });
     } catch (err) {
-      this.ctx.host.log("warn", "Codex thread/rollback failed", {
-        error: err instanceof Error ? err.message : String(err),
-      });
+      this.ctx.host.log("warn", "Codex rewind failed", { error: redactDiagnostics(String(err)) });
       return false;
     }
     this.currentEmit.rewound({ itemId: params.itemId, index: params.index });
@@ -1253,6 +1347,10 @@ class CodexSession implements KernelSession {
     this.inPlanMode = false;
     this.pendingPlan = undefined;
     this.turnIds.clear();
+    this.historyMode = undefined;
+    this.historyCursor = undefined;
+    this.loadedHistory = false;
+    this.currentEmit.state({ canFork: false, hasEarlierHistory: false });
     this.briefInjectedThreads.clear();
     this.pendingBriefFallbackThreads.clear();
   }
@@ -1341,10 +1439,7 @@ class CodexSession implements KernelSession {
         throw new Error("Codex session disposed");
       }
       const mcpConfig = prepareCodexMcpConfig(this.ctx);
-      const accountCodexHome = resolveCodexHomeForAccount(
-        this.ctx.host,
-        this.ctx.accountId,
-      );
+      const accountCodexHome = resolveCodexHomeForAccount(this.ctx.host, this.ctx.accountId);
       let client: CodexClient;
       try {
         client = new CodexClient({
@@ -1405,6 +1500,9 @@ class CodexSession implements KernelSession {
       }
 
       this.pendingClient = null;
+      // Callbacks are already scoped to client identity. A restarted CLI may
+      // reuse a turn ID from a previous process.
+      this.finishedIds.clear();
       this.client = client;
       this.terminals = new CodexTerminals(
         client,
@@ -1508,8 +1606,8 @@ class CodexSession implements KernelSession {
     ) {
       await this.reloadThreadForContext();
     }
-    if (this.threadId) return this.threadId;
     if (this.threadPromise) return this.threadPromise;
+    if (this.threadId) return this.threadId;
     const promise = this.openThread(emit).finally(() => {
       if (this.threadPromise === promise) this.threadPromise = null;
     });
@@ -1586,7 +1684,9 @@ class CodexSession implements KernelSession {
     if (resumeId) {
       const params: Record<string, unknown> = {
         threadId: resumeId,
-        model: this.requestModel(),
+        // The catalog default need not be the model used by this thread.
+        model: this.explicitModel ? this.selectedModel : undefined,
+        ...(this.ctx.sessionId || this.loadedHistory ? { excludeTurns: true } : {}),
         approvalPolicy,
         sandbox,
       };
@@ -1598,15 +1698,10 @@ class CodexSession implements KernelSession {
         params.serviceTier = targetServiceTier;
       }
       try {
-        let res: { thread?: { id?: string }; model?: string; serviceTier?: string | null } = {};
+        let res: ThreadResult = {};
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
-            res =
-              (await client.request<{
-                thread?: { id?: string };
-                model?: string;
-                serviceTier?: string | null;
-              }>("thread/resume", params)) ?? {};
+            res = (await client.request<ThreadResult>("thread/resume", params)) ?? {};
             break;
           } catch (err) {
             if (this.disposed || client.isClosed || this.client !== client) throw err;
@@ -1646,13 +1741,37 @@ class CodexSession implements KernelSession {
           }
         }
         if (this.client !== client) throw new Error("Codex session released");
-        this.captureNativeModel(res.model, emit);
+        if (!this.explicitModel && res.model) {
+          this.selectedModel = res.model;
+          this.hasServerModels = true;
+          const effort =
+            this.ctx.settings.effort ||
+            this.ctx.effort ||
+            res.reasoningEffort ||
+            this.effortByModel[res.model];
+          if (effort) this.effortByModel[res.model] = this.selectedEffort = effort;
+          if (!this.models.some((m) => m.id === res.model))
+            this.models.push({ id: res.model, label: res.model, brand: "openai" });
+          emit.state({
+            model: { options: this.models, selected: this.selectedModel },
+            effort: this.buildEffortState(),
+          });
+        }
         this.captureNativeServiceTier(
           res.serviceTier !== undefined ? res.serviceTier : params.serviceTier,
           emit,
           { syncSelection: true },
         );
         this.threadId = res.thread?.id ?? resumeId;
+        this.historyMode = res.thread?.historyMode;
+        // The shared chat replays BaoCode's SessionStore itself. Direct
+        // catalog sessions need the persisted Codex history, exactly once.
+        if (!this.ctx.sessionId && !this.loadedHistory) {
+          this.historyCursor = res.turnsBackwardsCursor ?? undefined;
+          if (res.thread?.turns?.length) this.prependHistory(res.thread.turns, this.historyCursor);
+          else if (this.historyMode === "paginated" || this.historyCursor) await this.loadEarlier();
+          if (client !== this.client) throw Error("Codex session released");
+        }
         this.appliedContextWindow = targetContextWindow ?? null;
         this.threadHasRollout = true;
         void this.terminals?.refresh();
@@ -1668,8 +1787,7 @@ class CodexSession implements KernelSession {
           !/thread .*not found|no rollout found|unknown thread/i.test(String(err))
         )
           throw err;
-        this.resumeId = undefined;
-        this.threadHasRollout = false;
+        this.resetThread();
         emit.notice(
           "codex:resume",
           "warning",
@@ -1709,15 +1827,10 @@ class CodexSession implements KernelSession {
       usedNativeBrief = true;
     }
 
-    let started: { thread?: { id?: string }; model?: string; serviceTier?: string | null } = {};
+    let started: ThreadResult = {};
     for (let attempt = 0; attempt < 4; attempt++) {
       try {
-        started =
-          (await client.request<{
-            thread?: { id?: string };
-            model?: string;
-            serviceTier?: string | null;
-          }>("thread/start", params)) ?? {};
+        started = (await client.request<ThreadResult>("thread/start", params)) ?? {};
         break;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -1781,6 +1894,8 @@ class CodexSession implements KernelSession {
       emit,
     );
     this.threadId = id;
+    this.historyMode = started.thread?.historyMode;
+    this.loadedHistory = true;
     this.appliedContextWindow = targetContextWindow ?? null;
     this.threadHasRollout = false;
     this.resumeId = this.ctx.persist === false ? undefined : id;
@@ -2370,20 +2485,7 @@ class CodexSession implements KernelSession {
   }
 
   private emitFileChange(id: string, filePath: string, diff: string, kind?: string): void {
-    // Codex sends the raw file contents for a creation or deletion.
-    const raw =
-      (kind === "add" || kind === "delete") &&
-      !diff.startsWith("@@") &&
-      !diff.startsWith("diff --git ");
-    const source =
-      raw && diff
-        ? diff
-            .replace(/\r?\n$/, "")
-            .split(/\r?\n/)
-            .map((line) => (kind === "add" ? "+" : "-") + line)
-            .join("\n")
-        : diff;
-    const { lines, added, removed } = parseUnifiedDiff(raw ? "@@ -1 +1 @@\n" + source : source);
+    const { lines, added, removed } = fileDiff(diff, kind);
     const { fileName, directory } = splitPath(filePath);
     this.currentEmit.diff(id, {
       fileName,

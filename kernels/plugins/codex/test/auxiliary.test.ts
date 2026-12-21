@@ -44,7 +44,7 @@ function fakeServer(onTurn: string, isolated = true) {
     config: { binaryPath: process.execPath },
     env: { PATH: process.env.PATH, HOME: cwd, CODEX_HOME: cwd },
     appVersion: "2.0.0",
-  } as KernelHostContext;
+  } as unknown as KernelHostContext;
   const controller = new AbortController();
   const params = {
     prompt: "Summarize",

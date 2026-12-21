@@ -30,9 +30,10 @@ use the device sign-in flow when supported.
   reasoning summaries, terminal output, file changes and tool results.
 - Queue, reorder or cancel follow-ups. Send a queued message to the active turn
   using native steering when possible. Interrupt, release or resume the thread.
-- List sessions by project, rename, fork, roll back or archive them.
-  Forking at an earlier message requires a known Codex turn ID. Rollback changes
-  the conversation history. It does not undo file writes.
+- List sessions by project, rename, fork, rewind or archive them. Direct catalog
+  sessions page through saved turns. Shared chats use BaoCode's transcript.
+  Rewind uses `thread/revert` for paginated threads and `thread/rollback` for older
+  CLIs. File changes are preserved. The CLI must support the requested operation.
 - Use `/review [instructions]` in Agent mode or `/compact` for native operations.
   Use `/diff` and `/init` for guided prompts. `/new` switches to a fresh thread.
   Plan mode uses native collaboration settings. An approved plan starts an Agent turn.
@@ -59,6 +60,7 @@ From the BaoCode repository root, with Bun and project dependencies available:
 
 ```sh
 (cd kernels && bun test --timeout 15000 plugins/codex host sdk)
+BAOCODE_CODEX_TEST_BINARY=/absolute/path/to/codex bun test kernels/plugins/codex/test/native.test.ts
 dart run tool/bundle_kernel_host.dart --check
 dart run tool/publish_plugins.dart --no-sign --smoke --out /tmp/baocode-plugins
 bun kernels/plugins/codex/test/live.ts --replay
@@ -73,8 +75,8 @@ a real turn, retry and cancellation without using a personal account.
 On POSIX, `--replay` uses a scripted app-server to check a complete successful
 stream, UTF-8, usage deduplication and the final host event.
 Pass `--plugin /absolute/path/to/unpacked/codex` to test a release directory.
-A successful online model response, OAuth consent and remote hosts require
-separate end-to-end checks.
+The opt-in native test uses real app-server processes with a local Responses fixture.
+It covers successful turns, fork, rewind, resume and isolated auxiliary prompts.
 
 ## License
 

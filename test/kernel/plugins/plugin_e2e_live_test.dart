@@ -58,7 +58,15 @@ String? _locateLiveAntigravity() {
   return null;
 }
 
-bool _isExecutable(String path) => File(path).existsSync();
+String? _locateLiveCodex() {
+  final explicit = Platform.environment['BAOCODE_CODEX_TEST_BINARY'];
+  if (explicit != null && explicit.isNotEmpty) return explicit;
+  return _envWithCommonBins()['PATH']!
+      .split(':')
+      .map((dir) => p.join(dir, 'codex'))
+      .where((path) => File(path).existsSync())
+      .firstOrNull;
+}
 
 Map<String, String> _envWithCommonBins() {
   final env = Map<String, String>.of(Platform.environment);
@@ -804,6 +812,10 @@ export default defineKernel({
         pluginId: 'brief-skill',
         label: 'Brief Demo',
         store: sessionStore,
+        environment: {
+          'HOME': localTemp.path,
+          'CLAUDE_CONFIG_DIR': p.join(localTemp.path, 'claude-cfg'),
+        },
         brief: const ForeignBrief(
           text: 'Custom brief body',
           files: [(path: '/CLAUDE.md', type: 'project', text: 'Strict mode')],
@@ -1658,6 +1670,7 @@ export default defineKernel({
 
     group('Live installed CLI smoke checks', () {
       final liveAgy = _locateLiveAntigravity();
+      final liveCodex = _locateLiveCodex();
       test('antigravity: checkHealth, refreshPluginStatus, and raw ACP initialize in isolated temp dir', () async {
         final iso = Directory.systemTemp.createTempSync('plg-agy-iso-');
         final isoHome = Directory(p.join(iso.path, 'home'))
@@ -1827,6 +1840,7 @@ export default defineKernel({
         'codex: checkHealth ready with version and refreshPluginModels',
         () async {
           await manager.install(const BundledPluginSource('codex'));
+          await manager.updateConfig('codex', {'binaryPath': liveCodex!});
           final health = await manager.checkHealth('codex');
           expect(
             health.isReady,
@@ -1857,9 +1871,7 @@ export default defineKernel({
             '[codex smoke] version=${health.version} models=${models.length}',
           );
         },
-        skip: _isExecutable('/usr/local/bin/codex')
-            ? null
-            : '/usr/local/bin/codex absent',
+        skip: liveCodex == null ? 'Codex CLI absent' : null,
       );
     });
   });

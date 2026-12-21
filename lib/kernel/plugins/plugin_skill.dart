@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../agent_kernel.dart' show KernelCapability;
+
 /// The Claude Code skill that guides agents when authoring, validating,
 /// installing, reloading, inspecting, and debugging custom BaoCode agent
 /// plugins (via `mcp__baocode__plugin_*` in `PluginTools`). It lives under
@@ -148,8 +150,8 @@ BaoCode reads `package.json` statically without launching the plugin process. No
   - Prefer original colorful SVGs from Iconify collections `thesvg-color`, `logos`, or `selfhst` (check the icon's license and attribute it in `README.md`).
   - Keep SVGs **≤ 64 KB** (hard limit 256 KB), include an explicit `viewBox`, and avoid `<foreignObject>` or embedded `data:image/` so they render cleanly in `flutter_svg`.
   - Provide `svgDark` (readable on dark `#1E1E1E` surfaces) whenever `icon.svg` (readable on light `#FFFFFF` surfaces) uses dark or black fills/strokes. Include every icon file in `package.json` `files`.
-- **`baocode.capabilities`**: Exact 36 supported names (declare only what the plugin actually implements):
-  `model`, `mode`, `permission`, `effort`, `contextSize`, `fast`, `commands`, `suggestFiles`, `context`, `usage`, `usageLimit`, `backgroundTasks`, `queue`, `revertChanges`, `watchEdits`, `rewind`, `fork`, `rename`, `images`, `loadHistory`, `mcp`, `confirmModelSwitch`, `modelFallback`, `startPlans`, `catalog`, `swarm`, `subagents`, `quota`, `auxiliary`, `remote`, `auth`, `actions`, `statusPanel`, `skills`, `mcpServers`, `claudeStream`.
+- **`baocode.capabilities`** supports the following names. Declare only the capabilities implemented by the plugin.
+  ${KernelCapability.values.map((cap) => '`${cap.name}`').join(', ')}.
 - **`baocode.platforms`**: Optional subset of `["macos", "windows", "linux"]`. Omit to support all desktop platforms.
 - **`baocode.cli`**: Optional `{ binary, alternates?, installCommand?, homepage?, loginHint? }` (`loginHint` accepts `LocalizedText`).
 - **`baocode.configSchema`**: Field types are `string`, `boolean`, `number`, and `enum` (requires non-empty `enum` array). Optional properties: `title` (`LocalizedText`), `description` (`LocalizedText`), `default`, `placeholder` (`LocalizedText`), `group` (`LocalizedText`), `enumLabels` (`{ "<value>": LocalizedText }` keeping raw `enum` values untouched), `required`, `secret: true` (stored in the OS secret store and delivered via `ctx.secrets` / `ctx.host.secrets`), `pathKind: "file" | "directory"`.

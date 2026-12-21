@@ -1440,6 +1440,7 @@ void main() {
     });
 
     test('PluginProcess.stop() mid-turn ends claude-stream turn cleanly, avoids passive respawn, and rebinds to fresh process on next turn', () async {
+      final running = Completer<void>();
       var process1Starts = 0;
       var process2Starts = 0;
       late _MockChannel channel1;
@@ -1577,7 +1578,12 @@ void main() {
       addTearDown(transport.close);
 
       final emitted = <Map<String, Object?>>[];
-      final sub = transport.messages.listen(emitted.add);
+      final sub = transport.messages.listen((message) {
+        emitted.add(message);
+        if (message['state'] == 'running' && !running.isCompleted) {
+          running.complete();
+        }
+      });
       addTearDown(sub.cancel);
 
       transport.write({
@@ -1585,7 +1591,7 @@ void main() {
         'uuid': 'u1',
         'message': {'role': 'user', 'content': 'run checks'},
       });
-      await Future<void>.delayed(const Duration(milliseconds: 40));
+      await running.future.timeout(const Duration(seconds: 5));
       expect(process1Starts, 1);
       expect(process1.activeInstances, 1);
 
@@ -1627,12 +1633,15 @@ void main() {
       expect(process2Starts, 0);
 
       // Next user turn binds cleanly to process2 instead of reviving process1.
+      final recovered = transport.messages.firstWhere(
+        (m) => m['result'] == 'recovered',
+      );
       transport.write({
         'type': 'user',
         'uuid': 'u2',
         'message': {'role': 'user', 'content': 'retry'},
       });
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await recovered.timeout(const Duration(seconds: 5));
       expect(process1Starts, 1);
       expect(process2Starts, 1);
       expect(
@@ -1642,6 +1651,7 @@ void main() {
     });
 
     test('PluginProcess.stop() before session_state_changed:running still ends claude-stream turn', () async {
+      final accepted = Completer<void>();
       final process = PluginProcess(
         pluginId: 'agy-early-stop',
         pluginDir: temp.path,
@@ -1660,6 +1670,7 @@ void main() {
               case 'session/rawMessage':
                 // Succeeds without emitting session_state_changed: running yet.
                 ch.sendResult(id, {'ok': true});
+                if (!accepted.isCompleted) accepted.complete();
               case 'session/dispose':
               case 'shutdown':
                 ch.sendResult(id, {'ok': true});
@@ -1700,7 +1711,7 @@ void main() {
         'uuid': 'u-early',
         'message': {'role': 'user', 'content': 'hello'},
       });
-      await Future<void>.delayed(const Duration(milliseconds: 40));
+      await accepted.future.timeout(const Duration(seconds: 5));
 
       await process.stop(reason: 'Plugin "agy-early-stop" was disabled.');
       await Future<void>.delayed(const Duration(milliseconds: 30));
