@@ -291,11 +291,10 @@ class _LayoutTileState extends State<_LayoutTile> {
       showStaticRim: true,
       staticRimTopColor: selected
           ? style.menuSelectedRimTop
-          : (_hover ? style.rowHoverRimTop : null) ?? const Color(0x14FFFFFF),
+          : const Color(0x14FFFFFF),
       staticRimBottomColor: selected
           ? style.menuSelectedRimBottom
-          : (_hover ? style.rowHoverRimBottom : null) ??
-                const Color(0x08FFFFFF),
+          : const Color(0x08FFFFFF),
       showInnerTopHighlight: false,
       backgroundGradient: selected || _hover
           ? LinearGradient(

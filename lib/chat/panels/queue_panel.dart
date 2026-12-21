@@ -299,7 +299,6 @@ class _QueuedRow extends StatelessWidget {
           selected: expanded,
           enableHoverRim: false,
           showSelectedOutline: false,
-          showHoverOutline: false,
           padding: const EdgeInsets.fromLTRB(4, 3, 4, 3),
           borderRadius: BorderRadius.circular(6),
           fallbackDecoration: BoxDecoration(

@@ -140,19 +140,14 @@ class _SettingsDropdownState extends State<SettingsDropdown> {
       ),
     );
     if (style == null) return dropdown;
-    final hoverRim = !_openMenu && _hover && style.rowHoverRimTop != null;
     return OpticalHoverRim(
       scale: SpecularScale.compact,
       borderRadius: BorderRadius.circular(6),
       selected: _openMenu,
       enabled: false,
-      showStaticRim: _openMenu || hoverRim,
-      staticRimTopColor: _openMenu
-          ? style.menuSelectedRimTop
-          : style.rowHoverRimTop,
-      staticRimBottomColor: _openMenu
-          ? style.menuSelectedRimBottom
-          : style.rowHoverRimBottom,
+      showStaticRim: _openMenu,
+      staticRimTopColor: _openMenu ? style.menuSelectedRimTop : null,
+      staticRimBottomColor: _openMenu ? style.menuSelectedRimBottom : null,
       child: dropdown,
     );
   }

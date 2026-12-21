@@ -330,18 +330,11 @@ class _IdeListRowState extends State<IdeListRow> {
       final paintSel = selected && widget.paintSelection;
       final activeSel =
           paintSel && (widget.focused || widget.keepSelectionActive);
-      final showHoverRim =
-          !widget.enableHoverRim &&
-          !paintSel &&
-          _hover &&
-          style.rowHoverRimTop != null;
       final opticalRow = OpticalHoverRim(
         borderRadius: radius,
         selected: paintSel,
         enabled: widget.enableHoverRim && !themeColors.highContrast,
-        showStaticRim: showHoverRim,
-        staticRimTopColor: showHoverRim ? style.rowHoverRimTop : null,
-        staticRimBottomColor: showHoverRim ? style.rowHoverRimBottom : null,
+        showStaticRim: false,
         showLeftSelectionArc: paintSel,
         showLeftSelectionGlow: paintSel,
         leftSelectionGlowAlphaScale: activeSel ? 1.0 : 0.72,

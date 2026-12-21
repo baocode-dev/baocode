@@ -195,12 +195,11 @@ Widget _fallback(
   EdgeInsetsGeometry? mar,
   AlignmentGeometry? align,
   Decoration? dec,
-  Color? col,
   Clip clip = Clip.none,
   bool mat = false,
 }) {
   final bare =
-      (key ?? dec ?? col ?? w ?? h ?? cs ?? pad ?? mar ?? align) == null &&
+      (key ?? dec ?? w ?? h ?? cs ?? pad ?? mar ?? align) == null &&
       clip == Clip.none;
   final box = bare
       ? child
@@ -212,7 +211,6 @@ Widget _fallback(
           padding: pad,
           margin: mar,
           alignment: align,
-          color: dec == null ? col : null,
           decoration: dec,
           clipBehavior: clip,
           child: child,

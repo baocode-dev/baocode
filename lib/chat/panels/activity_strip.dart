@@ -553,7 +553,6 @@ class _StripRowState extends State<_StripRow> {
         hovered: _hovered && clickable,
         enabled: clickable,
         enableHoverRim: false,
-        showHoverOutline: false,
         showSelectedOutline: false,
         height: _StripRow.height,
         padding: const EdgeInsets.symmetric(horizontal: 13),

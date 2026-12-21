@@ -153,8 +153,6 @@ class ThemeSurfaceStyle {
   final activeTabBottom = const Color(0x0EFFFFFF);
   final rowHoverTop = const Color(0x0CE0E6FF);
   final rowHoverBottom = const Color(0x06C8D2FF);
-  final Color? rowHoverRimTop = null;
-  final Color? rowHoverRimBottom = null;
   final selectedArcColors = const [
     Color(0xF5F4F7FF),
     Color(0xC7B0BCFF),

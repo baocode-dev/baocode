@@ -205,20 +205,13 @@ class _MenuRowState extends State<_MenuRow> {
   }) {
     if (style != null) {
       final item = widget.item;
-      final hoverRim =
-          _hovered && !item.destructive && style.rowHoverRimTop != null;
-      final showRim = (item.checked && !_hovered) || hoverRim;
       return OpticalHoverRim(
         scale: SpecularScale.compact,
         borderRadius: BorderRadius.circular(6),
         selected: item.checked,
-        showStaticRim: showRim,
-        staticRimTopColor: hoverRim
-            ? style.rowHoverRimTop
-            : style.menuSelectedRimTop,
-        staticRimBottomColor: hoverRim
-            ? style.rowHoverRimBottom
-            : style.menuSelectedRimBottom,
+        showStaticRim: item.checked && !_hovered,
+        staticRimTopColor: style.menuSelectedRimTop,
+        staticRimBottomColor: style.menuSelectedRimBottom,
         showInnerTopHighlight: false,
         semanticTint: item.destructive ? destructiveColor : null,
         enabled: false,

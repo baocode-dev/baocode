@@ -1129,15 +1129,7 @@ final class _TierCache {
               ),
       OpticalControlTier.row =>
         !sel
-            ? (lit
-                  ? _Tier(
-                      rh,
-                      s.rowHoverRimTop != null,
-                      false,
-                      s.rowHoverRimTop,
-                      s.rowHoverRimBottom,
-                    )
-                  : _Tier.empty)
+            ? (lit ? _Tier(rh) : _Tier.empty)
             : _Tier(
                 arc
                     ? _hg(sf, se)
@@ -1162,7 +1154,6 @@ class OpticalControlSurface extends StatelessWidget {
     this.enabled = true,
     this.enableHoverRim,
     this.showSelectedOutline = true,
-    this.showHoverOutline = true,
     this.borderRadius = const BorderRadius.all(Radius.circular(6)),
     this.scale,
     this.padding,
@@ -1174,21 +1165,20 @@ class OpticalControlSurface extends StatelessWidget {
     this.semanticTint,
     this.showLeftSelectionArc = false,
     this.fallbackDecoration,
-    this.fallbackColor,
   });
 
   final OpticalControlTier tier;
   final Widget child;
   final bool hovered, pressed, selected, enabled, showLeftSelectionArc;
   final bool? enableHoverRim;
-  final bool showSelectedOutline, showHoverOutline;
+  final bool showSelectedOutline;
   final BorderRadius borderRadius;
   final SpecularScale? scale;
   final EdgeInsetsGeometry? padding, margin;
   final double? width, height;
   final BoxConstraints? constraints;
   final AlignmentGeometry? alignment;
-  final Color? semanticTint, fallbackColor;
+  final Color? semanticTint;
   final Decoration? fallbackDecoration;
 
   /// Theme-scoped tab/toggle pill surface with zero-overhead fallback.
@@ -1225,7 +1215,9 @@ class OpticalControlSurface extends StatelessWidget {
       selected: selected,
       enabled: false,
       showStaticRim: selected,
-      showInnerTopHighlight: false,
+      staticRimTopColor: selected ? s.tabActiveRimTop : null,
+      staticRimBottomColor: selected ? s.tabActiveRimBottom : null,
+      showInnerTopHighlight: selected,
       outsetShadows: null,
       backgroundGradient: lit
           ? _vg(
@@ -1255,7 +1247,6 @@ class OpticalControlSurface extends StatelessWidget {
         mar: margin,
         align: alignment,
         dec: fallbackDecoration,
-        col: fallbackColor,
       );
     }
     final hc = themeColors.highContrast;
@@ -1280,14 +1271,11 @@ class OpticalControlSurface extends StatelessWidget {
         enableHoverRim ??
         (sc != SpecularScale.micro &&
             (strong || tier == OpticalControlTier.glass));
-    final hideSelRim =
+    final hideRim =
         !showSelectedOutline &&
         tier == OpticalControlTier.row &&
         selected &&
         !showLeftSelectionArc;
-    final hideHoverRim =
-        !showHoverOutline && tier == OpticalControlTier.row && !selected;
-    final hideRim = hideSelRim || hideHoverRim;
     Widget w = OpticalHoverRim(
       scale: sc,
       borderRadius: borderRadius,
