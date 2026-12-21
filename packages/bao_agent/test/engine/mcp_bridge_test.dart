@@ -111,11 +111,14 @@ void main() {
         prepareAutoMemory: false,
         includeAgentsMd: true,
       );
+      expect(fallback.files.map((f) => p.relative(f.path, from: cwd)), [
+        'AGENTS.md',
+        p.join('.claude', 'AGENTS.md'),
+      ]);
       expect(
-        fallback.files.map((f) => p.relative(f.path, from: cwd)),
-        ['AGENTS.md', p.join('.claude', 'AGENTS.md')],
+        fallback.text,
+        allOf(contains('Root agents.'), contains('Nested agents.')),
       );
-      expect(fallback.text, allOf(contains('Root agents.'), contains('Nested agents.')));
 
       write(p.join(cwd, 'CLAUDE.md'), 'Primary claude.');
       final suppressed = ForeignBrief.of(
@@ -124,10 +127,9 @@ void main() {
         prepareAutoMemory: false,
         includeAgentsMd: true,
       );
-      expect(
-        suppressed.files.map((f) => p.relative(f.path, from: cwd)),
-        ['CLAUDE.md'],
-      );
+      expect(suppressed.files.map((f) => p.relative(f.path, from: cwd)), [
+        'CLAUDE.md',
+      ]);
       expect(suppressed.text, isNot(contains('Root agents.')));
     });
 
@@ -167,9 +169,8 @@ void main() {
         '---\ndescription: Disabled skill\n---\nBody',
       );
       if (!Platform.isWindows) {
-        Link(p.join(extraDir, 'linked-dup')).createSync(
-          p.join(configDir, 'skills', 'user-only'),
-        );
+        Link(p.join(extraDir, 'linked-dup'))
+            .createSync(p.join(configDir, 'skills', 'user-only'));
       }
 
       final brief = ForeignBrief.of(
@@ -183,32 +184,41 @@ void main() {
         },
       );
       final byName = {for (final s in brief.skills) s.name: s.text};
-      expect(byName.keys, unorderedEquals(['Deploy', 'user-only', 'sync-tool', 'plugin-helper']));
+      expect(
+        byName.keys,
+        unorderedEquals(['Deploy', 'user-only', 'sync-tool', 'plugin-helper']),
+      );
       expect(byName['Deploy'], contains('Project deploy'));
       expect(byName['user-only'], contains('User skill'));
       expect(byName['sync-tool'], contains('Synced tool'));
       expect(byName['plugin-helper'], contains('Plugin helper'));
     });
 
-    test('includeConditionalRules emits concise pointer without inline body', () {
-      write(p.join(cwd, '.claude', 'rules', 'always.md'), 'Always inline body.');
-      write(
-        p.join(cwd, '.claude', 'rules', 'ts.md'),
-        '---\nglobs:\n  - "src/**/*.ts"\n  - "src/**/*.tsx"\n---\nSECRET_CONDITIONAL_BODY',
-      );
-      final brief = ForeignBrief.of(
-        environment: env,
-        cwd: cwd,
-        prepareAutoMemory: false,
-        includeConditionalRules: true,
-      );
-      expect(brief.files, hasLength(2));
-      expect(brief.text, contains('Always inline body.'));
-      expect(brief.text, contains('ts.md'));
-      expect(brief.text, contains('src/**/*.ts, src/**/*.tsx'));
-      expect(brief.text, contains('conditional rule'));
-      expect(brief.text, isNot(contains('SECRET_CONDITIONAL_BODY')));
-    });
+    test(
+      'includeConditionalRules emits concise pointer without inline body',
+      () {
+        write(
+          p.join(cwd, '.claude', 'rules', 'always.md'),
+          'Always inline body.',
+        );
+        write(
+          p.join(cwd, '.claude', 'rules', 'ts.md'),
+          '---\nglobs:\n  - "src/**/*.ts"\n  - "src/**/*.tsx"\n---\nSECRET_CONDITIONAL_BODY',
+        );
+        final brief = ForeignBrief.of(
+          environment: env,
+          cwd: cwd,
+          prepareAutoMemory: false,
+          includeConditionalRules: true,
+        );
+        expect(brief.files, hasLength(2));
+        expect(brief.text, contains('Always inline body.'));
+        expect(brief.text, contains('ts.md'));
+        expect(brief.text, contains('src/**/*.ts, src/**/*.tsx'));
+        expect(brief.text, contains('conditional rule'));
+        expect(brief.text, isNot(contains('SECRET_CONDITIONAL_BODY')));
+      },
+    );
 
     test('separates model-disabled skills, user-invocable-only overrides, user-invocable: false skills, and commands', () {
       write(
@@ -277,6 +287,73 @@ void main() {
       expect(byName['review']!.argumentHint, '[branch]');
       expect(byName['review']!.isSkill, isFalse);
     });
+
+    test('discovers skills when a plugin or extraSkillDir points directly at SKILL.md', () {
+      final pluginRoot = p.join(root.path, 'plugins', 'direct-pack');
+      write(
+        p.join(pluginRoot, '.claude-plugin', 'plugin.json'),
+        jsonEncode({
+          'name': 'direct-pack',
+          'skills': ['./implement', './nested-skills'],
+        }),
+      );
+      write(
+        p.join(pluginRoot, 'implement', 'SKILL.md'),
+        '---\nname: implement\ndescription: Implement task\ndisable-model-invocation: true\n---\nRun implement',
+      );
+      write(
+        p.join(pluginRoot, 'implement', 'references', 'SKILL.md'),
+        '---\nname: nested-ref\ndescription: Should not be scanned\n---\nIgnored',
+      );
+      write(
+        p.join(pluginRoot, 'nested-skills', 'plan', 'SKILL.md'),
+        '---\nname: plan\ndescription: Plan task\n---\nRun plan',
+      );
+      write(
+        p.join(configDir, 'plugins', 'installed_plugins.json'),
+        jsonEncode({
+          'version': 2,
+          'plugins': {
+            'direct-pack@local': [
+              {'scope': 'user', 'installPath': pluginRoot},
+            ],
+          },
+        }),
+      );
+      write(
+        p.join(configDir, 'settings.json'),
+        jsonEncode({
+          'enabledPlugins': {'direct-pack@local': true},
+        }),
+      );
+
+      final directExtra = p.join(root.path, 'extra-direct-skill');
+      write(
+        p.join(directExtra, 'SKILL.md'),
+        '---\nname: solo-extra\ndescription: Direct extra skill\n---\nSolo body',
+      );
+
+      final brief = ForeignBrief.of(
+        environment: env,
+        cwd: cwd,
+        prepareAutoMemory: false,
+        extraSkillDirs: [directExtra],
+      );
+
+      expect(
+        brief.skills.map((s) => s.name),
+        unorderedEquals(['direct-pack:plan', 'solo-extra']),
+      );
+      expect(
+        brief.commands.map((c) => c.name),
+        unorderedEquals([
+          'direct-pack:implement',
+          'direct-pack:plan',
+          'solo-extra',
+        ]),
+      );
+      expect(brief.commands.any((c) => c.name.contains('nested-ref')), isFalse);
+    });
   });
 
   group('McpBridge', () {
@@ -331,7 +408,9 @@ void main() {
         },
         'projects': {
           cwd: {
-            'mcpServers': {'local-srv': {'command': 'l'}},
+            'mcpServers': {
+              'local-srv': {'command': 'l'},
+            },
             'disabledMcpjsonServers': ['rejected-shared'],
             'disabledMcpServers': ['proj-disabled'],
           },
@@ -379,7 +458,9 @@ void main() {
         cwd: cwd,
         strictMcpConfig: true,
         flagSettings: {
-          'mcpServers': {'flag-only': {'command': 'f'}},
+          'mcpServers': {
+            'flag-only': {'command': 'f'},
+          },
         },
         extraServers: {
           'plugin:bao:extra': {'command': 'e'},
@@ -410,52 +491,57 @@ void main() {
         disabledTools: const {
           'plugin:alpha:one': {'secret_tool'},
         },
-        transportFactory: (
-          server, {
-          required environment,
-          required commandEnvironment,
-          required cwd,
-          oauth,
-        }) {
-          final t = _FakeTransport(
-            onSend: (self, msg) async {
-              final id = msg['id'];
-              final method = msg['method'] as String?;
-              if (method == 'initialize') {
-                self.emit({
-                  'jsonrpc': '2.0',
-                  'id': id,
-                  'result': {
-                    'protocolVersion': '2025-06-18',
-                    'serverInfo': {'name': server.name, 'version': '1.2'},
-                    'capabilities': {'tools': <String, Object?>{}},
-                  },
-                });
-              } else if (method == 'tools/list') {
-                self.emit({
-                  'jsonrpc': '2.0',
-                  'id': id,
-                  'result': {
-                    'tools': [
-                      {'name': 'ok_tool', 'description': 'ok'},
-                      {'name': 'secret_tool', 'description': 'no'},
-                    ],
-                  },
-                });
-              } else if (method == 'tools/call') {
-                final tool = (msg['params']! as Map)['name'] as String;
-                calls.add(tool);
-                self.emit({
-                  'jsonrpc': '2.0',
-                  'id': id,
-                  'result': {'content': [{'type': 'text', 'text': 'ran $tool'}]},
-                });
-              }
+        transportFactory:
+            (
+              server, {
+              required environment,
+              required commandEnvironment,
+              required cwd,
+              oauth,
+            }) {
+              final t = _FakeTransport(
+                onSend: (self, msg) async {
+                  final id = msg['id'];
+                  final method = msg['method'] as String?;
+                  if (method == 'initialize') {
+                    self.emit({
+                      'jsonrpc': '2.0',
+                      'id': id,
+                      'result': {
+                        'protocolVersion': '2025-06-18',
+                        'serverInfo': {'name': server.name, 'version': '1.2'},
+                        'capabilities': {'tools': <String, Object?>{}},
+                      },
+                    });
+                  } else if (method == 'tools/list') {
+                    self.emit({
+                      'jsonrpc': '2.0',
+                      'id': id,
+                      'result': {
+                        'tools': [
+                          {'name': 'ok_tool', 'description': 'ok'},
+                          {'name': 'secret_tool', 'description': 'no'},
+                        ],
+                      },
+                    });
+                  } else if (method == 'tools/call') {
+                    final tool = (msg['params']! as Map)['name'] as String;
+                    calls.add(tool);
+                    self.emit({
+                      'jsonrpc': '2.0',
+                      'id': id,
+                      'result': {
+                        'content': [
+                          {'type': 'text', 'text': 'ran $tool'},
+                        ],
+                      },
+                    });
+                  }
+                },
+              );
+              created[server.name] = t;
+              return t;
             },
-          );
-          created[server.name] = t;
-          return t;
-        },
       );
       addTearDown(bridge.close);
 
@@ -482,10 +568,11 @@ void main() {
       final tools = (listed!['result']! as Map)['tools']! as List;
       expect(tools.map((t) => (t as Map)['name']), ['ok_tool']);
       final transport = created['plugin:alpha:one']!;
-      expect(
-        transport.sent.map((m) => m['method']),
-        ['initialize', 'notifications/initialized', 'tools/list'],
-      );
+      expect(transport.sent.map((m) => m['method']), [
+        'initialize',
+        'notifications/initialized',
+        'tools/list',
+      ]);
 
       // Repeated initialize uses cached initResult; duplicate initialized swallowed.
       final reinit = await bridge.handleMessage('plugin:alpha:one', {
@@ -494,7 +581,10 @@ void main() {
         'method': 'initialize',
         'params': {'protocolVersion': '2025-06-18'},
       });
-      expect(((reinit!['result']! as Map)['serverInfo']! as Map)['version'], '1.2');
+      expect(
+        ((reinit!['result']! as Map)['serverInfo']! as Map)['version'],
+        '1.2',
+      );
       final notif = await bridge.handleMessage('plugin:alpha:one', {
         'jsonrpc': '2.0',
         'method': 'notifications/initialized',
@@ -503,13 +593,19 @@ void main() {
       expect(transport.sent, hasLength(3));
 
       // Status omits disabled tools.
-      final statusOne = bridge.statuses().firstWhere((s) => s['name'] == 'plugin:alpha:one');
+      final statusOne = bridge.statuses().firstWhere(
+        (s) => s['name'] == 'plugin:alpha:one',
+      );
       expect(statusOne['status'], 'connected');
-      expect((statusOne['tools']! as List).map((t) => (t as Map)['name']), ['ok_tool']);
+      expect((statusOne['tools']! as List).map((t) => (t as Map)['name']), [
+        'ok_tool',
+      ]);
 
       // Mid-session applyFlagSettings via normalized permissions.deny disables server & closes it.
       bridge.applyFlagSettings({
-        'permissions': {'deny': ['mcp__plugin_alpha_one']},
+        'permissions': {
+          'deny': ['mcp__plugin_alpha_one'],
+        },
       });
       await Future<void>.delayed(Duration.zero);
       expect(transport.closeCount, 1);
@@ -542,7 +638,8 @@ void main() {
         'mcpServers': {
           'broken': {
             'type': 'http',
-            'url': 'https://user:pass99@example.com/mcp?api_key=query_secret_123',
+            'url':
+                'https://user:pass99@example.com/mcp?api_key=query_secret_123',
             'headers': {'Authorization': 'Bearer top_secret_token_xyz'},
             'env': {'MY_KEY': 'env_secret_value_789'},
           },
@@ -556,50 +653,60 @@ void main() {
         environment: env,
         cwd: cwd,
         connectTimeout: const Duration(milliseconds: 60),
-        transportFactory: (
-          server, {
-          required environment,
-          required commandEnvironment,
-          required cwd,
-          oauth,
-        }) {
-          if (server.name == 'broken') {
-            return _FakeTransport(
-              onStart: () async => throw StateError(
-                'boom Bearer top_secret_token_xyz env_secret_value_789 '
-                'https://user:pass99@example.com?api_key=query_secret_123',
-              ),
-              onSend: (_, _) async {},
-            );
-          }
-          if (server.name == 'slow') {
-            return _FakeTransport(
-              onStart: () => Future<void>.delayed(const Duration(seconds: 5)),
-              onSend: (_, _) async {},
-            );
-          }
-          if (server.name == 'unauth') {
-            return _FakeTransport(
-              onStart: () async => throw McpUnauthorized(
-                Uri.parse('https://auth.example.com/mcp'),
-              ),
-              onSend: (_, _) async {},
-            );
-          }
-          return _FakeTransport(
-            onSend: (self, msg) async {
-              if (msg['method'] == 'initialize') {
-                self.emit({'jsonrpc': '2.0', 'id': msg['id'], 'result': <String, Object?>{}});
-              } else if (msg['method'] == 'tools/list') {
-                self.emit({
-                  'jsonrpc': '2.0',
-                  'id': msg['id'],
-                  'result': {'tools': [{'name': 'ping'}]},
-                });
+        transportFactory:
+            (
+              server, {
+              required environment,
+              required commandEnvironment,
+              required cwd,
+              oauth,
+            }) {
+              if (server.name == 'broken') {
+                return _FakeTransport(
+                  onStart: () async => throw StateError(
+                    'boom Bearer top_secret_token_xyz env_secret_value_789 '
+                    'https://user:pass99@example.com?api_key=query_secret_123',
+                  ),
+                  onSend: (_, _) async {},
+                );
               }
+              if (server.name == 'slow') {
+                return _FakeTransport(
+                  onStart: () =>
+                      Future<void>.delayed(const Duration(seconds: 5)),
+                  onSend: (_, _) async {},
+                );
+              }
+              if (server.name == 'unauth') {
+                return _FakeTransport(
+                  onStart: () async => throw McpUnauthorized(
+                    Uri.parse('https://auth.example.com/mcp'),
+                  ),
+                  onSend: (_, _) async {},
+                );
+              }
+              return _FakeTransport(
+                onSend: (self, msg) async {
+                  if (msg['method'] == 'initialize') {
+                    self.emit({
+                      'jsonrpc': '2.0',
+                      'id': msg['id'],
+                      'result': <String, Object?>{},
+                    });
+                  } else if (msg['method'] == 'tools/list') {
+                    self.emit({
+                      'jsonrpc': '2.0',
+                      'id': msg['id'],
+                      'result': {
+                        'tools': [
+                          {'name': 'ping'},
+                        ],
+                      },
+                    });
+                  }
+                },
+              );
             },
-          );
-        },
       );
       addTearDown(bridge.close);
 
@@ -615,7 +722,9 @@ void main() {
       expect(brokenErr, isNot(contains('query_secret_123')));
       expect(brokenErr, contains('[REDACTED]'));
 
-      final brokenStatus = bridge.statuses().firstWhere((s) => s['name'] == 'broken');
+      final brokenStatus = bridge.statuses().firstWhere(
+        (s) => s['name'] == 'broken',
+      );
       expect(brokenStatus['status'], 'failed');
       final cfg = brokenStatus['config']! as Map<String, Object?>;
       expect(cfg['url'], 'https://example.com/mcp');
@@ -645,7 +754,10 @@ void main() {
         'id': 4,
         'method': 'tools/list',
       });
-      expect(((healthyResp!['result']! as Map)['tools']! as List), hasLength(1));
+      expect(
+        ((healthyResp!['result']! as Map)['tools']! as List),
+        hasLength(1),
+      );
 
       await bridge.close();
       final afterClose = await bridge.handleMessage('healthy', {
@@ -661,7 +773,10 @@ void main() {
         'mcpServers': {
           'echo': {
             'command': 'fake',
-            'env': {'LEAKED': r'${ANTHROPIC_API_KEY:-none}', 'KEEP': r'${USER_VAR}'},
+            'env': {
+              'LEAKED': r'${ANTHROPIC_API_KEY:-none}',
+              'KEEP': r'${USER_VAR}',
+            },
           },
         },
       });
@@ -676,24 +791,33 @@ void main() {
             'ANTHROPIC_AUTH_TOKEN': 'tok-provider-secret',
           },
         },
-        transportFactory: (
-          server, {
-          required environment,
-          required commandEnvironment,
-          required cwd,
-          oauth,
-        }) {
-          capturedEnv = environment;
-          capturedCmdEnv = commandEnvironment;
-          return _FakeTransport(
-            onSend: (self, msg) async {
-              self.emit({'jsonrpc': '2.0', 'id': msg['id'], 'result': <String, Object?>{}});
+        transportFactory:
+            (
+              server, {
+              required environment,
+              required commandEnvironment,
+              required cwd,
+              oauth,
+            }) {
+              capturedEnv = environment;
+              capturedCmdEnv = commandEnvironment;
+              return _FakeTransport(
+                onSend: (self, msg) async {
+                  self.emit({
+                    'jsonrpc': '2.0',
+                    'id': msg['id'],
+                    'result': <String, Object?>{},
+                  });
+                },
+              );
             },
-          );
-        },
       );
       addTearDown(bridge.close);
-      await bridge.handleMessage('echo', {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize'});
+      await bridge.handleMessage('echo', {
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'initialize',
+      });
       expect(capturedCmdEnv!.containsKey('ANTHROPIC_API_KEY'), isFalse);
       expect(capturedCmdEnv!.containsKey('ANTHROPIC_AUTH_TOKEN'), isFalse);
       expect(capturedEnv!.containsKey('ANTHROPIC_API_KEY'), isFalse);
@@ -722,38 +846,69 @@ void main() {
           req.response.headers.contentType = ContentType.json;
           req.response.headers.set('mcp-session-id', 'up-1');
           final result = switch (method) {
-            'initialize' => {'protocolVersion': '2025-06-18', 'serverInfo': {'name': 'up'}},
-            'tools/list' => {'tools': [{'name': 'add'}, {'name': 'drop'}]},
-            'tools/call' => {'content': [{'type': 'text', 'text': 'sum=3'}]},
+            'initialize' => {
+              'protocolVersion': '2025-06-18',
+              'serverInfo': {'name': 'up'},
+            },
+            'tools/list' => {
+              'tools': [
+                {'name': 'add'},
+                {'name': 'drop'},
+              ],
+            },
+            'tools/call' => {
+              'content': [
+                {'type': 'text', 'text': 'sum=3'},
+              ],
+            },
             _ => <String, Object?>{},
           };
-          req.response.write(jsonEncode({'jsonrpc': '2.0', 'id': body['id'], 'result': result}));
+          req.response.write(
+            jsonEncode({'jsonrpc': '2.0', 'id': body['id'], 'result': result}),
+          );
           await req.response.close();
         });
 
         writeJson(p.join(home, '.claude.json'), {
           'mcpServers': {
-            'remote-http': {'type': 'http', 'url': 'http://127.0.0.1:${upstream.port}/mcp'},
+            'remote-http': {
+              'type': 'http',
+              'url': 'http://127.0.0.1:${upstream.port}/mcp',
+            },
           },
         });
         final bridge = McpBridge.discover(
           environment: env,
           cwd: cwd,
-          disabledTools: const {'remote-http': {'drop'}},
+          disabledTools: const {
+            'remote-http': {'drop'},
+          },
         );
         final list = await bridge.handleMessage('remote-http', {
           'jsonrpc': '2.0',
           'id': 1,
           'method': 'tools/list',
         });
-        expect(((list!['result']! as Map)['tools']! as List).map((t) => (t as Map)['name']), ['add']);
+        expect(
+          ((list!['result']! as Map)['tools']! as List).map(
+            (t) => (t as Map)['name'],
+          ),
+          ['add'],
+        );
         final call = await bridge.handleMessage('remote-http', {
           'jsonrpc': '2.0',
           'id': 2,
           'method': 'tools/call',
-          'params': {'name': 'add', 'arguments': {'a': 1, 'b': 2}},
+          'params': {
+            'name': 'add',
+            'arguments': {'a': 1, 'b': 2},
+          },
         });
-        expect((((call!['result']! as Map)['content']! as List).single as Map)['text'], 'sum=3');
+        expect(
+          (((call!['result']! as Map)['content']! as List).single
+              as Map)['text'],
+          'sum=3',
+        );
         await bridge.close();
         expect(deleted, isTrue);
       }, _RealHttpOverrides());
@@ -776,7 +931,10 @@ done
       Process.runSync('chmod', ['+x', script.path]);
       writeJson(p.join(home, '.claude.json'), {
         'mcpServers': {
-          'stdio-srv': {'command': '/bin/sh', 'args': [script.path]},
+          'stdio-srv': {
+            'command': '/bin/sh',
+            'args': [script.path],
+          },
         },
       });
       final bridge = McpBridge.discover(environment: env, cwd: cwd);
@@ -787,7 +945,12 @@ done
         'method': 'tools/list',
       });
       expect(list!['id'], 42);
-      expect(((list['result']! as Map)['tools']! as List).map((t) => (t as Map)['name']), ['hello']);
+      expect(
+        ((list['result']! as Map)['tools']! as List).map(
+          (t) => (t as Map)['name'],
+        ),
+        ['hello'],
+      );
       await bridge.close();
     }, skip: Platform.isWindows);
 
@@ -805,42 +968,47 @@ done
       final bridge = McpBridge.discover(
         environment: env,
         cwd: cwd,
-        transportFactory: (
-          server, {
-          required environment,
-          required commandEnvironment,
-          required cwd,
-          oauth,
-        }) {
-          transport = _FakeTransport(
-            onStart: () async {
-              startCalls++;
-              await startGate.future;
+        transportFactory:
+            (
+              server, {
+              required environment,
+              required commandEnvironment,
+              required cwd,
+              oauth,
+            }) {
+              transport = _FakeTransport(
+                onStart: () async {
+                  startCalls++;
+                  await startGate.future;
+                },
+                onSend: (self, msg) async {
+                  final method = msg['method'];
+                  if (method == 'initialize') {
+                    initId = msg['id'];
+                    await initGate.future;
+                    self.emit({
+                      'jsonrpc': '2.0',
+                      'id': initId,
+                      'result': {
+                        'protocolVersion': '2025-06-18',
+                        'serverInfo': {'name': 'cold', 'version': '9.9'},
+                      },
+                    });
+                  } else if (method == 'tools/list') {
+                    self.emit({
+                      'jsonrpc': '2.0',
+                      'id': msg['id'],
+                      'result': {
+                        'tools': [
+                          {'name': 'ready_tool'},
+                        ],
+                      },
+                    });
+                  }
+                },
+              );
+              return transport;
             },
-            onSend: (self, msg) async {
-              final method = msg['method'];
-              if (method == 'initialize') {
-                initId = msg['id'];
-                await initGate.future;
-                self.emit({
-                  'jsonrpc': '2.0',
-                  'id': initId,
-                  'result': {
-                    'protocolVersion': '2025-06-18',
-                    'serverInfo': {'name': 'cold', 'version': '9.9'},
-                  },
-                });
-              } else if (method == 'tools/list') {
-                self.emit({
-                  'jsonrpc': '2.0',
-                  'id': msg['id'],
-                  'result': {'tools': [{'name': 'ready_tool'}]},
-                });
-              }
-            },
-          );
-          return transport;
-        },
       );
       addTearDown(bridge.close);
 
@@ -882,14 +1050,16 @@ done
         '9.9',
       );
       expect(
-        ((results[1]!['result']! as Map)['tools']! as List)
-            .map((t) => (t as Map)['name']),
+        ((results[1]!['result']! as Map)['tools']! as List).map(
+          (t) => (t as Map)['name'],
+        ),
         ['ready_tool'],
       );
-      expect(
-        transport.sent.map((m) => m['method']),
-        ['initialize', 'notifications/initialized', 'tools/list'],
-      );
+      expect(transport.sent.map((m) => m['method']), [
+        'initialize',
+        'notifications/initialized',
+        'tools/list',
+      ]);
       expect(startCalls, 1);
     });
   });
