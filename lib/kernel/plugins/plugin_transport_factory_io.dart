@@ -111,12 +111,13 @@ Future<ClaudeCodeTransport> startPluginTransport(
       }
       return session;
     },
-    onModelsChanged: (models, efforts, {contexts = const {}}) {
+    onModelsChanged: (models, efforts, {contexts = const {}, fast = const {}}) {
       manager.recordPluginModels(
         canonicalId,
         models,
         efforts: efforts,
         contexts: contexts,
+        fast: fast,
         host: isRemote ? remoteHost : null,
       );
     },

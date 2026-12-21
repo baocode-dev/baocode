@@ -798,6 +798,7 @@ describe("kernels/host runner", () => {
             autocompact: ctx.autocompact,
             permissionMode: ctx.permissionMode,
             effort: ctx.effort,
+            fast: ctx.fast,
             thinking: ctx.thinking,
             model: ctx.model,
             handoffDir: ctx.handoffDir,
@@ -1027,6 +1028,7 @@ describe("kernels/host runner", () => {
       autocompact: 0.8,
       permissionMode: "bypassPermissions",
       effort: "high",
+      fast: "fast",
       thinking: true,
       model: "m1",
     });
@@ -1053,6 +1055,7 @@ describe("kernels/host runner", () => {
         autocompact: 0.8,
         permissionMode: "bypassPermissions",
         effort: "high",
+        fast: "fast",
         thinking: true,
         model: "m1",
         handoffDir: "/tmp/handoff",

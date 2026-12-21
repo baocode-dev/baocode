@@ -43,18 +43,39 @@ for await (const line of createInterface({ input: process.stdin })) {
     case "model/list":
       if (process.env.FAIL_MODEL_LIST) { fail(-32601, "unsupported"); break; }
       reply({ data: [
-        {model:"test",isDefault:true,defaultReasoningEffort:"high",supportedReasoningEfforts:[
-          {reasoningEffort:"low"},{reasoningEffort:"high"}]},
-        {model:"simple",supportedReasoningEfforts:[]},
+        {
+          model:"test",
+          isDefault:true,
+          defaultReasoningEffort:"high",
+          supportedReasoningEfforts:[{reasoningEffort:"low"},{reasoningEffort:"high"}],
+          ...(process.env.WITH_FAST_TIERS ? {
+            serviceTiers:[{id:"priority",name:"Fast",description:"2x speed, increased usage"}],
+            additionalSpeedTiers:["fast"],
+          } : {}),
+        },
+        {
+          model:"simple",
+          supportedReasoningEfforts:[],
+          ...(process.env.WITH_FAST_TIERS ? {
+            serviceTiers:[],
+            additionalSpeedTiers:[],
+          } : {}),
+        },
       ] }); break;
     case "thread/resume":
       if (params.threadId === "busy") { fail(-32000, "temporary failure"); break; }
       if (process.env.REJECT_CONFIG && params.config) { fail(-32602, "unknown field config"); break; }
-      tid = params.threadId; reply({thread:{id:tid}}); break;
+      if (process.env.REJECT_SERVICE_TIER && params.serviceTier !== undefined) { fail(-32602, "unknown field serviceTier"); break; }
+      tid = params.threadId;
+      reply({
+        thread:{id:tid},
+        ...(process.env.RESUME_SERVICE_TIER ? { serviceTier: process.env.RESUME_SERVICE_TIER } : {}),
+      }); break;
     case "thread/unsubscribe":
       reply({status:"unsubscribed"}); break;
     case "thread/start":
       if (process.env.REJECT_CONFIG && params.config) { fail(-32602, "unknown field config"); break; }
+      if (process.env.REJECT_SERVICE_TIER && params.serviceTier !== undefined) { fail(-32602, "unknown field serviceTier"); break; }
       tid = "thread-" + (++counter);
       if (process.env.DELAY_START) await Bun.sleep(90);
       reply({thread:{id:tid}}); break;
@@ -77,6 +98,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     case "turn/interrupt":
       reply({}); setTimeout(()=>finish(params.turnId), 20); break;
     case "turn/start": {
+      if (process.env.REJECT_SERVICE_TIER && params.serviceTier !== undefined) {
+        fail(-32602, "unknown field serviceTier");
+        break;
+      }
       active = params.clientUserMessageId;
       const input = params.input[0].text;
       event("turn/started",{turn:{id:active}});
@@ -445,5 +470,62 @@ describe("Codex integrated session", () => {
     await temp.send("two");
     expect(temp.requests("thread/unsubscribe")).toHaveLength(0);
     expect(temp.requests("thread/resume")).toHaveLength(0);
+  });
+
+  test("toggles per-model fast serviceTier, omits it when untouched, and syncs on resume", async () => {
+    const { session, send, requests, states } = await make({}, false, { WITH_FAST_TIERS: "1" });
+    expect(states[0]?.fast?.toggle).toBe(true);
+    expect(states[0]?.fast?.selected).toBe("standard");
+
+    // Untouched standard mode omits serviceTier for maximum CLI compatibility.
+    await send("first");
+    expect(requests("thread/start")[0].params.serviceTier).toBeUndefined();
+    expect(requests("turn/start")[0].params.serviceTier).toBeUndefined();
+    const afterList = states.find((s) => s.fast?.optionsByModel);
+    expect(afterList?.fast?.optionsByModel?.test?.map((o) => o.id)).toEqual(["fast"]);
+    expect(afterList?.fast?.optionsByModel?.simple).toEqual([]);
+
+    // Enabling fast sends the server-declared wire tier ("priority").
+    await session.select!("fast", "fast", "test");
+    expect(states.at(-1)?.fast?.selected).toBe("fast");
+    await send("second");
+    expect(requests("turn/start")[1].params.serviceTier).toBe("priority");
+
+    // Disabling fast sends null to explicitly clear the thread's sticky tier.
+    await session.select!("fast", "standard", "test");
+    expect(states.at(-1)?.fast?.selected).toBe("standard");
+    await send("third");
+    expect(requests("turn/start")[2].params.serviceTier).toBeNull();
+
+    // Switching from fast-enabled model to a model without fast resets to standard.
+    await session.select!("fast", "fast", "test");
+    await session.select!("model", "simple");
+    expect(states.at(-1)?.fast?.selected).toBe("standard");
+    await send("fourth");
+    expect(requests("turn/start")[3].params.serviceTier).toBeNull();
+
+    // Resuming a thread whose server reports priority tier reflects fast in UI state.
+    const resumed = await make(
+      { resume: { id: "saved-fast", title: "Saved", updatedAt: 1, cwd: "/tmp" } },
+      false,
+      { WITH_FAST_TIERS: "1", RESUME_SERVICE_TIER: "priority" },
+    );
+    await resumed.session.prepare!(resumed.emit);
+    expect(resumed.states.findLast((s) => s.fast)?.fast?.selected).toBe("fast");
+  });
+
+  test("retries without serviceTier when older Codex CLI rejects the field", async () => {
+    const { send, requests } = await make(
+      { settings: { model: "test", fast: "fast" }, fast: "fast" },
+      false,
+      { WITH_FAST_TIERS: "1", REJECT_SERVICE_TIER: "1" },
+    );
+    await send("first");
+    expect(requests("thread/start")).toHaveLength(2);
+    expect(requests("thread/start")[0].params.serviceTier).toBe("priority");
+    expect(requests("thread/start")[1].params.serviceTier).toBeUndefined();
+    // Remembered per connection so subsequent turns do not re-trigger the error.
+    expect(requests("turn/start")).toHaveLength(1);
+    expect(requests("turn/start")[0].params.serviceTier).toBeUndefined();
   });
 });

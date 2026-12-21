@@ -52,6 +52,7 @@ class ClaudeLaunch {
     this.model,
     this.permissionMode,
     this.effort,
+    this.fast,
     this.thinking,
     this.autocompact,
     this.autoModeDuringPlan,
@@ -144,6 +145,10 @@ class ClaudeLaunch {
 
   final String? permissionMode;
   final String? effort;
+
+  /// Initial fast-mode selection forwarded to plugin transports (`'fast'` or
+  /// `'standard'`); null when unset.
+  final String? fast;
 
   /// Whether the model thinks, as Claude Code's `alwaysThinkingEnabled`
   /// setting: false turns it off; null leaves the user's own.
@@ -238,6 +243,7 @@ class ClaudeLaunch {
     model: model,
     permissionMode: permissionMode,
     effort: effort,
+    fast: fast,
     thinking: thinking,
     autocompact: autocompact,
     autoModeDuringPlan: autoModeDuringPlan,

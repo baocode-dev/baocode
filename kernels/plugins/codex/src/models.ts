@@ -37,9 +37,20 @@ export const DEFAULT_CONTEXTS: KernelOption[] = [
   { id: "1000000", label: "1M", description: "1,000,000 tokens" },
 ];
 
+export const DEFAULT_FAST: KernelOption[] = [
+  {
+    id: "fast",
+    label: "Fast",
+    description: "Faster responses with priority service tier",
+    icon: "fast",
+  },
+];
+
 interface CodexModelList {
   models: KernelOption[];
   effortsByModel: Record<string, KernelOption[]>;
+  fastByModel: Record<string, KernelOption[]>;
+  fastWireTierByModel: Record<string, string>;
   defaults: Record<string, string>;
   defaultModel?: string;
 }
@@ -70,10 +81,59 @@ function effortOptions(entries: unknown[]): KernelOption[] {
   return [...result.values()];
 }
 
+function fastTierOf(row: Record<string, unknown>):
+  | { options: KernelOption[]; wireTier?: string }
+  | undefined {
+  const rawServiceTiers = row.serviceTiers ?? row.service_tiers;
+  if (Array.isArray(rawServiceTiers)) {
+    for (const entry of rawServiceTiers) {
+      const tier = record(entry);
+      const id = field(entry) ?? field(tier.id ?? tier.tier);
+      const name = field(tier.name ?? tier.label);
+      const lowerId = id?.toLowerCase();
+      const lowerName = name?.toLowerCase();
+      if (lowerId === "priority" || lowerId === "fast" || lowerName === "fast") {
+        const description = field(tier.description);
+        return {
+          options: [
+            {
+              id: "fast",
+              label: name ?? "Fast",
+              description: description ?? DEFAULT_FAST[0]!.description,
+              icon: "fast",
+            },
+          ],
+          wireTier: id ?? "fast",
+        };
+      }
+    }
+  }
+  const rawSpeedTiers = row.additionalSpeedTiers ?? row.additional_speed_tiers;
+  if (Array.isArray(rawSpeedTiers)) {
+    for (const entry of rawSpeedTiers) {
+      const tier = record(entry);
+      const raw = field(entry) ?? field(tier.id ?? tier.tier ?? tier.name);
+      const lower = raw?.toLowerCase();
+      if (lower === "fast" || lower === "priority") {
+        return {
+          options: [...DEFAULT_FAST],
+          wireTier: lower === "priority" ? "priority" : "fast",
+        };
+      }
+    }
+  }
+  if (Array.isArray(rawServiceTiers) || Array.isArray(rawSpeedTiers)) {
+    return { options: [] };
+  }
+  return undefined;
+}
+
 /** Both a chat session and plugin/models use the same native model/effort catalog. */
 export async function listModels(client: CodexClient): Promise<CodexModelList> {
   const models = new Map<string, KernelOption>();
   const effortsByModel: Record<string, KernelOption[]> = Object.create(null);
+  const fastByModel: Record<string, KernelOption[]> = Object.create(null);
+  const fastWireTierByModel: Record<string, string> = Object.create(null);
   const defaults: Record<string, string> = Object.create(null);
   const cursors = new Set<string>();
   const deadline = Date.now() + CATALOG_TIMEOUT_MS;
@@ -122,6 +182,11 @@ export async function listModels(client: CodexClient): Promise<CodexModelList> {
       } else if (efforts?.length) {
         defaults[id] = efforts.find((o) => o.id === "medium")?.id ?? efforts[0]!.id;
       }
+      const fastTier = fastTierOf(row);
+      if (fastTier) {
+        fastByModel[id] = fastTier.options;
+        if (fastTier.wireTier) fastWireTierByModel[id] = fastTier.wireTier;
+      }
     }
     const next = data.nextCursor ?? data.next_cursor;
     if (typeof next !== "string" || !next || cursors.has(next)) break;
@@ -131,6 +196,8 @@ export async function listModels(client: CodexClient): Promise<CodexModelList> {
   return {
     models: [...models.values()],
     effortsByModel,
+    fastByModel,
+    fastWireTierByModel,
     defaults,
     defaultModel: defaultModel ?? models.keys().next().value,
   };
@@ -144,11 +211,16 @@ export async function getModels(ctx: KernelHostContext): Promise<ModelListResult
   let client: CodexClient | undefined;
   try {
     client = await openCodex(ctx, controller.signal);
-    const { models, effortsByModel, defaultModel } = await listModels(client);
+    const { models, effortsByModel, fastByModel, defaultModel } = await listModels(client);
     // plugin/models has no selected field; put the server default first.
     const index = models.findIndex((option) => option.id === defaultModel);
     if (index > 0) models.unshift(...models.splice(index, 1));
-    return { models, effortsByModel, defaultContexts: [...DEFAULT_CONTEXTS] };
+    return {
+      models,
+      effortsByModel,
+      defaultContexts: [...DEFAULT_CONTEXTS],
+      ...(Object.keys(fastByModel).length > 0 ? { fastByModel } : {}),
+    };
   } catch (error) {
     if (controller.signal.aborted) throw new Error("Codex model discovery timed out");
     if (client && error instanceof CodexRpcError && error.code === -32601) {
@@ -156,6 +228,7 @@ export async function getModels(ctx: KernelHostContext): Promise<ModelListResult
         models: [...DEFAULT_MODELS],
         defaultEfforts: [...DEFAULT_EFFORTS],
         defaultContexts: [...DEFAULT_CONTEXTS],
+        defaultFast: [...DEFAULT_FAST],
       };
     }
     ctx.log?.("warn", "Codex model discovery failed", {

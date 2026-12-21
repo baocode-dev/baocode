@@ -2732,7 +2732,7 @@ void main() {
         store: SessionStore(sessionId: 's-ctx', cwd: cwd),
         environment: env,
         brief: const ForeignBrief(),
-        onModelsChanged: (_, _, {contexts = const {}}) {
+        onModelsChanged: (_, _, {contexts = const {}, fast = const {}}) {
           reportedContexts = contexts;
         },
         createKernel: (ctx) => makeKernel(
@@ -2805,6 +2805,172 @@ void main() {
       expect(ctxEvents, isNotEmpty);
       expect((ctxEvents.last['usage']! as Map)['maxTokens'], 1000000);
       expect(channel, isNotNull);
+    });
+
+    test('events mode forwards fast launch, apply_flag_settings fast, live fast options, and PluginKernel toggle semantics', () async {
+      late String instanceId;
+      Map<Object?, Object?>? createParams;
+      final selects = <Map<Object?, Object?>>[];
+      final proc = makeProcess((ch, msg) {
+        final id = msg['id'];
+        if (id == null) return;
+        switch (msg['method']) {
+          case 'initialize':
+            ch.sendResult(id, {
+              'protocolVersion': 2,
+              'capabilities': ['model', 'effort', 'fast', 'commands'],
+            });
+          case 'session/create':
+            createParams = (msg['params']! as Map).cast<Object?, Object?>();
+            instanceId = createParams!['instanceId']! as String;
+            ch.sendResult(id, {'ok': true});
+            ch.sendNotification('session/state', {
+              'instanceId': instanceId,
+              'state': {
+                'model': {
+                  'options': [
+                    {'id': 'gpt-6.3-astra', 'label': 'GPT-6.3 Astra'},
+                    {'id': 'gpt-mini', 'label': 'GPT Mini'},
+                  ],
+                  'selected': 'gpt-6.3-astra',
+                },
+                'fast': {
+                  'toggle': true,
+                  'optionsByModel': {
+                    'gpt-6.3-astra': [
+                      {
+                        'id': 'fast',
+                        'label': 'Fast',
+                        'description': '2x speed',
+                      },
+                    ],
+                    'gpt-mini': const <Object?>[],
+                  },
+                  'selected': 'fast',
+                },
+              },
+            });
+          case 'session/select':
+            final params = (msg['params']! as Map).cast<Object?, Object?>();
+            selects.add(params);
+            ch.sendResult(id, {'ok': true});
+            if (params['kind'] == 'fast') {
+              ch.sendNotification('session/state', {
+                'instanceId': instanceId,
+                'state': {
+                  'fast': {'selected': params['id']},
+                },
+              });
+            }
+          case 'session/dispose':
+          case 'shutdown':
+            ch.sendResult(id, const <String, Object?>{});
+        }
+      });
+      addTearDown(proc.stop);
+
+      late PluginKernel createdKernel;
+      Map<String, List<KernelOption>> reportedFast = const {};
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: cwd, model: 'gpt-6.3-astra', fast: 'fast'),
+        pluginId: 'codex',
+        label: 'Codex',
+        store: SessionStore(sessionId: 's-fast', cwd: cwd),
+        environment: env,
+        brief: const ForeignBrief(),
+        onModelsChanged: (_, _, {contexts = const {}, fast = const {}}) {
+          reportedFast = fast;
+        },
+        createKernel: (ctx) => createdKernel = makeKernel(
+          ctx,
+          proc,
+          initialCapabilities: const {
+            KernelCapability.model,
+            KernelCapability.effort,
+            KernelCapability.fast,
+            KernelCapability.commands,
+          },
+        ),
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
+
+      final initDone = transport.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response']! as Map)['request_id'] == 'i1',
+      );
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'i1',
+        'request': {'subtype': 'initialize'},
+      });
+      await initDone;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect((createParams!['settings']! as Map)['fast'], 'fast');
+      expect(createParams!['fast'], 'fast');
+      expect(reportedFast['gpt-6.3-astra']?.single.id, 'fast');
+      expect(reportedFast.containsKey('gpt-mini'), isTrue);
+      expect(reportedFast['gpt-mini'], isEmpty);
+
+      // Direct PluginKernel toggle semantics: unselected non-active models stay off.
+      expect(createdKernel.fast.toggle, isTrue);
+      expect(createdKernel.fast.selectedFor('gpt-6.3-astra'), 'fast');
+      expect(createdKernel.fast.selectedFor('other-model'), isNull);
+
+      // Idempotent apply_flag_settings does not accidentally flip fast off when already fast.
+      final flagSame = transport.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response']! as Map)['request_id'] == 'f0',
+      );
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'f0',
+        'request': {
+          'subtype': 'apply_flag_settings',
+          'settings': {'fast': 'fast'},
+        },
+      });
+      await flagSame;
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(selects.last['kind'], 'fast');
+      expect(selects.last['id'], 'fast');
+      expect(createdKernel.fast.selected, 'fast');
+
+      // apply_flag_settings standard switches fast off cleanly.
+      final flagOff = transport.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response']! as Map)['request_id'] == 'f1',
+      );
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'f1',
+        'request': {
+          'subtype': 'apply_flag_settings',
+          'settings': {'fast': 'standard'},
+        },
+      });
+      await flagOff;
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(selects.last['kind'], 'fast');
+      expect(selects.last['id'], 'standard');
+      expect(createdKernel.fast.selected, 'standard');
+
+      // Direct ModelSetting.select toggles on then back off without reverting.
+      createdKernel.fast.select('gpt-6.3-astra', 'fast');
+      expect(createdKernel.fast.selected, 'fast');
+      createdKernel.fast.select('gpt-6.3-astra', 'fast');
+      expect(createdKernel.fast.selected, 'standard');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(selects.sublist(selects.length - 2).map((s) => s['id']), [
+        'fast',
+        'standard',
+      ]);
     });
   });
 }

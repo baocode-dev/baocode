@@ -487,12 +487,29 @@ abstract final class PluginEventCodec {
       for (final entry in _list(map['defaultContexts']))
         ?decodeOption(entry, defaultIcon: Icons.notes_rounded),
     ];
+    final fastByModel = <String, List<KernelOption>>{};
+    if (_map(map['fastByModel']) case final rawFast?) {
+      for (final MapEntry(:key, :value) in rawFast.entries) {
+        if (key is! String || value is! List) continue;
+        final opts = [
+          for (final entry in value)
+            ?decodeOption(entry, defaultIcon: Icons.bolt_rounded),
+        ];
+        fastByModel[key] = List.unmodifiable(opts);
+      }
+    }
+    final defaultFast = [
+      for (final entry in _list(map['defaultFast']))
+        ?decodeOption(entry, defaultIcon: Icons.bolt_rounded),
+    ];
     return PluginModelListResult(
       models: List.unmodifiable(models),
       effortsByModel: Map.unmodifiable(effortsByModel),
       defaultEfforts: List.unmodifiable(defaultEfforts),
       contextsByModel: Map.unmodifiable(contextsByModel),
       defaultContexts: List.unmodifiable(defaultContexts),
+      fastByModel: Map.unmodifiable(fastByModel),
+      defaultFast: List.unmodifiable(defaultFast),
       account: _optional(map, 'account'),
     );
   }

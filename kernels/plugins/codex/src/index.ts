@@ -44,6 +44,7 @@ import { CodexMcpStatus } from "./mcp_status.ts";
 import {
   DEFAULT_CONTEXTS,
   DEFAULT_EFFORTS,
+  DEFAULT_FAST,
   DEFAULT_MODELS,
   getModels,
   listModels,
@@ -60,6 +61,20 @@ const UNSUPPORTED_INSTRUCTIONS_PATTERN =
   /unknown field|unrecognized field|invalid param|baseInstructions|developerInstructions/i;
 const UNSUPPORTED_CONFIG_PATTERN =
   /unknown field|unrecognized field|invalid param|\bconfig\b|model_context_window/i;
+const SERVICE_TIER_FIELD_PATTERN = /serviceTier|service_tier/i;
+const UNSUPPORTED_SERVICE_TIER_PATTERN =
+  /unknown field|unrecognized field|invalid param|serviceTier|service_tier/i;
+
+function normalizeFastSelection(value: string | undefined): "fast" | "standard" {
+  const lower = value?.trim().toLowerCase();
+  return lower === "fast" || lower === "priority" ? "fast" : "standard";
+}
+
+function isFastServiceTier(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const lower = value.trim().toLowerCase();
+  return lower === "fast" || lower === "priority";
+}
 
 function parseContextTokens(value: unknown): number | undefined {
   if (typeof value === "number") {
@@ -328,6 +343,7 @@ export const CODEX_CAPABILITIES = [
   "permission",
   "effort",
   "contextSize",
+  "fast",
   "commands",
   "context",
   "usage",
@@ -530,6 +546,14 @@ class CodexSession implements KernelSession {
   private effortOptionsByModel: Record<string, KernelOption[]> = {};
   private selectedContext: string;
   private contextByModel: Record<string, string> = {};
+  private selectedFast: "fast" | "standard" = "standard";
+  private explicitFast = false;
+  private fastByModel: Record<string, "fast" | "standard"> = {};
+  private fastOptionsByModel: Record<string, KernelOption[]> = {};
+  private fastWireTierByModel: Record<string, string> = {};
+  private hasServerFastMetadata = false;
+  private appliedServiceTier: string | null | undefined = undefined;
+  private serverRejectsServiceTier = false;
   private appliedContextWindow: number | null = null;
   private threadHasRollout = false;
   private contextWindow = DEFAULT_CONTEXT_WINDOW;
@@ -584,6 +608,12 @@ class CodexSession implements KernelSession {
         : undefined);
     this.selectedContext = normalizeContextSelection(rawContext);
     if (rawContext) this.contextByModel[this.selectedModel] = this.selectedContext;
+    const rawFast = nonEmptyCodexString(ctx.settings.fast) ?? nonEmptyCodexString(ctx.fast);
+    if (rawFast !== undefined) {
+      this.explicitFast = true;
+      this.selectedFast = normalizeFastSelection(rawFast);
+      this.fastByModel[this.selectedModel] = this.selectedFast;
+    }
     this.contextWindow = this.resolveContextWindow() ?? DEFAULT_CONTEXT_WINDOW;
     this.resumeId = ctx.resume?.id;
     this.emitInitialState(ctx.emit);
@@ -599,6 +629,7 @@ class CodexSession implements KernelSession {
       canFork: this.ctx.persist !== false,
       effort: this.buildEffortState(),
       contextSize: this.buildContextState(),
+      fast: this.buildFastState(),
       commands: COMMANDS,
       contextWindow: this.contextWindow,
     });
@@ -620,6 +651,42 @@ class CodexSession implements KernelSession {
       parseContextTokens(this.selectedContext) ??
       parseContextTokens(this.ctx.host.config.contextWindow)
     );
+  }
+
+  private buildFastState(): ModelSettingState {
+    const state: ModelSettingState = {
+      toggle: true,
+      selected: this.selectedFast,
+    };
+    if (this.hasServerFastMetadata) {
+      state.optionsByModel = { ...this.fastOptionsByModel };
+    } else if (!this.hasServerModels) {
+      state.options = DEFAULT_FAST;
+    } else {
+      state.options = [];
+    }
+    if (Object.keys(this.fastByModel).length > 0) {
+      state.selectedByModel = { ...this.fastByModel };
+    }
+    return state;
+  }
+
+  private modelSupportsFast(model: string): boolean {
+    if (!this.hasServerFastMetadata) return !this.hasServerModels;
+    return (this.fastOptionsByModel[model]?.length ?? 0) > 0;
+  }
+
+  private resolveServiceTierForRequest(): string | null | undefined {
+    if (this.serverRejectsServiceTier) return undefined;
+    const model = this.selectedModel;
+    const mode = this.fastByModel[model] ?? this.selectedFast;
+    if (mode === "fast" && this.modelSupportsFast(model)) {
+      return this.fastWireTierByModel[model] ?? "fast";
+    }
+    if (this.explicitFast || this.appliedServiceTier != null) {
+      return null;
+    }
+    return undefined;
   }
 
   private buildEffortState(): ModelSettingState {
@@ -882,6 +949,10 @@ class CodexSession implements KernelSession {
       if (this.ctx.cwd) params.cwd = this.ctx.cwd;
       if (effort && (requestedModel || this.ctx.settings.effort || this.ctx.effort))
         params.effort = effort;
+      const desiredServiceTier = this.resolveServiceTierForRequest();
+      if (desiredServiceTier !== undefined) {
+        params.serviceTier = desiredServiceTier;
+      }
       const plan = this.selectedMode === "plan";
       if ((plan || this.inPlanMode) && requestedModel) {
         params.collaborationMode = {
@@ -894,8 +965,34 @@ class CodexSession implements KernelSession {
         };
       }
 
-      const started =
-        (await client.request<{ turn?: { id?: string } }>("turn/start", params)) ?? {};
+      let started: { turn?: { id?: string } };
+      try {
+        started =
+          (await client.request<{ turn?: { id?: string } }>("turn/start", params)) ?? {};
+      } catch (err) {
+        if (
+          params.serviceTier === undefined ||
+          this.disposed ||
+          client.isClosed ||
+          this.client !== client ||
+          !this.isUnsupportedServiceTierError(err)
+        ) {
+          throw err;
+        }
+        this.serverRejectsServiceTier = true;
+        this.ctx.host.log(
+          "warn",
+          "Codex turn/start rejected serviceTier; retrying without fast service tier",
+          { error: err instanceof Error ? err.message : String(err) },
+        );
+        delete params.serviceTier;
+        started =
+          (await client.request<{ turn?: { id?: string } }>("turn/start", params)) ?? {};
+      }
+      if (params.serviceTier !== undefined) {
+        this.appliedServiceTier =
+          typeof params.serviceTier === "string" ? params.serviceTier : null;
+      }
       this.threadHasRollout = true;
       this.inPlanMode = plan && !!requestedModel;
       this.acceptTurnId(turn.id, started.turn?.id);
@@ -1050,6 +1147,11 @@ class CodexSession implements KernelSession {
         this.selectedContext = patchContext;
         this.contextWindow = this.resolveContextWindow() ?? DEFAULT_CONTEXT_WINDOW;
       }
+      const nextFast: "fast" | "standard" = this.modelSupportsFast(id)
+        ? (this.fastByModel[id] ?? "standard")
+        : "standard";
+      const fastChanged = nextFast !== this.selectedFast;
+      this.selectedFast = nextFast;
       this.currentEmit.state({
         model: { selected: id },
         ...(patchEffort ? { effort: { selected: patchEffort } } : {}),
@@ -1059,6 +1161,7 @@ class CodexSession implements KernelSession {
               contextWindow: this.contextWindow,
             }
           : {}),
+        ...(fastChanged ? { fast: this.buildFastState() } : {}),
       });
       return;
     }
@@ -1096,6 +1199,23 @@ class CodexSession implements KernelSession {
         contextSize: this.buildContextState(),
         contextWindow: this.contextWindow,
       });
+      return;
+    }
+    if (kind === "fast") {
+      const normalized = normalizeFastSelection(id);
+      const targetModel = model ?? this.selectedModel;
+      const effective: "fast" | "standard" =
+        normalized === "fast" && targetModel && !this.modelSupportsFast(targetModel)
+          ? "standard"
+          : normalized;
+      this.explicitFast = true;
+      if (!model || model === this.selectedModel) {
+        this.selectedFast = effective;
+      }
+      if (targetModel) {
+        this.fastByModel[targetModel] = effective;
+      }
+      this.currentEmit.state({ fast: this.buildFastState() });
     }
   }
 
@@ -1333,17 +1453,24 @@ class CodexSession implements KernelSession {
 
   private async refreshModels(client: CodexClient, emit: SessionEmitter): Promise<void> {
     try {
-      const { models, effortsByModel, defaults, defaultModel } = await listModels(client);
+      const { models, effortsByModel, fastByModel, fastWireTierByModel, defaults, defaultModel } =
+        await listModels(client);
       if (this.client !== client || !models.length) return;
       this.hasServerModels = true;
       this.models = models;
       this.effortOptionsByModel = effortsByModel;
+      this.fastOptionsByModel = fastByModel;
+      this.fastWireTierByModel = fastWireTierByModel;
+      this.hasServerFastMetadata = Object.keys(fastByModel).length > 0;
       if (!this.explicitModel) this.selectedModel = defaultModel ?? models[0].id;
       const requested = this.ctx.settings.effort || this.ctx.effort;
       if (requested && !this.effortByModel[this.selectedModel]) {
         this.effortByModel[this.selectedModel] = requested;
       }
       for (const { id } of models) {
+        if (!this.modelSupportsFast(id) && this.fastByModel[id] === "fast") {
+          this.fastByModel[id] = "standard";
+        }
         const choices = effortsByModel[id];
         if (choices && !choices.length) {
           delete this.effortByModel[id];
@@ -1356,9 +1483,15 @@ class CodexSession implements KernelSession {
         }
       }
       this.selectedEffort = this.effortByModel[this.selectedModel] ?? this.selectedEffort;
+      if (!this.modelSupportsFast(this.selectedModel)) {
+        this.selectedFast = "standard";
+      } else if (this.fastByModel[this.selectedModel]) {
+        this.selectedFast = this.fastByModel[this.selectedModel]!;
+      }
       emit.state({
         model: { options: this.models, selected: this.selectedModel },
         effort: this.buildEffortState(),
+        fast: this.buildFastState(),
       });
     } catch {
       // Gracefully keep DEFAULT_MODELS when model/list is unsupported or fails.
@@ -1403,9 +1536,36 @@ class CodexSession implements KernelSession {
   }
 
   private isUnsupportedConfigError(err: unknown): boolean {
-    if (err instanceof CodexRpcError && err.code === -32602) return true;
     const message = err instanceof Error ? err.message : String(err);
+    if (SERVICE_TIER_FIELD_PATTERN.test(message)) return false;
+    if (err instanceof CodexRpcError && err.code === -32602) return true;
     return UNSUPPORTED_CONFIG_PATTERN.test(message);
+  }
+
+  private isUnsupportedServiceTierError(err: unknown, strict = false): boolean {
+    const message = err instanceof Error ? err.message : String(err);
+    if (SERVICE_TIER_FIELD_PATTERN.test(message)) return true;
+    if (strict) return false;
+    if (err instanceof CodexRpcError && err.code === -32602) return true;
+    return UNSUPPORTED_SERVICE_TIER_PATTERN.test(message);
+  }
+
+  private captureNativeServiceTier(
+    tier: unknown,
+    emit: SessionEmitter,
+    { syncSelection = false }: { syncSelection?: boolean } = {},
+  ): void {
+    this.appliedServiceTier = isFastServiceTier(tier) ? tier : null;
+    if (
+      syncSelection &&
+      !this.explicitFast &&
+      isFastServiceTier(tier) &&
+      this.modelSupportsFast(this.selectedModel)
+    ) {
+      this.selectedFast = "fast";
+      this.fastByModel[this.selectedModel] = "fast";
+      emit.state({ fast: this.buildFastState() });
+    }
   }
 
   private captureNativeModel(model: string | undefined, emit: SessionEmitter): void {
@@ -1421,6 +1581,7 @@ class CodexSession implements KernelSession {
     const client = await this.ensureConnected(emit);
     const { approvalPolicy, sandbox } = this.policy();
     const targetContextWindow = this.resolveContextWindow();
+    const targetServiceTier = this.resolveServiceTierForRequest();
     const resumeId = this.resumeId;
     if (resumeId) {
       const params: Record<string, unknown> = {
@@ -1433,38 +1594,64 @@ class CodexSession implements KernelSession {
       if (targetContextWindow !== undefined) {
         params.config = { model_context_window: targetContextWindow };
       }
+      if (targetServiceTier !== undefined) {
+        params.serviceTier = targetServiceTier;
+      }
       try {
-        let res: { thread?: { id?: string }; model?: string };
-        try {
-          res =
-            (await client.request<{ thread?: { id?: string }; model?: string }>(
-              "thread/resume",
-              params,
-            )) ?? {};
-        } catch (err) {
-          if (
-            !params.config ||
-            this.disposed ||
-            client.isClosed ||
-            this.client !== client ||
-            !this.isUnsupportedConfigError(err)
-          ) {
+        let res: { thread?: { id?: string }; model?: string; serviceTier?: string | null } = {};
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            res =
+              (await client.request<{
+                thread?: { id?: string };
+                model?: string;
+                serviceTier?: string | null;
+              }>("thread/resume", params)) ?? {};
+            break;
+          } catch (err) {
+            if (this.disposed || client.isClosed || this.client !== client) throw err;
+            if (
+              params.serviceTier !== undefined &&
+              this.isUnsupportedServiceTierError(err, params.config !== undefined)
+            ) {
+              this.serverRejectsServiceTier = true;
+              this.ctx.host.log(
+                "warn",
+                "Codex thread/resume rejected serviceTier; retrying without fast service tier",
+                { error: err instanceof Error ? err.message : String(err) },
+              );
+              delete params.serviceTier;
+              continue;
+            }
+            if (params.config && this.isUnsupportedConfigError(err)) {
+              this.ctx.host.log(
+                "warn",
+                "Codex thread/resume rejected config override; retrying without model_context_window",
+                { error: err instanceof Error ? err.message : String(err) },
+              );
+              delete params.config;
+              continue;
+            }
+            if (params.serviceTier !== undefined && this.isUnsupportedServiceTierError(err)) {
+              this.serverRejectsServiceTier = true;
+              this.ctx.host.log(
+                "warn",
+                "Codex thread/resume rejected serviceTier; retrying without fast service tier",
+                { error: err instanceof Error ? err.message : String(err) },
+              );
+              delete params.serviceTier;
+              continue;
+            }
             throw err;
           }
-          this.ctx.host.log(
-            "warn",
-            "Codex thread/resume rejected config override; retrying without model_context_window",
-            { error: err instanceof Error ? err.message : String(err) },
-          );
-          delete params.config;
-          res =
-            (await client.request<{ thread?: { id?: string }; model?: string }>(
-              "thread/resume",
-              params,
-            )) ?? {};
         }
         if (this.client !== client) throw new Error("Codex session released");
         this.captureNativeModel(res.model, emit);
+        this.captureNativeServiceTier(
+          res.serviceTier !== undefined ? res.serviceTier : params.serviceTier,
+          emit,
+          { syncSelection: true },
+        );
         this.threadId = res.thread?.id ?? resumeId;
         this.appliedContextWindow = targetContextWindow ?? null;
         this.threadHasRollout = true;
@@ -1504,6 +1691,9 @@ class CodexSession implements KernelSession {
     if (targetContextWindow !== undefined) {
       params.config = { model_context_window: targetContextWindow };
     }
+    if (targetServiceTier !== undefined) {
+      params.serviceTier = targetServiceTier;
+    }
 
     if (this.ctx.persist === false) params.ephemeral = true;
     const brief = this.resolveBrief();
@@ -1519,18 +1709,32 @@ class CodexSession implements KernelSession {
       usedNativeBrief = true;
     }
 
-    let started: { thread?: { id?: string }; model?: string } = {};
-    for (let attempt = 0; attempt < 3; attempt++) {
+    let started: { thread?: { id?: string }; model?: string; serviceTier?: string | null } = {};
+    for (let attempt = 0; attempt < 4; attempt++) {
       try {
         started =
-          (await client.request<{ thread?: { id?: string }; model?: string }>(
-            "thread/start",
-            params,
-          )) ?? {};
+          (await client.request<{
+            thread?: { id?: string };
+            model?: string;
+            serviceTier?: string | null;
+          }>("thread/start", params)) ?? {};
         break;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         if (this.disposed || client.isClosed) throw err;
+        if (
+          params.serviceTier !== undefined &&
+          this.isUnsupportedServiceTierError(err, usedNativeBrief || params.config !== undefined)
+        ) {
+          this.serverRejectsServiceTier = true;
+          this.ctx.host.log(
+            "warn",
+            "Codex thread/start rejected serviceTier; retrying without fast service tier",
+            { error: message },
+          );
+          delete params.serviceTier;
+          continue;
+        }
         if (usedNativeBrief && UNSUPPORTED_INSTRUCTIONS_PATTERN.test(message)) {
           this.ctx.host.log(
             "warn",
@@ -1552,6 +1756,16 @@ class CodexSession implements KernelSession {
           delete params.config;
           continue;
         }
+        if (params.serviceTier !== undefined && this.isUnsupportedServiceTierError(err)) {
+          this.serverRejectsServiceTier = true;
+          this.ctx.host.log(
+            "warn",
+            "Codex thread/start rejected serviceTier; retrying without fast service tier",
+            { error: message },
+          );
+          delete params.serviceTier;
+          continue;
+        }
         throw err;
       }
     }
@@ -1562,6 +1776,10 @@ class CodexSession implements KernelSession {
     }
     if (this.client !== client) throw new Error("Codex session released");
     this.captureNativeModel(started.model, emit);
+    this.captureNativeServiceTier(
+      started.serviceTier !== undefined ? started.serviceTier : params.serviceTier,
+      emit,
+    );
     this.threadId = id;
     this.appliedContextWindow = targetContextWindow ?? null;
     this.threadHasRollout = false;
@@ -1602,6 +1820,8 @@ class CodexSession implements KernelSession {
       this.interactions = undefined;
       this.threadId = null;
       this.appliedContextWindow = null;
+      this.appliedServiceTier = undefined;
+      this.serverRejectsServiceTier = false;
       this.client = null;
       this.lastTotalUsage = null;
       void this.closeMcpConfig();

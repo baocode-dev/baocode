@@ -972,6 +972,7 @@ async function main(): Promise<void> {
           ? params.permissionMode
           : undefined,
       effort: typeof params.effort === "string" ? params.effort : undefined,
+      fast: typeof params.fast === "string" ? params.fast : undefined,
       thinking:
         typeof params.thinking === "boolean" ? params.thinking : undefined,
       model,

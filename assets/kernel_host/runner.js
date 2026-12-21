@@ -665,6 +665,7 @@ async function main() {
       autocompact: typeof params.autocompact === "number" ? params.autocompact : undefined,
       permissionMode: typeof params.permissionMode === "string" ? params.permissionMode : undefined,
       effort: typeof params.effort === "string" ? params.effort : undefined,
+      fast: typeof params.fast === "string" ? params.fast : undefined,
       thinking: typeof params.thinking === "boolean" ? params.thinking : undefined,
       model,
       ...resolvedAccountId !== undefined ? { accountId: resolvedAccountId } : {},

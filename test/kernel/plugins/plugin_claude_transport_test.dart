@@ -460,7 +460,7 @@ void main() {
         label: 'Demo',
         store: store,
         handoffDir: p.join(temp.path, 'handoff'),
-        onModelsChanged: (models, _, {contexts = const {}}) =>
+        onModelsChanged: (models, _, {contexts = const {}, fast = const {}}) =>
             reportedModels.add(models),
         createKernel: (ctx) {
           fake = _FakePluginKernel(

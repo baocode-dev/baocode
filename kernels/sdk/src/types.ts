@@ -1102,6 +1102,8 @@ export interface ModelListResult {
   defaultEfforts?: KernelOption[];
   contextsByModel?: Record<string, KernelOption[]>;
   defaultContexts?: KernelOption[];
+  fastByModel?: Record<string, KernelOption[]>;
+  defaultFast?: KernelOption[];
   account?: string | null;
 }
 
@@ -1213,6 +1215,7 @@ export interface KernelSessionContext {
   autocompact?: number;
   permissionMode?: string;
   effort?: string;
+  fast?: string;
   thinking?: boolean;
   model?: string;
   /** Account id selected for this session when multi-account is enabled. */

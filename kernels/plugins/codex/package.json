@@ -1,6 +1,6 @@
 {
   "name": "@baocode/kernel-codex",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "BaoCode kernel plugin for OpenAI Codex CLI (native app-server JSON-RPC)",
   "type": "module",
   "license": "GPL-3.0-only",
@@ -36,6 +36,7 @@
       "permission",
       "effort",
       "contextSize",
+      "fast",
       "commands",
       "context",
       "usage",

@@ -136,6 +136,14 @@ abstract class KernelPluginManager extends ChangeNotifier {
     String? host,
   }) => const {};
 
+  /// Cached fast-mode options reported by [pluginId] (optionally scoped to
+  /// remote [host]), keyed by model id or `'*'` for the default list shared
+  /// across models (explicit empty lists opt individual models out of `'*'`).
+  Map<String, List<KernelOption>> cachedFastOf(
+    String pluginId, {
+    String? host,
+  }) => const {};
+
   /// Whether [refreshPluginModels] is currently running for [pluginId] on
   /// [host] (or locally when omitted).
   bool isLoadingModels(String pluginId, {String? host}) => false;
@@ -153,13 +161,14 @@ abstract class KernelPluginManager extends ChangeNotifier {
   /// host are deduplicated.
   Future<void> refreshPluginModels(String pluginId, {String? cwd}) async {}
 
-  /// Updates the cached models and optional effort/context maps for [pluginId]
-  /// from a live plugin session (optionally scoped to remote [host]).
+  /// Updates the cached models and optional effort/context/fast maps for
+  /// [pluginId] from a live plugin session (optionally scoped to remote [host]).
   void recordPluginModels(
     String pluginId,
     List<KernelOption> models, {
     Map<String, List<KernelOption>> efforts = const {},
     Map<String, List<KernelOption>> contexts = const {},
+    Map<String, List<KernelOption>> fast = const {},
     String? host,
   }) {}
 

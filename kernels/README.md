@@ -186,7 +186,7 @@ v2 additions (11): `swarm`, `subagents`, `quota`, `auxiliary`, `remote`, `auth`,
 | `catalog/sessionsIn` | `{ cwd }` | `{ sessions: SessionRecord[] }` |
 | `catalog/delete` | `{ id, cwd? }` | `{ ok: true }` |
 | `catalog/moveSessions` | `{ from, to }` | `{ moved: number }` |
-| `session/create` | `{ instanceId, cwd?, resume?, settings?, workspace?, mcpServers?, sdkServers?, brief?, switches?, persist?, approvesAll?, autocompact?, permissionMode?, effort?, thinking?, model?, sessionId?, handoffDir? }` | `{ ok: true }` |
+| `session/create` | `{ instanceId, cwd?, resume?, settings?, workspace?, mcpServers?, sdkServers?, brief?, switches?, persist?, approvesAll?, autocompact?, permissionMode?, effort?, fast?, thinking?, model?, sessionId?, handoffDir? }` | `{ ok: true }` |
 | `session/prepare` | `{ instanceId }` | `{ ok: true }` |
 | `session/release` | `{ instanceId }` | `{ ok: true }` |
 | `session/dispose` | `{ instanceId }` | `{ ok: true }` |

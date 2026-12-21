@@ -1358,15 +1358,17 @@ class RemotePluginHost implements RemotePluginBridge {
           }
           return session;
         },
-        onModelsChanged: (models, efforts, {contexts = const {}}) {
-          manager.recordPluginModels(
-            canonicalId,
-            models,
-            efforts: efforts,
-            contexts: contexts,
-            host: hostName,
-          );
-        },
+        onModelsChanged:
+            (models, efforts, {contexts = const {}, fast = const {}}) {
+              manager.recordPluginModels(
+                canonicalId,
+                models,
+                efforts: efforts,
+                contexts: contexts,
+                fast: fast,
+                host: hostName,
+              );
+            },
       );
     } on Object {
       await sessionBridge.close();

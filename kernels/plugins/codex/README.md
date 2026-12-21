@@ -23,11 +23,11 @@ use the device sign-in flow when supported.
 
 ## Supported workflows
 
-- Discover models, per-model reasoning effort, and context window presets
-  (`Default`, `272K`, `400K`, `872K`, `1M`). Changing context size mid-session
-  reloads persisted threads with the new `model_context_window` override. Send
-  text, notes and images. Stream replies, reasoning summaries, terminal output,
-  file changes and tool results.
+- Discover models, per-model reasoning effort, per-model Fast mode (`serviceTier`
+  priority tier), and context window presets (`Default`, `272K`, `400K`, `872K`,
+  `1M`). Changing context size mid-session reloads persisted threads with the new
+  `model_context_window` override. Send text, notes and images. Stream replies,
+  reasoning summaries, terminal output, file changes and tool results.
 - Queue, reorder or cancel follow-ups. Send a queued message to the active turn
   using native steering when possible. Interrupt, release or resume the thread.
 - List sessions by project, rename, fork, roll back or archive them.

@@ -1493,8 +1493,8 @@ class PluginCredentialSyncResult {
   int get hashCode => Object.hash(changed, switched, account, fingerprint);
 }
 
-/// Model, reasoning-effort, and context-size list returned by `plugin/models`
-/// or `plugin/modelsUpdated`.
+/// Model, reasoning-effort, context-size, and fast-mode options returned by
+/// `plugin/models` or `plugin/modelsUpdated`.
 @immutable
 class PluginModelListResult {
   const PluginModelListResult({
@@ -1503,6 +1503,8 @@ class PluginModelListResult {
     this.defaultEfforts = const [],
     this.contextsByModel = const {},
     this.defaultContexts = const [],
+    this.fastByModel = const {},
+    this.defaultFast = const [],
     this.account,
   });
 
@@ -1511,6 +1513,8 @@ class PluginModelListResult {
   final List<KernelOption> defaultEfforts;
   final Map<String, List<KernelOption>> contextsByModel;
   final List<KernelOption> defaultContexts;
+  final Map<String, List<KernelOption>> fastByModel;
+  final List<KernelOption> defaultFast;
   final String? account;
 
   /// Combined map matching `KernelPluginManager.recordPluginModels` (`'*'` holds
@@ -1529,15 +1533,26 @@ class PluginModelListResult {
       if (value.isNotEmpty) key: List.unmodifiable(value),
   };
 
+  /// Combined fast-mode map matching `KernelPluginManager.recordPluginModels`
+  /// (`'*'` holds [defaultFast] when non-empty; explicit empty lists in
+  /// [fastByModel] are preserved to opt individual models out of [defaultFast]).
+  Map<String, List<KernelOption>> get allFastByModel => {
+    if (defaultFast.isNotEmpty) '*': List.unmodifiable(defaultFast),
+    for (final MapEntry(:key, :value) in fastByModel.entries)
+      key: List.unmodifiable(value),
+  };
+
   @override
   bool operator ==(Object other) {
     if (other is! PluginModelListResult ||
         !listEquals(other.models, models) ||
         !listEquals(other.defaultEfforts, defaultEfforts) ||
         !listEquals(other.defaultContexts, defaultContexts) ||
+        !listEquals(other.defaultFast, defaultFast) ||
         other.account != account ||
         other.effortsByModel.length != effortsByModel.length ||
-        other.contextsByModel.length != contextsByModel.length) {
+        other.contextsByModel.length != contextsByModel.length ||
+        other.fastByModel.length != fastByModel.length) {
       return false;
     }
     for (final MapEntry(:key, :value) in effortsByModel.entries) {
@@ -1546,6 +1561,12 @@ class PluginModelListResult {
     for (final MapEntry(:key, :value) in contextsByModel.entries) {
       if (!listEquals(other.contextsByModel[key], value)) return false;
     }
+    for (final MapEntry(:key, :value) in fastByModel.entries) {
+      if (!other.fastByModel.containsKey(key) ||
+          !listEquals(other.fastByModel[key], value)) {
+        return false;
+      }
+    }
     return true;
   }
 
@@ -1553,6 +1574,7 @@ class PluginModelListResult {
   int get hashCode {
     final effortKeys = effortsByModel.keys.toList()..sort();
     final contextKeys = contextsByModel.keys.toList()..sort();
+    final fastKeys = fastByModel.keys.toList()..sort();
     return Object.hash(
       Object.hashAll(models),
       Object.hashAll([
@@ -1565,6 +1587,11 @@ class PluginModelListResult {
           Object.hash(key, Object.hashAll(contextsByModel[key]!)),
       ]),
       Object.hashAll(defaultContexts),
+      Object.hashAll([
+        for (final key in fastKeys)
+          Object.hash(key, Object.hashAll(fastByModel[key]!)),
+      ]),
+      Object.hashAll(defaultFast),
       account,
     );
   }

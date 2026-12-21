@@ -33,12 +33,13 @@ import 'plugin_mcp_config.dart';
 typedef PluginKernelFactory = AgentKernel Function(KernelContext context);
 
 /// Callback fired whenever a live plugin reports updated models, effort
-/// levels, or context-size options so `KernelPluginManager` keeps its cache
-/// fresh.
+/// levels, context-size options, or fast-mode options so `KernelPluginManager`
+/// keeps its cache fresh.
 typedef PluginModelsCallback = void Function(
   List<KernelOption> models,
   Map<String, List<KernelOption>> efforts, {
   Map<String, List<KernelOption>> contexts,
+  Map<String, List<KernelOption>> fast,
 });
 
 /// Outcome of a `can_use_tool` permission prompt delegated to the host kernel
@@ -284,6 +285,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
        _contextSize = launch.autocompact != null && launch.autocompact! > 0
            ? '${launch.autocompact}'
            : null,
+       _fast = launch.fast,
        _sdkServers = List<String>.of(launch.sdkServers),
        _remoteWorkspace = remoteWorkspace,
        _injectedBrief = brief,
@@ -510,6 +512,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   String? _model;
   String? _effort;
   String? _contextSize;
+  String? _fast;
   String? _appliedPermissionForMode;
   String? _remoteSessionId;
   String? _syncedUuid;
@@ -763,6 +766,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           final raw = settings['contextSize'];
           _contextSize = raw is String && raw.isNotEmpty ? raw : null;
           _syncContextSize();
+        }
+        if (settings.containsKey('fast')) {
+          final raw = settings['fast'];
+          _fast = raw is String && raw.isNotEmpty ? raw : null;
+          _syncFast();
         }
         _respond(id);
       case 'get_settings':
@@ -1400,6 +1408,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       if (_model case final m? when m.isNotEmpty) 'model': m,
       if (_effort case final e? when e.isNotEmpty) 'effort': e,
       if (_contextSize case final c? when c.isNotEmpty) 'context': c,
+      if (_fast case final f? when f.isNotEmpty) 'fast': f,
     };
     final workspace = KernelWorkspace(
       folders: launch.folderInstructions ? launch.directories : const [],
@@ -1534,8 +1543,12 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       final models = s.model.options;
       final efforts = _extractEfforts(plugin);
       final contexts = _extractContexts(plugin);
-      if (models.isNotEmpty || efforts.isNotEmpty || contexts.isNotEmpty) {
-        onModelsChanged?.call(models, efforts, contexts: contexts);
+      final fast = _extractFast(plugin);
+      if (models.isNotEmpty ||
+          efforts.isNotEmpty ||
+          contexts.isNotEmpty ||
+          fast.isNotEmpty) {
+        onModelsChanged?.call(models, efforts, contexts: contexts, fast: fast);
       }
     }
     _syncPermissionMode();
@@ -1602,6 +1615,24 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     return out;
   }
 
+  static Map<String, List<KernelOption>> _extractFast(AgentKernel plugin) {
+    if (plugin is PluginKernel) return plugin.fastOptionsByModel;
+    if (plugin is! SelectsFast) return const {};
+    final fastSource = (plugin as SelectsFast).fast;
+    final out = <String, List<KernelOption>>{};
+    final defaultOptions = fastSource.optionsFor('');
+    if (defaultOptions.isNotEmpty) out['*'] = defaultOptions;
+    if (plugin case final SelectsModel s) {
+      for (final model in s.model.options) {
+        final opts = fastSource.optionsFor(model.id);
+        if (opts.isNotEmpty || defaultOptions.isNotEmpty) {
+          out[model.id] = opts;
+        }
+      }
+    }
+    return out;
+  }
+
   void _syncEffort() {
     final plugin = _plugin;
     final effort = _effort;
@@ -1626,6 +1657,34 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           : null;
       final targetModel = _model ?? selectedModel ?? '';
       c.contextSize.select(targetModel, _contextSize ?? 'default');
+    }
+  }
+
+  void _syncFast() {
+    final plugin = _plugin;
+    if (plugin == null) return;
+    if (plugin case final SelectsFast f
+        when _hasCapability(plugin, KernelCapability.fast)) {
+      final selectedModel = plugin is SelectsModel
+          ? (plugin as SelectsModel).model.selected
+          : null;
+      final targetModel = _model ?? selectedModel ?? '';
+      final desired = _fast ?? 'standard';
+      if (plugin is PluginKernel) {
+        plugin.setFast(targetModel, desired);
+      } else if (f.fast.toggle) {
+        final current = f.fast.selectedFor(targetModel);
+        if (current != desired) {
+          final triggerId = desired == 'standard'
+              ? (current ??
+                    f.fast.optionsFor(targetModel).firstOrNull?.id ??
+                    'fast')
+              : desired;
+          f.fast.select(targetModel, triggerId);
+        }
+      } else {
+        f.fast.select(targetModel, desired);
+      }
     }
   }
 
@@ -1734,6 +1793,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       KernelCapability.permission => plugin is SelectsPermission,
       KernelCapability.effort => plugin is SelectsEffort,
       KernelCapability.contextSize => plugin is SelectsContextSize,
+      KernelCapability.fast => plugin is SelectsFast,
       KernelCapability.images => plugin is AcceptsImages,
       KernelCapability.commands => plugin is ProvidesCommands,
       KernelCapability.rename => plugin is RenamesSession,
@@ -2882,6 +2942,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     'autocompact': ?launch.autocompact,
     'permissionMode': _mode,
     'effort': ?_effort,
+    'fast': ?_fast,
     'thinking': ?launch.thinking,
     'model': ?_model,
   };
@@ -2909,6 +2970,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   static const _nonBriefFlagKeys = {
     'effortLevel',
     'contextSize',
+    'fast',
     'alwaysThinkingEnabled',
     'attribution',
     'useAutoModeDuringPlan',

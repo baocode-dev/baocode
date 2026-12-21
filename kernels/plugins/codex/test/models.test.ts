@@ -7,6 +7,7 @@ import type { CodexClient } from "../src/client.ts";
 import {
   DEFAULT_CONTEXTS,
   DEFAULT_EFFORTS,
+  DEFAULT_FAST,
   DEFAULT_MODELS,
   getModels,
   listModels,
@@ -175,10 +176,70 @@ describe("Codex model discovery", () => {
       models: DEFAULT_MODELS,
       defaultEfforts: DEFAULT_EFFORTS,
       defaultContexts: DEFAULT_CONTEXTS,
+      defaultFast: DEFAULT_FAST,
     });
     await expect(getModels(picker("error").ctx)).rejects.toThrow(
       /^Could not load Codex models. Check the Codex CLI and sign-in status\.$/,
     );
+  });
+
+  test("extracts per-model fast service tiers across modern and legacy catalog shapes", async () => {
+    const { client } = server({
+      data: [
+        {
+          model: "modern-fast",
+          displayName: "Modern Fast",
+          serviceTiers: [
+            { id: "priority", name: "Fast", description: "2x speed, increased usage" },
+          ],
+          additionalSpeedTiers: ["fast"],
+        },
+        {
+          model: "modern-no-fast",
+          displayName: "Modern Standard Only",
+          serviceTiers: [],
+          additionalSpeedTiers: [],
+        },
+        {
+          model: "legacy-speed-tier",
+          displayName: "Legacy Fast",
+          additional_speed_tiers: ["fast"],
+        },
+        {
+          model: "snake-case-tier",
+          displayName: "Snake Fast",
+          service_tiers: [{ id: "priority", label: "Fast", description: "1.5x speed" }],
+        },
+        {
+          model: "no-tier-metadata",
+          displayName: "Older CLI",
+        },
+      ],
+    });
+    const result = await listModels(client);
+    expect(result.fastByModel["modern-fast"]).toEqual([
+      {
+        id: "fast",
+        label: "Fast",
+        description: "2x speed, increased usage",
+        icon: "fast",
+      },
+    ]);
+    expect(result.fastWireTierByModel["modern-fast"]).toBe("priority");
+    expect(result.fastByModel["modern-no-fast"]).toEqual([]);
+    expect(result.fastWireTierByModel["modern-no-fast"]).toBeUndefined();
+    expect(result.fastByModel["legacy-speed-tier"]).toEqual(DEFAULT_FAST);
+    expect(result.fastWireTierByModel["legacy-speed-tier"]).toBe("fast");
+    expect(result.fastByModel["snake-case-tier"]).toEqual([
+      {
+        id: "fast",
+        label: "Fast",
+        description: "1.5x speed",
+        icon: "fast",
+      },
+    ]);
+    expect(result.fastWireTierByModel["snake-case-tier"]).toBe("priority");
+    expect(result.fastByModel["no-tier-metadata"]).toBeUndefined();
   });
 
   test("interrupts a hung server within the desktop's five-second budget", async () => {

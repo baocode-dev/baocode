@@ -2653,6 +2653,12 @@ export default defineKernel({
                   {'id': 'default', 'label': 'Default'},
                   {'id': '872000', 'label': '872K'},
                 ],
+                'fastByModel': {
+                  modelId: [
+                    {'id': 'fast', 'label': 'Fast', 'description': '2x speed'},
+                  ],
+                  'm-no-fast': const <Object?>[],
+                },
               });
             });
           case 'shutdown':
@@ -2718,6 +2724,12 @@ export default defineKernel({
           ?.map((option) => option.id),
       ['default', '872000'],
     );
+    expect(manager.cachedFastOf('scoped-plugin')['m-local']?.single.id, 'fast');
+    expect(
+      manager.cachedFastOf('scoped-plugin').containsKey('m-no-fast'),
+      isTrue,
+    );
+    expect(manager.cachedFastOf('scoped-plugin')['m-no-fast'], isEmpty);
 
     // Explicit host-scoped records remain separate from local cache & disk.
     manager.recordPluginModels(
@@ -2758,6 +2770,12 @@ export default defineKernel({
           ?.map((option) => option.id),
       ['default', '872000'],
     );
+    expect(manager.cachedFastOf('scoped-plugin')['m-local']?.single.id, 'fast');
+    expect(
+      manager.cachedFastOf('scoped-plugin').containsKey('m-no-fast'),
+      isTrue,
+    );
+    expect(manager.cachedFastOf('scoped-plugin')['m-no-fast'], isEmpty);
 
     // Only local cache is written to models-cache.json.
     await manager.updateConfig('scoped-plugin', {'x': 1});
@@ -2789,6 +2807,15 @@ export default defineKernel({
           ?.map((option) => option.id),
       ['default', '872000'],
     );
+    expect(
+      reloaded.cachedFastOf('scoped-plugin')['m-local']?.single.id,
+      'fast',
+    );
+    expect(
+      reloaded.cachedFastOf('scoped-plugin').containsKey('m-no-fast'),
+      isTrue,
+    );
+    expect(reloaded.cachedFastOf('scoped-plugin')['m-no-fast'], isEmpty);
 
     // Uninstall drops both local and remote caches and clears persisted file.
     await manager.uninstall('scoped-plugin');
@@ -2796,6 +2823,7 @@ export default defineKernel({
     expect(manager.cachedModelsOf('scoped-plugin', host: 'host-b'), isEmpty);
     expect(manager.cachedEffortsOf('scoped-plugin', host: 'host-b'), isEmpty);
     expect(manager.cachedContextsOf('scoped-plugin'), isEmpty);
+    expect(manager.cachedFastOf('scoped-plugin'), isEmpty);
     expect(manager.modelLoadError('scoped-plugin', host: 'host-a'), isNull);
     final afterUninstall = File(p.join(kernelsDir, 'models-cache.json'))
         .readAsStringSync();
