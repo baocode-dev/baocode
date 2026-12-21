@@ -6,7 +6,7 @@ import {
   type HealthCheckResult,
   type KernelHostContext,
 } from "@baocode/kernel-sdk";
-import { CodexClient, type CodexClientOptions } from "./client.ts";
+import { CodexClient, resolveCodexSpawnCommand, type CodexClientOptions } from "./client.ts";
 
 export const BINARY = "codex";
 export const INSTALL_COMMAND = "npm install -g @openai/codex";
@@ -93,8 +93,10 @@ export async function checkCodexHealth(ctx: KernelHostContext): Promise<HealthCh
   }
   let proc: Bun.Subprocess<"ignore", "pipe", "pipe">;
   try {
-    proc = Bun.spawn([executable, "--version"], {
-      env: cleanSpawnEnv(ctx.env),
+    const spawnSpec = resolveCodexSpawnCommand(executable, ["--version"], { env: ctx.env });
+    const mergedEnv = spawnSpec.env ? { ...ctx.env, ...spawnSpec.env } : ctx.env;
+    proc = Bun.spawn([spawnSpec.command, ...spawnSpec.args], {
+      env: cleanSpawnEnv(mergedEnv),
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",

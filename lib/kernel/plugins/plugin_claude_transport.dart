@@ -500,7 +500,9 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   String? _backgroundSession;
   StreamSubscription<KernelEvent>? _pluginSub;
   _ActiveTurn? _turn;
-  _ActiveBlock? _block;
+  _ActiveMessage? _activeMessage;
+  final Map<String, _BlockKind> _knownTextKinds = {};
+  final Map<String, int> _flushedTextOffsets = {};
 
   final List<_RemoteCallEntry> _remoteCalls = [];
   final Map<String, _RemoteCallEntry> _remoteCallsById = {};
@@ -1085,6 +1087,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     final turn = _turn = _ActiveTurn(uuid, startCostUsd: _costUsd ?? 0);
     _calls.clear();
     _completedTextItems.clear();
+    _knownTextKinds.clear();
+    _flushedTextOffsets.clear();
 
     _emit({
       'type': 'system',
@@ -1832,9 +1836,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       case ItemCompleted(:final id, :final item):
         if (item != null) {
           _handleItem(id, item, streaming: false, completed: true);
-        } else if (_block?.itemId == id) {
-          _closeOpen();
-          _completedTextItems.add(id);
+        } else if (_activeMessage?.byItemId[id] case final block?) {
+          _completeBlock(block);
         } else if (_calls[id] case final call? when !call.done) {
           _finishTrackedCall(call, output: call.lastOutput, isError: false);
         }
@@ -1899,8 +1902,9 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             _hasCapability(_plugin, KernelCapability.backgroundTasks)) {
           _reportBackgroundCommands(tasks);
         }
-      case ItemRemoved() ||
-          HistoryPrepended() ||
+      case ItemRemoved(:final id):
+        _handleItemRemoved(id);
+      case HistoryPrepended() ||
           QueueReordered() ||
           FileEdited() ||
           PlanWritten() ||
@@ -2055,6 +2059,67 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
   }
 
+  _ActiveMessage _ensureActiveMessage() {
+    if (_activeMessage case final existing?) return existing;
+    _flushPendingRemoteCalls();
+    return _activeMessage = _ActiveMessage(_nextMessageId());
+  }
+
+  _ActiveBlock _ensureActiveBlock(String id, _BlockKind kind) {
+    final msg = _ensureActiveMessage();
+    if (msg.byItemId[id] case final existing?) {
+      return existing;
+    }
+    final block = _ActiveBlock(
+      id,
+      kind,
+      baseOffset: _flushedTextOffsets[id] ?? 0,
+    );
+    msg.blocks.add(block);
+    msg.byItemId[id] = block;
+    return block;
+  }
+
+  void _completeBlock(_ActiveBlock block) {
+    if (block.started && !block.stopped) {
+      block.stopped = true;
+      _emitStreamEvent({'type': 'content_block_stop', 'index': block.index});
+    }
+    block.completed = true;
+    _completedTextItems.add(block.itemId);
+    _knownTextKinds.remove(block.itemId);
+    _flushedTextOffsets.remove(block.itemId);
+    final msg = _activeMessage;
+    if (msg != null && !msg.hasOpenStreamingBlocks) {
+      _closeOpen();
+    }
+  }
+
+  void _handleItemRemoved(String id) {
+    final msg = _activeMessage;
+    final block = msg?.byItemId[id];
+    if (block == null &&
+        !_knownTextKinds.containsKey(id) &&
+        !_flushedTextOffsets.containsKey(id)) {
+      return;
+    }
+    _completedTextItems.add(id);
+    _knownTextKinds.remove(id);
+    _flushedTextOffsets.remove(id);
+    if (msg == null || block == null) return;
+    if (!block.started) {
+      msg.byItemId.remove(id);
+      msg.blocks.remove(block);
+      if (msg.blocks.isEmpty) {
+        _activeMessage = null;
+      } else if (!msg.hasOpenStreamingBlocks) {
+        _closeOpen();
+      }
+      return;
+    }
+    _completeBlock(block);
+  }
+
   void _handleTextItem(
     String id,
     _BlockKind kind,
@@ -2063,44 +2128,58 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     required bool completed,
   }) {
     if (_completedTextItems.contains(id)) return;
-    if (_block case final block? when block.itemId == id) {
-      final current = block.text.toString();
-      if (text.startsWith(current) && text.length > current.length) {
-        _appendChunk(id, kind, text.substring(current.length));
+    _knownTextKinds[id] = kind;
+    final existing = _activeMessage?.byItemId[id];
+    if (existing != null) {
+      final current = existing.text.toString();
+      if (existing.baseOffset > 0) {
+        final alreadyEmitted = existing.baseOffset + current.length;
+        if (text.length > alreadyEmitted) {
+          _appendChunk(existing, text.substring(alreadyEmitted));
+        }
+      } else if (text.startsWith(current) && text.length > current.length) {
+        _appendChunk(existing, text.substring(current.length));
       } else if (text.isNotEmpty && text != current) {
-        block.text
-          ..clear()
-          ..write(text);
+        if (!existing.started) {
+          _appendChunk(existing, text);
+        } else {
+          existing.text
+            ..clear()
+            ..write(text);
+        }
       }
       if (!streaming || completed) {
-        _closeOpen();
-        _completedTextItems.add(id);
+        _completeBlock(existing);
       }
       return;
     }
-    _closeOpen();
-    _flushPendingRemoteCalls();
+    final flushedOffset = _flushedTextOffsets[id] ?? 0;
     if (streaming && !completed) {
-      _block = _ActiveBlock(id, kind, _nextMessageId());
-      if (text.isNotEmpty) _appendChunk(id, kind, text);
+      final block = _ensureActiveBlock(id, kind);
+      if (text.length > flushedOffset) {
+        _appendChunk(block, text.substring(flushedOffset));
+      }
       return;
     }
-    if (text.isNotEmpty) {
-      _appendChunk(id, kind, text);
-      _closeOpen();
+    final remaining = flushedOffset > 0 && text.length >= flushedOffset
+        ? text.substring(flushedOffset)
+        : (flushedOffset > 0 ? '' : text);
+    if (remaining.isNotEmpty) {
+      final block = _ensureActiveBlock(id, kind);
+      _appendChunk(block, remaining);
+      _completeBlock(block);
+    } else {
+      _completedTextItems.add(id);
+      _knownTextKinds.remove(id);
+      _flushedTextOffsets.remove(id);
     }
-    _completedTextItems.add(id);
   }
 
   void _handleTextDelta(String id, int offset, String text) {
     if (text.isEmpty || _completedTextItems.contains(id)) return;
-    var block = _block;
-    if (block == null || block.itemId != id) {
-      _closeOpen();
-      _flushPendingRemoteCalls();
-      block = _block = _ActiveBlock(id, _BlockKind.text, _nextMessageId());
-    }
-    final currentLen = block.text.length;
+    final kind = _knownTextKinds[id] ?? _BlockKind.text;
+    final block = _ensureActiveBlock(id, kind);
+    final currentLen = block.baseOffset + block.text.length;
     final String slice;
     if (offset >= currentLen) {
       slice = text;
@@ -2110,30 +2189,30 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       return;
     }
     if (slice.isEmpty) return;
-    _appendChunk(id, block.kind, slice);
+    _appendChunk(block, slice);
   }
 
-  void _appendChunk(String itemId, _BlockKind kind, String text) {
+  void _appendChunk(_ActiveBlock block, String text) {
     if (text.isEmpty) return;
-    var block = _block;
-    if (block == null || block.itemId != itemId || block.kind != kind) {
-      _closeOpen();
-      block = _block = _ActiveBlock(itemId, kind, _nextMessageId());
-    }
-    if (!block.started) {
-      block.started = true;
+    final msg = _activeMessage!;
+    if (!msg.started) {
+      msg.started = true;
       _emitStreamEvent({
         'type': 'message_start',
         'message': {
-          'id': block.messageId,
+          'id': msg.messageId,
           'role': 'assistant',
           'model': _model ?? pluginId,
         },
       });
+    }
+    if (!block.started) {
+      block.started = true;
+      block.index = msg.nextBlockIndex++;
       _emitStreamEvent({
         'type': 'content_block_start',
-        'index': 0,
-        'content_block': kind == _BlockKind.text
+        'index': block.index,
+        'content_block': block.kind == _BlockKind.text
             ? const {'type': 'text', 'text': ''}
             : const {'type': 'thinking', 'thinking': ''},
       });
@@ -2141,43 +2220,81 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     block.text.write(text);
     _emitStreamEvent({
       'type': 'content_block_delta',
-      'index': 0,
-      'delta': kind == _BlockKind.text
+      'index': block.index,
+      'delta': block.kind == _BlockKind.text
           ? {'type': 'text_delta', 'text': text}
           : {'type': 'thinking_delta', 'thinking': text, 'timed': true},
     });
   }
 
   void _closeOpen({String? stopReason}) {
-    final block = _block;
-    if (block == null) return;
-    _block = null;
-    if (!block.started) return;
-    _emitStreamEvent({'type': 'content_block_stop', 'index': 0});
+    final msg = _activeMessage;
+    if (msg == null) return;
+    _activeMessage = null;
+    for (final block in msg.blocks) {
+      if (!block.completed) {
+        _knownTextKinds[block.itemId] = block.kind;
+        _flushedTextOffsets[block.itemId] =
+            block.baseOffset + block.text.length;
+      }
+    }
+    if (!msg.started) return;
+    final startedBlocks = [
+      for (final block in msg.blocks)
+        if (block.started) block,
+    ]..sort((a, b) => a.index.compareTo(b.index));
+    for (final block in startedBlocks) {
+      if (!block.stopped) {
+        block.stopped = true;
+        _emitStreamEvent({'type': 'content_block_stop', 'index': block.index});
+      }
+    }
     _emitStreamEvent({
       'type': 'message_delta',
       'delta': {'stop_reason': stopReason, 'stop_sequence': null},
       'usage': const {'output_tokens': 0},
     });
     _emitStreamEvent({'type': 'message_stop'});
-    final text = block.text.toString();
-    if (block.kind == _BlockKind.thinking) {
+    final allContent = <Map<String, Object?>>[
+      for (final block in startedBlocks)
+        if (block.kind == _BlockKind.thinking)
+          {
+            'type': 'thinking',
+            'thinking': block.text.toString(),
+            'signature': '',
+          }
+        else
+          {'type': 'text', 'text': block.text.toString()},
+    ];
+    final persistedContent = <Map<String, Object?>>[
+      for (final block in startedBlocks)
+        if (block.kind == _BlockKind.text)
+          {'type': 'text', 'text': block.text.toString()},
+    ];
+    if (persistedContent.isEmpty) {
       // Omit unsigned thinking from SessionStore so Anthropic does not reject
       // the session if handed back to Claude Code.
       _emit({
         'type': 'assistant',
         'kernelId': pluginId,
-        'message': _assistantMessage(block.messageId, [
-          {'type': 'thinking', 'thinking': text, 'signature': ''},
-        ]),
+        'message': _assistantMessage(msg.messageId, allContent),
         'parent_tool_use_id': null,
         'uuid': newUuid(),
       });
       return;
     }
-    _emitAssistant(block.messageId, [
-      {'type': 'text', 'text': text},
-    ]);
+    final entry = _store.append({
+      'type': 'assistant',
+      'kernelId': pluginId,
+      'message': _assistantMessage(msg.messageId, persistedContent),
+    });
+    _emit({
+      'type': 'assistant',
+      'kernelId': pluginId,
+      'message': _assistantMessage(msg.messageId, allContent),
+      'parent_tool_use_id': null,
+      'uuid': entry['uuid'],
+    });
   }
 
   void _emitStreamEvent(Map<String, Object?> event) => _emit({
@@ -4875,13 +4992,28 @@ class _ActiveTurn {
 enum _BlockKind { text, thinking }
 
 class _ActiveBlock {
-  _ActiveBlock(this.itemId, this.kind, this.messageId);
+  _ActiveBlock(this.itemId, this.kind, {this.baseOffset = 0});
 
   final String itemId;
   final _BlockKind kind;
-  final String messageId;
+  final int baseOffset;
+  int index = -1;
   final StringBuffer text = StringBuffer();
   bool started = false;
+  bool stopped = false;
+  bool completed = false;
+}
+
+class _ActiveMessage {
+  _ActiveMessage(this.messageId);
+
+  final String messageId;
+  bool started = false;
+  int nextBlockIndex = 0;
+  final List<_ActiveBlock> blocks = [];
+  final Map<String, _ActiveBlock> byItemId = {};
+
+  bool get hasOpenStreamingBlocks => blocks.any((b) => !b.completed);
 }
 
 class _TrackedCall {

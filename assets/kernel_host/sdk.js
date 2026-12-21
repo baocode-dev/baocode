@@ -850,9 +850,9 @@ function buildMcpEnvBindings(servers, prefix = "BAOCODE_MCP_TOKEN_") {
   return { bindings, env };
 }
 // sdk/src/utils.ts
-import { accessSync, constants as fsConstants, statSync } from "fs";
+import { accessSync, constants as fsConstants, readFileSync, statSync } from "fs";
 import { homedir } from "os";
-import { extname, join, resolve } from "path";
+import { basename, dirname, extname, join, resolve } from "path";
 var DEFAULT_WINDOWS_EXTS = [".exe", ".cmd", ".bat", ".com"];
 function hasPathSeparator(value) {
   return value.includes("/") || value.includes("\\");
@@ -1000,6 +1000,103 @@ function findExecutable(binary, opts) {
     }
   }
   return null;
+}
+var WINDOWS_CMD_EXT = /\.(?:cmd|bat)$/i;
+var WINDOWS_SHIM_MAX_BYTES = 16 * 1024;
+var WINDOWS_SHIM_RUNTIME_EXES = new Set([
+  "node.exe",
+  "bun.exe",
+  "deno.exe",
+  "cmd.exe",
+  "pwsh.exe",
+  "powershell.exe"
+]);
+function resolveShimRelativePath(shimDir, rawPath) {
+  const cleaned = rawPath.replace(/^"+|"+$/g, "").trim();
+  const normalized = cleaned.replace(/^(?:%~dp0|%dp0%|%!dp0!|!dp0!)[\\/]?/i, "").replaceAll("\\", "/");
+  if (/^(?:%~dp0|%dp0%|%!dp0!|!dp0!)/i.test(cleaned)) {
+    return resolve(shimDir, normalized);
+  }
+  return cleaned.replaceAll("\\", "/");
+}
+function extractShimTargets(content, shimDir) {
+  const exes = [];
+  const scripts = [];
+  const seen = new Set;
+  const lines = content.split(/\r?\n/);
+  const ordered = [
+    ...lines.filter((line) => line.includes("%*")),
+    ...lines.filter((line) => !line.includes("%*"))
+  ];
+  const tokenPattern = /"([^"\r\n]+)"|([^\s"\r\n]+)/g;
+  for (const rawLine of ordered) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("::") || /^rem\b/i.test(trimmed) || /^@?echo\b/i.test(trimmed) || /^if\s+(?:not\s+)?exist\b/i.test(trimmed) || /^set\s+/i.test(trimmed)) {
+      continue;
+    }
+    for (const match of trimmed.matchAll(tokenPattern)) {
+      const token = (match[1] ?? match[2] ?? "").trim();
+      if (!token)
+        continue;
+      const lower = token.toLowerCase();
+      if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) {
+        const candidate = resolveShimRelativePath(shimDir, token);
+        if (!seen.has(candidate)) {
+          seen.add(candidate);
+          scripts.push(candidate);
+        }
+      } else if (lower.endsWith(".exe")) {
+        const candidate = resolveShimRelativePath(shimDir, token);
+        const name = basename(candidate).toLowerCase();
+        if (!WINDOWS_SHIM_RUNTIME_EXES.has(name) && !seen.has(candidate)) {
+          seen.add(candidate);
+          exes.push(candidate);
+        }
+      }
+    }
+  }
+  return { exes, scripts };
+}
+function resolveSpawnCommand(executable, args, opts) {
+  const platform = opts?.platform ?? process.platform;
+  if (platform !== "win32" || !WINDOWS_CMD_EXT.test(executable)) {
+    return { command: executable, args: [...args] };
+  }
+  const shimDir = dirname(executable);
+  const siblingExe = executable.replace(WINDOWS_CMD_EXT, ".exe");
+  if (isExecutableFile(siblingExe, true)) {
+    return { command: siblingExe, args: [...args] };
+  }
+  let content;
+  try {
+    const stats = statSync(executable);
+    if (!stats.isFile() || stats.size > WINDOWS_SHIM_MAX_BYTES) {
+      return { command: executable, args: [...args] };
+    }
+    content = readFileSync(executable, "utf8");
+  } catch {
+    return { command: executable, args: [...args] };
+  }
+  const { exes, scripts } = extractShimTargets(content, shimDir);
+  for (const exePath of exes) {
+    if (isExecutableFile(exePath, true)) {
+      return { command: exePath, args: [...args] };
+    }
+  }
+  for (const scriptPath of scripts) {
+    if (!isExecutableFile(scriptPath, true))
+      continue;
+    const localNode = join(shimDir, "node.exe");
+    const runtime = (isExecutableFile(localNode, true) ? localNode : null) ?? findExecutable("node", { env: opts?.env, platform }) ?? opts?.runtimeFallback ?? process.execPath;
+    if (runtime) {
+      return {
+        command: runtime,
+        args: [scriptPath, ...args],
+        scriptPath
+      };
+    }
+  }
+  return { command: executable, args: [...args] };
 }
 var HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
 var DIFF_FILE_HEADER = /^(?:diff --git |index |--- |\+\+\+ |new file mode |deleted file mode |old mode |new mode |similarity index |rename from |rename to |Binary files )/;
@@ -1174,6 +1271,7 @@ export {
   parseUnifiedDiff,
   resolveLocalized,
   resolveSessionMcpServers,
+  resolveSpawnCommand,
   splitPath,
   startLocalMcpEndpoint
 };

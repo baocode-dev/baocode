@@ -1,6 +1,6 @@
-import { accessSync, constants as fsConstants, statSync } from "node:fs";
+import { accessSync, constants as fsConstants, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import type { DiffLine, LocalizedText } from "./types.ts";
 
 export interface FindExecutableOptions {
@@ -190,6 +190,159 @@ export function findExecutable(
   }
 
   return null;
+}
+
+export interface ResolveSpawnCommandOptions {
+  env?: Record<string, string | undefined>;
+  /** Override platform detection (primarily for tests). */
+  platform?: NodeJS.Platform;
+  /** Override runtime fallback when `node` is not found on PATH (primarily for tests). */
+  runtimeFallback?: string;
+}
+
+export interface ResolvedSpawnCommand {
+  command: string;
+  args: string[];
+  /** Target script path when unwrapped from a Windows `.cmd`/`.bat` shim. */
+  scriptPath?: string;
+}
+
+const WINDOWS_CMD_EXT = /\.(?:cmd|bat)$/i;
+const WINDOWS_SHIM_MAX_BYTES = 16 * 1024;
+const WINDOWS_SHIM_RUNTIME_EXES = new Set([
+  "node.exe",
+  "bun.exe",
+  "deno.exe",
+  "cmd.exe",
+  "pwsh.exe",
+  "powershell.exe",
+]);
+
+function resolveShimRelativePath(shimDir: string, rawPath: string): string {
+  const cleaned = rawPath.replace(/^"+|"+$/g, "").trim();
+  const normalized = cleaned
+    .replace(/^(?:%~dp0|%dp0%|%!dp0!|!dp0!)[\\/]?/i, "")
+    .replaceAll("\\", "/");
+  if (/^(?:%~dp0|%dp0%|%!dp0!|!dp0!)/i.test(cleaned)) {
+    return resolve(shimDir, normalized);
+  }
+  return cleaned.replaceAll("\\", "/");
+}
+
+function extractShimTargets(content: string, shimDir: string): {
+  exes: string[];
+  scripts: string[];
+} {
+  const exes: string[] = [];
+  const scripts: string[] = [];
+  const seen = new Set<string>();
+  const lines = content.split(/\r?\n/);
+
+  // Prioritize command lines forwarding `%*` (npm/pnpm/yarn/bun shims), then fall
+  // back to remaining non-conditional lines.
+  const ordered = [
+    ...lines.filter((line) => line.includes("%*")),
+    ...lines.filter((line) => !line.includes("%*")),
+  ];
+
+  const tokenPattern = /"([^"\r\n]+)"|([^\s"\r\n]+)/g;
+  for (const rawLine of ordered) {
+    const trimmed = rawLine.trim();
+    if (
+      !trimmed ||
+      trimmed.startsWith("::") ||
+      /^rem\b/i.test(trimmed) ||
+      /^@?echo\b/i.test(trimmed) ||
+      /^if\s+(?:not\s+)?exist\b/i.test(trimmed) ||
+      /^set\s+/i.test(trimmed)
+    ) {
+      continue;
+    }
+    for (const match of trimmed.matchAll(tokenPattern)) {
+      const token = (match[1] ?? match[2] ?? "").trim();
+      if (!token) continue;
+      const lower = token.toLowerCase();
+      if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) {
+        const candidate = resolveShimRelativePath(shimDir, token);
+        if (!seen.has(candidate)) {
+          seen.add(candidate);
+          scripts.push(candidate);
+        }
+      } else if (lower.endsWith(".exe")) {
+        const candidate = resolveShimRelativePath(shimDir, token);
+        const name = basename(candidate).toLowerCase();
+        if (!WINDOWS_SHIM_RUNTIME_EXES.has(name) && !seen.has(candidate)) {
+          seen.add(candidate);
+          exes.push(candidate);
+        }
+      }
+    }
+  }
+  return { exes, scripts };
+}
+
+/**
+ * Resolves a command and argv for `Bun.spawn`, unwrapping Windows `.cmd`/`.bat`
+ * shims (such as npm/pnpm/yarn/bun CLI wrappers) into a direct native `.exe` or
+ * `[node, scriptPath, ...args]` invocation.
+ *
+ * Bun rejects spawning `.cmd`/`.bat` files when any argument contains `cmd.exe`
+ * metacharacters (such as quotes in `-c mcp_servers.baocode={url = "..."}`).
+ * Bypassing the batch shim avoids `cmd.exe` argument restrictions and orphan
+ * subprocesses while remaining a no-op on POSIX and for native `.exe` binaries.
+ */
+export function resolveSpawnCommand(
+  executable: string,
+  args: readonly string[],
+  opts?: ResolveSpawnCommandOptions,
+): ResolvedSpawnCommand {
+  const platform = opts?.platform ?? process.platform;
+  if (platform !== "win32" || !WINDOWS_CMD_EXT.test(executable)) {
+    return { command: executable, args: [...args] };
+  }
+
+  const shimDir = dirname(executable);
+  const siblingExe = executable.replace(WINDOWS_CMD_EXT, ".exe");
+  if (isExecutableFile(siblingExe, true)) {
+    return { command: siblingExe, args: [...args] };
+  }
+
+  let content: string;
+  try {
+    const stats = statSync(executable);
+    if (!stats.isFile() || stats.size > WINDOWS_SHIM_MAX_BYTES) {
+      return { command: executable, args: [...args] };
+    }
+    content = readFileSync(executable, "utf8");
+  } catch {
+    return { command: executable, args: [...args] };
+  }
+
+  const { exes, scripts } = extractShimTargets(content, shimDir);
+  for (const exePath of exes) {
+    if (isExecutableFile(exePath, true)) {
+      return { command: exePath, args: [...args] };
+    }
+  }
+
+  for (const scriptPath of scripts) {
+    if (!isExecutableFile(scriptPath, true)) continue;
+    const localNode = join(shimDir, "node.exe");
+    const runtime =
+      (isExecutableFile(localNode, true) ? localNode : null) ??
+      findExecutable("node", { env: opts?.env, platform }) ??
+      opts?.runtimeFallback ??
+      process.execPath;
+    if (runtime) {
+      return {
+        command: runtime,
+        args: [scriptPath, ...args],
+        scriptPath,
+      };
+    }
+  }
+
+  return { command: executable, args: [...args] };
 }
 
 const HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;

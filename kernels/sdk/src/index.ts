@@ -158,9 +158,14 @@ export {
   parseCliArgs,
   parseUnifiedDiff,
   resolveLocalized,
+  resolveSpawnCommand,
   splitPath,
 } from "./utils.ts";
-export type { FindExecutableOptions } from "./utils.ts";
+export type {
+  FindExecutableOptions,
+  ResolvedSpawnCommand,
+  ResolveSpawnCommandOptions,
+} from "./utils.ts";
 
 /**
  * Identity helper providing TypeScript inference and editor autocompletion

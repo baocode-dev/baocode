@@ -25,6 +25,7 @@ import {
   parseCliArgs,
   parseUnifiedDiff,
   resolveSessionMcpServers,
+  resolveSpawnCommand,
   splitPath,
 } from "@baocode/kernel-sdk";
 import type {
@@ -903,7 +904,8 @@ async function probeVersion(
     if (v !== undefined) clean[k] = v;
   }
   try {
-    const proc = Bun.spawn([executable, ...versionArgs], {
+    const spawnSpec = resolveSpawnCommand(executable, versionArgs, { env });
+    const proc = Bun.spawn([spawnSpec.command, ...spawnSpec.args], {
       stdout: "pipe",
       stderr: "pipe",
       stdin: "ignore",

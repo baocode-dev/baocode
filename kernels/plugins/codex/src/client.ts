@@ -1,5 +1,77 @@
 import { existsSync } from "node:fs";
-import type { RpcId } from "@baocode/kernel-sdk";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { resolveSpawnCommand, type RpcId } from "@baocode/kernel-sdk";
+
+const CODEX_WINDOWS_PLATFORMS: Record<string, { triple: string; pkg: string }> = {
+  x64: { triple: "x86_64-pc-windows-msvc", pkg: "@openai/codex-win32-x64" },
+  arm64: { triple: "aarch64-pc-windows-msvc", pkg: "@openai/codex-win32-arm64" },
+};
+
+export interface CodexSpawnResolution {
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+}
+
+/**
+ * Resolves how to spawn the Codex CLI without passing arguments through a
+ * Windows `.cmd`/`.bat` shim (which Bun rejects whenever arguments contain
+ * `cmd.exe` metacharacters such as quotes in `-c mcp_servers.*={...}`).
+ *
+ * When a Windows npm/pnpm/yarn shim points at `@openai/codex/bin/codex.js`,
+ * prefers invoking the packaged native `codex.exe` directly and falls back to
+ * `[node, codex.js, ...args]`.
+ */
+export function resolveCodexSpawnCommand(
+  executable: string,
+  args: readonly string[],
+  opts?: {
+    env?: Record<string, string | undefined>;
+    platform?: NodeJS.Platform;
+    arch?: string;
+    runtimeFallback?: string;
+  },
+): CodexSpawnResolution {
+  const platform = opts?.platform ?? process.platform;
+  const resolved = resolveSpawnCommand(executable, args, {
+    env: opts?.env,
+    platform,
+    runtimeFallback: opts?.runtimeFallback,
+  });
+  if (platform !== "win32" || !resolved.scriptPath) {
+    return { command: resolved.command, args: resolved.args };
+  }
+
+  const arch = opts?.arch ?? process.arch;
+  const target = CODEX_WINDOWS_PLATFORMS[arch] ?? CODEX_WINDOWS_PLATFORMS.x64;
+  const pkgRoot = dirname(dirname(resolved.scriptPath));
+  const pkgShortName = target.pkg.split("/")[1]!;
+  const candidates = [
+    join(pkgRoot, "vendor", target.triple, "bin", "codex.exe"),
+    join(pkgRoot, "node_modules", target.pkg, "vendor", target.triple, "bin", "codex.exe"),
+    join(dirname(pkgRoot), pkgShortName, "vendor", target.triple, "bin", "codex.exe"),
+  ];
+  try {
+    const req = createRequire(resolved.scriptPath);
+    const pkgJson = req.resolve(`${target.pkg}/package.json`);
+    candidates.unshift(join(dirname(pkgJson), "vendor", target.triple, "bin", "codex.exe"));
+  } catch {
+    // Package resolution is optional; fall through to static path probes.
+  }
+
+  for (const nativeExe of candidates) {
+    if (existsSync(nativeExe)) {
+      return {
+        command: nativeExe,
+        args: [...args],
+        env: { CODEX_MANAGED_PACKAGE_ROOT: pkgRoot },
+      };
+    }
+  }
+
+  return { command: resolved.command, args: resolved.args };
+}
 
 export interface CodexRpcMessage {
   jsonrpc?: string;
@@ -100,10 +172,12 @@ export class CodexClient {
     if (opts.signal?.aborted) throw abortError();
     this.opts = opts;
     this.requestTimeoutMs = opts.requestTimeoutMs ?? DEFAULT_TIMEOUT_MS;
-    const args = [opts.executable, "app-server", "--stdio", ...(opts.extraArgs ?? [])];
-    this.proc = Bun.spawn(args, {
+    const rawArgs = ["app-server", "--stdio", ...(opts.extraArgs ?? [])];
+    const spawnSpec = resolveCodexSpawnCommand(opts.executable, rawArgs, { env: opts.env });
+    const mergedEnv = spawnSpec.env ? { ...opts.env, ...spawnSpec.env } : opts.env;
+    this.proc = Bun.spawn([spawnSpec.command, ...spawnSpec.args], {
       ...(opts.cwd && existsSync(opts.cwd) ? { cwd: opts.cwd } : {}),
-      env: cleanEnv(opts.env),
+      env: cleanEnv(mergedEnv),
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",

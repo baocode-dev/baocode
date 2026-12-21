@@ -364,4 +364,44 @@ describe("Codex activity", () => {
     activity.endTurn(true);
     expect(events.length).toBe(count);
   });
+
+  test("keeps agent updates deferred while any concurrent text or reasoning item is still streaming", () => {
+    const { notify, item, agents, activity } = harness();
+    item(
+      {
+        type: "subAgentActivity",
+        id: "started",
+        kind: "started",
+        agentThreadId: "child-1",
+        agentPath: "/root/worker",
+      },
+      "started",
+    );
+    expect(agents()).toHaveLength(1);
+
+    // Two concurrent streams open: reasoning + agentMessage.
+    expect(item({ type: "reasoning", id: "r1" }, "started")).toBeFalse();
+    expect(item({ type: "agentMessage", id: "m1" }, "started")).toBeFalse();
+    expect(notify("item/agentMessage/delta", { itemId: "m1", delta: "hello" })).toBeFalse();
+
+    // Child completes via snake_case thread_id while both streams are open -> stays deferred.
+    expect(
+      activity.notification("turn/completed", {
+        thread_id: "child-1",
+        turn: { status: "completed", items: [{ type: "agentMessage", text: "done" }] },
+      }),
+    ).toBeTrue();
+    expect(agents()).toHaveLength(1);
+
+    // Completing reasoning r1 while m1 is still streaming must NOT flush the deferred agent card.
+    expect(item({ type: "reasoning", id: "r1" })).toBeFalse();
+    expect(notify("item/agentMessage/delta", { itemId: "m1", delta: " world" })).toBeFalse();
+    expect(agents()).toHaveLength(1);
+
+    // Once m1 completes and turn ends, deferred agent card flushes cleanly.
+    expect(item({ type: "agentMessage", id: "m1", text: "hello world" })).toBeFalse();
+    activity.endTurn(false);
+    expect(agents()).toHaveLength(2);
+    expect(agents()[1]).toMatchObject({ status: "succeeded", result: "done" });
+  });
 });

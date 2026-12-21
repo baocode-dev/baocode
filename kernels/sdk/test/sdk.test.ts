@@ -16,6 +16,7 @@ import {
   parseUnifiedDiff,
   resolveLocalized,
   resolveSessionMcpServers,
+  resolveSpawnCommand,
   splitPath,
   startLocalMcpEndpoint,
 } from "../src/index.ts";
@@ -248,6 +249,77 @@ describe("findExecutable", () => {
       homeDir: root,
     });
     expect(found).toBe(cmdFile);
+  });
+});
+
+describe("resolveSpawnCommand", () => {
+  test("unwraps Windows npm .cmd shims to [node.exe, scriptPath, ...args]", () => {
+    const root = makeTempDir();
+    const binDir = join(root, "npm");
+    const scriptDir = join(binDir, "node_modules", "@openai", "codex", "bin");
+    mkdirSync(scriptDir, { recursive: true });
+    const nodeExe = join(binDir, "node.exe");
+    const scriptPath = join(scriptDir, "codex.js");
+    const cmdShim = join(binDir, "codex.cmd");
+    writeFileSync(nodeExe, "");
+    writeFileSync(scriptPath, "// entry\n");
+    writeFileSync(
+      cmdShim,
+      [
+        "@ECHO off",
+        "GOTO start",
+        ":find_dp0",
+        "SET dp0=%~dp0",
+        "EXIT /b",
+        ":start",
+        "SETLOCAL",
+        'IF EXIST "%dp0%\\node.exe" (SET "_prog=%dp0%\\node.exe") ELSE (SET "_prog=node")',
+        'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*',
+      ].join("\r\n"),
+    );
+
+    const specialArgs = [
+      "app-server",
+      "--stdio",
+      "-c",
+      'mcp_servers.baocode={url = "http://127.0.0.1:54354/mcp/0/baocode", enabled = true}',
+    ];
+    const resolved = resolveSpawnCommand(cmdShim, specialArgs, {
+      platform: "win32",
+      env: { PATH: "" },
+    });
+    expect(resolved.command).toBe(nodeExe);
+    expect(resolved.scriptPath).toBe(scriptPath);
+    expect(resolved.args).toEqual([scriptPath, ...specialArgs]);
+
+    // No-op on POSIX even if the filename ends in .cmd.
+    expect(
+      resolveSpawnCommand(cmdShim, specialArgs, { platform: "darwin" }),
+    ).toEqual({ command: cmdShim, args: specialArgs });
+  });
+
+  test("prefers sibling or target .exe directly when unwrapping Windows shims", () => {
+    const root = makeTempDir();
+    const binDir = join(root, "bin");
+    const vendorDir = join(root, "vendor");
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(vendorDir, { recursive: true });
+
+    const directExe = join(vendorDir, "tool.exe");
+    const wrapperBat = join(binDir, "tool.bat");
+    writeFileSync(directExe, "");
+    writeFileSync(wrapperBat, '@echo off\r\n"%~dp0\\..\\vendor\\tool.exe" %*\r\n');
+    expect(
+      resolveSpawnCommand(wrapperBat, ["--flag", '"quoted"'], { platform: "win32" }),
+    ).toEqual({ command: directExe, args: ["--flag", '"quoted"'] });
+
+    const siblingCmd = join(binDir, "native.cmd");
+    const siblingExe = join(binDir, "native.exe");
+    writeFileSync(siblingCmd, "@echo off\r\n");
+    writeFileSync(siblingExe, "");
+    expect(
+      resolveSpawnCommand(siblingCmd, ["-v"], { platform: "win32" }),
+    ).toEqual({ command: siblingExe, args: ["-v"] });
   });
 });
 

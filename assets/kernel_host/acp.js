@@ -1,5 +1,6 @@
 // @bun
 // acp/src/client.ts
+import { resolveSpawnCommand } from "@baocode/kernel-sdk";
 var ACP_CLOSED_CODE = -32099;
 var ACP_TIMEOUT_CODE = -32098;
 var ACP_METHOD_NOT_FOUND = -32601;
@@ -62,7 +63,10 @@ class AcpClient {
       this.rawNotificationListeners.add(options.onRawNotification);
     }
     this.onLog = options.onLog;
-    this.proc = Bun.spawn([options.command, ...options.args], {
+    const spawnSpec = resolveSpawnCommand(options.command, options.args, {
+      env: options.env
+    });
+    this.proc = Bun.spawn([spawnSpec.command, ...spawnSpec.args], {
       cwd: options.cwd,
       env: cleanEnv(options.env),
       stdin: "pipe",
@@ -410,6 +414,7 @@ import {
   parseCliArgs,
   parseUnifiedDiff,
   resolveSessionMcpServers,
+  resolveSpawnCommand as resolveSpawnCommand2,
   splitPath
 } from "@baocode/kernel-sdk";
 var DEFAULT_VERSION_TIMEOUT_MS = 3000;
@@ -1059,7 +1064,8 @@ async function probeVersion(executable, versionArgs, env) {
       clean[k] = v;
   }
   try {
-    const proc = Bun.spawn([executable, ...versionArgs], {
+    const spawnSpec = resolveSpawnCommand2(executable, versionArgs, { env });
+    const proc = Bun.spawn([spawnSpec.command, ...spawnSpec.args], {
       stdout: "pipe",
       stderr: "pipe",
       stdin: "ignore",

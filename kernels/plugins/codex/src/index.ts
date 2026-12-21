@@ -1856,9 +1856,18 @@ class CodexSession implements KernelSession {
       return;
     }
     if (this.mcpStatus?.notification(method, params)) return;
-    const external = params.threadId && params.threadId !== this.threadId;
+    const itemRec = asCodexRecord(params.item);
+    const eventThreadId =
+      nonEmptyCodexString(params.threadId) ??
+      nonEmptyCodexString(params.thread_id) ??
+      nonEmptyCodexString(asCodexRecord(params.thread)?.id) ??
+      nonEmptyCodexString(itemRec?.threadId) ??
+      nonEmptyCodexString(itemRec?.thread_id);
+    const external = Boolean(eventThreadId && eventThreadId !== this.threadId);
     const serverId =
-      nonEmptyCodexString(params.turnId) ?? nonEmptyCodexString(asCodexRecord(params.turn)?.id);
+      nonEmptyCodexString(params.turnId) ??
+      nonEmptyCodexString(params.turn_id) ??
+      nonEmptyCodexString(asCodexRecord(params.turn)?.id);
     if (
       !external &&
       serverId &&
@@ -2171,6 +2180,12 @@ class CodexSession implements KernelSession {
       }
       case "agentMessage": {
         this.textLength.delete(id);
+        const moderationDisplay = asCodexRecord(asCodexRecord(item.moderation)?.display);
+        const mode = nonEmptyCodexString(moderationDisplay?.mode);
+        if (mode === "hide" || mode === "block") {
+          this.currentEmit.itemRemoved(id);
+          return;
+        }
         const text = typeof item.text === "string" ? item.text : undefined;
         this.currentEmit.assistantDone(id, text, { at: Date.now() });
         return;

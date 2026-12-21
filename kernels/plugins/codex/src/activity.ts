@@ -153,7 +153,7 @@ export class CodexActivity {
   private readonly runs = new Map<string, AgentRun>();
   private readonly openTools = new Map<string, Tool>();
   private readonly deferred = new Map<string, AgentRun>();
-  private streaming = false;
+  private readonly streamingItems = new Set<string>();
 
   constructor(
     private readonly emit: () => SessionEmitter,
@@ -179,7 +179,9 @@ export class CodexActivity {
       return true;
     }
 
-    const thread = text(params.threadId);
+    const thread = text(
+      params.threadId ?? params.thread_id ?? record(params.thread)?.id ?? record(params.item)?.threadId ?? record(params.item)?.thread_id,
+    );
     if (thread && thread !== main) {
       const run = this.runs.get(thread);
       if (run) {
@@ -197,12 +199,19 @@ export class CodexActivity {
       method === "item/reasoning/textDelta" ||
       method === "item/reasoning/summaryTextDelta"
     ) {
-      this.streaming = true;
+      const streamId = text(params.itemId) ?? "__delta__";
+      this.streamingItems.add(streamId);
       return false;
     }
-    if (!this.streaming) this.flushAgents();
+    if (this.streamingItems.size === 0) this.flushAgents();
     if (item?.type === "agentMessage" || item?.type === "reasoning") {
-      this.streaming = !done;
+      const streamId = text(item.id) ?? "__delta__";
+      if (done) {
+        this.streamingItems.delete(streamId);
+        this.streamingItems.delete("__delta__");
+      } else {
+        this.streamingItems.add(streamId);
+      }
       return false;
     }
     if (method === "turn/plan/updated") {
@@ -419,7 +428,7 @@ export class CodexActivity {
       delete run.card.activity;
     }
     this.deferred.set(run.id, run);
-    if (!this.streaming) this.flushAgents();
+    if (this.streamingItems.size === 0) this.flushAgents();
   }
 
   private flushAgents(): void {
@@ -441,7 +450,7 @@ export class CodexActivity {
   }
 
   endTurn(interrupted: boolean): void {
-    this.streaming = false;
+    this.streamingItems.clear();
     this.flushAgents();
     for (const [id, tool] of this.openTools) {
       this.emit().tool(id, {

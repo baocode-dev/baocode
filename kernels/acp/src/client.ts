@@ -1,3 +1,4 @@
+import { resolveSpawnCommand } from "@baocode/kernel-sdk";
 import type { AcpClientOptions, AcpRequestOptions } from "./types.ts";
 
 export const ACP_CLOSED_CODE = -32099;
@@ -88,7 +89,10 @@ export class AcpClient {
     }
     this.onLog = options.onLog;
 
-    this.proc = Bun.spawn([options.command, ...options.args], {
+    const spawnSpec = resolveSpawnCommand(options.command, options.args, {
+      env: options.env,
+    });
+    this.proc = Bun.spawn([spawnSpec.command, ...spawnSpec.args], {
       cwd: options.cwd,
       env: cleanEnv(options.env),
       stdin: "pipe",

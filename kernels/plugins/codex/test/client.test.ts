@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CodexClient, CodexRpcError, type CodexClientOptions } from "../src/client.ts";
+import {
+  CodexClient,
+  CodexRpcError,
+  resolveCodexSpawnCommand,
+  type CodexClientOptions,
+} from "../src/client.ts";
 
 const servers: Array<{ dir: string; client: CodexClient }> = [];
 
@@ -191,5 +196,66 @@ describe("Codex app-server transport", () => {
     const pid = await client.request<number>("pid");
     await client.close();
     expect(() => process.kill(pid, 0)).toThrow();
+  });
+
+  test("unwraps Windows codex.cmd shim directly to native codex.exe or node + codex.js", () => {
+    const dir = mkdtempSync(join(tmpdir(), "baocode-codex-win-"));
+    try {
+      const binDir = join(dir, "npm");
+      const codexPkg = join(binDir, "node_modules", "@openai", "codex");
+      const codexJs = join(codexPkg, "bin", "codex.js");
+      const nativeExe = join(
+        binDir,
+        "node_modules",
+        "@openai",
+        "codex-win32-x64",
+        "vendor",
+        "x86_64-pc-windows-msvc",
+        "bin",
+        "codex.exe",
+      );
+      const nodeExe = join(binDir, "node.exe");
+      const cmdShim = join(binDir, "codex.cmd");
+
+      mkdirSync(join(codexPkg, "bin"), { recursive: true });
+      mkdirSync(join(binDir, "node_modules", "@openai", "codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "bin"), {
+        recursive: true,
+      });
+      writeFileSync(codexJs, "// codex launcher\n");
+      writeFileSync(nodeExe, "");
+      writeFileSync(
+        cmdShim,
+        '@ECHO off\r\n"%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n',
+      );
+
+      const args = [
+        "app-server",
+        "--stdio",
+        "-c",
+        'mcp_servers.baocode={url = "http://127.0.0.1:54354/mcp/0/baocode", enabled = true, required = false, bearer_token_env_var = "BAOCODE_MCP_TOKEN_BAOCODE"}',
+      ];
+
+      // Without native codex.exe present, falls back to [node.exe, codex.js, ...args].
+      const viaNode = resolveCodexSpawnCommand(cmdShim, args, {
+        platform: "win32",
+        arch: "x64",
+        env: { PATH: "" },
+      });
+      expect(viaNode.command).toBe(nodeExe);
+      expect(viaNode.args).toEqual([codexJs, ...args]);
+
+      // With packaged native codex.exe present, bypasses both cmd.exe and node.exe.
+      writeFileSync(nativeExe, "");
+      const viaNative = resolveCodexSpawnCommand(cmdShim, args, {
+        platform: "win32",
+        arch: "x64",
+        env: { PATH: "" },
+      });
+      expect(viaNative.command).toBe(nativeExe);
+      expect(viaNative.args).toEqual(args);
+      expect(viaNative.env).toEqual({ CODEX_MANAGED_PACKAGE_ROOT: codexPkg });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

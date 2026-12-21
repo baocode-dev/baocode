@@ -15,6 +15,7 @@ import 'package:baocode/kernel/kernel_registry.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/kernel/plugins/plugin_claude_transport.dart';
+import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/models/model_providers.dart' show ModelProviders;
 import 'package:baocode/remote/remote_plugin_setup_card.dart';
 import 'package:flutter/material.dart' show Icons;
@@ -3680,6 +3681,157 @@ void main() {
           .map((m) => ((m['request']! as Map)['settings']! as Map))
           .toList();
       expect(allFlagReqs.any((s) => s['contextSize'] == 'default'), isTrue);
+    });
+
+    test('keeps concurrent interleaved text and thinking items intact without fragmenting messages', () async {
+      final temp = await Directory.systemTemp.createTemp('pct-interleave-');
+      addTearDown(() => temp.delete(recursive: true));
+      final store = SessionStore(sessionId: 'sess-il', cwd: temp.path);
+
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: temp.path, pluginId: 'codex', model: 'gpt-6.3'),
+        pluginId: 'codex',
+        label: 'Codex',
+        store: store,
+        createKernel: (ctx) => _FakePluginKernel(
+          ctx,
+          onSend: (k, turn) {
+            // Start thinking + two concurrent text items and interleave deltas.
+            k.push(
+              ItemUpserted(
+                k.nextSeq,
+                'th-1',
+                const ThinkingItem(text: '', tokens: 0),
+                streaming: true,
+              ),
+            );
+            k.push(
+              ItemUpserted(
+                k.nextSeq,
+                'msg-a',
+                const AssistantTextItem(''),
+                streaming: true,
+              ),
+            );
+            k.push(
+              ItemUpserted(
+                k.nextSeq,
+                'msg-b',
+                const AssistantTextItem(''),
+                streaming: true,
+              ),
+            );
+            k.push(TextDelta(k.nextSeq, 'th-1', 0, 'think-1 '));
+            k.push(TextDelta(k.nextSeq, 'msg-a', 0, '[配对实验](/Users/a/TLS_T'));
+            k.push(TextDelta(k.nextSeq, 'msg-b', 0, '[main.tex](/Users/a/'));
+            k.push(TextDelta(k.nextSeq, 'th-1', 8, 'think-2'));
+            k.push(TextDelta(k.nextSeq, 'msg-a', 20, 'icket/eval.tex#L1)'));
+            k.push(TextDelta(k.nextSeq, 'msg-b', 19, 'main.tex#L2)'));
+            k.push(ItemCompleted(k.nextSeq, 'th-1'));
+            k.push(
+              ItemCompleted(
+                k.nextSeq,
+                'msg-a',
+                item: const AssistantTextItem(
+                  '[配对实验](/Users/a/TLS_Ticket/eval.tex#L1)',
+                ),
+              ),
+            );
+            k.push(
+              ItemCompleted(
+                k.nextSeq,
+                'msg-b',
+                item: const AssistantTextItem(
+                  '[main.tex](/Users/a/main.tex#L2)',
+                ),
+              ),
+            );
+
+            // Thinking item interrupted by a tool call retains thinking kind & offset.
+            k.push(
+              ItemUpserted(
+                k.nextSeq,
+                'th-2',
+                const ThinkingItem(text: '', tokens: 0),
+                streaming: true,
+              ),
+            );
+            k.push(TextDelta(k.nextSeq, 'th-2', 0, 'part-one '));
+            k.push(
+              ItemUpserted(
+                k.nextSeq,
+                'tool-1',
+                const ToolCallItem(
+                  kind: ToolKind.read,
+                  target: 'main.tex',
+                  status: ToolStatus.succeeded,
+                ),
+              ),
+            );
+            k.push(TextDelta(k.nextSeq, 'th-2', 9, 'part-two'));
+            k.push(ItemCompleted(k.nextSeq, 'th-2'));
+            k.push(TurnEnded(k.nextSeq, turn.id));
+          },
+        ),
+      );
+      addTearDown(transport.close);
+
+      var seq = 0;
+      final transcript = Transcript(historyCount: 0);
+      final translator = ClaudeTranslator(
+        emit: transcript.apply,
+        nextSeq: () => ++seq,
+      )..turnId = 'turn-il';
+      final sub = transport.messages.listen(translator.translate);
+      addTearDown(sub.cancel);
+
+      final done = transport.messages.firstWhere((m) => m['type'] == 'result');
+      transport.write({
+        'type': 'user',
+        'uuid': 'turn-il',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'check paper'},
+          ],
+        },
+      });
+      await done;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      final items = [for (final (_, item) in transcript.liveItems) item];
+      final textItems = items
+          .whereType<AssistantTextItem>()
+          .map((e) => e.raw)
+          .toList();
+      expect(textItems, [
+        '[配对实验](/Users/a/TLS_Ticket/eval.tex#L1)',
+        '[main.tex](/Users/a/main.tex#L2)',
+      ]);
+
+      // Interrupted thinking never leaked into AssistantTextItem.
+      final thinkingTexts = items
+          .whereType<ThinkingItem>()
+          .map((e) => e.text)
+          .toList();
+      expect(thinkingTexts, ['think-1 think-2', 'part-one ', 'part-two']);
+
+      // SessionStore persists only the 2 complete text blocks (no unsigned thinking).
+      final storedTexts = <String>[];
+      for (final entry in store.chain) {
+        if (entry['type'] != 'assistant') continue;
+        final content = ((entry['message'] as Map?)?['content'] as List?) ?? [];
+        for (final block in content) {
+          if (block is Map && block['type'] == 'text') {
+            storedTexts.add(block['text'] as String);
+          }
+          expect((block as Map)['type'], isNot('thinking'));
+        }
+      }
+      expect(storedTexts, [
+        '[配对实验](/Users/a/TLS_Ticket/eval.tex#L1)',
+        '[main.tex](/Users/a/main.tex#L2)',
+      ]);
     });
   });
 }
