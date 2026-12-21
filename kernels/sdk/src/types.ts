@@ -995,6 +995,8 @@ export interface ModelListResult {
   models: KernelOption[];
   effortsByModel?: Record<string, KernelOption[]>;
   defaultEfforts?: KernelOption[];
+  contextsByModel?: Record<string, KernelOption[]>;
+  defaultContexts?: KernelOption[];
   account?: string | null;
 }
 

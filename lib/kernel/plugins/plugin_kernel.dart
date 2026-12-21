@@ -344,6 +344,11 @@ class PluginKernel
   @override
   ModelSetting get contextSize => _contextSize;
 
+  /// All context-size options reported by this plugin, keyed by model id or
+  /// `'*'` for the default list shared across models.
+  Map<String, List<KernelOption>> get contextOptionsByModel =>
+      _contextSize.allOptionsByModel;
+
   @override
   ModelSetting get fast => _fast;
 

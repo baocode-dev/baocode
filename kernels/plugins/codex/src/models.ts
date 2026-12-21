@@ -29,6 +29,14 @@ export const DEFAULT_EFFORTS: KernelOption[] = [
   { id: "high", label: "High", description: "Deeper reasoning for harder tasks" },
 ];
 
+export const DEFAULT_CONTEXTS: KernelOption[] = [
+  { id: "default", label: "Default", description: "Use Codex default context window" },
+  { id: "272000", label: "272K", description: "272,000 tokens" },
+  { id: "400000", label: "400K", description: "400,000 tokens" },
+  { id: "872000", label: "872K", description: "872,000 tokens" },
+  { id: "1000000", label: "1M", description: "1,000,000 tokens" },
+];
+
 interface CodexModelList {
   models: KernelOption[];
   effortsByModel: Record<string, KernelOption[]>;
@@ -140,11 +148,15 @@ export async function getModels(ctx: KernelHostContext): Promise<ModelListResult
     // plugin/models has no selected field; put the server default first.
     const index = models.findIndex((option) => option.id === defaultModel);
     if (index > 0) models.unshift(...models.splice(index, 1));
-    return { models, effortsByModel };
+    return { models, effortsByModel, defaultContexts: [...DEFAULT_CONTEXTS] };
   } catch (error) {
     if (controller.signal.aborted) throw new Error("Codex model discovery timed out");
     if (client && error instanceof CodexRpcError && error.code === -32601) {
-      return { models: [...DEFAULT_MODELS], defaultEfforts: [...DEFAULT_EFFORTS] };
+      return {
+        models: [...DEFAULT_MODELS],
+        defaultEfforts: [...DEFAULT_EFFORTS],
+        defaultContexts: [...DEFAULT_CONTEXTS],
+      };
     }
     ctx.log?.("warn", "Codex model discovery failed", {
       error: redactDiagnostics(error instanceof Error ? error.message : String(error)),

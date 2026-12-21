@@ -920,20 +920,24 @@ class PluginCredentialSyncResult {
   int get hashCode => Object.hash(changed, switched, account, fingerprint);
 }
 
-/// Model and reasoning-effort list returned by `plugin/models` or
-/// `plugin/modelsUpdated`.
+/// Model, reasoning-effort, and context-size list returned by `plugin/models`
+/// or `plugin/modelsUpdated`.
 @immutable
 class PluginModelListResult {
   const PluginModelListResult({
     this.models = const [],
     this.effortsByModel = const {},
     this.defaultEfforts = const [],
+    this.contextsByModel = const {},
+    this.defaultContexts = const [],
     this.account,
   });
 
   final List<KernelOption> models;
   final Map<String, List<KernelOption>> effortsByModel;
   final List<KernelOption> defaultEfforts;
+  final Map<String, List<KernelOption>> contextsByModel;
+  final List<KernelOption> defaultContexts;
   final String? account;
 
   /// Combined map matching `KernelPluginManager.recordPluginModels` (`'*'` holds
@@ -944,17 +948,30 @@ class PluginModelListResult {
       if (value.isNotEmpty) key: List.unmodifiable(value),
   };
 
+  /// Combined context-size map matching `KernelPluginManager.recordPluginModels`
+  /// (`'*'` holds [defaultContexts] when non-empty).
+  Map<String, List<KernelOption>> get allContextsByModel => {
+    if (defaultContexts.isNotEmpty) '*': List.unmodifiable(defaultContexts),
+    for (final MapEntry(:key, :value) in contextsByModel.entries)
+      if (value.isNotEmpty) key: List.unmodifiable(value),
+  };
+
   @override
   bool operator ==(Object other) {
     if (other is! PluginModelListResult ||
         !listEquals(other.models, models) ||
         !listEquals(other.defaultEfforts, defaultEfforts) ||
+        !listEquals(other.defaultContexts, defaultContexts) ||
         other.account != account ||
-        other.effortsByModel.length != effortsByModel.length) {
+        other.effortsByModel.length != effortsByModel.length ||
+        other.contextsByModel.length != contextsByModel.length) {
       return false;
     }
     for (final MapEntry(:key, :value) in effortsByModel.entries) {
       if (!listEquals(other.effortsByModel[key], value)) return false;
+    }
+    for (final MapEntry(:key, :value) in contextsByModel.entries) {
+      if (!listEquals(other.contextsByModel[key], value)) return false;
     }
     return true;
   }
@@ -962,6 +979,7 @@ class PluginModelListResult {
   @override
   int get hashCode {
     final effortKeys = effortsByModel.keys.toList()..sort();
+    final contextKeys = contextsByModel.keys.toList()..sort();
     return Object.hash(
       Object.hashAll(models),
       Object.hashAll([
@@ -969,6 +987,11 @@ class PluginModelListResult {
           Object.hash(key, Object.hashAll(effortsByModel[key]!)),
       ]),
       Object.hashAll(defaultEfforts),
+      Object.hashAll([
+        for (final key in contextKeys)
+          Object.hash(key, Object.hashAll(contextsByModel[key]!)),
+      ]),
+      Object.hashAll(defaultContexts),
       account,
     );
   }

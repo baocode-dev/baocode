@@ -49,8 +49,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       ] }); break;
     case "thread/resume":
       if (params.threadId === "busy") { fail(-32000, "temporary failure"); break; }
+      if (process.env.REJECT_CONFIG && params.config) { fail(-32602, "unknown field config"); break; }
       tid = params.threadId; reply({thread:{id:tid}}); break;
+    case "thread/unsubscribe":
+      reply({status:"unsubscribed"}); break;
     case "thread/start":
+      if (process.env.REJECT_CONFIG && params.config) { fail(-32602, "unknown field config"); break; }
       tid = "thread-" + (++counter);
       if (process.env.DELAY_START) await Bun.sleep(90);
       reply({thread:{id:tid}}); break;
@@ -388,5 +392,58 @@ describe("Codex integrated session", () => {
     expect(redacted).not.toContain("xyz");
     expect(redacted).not.toContain("user@example.org");
     expect(redacted).toContain("u***@example.org");
+  });
+
+  test("passes model_context_window from picker/autocompact/config and hot-reloads persisted threads on change", async () => {
+    const { session, send, requests, states } = await make({ autocompact: 872_000 });
+    expect(states[0]?.contextSize?.selected).toBe("872000");
+    expect(states[0]?.contextSize?.options?.map((o) => o.id)).toEqual([
+      "default",
+      "272000",
+      "400000",
+      "872000",
+      "1000000",
+    ]);
+    expect(states[0]?.contextWindow).toBe(872_000);
+
+    await send("first");
+    expect(requests("thread/start")[0].params.config).toEqual({ model_context_window: 872_000 });
+
+    await session.select!("context", "1000000");
+    expect(states.at(-1)?.contextSize?.selected).toBe("1000000");
+    expect(states.at(-1)?.contextWindow).toBe(1_000_000);
+
+    await send("second");
+    expect(requests("thread/unsubscribe")).toHaveLength(1);
+    expect(requests("thread/unsubscribe")[0].params).toEqual({ threadId: "thread-1" });
+    expect(requests("thread/resume")).toHaveLength(1);
+    expect(requests("thread/resume")[0].params).toMatchObject({
+      threadId: "thread-1",
+      config: { model_context_window: 1_000_000 },
+    });
+
+    await session.select!("context", "default");
+    await send("third");
+    expect(requests("thread/unsubscribe")).toHaveLength(2);
+    expect(requests("thread/resume")).toHaveLength(2);
+    expect(requests("thread/resume")[1].params.config).toBeUndefined();
+  });
+
+  test("uses host config contextWindow fallback, retries when server rejects config, and skips unsubscribe on ephemeral threads", async () => {
+    const fallback = await make({}, false, { REJECT_CONFIG: "1" });
+    fallback.host.config.contextWindow = 872_000;
+    await fallback.send("first");
+    expect(fallback.requests("thread/start")).toHaveLength(2);
+    expect(fallback.requests("thread/start")[0].params.config).toEqual({
+      model_context_window: 872_000,
+    });
+    expect(fallback.requests("thread/start")[1].params.config).toBeUndefined();
+
+    const temp = await make({ persist: false });
+    await temp.send("one");
+    await temp.session.select!("context", "872000");
+    await temp.send("two");
+    expect(temp.requests("thread/unsubscribe")).toHaveLength(0);
+    expect(temp.requests("thread/resume")).toHaveLength(0);
   });
 });

@@ -128,6 +128,14 @@ abstract class KernelPluginManager extends ChangeNotifier {
     String? host,
   }) => const {};
 
+  /// Cached context-size options reported by [pluginId] (optionally scoped to
+  /// remote [host]), keyed by model id or `'*'` for the default list shared
+  /// across models.
+  Map<String, List<KernelOption>> cachedContextsOf(
+    String pluginId, {
+    String? host,
+  }) => const {};
+
   /// Whether [refreshPluginModels] is currently running for [pluginId] on
   /// [host] (or locally when omitted).
   bool isLoadingModels(String pluginId, {String? host}) => false;
@@ -145,12 +153,13 @@ abstract class KernelPluginManager extends ChangeNotifier {
   /// host are deduplicated.
   Future<void> refreshPluginModels(String pluginId, {String? cwd}) async {}
 
-  /// Updates the cached models and optional effort map for [pluginId] from a
-  /// live plugin session (optionally scoped to remote [host]).
+  /// Updates the cached models and optional effort/context maps for [pluginId]
+  /// from a live plugin session (optionally scoped to remote [host]).
   void recordPluginModels(
     String pluginId,
     List<KernelOption> models, {
     Map<String, List<KernelOption>> efforts = const {},
+    Map<String, List<KernelOption>> contexts = const {},
     String? host,
   }) {}
 

@@ -160,6 +160,7 @@ class IoKernelPluginManager extends KernelPluginManager {
   final Map<String, Map<String, Object?>> _memoryConfig = {};
   final Map<String, List<KernelOption>> _cachedModels = {};
   final Map<String, Map<String, List<KernelOption>>> _cachedEfforts = {};
+  final Map<String, Map<String, List<KernelOption>>> _cachedContexts = {};
   final Set<String> _loadedModels = {};
   final Set<String> _loadingModels = {};
   final Map<String, String> _modelLoadErrors = {};
@@ -245,6 +246,12 @@ class IoKernelPluginManager extends KernelPluginManager {
     String pluginId, {
     String? host,
   }) => _cachedEfforts[_scopeKey(_canonicalId(pluginId), host)] ?? const {};
+
+  @override
+  Map<String, List<KernelOption>> cachedContextsOf(
+    String pluginId, {
+    String? host,
+  }) => _cachedContexts[_scopeKey(_canonicalId(pluginId), host)] ?? const {};
 
   @override
   bool isLoadingModels(String pluginId, {String? host}) =>
@@ -802,11 +809,15 @@ class IoKernelPluginManager extends KernelPluginManager {
           if (_disposed) return;
           if (rpcResult != null) {
             final efforts = rpcResult.allEffortsByModel;
-            if (rpcResult.models.isNotEmpty || efforts.isNotEmpty) {
+            final contexts = rpcResult.allContextsByModel;
+            if (rpcResult.models.isNotEmpty ||
+                efforts.isNotEmpty ||
+                contexts.isNotEmpty) {
               recordPluginModels(
                 canonicalId,
                 rpcResult.models,
                 efforts: efforts,
+                contexts: contexts,
                 host: host,
               );
             } else {
@@ -881,9 +892,16 @@ class IoKernelPluginManager extends KernelPluginManager {
       if (_disposed) return;
       final models = kernel.model.options;
       final efforts = kernel.effortOptionsByModel;
+      final contexts = kernel.contextOptionsByModel;
       final failed = kernel.health.status == KernelHealthStatus.failed;
-      if (models.isNotEmpty || efforts.isNotEmpty) {
-        recordPluginModels(canonicalId, models, efforts: efforts, host: host);
+      if (models.isNotEmpty || efforts.isNotEmpty || contexts.isNotEmpty) {
+        recordPluginModels(
+          canonicalId,
+          models,
+          efforts: efforts,
+          contexts: contexts,
+          host: host,
+        );
       } else if (failed) {
         _modelLoadErrors[key] = _sanitizeMessage(
           kernel.health.message ?? 'Could not load models.',
@@ -910,6 +928,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     String pluginId,
     List<KernelOption> models, {
     Map<String, List<KernelOption>> efforts = const {},
+    Map<String, List<KernelOption>> contexts = const {},
     String? host,
   }) {
     final canonicalId = _canonicalId(pluginId);
@@ -919,22 +938,36 @@ class IoKernelPluginManager extends KernelPluginManager {
       for (final MapEntry(:key, :value) in efforts.entries)
         if (value.isNotEmpty) key: List<KernelOption>.unmodifiable(value),
     });
+    final normalizedContexts = Map<String, List<KernelOption>>.unmodifiable({
+      for (final MapEntry(:key, :value) in contexts.entries)
+        if (value.isNotEmpty) key: List<KernelOption>.unmodifiable(value),
+    });
     final prevModels = _cachedModels[key];
     final prevEfforts = _cachedEfforts[key];
+    final prevContexts = _cachedContexts[key];
     final modelsChanged = !listEquals(prevModels, normalizedModels);
     final effortsChanged =
         normalizedEfforts.isNotEmpty &&
         !_effortMapsEqual(prevEfforts, normalizedEfforts);
+    final contextsChanged =
+        normalizedContexts.isNotEmpty &&
+        !_effortMapsEqual(prevContexts, normalizedContexts);
     final wasLoaded = _loadedModels.contains(key);
     final hadError = _modelLoadErrors.remove(key) != null;
 
     _loadedModels.add(key);
     if (modelsChanged) _cachedModels[key] = normalizedModels;
     if (effortsChanged) _cachedEfforts[key] = normalizedEfforts;
-    if ((modelsChanged || effortsChanged) && (host == null || host.isEmpty)) {
+    if (contextsChanged) _cachedContexts[key] = normalizedContexts;
+    if ((modelsChanged || effortsChanged || contextsChanged) &&
+        (host == null || host.isEmpty)) {
       _scheduleSaveModelsCache();
     }
-    if (modelsChanged || effortsChanged || !wasLoaded || hadError) {
+    if (modelsChanged ||
+        effortsChanged ||
+        contextsChanged ||
+        !wasLoaded ||
+        hadError) {
       _notify();
     }
   }
@@ -1803,9 +1836,11 @@ class IoKernelPluginManager extends KernelPluginManager {
     if (!includeCache) return false;
     final removedLocalCache =
         _cachedModels.containsKey(canonicalId) ||
-        _cachedEfforts.containsKey(canonicalId);
+        _cachedEfforts.containsKey(canonicalId) ||
+        _cachedContexts.containsKey(canonicalId);
     _cachedModels.removeWhere((k, _) => match(k));
     _cachedEfforts.removeWhere((k, _) => match(k));
+    _cachedContexts.removeWhere((k, _) => match(k));
     _loadingModels.removeWhere(match);
     return removedLocalCache;
   }
@@ -1959,6 +1994,7 @@ class IoKernelPluginManager extends KernelPluginManager {
   Future<void> _loadModelsCache() async {
     _cachedModels.clear();
     _cachedEfforts.clear();
+    _cachedContexts.clear();
     _loadedModels.clear();
     try {
       if (!await _modelsCacheFile.exists()) return;
@@ -1995,11 +2031,32 @@ class IoKernelPluginManager extends KernelPluginManager {
             }
           }
         }
+        final contexts = <String, List<KernelOption>>{};
+        final rawContexts = value['contexts'];
+        if (rawContexts is Map) {
+          for (final MapEntry(key: modelKey, value: list)
+              in rawContexts.entries) {
+            if (modelKey is! String || list is! List) continue;
+            final opts = [
+              for (final item in list)
+                ?PluginEventCodec.decodeOption(
+                  item,
+                  defaultIcon: Icons.notes_rounded,
+                ),
+            ];
+            if (opts.isNotEmpty) {
+              contexts[modelKey] = List.unmodifiable(opts);
+            }
+          }
+        }
         if (models.isNotEmpty) {
           _cachedModels[key] = List.unmodifiable(models);
         }
         if (efforts.isNotEmpty) {
           _cachedEfforts[key] = Map.unmodifiable(efforts);
+        }
+        if (contexts.isNotEmpty) {
+          _cachedContexts[key] = Map.unmodifiable(contexts);
         }
       }
     } on Object {
@@ -2018,6 +2075,8 @@ class IoKernelPluginManager extends KernelPluginManager {
           if (!key.contains('\x00')) key,
         for (final key in _cachedEfforts.keys)
           if (!key.contains('\x00')) key,
+        for (final key in _cachedContexts.keys)
+          if (!key.contains('\x00')) key,
       };
       final plugins = <String, Object?>{
         for (final id in ids)
@@ -2027,6 +2086,12 @@ class IoKernelPluginManager extends KernelPluginManager {
             if (_cachedEfforts[id] case final efforts? when efforts.isNotEmpty)
               'efforts': {
                 for (final MapEntry(:key, :value) in efforts.entries)
+                  key: [for (final o in value) _encodeOption(o)],
+              },
+            if (_cachedContexts[id] case final contexts?
+                when contexts.isNotEmpty)
+              'contexts': {
+                for (final MapEntry(:key, :value) in contexts.entries)
                   key: [for (final o in value) _encodeOption(o)],
               },
           },
@@ -2162,6 +2227,7 @@ class IoKernelPluginManager extends KernelPluginManager {
           record.id,
           result.models,
           efforts: result.allEffortsByModel,
+          contexts: result.allContextsByModel,
         ),
         onCapabilities: (caps) {
           _liveCapabilities[record.id] = caps;
@@ -2211,6 +2277,7 @@ class IoKernelPluginManager extends KernelPluginManager {
           record.id,
           result.models,
           efforts: result.allEffortsByModel,
+          contexts: result.allContextsByModel,
           host: host,
         ),
         onCapabilities: (caps) {
@@ -2237,11 +2304,15 @@ class IoKernelPluginManager extends KernelPluginManager {
       if (_disposed || rpcResult == null) return;
       final key = _scopeKey(record.id, host);
       final efforts = rpcResult.allEffortsByModel;
-      if (rpcResult.models.isNotEmpty || efforts.isNotEmpty) {
+      final contexts = rpcResult.allContextsByModel;
+      if (rpcResult.models.isNotEmpty ||
+          efforts.isNotEmpty ||
+          contexts.isNotEmpty) {
         recordPluginModels(
           record.id,
           rpcResult.models,
           efforts: efforts,
+          contexts: contexts,
           host: host,
         );
       } else {

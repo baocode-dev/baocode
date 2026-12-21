@@ -470,10 +470,29 @@ abstract final class PluginEventCodec {
       for (final entry in _list(map['defaultEfforts']))
         ?decodeOption(entry, defaultIcon: Icons.speed_rounded),
     ];
+    final contextsByModel = <String, List<KernelOption>>{};
+    if (_map(map['contextsByModel']) case final rawContexts?) {
+      for (final MapEntry(:key, :value) in rawContexts.entries) {
+        if (key is! String) continue;
+        final opts = [
+          for (final entry in _list(value))
+            ?decodeOption(entry, defaultIcon: Icons.notes_rounded),
+        ];
+        if (opts.isNotEmpty) {
+          contextsByModel[key] = List.unmodifiable(opts);
+        }
+      }
+    }
+    final defaultContexts = [
+      for (final entry in _list(map['defaultContexts']))
+        ?decodeOption(entry, defaultIcon: Icons.notes_rounded),
+    ];
     return PluginModelListResult(
       models: List.unmodifiable(models),
       effortsByModel: Map.unmodifiable(effortsByModel),
       defaultEfforts: List.unmodifiable(defaultEfforts),
+      contextsByModel: Map.unmodifiable(contextsByModel),
+      defaultContexts: List.unmodifiable(defaultContexts),
       account: _optional(map, 'account'),
     );
   }
@@ -899,7 +918,9 @@ abstract final class PluginEventCodec {
       _ => null,
     };
     return TurnUsage(
-      inputTokens: count(map['inputTokens'] ?? map['input_tokens'] ?? map['in']),
+      inputTokens: count(
+        map['inputTokens'] ?? map['input_tokens'] ?? map['in'],
+      ),
       outputTokens: count(
         map['outputTokens'] ?? map['output_tokens'] ?? map['out'],
       ),

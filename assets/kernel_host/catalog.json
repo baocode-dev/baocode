@@ -31,6 +31,7 @@
       "mode",
       "permission",
       "effort",
+      "contextSize",
       "commands",
       "context",
       "usage",
@@ -49,7 +50,7 @@
       "actions",
       "statusPanel"
     ],
-    "version": "0.2.0",
+    "version": "0.2.1",
     "protocolMode": "events"
   },
   {

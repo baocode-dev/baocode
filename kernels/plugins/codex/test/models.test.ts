@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { KernelHostContext } from "@baocode/kernel-sdk";
 import type { CodexClient } from "../src/client.ts";
-import { DEFAULT_EFFORTS, DEFAULT_MODELS, getModels, listModels } from "../src/models.ts";
+import {
+  DEFAULT_CONTEXTS,
+  DEFAULT_EFFORTS,
+  DEFAULT_MODELS,
+  getModels,
+  listModels,
+} from "../src/models.ts";
 
 function server(...responses: unknown[]) {
   const requests: unknown[] = [];
@@ -159,6 +165,7 @@ describe("Codex model discovery", () => {
     const result = await getModels(ctx);
     expect(result.models.map((row) => row.id)).toEqual(["b", "a"]);
     expect(result.effortsByModel?.b).toEqual([{ id: "max", label: "Max" }]);
+    expect(result.defaultContexts).toEqual(DEFAULT_CONTEXTS);
     expect(calls()).toEqual(["initialize", "initialized", "model/list"]);
     assertClosed();
   });
@@ -167,6 +174,7 @@ describe("Codex model discovery", () => {
     expect(await getModels(picker("old").ctx)).toEqual({
       models: DEFAULT_MODELS,
       defaultEfforts: DEFAULT_EFFORTS,
+      defaultContexts: DEFAULT_CONTEXTS,
     });
     await expect(getModels(picker("error").ctx)).rejects.toThrow(
       /^Could not load Codex models. Check the Codex CLI and sign-in status\.$/,

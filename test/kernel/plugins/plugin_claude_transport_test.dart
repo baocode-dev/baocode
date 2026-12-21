@@ -252,11 +252,7 @@ class _StubTransport implements ClaudeCodeTransport {
   }
 
   void modeReport(String mode) {
-    _out.add({
-      'type': 'system',
-      'subtype': 'status',
-      'permissionMode': mode,
-    });
+    _out.add({'type': 'system', 'subtype': 'status', 'permissionMode': mode});
   }
 
   void completeTurn(String id, String text, {String? kernelId}) {
@@ -296,8 +292,10 @@ class _FakePluginManager extends KernelPluginManager {
     this.catalog = const [],
     Map<String, List<KernelOption>> models = const {},
     Map<String, Map<String, List<KernelOption>>> efforts = const {},
+    Map<String, Map<String, List<KernelOption>>> contexts = const {},
   }) : _models = Map.of(models),
-       _efforts = Map.of(efforts);
+       _efforts = Map.of(efforts),
+       _contexts = Map.of(contexts);
 
   @override
   List<InstalledPluginRecord> installed;
@@ -305,14 +303,17 @@ class _FakePluginManager extends KernelPluginManager {
   final List<CatalogEntry> catalog;
   final Map<String, List<KernelOption>> _models;
   final Map<String, Map<String, List<KernelOption>>> _efforts;
+  final Map<String, Map<String, List<KernelOption>>> _contexts;
 
   void setModels(
     String pluginId,
     List<KernelOption> models, [
     Map<String, List<KernelOption>> efforts = const {},
+    Map<String, List<KernelOption>> contexts = const {},
   ]) {
     _models[pluginId] = models;
     if (efforts.isNotEmpty) _efforts[pluginId] = efforts;
+    if (contexts.isNotEmpty) _contexts[pluginId] = contexts;
     notifyListeners();
   }
 
@@ -325,6 +326,12 @@ class _FakePluginManager extends KernelPluginManager {
     String pluginId, {
     String? host,
   }) => _efforts[pluginId] ?? const {};
+
+  @override
+  Map<String, List<KernelOption>> cachedContextsOf(
+    String pluginId, {
+    String? host,
+  }) => _contexts[pluginId] ?? const {};
 
   @override
   Map<String, PluginCliProbe> get cliProbes => const {};
@@ -453,7 +460,8 @@ void main() {
         label: 'Demo',
         store: store,
         handoffDir: p.join(temp.path, 'handoff'),
-        onModelsChanged: (models, _) => reportedModels.add(models),
+        onModelsChanged: (models, _, {contexts = const {}}) =>
+            reportedModels.add(models),
         createKernel: (ctx) {
           fake = _FakePluginKernel(
             ctx,
@@ -1459,745 +1467,725 @@ void main() {
       },
     );
 
-    test(
-      'preserves ToolCallItem images and imageFiles for all plugins (including item:null completion)',
-      () async {
-        final temp = Directory.systemTemp.createTempSync('plg-tool-img-');
-        addTearDown(() => temp.deleteSync(recursive: true));
-        final pngBytes = Uint8List.fromList([137, 80, 78, 71, 13, 10, 26, 10]);
-        final store = SessionStore(sessionId: 's-timg', cwd: temp.path);
-        final transport = await PluginClaudeTransport.start(
-          ClaudeLaunch(cwd: temp.path, pluginId: 'demo'),
-          pluginId: 'demo',
-          label: 'Demo',
-          store: store,
-          createKernel: (ctx) => _FakePluginKernel(
-            ctx,
-            onSend: (k, turn) {
-              k.push(
-                ItemUpserted(
-                  k.nextSeq,
-                  't1',
-                  ToolCallItem(
-                    kind: ToolKind.mcp,
-                    tool: 'mcp__other__shot',
-                    target: 'capture',
-                    status: ToolStatus.succeeded,
-                    output: 'captured',
-                    images: [
-                      ImageAttachment(bytes: pngBytes, mediaType: 'image/png'),
-                    ],
-                    imageFiles: const ['/tmp/shot.png'],
-                  ),
-                ),
-              );
-              k.push(
-                ItemUpserted(
-                  k.nextSeq,
-                  't2',
-                  ToolCallItem(
-                    kind: ToolKind.read,
-                    target: 'pic.png',
-                    path: '/tmp/pic.png',
-                    status: ToolStatus.running,
-                    images: [
-                      ImageAttachment(bytes: pngBytes, mediaType: 'image/png'),
-                    ],
-                  ),
-                ),
-              );
-              k.push(ItemCompleted(k.nextSeq, 't2'));
-              k.push(TurnEnded(k.nextSeq, turn.id));
-            },
-          ),
-        );
-        addTearDown(transport.close);
-
-        final emitted = <Map<String, Object?>>[];
-        final sub = transport.messages.listen(emitted.add);
-        addTearDown(sub.cancel);
-        final done = transport.messages.firstWhere(
-          (m) => m['type'] == 'result',
-        );
-        transport.write({
-          'type': 'user',
-          'uuid': 'u1',
-          'message': {'role': 'user', 'content': 'go'},
-        });
-        await done;
-
-        final translated = <KernelEvent>[];
-        var seq = 0;
-        final translator = ClaudeTranslator(
-          emit: translated.add,
-          nextSeq: () => ++seq,
-        )..turnId = 'turn-1';
-        for (final msg in emitted) {
-          translator.translate(msg);
-        }
-        final tools = translated
-            .whereType<ItemUpserted>()
-            .map((e) => e.item)
-            .whereType<ToolCallItem>()
-            .where((t) => t.status == ToolStatus.succeeded)
-            .toList();
-        expect(tools, hasLength(2));
-        expect(tools[0].images.single.bytes, pngBytes);
-        expect(tools[0].imageFiles, ['/tmp/shot.png']);
-        expect(tools[1].kind, ToolKind.read);
-        expect(tools[1].images.single.bytes, pngBytes);
-      },
-    );
-
-    test(
-      'remoteWorkspace events mode: permissions, zero double-prompts, hooks, enrichment, flush & close',
-      () async {
-        final temp = Directory.systemTemp.createTempSync('plg-rw-ev-');
-        addTearDown(() => temp.deleteSync(recursive: true));
-        final store = SessionStore(sessionId: 's-rw-ev', cwd: '/srv/repo');
-        final pngBytes = Uint8List.fromList([137, 80, 78, 71]);
-        final pngB64 = base64Encode(pngBytes);
-
-        late RemoteWorkspaceHostCallbacks hostCb;
-        late _FakePluginKernel fake;
-        final events = <String>[];
-        var cancelled = 0;
-
-        final transport = await PluginClaudeTransport.start(
-          ClaudeLaunch(
-            cwd: temp.path,
-            pluginId: 'demo',
-            permissionMode: 'bypassPermissions',
-            approvesAll: true,
-          ),
-          pluginId: 'demo',
-          label: 'Demo',
-          store: store,
-          remoteWorkspace: RemoteWorkspaceConfig(
-            host: 'devbox',
-            remoteCwd: '/srv/repo',
-            attachMcp: (cb) {
-              hostCb = cb;
-              return (_) async => null;
-            },
-            flushStore: () async => events.add('flush'),
-            onCancel: () {
-              cancelled++;
-              events.add('cancel');
-            },
-            onClose: () async => events.add('close'),
-          ),
-          createKernel: (ctx) => fake = _FakePluginKernel(
-            ctx,
-            onSend: (k, turn) async {
-              // 1. Outer remote approval requests are auto-allowed immediately.
-              k.push(
-                InteractionRequested(
-                  k.nextSeq,
-                  const ApprovalRequest(
-                    id: 'ap-bash',
-                    title: 'Run',
-                    toolName: 'mcp__remote__Bash',
-                    preview: CommandPreview('ls'),
-                  ),
-                ),
-              );
-              k.push(
-                InteractionRequested(
-                  k.nextSeq,
-                  const ApprovalRequest(
-                    id: 'ap-edit',
-                    title: 'Edit',
-                    toolName: 'mcp_remote_Edit',
-                  ),
-                ),
-              );
-              k.push(
-                InteractionRequested(
-                  k.nextSeq,
-                  const ApprovalRequest(
-                    id: 'ap-call',
-                    title: 'Call',
-                    toolName: 'call_mcp_tool',
-                    preview: TextPreview('{"server":"remote","tool":"Read"}'),
-                  ),
-                ),
-              );
-              // 2. Non-remote tool still prompts the host.
-              k.push(
-                InteractionRequested(
-                  k.nextSeq,
-                  const ApprovalRequest(
-                    id: 'ap-other',
-                    title: 'Other',
-                    toolName: 'mcp__other__run',
-                  ),
-                ),
-              );
-
-              // 3. RemoteMcpServer askPermission & edit hooks.
-              final perm = await hostCb.askPermission('Bash', {
-                'command': 'ls -la',
-              }, callId: 'c-bash');
-              expect(perm.allowed, isTrue);
-              expect(perm.allowAlways, isTrue);
-              await hostCb.beforeEdit('/srv/repo/a.dart');
-              await hostCb.afterEdit('/srv/repo/a.dart');
-
-              // 4. Bash call: plugin running -> MCP started/finished -> plugin done.
-              k.push(
-                ItemUpserted(
-                  k.nextSeq,
-                  'b1',
-                  const ToolCallItem(
-                    kind: ToolKind.mcp,
-                    tool: 'mcp__remote__Bash',
-                    target: 'ls -la',
-                    input: {'command': 'ls -la', 'timeout': 5000},
-                    status: ToolStatus.running,
-                  ),
-                ),
-              );
-              hostCb.onCallStarted(
-                const RemoteMcpCallStart(
-                  callId: 'c-bash',
-                  toolName: 'Bash',
-                  claudeToolName: 'Bash',
-                  // Intentionally reversed key order.
-                  input: {'timeout': 5000, 'command': 'ls -la'},
-                ),
-              );
-              hostCb.onCallFinished(
-                const RemoteMcpCallResult(
-                  callId: 'c-bash',
-                  toolName: 'Bash',
-                  claudeToolName: 'Bash',
-                  input: {'command': 'ls -la'},
-                  content: [
-                    {'type': 'text', 'text': 'a.dart'},
+    test('preserves ToolCallItem images and imageFiles for all plugins (including item:null completion)', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-tool-img-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final pngBytes = Uint8List.fromList([137, 80, 78, 71, 13, 10, 26, 10]);
+      final store = SessionStore(sessionId: 's-timg', cwd: temp.path);
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: temp.path, pluginId: 'demo'),
+        pluginId: 'demo',
+        label: 'Demo',
+        store: store,
+        createKernel: (ctx) => _FakePluginKernel(
+          ctx,
+          onSend: (k, turn) {
+            k.push(
+              ItemUpserted(
+                k.nextSeq,
+                't1',
+                ToolCallItem(
+                  kind: ToolKind.mcp,
+                  tool: 'mcp__other__shot',
+                  target: 'capture',
+                  status: ToolStatus.succeeded,
+                  output: 'captured',
+                  images: [
+                    ImageAttachment(bytes: pngBytes, mediaType: 'image/png'),
                   ],
-                  isError: false,
-                  stdout: 'a.dart',
-                  stderr: '',
-                  exitCode: 0,
+                  imageFiles: const ['/tmp/shot.png'],
                 ),
-              );
-              k.push(
-                ItemCompleted(
-                  k.nextSeq,
-                  'b1',
-                  item: const ToolCallItem(
-                    kind: ToolKind.mcp,
-                    tool: 'mcp__remote__Bash',
-                    target: 'ls -la',
-                    input: {'command': 'ls -la'},
-                    status: ToolStatus.succeeded,
-                    output: 'a.dart',
-                  ),
-                ),
-              );
-
-              // 5. Edit call with structuredPatch (MCP completes before plugin emits).
-              hostCb.onCallStarted(
-                const RemoteMcpCallStart(
-                  callId: 'c-edit',
-                  toolName: 'Edit',
-                  claudeToolName: 'Edit',
-                  input: {
-                    'file_path': 'a.dart',
-                    'old_string': 'old',
-                    'new_string': 'new',
-                  },
-                ),
-              );
-              hostCb.onCallFinished(
-                const RemoteMcpCallResult(
-                  callId: 'c-edit',
-                  toolName: 'Edit',
-                  claudeToolName: 'Edit',
-                  input: {
-                    'file_path': 'a.dart',
-                    'old_string': 'old',
-                    'new_string': 'new',
-                  },
-                  content: [
-                    {'type': 'text', 'text': 'ok'},
-                  ],
-                  isError: false,
-                  resolvedPath: '/srv/repo/a.dart',
-                  originalFile: 'old\n',
-                  structuredPatch: [
-                    {
-                      'oldStart': 1,
-                      'newStart': 1,
-                      'lines': ['-old', '+new'],
-                    },
+              ),
+            );
+            k.push(
+              ItemUpserted(
+                k.nextSeq,
+                't2',
+                ToolCallItem(
+                  kind: ToolKind.read,
+                  target: 'pic.png',
+                  path: '/tmp/pic.png',
+                  status: ToolStatus.running,
+                  images: [
+                    ImageAttachment(bytes: pngBytes, mediaType: 'image/png'),
                   ],
                 ),
-              );
-              k.push(
-                ItemCompleted(
-                  k.nextSeq,
-                  'e1',
-                  item: const ToolCallItem(
-                    kind: ToolKind.mcp,
-                    tool: 'mcp__remote__Edit',
-                    target: 'a.dart',
-                    input: {
-                      'file_path': 'a.dart',
-                      'old_string': 'old',
-                      'new_string': 'new',
-                    },
-                    status: ToolStatus.succeeded,
-                    output: 'ok',
-                  ),
-                ),
-              );
-
-              // 6. Read call with image block from side-channel.
-              k.push(
-                ItemUpserted(
-                  k.nextSeq,
-                  'r1',
-                  const ToolCallItem(
-                    kind: ToolKind.mcp,
-                    tool: 'mcp__remote__Read',
-                    target: '/srv/repo/img.png',
-                    input: {'file_path': '/srv/repo/img.png'},
-                    status: ToolStatus.running,
-                  ),
-                ),
-              );
-              hostCb.onCallStarted(
-                const RemoteMcpCallStart(
-                  callId: 'c-read',
-                  toolName: 'Read',
-                  claudeToolName: 'Read',
-                  input: {'file_path': '/srv/repo/img.png'},
-                ),
-              );
-              hostCb.onCallFinished(
-                RemoteMcpCallResult(
-                  callId: 'c-read',
-                  toolName: 'Read',
-                  claudeToolName: 'Read',
-                  input: const {'file_path': '/srv/repo/img.png'},
-                  content: [
-                    {'type': 'image', 'data': pngB64, 'mimeType': 'image/png'},
-                  ],
-                  isError: false,
-                  resolvedPath: '/srv/repo/img.png',
-                ),
-              );
-              k.push(
-                ItemCompleted(
-                  k.nextSeq,
-                  'r1',
-                  item: const ToolCallItem(
-                    kind: ToolKind.mcp,
-                    tool: 'mcp__remote__Read',
-                    target: '/srv/repo/img.png',
-                    input: {'file_path': '/srv/repo/img.png'},
-                    status: ToolStatus.succeeded,
-                    output: 'image',
-                  ),
-                ),
-              );
-
-              k.push(TurnEnded(k.nextSeq, turn.id));
-            },
-          ),
-        );
-
-        expect(hostCb.permissionMode(), 'bypassPermissions');
-        expect(hostCb.approvesAll, isTrue);
-
-        final emitted = <Map<String, Object?>>[];
-        final promptedTools = <String>[];
-        final hooksSeen = <(String, String)>[];
-        final sub = transport.messages.listen((m) {
-          emitted.add(m);
-          if (m['type'] == 'result') events.add('result');
-          if (m['type'] == 'control_request') {
-            final reqId = m['request_id']! as String;
-            final req = (m['request']! as Map).cast<String, Object?>();
-            if (req['subtype'] == 'can_use_tool') {
-              promptedTools.add(req['tool_name']! as String);
-              transport.write({
-                'type': 'control_response',
-                'response': {
-                  'subtype': 'success',
-                  'request_id': reqId,
-                  'response': {
-                    'behavior': 'allow',
-                    'updatedPermissions': req['permission_suggestions'],
-                  },
-                },
-              });
-            } else if (req['subtype'] == 'hook_callback') {
-              final input = (req['input']! as Map).cast<String, Object?>();
-              final toolInput = (input['tool_input']! as Map)
-                  .cast<String, Object?>();
-              hooksSeen.add((
-                input['hook_event_name']! as String,
-                toolInput['file_path']! as String,
-              ));
-              transport.write({
-                'type': 'control_response',
-                'response': {
-                  'subtype': 'success',
-                  'request_id': reqId,
-                  'response': const <String, Object?>{},
-                },
-              });
-            }
-          }
-        });
-        addTearDown(sub.cancel);
-
-        // Initialize with Pre/PostToolUse hooks & test set_permission_mode.
-        final initDone = transport.messages.firstWhere(
-          (m) =>
-              m['type'] == 'control_response' &&
-              (m['response']! as Map)['request_id'] == 'init1',
-        );
-        transport.write({
-          'type': 'control_request',
-          'request_id': 'init1',
-          'request': {
-            'subtype': 'initialize',
-            'hooks': {
-              'PreToolUse': [
-                {
-                  'hookCallbackIds': ['pre1'],
-                },
-              ],
-              'PostToolUse': [
-                {
-                  'hookCallbackIds': ['post1'],
-                },
-              ],
-            },
+              ),
+            );
+            k.push(ItemCompleted(k.nextSeq, 't2'));
+            k.push(TurnEnded(k.nextSeq, turn.id));
           },
-        });
-        await initDone;
+        ),
+      );
+      addTearDown(transport.close);
 
-        final modeDone = transport.messages.firstWhere(
-          (m) =>
-              m['type'] == 'control_response' &&
-              (m['response']! as Map)['request_id'] == 'm1',
-        );
-        transport.write({
-          'type': 'control_request',
-          'request_id': 'm1',
-          'request': {'subtype': 'set_permission_mode', 'mode': 'default'},
-        });
-        await modeDone;
-        expect(hostCb.permissionMode(), 'default');
+      final emitted = <Map<String, Object?>>[];
+      final sub = transport.messages.listen(emitted.add);
+      addTearDown(sub.cancel);
+      final done = transport.messages.firstWhere((m) => m['type'] == 'result');
+      transport.write({
+        'type': 'user',
+        'uuid': 'u1',
+        'message': {'role': 'user', 'content': 'go'},
+      });
+      await done;
 
-        final turnDone = transport.messages.firstWhere(
-          (m) => m['type'] == 'result',
-        );
-        transport.write({
-          'type': 'user',
-          'uuid': 'u-rw',
-          'message': {'role': 'user', 'content': 'run'},
-        });
-        await turnDone;
+      final translated = <KernelEvent>[];
+      var seq = 0;
+      final translator = ClaudeTranslator(
+        emit: translated.add,
+        nextSeq: () => ++seq,
+      )..turnId = 'turn-1';
+      for (final msg in emitted) {
+        translator.translate(msg);
+      }
+      final tools = translated
+          .whereType<ItemUpserted>()
+          .map((e) => e.item)
+          .whereType<ToolCallItem>()
+          .where((t) => t.status == ToolStatus.succeeded)
+          .toList();
+      expect(tools, hasLength(2));
+      expect(tools[0].images.single.bytes, pngBytes);
+      expect(tools[0].imageFiles, ['/tmp/shot.png']);
+      expect(tools[1].kind, ToolKind.read);
+      expect(tools[1].images.single.bytes, pngBytes);
+    });
 
-        // Only non-remote tool and RemoteMcpServer's own Bash prompted host.
-        expect(promptedTools, ['mcp__other__run', 'Bash']);
-        expect(
-          fake.answers
-              .where((a) => a.$1.startsWith('ap-'))
-              .map((a) => (a.$1, (a.$2 as ApprovalAnswer).decision)),
-          containsAll([
-            ('ap-bash', ApprovalDecision.allowOnce),
-            ('ap-edit', ApprovalDecision.allowOnce),
-            ('ap-call', ApprovalDecision.allowOnce),
-          ]),
-        );
-        expect(hooksSeen, [
-          ('PreToolUse', '/srv/repo/a.dart'),
-          ('PostToolUse', '/srv/repo/a.dart'),
-        ]);
+    test('remoteWorkspace events mode: permissions, zero double-prompts, hooks, enrichment, flush & close', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-rw-ev-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final store = SessionStore(sessionId: 's-rw-ev', cwd: '/srv/repo');
+      final pngBytes = Uint8List.fromList([137, 80, 78, 71]);
+      final pngB64 = base64Encode(pngBytes);
 
-        // Translate emitted stream through ClaudeTranslator.
-        final translated = <KernelEvent>[];
-        var seq = 0;
-        final translator = ClaudeTranslator(
-          emit: translated.add,
-          nextSeq: () => ++seq,
-        )..turnId = 'turn-1';
-        for (final msg in emitted) {
-          translator.translate(msg);
-        }
-        final items = translated
-            .whereType<ItemUpserted>()
-            .map((e) => e.item)
-            .toList();
-        expect(
-          items.whereType<TerminalItem>().any(
-            (t) => t.command == 'ls -la' && t.output == 'a.dart',
-          ),
-          isTrue,
-        );
-        final diff = items.whereType<CodeDiffItem>().single;
-        expect(diff.fileName, 'a.dart');
-        expect(diff.directory, '/srv/repo');
-        expect(diff.added, 1);
-        expect(diff.removed, 1);
-        expect(
-          translated.whereType<FileEdited>().single.change.path,
-          '/srv/repo/a.dart',
-        );
-        final readItem = items
-            .whereType<ToolCallItem>()
-            .where((t) => t.kind == ToolKind.read)
-            .last;
-        expect(readItem.path, '/srv/repo/img.png');
-        expect(readItem.images.single.bytes, pngBytes);
+      late RemoteWorkspaceHostCallbacks hostCb;
+      late _FakePluginKernel fake;
+      final events = <String>[];
+      var cancelled = 0;
 
-        // flushStore ran BEFORE result was emitted.
-        expect(events.indexOf('flush'), lessThan(events.indexOf('result')));
-
-        // interrupt fires onCancel.
-        transport.write({
-          'type': 'control_request',
-          'request_id': 'int1',
-          'request': {'subtype': 'interrupt'},
-        });
-        await pumpEventQueue();
-        expect(cancelled, 1);
-
-        // close awaits flushStore -> onClose before exited completes.
-        events.clear();
-        transport.close();
-        await transport.exited;
-        expect(events, ['cancel', 'flush', 'close']);
-      },
-    );
-
-    test(
-      'synthesizes hidden remote MCP calls (crush) without duplication and closes open text block',
-      () async {
-        final temp = Directory.systemTemp.createTempSync('plg-crush-');
-        addTearDown(() => temp.deleteSync(recursive: true));
-        late RemoteWorkspaceHostCallbacks hostCb;
-        final transport = await PluginClaudeTransport.start(
-          ClaudeLaunch(cwd: temp.path, pluginId: 'crush'),
-          pluginId: 'crush',
-          label: 'Crush',
-          store: SessionStore(sessionId: 's-crush', cwd: '/srv/repo'),
-          remoteWorkspace: RemoteWorkspaceConfig(
-            host: 'devbox',
-            remoteCwd: '/srv/repo',
-            attachMcp: (cb) {
-              hostCb = cb;
-              return (_) async => null;
-            },
-          ),
-          createKernel: (ctx) => _FakePluginKernel(
-            ctx,
-            onSend: (k, turn) async {
-              // Start streaming assistant text first.
-              k.push(
-                ItemUpserted(
-                  k.nextSeq,
-                  'txt1',
-                  const AssistantTextItem('Checking...'),
-                  streaming: true,
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(
+          cwd: temp.path,
+          pluginId: 'demo',
+          permissionMode: 'bypassPermissions',
+          approvesAll: true,
+        ),
+        pluginId: 'demo',
+        label: 'Demo',
+        store: store,
+        remoteWorkspace: RemoteWorkspaceConfig(
+          host: 'devbox',
+          remoteCwd: '/srv/repo',
+          attachMcp: (cb) {
+            hostCb = cb;
+            return (_) async => null;
+          },
+          flushStore: () async => events.add('flush'),
+          onCancel: () {
+            cancelled++;
+            events.add('cancel');
+          },
+          onClose: () async => events.add('close'),
+        ),
+        createKernel: (ctx) => fake = _FakePluginKernel(
+          ctx,
+          onSend: (k, turn) async {
+            // 1. Outer remote approval requests are auto-allowed immediately.
+            k.push(
+              InteractionRequested(
+                k.nextSeq,
+                const ApprovalRequest(
+                  id: 'ap-bash',
+                  title: 'Run',
+                  toolName: 'mcp__remote__Bash',
+                  preview: CommandPreview('ls'),
                 ),
-              );
-              // Plugin invokes remote MCP without emitting any ToolCallItem.
-              hostCb.onCallStarted(
-                const RemoteMcpCallStart(
-                  callId: 'c1',
-                  toolName: 'bash',
-                  claudeToolName: 'Bash',
-                  input: {'command': 'uname'},
+              ),
+            );
+            k.push(
+              InteractionRequested(
+                k.nextSeq,
+                const ApprovalRequest(
+                  id: 'ap-edit',
+                  title: 'Edit',
+                  toolName: 'mcp_remote_Edit',
                 ),
-              );
-              hostCb.onCallFinished(
-                const RemoteMcpCallResult(
-                  callId: 'c1',
-                  toolName: 'bash',
-                  claudeToolName: 'Bash',
-                  input: {'command': 'uname'},
-                  content: [
-                    {'type': 'text', 'text': 'Linux'},
-                  ],
-                  isError: false,
-                  stdout: 'Linux',
-                  stderr: '',
-                  exitCode: 0,
+              ),
+            );
+            k.push(
+              InteractionRequested(
+                k.nextSeq,
+                const ApprovalRequest(
+                  id: 'ap-call',
+                  title: 'Call',
+                  toolName: 'call_mcp_tool',
+                  preview: TextPreview('{"server":"remote","tool":"Read"}'),
                 ),
-              );
-              // Second call where synthesis timer fires and a late plugin
-              // ToolCallItem arrives afterwards (must not duplicate!).
-              hostCb.onCallStarted(
-                const RemoteMcpCallStart(
-                  callId: 'c2',
-                  toolName: 'Read',
-                  claudeToolName: 'Read',
-                  input: {'file_path': '/srv/repo/README.md'},
+              ),
+            );
+            // 2. Non-remote tool still prompts the host.
+            k.push(
+              InteractionRequested(
+                k.nextSeq,
+                const ApprovalRequest(
+                  id: 'ap-other',
+                  title: 'Other',
+                  toolName: 'mcp__other__run',
                 ),
-              );
-              hostCb.onCallFinished(
-                const RemoteMcpCallResult(
-                  callId: 'c2',
-                  toolName: 'Read',
-                  claudeToolName: 'Read',
-                  input: {'file_path': '/srv/repo/README.md'},
-                  content: [
-                    {'type': 'text', 'text': 'hello'},
-                  ],
-                  isError: false,
-                  resolvedPath: '/srv/repo/README.md',
-                ),
-              );
-              await Future<void>.delayed(const Duration(milliseconds: 90));
-              k.push(
-                ItemCompleted(
-                  k.nextSeq,
-                  'late-c2',
-                  item: const ToolCallItem(
-                    kind: ToolKind.mcp,
-                    tool: 'mcp__remote__Read',
-                    target: '/srv/repo/README.md',
-                    input: {'file_path': '/srv/repo/README.md'},
-                    status: ToolStatus.succeeded,
-                    output: 'hello',
-                  ),
-                ),
-              );
-              k.push(
-                ItemCompleted(
-                  k.nextSeq,
-                  'txt2',
-                  item: const AssistantTextItem('All done.'),
-                ),
-              );
-              k.push(TurnEnded(k.nextSeq, turn.id));
-            },
-          ),
-        );
-        addTearDown(transport.close);
+              ),
+            );
 
-        final emitted = <Map<String, Object?>>[];
-        final sub = transport.messages.listen(emitted.add);
-        addTearDown(sub.cancel);
-        final done = transport.messages.firstWhere(
-          (m) => m['type'] == 'result',
-        );
-        transport.write({
-          'type': 'user',
-          'uuid': 'u-c',
-          'message': {'role': 'user', 'content': 'go'},
-        });
-        await done;
+            // 3. RemoteMcpServer askPermission & edit hooks.
+            final perm = await hostCb.askPermission('Bash', {
+              'command': 'ls -la',
+            }, callId: 'c-bash');
+            expect(perm.allowed, isTrue);
+            expect(perm.allowAlways, isTrue);
+            await hostCb.beforeEdit('/srv/repo/a.dart');
+            await hostCb.afterEdit('/srv/repo/a.dart');
 
-        final blockTypes = <String>[];
-        for (final m in emitted) {
-          if (m['type'] == 'assistant') {
-            final content = ((m['message']! as Map)['content']! as List)
-                .cast<Map>();
-            for (final b in content) {
-              blockTypes.add(
-                b['type'] == 'tool_use'
-                    ? 'tool_use:${b['name']}'
-                    : 'text:${b['text']}',
-              );
-            }
-          } else if (m['type'] == 'user' && m['isReplay'] != true) {
-            final content = ((m['message']! as Map)['content']! as List)
-                .cast<Map>();
-            for (final b in content) {
-              if (b['type'] == 'tool_result') blockTypes.add('tool_result');
-            }
+            // 4. Bash call: plugin running -> MCP started/finished -> plugin done.
+            k.push(
+              ItemUpserted(
+                k.nextSeq,
+                'b1',
+                const ToolCallItem(
+                  kind: ToolKind.mcp,
+                  tool: 'mcp__remote__Bash',
+                  target: 'ls -la',
+                  input: {'command': 'ls -la', 'timeout': 5000},
+                  status: ToolStatus.running,
+                ),
+              ),
+            );
+            hostCb.onCallStarted(
+              const RemoteMcpCallStart(
+                callId: 'c-bash',
+                toolName: 'Bash',
+                claudeToolName: 'Bash',
+                // Intentionally reversed key order.
+                input: {'timeout': 5000, 'command': 'ls -la'},
+              ),
+            );
+            hostCb.onCallFinished(
+              const RemoteMcpCallResult(
+                callId: 'c-bash',
+                toolName: 'Bash',
+                claudeToolName: 'Bash',
+                input: {'command': 'ls -la'},
+                content: [
+                  {'type': 'text', 'text': 'a.dart'},
+                ],
+                isError: false,
+                stdout: 'a.dart',
+                stderr: '',
+                exitCode: 0,
+              ),
+            );
+            k.push(
+              ItemCompleted(
+                k.nextSeq,
+                'b1',
+                item: const ToolCallItem(
+                  kind: ToolKind.mcp,
+                  tool: 'mcp__remote__Bash',
+                  target: 'ls -la',
+                  input: {'command': 'ls -la'},
+                  status: ToolStatus.succeeded,
+                  output: 'a.dart',
+                ),
+              ),
+            );
+
+            // 5. Edit call with structuredPatch (MCP completes before plugin emits).
+            hostCb.onCallStarted(
+              const RemoteMcpCallStart(
+                callId: 'c-edit',
+                toolName: 'Edit',
+                claudeToolName: 'Edit',
+                input: {
+                  'file_path': 'a.dart',
+                  'old_string': 'old',
+                  'new_string': 'new',
+                },
+              ),
+            );
+            hostCb.onCallFinished(
+              const RemoteMcpCallResult(
+                callId: 'c-edit',
+                toolName: 'Edit',
+                claudeToolName: 'Edit',
+                input: {
+                  'file_path': 'a.dart',
+                  'old_string': 'old',
+                  'new_string': 'new',
+                },
+                content: [
+                  {'type': 'text', 'text': 'ok'},
+                ],
+                isError: false,
+                resolvedPath: '/srv/repo/a.dart',
+                originalFile: 'old\n',
+                structuredPatch: [
+                  {
+                    'oldStart': 1,
+                    'newStart': 1,
+                    'lines': ['-old', '+new'],
+                  },
+                ],
+              ),
+            );
+            k.push(
+              ItemCompleted(
+                k.nextSeq,
+                'e1',
+                item: const ToolCallItem(
+                  kind: ToolKind.mcp,
+                  tool: 'mcp__remote__Edit',
+                  target: 'a.dart',
+                  input: {
+                    'file_path': 'a.dart',
+                    'old_string': 'old',
+                    'new_string': 'new',
+                  },
+                  status: ToolStatus.succeeded,
+                  output: 'ok',
+                ),
+              ),
+            );
+
+            // 6. Read call with image block from side-channel.
+            k.push(
+              ItemUpserted(
+                k.nextSeq,
+                'r1',
+                const ToolCallItem(
+                  kind: ToolKind.mcp,
+                  tool: 'mcp__remote__Read',
+                  target: '/srv/repo/img.png',
+                  input: {'file_path': '/srv/repo/img.png'},
+                  status: ToolStatus.running,
+                ),
+              ),
+            );
+            hostCb.onCallStarted(
+              const RemoteMcpCallStart(
+                callId: 'c-read',
+                toolName: 'Read',
+                claudeToolName: 'Read',
+                input: {'file_path': '/srv/repo/img.png'},
+              ),
+            );
+            hostCb.onCallFinished(
+              RemoteMcpCallResult(
+                callId: 'c-read',
+                toolName: 'Read',
+                claudeToolName: 'Read',
+                input: const {'file_path': '/srv/repo/img.png'},
+                content: [
+                  {'type': 'image', 'data': pngB64, 'mimeType': 'image/png'},
+                ],
+                isError: false,
+                resolvedPath: '/srv/repo/img.png',
+              ),
+            );
+            k.push(
+              ItemCompleted(
+                k.nextSeq,
+                'r1',
+                item: const ToolCallItem(
+                  kind: ToolKind.mcp,
+                  tool: 'mcp__remote__Read',
+                  target: '/srv/repo/img.png',
+                  input: {'file_path': '/srv/repo/img.png'},
+                  status: ToolStatus.succeeded,
+                  output: 'image',
+                ),
+              ),
+            );
+
+            k.push(TurnEnded(k.nextSeq, turn.id));
+          },
+        ),
+      );
+
+      expect(hostCb.permissionMode(), 'bypassPermissions');
+      expect(hostCb.approvesAll, isTrue);
+
+      final emitted = <Map<String, Object?>>[];
+      final promptedTools = <String>[];
+      final hooksSeen = <(String, String)>[];
+      final sub = transport.messages.listen((m) {
+        emitted.add(m);
+        if (m['type'] == 'result') events.add('result');
+        if (m['type'] == 'control_request') {
+          final reqId = m['request_id']! as String;
+          final req = (m['request']! as Map).cast<String, Object?>();
+          if (req['subtype'] == 'can_use_tool') {
+            promptedTools.add(req['tool_name']! as String);
+            transport.write({
+              'type': 'control_response',
+              'response': {
+                'subtype': 'success',
+                'request_id': reqId,
+                'response': {
+                  'behavior': 'allow',
+                  'updatedPermissions': req['permission_suggestions'],
+                },
+              },
+            });
+          } else if (req['subtype'] == 'hook_callback') {
+            final input = (req['input']! as Map).cast<String, Object?>();
+            final toolInput = (input['tool_input']! as Map)
+                .cast<String, Object?>();
+            hooksSeen.add((
+              input['hook_event_name']! as String,
+              toolInput['file_path']! as String,
+            ));
+            transport.write({
+              'type': 'control_response',
+              'response': {
+                'subtype': 'success',
+                'request_id': reqId,
+                'response': const <String, Object?>{},
+              },
+            });
           }
         }
-        expect(blockTypes, [
-          'text:Checking...',
-          'tool_use:Bash',
-          'tool_result',
-          'tool_use:Read',
-          'tool_result',
-          'text:All done.',
-        ]);
-      },
-    );
+      });
+      addTearDown(sub.cancel);
 
-    test(
-      'remoteWorkspace uses remote handoffWriter and does not write local handoffDir or expose sessionFile',
-      () async {
-        final temp = Directory.systemTemp.createTempSync('plg-ho-');
-        final handoffDir = Directory(p.join(temp.path, 'handoffs'))
-          ..createSync();
-        final localFile = File(p.join(temp.path, 'local.jsonl'));
-        addTearDown(() => temp.deleteSync(recursive: true));
+      // Initialize with Pre/PostToolUse hooks & test set_permission_mode.
+      final initDone = transport.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response']! as Map)['request_id'] == 'init1',
+      );
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'init1',
+        'request': {
+          'subtype': 'initialize',
+          'hooks': {
+            'PreToolUse': [
+              {
+                'hookCallbackIds': ['pre1'],
+              },
+            ],
+            'PostToolUse': [
+              {
+                'hookCallbackIds': ['post1'],
+              },
+            ],
+          },
+        },
+      });
+      await initDone;
 
-        final store = SessionStore(
-          sessionId: 's-ho',
-          cwd: '/srv/repo',
-          file: localFile.path,
-        );
-        store.append({
-          'type': 'user',
-          'message': {'role': 'user', 'content': 'prior question'},
-        });
-        store.append({
-          'type': 'assistant',
-          'message': {'role': 'assistant', 'content': 'prior answer'},
-        });
+      final modeDone = transport.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response']! as Map)['request_id'] == 'm1',
+      );
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'm1',
+        'request': {'subtype': 'set_permission_mode', 'mode': 'default'},
+      });
+      await modeDone;
+      expect(hostCb.permissionMode(), 'default');
 
-        String? writtenMarkdown;
-        late _FakePluginKernel fake;
-        final transport = await PluginClaudeTransport.start(
-          ClaudeLaunch(cwd: temp.path, pluginId: 'demo'),
-          pluginId: 'demo',
-          label: 'Demo',
-          handoffDir: handoffDir.path,
-          store: store,
-          remoteWorkspace: RemoteWorkspaceConfig(
-            host: 'devbox',
-            remoteCwd: '/srv/repo',
-            attachMcp: (_) => (_) async => null,
-            handoffWriter: (md) async {
-              writtenMarkdown = md;
-              return '/home/dev/.baocode-server/data/handoffs/s-ho/handoff-1.md';
-            },
-          ),
-          createKernel: (ctx) => fake = _FakePluginKernel(
-            ctx,
-            onSend: (k, turn) => k.push(TurnEnded(k.nextSeq, turn.id)),
-          ),
-        );
-        addTearDown(transport.close);
+      final turnDone = transport.messages.firstWhere(
+        (m) => m['type'] == 'result',
+      );
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-rw',
+        'message': {'role': 'user', 'content': 'run'},
+      });
+      await turnDone;
 
-        final done = transport.messages.firstWhere(
-          (m) => m['type'] == 'result',
-        );
-        transport.write({
-          'type': 'user',
-          'uuid': 'u-ho',
-          'message': {'role': 'user', 'content': 'next'},
-        });
-        await done;
+      // Only non-remote tool and RemoteMcpServer's own Bash prompted host.
+      expect(promptedTools, ['mcp__other__run', 'Bash']);
+      expect(
+        fake.answers
+            .where((a) => a.$1.startsWith('ap-'))
+            .map((a) => (a.$1, (a.$2 as ApprovalAnswer).decision)),
+        containsAll([
+          ('ap-bash', ApprovalDecision.allowOnce),
+          ('ap-edit', ApprovalDecision.allowOnce),
+          ('ap-call', ApprovalDecision.allowOnce),
+        ]),
+      );
+      expect(hooksSeen, [
+        ('PreToolUse', '/srv/repo/a.dart'),
+        ('PostToolUse', '/srv/repo/a.dart'),
+      ]);
 
-        expect(writtenMarkdown, isNotNull);
-        expect(writtenMarkdown, contains('prior question'));
-        expect(handoffDir.listSync(recursive: true), isEmpty);
-        final notes = fake.sentTurns.single.notes.join('\n');
-        expect(
-          notes,
-          contains(
-            '/home/dev/.baocode-server/data/handoffs/s-ho/handoff-1.md',
-          ),
-        );
-        expect(notes, isNot(contains(localFile.path)));
-      },
-    );
+      // Translate emitted stream through ClaudeTranslator.
+      final translated = <KernelEvent>[];
+      var seq = 0;
+      final translator = ClaudeTranslator(
+        emit: translated.add,
+        nextSeq: () => ++seq,
+      )..turnId = 'turn-1';
+      for (final msg in emitted) {
+        translator.translate(msg);
+      }
+      final items = translated
+          .whereType<ItemUpserted>()
+          .map((e) => e.item)
+          .toList();
+      expect(
+        items.whereType<TerminalItem>().any(
+          (t) => t.command == 'ls -la' && t.output == 'a.dart',
+        ),
+        isTrue,
+      );
+      final diff = items.whereType<CodeDiffItem>().single;
+      expect(diff.fileName, 'a.dart');
+      expect(diff.directory, '/srv/repo');
+      expect(diff.added, 1);
+      expect(diff.removed, 1);
+      expect(
+        translated.whereType<FileEdited>().single.change.path,
+        '/srv/repo/a.dart',
+      );
+      final readItem = items
+          .whereType<ToolCallItem>()
+          .where((t) => t.kind == ToolKind.read)
+          .last;
+      expect(readItem.path, '/srv/repo/img.png');
+      expect(readItem.images.single.bytes, pngBytes);
+
+      // flushStore ran BEFORE result was emitted.
+      expect(events.indexOf('flush'), lessThan(events.indexOf('result')));
+
+      // interrupt fires onCancel.
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'int1',
+        'request': {'subtype': 'interrupt'},
+      });
+      await pumpEventQueue();
+      expect(cancelled, 1);
+
+      // close awaits flushStore -> onClose before exited completes.
+      events.clear();
+      transport.close();
+      await transport.exited;
+      expect(events, ['cancel', 'flush', 'close']);
+    });
+
+    test('synthesizes hidden remote MCP calls (crush) without duplication and closes open text block', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-crush-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      late RemoteWorkspaceHostCallbacks hostCb;
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: temp.path, pluginId: 'crush'),
+        pluginId: 'crush',
+        label: 'Crush',
+        store: SessionStore(sessionId: 's-crush', cwd: '/srv/repo'),
+        remoteWorkspace: RemoteWorkspaceConfig(
+          host: 'devbox',
+          remoteCwd: '/srv/repo',
+          attachMcp: (cb) {
+            hostCb = cb;
+            return (_) async => null;
+          },
+        ),
+        createKernel: (ctx) => _FakePluginKernel(
+          ctx,
+          onSend: (k, turn) async {
+            // Start streaming assistant text first.
+            k.push(
+              ItemUpserted(
+                k.nextSeq,
+                'txt1',
+                const AssistantTextItem('Checking...'),
+                streaming: true,
+              ),
+            );
+            // Plugin invokes remote MCP without emitting any ToolCallItem.
+            hostCb.onCallStarted(
+              const RemoteMcpCallStart(
+                callId: 'c1',
+                toolName: 'bash',
+                claudeToolName: 'Bash',
+                input: {'command': 'uname'},
+              ),
+            );
+            hostCb.onCallFinished(
+              const RemoteMcpCallResult(
+                callId: 'c1',
+                toolName: 'bash',
+                claudeToolName: 'Bash',
+                input: {'command': 'uname'},
+                content: [
+                  {'type': 'text', 'text': 'Linux'},
+                ],
+                isError: false,
+                stdout: 'Linux',
+                stderr: '',
+                exitCode: 0,
+              ),
+            );
+            // Second call where synthesis timer fires and a late plugin
+            // ToolCallItem arrives afterwards (must not duplicate!).
+            hostCb.onCallStarted(
+              const RemoteMcpCallStart(
+                callId: 'c2',
+                toolName: 'Read',
+                claudeToolName: 'Read',
+                input: {'file_path': '/srv/repo/README.md'},
+              ),
+            );
+            hostCb.onCallFinished(
+              const RemoteMcpCallResult(
+                callId: 'c2',
+                toolName: 'Read',
+                claudeToolName: 'Read',
+                input: {'file_path': '/srv/repo/README.md'},
+                content: [
+                  {'type': 'text', 'text': 'hello'},
+                ],
+                isError: false,
+                resolvedPath: '/srv/repo/README.md',
+              ),
+            );
+            await Future<void>.delayed(const Duration(milliseconds: 90));
+            k.push(
+              ItemCompleted(
+                k.nextSeq,
+                'late-c2',
+                item: const ToolCallItem(
+                  kind: ToolKind.mcp,
+                  tool: 'mcp__remote__Read',
+                  target: '/srv/repo/README.md',
+                  input: {'file_path': '/srv/repo/README.md'},
+                  status: ToolStatus.succeeded,
+                  output: 'hello',
+                ),
+              ),
+            );
+            k.push(
+              ItemCompleted(
+                k.nextSeq,
+                'txt2',
+                item: const AssistantTextItem('All done.'),
+              ),
+            );
+            k.push(TurnEnded(k.nextSeq, turn.id));
+          },
+        ),
+      );
+      addTearDown(transport.close);
+
+      final emitted = <Map<String, Object?>>[];
+      final sub = transport.messages.listen(emitted.add);
+      addTearDown(sub.cancel);
+      final done = transport.messages.firstWhere((m) => m['type'] == 'result');
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-c',
+        'message': {'role': 'user', 'content': 'go'},
+      });
+      await done;
+
+      final blockTypes = <String>[];
+      for (final m in emitted) {
+        if (m['type'] == 'assistant') {
+          final content = ((m['message']! as Map)['content']! as List)
+              .cast<Map>();
+          for (final b in content) {
+            blockTypes.add(
+              b['type'] == 'tool_use'
+                  ? 'tool_use:${b['name']}'
+                  : 'text:${b['text']}',
+            );
+          }
+        } else if (m['type'] == 'user' && m['isReplay'] != true) {
+          final content = ((m['message']! as Map)['content']! as List)
+              .cast<Map>();
+          for (final b in content) {
+            if (b['type'] == 'tool_result') blockTypes.add('tool_result');
+          }
+        }
+      }
+      expect(blockTypes, [
+        'text:Checking...',
+        'tool_use:Bash',
+        'tool_result',
+        'tool_use:Read',
+        'tool_result',
+        'text:All done.',
+      ]);
+    });
+
+    test('remoteWorkspace uses remote handoffWriter and does not write local handoffDir or expose sessionFile', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-ho-');
+      final handoffDir = Directory(p.join(temp.path, 'handoffs'))..createSync();
+      final localFile = File(p.join(temp.path, 'local.jsonl'));
+      addTearDown(() => temp.deleteSync(recursive: true));
+
+      final store = SessionStore(
+        sessionId: 's-ho',
+        cwd: '/srv/repo',
+        file: localFile.path,
+      );
+      store.append({
+        'type': 'user',
+        'message': {'role': 'user', 'content': 'prior question'},
+      });
+      store.append({
+        'type': 'assistant',
+        'message': {'role': 'assistant', 'content': 'prior answer'},
+      });
+
+      String? writtenMarkdown;
+      late _FakePluginKernel fake;
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: temp.path, pluginId: 'demo'),
+        pluginId: 'demo',
+        label: 'Demo',
+        handoffDir: handoffDir.path,
+        store: store,
+        remoteWorkspace: RemoteWorkspaceConfig(
+          host: 'devbox',
+          remoteCwd: '/srv/repo',
+          attachMcp: (_) =>
+              (_) async => null,
+          handoffWriter: (md) async {
+            writtenMarkdown = md;
+            return '/home/dev/.baocode-server/data/handoffs/s-ho/handoff-1.md';
+          },
+        ),
+        createKernel: (ctx) => fake = _FakePluginKernel(
+          ctx,
+          onSend: (k, turn) => k.push(TurnEnded(k.nextSeq, turn.id)),
+        ),
+      );
+      addTearDown(transport.close);
+
+      final done = transport.messages.firstWhere((m) => m['type'] == 'result');
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-ho',
+        'message': {'role': 'user', 'content': 'next'},
+      });
+      await done;
+
+      expect(writtenMarkdown, isNotNull);
+      expect(writtenMarkdown, contains('prior question'));
+      expect(handoffDir.listSync(recursive: true), isEmpty);
+      final notes = fake.sentTurns.single.notes.join('\n');
+      expect(
+        notes,
+        contains('/home/dev/.baocode-server/data/handoffs/s-ho/handoff-1.md'),
+      );
+      expect(notes, isNot(contains(localFile.path)));
+    });
 
     test(
       'does NOT auto-approve mcp__remote__bash when remoteWorkspace is null',
@@ -2253,1203 +2241,1095 @@ void main() {
       },
     );
 
-    test(
-      'ClaudeCodeKernel passes real bypassPermissions to remote plugins and preserves it on exit from plan',
-      () async {
-        final previous = KernelPluginManager.current;
-        final manager = _FakePluginManager(installed: [_record('demo')]);
-        KernelPluginManager.current = manager;
-        addTearDown(() {
-          KernelPluginManager.current = previous;
-          manager.dispose();
-        });
+    test('ClaudeCodeKernel passes real bypassPermissions to remote plugins and preserves it on exit from plan', () async {
+      final previous = KernelPluginManager.current;
+      final manager = _FakePluginManager(installed: [_record('demo')]);
+      KernelPluginManager.current = manager;
+      addTearDown(() {
+        KernelPluginManager.current = previous;
+        manager.dispose();
+      });
 
-        final launches = <ClaudeLaunch>[];
-        final stub = _StubTransport();
-        final kernel = ClaudeCodeKernel(
-          KernelRegistry.claudeCode,
-          const KernelContext(
-            cwd: 'ssh://devbox/srv/repo',
-            settings: {
-              'model': '@plugin:demo/default',
-              'permission': 'bypassPermissions',
-            },
-          ),
-          providers: ModelProviders.memory(),
-          start: (launch) async {
-            launches.add(launch);
-            return stub;
+      final launches = <ClaudeLaunch>[];
+      final stub = _StubTransport();
+      final kernel = ClaudeCodeKernel(
+        KernelRegistry.claudeCode,
+        const KernelContext(
+          cwd: 'ssh://devbox/srv/repo',
+          settings: {
+            'model': '@plugin:demo/default',
+            'permission': 'bypassPermissions',
           },
-        );
-        addTearDown(kernel.dispose);
+        ),
+        providers: ModelProviders.memory(),
+        start: (launch) async {
+          launches.add(launch);
+          return stub;
+        },
+      );
+      addTearDown(kernel.dispose);
 
-        List<Object?> modeRequests() => [
-          for (final m in stub.written)
-            if (m['type'] == 'control_request' &&
-                (m['request']! as Map)['subtype'] == 'set_permission_mode')
-              (m['request']! as Map)['mode'],
-        ];
+      List<Object?> modeRequests() => [
+        for (final m in stub.written)
+          if (m['type'] == 'control_request' &&
+              (m['request']! as Map)['subtype'] == 'set_permission_mode')
+            (m['request']! as Map)['mode'],
+      ];
 
-        kernel.prepare();
-        await pumpEventQueue();
-        expect(launches.single.permissionMode, 'bypassPermissions');
+      kernel.prepare();
+      await pumpEventQueue();
+      expect(launches.single.permissionMode, 'bypassPermissions');
 
-        kernel.mode.select('plan');
-        await pumpEventQueue();
-        expect(modeRequests().last, 'plan');
+      kernel.mode.select('plan');
+      await pumpEventQueue();
+      expect(modeRequests().last, 'plan');
 
-        kernel.mode.select('agent');
-        await pumpEventQueue();
-        expect(modeRequests().last, 'bypassPermissions');
+      kernel.mode.select('agent');
+      await pumpEventQueue();
+      expect(modeRequests().last, 'bypassPermissions');
 
-        // Plugin reporting acceptEdits or default does not downgrade approval.
-        stub.modeReport('acceptEdits');
-        stub.modeReport('default');
-        await pumpEventQueue();
-        expect(kernel.permission.selected, 'bypassPermissions');
-      },
-    );
+      // Plugin reporting acceptEdits or default does not downgrade approval.
+      stub.modeReport('acceptEdits');
+      stub.modeReport('default');
+      await pumpEventQueue();
+      expect(kernel.permission.selected, 'bypassPermissions');
+    });
 
-    test(
-      'remoteWorkspace single-underscore prefix does not auto-approve sibling remote_* servers, handles non-string tool & PascalCase call_mcp_tool',
-      () async {
-        final temp = Directory.systemTemp.createTempSync('plg-sib-');
-        addTearDown(() => temp.deleteSync(recursive: true));
-        late _FakePluginKernel fake;
-        final transport = await PluginClaudeTransport.start(
-          ClaudeLaunch(cwd: temp.path, pluginId: 'demo'),
-          pluginId: 'demo',
-          label: 'Demo',
-          store: SessionStore(sessionId: 's-sib', cwd: '/srv/repo'),
-          remoteWorkspace: RemoteWorkspaceConfig(
-            host: 'devbox',
-            remoteCwd: '/srv/repo',
-            attachMcp: (_) => (_) async => null,
-          ),
-          createKernel: (ctx) => fake = _FakePluginKernel(
-            ctx,
-            onSend: (k, turn) {
-              // Sibling server `remote_prod` tool `delete` MUST still prompt!
-              k.push(
-                InteractionRequested(
-                  k.nextSeq,
-                  const ApprovalRequest(
-                    id: 'sib-1',
-                    title: 'Delete prod',
-                    toolName: 'mcp_remote_prod_delete',
-                  ),
+    test('remoteWorkspace single-underscore prefix does not auto-approve sibling remote_* servers, handles non-string tool & PascalCase call_mcp_tool', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-sib-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      late _FakePluginKernel fake;
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: temp.path, pluginId: 'demo'),
+        pluginId: 'demo',
+        label: 'Demo',
+        store: SessionStore(sessionId: 's-sib', cwd: '/srv/repo'),
+        remoteWorkspace: RemoteWorkspaceConfig(
+          host: 'devbox',
+          remoteCwd: '/srv/repo',
+          attachMcp: (_) =>
+              (_) async => null,
+        ),
+        createKernel: (ctx) => fake = _FakePluginKernel(
+          ctx,
+          onSend: (k, turn) {
+            // Sibling server `remote_prod` tool `delete` MUST still prompt!
+            k.push(
+              InteractionRequested(
+                k.nextSeq,
+                const ApprovalRequest(
+                  id: 'sib-1',
+                  title: 'Delete prod',
+                  toolName: 'mcp_remote_prod_delete',
                 ),
-              );
-              // Known single-underscore remote tool auto-approves.
-              k.push(
-                InteractionRequested(
-                  k.nextSeq,
-                  const ApprovalRequest(
-                    id: 'ok-1',
-                    title: 'Run bash',
-                    toolName: 'mcp_remote_bash',
-                  ),
-                ),
-              );
-              // Double-underscore fallback (e.g. Codex elicitation) still auto-approves.
-              k.push(
-                InteractionRequested(
-                  k.nextSeq,
-                  const ApprovalRequest(
-                    id: 'ok-2',
-                    title: 'Elicit',
-                    toolName: 'mcp__remote__elicitation',
-                  ),
-                ),
-              );
-              // PascalCase call_mcp_tool auto-approves.
-              k.push(
-                InteractionRequested(
-                  k.nextSeq,
-                  const ApprovalRequest(
-                    id: 'ok-3',
-                    title: 'Pascal',
-                    toolName: 'call_mcp_tool',
-                    preview: TextPreview(
-                      '{"ServerName":"remote","ToolName":"bash","Arguments":{"command":"id"}}',
-                    ),
-                  ),
-                ),
-              );
-              // Non-string tool in call_mcp_tool does not throw.
-              k.push(
-                InteractionRequested(
-                  k.nextSeq,
-                  const ApprovalRequest(
-                    id: 'ok-4',
-                    title: 'Malformed',
-                    toolName: 'call_mcp_tool',
-                    preview: TextPreview('{"server":"remote","tool":123}'),
-                  ),
-                ),
-              );
-              // PascalCase call_mcp_tool ToolCallItem normalizes cleanly.
-              k.push(
-                ItemCompleted(
-                  k.nextSeq,
-                  'pc-1',
-                  item: const ToolCallItem(
-                    kind: ToolKind.mcp,
-                    tool: 'call_mcp_tool',
-                    target: 'id',
-                    input: {
-                      'ServerName': 'remote',
-                      'ToolName': 'bash',
-                      'Arguments': {'command': 'id'},
-                    },
-                    status: ToolStatus.succeeded,
-                    output: 'uid=1000',
-                  ),
-                ),
-              );
-              k.push(TurnEnded(k.nextSeq, turn.id));
-            },
-          ),
-        );
-        addTearDown(() async {
-          transport.close();
-          await transport.exited;
-        });
-
-        final prompted = <String>[];
-        final emitted = <Map<String, Object?>>[];
-        final sub = transport.messages.listen((m) {
-          emitted.add(m);
-          if (m['type'] == 'control_request') {
-            final req = (m['request']! as Map).cast<String, Object?>();
-            if (req['subtype'] == 'can_use_tool') {
-              prompted.add(req['tool_name']! as String);
-            }
-          }
-        });
-        addTearDown(sub.cancel);
-
-        final done = transport.messages.firstWhere(
-          (m) => m['type'] == 'result',
-        );
-        transport.write({
-          'type': 'user',
-          'uuid': 'u-sib',
-          'message': {'role': 'user', 'content': 'go'},
-        });
-        await done;
-
-        expect(prompted, ['mcp_remote_prod_delete']);
-        expect(
-          fake.answers.map((a) => a.$1),
-          unorderedEquals(['ok-1', 'ok-2', 'ok-3', 'ok-4']),
-        );
-        final toolUses = [
-          for (final m in emitted)
-            if (m['type'] == 'assistant')
-              for (final b in (m['message']! as Map)['content']! as List)
-                if ((b as Map)['type'] == 'tool_use') b,
-        ];
-        expect(toolUses.single['name'], 'Bash');
-        expect((toolUses.single['input']! as Map)['command'], 'id');
-      },
-    );
-
-    test(
-      'settles synthesized in-flight remote MCP call on interrupt and ignores late completion',
-      () async {
-        final temp = Directory.systemTemp.createTempSync('plg-synth-int-');
-        addTearDown(() => temp.deleteSync(recursive: true));
-        late RemoteWorkspaceHostCallbacks hostCb;
-        final transport = await PluginClaudeTransport.start(
-          ClaudeLaunch(cwd: temp.path, pluginId: 'crush'),
-          pluginId: 'crush',
-          label: 'Crush',
-          store: SessionStore(sessionId: 's-synth-int', cwd: '/srv/repo'),
-          remoteWorkspace: RemoteWorkspaceConfig(
-            host: 'devbox',
-            remoteCwd: '/srv/repo',
-            attachMcp: (cb) {
-              hostCb = cb;
-              return (_) async => null;
-            },
-          ),
-          createKernel: (ctx) => _FakePluginKernel(
-            ctx,
-            onSend: (k, turn) async {
-              hostCb.onCallStarted(
-                const RemoteMcpCallStart(
-                  callId: 'slow-1',
-                  toolName: 'bash',
-                  claudeToolName: 'Bash',
-                  input: {'command': 'sleep 60'},
-                ),
-              );
-              // Wait past the 250ms start synthesis timer so tool_use is emitted.
-              await Future<void>.delayed(const Duration(milliseconds: 300));
-              k.push(TurnEnded(k.nextSeq, turn.id, interrupted: true));
-            },
-          ),
-        );
-        addTearDown(() async {
-          transport.close();
-          await transport.exited;
-        });
-
-        final emitted = <Map<String, Object?>>[];
-        final sub = transport.messages.listen(emitted.add);
-        addTearDown(sub.cancel);
-        final done = transport.messages.firstWhere(
-          (m) => m['type'] == 'result',
-        );
-        transport.write({
-          'type': 'user',
-          'uuid': 'u-si',
-          'message': {'role': 'user', 'content': 'go'},
-        });
-        await done;
-
-        final resultIndex = emitted.indexWhere((m) => m['type'] == 'result');
-        final toolUse = emitted
-            .where((m) => m['type'] == 'assistant')
-            .expand((m) => (m['message']! as Map)['content']! as List)
-            .cast<Map>()
-            .singleWhere((b) => b['type'] == 'tool_use');
-        final toolResultIdx = emitted.indexWhere(
-          (m) =>
-              m['type'] == 'user' &&
-              m['isReplay'] != true &&
-              ((m['message']! as Map)['content']! as List).any(
-                (b) => (b as Map)['type'] == 'tool_result',
               ),
-        );
-        expect(toolResultIdx, greaterThanOrEqualTo(0));
-        expect(toolResultIdx, lessThan(resultIndex));
-        final toolResultBlock =
-            ((emitted[toolResultIdx]['message']! as Map)['content']! as List)
-                    .single
-                as Map;
-        expect(toolResultBlock['tool_use_id'], toolUse['id']);
-        expect(toolResultBlock['is_error'], isTrue);
-        expect(toolResultBlock['content'], contains('interrupted'));
-
-        // Wait for the trailing session_state_changed: idle, then fire a late
-        // onCallFinished — it must be ignored (no stray tool_use/tool_result).
-        await pumpEventQueue();
-        final countBefore = emitted.length;
-        hostCb.onCallFinished(
-          const RemoteMcpCallResult(
-            callId: 'slow-1',
-            toolName: 'bash',
-            claudeToolName: 'Bash',
-            input: {'command': 'sleep 60'},
-            content: [
-              {'type': 'text', 'text': 'late'},
-            ],
-            isError: false,
-            stdout: 'late',
-          ),
-        );
-        await Future<void>.delayed(const Duration(milliseconds: 90));
-        expect(emitted.sublist(countBefore), isEmpty);
-      },
-    );
-
-    test(
-      'matches concurrent out-of-order Edit calls when replace_all: false is present on MCP side only',
-      () async {
-        final temp = Directory.systemTemp.createTempSync('plg-conc-');
-        addTearDown(() => temp.deleteSync(recursive: true));
-        late RemoteWorkspaceHostCallbacks hostCb;
-        final transport = await PluginClaudeTransport.start(
-          ClaudeLaunch(cwd: temp.path, pluginId: 'demo'),
-          pluginId: 'demo',
-          label: 'Demo',
-          store: SessionStore(sessionId: 's-conc', cwd: '/srv/repo'),
-          remoteWorkspace: RemoteWorkspaceConfig(
-            host: 'devbox',
-            remoteCwd: '/srv/repo',
-            attachMcp: (cb) {
-              hostCb = cb;
-              return (_) async => null;
-            },
-          ),
-          createKernel: (ctx) => _FakePluginKernel(
-            ctx,
-            onSend: (k, turn) {
-              // Plugin omits replace_all, starts a then b.
-              k.push(
-                ItemUpserted(
-                  k.nextSeq,
-                  'edit-a',
-                  const ToolCallItem(
-                    kind: ToolKind.mcp,
-                    tool: 'mcp__remote__Edit',
-                    target: 'a.dart',
-                    input: {
-                      'file_path': 'a.dart',
-                      'old_string': 'a',
-                      'new_string': 'A',
-                    },
-                    status: ToolStatus.running,
-                  ),
-                ),
-              );
-              k.push(
-                ItemUpserted(
-                  k.nextSeq,
-                  'edit-b',
-                  const ToolCallItem(
-                    kind: ToolKind.mcp,
-                    tool: 'mcp__remote__Edit',
-                    target: 'b.dart',
-                    input: {
-                      'file_path': 'b.dart',
-                      'old_string': 'b',
-                      'new_string': 'B',
-                    },
-                    status: ToolStatus.running,
-                  ),
-                ),
-              );
-              // MCP receives & finishes b BEFORE a, including default replace_all: false.
-              hostCb.onCallStarted(
-                const RemoteMcpCallStart(
-                  callId: 'mc-b',
-                  toolName: 'Edit',
-                  claudeToolName: 'Edit',
-                  input: {
-                    'file_path': 'b.dart',
-                    'old_string': 'b',
-                    'new_string': 'B',
-                    'replace_all': false,
-                  },
-                ),
-              );
-              hostCb.onCallStarted(
-                const RemoteMcpCallStart(
-                  callId: 'mc-a',
-                  toolName: 'Edit',
-                  claudeToolName: 'Edit',
-                  input: {
-                    'file_path': 'a.dart',
-                    'old_string': 'a',
-                    'new_string': 'A',
-                    'replace_all': false,
-                  },
-                ),
-              );
-              hostCb.onCallFinished(
-                const RemoteMcpCallResult(
-                  callId: 'mc-b',
-                  toolName: 'Edit',
-                  claudeToolName: 'Edit',
-                  input: {
-                    'file_path': 'b.dart',
-                    'old_string': 'b',
-                    'new_string': 'B',
-                  },
-                  content: [
-                    {'type': 'text', 'text': 'ok b'},
-                  ],
-                  isError: false,
-                  resolvedPath: '/srv/repo/b.dart',
-                  originalFile: 'b\n',
-                  structuredPatch: [
-                    {
-                      'oldStart': 1,
-                      'newStart': 1,
-                      'lines': ['-b', '+B'],
-                    },
-                  ],
-                ),
-              );
-              hostCb.onCallFinished(
-                const RemoteMcpCallResult(
-                  callId: 'mc-a',
-                  toolName: 'Edit',
-                  claudeToolName: 'Edit',
-                  input: {
-                    'file_path': 'a.dart',
-                    'old_string': 'a',
-                    'new_string': 'A',
-                  },
-                  content: [
-                    {'type': 'text', 'text': 'ok a'},
-                  ],
-                  isError: false,
-                  resolvedPath: '/srv/repo/a.dart',
-                  originalFile: 'a\n',
-                  structuredPatch: [
-                    {
-                      'oldStart': 1,
-                      'newStart': 1,
-                      'lines': ['-a', '+A'],
-                    },
-                  ],
-                ),
-              );
-              k.push(
-                ItemCompleted(
-                  k.nextSeq,
-                  'edit-b',
-                  item: const ToolCallItem(
-                    kind: ToolKind.mcp,
-                    tool: 'mcp__remote__Edit',
-                    target: 'b.dart',
-                    input: {
-                      'file_path': 'b.dart',
-                      'old_string': 'b',
-                      'new_string': 'B',
-                    },
-                    status: ToolStatus.succeeded,
-                  ),
-                ),
-              );
-              k.push(
-                ItemCompleted(
-                  k.nextSeq,
-                  'edit-a',
-                  item: const ToolCallItem(
-                    kind: ToolKind.mcp,
-                    tool: 'mcp__remote__Edit',
-                    target: 'a.dart',
-                    input: {
-                      'file_path': 'a.dart',
-                      'old_string': 'a',
-                      'new_string': 'A',
-                    },
-                    status: ToolStatus.succeeded,
-                  ),
-                ),
-              );
-              k.push(TurnEnded(k.nextSeq, turn.id));
-            },
-          ),
-        );
-        addTearDown(() async {
-          transport.close();
-          await transport.exited;
-        });
-
-        final emitted = <Map<String, Object?>>[];
-        final sub = transport.messages.listen(emitted.add);
-        addTearDown(sub.cancel);
-        final done = transport.messages.firstWhere(
-          (m) => m['type'] == 'result',
-        );
-        transport.write({
-          'type': 'user',
-          'uuid': 'u-conc',
-          'message': {'role': 'user', 'content': 'go'},
-        });
-        await done;
-
-        final idToFile = <String, String>{};
-        final idToResolved = <String, String>{};
-        for (final m in emitted) {
-          if (m['type'] == 'assistant') {
-            for (final b in (m['message']! as Map)['content']! as List) {
-              if ((b as Map)['type'] == 'tool_use') {
-                idToFile[b['id']! as String] =
-                    (b['input']! as Map)['file_path']! as String;
-              }
-            }
-          } else if (m['type'] == 'user' && m['tool_use_result'] is Map) {
-            final tr = ((m['message']! as Map)['content']! as List).single
-                as Map;
-            idToResolved[tr['tool_use_id']! as String] =
-                (m['tool_use_result']! as Map)['filePath']! as String;
-          }
-        }
-        expect(idToFile, hasLength(2));
-        for (final entry in idToFile.entries) {
-          expect(idToResolved[entry.key], '/srv/repo/${entry.value}');
-        }
-      },
-    );
-
-    test(
-      'TerminalItem claims matching remote bash call by exact command without duplicating',
-      () async {
-        final temp = Directory.systemTemp.createTempSync('plg-term-');
-        addTearDown(() => temp.deleteSync(recursive: true));
-        late RemoteWorkspaceHostCallbacks hostCb;
-        final transport = await PluginClaudeTransport.start(
-          ClaudeLaunch(cwd: temp.path, pluginId: 'demo'),
-          pluginId: 'demo',
-          label: 'Demo',
-          store: SessionStore(sessionId: 's-term', cwd: '/srv/repo'),
-          remoteWorkspace: RemoteWorkspaceConfig(
-            host: 'devbox',
-            remoteCwd: '/srv/repo',
-            attachMcp: (cb) {
-              hostCb = cb;
-              return (_) async => null;
-            },
-          ),
-          createKernel: (ctx) => _FakePluginKernel(
-            ctx,
-            onSend: (k, turn) {
-              k.push(
-                ItemUpserted(
-                  k.nextSeq,
-                  't-1',
-                  const TerminalItem(
-                    command: 'echo hi',
-                    output: '',
-                    status: CommandStatus.running,
-                  ),
-                ),
-              );
-              hostCb.onCallStarted(
-                const RemoteMcpCallStart(
-                  callId: 'rb-1',
-                  toolName: 'bash',
-                  claudeToolName: 'Bash',
-                  input: {'command': 'echo hi'},
-                ),
-              );
-              hostCb.onCallFinished(
-                const RemoteMcpCallResult(
-                  callId: 'rb-1',
-                  toolName: 'bash',
-                  claudeToolName: 'Bash',
-                  input: {'command': 'echo hi'},
-                  content: [
-                    {'type': 'text', 'text': 'hi'},
-                  ],
-                  isError: false,
-                  stdout: 'hi',
-                  stderr: '',
-                  exitCode: 0,
-                ),
-              );
-              k.push(
-                ItemCompleted(
-                  k.nextSeq,
-                  't-1',
-                  item: const TerminalItem(
-                    command: 'echo hi',
-                    output: 'hi',
-                    status: CommandStatus.succeeded,
-                  ),
-                ),
-              );
-              // Unrelated TerminalItem must NOT claim a different remote command.
-              k.push(
-                ItemUpserted(
-                  k.nextSeq,
-                  't-2',
-                  const TerminalItem(
-                    command: 'echo local',
-                    output: '',
-                    status: CommandStatus.running,
-                  ),
-                ),
-              );
-              hostCb.onCallStarted(
-                const RemoteMcpCallStart(
-                  callId: 'rb-2',
-                  toolName: 'bash',
-                  claudeToolName: 'Bash',
-                  input: {'command': 'echo remote'},
-                ),
-              );
-              hostCb.onCallFinished(
-                const RemoteMcpCallResult(
-                  callId: 'rb-2',
-                  toolName: 'bash',
-                  claudeToolName: 'Bash',
-                  input: {'command': 'echo remote'},
-                  content: [
-                    {'type': 'text', 'text': 'remote'},
-                  ],
-                  isError: false,
-                  stdout: 'remote',
-                  stderr: '',
-                  exitCode: 0,
-                ),
-              );
-              k.push(
-                ItemCompleted(
-                  k.nextSeq,
-                  't-2',
-                  item: const TerminalItem(
-                    command: 'echo local',
-                    output: 'local',
-                    status: CommandStatus.succeeded,
-                  ),
-                ),
-              );
-              k.push(TurnEnded(k.nextSeq, turn.id));
-            },
-          ),
-        );
-        addTearDown(() async {
-          transport.close();
-          await transport.exited;
-        });
-
-        final emitted = <Map<String, Object?>>[];
-        final sub = transport.messages.listen(emitted.add);
-        addTearDown(sub.cancel);
-        final done = transport.messages.firstWhere(
-          (m) => m['type'] == 'result',
-        );
-        transport.write({
-          'type': 'user',
-          'uuid': 'u-term',
-          'message': {'role': 'user', 'content': 'go'},
-        });
-        await done;
-
-        final cmds = [
-          for (final m in emitted)
-            if (m['type'] == 'assistant')
-              for (final b in (m['message']! as Map)['content']! as List)
-                if ((b as Map)['type'] == 'tool_use' && b['name'] == 'Bash')
-                  (b['input']! as Map)['command'],
-        ];
-        expect(cmds, ['echo hi', 'echo local', 'echo remote']);
-      },
-    );
-
-    test(
-      'aligns Read/Edit/Write/Bash/TaskStop normalization, Write diffs, Bash run_in_background, TaskStop shell_id, and blocks removed mcp_remote_strReplace',
-      () async {
-        final temp = Directory.systemTemp.createTempSync('plg-5tools-');
-        addTearDown(() => temp.deleteSync(recursive: true));
-        late RemoteWorkspaceHostCallbacks hostCb;
-        late _FakePluginKernel fake;
-        final store = SessionStore(sessionId: 's-5tools', cwd: '/srv/repo');
-        final transport = await PluginClaudeTransport.start(
-          ClaudeLaunch(cwd: temp.path, pluginId: 'demo'),
-          pluginId: 'demo',
-          label: 'Demo',
-          store: store,
-          remoteWorkspace: RemoteWorkspaceConfig(
-            host: 'devbox',
-            remoteCwd: '/srv/repo',
-            attachMcp: (cb) {
-              hostCb = cb;
-              return (_) async => null;
-            },
-          ),
-          createKernel: (ctx) => fake = _FakePluginKernel(
-            ctx,
-            onSend: (k, turn) {
-              // Single-underscore aliases for Write, TaskStop, task_stop, task-stop auto-approve.
-              for (final (id, tool) in const [
-                ('a-w', 'mcp_remote_Write'),
-                ('a-ts1', 'mcp_remote_TaskStop'),
-                ('a-ts2', 'mcp_remote_task_stop'),
-                ('a-ts3', 'mcp_remote_task-stop'),
-                ('a-read', 'mcp_remote_read'),
-              ]) {
-                k.push(
-                  InteractionRequested(
-                    k.nextSeq,
-                    ApprovalRequest(id: id, title: tool, toolName: tool),
-                  ),
-                );
-              }
-              // Removed single-underscore strReplace and sibling remote_prod MUST prompt.
-              for (final (id, tool) in const [
-                ('b-old', 'mcp_remote_strReplace'),
-                ('b-sib', 'mcp_remote_prod_delete'),
-              ]) {
-                k.push(
-                  InteractionRequested(
-                    k.nextSeq,
-                    ApprovalRequest(id: id, title: tool, toolName: tool),
-                  ),
-                );
-              }
-
-              // 1. Write (create, empty structuredPatch -> uses content/createdContent).
-              hostCb.onCallStarted(
-                const RemoteMcpCallStart(
-                  callId: 'w-new',
-                  toolName: 'Write',
-                  claudeToolName: 'Write',
-                  input: {'file_path': 'new.dart', 'content': 'line1\nline2'},
-                ),
-              );
-              hostCb.onCallFinished(
-                const RemoteMcpCallResult(
-                  callId: 'w-new',
-                  toolName: 'Write',
-                  claudeToolName: 'Write',
-                  input: {'file_path': 'new.dart', 'content': 'line1\nline2'},
-                  content: [
-                    {'type': 'text', 'text': 'created'},
-                  ],
-                  isError: false,
-                  resolvedPath: '/srv/repo/new.dart',
-                  created: true,
-                  createdContent: 'line1\nline2',
-                  originalFile: null,
-                  structuredPatch: [],
-                ),
-              );
-              k.push(
-                ItemCompleted(
-                  k.nextSeq,
-                  'i-wnew',
-                  item: const ToolCallItem(
-                    kind: ToolKind.mcp,
-                    tool: 'mcp__remote__Write',
-                    target: 'new.dart',
-                    input: {'file_path': 'new.dart', 'content': 'line1\nline2'},
-                    status: ToolStatus.succeeded,
-                  ),
-                ),
-              );
-
-              // 2. Write (overwrite with structuredPatch + originalFile).
-              hostCb.onCallStarted(
-                const RemoteMcpCallStart(
-                  callId: 'w-upd',
-                  toolName: 'Write',
-                  claudeToolName: 'Write',
-                  input: {'file_path': 'old.dart', 'content': 'after'},
-                ),
-              );
-              hostCb.onCallFinished(
-                const RemoteMcpCallResult(
-                  callId: 'w-upd',
-                  toolName: 'Write',
-                  claudeToolName: 'Write',
-                  input: {'file_path': 'old.dart', 'content': 'after'},
-                  content: [
-                    {'type': 'text', 'text': 'updated'},
-                  ],
-                  isError: false,
-                  resolvedPath: '/srv/repo/old.dart',
-                  created: false,
-                  originalFile: 'before',
-                  structuredPatch: [
-                    {
-                      'oldStart': 1,
-                      'oldLines': 1,
-                      'newStart': 1,
-                      'newLines': 1,
-                      'lines': ['-before', '+after'],
-                    },
-                  ],
-                ),
-              );
-              k.push(
-                ItemCompleted(
-                  k.nextSeq,
-                  'i-wupd',
-                  item: const ToolCallItem(
-                    kind: ToolKind.mcp,
-                    tool: 'mcp__remote__Write',
-                    target: 'old.dart',
-                    input: {'file_path': 'old.dart', 'content': 'after'},
-                    status: ToolStatus.succeeded,
-                  ),
-                ),
-              );
-
-              // 3. Concurrent Bash: plugin omits run_in_background, MCP sets run_in_background: false (stripped!).
-              k.push(
-                ItemUpserted(
-                  k.nextSeq,
-                  'i-bfg1',
-                  const ToolCallItem(
-                    kind: ToolKind.mcp,
-                    tool: 'mcp__remote__Bash',
-                    target: 'echo 1',
-                    input: {'command': 'echo 1'},
-                    status: ToolStatus.running,
-                  ),
-                ),
-              );
-              k.push(
-                ItemUpserted(
-                  k.nextSeq,
-                  'i-bfg2',
-                  const ToolCallItem(
-                    kind: ToolKind.mcp,
-                    tool: 'mcp__remote__Bash',
-                    target: 'echo 2',
-                    input: {'command': 'echo 2'},
-                    status: ToolStatus.running,
-                  ),
-                ),
-              );
-              hostCb.onCallStarted(
-                const RemoteMcpCallStart(
-                  callId: 'bfg-2',
-                  toolName: 'Bash',
-                  claudeToolName: 'Bash',
-                  input: {'command': 'echo 2', 'run_in_background': false},
-                ),
-              );
-              hostCb.onCallStarted(
-                const RemoteMcpCallStart(
-                  callId: 'bfg-1',
-                  toolName: 'Bash',
-                  claudeToolName: 'Bash',
-                  input: {'command': 'echo 1', 'run_in_background': false},
-                ),
-              );
-              hostCb.onCallFinished(
-                const RemoteMcpCallResult(
-                  callId: 'bfg-2',
-                  toolName: 'Bash',
-                  claudeToolName: 'Bash',
-                  input: {'command': 'echo 2'},
-                  content: [
-                    {'type': 'text', 'text': 'TWO'},
-                  ],
-                  isError: false,
-                  stdout: 'TWO',
-                  exitCode: 0,
-                ),
-              );
-              hostCb.onCallFinished(
-                const RemoteMcpCallResult(
-                  callId: 'bfg-1',
-                  toolName: 'Bash',
-                  claudeToolName: 'Bash',
-                  input: {'command': 'echo 1'},
-                  content: [
-                    {'type': 'text', 'text': 'ONE'},
-                  ],
-                  isError: false,
-                  stdout: 'ONE',
-                  exitCode: 0,
-                ),
-              );
-              k.push(
-                ItemCompleted(
-                  k.nextSeq,
-                  'i-bfg2',
-                  item: const ToolCallItem(
-                    kind: ToolKind.mcp,
-                    tool: 'mcp__remote__Bash',
-                    target: 'echo 2',
-                    input: {'command': 'echo 2'},
-                    status: ToolStatus.succeeded,
-                  ),
-                ),
-              );
-              k.push(
-                ItemCompleted(
-                  k.nextSeq,
-                  'i-bfg1',
-                  item: const ToolCallItem(
-                    kind: ToolKind.mcp,
-                    tool: 'mcp__remote__Bash',
-                    target: 'echo 1',
-                    input: {'command': 'echo 1'},
-                    status: ToolStatus.succeeded,
-                  ),
-                ),
-              );
-
-              // 4. Bash with run_in_background: true + taskId + outputFile.
-              hostCb.onCallStarted(
-                const RemoteMcpCallStart(
-                  callId: 'bbg-1',
-                  toolName: 'Bash',
-                  claudeToolName: 'Bash',
-                  input: {'command': 'npm run dev', 'run_in_background': true},
-                ),
-              );
-              hostCb.onCallFinished(
-                const RemoteMcpCallResult(
-                  callId: 'bbg-1',
-                  toolName: 'Bash',
-                  claudeToolName: 'Bash',
-                  input: {'command': 'npm run dev', 'run_in_background': true},
-                  content: [
-                    {
-                      'type': 'text',
-                      'text': 'Started task bg-1 (log: /tmp/bao-task-bg-1.log)',
-                    },
-                  ],
-                  isError: false,
-                  taskId: 'bg-1',
-                  outputFile: '/tmp/bao-task-bg-1.log',
-                ),
-              );
-              k.push(
-                ItemCompleted(
-                  k.nextSeq,
-                  'i-bbg',
-                  item: const ToolCallItem(
-                    kind: ToolKind.mcp,
-                    tool: 'mcp__remote__Bash',
-                    target: 'npm run dev',
-                    input: {'command': 'npm run dev', 'run_in_background': true},
-                    status: ToolStatus.succeeded,
-                  ),
-                ),
-              );
-
-              // 5. TaskStop using shell_id alias matches MCP task_id.
-              hostCb.onCallStarted(
-                const RemoteMcpCallStart(
-                  callId: 'ts-1',
-                  toolName: 'TaskStop',
-                  claudeToolName: 'TaskStop',
-                  input: {'task_id': 'bg-1'},
-                ),
-              );
-              hostCb.onCallFinished(
-                const RemoteMcpCallResult(
-                  callId: 'ts-1',
-                  toolName: 'TaskStop',
-                  claudeToolName: 'TaskStop',
-                  input: {'task_id': 'bg-1'},
-                  content: [
-                    {'type': 'text', 'text': 'Stopped task bg-1'},
-                  ],
-                  isError: false,
-                  output: 'Stopped task bg-1',
-                ),
-              );
-              k.push(
-                ItemCompleted(
-                  k.nextSeq,
-                  'i-ts',
-                  item: const ToolCallItem(
-                    kind: ToolKind.mcp,
-                    tool: 'mcp__remote__TaskStop',
-                    target: 'bg-1',
-                    input: {'shell_id': '  bg-1  ', 'task_id': ''},
-                    status: ToolStatus.succeeded,
-                  ),
-                ),
-              );
-
-              k.push(TurnEnded(k.nextSeq, turn.id));
-            },
-          ),
-        );
-        addTearDown(() async {
-          transport.close();
-          await transport.exited;
-        });
-
-        final emitted = <Map<String, Object?>>[];
-        final prompted = <String>[];
-        final sub = transport.messages.listen((m) {
-          emitted.add(m);
-          if (m['type'] == 'control_request') {
-            final req = (m['request']! as Map).cast<String, Object?>();
-            if (req['subtype'] == 'can_use_tool') {
-              prompted.add(req['tool_name']! as String);
-            }
-          }
-        });
-        addTearDown(sub.cancel);
-
-        final done = transport.messages.firstWhere(
-          (m) => m['type'] == 'result',
-        );
-        transport.write({
-          'type': 'user',
-          'uuid': 'u-5t',
-          'message': {'role': 'user', 'content': 'go'},
-        });
-        await done;
-
-        expect(prompted, ['mcp_remote_strReplace', 'mcp_remote_prod_delete']);
-        expect(
-          fake.answers.map((a) => a.$1),
-          unorderedEquals(['a-w', 'a-ts1', 'a-ts2', 'a-ts3', 'a-read']),
-        );
-
-        final translated = <KernelEvent>[];
-        var seq = 0;
-        final translator = ClaudeTranslator(
-          emit: translated.add,
-          nextSeq: () => ++seq,
-        )..turnId = 'turn-1';
-        for (final m in emitted) {
-          translator.translate(m);
-        }
-
-        // Write create + update produced CodeDiffItems & FileEdited with originals.
-        final diffs = translated
-            .whereType<ItemUpserted>()
-            .map((e) => e.item)
-            .whereType<CodeDiffItem>()
-            .toList();
-        expect(diffs.map((d) => d.fileName), ['new.dart', 'old.dart']);
-        expect(diffs[0].added, 2);
-        expect(diffs[0].removed, 0);
-        expect(diffs[1].added, 1);
-        expect(diffs[1].removed, 1);
-        final fileEdits = translated.whereType<FileEdited>().toList();
-        expect(fileEdits.map((e) => e.change.path), [
-          '/srv/repo/new.dart',
-          '/srv/repo/old.dart',
-        ]);
-        expect((fileEdits[0].original! as OriginalText).text, isNull);
-        expect((fileEdits[1].original! as OriginalText).text, 'before');
-
-        // Concurrent foreground Bash matched exact commands (not swapped by run_in_background: false).
-        final terms = translated
-            .whereType<ItemUpserted>()
-            .map((e) => e.item)
-            .whereType<TerminalItem>()
-            .where((t) => t.status == CommandStatus.succeeded)
-            .toList();
-        final byCmd = {for (final t in terms) t.command: t};
-        expect(byCmd['echo 1']?.output, 'ONE');
-        expect(byCmd['echo 2']?.output, 'TWO');
-        expect(byCmd['npm run dev']?.background, isTrue);
-        expect(
-          byCmd['npm run dev']?.output,
-          contains('/tmp/bao-task-bg-1.log'),
-        );
-
-        // Background Bash tool_use_result carries taskId/outputFile (not backgroundTaskId).
-        final bgResult = emitted
-            .where(
-              (m) =>
-                  m['type'] == 'user' &&
-                  m['tool_use_result'] is Map &&
-                  (m['tool_use_result']! as Map)['taskId'] == 'bg-1',
-            )
-            .single;
-        final bgStructured = (bgResult['tool_use_result']! as Map)
-            .cast<String, Object?>();
-        expect(bgStructured['outputFile'], '/tmp/bao-task-bg-1.log');
-        expect(bgStructured.containsKey('backgroundTaskId'), isFalse);
-
-        // TaskStop normalized shell_id -> task_id and rendered ToolCallItem (once, no duplicate).
-        final stopToolUses = [
-          for (final m in emitted)
-            if (m['type'] == 'assistant')
-              for (final b in (m['message']! as Map)['content']! as List)
-                if ((b as Map)['type'] == 'tool_use' && b['name'] == 'TaskStop')
-                  b,
-        ];
-        expect(stopToolUses, hasLength(1));
-        final stopItem = translated
-            .whereType<ItemUpserted>()
-            .map((e) => e.item)
-            .whereType<ToolCallItem>()
-            .singleWhere(
-              (t) => t.tool == 'TaskStop' && t.status == ToolStatus.succeeded,
             );
-        expect(stopItem.kind, ToolKind.command);
-        expect(stopItem.target, 'bg-1');
-        expect(stopItem.input, {'task_id': 'bg-1'});
-        expect(stopItem.output, 'Stopped task bg-1');
-      },
-    );
+            // Known single-underscore remote tool auto-approves.
+            k.push(
+              InteractionRequested(
+                k.nextSeq,
+                const ApprovalRequest(
+                  id: 'ok-1',
+                  title: 'Run bash',
+                  toolName: 'mcp_remote_bash',
+                ),
+              ),
+            );
+            // Double-underscore fallback (e.g. Codex elicitation) still auto-approves.
+            k.push(
+              InteractionRequested(
+                k.nextSeq,
+                const ApprovalRequest(
+                  id: 'ok-2',
+                  title: 'Elicit',
+                  toolName: 'mcp__remote__elicitation',
+                ),
+              ),
+            );
+            // PascalCase call_mcp_tool auto-approves.
+            k.push(
+              InteractionRequested(
+                k.nextSeq,
+                const ApprovalRequest(
+                  id: 'ok-3',
+                  title: 'Pascal',
+                  toolName: 'call_mcp_tool',
+                  preview: TextPreview(
+                    '{"ServerName":"remote","ToolName":"bash","Arguments":{"command":"id"}}',
+                  ),
+                ),
+              ),
+            );
+            // Non-string tool in call_mcp_tool does not throw.
+            k.push(
+              InteractionRequested(
+                k.nextSeq,
+                const ApprovalRequest(
+                  id: 'ok-4',
+                  title: 'Malformed',
+                  toolName: 'call_mcp_tool',
+                  preview: TextPreview('{"server":"remote","tool":123}'),
+                ),
+              ),
+            );
+            // PascalCase call_mcp_tool ToolCallItem normalizes cleanly.
+            k.push(
+              ItemCompleted(
+                k.nextSeq,
+                'pc-1',
+                item: const ToolCallItem(
+                  kind: ToolKind.mcp,
+                  tool: 'call_mcp_tool',
+                  target: 'id',
+                  input: {
+                    'ServerName': 'remote',
+                    'ToolName': 'bash',
+                    'Arguments': {'command': 'id'},
+                  },
+                  status: ToolStatus.succeeded,
+                  output: 'uid=1000',
+                ),
+              ),
+            );
+            k.push(TurnEnded(k.nextSeq, turn.id));
+          },
+        ),
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
 
-    test(
-      'ClaudeCodeKernel renders DiffPreview for askPermission(Write) and omits alwaysAllowLabel when alwaysAllow is false',
-      () async {
-        final temp = Directory.systemTemp.createTempSync('plg-prev-');
-        addTearDown(() => temp.deleteSync(recursive: true));
-        final previous = KernelPluginManager.current;
-        final manager = _FakePluginManager(installed: [_record('demo')]);
-        KernelPluginManager.current = manager;
-        addTearDown(() {
-          KernelPluginManager.current = previous;
-          manager.dispose();
-        });
-
-        late RemoteWorkspaceHostCallbacks hostCb;
-        late PluginClaudeTransport transport;
-        final kernel = ClaudeCodeKernel(
-          KernelRegistry.claudeCode,
-          const KernelContext(
-            cwd: 'ssh://devbox/srv/repo',
-            settings: {'model': '@plugin:demo/default', 'permission': 'default'},
-          ),
-          providers: ModelProviders.memory(),
-          start: (launch) async => transport = await PluginClaudeTransport.start(
-            launch.copyWith(cwd: temp.path),
-            pluginId: 'demo',
-            label: 'Demo',
-            store: SessionStore(sessionId: 's-prev', cwd: '/srv/repo'),
-            remoteWorkspace: RemoteWorkspaceConfig(
-              host: 'devbox',
-              remoteCwd: '/srv/repo',
-              attachMcp: (cb) {
-                hostCb = cb;
-                return (_) async => null;
-              },
-            ),
-            createKernel: (ctx) => _FakePluginKernel(ctx),
-          ),
-        );
-        addTearDown(() async {
-          kernel.dispose();
-          transport.close();
-          await transport.exited;
-        });
-
-        final requests = <ApprovalRequest>[];
-        final sub = kernel.events.listen((e) {
-          if (e case InteractionRequested(request: final ApprovalRequest r)) {
-            requests.add(r);
+      final prompted = <String>[];
+      final emitted = <Map<String, Object?>>[];
+      final sub = transport.messages.listen((m) {
+        emitted.add(m);
+        if (m['type'] == 'control_request') {
+          final req = (m['request']! as Map).cast<String, Object?>();
+          if (req['subtype'] == 'can_use_tool') {
+            prompted.add(req['tool_name']! as String);
           }
-        });
-        addTearDown(sub.cancel);
+        }
+      });
+      addTearDown(sub.cancel);
 
-        kernel.prepare();
-        await pumpEventQueue();
+      final done = transport.messages.firstWhere((m) => m['type'] == 'result');
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-sib',
+        'message': {'role': 'user', 'content': 'go'},
+      });
+      await done;
 
-        final writeFut = hostCb.askPermission('Write', {
-          'file_path': '/srv/repo/new.dart',
-          'content': 'a\nb',
-        });
-        await pumpEventQueue();
-        expect(requests, hasLength(1));
-        final writeReq = requests.single;
-        expect(writeReq.preview, isA<DiffPreview>());
-        final diffPrev = writeReq.preview! as DiffPreview;
-        expect(diffPrev.path, '/srv/repo/new.dart');
-        expect(diffPrev.lines.map((l) => (l.type, l.text)), [
-          (DiffLineType.added, 'a'),
-          (DiffLineType.added, 'b'),
-        ]);
-        expect(writeReq.alwaysAllowLabel, isNotNull);
-        kernel.answer(writeReq.id, const ApprovalAnswer(ApprovalDecision.allowOnce));
-        expect((await writeFut).allowed, isTrue);
+      expect(prompted, ['mcp_remote_prod_delete']);
+      expect(
+        fake.answers.map((a) => a.$1),
+        unorderedEquals(['ok-1', 'ok-2', 'ok-3', 'ok-4']),
+      );
+      final toolUses = [
+        for (final m in emitted)
+          if (m['type'] == 'assistant')
+            for (final b in (m['message']! as Map)['content']! as List)
+              if ((b as Map)['type'] == 'tool_use') b,
+      ];
+      expect(toolUses.single['name'], 'Bash');
+      expect((toolUses.single['input']! as Map)['command'], 'id');
+    });
 
-        final bashFut = hostCb.askPermission(
-          'Bash',
-          {'command': 'rm -rf /tmp/x'},
-          alwaysAllow: false,
-        );
-        await pumpEventQueue();
-        expect(requests, hasLength(2));
-        final bashReq = requests.last;
-        expect(bashReq.preview, isA<CommandPreview>());
-        expect((bashReq.preview! as CommandPreview).command, 'rm -rf /tmp/x');
-        expect(bashReq.alwaysAllowLabel, isNull);
-        kernel.answer(bashReq.id, const ApprovalAnswer(ApprovalDecision.deny, message: 'no'));
-        final bashDec = await bashFut;
-        expect(bashDec.allowed, isFalse);
-        expect(bashDec.message, 'no');
-      },
-    );
+    test('settles synthesized in-flight remote MCP call on interrupt and ignores late completion', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-synth-int-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      late RemoteWorkspaceHostCallbacks hostCb;
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: temp.path, pluginId: 'crush'),
+        pluginId: 'crush',
+        label: 'Crush',
+        store: SessionStore(sessionId: 's-synth-int', cwd: '/srv/repo'),
+        remoteWorkspace: RemoteWorkspaceConfig(
+          host: 'devbox',
+          remoteCwd: '/srv/repo',
+          attachMcp: (cb) {
+            hostCb = cb;
+            return (_) async => null;
+          },
+        ),
+        createKernel: (ctx) => _FakePluginKernel(
+          ctx,
+          onSend: (k, turn) async {
+            hostCb.onCallStarted(
+              const RemoteMcpCallStart(
+                callId: 'slow-1',
+                toolName: 'bash',
+                claudeToolName: 'Bash',
+                input: {'command': 'sleep 60'},
+              ),
+            );
+            // Wait past the 250ms start synthesis timer so tool_use is emitted.
+            await Future<void>.delayed(const Duration(milliseconds: 300));
+            k.push(TurnEnded(k.nextSeq, turn.id, interrupted: true));
+          },
+        ),
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
 
-    test(
-      'Bash _structuredForRemote falls back to output/content when stdout/stderr are empty for background tasks and errors, keeping quiet exit-0 blank',
-      () async {
-        final temp = Directory.systemTemp.createTempSync('plg-bash-empty-');
-        addTearDown(() => temp.deleteSync(recursive: true));
-        late RemoteWorkspaceHostCallbacks hostCb;
-        final transport = await PluginClaudeTransport.start(
-          ClaudeLaunch(cwd: temp.path, pluginId: 'demo'),
+      final emitted = <Map<String, Object?>>[];
+      final sub = transport.messages.listen(emitted.add);
+      addTearDown(sub.cancel);
+      final done = transport.messages.firstWhere((m) => m['type'] == 'result');
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-si',
+        'message': {'role': 'user', 'content': 'go'},
+      });
+      await done;
+
+      final resultIndex = emitted.indexWhere((m) => m['type'] == 'result');
+      final toolUse = emitted
+          .where((m) => m['type'] == 'assistant')
+          .expand((m) => (m['message']! as Map)['content']! as List)
+          .cast<Map>()
+          .singleWhere((b) => b['type'] == 'tool_use');
+      final toolResultIdx = emitted.indexWhere(
+        (m) =>
+            m['type'] == 'user' &&
+            m['isReplay'] != true &&
+            ((m['message']! as Map)['content']! as List).any(
+              (b) => (b as Map)['type'] == 'tool_result',
+            ),
+      );
+      expect(toolResultIdx, greaterThanOrEqualTo(0));
+      expect(toolResultIdx, lessThan(resultIndex));
+      final toolResultBlock =
+          ((emitted[toolResultIdx]['message']! as Map)['content']! as List)
+                  .single
+              as Map;
+      expect(toolResultBlock['tool_use_id'], toolUse['id']);
+      expect(toolResultBlock['is_error'], isTrue);
+      expect(toolResultBlock['content'], contains('interrupted'));
+
+      // Wait for the trailing session_state_changed: idle, then fire a late
+      // onCallFinished — it must be ignored (no stray tool_use/tool_result).
+      await pumpEventQueue();
+      final countBefore = emitted.length;
+      hostCb.onCallFinished(
+        const RemoteMcpCallResult(
+          callId: 'slow-1',
+          toolName: 'bash',
+          claudeToolName: 'Bash',
+          input: {'command': 'sleep 60'},
+          content: [
+            {'type': 'text', 'text': 'late'},
+          ],
+          isError: false,
+          stdout: 'late',
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      expect(emitted.sublist(countBefore), isEmpty);
+    });
+
+    test('matches concurrent out-of-order Edit calls when replace_all: false is present on MCP side only', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-conc-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      late RemoteWorkspaceHostCallbacks hostCb;
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: temp.path, pluginId: 'demo'),
+        pluginId: 'demo',
+        label: 'Demo',
+        store: SessionStore(sessionId: 's-conc', cwd: '/srv/repo'),
+        remoteWorkspace: RemoteWorkspaceConfig(
+          host: 'devbox',
+          remoteCwd: '/srv/repo',
+          attachMcp: (cb) {
+            hostCb = cb;
+            return (_) async => null;
+          },
+        ),
+        createKernel: (ctx) => _FakePluginKernel(
+          ctx,
+          onSend: (k, turn) {
+            // Plugin omits replace_all, starts a then b.
+            k.push(
+              ItemUpserted(
+                k.nextSeq,
+                'edit-a',
+                const ToolCallItem(
+                  kind: ToolKind.mcp,
+                  tool: 'mcp__remote__Edit',
+                  target: 'a.dart',
+                  input: {
+                    'file_path': 'a.dart',
+                    'old_string': 'a',
+                    'new_string': 'A',
+                  },
+                  status: ToolStatus.running,
+                ),
+              ),
+            );
+            k.push(
+              ItemUpserted(
+                k.nextSeq,
+                'edit-b',
+                const ToolCallItem(
+                  kind: ToolKind.mcp,
+                  tool: 'mcp__remote__Edit',
+                  target: 'b.dart',
+                  input: {
+                    'file_path': 'b.dart',
+                    'old_string': 'b',
+                    'new_string': 'B',
+                  },
+                  status: ToolStatus.running,
+                ),
+              ),
+            );
+            // MCP receives & finishes b BEFORE a, including default replace_all: false.
+            hostCb.onCallStarted(
+              const RemoteMcpCallStart(
+                callId: 'mc-b',
+                toolName: 'Edit',
+                claudeToolName: 'Edit',
+                input: {
+                  'file_path': 'b.dart',
+                  'old_string': 'b',
+                  'new_string': 'B',
+                  'replace_all': false,
+                },
+              ),
+            );
+            hostCb.onCallStarted(
+              const RemoteMcpCallStart(
+                callId: 'mc-a',
+                toolName: 'Edit',
+                claudeToolName: 'Edit',
+                input: {
+                  'file_path': 'a.dart',
+                  'old_string': 'a',
+                  'new_string': 'A',
+                  'replace_all': false,
+                },
+              ),
+            );
+            hostCb.onCallFinished(
+              const RemoteMcpCallResult(
+                callId: 'mc-b',
+                toolName: 'Edit',
+                claudeToolName: 'Edit',
+                input: {
+                  'file_path': 'b.dart',
+                  'old_string': 'b',
+                  'new_string': 'B',
+                },
+                content: [
+                  {'type': 'text', 'text': 'ok b'},
+                ],
+                isError: false,
+                resolvedPath: '/srv/repo/b.dart',
+                originalFile: 'b\n',
+                structuredPatch: [
+                  {
+                    'oldStart': 1,
+                    'newStart': 1,
+                    'lines': ['-b', '+B'],
+                  },
+                ],
+              ),
+            );
+            hostCb.onCallFinished(
+              const RemoteMcpCallResult(
+                callId: 'mc-a',
+                toolName: 'Edit',
+                claudeToolName: 'Edit',
+                input: {
+                  'file_path': 'a.dart',
+                  'old_string': 'a',
+                  'new_string': 'A',
+                },
+                content: [
+                  {'type': 'text', 'text': 'ok a'},
+                ],
+                isError: false,
+                resolvedPath: '/srv/repo/a.dart',
+                originalFile: 'a\n',
+                structuredPatch: [
+                  {
+                    'oldStart': 1,
+                    'newStart': 1,
+                    'lines': ['-a', '+A'],
+                  },
+                ],
+              ),
+            );
+            k.push(
+              ItemCompleted(
+                k.nextSeq,
+                'edit-b',
+                item: const ToolCallItem(
+                  kind: ToolKind.mcp,
+                  tool: 'mcp__remote__Edit',
+                  target: 'b.dart',
+                  input: {
+                    'file_path': 'b.dart',
+                    'old_string': 'b',
+                    'new_string': 'B',
+                  },
+                  status: ToolStatus.succeeded,
+                ),
+              ),
+            );
+            k.push(
+              ItemCompleted(
+                k.nextSeq,
+                'edit-a',
+                item: const ToolCallItem(
+                  kind: ToolKind.mcp,
+                  tool: 'mcp__remote__Edit',
+                  target: 'a.dart',
+                  input: {
+                    'file_path': 'a.dart',
+                    'old_string': 'a',
+                    'new_string': 'A',
+                  },
+                  status: ToolStatus.succeeded,
+                ),
+              ),
+            );
+            k.push(TurnEnded(k.nextSeq, turn.id));
+          },
+        ),
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
+
+      final emitted = <Map<String, Object?>>[];
+      final sub = transport.messages.listen(emitted.add);
+      addTearDown(sub.cancel);
+      final done = transport.messages.firstWhere((m) => m['type'] == 'result');
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-conc',
+        'message': {'role': 'user', 'content': 'go'},
+      });
+      await done;
+
+      final idToFile = <String, String>{};
+      final idToResolved = <String, String>{};
+      for (final m in emitted) {
+        if (m['type'] == 'assistant') {
+          for (final b in (m['message']! as Map)['content']! as List) {
+            if ((b as Map)['type'] == 'tool_use') {
+              idToFile[b['id']! as String] =
+                  (b['input']! as Map)['file_path']! as String;
+            }
+          }
+        } else if (m['type'] == 'user' && m['tool_use_result'] is Map) {
+          final tr = ((m['message']! as Map)['content']! as List).single as Map;
+          idToResolved[tr['tool_use_id']! as String] =
+              (m['tool_use_result']! as Map)['filePath']! as String;
+        }
+      }
+      expect(idToFile, hasLength(2));
+      for (final entry in idToFile.entries) {
+        expect(idToResolved[entry.key], '/srv/repo/${entry.value}');
+      }
+    });
+
+    test('TerminalItem claims matching remote bash call by exact command without duplicating', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-term-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      late RemoteWorkspaceHostCallbacks hostCb;
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: temp.path, pluginId: 'demo'),
+        pluginId: 'demo',
+        label: 'Demo',
+        store: SessionStore(sessionId: 's-term', cwd: '/srv/repo'),
+        remoteWorkspace: RemoteWorkspaceConfig(
+          host: 'devbox',
+          remoteCwd: '/srv/repo',
+          attachMcp: (cb) {
+            hostCb = cb;
+            return (_) async => null;
+          },
+        ),
+        createKernel: (ctx) => _FakePluginKernel(
+          ctx,
+          onSend: (k, turn) {
+            k.push(
+              ItemUpserted(
+                k.nextSeq,
+                't-1',
+                const TerminalItem(
+                  command: 'echo hi',
+                  output: '',
+                  status: CommandStatus.running,
+                ),
+              ),
+            );
+            hostCb.onCallStarted(
+              const RemoteMcpCallStart(
+                callId: 'rb-1',
+                toolName: 'bash',
+                claudeToolName: 'Bash',
+                input: {'command': 'echo hi'},
+              ),
+            );
+            hostCb.onCallFinished(
+              const RemoteMcpCallResult(
+                callId: 'rb-1',
+                toolName: 'bash',
+                claudeToolName: 'Bash',
+                input: {'command': 'echo hi'},
+                content: [
+                  {'type': 'text', 'text': 'hi'},
+                ],
+                isError: false,
+                stdout: 'hi',
+                stderr: '',
+                exitCode: 0,
+              ),
+            );
+            k.push(
+              ItemCompleted(
+                k.nextSeq,
+                't-1',
+                item: const TerminalItem(
+                  command: 'echo hi',
+                  output: 'hi',
+                  status: CommandStatus.succeeded,
+                ),
+              ),
+            );
+            // Unrelated TerminalItem must NOT claim a different remote command.
+            k.push(
+              ItemUpserted(
+                k.nextSeq,
+                't-2',
+                const TerminalItem(
+                  command: 'echo local',
+                  output: '',
+                  status: CommandStatus.running,
+                ),
+              ),
+            );
+            hostCb.onCallStarted(
+              const RemoteMcpCallStart(
+                callId: 'rb-2',
+                toolName: 'bash',
+                claudeToolName: 'Bash',
+                input: {'command': 'echo remote'},
+              ),
+            );
+            hostCb.onCallFinished(
+              const RemoteMcpCallResult(
+                callId: 'rb-2',
+                toolName: 'bash',
+                claudeToolName: 'Bash',
+                input: {'command': 'echo remote'},
+                content: [
+                  {'type': 'text', 'text': 'remote'},
+                ],
+                isError: false,
+                stdout: 'remote',
+                stderr: '',
+                exitCode: 0,
+              ),
+            );
+            k.push(
+              ItemCompleted(
+                k.nextSeq,
+                't-2',
+                item: const TerminalItem(
+                  command: 'echo local',
+                  output: 'local',
+                  status: CommandStatus.succeeded,
+                ),
+              ),
+            );
+            k.push(TurnEnded(k.nextSeq, turn.id));
+          },
+        ),
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
+
+      final emitted = <Map<String, Object?>>[];
+      final sub = transport.messages.listen(emitted.add);
+      addTearDown(sub.cancel);
+      final done = transport.messages.firstWhere((m) => m['type'] == 'result');
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-term',
+        'message': {'role': 'user', 'content': 'go'},
+      });
+      await done;
+
+      final cmds = [
+        for (final m in emitted)
+          if (m['type'] == 'assistant')
+            for (final b in (m['message']! as Map)['content']! as List)
+              if ((b as Map)['type'] == 'tool_use' && b['name'] == 'Bash')
+                (b['input']! as Map)['command'],
+      ];
+      expect(cmds, ['echo hi', 'echo local', 'echo remote']);
+    });
+
+    test('aligns Read/Edit/Write/Bash/TaskStop normalization, Write diffs, Bash run_in_background, TaskStop shell_id, and blocks removed mcp_remote_strReplace', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-5tools-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      late RemoteWorkspaceHostCallbacks hostCb;
+      late _FakePluginKernel fake;
+      final store = SessionStore(sessionId: 's-5tools', cwd: '/srv/repo');
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: temp.path, pluginId: 'demo'),
+        pluginId: 'demo',
+        label: 'Demo',
+        store: store,
+        remoteWorkspace: RemoteWorkspaceConfig(
+          host: 'devbox',
+          remoteCwd: '/srv/repo',
+          attachMcp: (cb) {
+            hostCb = cb;
+            return (_) async => null;
+          },
+        ),
+        createKernel: (ctx) => fake = _FakePluginKernel(
+          ctx,
+          onSend: (k, turn) {
+            // Single-underscore aliases for Write, TaskStop, task_stop, task-stop auto-approve.
+            for (final (id, tool) in const [
+              ('a-w', 'mcp_remote_Write'),
+              ('a-ts1', 'mcp_remote_TaskStop'),
+              ('a-ts2', 'mcp_remote_task_stop'),
+              ('a-ts3', 'mcp_remote_task-stop'),
+              ('a-read', 'mcp_remote_read'),
+            ]) {
+              k.push(
+                InteractionRequested(
+                  k.nextSeq,
+                  ApprovalRequest(id: id, title: tool, toolName: tool),
+                ),
+              );
+            }
+            // Removed single-underscore strReplace and sibling remote_prod MUST prompt.
+            for (final (id, tool) in const [
+              ('b-old', 'mcp_remote_strReplace'),
+              ('b-sib', 'mcp_remote_prod_delete'),
+            ]) {
+              k.push(
+                InteractionRequested(
+                  k.nextSeq,
+                  ApprovalRequest(id: id, title: tool, toolName: tool),
+                ),
+              );
+            }
+
+            // 1. Write (create, empty structuredPatch -> uses content/createdContent).
+            hostCb.onCallStarted(
+              const RemoteMcpCallStart(
+                callId: 'w-new',
+                toolName: 'Write',
+                claudeToolName: 'Write',
+                input: {'file_path': 'new.dart', 'content': 'line1\nline2'},
+              ),
+            );
+            hostCb.onCallFinished(
+              const RemoteMcpCallResult(
+                callId: 'w-new',
+                toolName: 'Write',
+                claudeToolName: 'Write',
+                input: {'file_path': 'new.dart', 'content': 'line1\nline2'},
+                content: [
+                  {'type': 'text', 'text': 'created'},
+                ],
+                isError: false,
+                resolvedPath: '/srv/repo/new.dart',
+                created: true,
+                createdContent: 'line1\nline2',
+                originalFile: null,
+                structuredPatch: [],
+              ),
+            );
+            k.push(
+              ItemCompleted(
+                k.nextSeq,
+                'i-wnew',
+                item: const ToolCallItem(
+                  kind: ToolKind.mcp,
+                  tool: 'mcp__remote__Write',
+                  target: 'new.dart',
+                  input: {'file_path': 'new.dart', 'content': 'line1\nline2'},
+                  status: ToolStatus.succeeded,
+                ),
+              ),
+            );
+
+            // 2. Write (overwrite with structuredPatch + originalFile).
+            hostCb.onCallStarted(
+              const RemoteMcpCallStart(
+                callId: 'w-upd',
+                toolName: 'Write',
+                claudeToolName: 'Write',
+                input: {'file_path': 'old.dart', 'content': 'after'},
+              ),
+            );
+            hostCb.onCallFinished(
+              const RemoteMcpCallResult(
+                callId: 'w-upd',
+                toolName: 'Write',
+                claudeToolName: 'Write',
+                input: {'file_path': 'old.dart', 'content': 'after'},
+                content: [
+                  {'type': 'text', 'text': 'updated'},
+                ],
+                isError: false,
+                resolvedPath: '/srv/repo/old.dart',
+                created: false,
+                originalFile: 'before',
+                structuredPatch: [
+                  {
+                    'oldStart': 1,
+                    'oldLines': 1,
+                    'newStart': 1,
+                    'newLines': 1,
+                    'lines': ['-before', '+after'],
+                  },
+                ],
+              ),
+            );
+            k.push(
+              ItemCompleted(
+                k.nextSeq,
+                'i-wupd',
+                item: const ToolCallItem(
+                  kind: ToolKind.mcp,
+                  tool: 'mcp__remote__Write',
+                  target: 'old.dart',
+                  input: {'file_path': 'old.dart', 'content': 'after'},
+                  status: ToolStatus.succeeded,
+                ),
+              ),
+            );
+
+            // 3. Concurrent Bash: plugin omits run_in_background, MCP sets run_in_background: false (stripped!).
+            k.push(
+              ItemUpserted(
+                k.nextSeq,
+                'i-bfg1',
+                const ToolCallItem(
+                  kind: ToolKind.mcp,
+                  tool: 'mcp__remote__Bash',
+                  target: 'echo 1',
+                  input: {'command': 'echo 1'},
+                  status: ToolStatus.running,
+                ),
+              ),
+            );
+            k.push(
+              ItemUpserted(
+                k.nextSeq,
+                'i-bfg2',
+                const ToolCallItem(
+                  kind: ToolKind.mcp,
+                  tool: 'mcp__remote__Bash',
+                  target: 'echo 2',
+                  input: {'command': 'echo 2'},
+                  status: ToolStatus.running,
+                ),
+              ),
+            );
+            hostCb.onCallStarted(
+              const RemoteMcpCallStart(
+                callId: 'bfg-2',
+                toolName: 'Bash',
+                claudeToolName: 'Bash',
+                input: {'command': 'echo 2', 'run_in_background': false},
+              ),
+            );
+            hostCb.onCallStarted(
+              const RemoteMcpCallStart(
+                callId: 'bfg-1',
+                toolName: 'Bash',
+                claudeToolName: 'Bash',
+                input: {'command': 'echo 1', 'run_in_background': false},
+              ),
+            );
+            hostCb.onCallFinished(
+              const RemoteMcpCallResult(
+                callId: 'bfg-2',
+                toolName: 'Bash',
+                claudeToolName: 'Bash',
+                input: {'command': 'echo 2'},
+                content: [
+                  {'type': 'text', 'text': 'TWO'},
+                ],
+                isError: false,
+                stdout: 'TWO',
+                exitCode: 0,
+              ),
+            );
+            hostCb.onCallFinished(
+              const RemoteMcpCallResult(
+                callId: 'bfg-1',
+                toolName: 'Bash',
+                claudeToolName: 'Bash',
+                input: {'command': 'echo 1'},
+                content: [
+                  {'type': 'text', 'text': 'ONE'},
+                ],
+                isError: false,
+                stdout: 'ONE',
+                exitCode: 0,
+              ),
+            );
+            k.push(
+              ItemCompleted(
+                k.nextSeq,
+                'i-bfg2',
+                item: const ToolCallItem(
+                  kind: ToolKind.mcp,
+                  tool: 'mcp__remote__Bash',
+                  target: 'echo 2',
+                  input: {'command': 'echo 2'},
+                  status: ToolStatus.succeeded,
+                ),
+              ),
+            );
+            k.push(
+              ItemCompleted(
+                k.nextSeq,
+                'i-bfg1',
+                item: const ToolCallItem(
+                  kind: ToolKind.mcp,
+                  tool: 'mcp__remote__Bash',
+                  target: 'echo 1',
+                  input: {'command': 'echo 1'},
+                  status: ToolStatus.succeeded,
+                ),
+              ),
+            );
+
+            // 4. Bash with run_in_background: true + taskId + outputFile.
+            hostCb.onCallStarted(
+              const RemoteMcpCallStart(
+                callId: 'bbg-1',
+                toolName: 'Bash',
+                claudeToolName: 'Bash',
+                input: {'command': 'npm run dev', 'run_in_background': true},
+              ),
+            );
+            hostCb.onCallFinished(
+              const RemoteMcpCallResult(
+                callId: 'bbg-1',
+                toolName: 'Bash',
+                claudeToolName: 'Bash',
+                input: {'command': 'npm run dev', 'run_in_background': true},
+                content: [
+                  {
+                    'type': 'text',
+                    'text': 'Started task bg-1 (log: /tmp/bao-task-bg-1.log)',
+                  },
+                ],
+                isError: false,
+                taskId: 'bg-1',
+                outputFile: '/tmp/bao-task-bg-1.log',
+              ),
+            );
+            k.push(
+              ItemCompleted(
+                k.nextSeq,
+                'i-bbg',
+                item: const ToolCallItem(
+                  kind: ToolKind.mcp,
+                  tool: 'mcp__remote__Bash',
+                  target: 'npm run dev',
+                  input: {'command': 'npm run dev', 'run_in_background': true},
+                  status: ToolStatus.succeeded,
+                ),
+              ),
+            );
+
+            // 5. TaskStop using shell_id alias matches MCP task_id.
+            hostCb.onCallStarted(
+              const RemoteMcpCallStart(
+                callId: 'ts-1',
+                toolName: 'TaskStop',
+                claudeToolName: 'TaskStop',
+                input: {'task_id': 'bg-1'},
+              ),
+            );
+            hostCb.onCallFinished(
+              const RemoteMcpCallResult(
+                callId: 'ts-1',
+                toolName: 'TaskStop',
+                claudeToolName: 'TaskStop',
+                input: {'task_id': 'bg-1'},
+                content: [
+                  {'type': 'text', 'text': 'Stopped task bg-1'},
+                ],
+                isError: false,
+                output: 'Stopped task bg-1',
+              ),
+            );
+            k.push(
+              ItemCompleted(
+                k.nextSeq,
+                'i-ts',
+                item: const ToolCallItem(
+                  kind: ToolKind.mcp,
+                  tool: 'mcp__remote__TaskStop',
+                  target: 'bg-1',
+                  input: {'shell_id': '  bg-1  ', 'task_id': ''},
+                  status: ToolStatus.succeeded,
+                ),
+              ),
+            );
+
+            k.push(TurnEnded(k.nextSeq, turn.id));
+          },
+        ),
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
+
+      final emitted = <Map<String, Object?>>[];
+      final prompted = <String>[];
+      final sub = transport.messages.listen((m) {
+        emitted.add(m);
+        if (m['type'] == 'control_request') {
+          final req = (m['request']! as Map).cast<String, Object?>();
+          if (req['subtype'] == 'can_use_tool') {
+            prompted.add(req['tool_name']! as String);
+          }
+        }
+      });
+      addTearDown(sub.cancel);
+
+      final done = transport.messages.firstWhere((m) => m['type'] == 'result');
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-5t',
+        'message': {'role': 'user', 'content': 'go'},
+      });
+      await done;
+
+      expect(prompted, ['mcp_remote_strReplace', 'mcp_remote_prod_delete']);
+      expect(
+        fake.answers.map((a) => a.$1),
+        unorderedEquals(['a-w', 'a-ts1', 'a-ts2', 'a-ts3', 'a-read']),
+      );
+
+      final translated = <KernelEvent>[];
+      var seq = 0;
+      final translator = ClaudeTranslator(
+        emit: translated.add,
+        nextSeq: () => ++seq,
+      )..turnId = 'turn-1';
+      for (final m in emitted) {
+        translator.translate(m);
+      }
+
+      // Write create + update produced CodeDiffItems & FileEdited with originals.
+      final diffs = translated
+          .whereType<ItemUpserted>()
+          .map((e) => e.item)
+          .whereType<CodeDiffItem>()
+          .toList();
+      expect(diffs.map((d) => d.fileName), ['new.dart', 'old.dart']);
+      expect(diffs[0].added, 2);
+      expect(diffs[0].removed, 0);
+      expect(diffs[1].added, 1);
+      expect(diffs[1].removed, 1);
+      final fileEdits = translated.whereType<FileEdited>().toList();
+      expect(fileEdits.map((e) => e.change.path), [
+        '/srv/repo/new.dart',
+        '/srv/repo/old.dart',
+      ]);
+      expect((fileEdits[0].original! as OriginalText).text, isNull);
+      expect((fileEdits[1].original! as OriginalText).text, 'before');
+
+      // Concurrent foreground Bash matched exact commands (not swapped by run_in_background: false).
+      final terms = translated
+          .whereType<ItemUpserted>()
+          .map((e) => e.item)
+          .whereType<TerminalItem>()
+          .where((t) => t.status == CommandStatus.succeeded)
+          .toList();
+      final byCmd = {for (final t in terms) t.command: t};
+      expect(byCmd['echo 1']?.output, 'ONE');
+      expect(byCmd['echo 2']?.output, 'TWO');
+      expect(byCmd['npm run dev']?.background, isTrue);
+      expect(byCmd['npm run dev']?.output, contains('/tmp/bao-task-bg-1.log'));
+
+      // Background Bash tool_use_result carries taskId/outputFile (not backgroundTaskId).
+      final bgResult = emitted
+          .where(
+            (m) =>
+                m['type'] == 'user' &&
+                m['tool_use_result'] is Map &&
+                (m['tool_use_result']! as Map)['taskId'] == 'bg-1',
+          )
+          .single;
+      final bgStructured = (bgResult['tool_use_result']! as Map)
+          .cast<String, Object?>();
+      expect(bgStructured['outputFile'], '/tmp/bao-task-bg-1.log');
+      expect(bgStructured.containsKey('backgroundTaskId'), isFalse);
+
+      // TaskStop normalized shell_id -> task_id and rendered ToolCallItem (once, no duplicate).
+      final stopToolUses = [
+        for (final m in emitted)
+          if (m['type'] == 'assistant')
+            for (final b in (m['message']! as Map)['content']! as List)
+              if ((b as Map)['type'] == 'tool_use' && b['name'] == 'TaskStop')
+                b,
+      ];
+      expect(stopToolUses, hasLength(1));
+      final stopItem = translated
+          .whereType<ItemUpserted>()
+          .map((e) => e.item)
+          .whereType<ToolCallItem>()
+          .singleWhere(
+            (t) => t.tool == 'TaskStop' && t.status == ToolStatus.succeeded,
+          );
+      expect(stopItem.kind, ToolKind.command);
+      expect(stopItem.target, 'bg-1');
+      expect(stopItem.input, {'task_id': 'bg-1'});
+      expect(stopItem.output, 'Stopped task bg-1');
+    });
+
+    test('ClaudeCodeKernel renders DiffPreview for askPermission(Write) and omits alwaysAllowLabel when alwaysAllow is false', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-prev-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final previous = KernelPluginManager.current;
+      final manager = _FakePluginManager(installed: [_record('demo')]);
+      KernelPluginManager.current = manager;
+      addTearDown(() {
+        KernelPluginManager.current = previous;
+        manager.dispose();
+      });
+
+      late RemoteWorkspaceHostCallbacks hostCb;
+      late PluginClaudeTransport transport;
+      final kernel = ClaudeCodeKernel(
+        KernelRegistry.claudeCode,
+        const KernelContext(
+          cwd: 'ssh://devbox/srv/repo',
+          settings: {'model': '@plugin:demo/default', 'permission': 'default'},
+        ),
+        providers: ModelProviders.memory(),
+        start: (launch) async => transport = await PluginClaudeTransport.start(
+          launch.copyWith(cwd: temp.path),
           pluginId: 'demo',
           label: 'Demo',
-          store: SessionStore(sessionId: 's-bempty', cwd: '/srv/repo'),
+          store: SessionStore(sessionId: 's-prev', cwd: '/srv/repo'),
           remoteWorkspace: RemoteWorkspaceConfig(
             host: 'devbox',
             remoteCwd: '/srv/repo',
@@ -3458,169 +3338,348 @@ void main() {
               return (_) async => null;
             },
           ),
-          createKernel: (ctx) => _FakePluginKernel(
-            ctx,
-            onSend: (k, turn) {
-              void run(
-                String id,
-                Map<String, Object?> input,
-                RemoteMcpCallResult result,
-              ) {
-                hostCb.onCallStarted(
-                  RemoteMcpCallStart(
-                    callId: id,
-                    toolName: 'Bash',
-                    claudeToolName: 'Bash',
+          createKernel: (ctx) => _FakePluginKernel(ctx),
+        ),
+      );
+      addTearDown(() async {
+        kernel.dispose();
+        transport.close();
+        await transport.exited;
+      });
+
+      final requests = <ApprovalRequest>[];
+      final sub = kernel.events.listen((e) {
+        if (e case InteractionRequested(request: final ApprovalRequest r)) {
+          requests.add(r);
+        }
+      });
+      addTearDown(sub.cancel);
+
+      kernel.prepare();
+      await pumpEventQueue();
+
+      final writeFut = hostCb.askPermission('Write', {
+        'file_path': '/srv/repo/new.dart',
+        'content': 'a\nb',
+      });
+      await pumpEventQueue();
+      expect(requests, hasLength(1));
+      final writeReq = requests.single;
+      expect(writeReq.preview, isA<DiffPreview>());
+      final diffPrev = writeReq.preview! as DiffPreview;
+      expect(diffPrev.path, '/srv/repo/new.dart');
+      expect(diffPrev.lines.map((l) => (l.type, l.text)), [
+        (DiffLineType.added, 'a'),
+        (DiffLineType.added, 'b'),
+      ]);
+      expect(writeReq.alwaysAllowLabel, isNotNull);
+      kernel.answer(
+        writeReq.id,
+        const ApprovalAnswer(ApprovalDecision.allowOnce),
+      );
+      expect((await writeFut).allowed, isTrue);
+
+      final bashFut = hostCb.askPermission('Bash', {
+        'command': 'rm -rf /tmp/x',
+      }, alwaysAllow: false);
+      await pumpEventQueue();
+      expect(requests, hasLength(2));
+      final bashReq = requests.last;
+      expect(bashReq.preview, isA<CommandPreview>());
+      expect((bashReq.preview! as CommandPreview).command, 'rm -rf /tmp/x');
+      expect(bashReq.alwaysAllowLabel, isNull);
+      kernel.answer(
+        bashReq.id,
+        const ApprovalAnswer(ApprovalDecision.deny, message: 'no'),
+      );
+      final bashDec = await bashFut;
+      expect(bashDec.allowed, isFalse);
+      expect(bashDec.message, 'no');
+    });
+
+    test('Bash _structuredForRemote falls back to output/content when stdout/stderr are empty for background tasks and errors, keeping quiet exit-0 blank', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-bash-empty-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      late RemoteWorkspaceHostCallbacks hostCb;
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: temp.path, pluginId: 'demo'),
+        pluginId: 'demo',
+        label: 'Demo',
+        store: SessionStore(sessionId: 's-bempty', cwd: '/srv/repo'),
+        remoteWorkspace: RemoteWorkspaceConfig(
+          host: 'devbox',
+          remoteCwd: '/srv/repo',
+          attachMcp: (cb) {
+            hostCb = cb;
+            return (_) async => null;
+          },
+        ),
+        createKernel: (ctx) => _FakePluginKernel(
+          ctx,
+          onSend: (k, turn) {
+            void run(
+              String id,
+              Map<String, Object?> input,
+              RemoteMcpCallResult result,
+            ) {
+              hostCb.onCallStarted(
+                RemoteMcpCallStart(
+                  callId: id,
+                  toolName: 'Bash',
+                  claudeToolName: 'Bash',
+                  input: input,
+                ),
+              );
+              hostCb.onCallFinished(result);
+              k.push(
+                ItemCompleted(
+                  k.nextSeq,
+                  'item-$id',
+                  item: ToolCallItem(
+                    kind: ToolKind.mcp,
+                    tool: 'mcp__remote__Bash',
+                    target: input['command']! as String,
                     input: input,
+                    status: result.isError
+                        ? ToolStatus.failed
+                        : ToolStatus.succeeded,
                   ),
-                );
-                hostCb.onCallFinished(result);
-                k.push(
-                  ItemCompleted(
-                    k.nextSeq,
-                    'item-$id',
-                    item: ToolCallItem(
-                      kind: ToolKind.mcp,
-                      tool: 'mcp__remote__Bash',
-                      target: input['command']! as String,
-                      input: input,
-                      status: result.isError
-                          ? ToolStatus.failed
-                          : ToolStatus.succeeded,
-                    ),
-                  ),
-                );
-              }
+                ),
+              );
+            }
 
-              // 1. Background task with stdout/stderr '' and output text in `output`.
-              run(
-                'bg-out',
-                const {'command': 'serve-a', 'run_in_background': true},
-                const RemoteMcpCallResult(
-                  callId: 'bg-out',
-                  toolName: 'Bash',
-                  claudeToolName: 'Bash',
-                  input: {'command': 'serve-a', 'run_in_background': true},
-                  content: [
-                    {'type': 'text', 'text': 'fallback content'},
-                  ],
-                  isError: false,
-                  stdout: '',
-                  stderr: '',
-                  output: 'Command running in background (task_id: t1, output_file: /tmp/t1.log)',
-                  taskId: 't1',
-                  outputFile: '/tmp/t1.log',
-                ),
-              );
-              // 2. Background task with stdout/stderr/output all '' -> falls back to `content`.
-              run(
-                'bg-content',
-                const {'command': 'serve-b', 'run_in_background': true},
-                const RemoteMcpCallResult(
-                  callId: 'bg-content',
-                  toolName: 'Bash',
-                  claudeToolName: 'Bash',
-                  input: {'command': 'serve-b', 'run_in_background': true},
-                  content: [
-                    {
-                      'type': 'text',
-                      'text': 'Running (task_id: t2, output_file: /tmp/t2.log)',
-                    },
-                  ],
-                  isError: false,
-                  stdout: '',
-                  stderr: '',
-                  output: '',
-                  taskId: 't2',
-                  outputFile: '/tmp/t2.log',
-                ),
-              );
-              // 3. Foreground error with empty stdout/stderr -> falls back to `output`.
-              run(
-                'fg-err',
-                const {'command': 'exit 7'},
-                const RemoteMcpCallResult(
-                  callId: 'fg-err',
-                  toolName: 'Bash',
-                  claudeToolName: 'Bash',
-                  input: {'command': 'exit 7'},
-                  content: [
-                    {'type': 'text', 'text': 'Exit code 7'},
-                  ],
-                  isError: true,
-                  stdout: '',
-                  stderr: '',
-                  output: 'Exit code 7',
-                  exitCode: 7,
-                ),
-              );
-              // 4. Quiet foreground exit 0 -> stays ''.
-              run(
-                'fg-quiet',
-                const {'command': 'true'},
-                const RemoteMcpCallResult(
-                  callId: 'fg-quiet',
-                  toolName: 'Bash',
-                  claudeToolName: 'Bash',
-                  input: {'command': 'true'},
-                  content: [
-                    {'type': 'text', 'text': '(no output)'},
-                  ],
-                  isError: false,
-                  stdout: '',
-                  stderr: '',
-                  output: '(no output)',
-                  exitCode: 0,
-                ),
-              );
-              k.push(TurnEnded(k.nextSeq, turn.id));
-            },
-          ),
-        );
-        addTearDown(() async {
-          transport.close();
-          await transport.exited;
-        });
+            // 1. Background task with stdout/stderr '' and output text in `output`.
+            run(
+              'bg-out',
+              const {'command': 'serve-a', 'run_in_background': true},
+              const RemoteMcpCallResult(
+                callId: 'bg-out',
+                toolName: 'Bash',
+                claudeToolName: 'Bash',
+                input: {'command': 'serve-a', 'run_in_background': true},
+                content: [
+                  {'type': 'text', 'text': 'fallback content'},
+                ],
+                isError: false,
+                stdout: '',
+                stderr: '',
+                output: 'Command running in background (task_id: t1, output_file: /tmp/t1.log)',
+                taskId: 't1',
+                outputFile: '/tmp/t1.log',
+              ),
+            );
+            // 2. Background task with stdout/stderr/output all '' -> falls back to `content`.
+            run(
+              'bg-content',
+              const {'command': 'serve-b', 'run_in_background': true},
+              const RemoteMcpCallResult(
+                callId: 'bg-content',
+                toolName: 'Bash',
+                claudeToolName: 'Bash',
+                input: {'command': 'serve-b', 'run_in_background': true},
+                content: [
+                  {
+                    'type': 'text',
+                    'text': 'Running (task_id: t2, output_file: /tmp/t2.log)',
+                  },
+                ],
+                isError: false,
+                stdout: '',
+                stderr: '',
+                output: '',
+                taskId: 't2',
+                outputFile: '/tmp/t2.log',
+              ),
+            );
+            // 3. Foreground error with empty stdout/stderr -> falls back to `output`.
+            run(
+              'fg-err',
+              const {'command': 'exit 7'},
+              const RemoteMcpCallResult(
+                callId: 'fg-err',
+                toolName: 'Bash',
+                claudeToolName: 'Bash',
+                input: {'command': 'exit 7'},
+                content: [
+                  {'type': 'text', 'text': 'Exit code 7'},
+                ],
+                isError: true,
+                stdout: '',
+                stderr: '',
+                output: 'Exit code 7',
+                exitCode: 7,
+              ),
+            );
+            // 4. Quiet foreground exit 0 -> stays ''.
+            run(
+              'fg-quiet',
+              const {'command': 'true'},
+              const RemoteMcpCallResult(
+                callId: 'fg-quiet',
+                toolName: 'Bash',
+                claudeToolName: 'Bash',
+                input: {'command': 'true'},
+                content: [
+                  {'type': 'text', 'text': '(no output)'},
+                ],
+                isError: false,
+                stdout: '',
+                stderr: '',
+                output: '(no output)',
+                exitCode: 0,
+              ),
+            );
+            k.push(TurnEnded(k.nextSeq, turn.id));
+          },
+        ),
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
 
-        final emitted = <Map<String, Object?>>[];
-        final sub = transport.messages.listen(emitted.add);
-        addTearDown(sub.cancel);
-        final done = transport.messages.firstWhere(
-          (m) => m['type'] == 'result',
-        );
-        transport.write({
-          'type': 'user',
-          'uuid': 'u-be',
-          'message': {'role': 'user', 'content': 'go'},
-        });
-        await done;
+      final emitted = <Map<String, Object?>>[];
+      final sub = transport.messages.listen(emitted.add);
+      addTearDown(sub.cancel);
+      final done = transport.messages.firstWhere((m) => m['type'] == 'result');
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-be',
+        'message': {'role': 'user', 'content': 'go'},
+      });
+      await done;
 
-        final translated = <KernelEvent>[];
-        var seq = 0;
-        final translator = ClaudeTranslator(
-          emit: translated.add,
-          nextSeq: () => ++seq,
-        )..turnId = 'turn-1';
-        for (final m in emitted) {
-          translator.translate(m);
+      final translated = <KernelEvent>[];
+      var seq = 0;
+      final translator = ClaudeTranslator(
+        emit: translated.add,
+        nextSeq: () => ++seq,
+      )..turnId = 'turn-1';
+      for (final m in emitted) {
+        translator.translate(m);
+      }
+
+      final settled = <String, TerminalItem>{};
+      for (final e in translated.whereType<ItemUpserted>()) {
+        if (e.item case final TerminalItem t
+            when t.status != CommandStatus.running) {
+          settled[t.command] = t;
         }
+      }
+      expect(settled['serve-a']?.background, isTrue);
+      expect(settled['serve-a']?.output, contains('/tmp/t1.log'));
+      expect(settled['serve-b']?.background, isTrue);
+      expect(settled['serve-b']?.output, contains('/tmp/t2.log'));
+      expect(settled['exit 7']?.status, CommandStatus.failed);
+      expect(settled['exit 7']?.output, 'Exit code 7');
+      expect(settled['true']?.status, CommandStatus.succeeded);
+      expect(settled['true']?.output, '');
+    });
 
-        final settled = <String, TerminalItem>{};
-        for (final e in translated.whereType<ItemUpserted>()) {
-          if (e.item case final TerminalItem t
-              when t.status != CommandStatus.running) {
-            settled[t.command] = t;
-          }
-        }
-        expect(settled['serve-a']?.background, isTrue);
-        expect(settled['serve-a']?.output, contains('/tmp/t1.log'));
-        expect(settled['serve-b']?.background, isTrue);
-        expect(settled['serve-b']?.output, contains('/tmp/t2.log'));
-        expect(settled['exit 7']?.status, CommandStatus.failed);
-        expect(settled['exit 7']?.output, 'Exit code 7');
-        expect(settled['true']?.status, CommandStatus.succeeded);
-        expect(settled['true']?.output, '');
-      },
-    );
+    test('ClaudeCodeKernel exposes plugin contextSize options, launches with autocompact, and updates live without restart', () async {
+      final manager = _FakePluginManager(
+        installed: [_record('codex', label: 'Codex')],
+        models: {
+          'codex': const [
+            KernelOption(
+              'gpt-6.3-astra',
+              'GPT-6.3 Astra',
+              Icons.hub_outlined,
+              '',
+            ),
+          ],
+        },
+        contexts: {
+          'codex': const {
+            '*': [
+              KernelOption('default', 'Default', Icons.notes_rounded, ''),
+              KernelOption('872000', '872K', Icons.notes_rounded, ''),
+              KernelOption('1000000', '1M', Icons.notes_rounded, ''),
+            ],
+          },
+        },
+      );
+      KernelPluginManager.current = manager;
+      addTearDown(() => KernelPluginManager.current = null);
+
+      final launches = <ClaudeLaunch>[];
+      final transports = <_StubTransport>[];
+      final ref = pluginModelRef('codex', 'gpt-6.3-astra');
+      final kernel = ClaudeCodeKernel(
+        KernelRegistry.claudeCode,
+        KernelContext(cwd: '/tmp/project', settings: {'model': ref}),
+        providers: ModelProviders.memory(),
+        start: (launch) async {
+          launches.add(launch);
+          final t = _StubTransport();
+          transports.add(t);
+          return t;
+        },
+      );
+      addTearDown(kernel.dispose);
+
+      expect(kernel.contextSize.optionsFor(ref).map((o) => o.id).toList(), [
+        'default',
+        '872000',
+        '1000000',
+      ]);
+      expect(kernel.contextSize.selected, 'default');
+      expect(kernel.contextSize.selectedFor(ref), 'default');
+      expect(kernel.contextWindow, 0);
+
+      // Pick 872K before launch: updates contextWindow and launches with autocompact.
+      kernel.contextSize.select(ref, '872000');
+      expect(kernel.contextSize.selected, '872000');
+      expect(kernel.contextWindow, 872000);
+
+      kernel.prepare();
+      for (var i = 0; i < 40 && launches.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(launches, hasLength(1));
+      expect(launches.single.pluginId, 'codex');
+      expect(launches.single.autocompact, 872000);
+
+      // Wait until transport initialized & ready.
+      for (
+        var i = 0;
+        i < 40 && kernel.health.status != KernelHealthStatus.ready;
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(kernel.health.status, KernelHealthStatus.ready);
+
+      // Change to 1M mid-session: sends apply_flag_settings without restarting transport.
+      kernel.contextSize.select(ref, '1000000');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(launches, hasLength(1));
+      expect(kernel.contextSize.selected, '1000000');
+      expect(kernel.contextWindow, 1000000);
+      final flagReqs = transports.single.written
+          .where(
+            (m) =>
+                m['type'] == 'control_request' &&
+                (m['request'] as Map?)?['subtype'] == 'apply_flag_settings',
+          )
+          .map((m) => ((m['request']! as Map)['settings']! as Map))
+          .toList();
+      expect(flagReqs.any((s) => s['contextSize'] == '1000000'), isTrue);
+
+      // Switch back to default: forwards 'default' without restart.
+      kernel.contextSize.select(ref, 'default');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(launches, hasLength(1));
+      expect(kernel.contextSize.selected, 'default');
+      final allFlagReqs = transports.single.written
+          .where(
+            (m) =>
+                m['type'] == 'control_request' &&
+                (m['request'] as Map?)?['subtype'] == 'apply_flag_settings',
+          )
+          .map((m) => ((m['request']! as Map)['settings']! as Map))
+          .toList();
+      expect(allFlagReqs.any((s) => s['contextSize'] == 'default'), isTrue);
+    });
   });
 }

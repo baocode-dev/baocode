@@ -2657,5 +2657,154 @@ void main() {
         'stderr': '',
       });
     });
+
+    test('events mode forwards initial autocompact, apply_flag_settings contextSize, and live contextWindow changes', () async {
+      late _MockChannel channel;
+      late String instanceId;
+      Map<Object?, Object?>? createParams;
+      final selects = <Map<Object?, Object?>>[];
+      final proc = makeProcess((ch, msg) {
+        channel = ch;
+        final id = msg['id'];
+        if (id == null) return;
+        switch (msg['method']) {
+          case 'initialize':
+            ch.sendResult(id, {
+              'protocolVersion': 2,
+              'capabilities': [
+                'model',
+                'effort',
+                'contextSize',
+                'commands',
+                'context',
+              ],
+            });
+          case 'session/create':
+            createParams = (msg['params']! as Map).cast<Object?, Object?>();
+            instanceId = createParams!['instanceId']! as String;
+            ch.sendResult(id, {'ok': true});
+            ch.sendNotification('session/state', {
+              'instanceId': instanceId,
+              'state': {
+                'model': {
+                  'options': [
+                    {'id': 'gpt-6.3-astra', 'label': 'GPT-6.3 Astra'},
+                  ],
+                  'selected': 'gpt-6.3-astra',
+                },
+                'contextSize': {
+                  'options': [
+                    {'id': 'default', 'label': 'Default'},
+                    {'id': '872000', 'label': '872K'},
+                    {'id': '1000000', 'label': '1M'},
+                  ],
+                  'selected': '872000',
+                },
+                'contextWindow': 872000,
+              },
+            });
+          case 'session/select':
+            final params = (msg['params']! as Map).cast<Object?, Object?>();
+            selects.add(params);
+            ch.sendResult(id, {'ok': true});
+            if (params['kind'] == 'context') {
+              final nextWindow = params['id'] == '1000000' ? 1000000 : 272000;
+              ch.sendNotification('session/state', {
+                'instanceId': instanceId,
+                'state': {
+                  'contextSize': {'selected': params['id']},
+                  'contextWindow': nextWindow,
+                },
+              });
+            }
+          case 'session/dispose':
+          case 'shutdown':
+            ch.sendResult(id, const <String, Object?>{});
+        }
+      });
+      addTearDown(proc.stop);
+
+      Map<String, List<KernelOption>> reportedContexts = const {};
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: cwd, model: 'gpt-6.3-astra', autocompact: 872000),
+        pluginId: 'codex',
+        label: 'Codex',
+        store: SessionStore(sessionId: 's-ctx', cwd: cwd),
+        environment: env,
+        brief: const ForeignBrief(),
+        onModelsChanged: (_, _, {contexts = const {}}) {
+          reportedContexts = contexts;
+        },
+        createKernel: (ctx) => makeKernel(
+          ctx,
+          proc,
+          initialCapabilities: const {
+            KernelCapability.model,
+            KernelCapability.effort,
+            KernelCapability.contextSize,
+            KernelCapability.commands,
+            KernelCapability.context,
+          },
+        ),
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
+
+      final emitted = <Map<String, Object?>>[];
+      final sub = transport.messages.listen(emitted.add);
+      addTearDown(sub.cancel);
+
+      final initDone = transport.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response']! as Map)['request_id'] == 'i1',
+      );
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'i1',
+        'request': {'subtype': 'initialize'},
+      });
+      await initDone;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect((createParams!['settings']! as Map)['context'], '872000');
+      expect(createParams!['autocompact'], 872000);
+      expect(reportedContexts['*']?.map((o) => o.id).toList(), [
+        'default',
+        '872000',
+        '1000000',
+      ]);
+
+      final flagDone = transport.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response']! as Map)['request_id'] == 'f1',
+      );
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'f1',
+        'request': {
+          'subtype': 'apply_flag_settings',
+          'settings': {'contextSize': '1000000'},
+        },
+      });
+      await flagDone;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(selects, hasLength(1));
+      expect(selects.single['kind'], 'context');
+      expect(selects.single['id'], '1000000');
+      expect(selects.single['model'], 'gpt-6.3-astra');
+      final ctxEvents = emitted
+          .where(
+            (m) => m['type'] == 'system' && m['subtype'] == 'context_usage',
+          )
+          .toList();
+      expect(ctxEvents, isNotEmpty);
+      expect((ctxEvents.last['usage']! as Map)['maxTokens'], 1000000);
+      expect(channel, isNotNull);
+    });
   });
 }

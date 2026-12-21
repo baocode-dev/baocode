@@ -199,9 +199,8 @@ class ClaudeCodeKernel
       settings[KernelChoiceKind.model.name],
     );
     _effort = settings[KernelChoiceKind.effort.name];
-    _window = switch (parseTokens(
-      settings[KernelChoiceKind.context.name] ?? '',
-    )) {
+    final rawContext = settings[KernelChoiceKind.context.name];
+    _window = switch (parseTokens(rawContext ?? '')) {
       final tokens? when tokens > 0 => tokens,
       _ => null,
     };
@@ -215,10 +214,12 @@ class ClaudeCodeKernel
             key.substring(efforts.length);
         _pickedEfforts[target] = value;
       } else if (key.startsWith(contexts)) {
-        if (parseTokens(value) case final tokens? when tokens > 0) {
-          final target =
-              _providers.remapLegacyModelRef(key.substring(contexts.length)) ??
-              key.substring(contexts.length);
+        final target =
+            _providers.remapLegacyModelRef(key.substring(contexts.length)) ??
+            key.substring(contexts.length);
+        if (parsePluginModelRef(target) != null) {
+          if (value.isNotEmpty) _pickedPluginContexts[target] = value;
+        } else if (parseTokens(value) case final tokens? when tokens > 0) {
           _pickedWindows[target] = tokens;
         }
       } else if (key.startsWith(speeds)) {
@@ -246,6 +247,12 @@ class ClaudeCodeKernel
     )) {
       if (_providers.resolve(model) != null) {
         _pickedWindows[model] = window;
+      }
+    }
+    if ((_context.resume, _model, rawContext)
+        case (_?, final model?, final value?) when value.isNotEmpty) {
+      if (parsePluginModelRef(model) != null) {
+        _pickedPluginContexts[model] = value;
       }
     }
     Future<ClaudeHistoryPage> wholePage(
@@ -761,6 +768,7 @@ class ClaudeCodeKernel
   /// Each model's last choices, restored when switching back to it.
   final Map<String, String> _pickedEfforts = {};
   final Map<String, int> _pickedWindows = {};
+  final Map<String, String> _pickedPluginContexts = {};
   final Map<String, bool> _pickedFast = {};
 
   /// The [_window] the process was started with: the CLI takes it only
@@ -888,7 +896,7 @@ class ClaudeCodeKernel
         provider: _providerKey,
         model: modelId == pluginDefaultModelId ? null : modelId,
         effort: _pluginEffortFor(record.id, modelId),
-        window: null,
+        window: _pluginAutocompactFor(record.id, modelId),
       );
     }
     final custom = _custom;
@@ -987,7 +995,9 @@ class ClaudeCodeKernel
               plugin == null && custom != null && direct && effort == 'none'
               ? false
               : null,
-          autocompact: plugin != null ? null : _autocompact,
+          autocompact: plugin != null
+              ? _pluginAutocompactFor(plugin.record.id, plugin.modelId)
+              : _autocompact,
           switches: _appliedSwitches,
           attribution: CommitAttribution.current(),
           env: plugin != null ? null : env,
@@ -4188,9 +4198,18 @@ class ClaudeCodeKernel
   /// plugins until the plugin reports the model's real window), so the
   /// context reads the same before the first message as after it.
   @override
-  int get contextWindow => _contextReported && _launchedWindow == _autocompact
-      ? _contextWindow
-      : _autocompact ?? (_onPlugin ? 0 : 200000);
+  int get contextWindow {
+    if (_onPlugin) {
+      if (_contextReported) return _contextWindow;
+      if (_plugin case (:final record, :final modelId)) {
+        return _pluginAutocompactFor(record.id, modelId) ?? 0;
+      }
+      return 0;
+    }
+    return _contextReported && _launchedWindow == _autocompact
+        ? _contextWindow
+        : _autocompact ?? 200000;
+  }
 
   /// Resolves `_model` to its `[1m]` CLI value when only long-context variants
   /// exist in the catalog, avoiding a bare-ID launch that causes the CLI to
@@ -4447,6 +4466,29 @@ class ClaudeCodeKernel
     return null;
   }
 
+  List<KernelOption> _pluginContextOptions(String pluginId, String modelId) {
+    final contexts = KernelPluginManager.current?.cachedContextsOf(pluginId);
+    if (contexts == null || contexts.isEmpty) return const [];
+    return contexts[modelId] ?? contexts['*'] ?? const [];
+  }
+
+  String? _pluginContextFor(String pluginId, String modelId) {
+    final options = _pluginContextOptions(pluginId, modelId);
+    if (options.isEmpty) return null;
+    final picked = _pickedPluginContexts[pluginModelRef(pluginId, modelId)];
+    if (picked != null && options.any((o) => o.id == picked)) return picked;
+    return options.first.id;
+  }
+
+  int? _pluginAutocompactFor(String pluginId, String modelId) {
+    final selected =
+        _pluginContextFor(pluginId, modelId) ??
+        _pickedPluginContexts[pluginModelRef(pluginId, modelId)];
+    if (selected == null) return null;
+    final tokens = parseTokens(selected);
+    return tokens != null && tokens > 0 ? tokens : null;
+  }
+
   /// The provider and model of the user's [_model] picks, if it is one.
   (ModelProvider, ProviderModel)? get _custom => _resolveCustom(_model);
 
@@ -4568,8 +4610,16 @@ class ClaudeCodeKernel
         targetPlugin.record.id,
         targetPlugin.modelId,
       );
+      final nextContext = _pluginContextFor(
+        targetPlugin.record.id,
+        targetPlugin.modelId,
+      );
       _model = id;
       if (sameProvider) {
+        final flagSettings = <String, Object?>{
+          'effortLevel': ?nextEffort,
+          'contextSize': ?nextContext,
+        };
         _change([
           (
             'set_model',
@@ -4579,13 +4629,8 @@ class ClaudeCodeKernel
                   : targetPlugin.modelId,
             },
           ),
-          if (nextEffort != null)
-            (
-              'apply_flag_settings',
-              {
-                'settings': {'effortLevel': nextEffort},
-              },
-            ),
+          if (flagSettings.isNotEmpty)
+            ('apply_flag_settings', {'settings': flagSettings}),
         ]);
         _syncContextWindow();
         return;
@@ -4941,6 +4986,9 @@ class ClaudeCodeKernel
   @override
   late final ModelSetting contextSize = _ModelSetting(
     optionsFor: (model) {
+      if (parsePluginModelRef(model) case final ref?) {
+        return _pluginContextOptions(ref.pluginId, ref.modelId);
+      }
       // A provider's model: what it offers, by the number of tokens.
       if (_providers.resolve(model) case (_, final info)) {
         return [
@@ -4962,7 +5010,9 @@ class ClaudeCodeKernel
       ];
     },
     selected: () {
-      if (_onPlugin) return null;
+      if (_plugin case (:final record, :final modelId)) {
+        return _pluginContextFor(record.id, modelId);
+      }
       if (_custom case (_, final info)) {
         return '${_windowFor(info)}';
       }
@@ -4976,8 +5026,10 @@ class ClaudeCodeKernel
           ?.key;
     },
     selectedFor: (model) {
-      if (parsePluginModelRef(model) != null) return null;
       if (model == this.model.selected) return contextSize.selected;
+      if (parsePluginModelRef(model) case final ref?) {
+        return _pluginContextFor(ref.pluginId, ref.modelId);
+      }
       if (_providers.resolve(model) case (_, final info)) {
         final picked = _pickedWindows[model];
         return '${info.contextOptions.contains(picked) ? picked : info.initialContext}';
@@ -4989,7 +5041,36 @@ class ClaudeCodeKernel
           ?.key;
     },
     select: (model, id) {
-      if (parsePluginModelRef(model) != null) return;
+      if (parsePluginModelRef(model) case final ref?) {
+        final switching = model != this.model.selected;
+        if (switching) _keepModelSettings();
+        _pickedPluginContexts[model] = id;
+        if (model != _model ||
+            (_running && _providerKeyOf(model) != _launchedProvider)) {
+          _selectModel(model, keep: false);
+          return;
+        }
+        final tokens = _pluginAutocompactFor(ref.pluginId, ref.modelId);
+        if (tokens != null) {
+          _contextWindow = tokens;
+        } else {
+          _contextReported = false;
+        }
+        if (_running) {
+          _change([
+            (
+              'apply_flag_settings',
+              {
+                'settings': {'contextSize': id},
+              },
+            ),
+          ]);
+        } else {
+          emitInfoChanged();
+        }
+        _syncContextWindow();
+        return;
+      }
       final switching = model != this.model.selected;
       if (switching) _keepModelSettings();
       if (_providers.resolve(model) != null) {

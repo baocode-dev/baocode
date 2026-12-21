@@ -2649,6 +2649,10 @@ export default defineKernel({
                     {'id': effortId!, 'label': effortId},
                   ],
                 },
+                'defaultContexts': [
+                  {'id': 'default', 'label': 'Default'},
+                  {'id': '872000', 'label': '872K'},
+                ],
               });
             });
           case 'shutdown':
@@ -2708,6 +2712,12 @@ export default defineKernel({
       manager.cachedEffortsOf('scoped-plugin')['m-local']?.single.id,
       'low',
     );
+    expect(
+      manager
+          .cachedContextsOf('scoped-plugin')['*']
+          ?.map((option) => option.id),
+      ['default', '872000'],
+    );
 
     // Explicit host-scoped records remain separate from local cache & disk.
     manager.recordPluginModels(
@@ -2742,6 +2752,12 @@ export default defineKernel({
       manager.cachedEffortsOf('scoped-plugin')['m-local']?.single.id,
       'low',
     );
+    expect(
+      manager
+          .cachedContextsOf('scoped-plugin')['*']
+          ?.map((option) => option.id),
+      ['default', '872000'],
+    );
 
     // Only local cache is written to models-cache.json.
     await manager.updateConfig('scoped-plugin', {'x': 1});
@@ -2753,14 +2769,33 @@ export default defineKernel({
     }
     final cacheJson = cacheFile.readAsStringSync();
     expect(cacheJson, contains('m-local'));
+    expect(cacheJson, contains('872000'));
     expect(cacheJson, isNot(contains('m-b')));
     expect(cacheJson, isNot(contains('host-b')));
+
+    // Reloading a fresh manager restores cached contexts from models-cache.json.
+    final reloaded = IoKernelPluginManager(
+      secrets: MemorySecretStore(),
+      kernelsDir: kernelsDir,
+      dataDir: dataDir.path,
+      logsDir: p.join(dataDir.path, 'logs'),
+      runtimeAssets: _FakeRuntimeAssets(),
+    );
+    addTearDown(reloaded.dispose);
+    await reloaded.initialize();
+    expect(
+      reloaded
+          .cachedContextsOf('scoped-plugin')['*']
+          ?.map((option) => option.id),
+      ['default', '872000'],
+    );
 
     // Uninstall drops both local and remote caches and clears persisted file.
     await manager.uninstall('scoped-plugin');
     expect(manager.cachedModelsOf('scoped-plugin'), isEmpty);
     expect(manager.cachedModelsOf('scoped-plugin', host: 'host-b'), isEmpty);
     expect(manager.cachedEffortsOf('scoped-plugin', host: 'host-b'), isEmpty);
+    expect(manager.cachedContextsOf('scoped-plugin'), isEmpty);
     expect(manager.modelLoadError('scoped-plugin', host: 'host-a'), isNull);
     final afterUninstall = File(p.join(kernelsDir, 'models-cache.json'))
         .readAsStringSync();

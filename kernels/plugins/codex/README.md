@@ -18,12 +18,16 @@ use the device sign-in flow when supported.
 | `binaryPath` | empty | An explicit path takes precedence. Otherwise the plugin tries PATH, its managed installation and known macOS desktop app paths in order. A broken explicit path is reported. |
 | `sandboxMode` | `workspace-write` | Agent can use `read-only`, `workspace-write` or `danger-full-access`. Ask and Plan request a read-only local sandbox. |
 | `approvalPolicy` | `on-request` | Agent accepts `untrusted`, `on-request` or `never`. Disabling prompts keeps the sandbox in place. |
+| `contextWindow` | empty | Optional default `model_context_window` token limit (for example `872000`) used when the model picker context is set to Default. |
 | `extraArgs` | empty | Additional quoted arguments for app-server, such as `-c model_reasoning_summary=auto`. Avoid secrets in process arguments. |
 
 ## Supported workflows
 
-- Discover models and per-model reasoning effort. Send text, notes and images.
-  Stream replies, reasoning summaries, terminal output, file changes and tool results.
+- Discover models, per-model reasoning effort, and context window presets
+  (`Default`, `272K`, `400K`, `872K`, `1M`). Changing context size mid-session
+  reloads persisted threads with the new `model_context_window` override. Send
+  text, notes and images. Stream replies, reasoning summaries, terminal output,
+  file changes and tool results.
 - Queue, reorder or cancel follow-ups. Send a queued message to the active turn
   using native steering when possible. Interrupt, release or resume the thread.
 - List sessions by project, rename, fork, roll back or archive them.

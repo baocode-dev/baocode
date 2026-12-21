@@ -1,6 +1,6 @@
 {
   "name": "@baocode/kernel-codex",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "BaoCode kernel plugin for OpenAI Codex CLI (native app-server JSON-RPC)",
   "type": "module",
   "license": "GPL-3.0-only",
@@ -35,6 +35,7 @@
       "mode",
       "permission",
       "effort",
+      "contextSize",
       "commands",
       "context",
       "usage",
@@ -155,6 +156,20 @@
           }
         },
         "default": "on-request"
+      },
+      "contextWindow": {
+        "type": "number",
+        "title": {
+          "en": "Default context window",
+          "zh": "默认上下文窗口",
+          "vi": "Cửa sổ ngữ cảnh mặc định"
+        },
+        "description": {
+          "en": "Optional token limit passed as `model_context_window` when the model picker context is set to Default (for example `872000`).",
+          "zh": "可选的默认上下文 token 上限，在模型选择器上下文为默认时通过 `model_context_window` 传入（例如 `872000`）。",
+          "vi": "Giới hạn token tùy chọn truyền qua `model_context_window` khi ngữ cảnh trong bộ chọn mô hình ở mức Mặc định (ví dụ `872000`)."
+        },
+        "placeholder": "872000"
       },
       "extraArgs": {
         "type": "string",

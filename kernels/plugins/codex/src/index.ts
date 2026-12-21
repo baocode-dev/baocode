@@ -41,7 +41,13 @@ import { auxiliaryPrompt } from "./auxiliary.ts";
 import { CodexInteractions } from "./interactions.ts";
 import { CodexTerminals } from "./terminals.ts";
 import { CodexMcpStatus } from "./mcp_status.ts";
-import { DEFAULT_MODELS, DEFAULT_EFFORTS, getModels, listModels } from "./models.ts";
+import {
+  DEFAULT_CONTEXTS,
+  DEFAULT_EFFORTS,
+  DEFAULT_MODELS,
+  getModels,
+  listModels,
+} from "./models.ts";
 import { codexStatusHooks, rateLimitWindows } from "./status.ts";
 import { CodexClient, CodexRpcError } from "./client.ts";
 import { prepareCodexMcpConfig, type CodexMcpConfig } from "./mcp.ts";
@@ -51,6 +57,34 @@ const MAX_CATALOG_PAGES = 5;
 const SLASH_COMMAND_PATTERN = /^\/[A-Za-z0-9:_-]+(?:\s|$)/;
 const UNSUPPORTED_INSTRUCTIONS_PATTERN =
   /unknown field|unrecognized field|invalid param|baseInstructions|developerInstructions/i;
+const UNSUPPORTED_CONFIG_PATTERN =
+  /unknown field|unrecognized field|invalid param|\bconfig\b|model_context_window/i;
+
+function parseContextTokens(value: unknown): number | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? Math.trunc(value) : undefined;
+  }
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim().toLowerCase().replaceAll("_", "").replaceAll(",", "");
+  if (!normalized || normalized === "default") return undefined;
+  const match = /^(\d+(?:\.\d+)?)\s*([km])?$/.exec(normalized);
+  if (!match) return undefined;
+  const num = Number(match[1]);
+  if (!Number.isFinite(num) || num <= 0) return undefined;
+  const unit = match[2];
+  const mult = unit === "m" ? 1_000_000 : unit === "k" ? 1_000 : 1;
+  const tokens = Math.round(num * mult);
+  return tokens > 0 ? tokens : undefined;
+}
+
+function normalizeContextSelection(value: string | undefined): string {
+  if (!value) return "default";
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.toLowerCase() === "default") return "default";
+  if (DEFAULT_CONTEXTS.some((o) => o.id === trimmed)) return trimmed;
+  const tokens = parseContextTokens(trimmed);
+  return tokens !== undefined ? String(tokens) : "default";
+}
 
 type SandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 type ApprovalPolicy = "untrusted" | "on-request" | "never";
@@ -292,6 +326,7 @@ export const CODEX_CAPABILITIES = [
   "mode",
   "permission",
   "effort",
+  "contextSize",
   "commands",
   "context",
   "usage",
@@ -491,6 +526,10 @@ class CodexSession implements KernelSession {
   private selectedEffort: string;
   private effortByModel: Record<string, string> = {};
   private effortOptionsByModel: Record<string, KernelOption[]> = {};
+  private selectedContext: string;
+  private contextByModel: Record<string, string> = {};
+  private appliedContextWindow: number | null = null;
+  private threadHasRollout = false;
   private contextWindow = DEFAULT_CONTEXT_WINDOW;
 
   private activeTurnId: string | null = null;
@@ -536,6 +575,14 @@ class CodexSession implements KernelSession {
     this.selectedEffort = ctx.settings.effort || ctx.effort || "medium";
     if (ctx.settings.effort || ctx.effort)
       this.effortByModel[this.selectedModel] = this.selectedEffort;
+    const rawContext =
+      nonEmptyCodexString(ctx.settings.context) ??
+      (typeof ctx.autocompact === "number" && ctx.autocompact > 0
+        ? String(Math.trunc(ctx.autocompact))
+        : undefined);
+    this.selectedContext = normalizeContextSelection(rawContext);
+    if (rawContext) this.contextByModel[this.selectedModel] = this.selectedContext;
+    this.contextWindow = this.resolveContextWindow() ?? DEFAULT_CONTEXT_WINDOW;
     this.resumeId = ctx.resume?.id;
     this.emitInitialState(ctx.emit);
   }
@@ -549,9 +596,28 @@ class CodexSession implements KernelSession {
       permission: { options: PERMISSIONS, selected: this.selectedPermission },
       canFork: this.ctx.persist !== false,
       effort: this.buildEffortState(),
+      contextSize: this.buildContextState(),
       commands: COMMANDS,
       contextWindow: this.contextWindow,
     });
+  }
+
+  private buildContextState(): ModelSettingState {
+    const state: ModelSettingState = {
+      options: DEFAULT_CONTEXTS,
+      selected: this.selectedContext,
+    };
+    if (Object.keys(this.contextByModel).length > 0) {
+      state.selectedByModel = { ...this.contextByModel };
+    }
+    return state;
+  }
+
+  private resolveContextWindow(): number | undefined {
+    return (
+      parseContextTokens(this.selectedContext) ??
+      parseContextTokens(this.ctx.host.config.contextWindow)
+    );
   }
 
   private buildEffortState(): ModelSettingState {
@@ -828,6 +894,7 @@ class CodexSession implements KernelSession {
 
       const started =
         (await client.request<{ turn?: { id?: string } }>("turn/start", params)) ?? {};
+      this.threadHasRollout = true;
       this.inPlanMode = plan && !!requestedModel;
       this.acceptTurnId(turn.id, started.turn?.id);
     } catch (err) {
@@ -976,9 +1043,20 @@ class CodexSession implements KernelSession {
       this.selectedModel = id;
       const patchEffort = this.effortByModel[id];
       if (patchEffort) this.selectedEffort = patchEffort;
+      const patchContext = this.contextByModel[id];
+      if (patchContext) {
+        this.selectedContext = patchContext;
+        this.contextWindow = this.resolveContextWindow() ?? DEFAULT_CONTEXT_WINDOW;
+      }
       this.currentEmit.state({
         model: { selected: id },
         ...(patchEffort ? { effort: { selected: patchEffort } } : {}),
+        ...(patchContext
+          ? {
+              contextSize: this.buildContextState(),
+              contextWindow: this.contextWindow,
+            }
+          : {}),
       });
       return;
     }
@@ -1000,6 +1078,22 @@ class CodexSession implements KernelSession {
         this.effortByModel[targetModel] = id;
       }
       this.currentEmit.state({ effort: this.buildEffortState() });
+      return;
+    }
+    if (kind === "context" || kind === "contextSize") {
+      const normalized = normalizeContextSelection(id);
+      if (!model || model === this.selectedModel) {
+        this.selectedContext = normalized;
+        this.contextWindow = this.resolveContextWindow() ?? DEFAULT_CONTEXT_WINDOW;
+      }
+      const targetModel = model ?? this.selectedModel;
+      if (targetModel) {
+        this.contextByModel[targetModel] = normalized;
+      }
+      this.currentEmit.state({
+        contextSize: this.buildContextState(),
+        contextWindow: this.contextWindow,
+      });
     }
   }
 
@@ -1027,6 +1121,8 @@ class CodexSession implements KernelSession {
 
   private resetThread(): void {
     this.threadId = null;
+    this.appliedContextWindow = null;
+    this.threadHasRollout = false;
     void this.terminals?.refresh();
     this.resumeId = undefined;
     this.threadPromise = null;
@@ -1043,6 +1139,8 @@ class CodexSession implements KernelSession {
     this.resumeId = this.ctx.persist === false ? undefined : (this.threadId ?? this.resumeId);
     await this.stopClient();
     this.threadId = null;
+    this.appliedContextWindow = null;
+    this.threadHasRollout = this.resumeId !== undefined;
     this.lastTotalUsage = null;
   }
 
@@ -1258,6 +1356,15 @@ class CodexSession implements KernelSession {
   }
 
   private async ensureThread(emit: SessionEmitter): Promise<string> {
+    const desiredContextWindow = this.resolveContextWindow() ?? null;
+    if (
+      this.threadId &&
+      !this.serverTurnId &&
+      this.ctx.persist !== false &&
+      desiredContextWindow !== this.appliedContextWindow
+    ) {
+      await this.reloadThreadForContext();
+    }
     if (this.threadId) return this.threadId;
     if (this.threadPromise) return this.threadPromise;
     const promise = this.openThread(emit).finally(() => {
@@ -1265,6 +1372,30 @@ class CodexSession implements KernelSession {
     });
     this.threadPromise = promise;
     return promise;
+  }
+
+  private async reloadThreadForContext(): Promise<void> {
+    const currentId = this.threadId;
+    const client = this.client;
+    if (!currentId || !client || client.isClosed) return;
+    try {
+      await client.request("thread/unsubscribe", { threadId: currentId });
+    } catch {
+      // Older servers may not support thread/unsubscribe; keep the active thread intact.
+      this.appliedContextWindow = this.resolveContextWindow() ?? null;
+      return;
+    }
+    if (this.client !== client || this.threadId !== currentId) return;
+    this.threadId = null;
+    this.threadPromise = null;
+    this.appliedContextWindow = null;
+    this.resumeId = this.threadHasRollout ? currentId : undefined;
+  }
+
+  private isUnsupportedConfigError(err: unknown): boolean {
+    if (err instanceof CodexRpcError && err.code === -32602) return true;
+    const message = err instanceof Error ? err.message : String(err);
+    return UNSUPPORTED_CONFIG_PATTERN.test(message);
   }
 
   private captureNativeModel(model: string | undefined, emit: SessionEmitter): void {
@@ -1279,6 +1410,7 @@ class CodexSession implements KernelSession {
   private async openThread(emit: SessionEmitter): Promise<string> {
     const client = await this.ensureConnected(emit);
     const { approvalPolicy, sandbox } = this.policy();
+    const targetContextWindow = this.resolveContextWindow();
     const resumeId = this.resumeId;
     if (resumeId) {
       const params: Record<string, unknown> = {
@@ -1288,15 +1420,44 @@ class CodexSession implements KernelSession {
         sandbox,
       };
       if (this.ctx.cwd) params.cwd = this.ctx.cwd;
+      if (targetContextWindow !== undefined) {
+        params.config = { model_context_window: targetContextWindow };
+      }
       try {
-        const res =
-          (await client.request<{ thread?: { id?: string }; model?: string }>(
-            "thread/resume",
-            params,
-          )) ?? {};
+        let res: { thread?: { id?: string }; model?: string };
+        try {
+          res =
+            (await client.request<{ thread?: { id?: string }; model?: string }>(
+              "thread/resume",
+              params,
+            )) ?? {};
+        } catch (err) {
+          if (
+            !params.config ||
+            this.disposed ||
+            client.isClosed ||
+            this.client !== client ||
+            !this.isUnsupportedConfigError(err)
+          ) {
+            throw err;
+          }
+          this.ctx.host.log(
+            "warn",
+            "Codex thread/resume rejected config override; retrying without model_context_window",
+            { error: err instanceof Error ? err.message : String(err) },
+          );
+          delete params.config;
+          res =
+            (await client.request<{ thread?: { id?: string }; model?: string }>(
+              "thread/resume",
+              params,
+            )) ?? {};
+        }
         if (this.client !== client) throw new Error("Codex session released");
         this.captureNativeModel(res.model, emit);
         this.threadId = res.thread?.id ?? resumeId;
+        this.appliedContextWindow = targetContextWindow ?? null;
+        this.threadHasRollout = true;
         void this.terminals?.refresh();
         void this.mcpStatus?.refresh();
         this.briefInjectedThreads.add(this.threadId);
@@ -1311,6 +1472,7 @@ class CodexSession implements KernelSession {
         )
           throw err;
         this.resumeId = undefined;
+        this.threadHasRollout = false;
         emit.notice(
           "codex:resume",
           "warning",
@@ -1329,6 +1491,9 @@ class CodexSession implements KernelSession {
       sandbox,
     };
     if (this.ctx.cwd) params.cwd = this.ctx.cwd;
+    if (targetContextWindow !== undefined) {
+      params.config = { model_context_window: targetContextWindow };
+    }
 
     if (this.ctx.persist === false) params.ephemeral = true;
     const brief = this.resolveBrief();
@@ -1344,29 +1509,41 @@ class CodexSession implements KernelSession {
       usedNativeBrief = true;
     }
 
-    let started: { thread?: { id?: string }; model?: string };
-    try {
-      started = (await client.request<{ thread?: { id?: string } }>("thread/start", params)) ?? {};
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (
-        !usedNativeBrief ||
-        this.disposed ||
-        client.isClosed ||
-        !UNSUPPORTED_INSTRUCTIONS_PATTERN.test(message)
-      ) {
+    let started: { thread?: { id?: string }; model?: string } = {};
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        started =
+          (await client.request<{ thread?: { id?: string }; model?: string }>(
+            "thread/start",
+            params,
+          )) ?? {};
+        break;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (this.disposed || client.isClosed) throw err;
+        if (usedNativeBrief && UNSUPPORTED_INSTRUCTIONS_PATTERN.test(message)) {
+          this.ctx.host.log(
+            "warn",
+            "Codex thread/start rejected instructions field; falling back to first-turn reminder",
+            { error: message },
+          );
+          delete params.baseInstructions;
+          delete params.developerInstructions;
+          usedNativeBrief = false;
+          needsFallbackReminder = true;
+          continue;
+        }
+        if (params.config && this.isUnsupportedConfigError(err)) {
+          this.ctx.host.log(
+            "warn",
+            "Codex thread/start rejected config override; retrying without model_context_window",
+            { error: message },
+          );
+          delete params.config;
+          continue;
+        }
         throw err;
       }
-      this.ctx.host.log(
-        "warn",
-        "Codex thread/start rejected instructions field; falling back to first-turn reminder",
-        { error: message },
-      );
-      delete params.baseInstructions;
-      delete params.developerInstructions;
-      usedNativeBrief = false;
-      needsFallbackReminder = true;
-      started = (await client.request<{ thread?: { id?: string } }>("thread/start", params)) ?? {};
     }
 
     const id = started.thread?.id;
@@ -1376,6 +1553,8 @@ class CodexSession implements KernelSession {
     if (this.client !== client) throw new Error("Codex session released");
     this.captureNativeModel(started.model, emit);
     this.threadId = id;
+    this.appliedContextWindow = targetContextWindow ?? null;
+    this.threadHasRollout = false;
     this.resumeId = this.ctx.persist === false ? undefined : id;
     void this.mcpStatus?.refresh();
     this.lastTotalUsage = zeroCodexBreakdown();
@@ -1412,6 +1591,7 @@ class CodexSession implements KernelSession {
       this.interactions?.clear();
       this.interactions = undefined;
       this.threadId = null;
+      this.appliedContextWindow = null;
       this.client = null;
       this.lastTotalUsage = null;
       void this.closeMcpConfig();

@@ -32,12 +32,14 @@ import 'plugin_mcp_config.dart';
 /// for a [PluginClaudeTransport] session.
 typedef PluginKernelFactory = AgentKernel Function(KernelContext context);
 
-/// Callback fired whenever a live plugin reports updated models or effort
-/// levels so `KernelPluginManager` keeps its cache fresh.
+/// Callback fired whenever a live plugin reports updated models, effort
+/// levels, or context-size options so `KernelPluginManager` keeps its cache
+/// fresh.
 typedef PluginModelsCallback = void Function(
   List<KernelOption> models,
-  Map<String, List<KernelOption>> efforts,
-);
+  Map<String, List<KernelOption>> efforts, {
+  Map<String, List<KernelOption>> contexts,
+});
 
 /// Outcome of a `can_use_tool` permission prompt delegated to the host kernel
 /// by a remote workspace's internal MCP server.
@@ -279,6 +281,9 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
            : (launch.permissionMode ?? 'default'),
        _model = launch.model == pluginDefaultModelId ? null : launch.model,
        _effort = launch.effort,
+       _contextSize = launch.autocompact != null && launch.autocompact! > 0
+           ? '${launch.autocompact}'
+           : null,
        _sdkServers = List<String>.of(launch.sdkServers),
        _remoteWorkspace = remoteWorkspace,
        _injectedBrief = brief,
@@ -504,6 +509,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   String _prePlanMode;
   String? _model;
   String? _effort;
+  String? _contextSize;
   String? _appliedPermissionForMode;
   String? _remoteSessionId;
   String? _syncedUuid;
@@ -752,6 +758,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             when effort.isNotEmpty) {
           _effort = effort;
           _syncEffort();
+        }
+        if (settings.containsKey('contextSize')) {
+          final raw = settings['contextSize'];
+          _contextSize = raw is String && raw.isNotEmpty ? raw : null;
+          _syncContextSize();
         }
         _respond(id);
       case 'get_settings':
@@ -1388,6 +1399,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     final settings = <String, String>{
       if (_model case final m? when m.isNotEmpty) 'model': m,
       if (_effort case final e? when e.isNotEmpty) 'effort': e,
+      if (_contextSize case final c? when c.isNotEmpty) 'context': c,
     };
     final workspace = KernelWorkspace(
       folders: launch.folderInstructions ? launch.directories : const [],
@@ -1503,14 +1515,27 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     if (plugin.sessionId case final sid? when sid.isNotEmpty) {
       _remoteSessionId = sid;
     }
-    if (plugin case final ReportsContext c when c.contextWindow > 0) {
+    if (plugin case final ReportsContext c
+        when c.contextWindow > 0 && c.contextWindow != _contextWindow) {
       _contextWindow = c.contextWindow;
+      if (!_isClaudeStream && _reportedCommands != null) {
+        _emit({
+          'type': 'system',
+          'subtype': 'context_usage',
+          'usage': {
+            'maxTokens': _contextWindow,
+            'totalTokens': _contextUsed,
+            'categories': const <Object?>[],
+          },
+        });
+      }
     }
     if (plugin case final SelectsModel s) {
       final models = s.model.options;
       final efforts = _extractEfforts(plugin);
-      if (models.isNotEmpty || efforts.isNotEmpty) {
-        onModelsChanged?.call(models, efforts);
+      final contexts = _extractContexts(plugin);
+      if (models.isNotEmpty || efforts.isNotEmpty || contexts.isNotEmpty) {
+        onModelsChanged?.call(models, efforts, contexts: contexts);
       }
     }
     _syncPermissionMode();
@@ -1561,6 +1586,22 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     return out;
   }
 
+  static Map<String, List<KernelOption>> _extractContexts(AgentKernel plugin) {
+    if (plugin is PluginKernel) return plugin.contextOptionsByModel;
+    if (plugin is! SelectsContextSize) return const {};
+    final contextSource = (plugin as SelectsContextSize).contextSize;
+    final out = <String, List<KernelOption>>{};
+    final defaultOptions = contextSource.optionsFor('');
+    if (defaultOptions.isNotEmpty) out['*'] = defaultOptions;
+    if (plugin case final SelectsModel s) {
+      for (final model in s.model.options) {
+        final opts = contextSource.optionsFor(model.id);
+        if (opts.isNotEmpty) out[model.id] = opts;
+      }
+    }
+    return out;
+  }
+
   void _syncEffort() {
     final plugin = _plugin;
     final effort = _effort;
@@ -1572,6 +1613,19 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           : null;
       final targetModel = _model ?? selectedModel ?? '';
       e.effort.select(targetModel, effort);
+    }
+  }
+
+  void _syncContextSize() {
+    final plugin = _plugin;
+    if (plugin == null) return;
+    if (plugin case final SelectsContextSize c
+        when _hasCapability(plugin, KernelCapability.contextSize)) {
+      final selectedModel = plugin is SelectsModel
+          ? (plugin as SelectsModel).model.selected
+          : null;
+      final targetModel = _model ?? selectedModel ?? '';
+      c.contextSize.select(targetModel, _contextSize ?? 'default');
     }
   }
 
@@ -1679,6 +1733,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       KernelCapability.mode => plugin is SelectsMode,
       KernelCapability.permission => plugin is SelectsPermission,
       KernelCapability.effort => plugin is SelectsEffort,
+      KernelCapability.contextSize => plugin is SelectsContextSize,
       KernelCapability.images => plugin is AcceptsImages,
       KernelCapability.commands => plugin is ProvidesCommands,
       KernelCapability.rename => plugin is RenamesSession,
@@ -2853,6 +2908,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
 
   static const _nonBriefFlagKeys = {
     'effortLevel',
+    'contextSize',
     'alwaysThinkingEnabled',
     'attribution',
     'useAutoModeDuringPlan',
