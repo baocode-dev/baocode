@@ -173,6 +173,7 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
                 payload = nil
             }
             if let data = payload {
+                captureManager.wakeDisplayIfCapturingAndAsleep()
                 result(inputInjector.inject(data))
             } else {
                 result(false)

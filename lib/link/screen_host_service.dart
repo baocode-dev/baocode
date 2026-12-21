@@ -661,6 +661,9 @@ class ScreenHostService extends ChangeNotifier {
       if (activatedVddThisCall && _activeSession == null) {
         await _disableOwnedVirtualDisplayNow(host);
       }
+      if (capture.error == 'no_displays_found') {
+        throw const LinkRemoteException('noDisplay', 'No displays available');
+      }
       throw LinkRemoteException(
         'failed',
         capture.error ?? 'Failed to start screen capture',
