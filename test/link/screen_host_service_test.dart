@@ -48,6 +48,7 @@ class _FakeBaoScreenHost extends BaoScreenHost {
       StreamController<bool>.broadcast();
 
   final List<Map<String, Object?>> startCalls = [];
+  ScreenCaptureResult? startCaptureResultOverride;
   final List<Map<String, Object?>> updateCalls = [];
   int stopCalls = 0;
   final List<Uint8List> injectedInputs = [];
@@ -184,6 +185,9 @@ class _FakeBaoScreenHost extends BaoScreenHost {
       'fps': fps,
       'bitrateKbps': bitrateKbps,
     });
+    if (startCaptureResultOverride case final override?) {
+      return override;
+    }
     return ScreenCaptureResult(ok: true, width: maxWidth, height: maxHeight);
   }
 
@@ -986,6 +990,38 @@ void main() {
         ),
       );
       expect(host.virtualDisplayToggleCalls, isEmpty);
+    },
+  );
+
+  test(
+    'maps native startCapture no_displays_found error to noDisplay',
+    () async {
+      final host = _FakeBaoScreenHost()
+        ..startCaptureResultOverride = const ScreenCaptureResult(
+          ok: false,
+          error: 'no_displays_found',
+        );
+      final service = ScreenHostService(host: host)..setAllowView(true);
+      addTearDown(() async {
+        service.dispose();
+        await host.dispose();
+      });
+
+      final (client, server, _, _) = await _peerPair();
+      addTearDown(() async {
+        await client.close();
+        await server.close();
+      });
+
+      server.onChannel = (method, params, channel) =>
+          service.handleChannel(server, 'iPhone', params, channel);
+
+      await expectLater(
+        client.openChannel(LinkMethods.screenStream, {'mode': 'preview'}),
+        throwsA(
+          isA<LinkRemoteException>().having((e) => e.code, 'code', 'noDisplay'),
+        ),
+      );
     },
   );
 

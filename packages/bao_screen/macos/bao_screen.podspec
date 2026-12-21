@@ -15,7 +15,7 @@ encoding/decoding, FlutterTexture rendering, and CGEvent input injection for mac
   s.dependency 'FlutterMacOS'
   s.platform         = :osx, '12.0'
   s.swift_version    = '5.0'
-  s.frameworks       = 'VideoToolbox', 'CoreMedia', 'CoreVideo', 'ApplicationServices', 'CoreGraphics'
+  s.frameworks       = 'VideoToolbox', 'CoreMedia', 'CoreVideo', 'ApplicationServices', 'CoreGraphics', 'IOKit'
   s.weak_frameworks  = 'ScreenCaptureKit'
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }
 end
