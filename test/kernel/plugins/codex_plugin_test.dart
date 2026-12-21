@@ -196,6 +196,16 @@ for await (const line of console) {
           .timeout(const Duration(seconds: 5));
       await control('stop_task', {'task_id': 'terminal:thread:cmd:pid1'});
       expect((await stopped)['task_id'], 'terminal:thread:cmd:pid1');
+      final changed = await control('mcp_toggle', {
+        'serverName': 'notes',
+        'enabled': false,
+      });
+      expect(changed['subtype'], 'success');
+      expect(
+        (await control('mcp_status', {})).toString(),
+        contains('disabled'),
+      );
+
       final direct = manager.createSession(
         'codex',
         KernelContext(cwd: temp.path),

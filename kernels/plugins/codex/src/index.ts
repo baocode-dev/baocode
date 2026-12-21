@@ -32,6 +32,7 @@ import {
   resolveExtraArgs,
   initializeCodex,
   openCodex,
+  codexEnvironment,
   redactDiagnostics,
 } from "./connection.ts";
 import { fileDiff } from "./items.ts";
@@ -361,6 +362,7 @@ export const CODEX_CAPABILITIES = [
   "loadHistory",
   "catalog",
   "mcp",
+  "mcpServers",
   "subagents",
   "swarm",
   "quota",
@@ -531,6 +533,8 @@ class CodexSession implements KernelSession {
   );
   private interactions?: CodexInteractions;
   private mcpStatus?: CodexMcpStatus;
+  private readonly mcpOverrides = new Map<string, boolean>();
+  private changingMcp?: Promise<unknown>;
   private selectedPermission: string;
   private contextUsed = 0;
   private pendingPlan?: { id: string; text: string };
@@ -753,6 +757,7 @@ class CodexSession implements KernelSession {
   }
 
   async send(turn: KernelTurn, emit: SessionEmitter): Promise<void> {
+    if (this.changingMcp) await this.changingMcp;
     if (this.disposed || this.sentTurns.has(turn.id)) return;
     this.sentTurns.add(turn.id);
     if (this.sentTurns.size > 2048) this.sentTurns.delete(this.sentTurns.values().next().value!);
@@ -1058,8 +1063,50 @@ class CodexSession implements KernelSession {
   }
 
   async mcp(params: McpActionParams): Promise<unknown> {
+    if (this.changingMcp) await this.changingMcp;
     await this.ensureConnected(this.currentEmit);
-    return this.mcpStatus?.action(params);
+    if (params.action !== "setEnabled") return this.mcpStatus?.action(params);
+    const key = params.name && this.mcpStatus?.localKey(params.name);
+    if (
+      !key ||
+      typeof params.enabled !== "boolean" ||
+      this.running ||
+      this.changingMcp ||
+      this.threadPromise ||
+      this.loadingHistory ||
+      this.terminalTasks.length ||
+      (this.threadId && this.ctx.persist === false)
+    )
+      return { ok: false };
+    const change = this.changeMcp(key, params.enabled);
+    this.changingMcp = change;
+    try {
+      return await change;
+    } finally {
+      this.changingMcp = undefined;
+    }
+  }
+
+  private async changeMcp(key: string, enabled: boolean) {
+    // Restart only this session. A config/value/write would also change every
+    // terminal using the same CODEX_HOME. Retain the previous value on failure.
+    const old = this.mcpOverrides.get(key);
+    const reopen = async () => {
+      await this.release();
+      await this.ensureConnected(this.currentEmit);
+      if (this.resumeId) await this.ensureThread(this.currentEmit);
+      return this.mcpStatus!.refresh();
+    };
+    this.mcpOverrides.set(key, enabled);
+    try {
+      const servers = await reopen();
+      return { ok: true, servers };
+    } catch {
+      if (old === undefined) this.mcpOverrides.delete(key);
+      else this.mcpOverrides.set(key, old);
+      if (!this.disposed) await reopen().catch(() => {});
+      return { ok: false };
+    }
   }
 
   async contextUsage(): Promise<Record<string, unknown>> {
@@ -1444,19 +1491,30 @@ class CodexSession implements KernelSession {
       if (this.disposed || this.generation !== generation) {
         throw new Error("Codex session disposed");
       }
-      const mcpConfig = prepareCodexMcpConfig(this.ctx);
       const accountCodexHome = resolveCodexHomeForAccount(this.ctx.host, this.ctx.accountId);
+      if (this.ctx.accountId && !accountCodexHome) {
+        const message = "The selected Codex account is unavailable. Select an account and retry.";
+        emit.health({ status: "failed", message });
+        throw new Error(message);
+      }
+      const mcpConfig = prepareCodexMcpConfig(this.ctx);
       let client: CodexClient;
       try {
         client = new CodexClient({
           executable,
           // Keep all `-c` overrides after `app-server --stdio` (alongside user
           // extraArgs) so Codex's clap parser never drops pre-subcommand `-c`.
-          extraArgs: [...mcpConfig.args, ...resolveExtraArgs(this.ctx.host)],
+          extraArgs: [
+            ...mcpConfig.args,
+            ...resolveExtraArgs(this.ctx.host),
+            ...[...this.mcpOverrides].flatMap(([name, enabled]) => [
+              "-c",
+              `mcp_servers.${name}.enabled=${enabled}`,
+            ]),
+          ],
           cwd: this.ctx.cwd,
           env: {
-            ...this.ctx.host.env,
-            ...(accountCodexHome ? { CODEX_HOME: accountCodexHome } : {}),
+            ...codexEnvironment(this.ctx.host, accountCodexHome),
             ...mcpConfig.env,
           },
           onNotification: (method, params) => {
@@ -1534,6 +1592,7 @@ class CodexSession implements KernelSession {
         mcpConfig,
         () => this.threadId,
         () => this.currentEmit,
+        this.mcpOverrides,
       );
       void this.mcpStatus.refresh();
       await this.refreshModels(client, emit);

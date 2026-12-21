@@ -118,3 +118,80 @@ test("interruption after the completed plan item still never offers a runnable d
   ).toBe(false);
   expect(frames("turn/start")).toHaveLength(1);
 });
+
+test("MCP relaunch keeps the thread, waits to send and refuses active turns and host bridges", async () => {
+  const { create, emit, frames, events } = fixture(`
+    if(method==="mcpServerStatus/list"){
+      const disabled=process.argv.includes("mcp_servers.notes.enabled=false");
+      ok({data:[...(disabled?[]:[{name:"notes",runtimeStatus:"connected",tools:{find:{}}}]),{name:"remote",runtimeStatus:"connected"}]});continue;
+    }
+    if(method==="turn/start" && params.input[0].text==="pause"){ start();continue; }
+    if(method==="thread/resume") {ok({thread:{id:threadId},model:"local"});continue;}
+  `);
+  const s = await create({
+    mcpServers: [{ name: "remote", type: "http", url: "http://127.0.0.1:1" }],
+  });
+  await s.send({ id: "1", text: "first" }, emit);
+  const toggle = (name: string, enabled: boolean) =>
+    s.mcp!({ action: "setEnabled", name, enabled });
+  await s.mcp!({ action: "refresh" });
+  expect(await toggle("remote", false)).toEqual({ ok: false });
+  expect(await toggle("unknown", false)).toEqual({ ok: false });
+  expect(await toggle("notes", false)).toMatchObject({ ok: true });
+  await s.send({ id: "2", text: "after" }, emit);
+  expect(frames("thread/start")).toHaveLength(1);
+  expect(frames("thread/resume").map((m) => m.params.threadId)).toEqual(["primary"]);
+  expect(frames("turn/start").map((m) => m.params.threadId)).toEqual(["primary", "primary"]);
+  const pending = s.send({ id: "3", text: "pause" }, emit);
+  expect(await toggle("notes", true)).toEqual({ ok: false });
+  await s.cancel!();
+  await pending;
+  expect(events.filter((e) => e.type === "turnEnded").map((e) => e.interrupted)).toEqual([
+    false,
+    false,
+    true,
+  ]);
+});
+
+test("a removed account cannot silently send using ambient CLI credentials", async () => {
+  const { create, emit, events, frames } = fixture();
+  const session = await create({ accountId: "gone" });
+  await session.send({ id: "never", text: "private" }, emit);
+  expect(frames("turn/start")).toHaveLength(0);
+  expect(events.some((e) => e.type === "turnEnded" && e.interrupted)).toBe(true);
+});
+
+test("a selected account stays bound on release and resume even if the active account changes", async () => {
+  const { dir, create, emit, frames, host } = fixture(`
+    if(method==="thread/start" || method==="thread/resume") {
+      const expected = process.env.CODEX_HOME.endsWith("/accounts/A/codex-home");
+      if(!expected) {fail("Wrong account");continue;}
+      ok({thread:{id:"first"}});continue;
+    }
+  `);
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  for (const name of ["A", "B"])
+    mkdirSync(dir + "/accounts/" + name + "/codex-home", { recursive: true });
+  writeFileSync(
+    dir + "/accounts.json",
+    JSON.stringify({ activeAccountId: "A", accounts: [{ id: "A" }, { id: "B" }] }),
+  );
+  const session = await create({ accountId: "A" });
+  await session.send({ id: "one", text: "start" }, emit);
+  await session.release!();
+  const { codexAccountStoreFor } = await import("../src/accounts.ts");
+  const store = codexAccountStoreFor(host);
+  store.activate("B");
+  await session.send({ id: "two", text: "continue" }, emit);
+  expect(frames("thread/resume")).toHaveLength(1);
+  expect(frames("turn/start").map((f) => f.params.threadId)).toEqual(["first", "first"]);
+});
+
+test("a missing explicit CODEX_HOME explains why the CLI cannot start", async () => {
+  const { dir, host, create, emit, events, frames } = fixture();
+  host.env.CODEX_HOME = dir + "/does-not-exist";
+  const s = await create();
+  await s.send({ id: "missing", text: "hello" }, emit);
+  expect(frames("turn/start")).toHaveLength(0);
+  expect(JSON.stringify(events)).toContain("CODEX_HOME");
+});

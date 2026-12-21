@@ -1,0 +1,72 @@
+import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { mkdirSync, writeFileSync, existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { fixture } from "./harness.ts";
+import plugin from "../src/index.ts";
+import { managedBinaryPath } from "../src/connection.ts";
+
+test("offline remote update verifies desktop uploads, rejects foreign sources and preserves the old CLI on failure", async () => {
+  const { dir, host } = fixture();
+  const version = "0.179.0";
+  const registry = "https://registry.npmjs.org/@openai/codex/";
+  const tag = version + "-" + process.platform + "-" + process.arch;
+  const triple =
+    (process.arch === "arm64" ? "aarch64" : "x86_64") +
+    (process.platform === "darwin" ? "-apple-darwin" : "-unknown-linux-musl");
+  const bytes = await new Bun.Archive(
+    {
+      ["package/vendor/" + triple + "/bin/codex"]: "#!/bin/sh\necho codex-cli " + version + "\n",
+      ["package/vendor/" + triple + "/codex-path/rg"]: "helper",
+    },
+    { compress: "gzip" },
+  ).bytes();
+  const expected = createHash("sha512").update(bytes).digest();
+  const tarball = registry + "-/codex-" + tag + ".tgz";
+  let source = "https://invalid.example/package.tgz";
+  let valid = false;
+  const cache = join(dir, "uploads");
+  mkdirSync(cache);
+  const current = managedBinaryPath(host);
+  mkdirSync(join(current, ".."), { recursive: true });
+  writeFileSync(current, "#!/bin/sh\necho codex-cli 0.160.0\n", { mode: 0o755 });
+  const bin = join(dir, "commands");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "npm"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  host.env = { PATH: bin, HOME: dir };
+  host.config = {};
+  host.hostInfo.isRemote = true;
+  const uploads: string[] = [];
+  host.downloadAsset = async (opts) => {
+    uploads.push(opts.url);
+    expect(opts.allowedPrefixes).toEqual([registry]);
+    expect(opts.destPath).toMatch(/^codex\/[a-zA-Z0-9.-]+$/);
+    const path = join(cache, opts.destPath.slice(6));
+    if (opts.url === tarball) {
+      expect(opts.sha512).toBe(expected.toString("hex"));
+      writeFileSync(path, valid ? bytes : new Uint8Array([42]));
+    } else {
+      const meta =
+        opts.url === registry + "latest"
+          ? { version }
+          : {
+              version: tag,
+              dist: { tarball: source, integrity: "sha512-" + expected.toString("base64") },
+            };
+      writeFileSync(path, JSON.stringify({ name: "@openai/codex", ...meta }));
+    }
+    return { path };
+  };
+  const run = (action: string) => plugin.runAction!(host, action, {}, new AbortController().signal);
+  expect((await run("checkUpdate")).data).toMatchObject({ latestVersion: version });
+  expect((await run("update")).ok).toBe(false);
+  expect(uploads).not.toContain(source);
+  source = tarball;
+  expect((await run("update")).ok).toBe(false);
+  expect((await plugin.checkHealth!(host)).version).toBe("codex-cli 0.160.0");
+  valid = true;
+  expect((await run("update")).ok).toBe(true);
+  expect((await plugin.checkHealth!(host)).version).toBe("codex-cli 0.179.0");
+  expect(existsSync(join(dir, "codex-cli", "codex-path", "rg"))).toBe(true);
+  expect(readdirSync(cache)).toEqual([]);
+});

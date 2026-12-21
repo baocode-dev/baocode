@@ -10,8 +10,11 @@ Use a BaoCode build with kernel plugin API 2. Select Codex, check its status pan
 and sign in there or run `codex login` on the machine that runs the plugin.
 The installation action uses npm in the plugin's data directory. A CLI installed
 with `npm install -g @openai/codex` also works. Update an external CLI with its
-original installer. For SSH sessions, install the CLI on the remote machine and
-use the device sign-in flow when supported.
+original installer. Remote hosts can use device sign-in. If remote npm fails,
+BaoCode can fetch the platform package from the official npm registry on the
+desktop and transfer it to the host. The plugin checks the package URL, SHA-512
+digest and executable version before replacing the previous installation.
+An explicitly configured `CODEX_HOME` must be an existing directory on that host.
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
@@ -45,9 +48,10 @@ use the device sign-in flow when supported.
   subagents, and background terminal tasks. Stop only terminals reported by the
   current thread. The UI depends on the host adapter in the matching BaoCode build.
 - Discover MCP tools, refresh, reconnect and initiate authentication. Reconnect
-  reloads MCP registrations in the current app-server. Per-server enable/disable
-  is unavailable because the CLI exposes no session-local switch. Review MCP
-  permissions separately from the local filesystem sandbox.
+  reloads MCP registrations in the current app-server. Toggle a Codex-configured
+  server when idle. This relaunches the session with a temporary override and
+  leaves `config.toml` intact. Active turns, background terminals, ephemeral
+  threads, and BaoCode-managed bridges are protected from this operation.
 - Display account and quota information when available, context size, token
   counts and rate-limit resets. API-key and custom-provider sessions can lack
   subscription quotas. Title and commit-message helpers use ephemeral,
@@ -56,7 +60,8 @@ use the device sign-in flow when supported.
 Some RPCs depend on the installed CLI version and its experimental API. Older
 servers may omit background tasks or reject isolated auxiliary requests.
 Codex collaboration uses native child-thread events for the swarm view. Reopening
-a conversation restores direct children visible to the current account.
+a conversation restores direct children visible to the current account. A removed
+account must be reselected before its session can be started again.
 
 ## Verification
 
@@ -80,8 +85,10 @@ a real turn, retry and cancellation without using a personal account.
 On POSIX, `--replay` uses a scripted app-server to check a complete successful
 stream, UTF-8, usage deduplication and the final host event.
 Pass `--plugin /absolute/path/to/unpacked/codex` to test a release directory.
-The opt-in native test uses real app-server processes with a local Responses fixture.
-It covers successful turns, fork, rewind, resume and isolated auxiliary prompts.
+The native tests use real app-server processes, temporary homes, a local
+Responses fixture and a local MCP tool. They cover successful turns, fork,
+rewind, resume, isolated auxiliary prompts, and toggling MCP without a config
+write. Live provider responses, OAuth consent and SSH require separate checks.
 
 ## License
 

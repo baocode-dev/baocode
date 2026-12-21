@@ -161,3 +161,62 @@ enabled = false
   },
   45_000,
 );
+
+test.skipIf(!binary)(
+  "native MCP switch changes only the running session and leaves config.toml untouched",
+  async () => {
+    const { dir, create, emit, host } = fixture();
+    const home = join(dir, "home");
+    mkdirSync(home);
+    const tool = join(dir, "mcp.ts");
+    const starts = join(dir, "started.log");
+    writeFileSync(starts, "");
+    writeFileSync(
+      tool,
+      `
+    require("node:fs").appendFileSync(${JSON.stringify(starts)},"started\\n");
+    for await (const line of console) {
+      const {id,method,params}=JSON.parse(line);
+      if(id==null) continue;
+      if (method!=="initialize" && method!=="tools/list") {
+        console.log(JSON.stringify({jsonrpc:"2.0",id,error:{code:-32601,message:"Unknown method"}}));
+        continue;
+      }
+      const result=method==="initialize" ? {protocolVersion:params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:"fixture",version:"1"}} :
+        {tools:[{name:"hello",description:"Hello",inputSchema:{type:"object",properties:{}}}]};
+      console.log(JSON.stringify({jsonrpc:"2.0",id,result}));
+    }
+  `,
+    );
+    const config = join(home, "config.toml");
+    const before = `cli_auth_credentials_store = "file"
+[mcp_servers.fixture]
+command = ${JSON.stringify(process.execPath)}
+args = [${JSON.stringify(tool)}]
+`;
+    writeFileSync(config, before);
+    host.config = { binaryPath: binary };
+    host.env = { HOME: dir, PATH: process.env.PATH, CODEX_HOME: home };
+    const session = await create();
+    await session.prepare!(emit);
+    const refresh = async () =>
+      (
+        (await session.mcp!({ action: "refresh" })) as {
+          servers: Array<{ name: string; status: string; tools: string[] }>;
+        }
+      ).servers.find((s) => s.name === "fixture");
+    expect(await refresh()).toMatchObject({ status: "connected", tools: ["hello"] });
+    const running = await Bun.file(starts).text();
+    expect(running).toContain("started");
+    const toggle = (enabled: boolean) =>
+      session.mcp!({ action: "setEnabled", name: "fixture", enabled });
+    expect(await toggle(false)).toMatchObject({ ok: true });
+    expect(await refresh()).toMatchObject({ status: "disabled" });
+    expect(await Bun.file(starts).text()).toBe(running);
+    expect(await toggle(true)).toMatchObject({ ok: true });
+    expect(await refresh()).toMatchObject({ status: "connected", tools: ["hello"] });
+    expect((await Bun.file(starts).text()).length).toBeGreaterThan(running.length);
+    expect(await Bun.file(config).text()).toBe(before);
+  },
+  45_000,
+);

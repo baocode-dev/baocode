@@ -812,6 +812,29 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             _mergeMcpStatuses(pluginServers, bridged),
           ),
         });
+      case 'mcp_toggle':
+        final plugin = _plugin;
+        final name = request['serverName'];
+        final enabled = request['enabled'];
+        if (plugin is! PluginKernel ||
+            name is! String ||
+            name == _remoteServerName ||
+            enabled is! bool ||
+            !_hasCapability(plugin, KernelCapability.mcpServers)) {
+          _refuse(id, 'MCP server unavailable');
+          return;
+        }
+        try {
+          await _requestMcp(plugin, 'setEnabled', name: name, enabled: enabled);
+          if (!_closed) _respond(id);
+        } on Object {
+          if (!_closed) {
+            _refuse(
+              id,
+              'Cannot change this MCP server during the current session',
+            );
+          }
+        }
       case 'mcp_authenticate':
       case 'mcp_reconnect':
         await _handleMcpAction(
@@ -880,6 +903,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     PluginKernel plugin,
     String action, {
     String? name,
+    bool? enabled,
   }) async {
     if (!await plugin.ensureCreated() ||
         _closed ||
@@ -890,6 +914,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       'instanceId': plugin.instanceId,
       'action': action,
       'name': ?name,
+      'enabled': ?enabled,
     }, Duration(seconds: action == 'refresh' ? 5 : 15));
     if (_closed || !identical(plugin, _plugin)) {
       throw StateError('MCP session unavailable');

@@ -52,6 +52,7 @@
       "loadHistory",
       "catalog",
       "mcp",
+      "mcpServers",
       "subagents",
       "swarm",
       "quota",
