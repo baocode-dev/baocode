@@ -131,6 +131,7 @@ class SideBarPart extends StatelessWidget {
         host: workspace,
         session: scm.session,
         notifications: workspace.notifications,
+        onRescanRepositories: workspace.rescanRepositories,
         islands: WorkbenchStyle.islands,
         ai: options.commitMessage,
         onAsk: chat.canAsk ? chat.ask : null,
