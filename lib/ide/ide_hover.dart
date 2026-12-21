@@ -112,7 +112,6 @@ class IdeHoverBox extends StatelessWidget {
     ),
     child: OpticalDialogSurface.wrap(
       borderRadius: BorderRadius.circular(radius),
-      blurSigma: 14,
       showTopHighlight: false,
       showTopAura: false,
       enableHoverRim: false,

@@ -70,6 +70,7 @@ import 'package:baocode/theme/app_theme.dart' show buildAppTheme;
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/theme/theme_optical_widgets.dart';
 import 'package:baocode/theme/theme_surface_style.dart';
+import 'package:baocode/theme/window_blur.dart';
 import 'package:baocode/theme/workbench_theme.dart';
 import 'package:baocode/workspace/islands.dart';
 import 'package:baocode/workspace/thread_status_mark.dart';
@@ -671,8 +672,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Frosted backdrop filter is active on floating bars in Obsidian Indigo.
-      expect(find.byType(BackdropFilter), findsOneWidget);
+      // Floating bars use opaque optical gradient surfaces with zero local
+      // BackdropFilter blur passes under Obsidian Indigo.
+      expect(find.byType(BackdropFilter), findsNothing);
       expect(find.byType(OpticalSyncScope), findsOneWidget);
 
       // Move pointer across synced tabbed card and exit; settle back to 0 fps.
@@ -926,125 +928,129 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Deep UI surfaces (OpticalDialogSurface, PanelCard, form controls, '
-      'StepBody, IdeSpeedSearchField) adopt optical styling under Obsidian '
-      'Indigo and short-circuit cleanly under Bao Dark', (tester) async {
-    final previous = WorkbenchThemeService.instance;
-    final themes = WorkbenchThemeService()
-      ..restore(setting: ThemeSettingDefaults.colorThemeObsidianIndigo);
-    WorkbenchThemeService.instance = themes;
-    final inputController = TextEditingController(text: 'hello');
-    addTearDown(() async {
-      inputController.dispose();
-      await tester.pumpWidget(const SizedBox.shrink());
-      WorkbenchThemeService.instance = previous;
-      themes.dispose();
-    });
-    await tester.runAsync(themes.initialize);
+  testWidgets(
+    'Deep UI surfaces (OpticalDialogSurface, PanelCard, form controls, '
+    'StepBody, IdeSpeedSearchField) adopt optical styling under Obsidian '
+    'Indigo and short-circuit cleanly under Bao Dark',
+    (tester) async {
+      final previous = WorkbenchThemeService.instance;
+      final themes = WorkbenchThemeService()
+        ..restore(setting: ThemeSettingDefaults.colorThemeObsidianIndigo);
+      WorkbenchThemeService.instance = themes;
+      final inputController = TextEditingController(text: 'hello');
+      addTearDown(() async {
+        inputController.dispose();
+        await tester.pumpWidget(const SizedBox.shrink());
+        WorkbenchThemeService.instance = previous;
+        themes.dispose();
+      });
+      await tester.runAsync(themes.initialize);
 
-    Widget buildDeepSuite() => MaterialApp(
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: Scaffold(
-        body: SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              OpticalDialogSurface.wrap(
-                width: 360,
-                padding: const EdgeInsets.all(12),
-                withMaterial: true,
-                fallback: (child) => Container(
-                  key: const ValueKey('dialog-fallback'),
+      Widget buildDeepSuite() => MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                OpticalDialogSurface.wrap(
                   width: 360,
                   padding: const EdgeInsets.all(12),
-                  child: child,
+                  withMaterial: true,
+                  fallback: (child) => Container(
+                    key: const ValueKey('dialog-fallback'),
+                    width: 360,
+                    padding: const EdgeInsets.all(12),
+                    child: child,
+                  ),
+                  child: const Text('Modal surface'),
                 ),
-                child: const Text('Modal surface'),
-              ),
-              const SizedBox(height: 8),
-              PanelCard(
-                highlighted: true,
-                header: const Text('Approval'),
-                child: const Text('Run command'),
-              ),
-              const SizedBox(height: 8),
-              IdeInputBox(
-                controller: inputController,
-                placeholder: 'Filter...',
-                toggles: [
-                  IdeInputToggle(
-                    icon: Icons.text_fields,
-                    tooltip: 'Case',
-                    checked: true,
-                    onChanged: (_) {},
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  IdeSwitch(
-                    value: true,
-                    onChanged: (_) {},
-                    semanticLabel: 'Toggle',
-                  ),
-                  const SizedBox(width: 8),
-                  SettingsDropdown(
-                    current: 'Obsidian Indigo',
-                    semanticLabel: 'Theme',
-                    entries: () => const [IdeMenuAction('Obsidian Indigo')],
-                  ),
-                  const SizedBox(width: 8),
-                  const IdeKeycap('⌘K'),
-                ],
-              ),
-              const SizedBox(height: 8),
-              IdeCheckbox(
-                label: 'Remember choice',
-                checked: true,
-                onChanged: () {},
-              ),
-              IdeStepSlider(
-                step: 2,
-                count: 4,
-                semanticLabel: 'Zoom',
-                onChanged: (_) {},
-              ),
-              IdeSpeedSearchField(
-                query: 'theme',
-                found: 3,
-                total: 10,
-                onClear: () {},
-              ),
-              const StepBody(child: Text('Command output')),
-            ],
+                const SizedBox(height: 8),
+                PanelCard(
+                  highlighted: true,
+                  header: const Text('Approval'),
+                  child: const Text('Run command'),
+                ),
+                const SizedBox(height: 8),
+                IdeInputBox(
+                  controller: inputController,
+                  placeholder: 'Filter...',
+                  toggles: [
+                    IdeInputToggle(
+                      icon: Icons.text_fields,
+                      tooltip: 'Case',
+                      checked: true,
+                      onChanged: (_) {},
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    IdeSwitch(
+                      value: true,
+                      onChanged: (_) {},
+                      semanticLabel: 'Toggle',
+                    ),
+                    const SizedBox(width: 8),
+                    SettingsDropdown(
+                      current: 'Obsidian Indigo',
+                      semanticLabel: 'Theme',
+                      entries: () => const [IdeMenuAction('Obsidian Indigo')],
+                    ),
+                    const SizedBox(width: 8),
+                    const IdeKeycap('⌘K'),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                IdeCheckbox(
+                  label: 'Remember choice',
+                  checked: true,
+                  onChanged: () {},
+                ),
+                IdeStepSlider(
+                  step: 2,
+                  count: 4,
+                  semanticLabel: 'Zoom',
+                  onChanged: (_) {},
+                ),
+                IdeSpeedSearchField(
+                  query: 'theme',
+                  found: 3,
+                  total: 10,
+                  onClear: () {},
+                ),
+                const StepBody(child: Text('Command output')),
+              ],
+            ),
           ),
         ),
-      ),
-    );
+      );
 
-    // Obsidian Indigo: optical dialogs & frosted panels active, 0 fps at rest.
-    await tester.pumpWidget(buildDeepSuite());
-    await tester.pumpAndSettle();
-    expect(find.byType(OpticalDialogSurface), findsNWidgets(2));
-    expect(find.byType(BackdropFilter), findsNWidgets(2));
-    expect(find.byKey(const ValueKey('dialog-fallback')), findsNothing);
-    expect(tester.binding.hasScheduledFrame, isFalse);
-    expect(tester.takeException(), isNull);
+      // Obsidian Indigo: optical dialogs & frosted panels active, zero local
+      // BackdropFilter passes, 0 fps at rest.
+      await tester.pumpWidget(buildDeepSuite());
+      await tester.pumpAndSettle();
+      expect(find.byType(OpticalDialogSurface), findsNWidgets(2));
+      expect(find.byType(BackdropFilter), findsNothing);
+      expect(find.byKey(const ValueKey('dialog-fallback')), findsNothing);
+      expect(tester.binding.hasScheduledFrame, isFalse);
+      expect(tester.takeException(), isNull);
 
-    // Switch to Bao Dark: zero OpticalDialogSurface, zero BackdropFilter, fallback used.
-    await tester.runAsync(
-      () => themes.setColorTheme(ThemeSettingDefaults.colorThemeDark),
-    );
-    await tester.pumpWidget(buildDeepSuite());
-    await tester.pumpAndSettle();
-    expect(find.byType(OpticalDialogSurface), findsNothing);
-    expect(find.byType(BackdropFilter), findsNothing);
-    expect(find.byKey(const ValueKey('dialog-fallback')), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
+      // Switch to Bao Dark: zero OpticalDialogSurface, zero BackdropFilter, fallback used.
+      await tester.runAsync(
+        () => themes.setColorTheme(ThemeSettingDefaults.colorThemeDark),
+      );
+      await tester.pumpWidget(buildDeepSuite());
+      await tester.pumpAndSettle();
+      expect(find.byType(OpticalDialogSurface), findsNothing);
+      expect(find.byType(BackdropFilter), findsNothing);
+      expect(find.byKey(const ValueKey('dialog-fallback')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'ActivityRow and ShimmerText share optical indigo shimmer under Obsidian '
@@ -1238,15 +1244,15 @@ void main() {
     await tester.pumpWidget(buildHierarchySuite());
     await tester.pumpAndSettle();
 
-    // SettingsDropdown stays flat at rest (no static rim, inner highlight,
-    // outset shadow, or filled container gradient) while keeping hover rim.
+    // SettingsDropdown stays flat at rest and keeps hover rim disabled
+    // (secondary menu triggers use quiet static borders instead of specular).
     final dropdownRim = tester.widget<OpticalHoverRim>(
       find.descendant(
         of: find.byType(SettingsDropdown),
         matching: find.byType(OpticalHoverRim),
       ),
     );
-    expect(dropdownRim.enabled, isTrue);
+    expect(dropdownRim.enabled, isFalse);
     expect(dropdownRim.showStaticRim, isFalse);
     expect(dropdownRim.showInnerTopHighlight, isFalse);
     expect(dropdownRim.outsetShadows, isNull);
@@ -1260,7 +1266,7 @@ void main() {
     expect(dropdownDeco.gradient, isNull);
     expect(dropdownDeco.border, isNull);
 
-    // Secondary OpticalDialogSurface enables surface-tier specular rim.
+    // Secondary OpticalDialogSurface disables dynamic hover rim by default.
     final dialogRim = tester.widget<OpticalHoverRim>(
       find
           .descendant(
@@ -1269,18 +1275,18 @@ void main() {
           )
           .first,
     );
-    expect(dialogRim.enabled, isTrue);
+    expect(dialogRim.enabled, isFalse);
     expect(dialogRim.scale, SpecularScale.surface);
 
-    // IdeSwitch, IdeBackButton, PanelButton, IdeSpeedSearchField, and
-    // OpticalInputSurface all mount enabled OpticalHoverRims at 0 fps rest.
+    // IdeSwitch, IdeBackButton, PanelButton, and IdeSpeedSearchField suppress
+    // dynamic specular rims at 0 fps rest while preserving clean optical chrome.
     final switchRim = tester.widget<OpticalHoverRim>(
       find.descendant(
         of: find.byType(IdeSwitch),
         matching: find.byType(OpticalHoverRim),
       ),
     );
-    expect(switchRim.enabled, isTrue);
+    expect(switchRim.enabled, isFalse);
     expect(switchRim.scale, SpecularScale.micro);
     expect(
       find.descendant(
@@ -1304,7 +1310,7 @@ void main() {
           )
           .first,
     );
-    expect(speedRim.enabled, isTrue);
+    expect(speedRim.enabled, isFalse);
     expect(speedRim.scale, SpecularScale.compact);
     expect(find.byType(OpticalInputSurface), findsOneWidget);
     expect(tester.binding.hasScheduledFrame, isFalse);
@@ -1512,12 +1518,12 @@ void main() {
       await tester.runAsync(themes.initialize);
 
       final style = ThemeSurfaceStyle.current!;
-      expect(style.backdropTopScrimHeight, 84.0);
+      expect(style.backdropTopScrimHeight, 64.0);
       expect(
         style.backdropTopScrimColors.length,
         style.backdropTopScrimStops.length,
       );
-      expect(style.backdropTopScrimColors.first, const Color(0x9406070A));
+      expect(style.backdropTopScrimColors.first, const Color(0x3D06070A));
       expect(style.backdropTopScrimColors.last.a, 0.0);
 
       final key = GlobalKey();
@@ -1670,16 +1676,16 @@ void main() {
       await tester.runAsync(themes.initialize);
 
       // 1. Calibrated foreground hierarchy.
-      expect(themes.colors['tab.activeForeground'], const Color(0xFFE6EAF4));
+      expect(themes.colors['tab.activeForeground'], const Color(0xFFD6DCEB));
       expect(
         themes.colors['textPreformat.foreground'],
-        const Color(0xFFDFE6FA),
+        const Color(0xFFCFD7EE),
       );
-      expect(themes.colors['foreground'], const Color(0xFFD4D8E3));
-      expect(themes.colors['editor.foreground'], const Color(0xFFD4D8E3));
-      expect(themes.colors['sideBar.foreground'], const Color(0xFFD4D8E3));
-      expect(themes.colors['descriptionForeground'], const Color(0xFFA7AFBF));
-      expect(themes.colors['tab.inactiveForeground'], const Color(0xFFA7AFBF));
+      expect(themes.colors['foreground'], const Color(0xFFC3C9D8));
+      expect(themes.colors['editor.foreground'], const Color(0xFFC3C9D8));
+      expect(themes.colors['sideBar.foreground'], const Color(0xFFC3C9D8));
+      expect(themes.colors['descriptionForeground'], const Color(0xFF98A0B2));
+      expect(themes.colors['tab.inactiveForeground'], const Color(0xFF98A0B2));
       expect(themes.colors['disabledForeground'], const Color(0xFF747B8E));
       expect(
         themes.colors['activityBar.inactiveForeground'],
@@ -1858,7 +1864,7 @@ void main() {
         find.byType(OpticalControlSurface).first,
       );
       expect(nestedMenuRow.enableHoverRim, isFalse);
-      expect(nestedMenuRow.showSelectedOutline, isFalse);
+      expect(nestedMenuRow.showSelectedOutline, isTrue);
 
       // Dismiss menu before switching theme.
       await tester.tapAt(const Offset(5, 5));
@@ -2506,7 +2512,8 @@ void main() {
       );
       expect(pickerControl.tier, OpticalControlTier.menuTrigger);
 
-      // ActivityStrip & QueuePanel outer cards disable hover rim.
+      // Collapsed single-row ActivityStrip keeps restrained outer-capsule rim,
+      // while QueuePanel outer card disables hover rim.
       final stripRim = tester.widget<OpticalHoverRim>(
         find
             .descendant(
@@ -2515,7 +2522,7 @@ void main() {
             )
             .first,
       );
-      expect(stripRim.enabled, isFalse);
+      expect(stripRim.enabled, isTrue);
       final queueRim = tester.widget<OpticalHoverRim>(
         find
             .descendant(
@@ -2628,13 +2635,13 @@ void main() {
         ),
       );
       expect(leafRow.enableHoverRim, isFalse);
-      expect(leafRow.showSelectedOutline, isFalse);
+      expect(leafRow.showSelectedOutline, isTrue);
       await menuMouse.removePointer();
       await tester.tapAt(const Offset(750, 550));
       await tester.pumpAndSettle();
 
-      // 3. HeaderMenuBar compact secondary submenu downgrades to elev2Shadows
-      // and suppresses row hover rim & selected outline.
+      // 3. HeaderMenuBar compact secondary submenu downgrades to elev2Shadows,
+      // disables row hover rim, and keeps crisp static selection outline.
       await tester.pumpWidget(
         MaterialApp(
           localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -2674,14 +2681,15 @@ void main() {
         ),
       );
       expect(cmdRow.enableHoverRim, isFalse);
-      expect(cmdRow.showSelectedOutline, isFalse);
+      expect(cmdRow.showSelectedOutline, isTrue);
       await barMouse.removePointer();
       await tester.tapAt(const Offset(750, 550));
       await tester.pumpAndSettle();
 
       // 4. Dropdown menus opened inside SettingsDialog (which uses a PopupRoute
       // without an OpticalDialogSurface ancestor) and via SettingsDropdown must
-      // downgrade to elev2Shadows and suppress row hover rim & selected outline.
+      // downgrade to elev2Shadows, disable row hover rim, and keep static
+      // selection outline.
       await tester.pumpWidget(
         MaterialApp(
           localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -2730,7 +2738,7 @@ void main() {
         ),
       );
       expect(settingsMenuRow.enableHoverRim, isFalse);
-      expect(settingsMenuRow.showSelectedOutline, isFalse);
+      expect(settingsMenuRow.showSelectedOutline, isTrue);
     },
   );
 
@@ -3622,7 +3630,7 @@ void main() {
   );
 
   testWidgets(
-    'real OpticalFrostedSurface, ChatComposer blur split, OpticalAmbientBackdrop, '
+    'real OpticalFrostedSurface, ChatComposer blur-free surfaces, OpticalAmbientBackdrop, '
     'and OpticalRunningBorder dynamic boundaries preserve visuals and isolation',
     (tester) async {
       final themes = await _mountObsidianTheme(tester);
@@ -3648,83 +3656,30 @@ void main() {
         0,
       );
 
-      // 2. Real OpticalFrostedSurface(enableBlur:false) vs (enableBlur:true) over
-      //    real OpticalAmbientBackdrop + OpticalCardSurface stays within <=1/255.
-      Future<Uint8List> renderRealFrosted({required bool blur}) async {
-        final shotKey = GlobalKey();
-        await tester.pumpWidget(
-          Directionality(
-            textDirection: TextDirection.ltr,
-            child: Center(
-              child: RepaintBoundary(
-                key: shotKey,
-                child: SizedBox(
-                  width: 400,
-                  height: 240,
-                  child: ColoredBox(
-                    color: const Color(0xFF06070A),
-                    child: OpticalAmbientBackdrop(
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: OpticalCardSurface(
-                          style: style,
-                          frosted: true,
-                          child: Align(
-                            alignment: Alignment.bottomCenter,
-                            child: Padding(
-                              padding: const EdgeInsets.fromLTRB(28, 0, 28, 16),
-                              child: SizedBox(
-                                width: 320,
-                                height: 80,
-                                child: OpticalFrostedSurface(
-                                  borderRadius: const BorderRadius.all(
-                                    Radius.circular(12),
-                                  ),
-                                  topColor: style.composerFrostedTop,
-                                  bottomColor: style.composerFrostedBottom,
-                                  enableBlur: blur,
-                                  child: const SizedBox.expand(),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
+      // 2. Real OpticalFrostedSurface renders opaque gradient surface without
+      //    any per-widget BackdropFilter pass.
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Center(
+            child: SizedBox(
+              width: 320,
+              height: 80,
+              child: OpticalFrostedSurface(
+                borderRadius: const BorderRadius.all(Radius.circular(12)),
+                topColor: style.composerFrostedTop,
+                bottomColor: style.composerFrostedBottom,
+                child: const SizedBox.expand(),
               ),
             ),
           ),
-        );
-        await tester.pump();
-        final ro =
-            shotKey.currentContext!.findRenderObject()!
-                as RenderRepaintBoundary;
-        final img = (await tester.runAsync(() => ro.toImage(pixelRatio: 1.0)))!;
-        final bd = (await tester.runAsync(
-          () => img.toByteData(format: ui.ImageByteFormat.rawRgba),
-        ))!;
-        img.dispose();
-        return bd.buffer.asUint8List();
-      }
-
-      final withBlur = await renderRealFrosted(blur: true);
-      final noBlur = await renderRealFrosted(blur: false);
-      var maxFrostedDiff = 0;
-      for (var i = 0; i < withBlur.length; i++) {
-        final d = (withBlur[i] - noBlur[i]).abs();
-        if (d > maxFrostedDiff) maxFrostedDiff = d;
-      }
-      expect(
-        maxFrostedDiff,
-        lessThanOrEqualTo(1),
-        reason: 'real OpticalFrostedSurface diverged by $maxFrostedDiff/255',
+        ),
       );
+      await tester.pump();
+      expect(find.byType(BackdropFilter), findsNothing);
 
-      // 3. Real ChatComposer: docked omits BackdropFilter, inline edit
-      //    (onSubmit != null) keeps BackdropFilter, and non-optical theme
-      //    adds zero RepaintBoundary around ComposerImages.
+      // 3. Real ChatComposer: both docked and inline edit omit BackdropFilter,
+      //    and non-optical theme adds zero RepaintBoundary around ComposerImages.
       final session = ChatSession(historyCount: 0);
       addTearDown(session.dispose);
 
@@ -3749,12 +3704,8 @@ void main() {
 
       await tester.pumpWidget(composerHost());
       await tester.pump();
-      expect(
-        tester
-            .widget<OpticalFrostedSurface>(find.byType(OpticalFrostedSurface))
-            .enableBlur,
-        isFalse,
-      );
+      expect(find.byType(OpticalFrostedSurface), findsOneWidget);
+      expect(find.byType(BackdropFilter), findsNothing);
       expect(
         find.ancestor(
           of: find.byType(ComposerImages),
@@ -3765,12 +3716,8 @@ void main() {
 
       await tester.pumpWidget(composerHost(onSubmit: (_) {}));
       await tester.pump();
-      expect(
-        tester
-            .widget<OpticalFrostedSurface>(find.byType(OpticalFrostedSurface))
-            .enableBlur,
-        isTrue,
-      );
+      expect(find.byType(OpticalFrostedSurface), findsOneWidget);
+      expect(find.byType(BackdropFilter), findsNothing);
 
       await tester.runAsync(
         () => themes.setColorTheme(ThemeSettingDefaults.colorThemeDark),
@@ -4419,6 +4366,311 @@ void main() {
       expect(debugOpticalGlowCacheStats().entries, 0);
       expect(debugOpticalGlowCacheStats().shaders, 0);
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Optical surface polish: collinear top highlight, menu row selection, '
+    'flat switches/chips, ActivityStrip expand transition, IslandTabShape '
+    'seam alignment, and compact flat IdeTabStrip',
+    (tester) async {
+      await _mountObsidianTheme(tester);
+      final style = ThemeSurfaceStyle.obsidianIndigo;
+
+      // 1. Collinear y=0.5px inner top highlight stays on row y=0 (never draws
+      //    a separate bright bar at y=1) and vanishes when alpha is 0.
+      Future<Uint8List> captureRim(Color? hlColor) async {
+        final key = GlobalKey();
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Center(
+              child: RepaintBoundary(
+                key: key,
+                child: ColoredBox(
+                  color: const Color(0xFF0B0E17),
+                  child: SizedBox(
+                    width: 160,
+                    height: 44,
+                    child: OpticalHoverRim(
+                      borderRadius: BorderRadius.circular(10),
+                      enabled: false,
+                      showStaticRim: true,
+                      showInnerTopHighlight: true,
+                      innerTopHighlightColor: hlColor,
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final rb =
+            key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+        final img = (await tester.runAsync(() => rb.toImage(pixelRatio: 1.0)))!;
+        final bd = (await tester.runAsync(
+          () => img.toByteData(format: ui.ImageByteFormat.rawRgba),
+        ))!;
+        img.dispose();
+        return bd.buffer.asUint8List();
+      }
+
+      final collinearPx = await captureRim(style.innerTopHighlightColor);
+      final singleRimPx = await captureRim(Colors.transparent);
+      // Center of top edge (x=80, y=0) is brighter with collinear highlight,
+      // while row y=1 immediately below stays identical to single-rim baseline.
+      final topCenterY0 = (0 * 160 + 80) * 4;
+      final topCenterY1 = (1 * 160 + 80) * 4;
+      expect(
+        collinearPx[topCenterY0 + 2],
+        greaterThan(singleRimPx[topCenterY0 + 2]),
+      );
+      expect(
+        (collinearPx[topCenterY1 + 2] - singleRimPx[topCenterY1 + 2]).abs(),
+        lessThanOrEqualTo(1),
+      );
+
+      // 2. OpticalControlSurface default specular gating & flat micro controls.
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                OpticalControlSurface(
+                  key: const ValueKey('primary-compact'),
+                  tier: OpticalControlTier.primary,
+                  scale: SpecularScale.compact,
+                  child: const Text('Run'),
+                ),
+                OpticalControlSurface(
+                  key: const ValueKey('primary-micro'),
+                  tier: OpticalControlTier.primary,
+                  scale: SpecularScale.micro,
+                  child: const Text('Go'),
+                ),
+                OpticalControlSurface(
+                  key: const ValueKey('menu-selected-row'),
+                  tier: OpticalControlTier.row,
+                  selected: true,
+                  showLeftSelectionArc: false,
+                  child: const Text('Selected item'),
+                ),
+                IdeSwitch(
+                  value: true,
+                  semanticLabel: 'Toggle',
+                  onChanged: (_) {},
+                ),
+                IdeTabStrip(
+                  flat: true,
+                  small: true,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IdeEditorTab(
+                        icon: const Icon(Codicons.terminal, size: 13),
+                        label: 'zsh',
+                        active: true,
+                        onSelect: () {},
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      OpticalHoverRim rimOf(Finder parent) => tester.widget<OpticalHoverRim>(
+        find.descendant(of: parent, matching: find.byType(OpticalHoverRim)),
+      );
+      final compactPrimary = rimOf(
+        find.byKey(const ValueKey('primary-compact')),
+      );
+      final microPrimary = rimOf(find.byKey(const ValueKey('primary-micro')));
+      final menuSelected = rimOf(
+        find.byKey(const ValueKey('menu-selected-row')),
+      );
+      final switchRim = rimOf(find.byType(IdeSwitch));
+      final compactTabRim = rimOf(find.byType(IdeEditorTab));
+
+      expect(compactPrimary.enabled, isTrue);
+      expect(compactPrimary.outsetShadows, isNotNull);
+      expect(microPrimary.enabled, isFalse);
+      expect(microPrimary.outsetShadows, isNull);
+      expect(menuSelected.enabled, isFalse);
+      expect(menuSelected.showStaticRim, isTrue);
+      expect(menuSelected.staticRimTopColor, style.menuSelectedRimTop);
+      expect(menuSelected.staticRimBottomColor, style.menuSelectedRimBottom);
+      expect(switchRim.enabled, isFalse);
+      expect(switchRim.outsetShadows, isNull);
+      expect(compactTabRim.enabled, isFalse);
+      expect(compactTabRim.showStaticRim, isTrue);
+      expect(compactTabRim.staticRimTopColor, style.tabActiveRimTop);
+      expect(compactTabRim.staticRimBottomColor, style.tabActiveRimBottom);
+      expect(compactTabRim.showInnerTopHighlight, isTrue);
+      expect(compactTabRim.outsetShadows, isNull);
+      expect(tester.getSize(find.byType(IdeTabStrip)).height, 32.0);
+
+      // 3. ActivityStrip collapsed capsule enables restrained rim; expanding
+      //    switches outer card & ChangeTree rows to rim-disabled mode.
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: SizedBox(
+              width: 480,
+              child: ActivityStrip(
+                tasks: const [],
+                changes: const [
+                  FileChange(path: 'lib/a.dart', added: 4, removed: 1),
+                  FileChange(path: 'lib/b.dart', added: 2, removed: 0),
+                ],
+                onKeep: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final collapsedRim = tester.widget<OpticalHoverRim>(
+        find
+            .descendant(
+              of: find.byType(ActivityStrip),
+              matching: find.byType(OpticalHoverRim),
+            )
+            .first,
+      );
+      expect(collapsedRim.enabled, isTrue);
+
+      await tester.tap(find.byType(ActivityStrip));
+      await tester.pumpAndSettle();
+      final expandedRim = tester.widget<OpticalHoverRim>(
+        find
+            .descendant(
+              of: find.byType(ActivityStrip),
+              matching: find.byType(OpticalHoverRim),
+            )
+            .first,
+      );
+      expect(expandedRim.enabled, isFalse);
+      final treeRows = tester
+          .widgetList<IdeListRow>(find.byType(IdeListRow))
+          .toList();
+      expect(treeRows, isNotEmpty);
+      expect(treeRows.every((r) => !r.enableHoverRim), isTrue);
+
+      // 4. IslandTabShape flush-left optical seam protects the card's left 1px
+      //    rim in onFootMeasured while painting cleanly without throwing.
+      double? gapLeft, gapRight;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 140,
+                height: 36,
+                child: CustomPaint(
+                  painter: IslandTabShape(
+                    fill: style.cardFrostedColors.first,
+                    line: style.tabActiveRimTop,
+                    lineBottom: style.tabActiveRimBottom,
+                    topAuraColor: style.cardTopAuraColor,
+                    flareLeft: false,
+                    resolveCard: () =>
+                        (tabLeft: 0.0, cardTop: 36.0, cardWidth: 300.0),
+                    onFootMeasured: (l, r) {
+                      gapLeft = l;
+                      gapRight = r;
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(gapLeft, isNotNull);
+      expect(gapRight, isNotNull);
+      expect(gapLeft!, greaterThanOrEqualTo(1.0));
+      expect(gapRight!, greaterThan(gapLeft!));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Obsidian Indigo hairline rims, tightened button glow, and WindowBlur-linked popover blur',
+    (tester) async {
+      final prevBlur = WindowBlur.enabled.value;
+      WindowBlur.enabled.value = false;
+      addTearDown(() => WindowBlur.enabled.value = prevBlur);
+      await _mountObsidianTheme(tester);
+
+      final style = ThemeSurfaceStyle.current!;
+      // 0.5px hairline rim on Retina (2x) and crisp 1px fallback on 1x displays.
+      expect(style.rimStrokeWidth, 0.5);
+      expect(style.rimStrokeWidthFor(2.0), 0.5);
+      expect(style.rimStrokeWidthFor(1.0), 1.0);
+
+      // Tightened primary button glow keeps shadows compact.
+      expect(style.sendButtonShadows, hasLength(2));
+      expect(style.sendButtonShadows.last.blurRadius, lessThanOrEqualTo(4.0));
+
+      // Opaque popover surface when native window blur is off.
+      expect(style.popoverSurfaceTop.a, 1.0);
+      expect(style.popoverSurfaceBottom.a, 1.0);
+      expect(style.popoverBlurredSurfaceTop.a, lessThan(0.9));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: Column(
+              children: [
+                OpticalDialogSurface.wrap(
+                  child: const SizedBox(width: 120, height: 60),
+                ),
+                OpticalDialogSurface.wrap(
+                  allowBackdropBlur: false,
+                  child: const SizedBox(width: 120, height: 60),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(BackdropFilter), findsNothing);
+      final offFrosted = tester
+          .widgetList<OpticalFrostedSurface>(find.byType(OpticalFrostedSurface))
+          .toList();
+      expect(offFrosted, hasLength(2));
+      expect(offFrosted[0].topColor, style.popoverSurfaceTop);
+      expect(offFrosted[0].blurSigma, 0.0);
+
+      // Enabling native window blur activates local BackdropFilter only on
+      // transient popovers that allow backdrop blur.
+      WindowBlur.enabled.value = true;
+      await tester.pump();
+      expect(find.byType(BackdropFilter), findsOneWidget);
+      final onFrosted = tester
+          .widgetList<OpticalFrostedSurface>(find.byType(OpticalFrostedSurface))
+          .toList();
+      expect(onFrosted[0].topColor, style.popoverBlurredSurfaceTop);
+      expect(onFrosted[0].blurSigma, style.popoverBlurSigma);
+      expect(onFrosted[1].topColor, style.popoverSurfaceTop);
+      expect(onFrosted[1].blurSigma, 0.0);
     },
   );
 }

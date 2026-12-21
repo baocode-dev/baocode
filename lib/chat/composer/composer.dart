@@ -1926,7 +1926,6 @@ class ChatComposerState extends State<ChatComposer>
           borderRadius: radius,
           topColor: style.composerFrostedTop,
           bottomColor: style.composerFrostedBottom,
-          enableBlur: widget.onSubmit != null,
           child: box,
         ),
       ),

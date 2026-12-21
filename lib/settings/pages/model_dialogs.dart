@@ -91,7 +91,7 @@ class ModelCheckbox extends StatelessWidget {
                 ? OpticalHoverRim(
                     scale: SpecularScale.micro,
                     borderRadius: radius,
-                    enabled: onChanged != null && !colors.highContrast,
+                    enabled: false,
                     semanticTint: checked ? AppColors.accent : null,
                     child: box,
                   )

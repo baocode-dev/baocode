@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 
 import '../base/step_clock.dart';
 import 'theme_surface_style.dart';
+import 'window_blur.dart';
 import 'workbench_theme.dart' show WorkbenchThemeService, themeColors;
 
 part 'optical/optical_core.dart';

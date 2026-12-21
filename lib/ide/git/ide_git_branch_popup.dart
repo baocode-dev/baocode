@@ -401,7 +401,6 @@ class _IdeGitBranchPopupState extends State<IdeGitBranchPopup> {
     if (_active >= items.length) _active = _firstSelectable(items);
     return OpticalDialogSurface.wrap(
       borderRadius: BorderRadius.circular(8),
-      blurSigma: 18,
       showTopAura: false,
       shadows: ThemeSurfaceStyle.current?.menuShadows,
       fallbackDecoration: BoxDecoration(

@@ -576,7 +576,6 @@ class _DragChip extends StatelessWidget {
       constraints: const BoxConstraints(maxWidth: 260),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       borderRadius: BorderRadius.circular(8),
-      blurSigma: 16,
       showTopHighlight: false,
       showTopAura: false,
       shadows: ThemeSurfaceStyle.current?.elev2Shadows,

@@ -368,7 +368,7 @@ class _FileHeader extends StatelessWidget {
               borderRadius: const BorderRadius.vertical(
                 top: Radius.circular(8),
               ),
-              enabled: !themeColors.highContrast,
+              enabled: false,
               child: child,
             );
           },

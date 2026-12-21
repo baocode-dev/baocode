@@ -142,7 +142,6 @@ class SidebarMenuState extends State<SidebarMenu> {
       width: widget.width,
       padding: const EdgeInsets.all(4),
       borderRadius: BorderRadius.circular(8),
-      blurSigma: 18,
       showTopHighlight: false,
       showTopAura: false,
       shadows: ThemeSurfaceStyle.current?.menuShadows,
@@ -206,18 +205,23 @@ class _MenuRowState extends State<_MenuRow> {
   }) {
     if (style != null) {
       final item = widget.item;
+      final hoverRim =
+          _hovered && !item.destructive && style.rowHoverRimTop != null;
+      final showRim = (item.checked && !_hovered) || hoverRim;
       return OpticalHoverRim(
         scale: SpecularScale.compact,
         borderRadius: BorderRadius.circular(6),
         selected: item.checked,
-        showStaticRim: item.checked && !_hovered,
-        staticRimTopColor: style.selectedOutlineTop.withValues(alpha: 0.14),
-        staticRimBottomColor: style.selectedOutlineBottom.withValues(
-          alpha: 0.05,
-        ),
-        showInnerTopHighlight: _hovered,
+        showStaticRim: showRim,
+        staticRimTopColor: hoverRim
+            ? style.rowHoverRimTop
+            : style.menuSelectedRimTop,
+        staticRimBottomColor: hoverRim
+            ? style.rowHoverRimBottom
+            : style.menuSelectedRimBottom,
+        showInnerTopHighlight: false,
         semanticTint: item.destructive ? destructiveColor : null,
-        enabled: !themeColors.highContrast,
+        enabled: false,
         height: 28,
         padding: const EdgeInsets.symmetric(horizontal: 8),
         backgroundDuration: const Duration(milliseconds: 110),
@@ -235,8 +239,8 @@ class _MenuRowState extends State<_MenuRow> {
             : item.checked
             ? LinearGradient(
                 colors: [
-                  style.selectedFillStart.withValues(alpha: 0.08),
-                  style.selectedFillEnd.withValues(alpha: 0.015),
+                  style.menuSelectedFillStart,
+                  style.menuSelectedFillEnd,
                 ],
               )
             : null,

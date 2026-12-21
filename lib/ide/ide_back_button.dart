@@ -200,10 +200,11 @@ class _CompactState extends State<_Compact> {
       scale: SpecularScale.compact,
       borderRadius: BorderRadius.circular(6),
       selected: _focused,
+      enabled: false,
       showStaticRim: _focused,
       staticRimTopColor: style.focusedRingTopColor,
       staticRimBottomColor: style.focusedRingBottomColor,
-      showInnerTopHighlight: lit,
+      showInnerTopHighlight: false,
       backgroundGradient: lit
           ? LinearGradient(
               begin: Alignment.topCenter,

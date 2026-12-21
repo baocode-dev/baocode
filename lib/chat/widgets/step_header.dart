@@ -400,7 +400,7 @@ class _StepBodyState extends State<StepBody> {
           showStaticRim: true,
           staticRimTopColor: style.bubbleRimTop,
           staticRimBottomColor: style.bubbleRimBottom,
-          outsetShadows: style.elev1Shadows,
+          outsetShadows: null,
           child: Container(
             width: double.infinity,
             decoration: BoxDecoration(

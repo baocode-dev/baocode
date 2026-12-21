@@ -235,7 +235,7 @@ class OpticalHoverRim extends SingleChildRenderObjectWidget {
     EdgeInsetsGeometry? margin,
     Clip clipBehavior = Clip.none,
     bool showInnerTopHighlight = false,
-    bool enabled = true,
+    bool enabled = false,
     bool hovered = false,
     bool frosted = false,
     Color? accentColor,
@@ -296,7 +296,7 @@ class OpticalHoverRim extends SingleChildRenderObjectWidget {
           : (frosted ? null : s.bubbleRimBottom),
       showInnerTopHighlight: showInnerTopHighlight,
       semanticTint: accentColor,
-      outsetShadows: hc ? null : s.elev1Shadows,
+      outsetShadows: null,
       backgroundGradient: backgroundColor != null ? null : _vg(top, bot),
       width: width,
       padding: backgroundColor != null ? null : padding,
@@ -315,10 +315,7 @@ class OpticalHoverRim extends SingleChildRenderObjectWidget {
       c.getInheritedWidgetOfExactType<MediaQuery>()?.data.disableAnimations ??
       false;
 
-  double _dpr(BuildContext c) =>
-      (outsetShadows != null && outsetShadows!.isNotEmpty)
-      ? _contextDpr(c)
-      : 2.0;
+  double _dpr(BuildContext c) => _contextDpr(c);
 
   @override
   RenderOpticalBox createRenderObject(BuildContext context) =>
@@ -360,7 +357,6 @@ class RenderOpticalBox extends RenderProxyBox
   }
 
   static final _fillP = Paint();
-  static final _lineP = Paint()..strokeWidth = 1;
   static final _strokeP = Paint()..style = PaintingStyle.stroke;
   static final _washCols = List<Color>.filled(3, const Color(0x00000000));
   static final _restCols = List<Color>.filled(2, const Color(0x00000000));
@@ -390,10 +386,11 @@ class RenderOpticalBox extends RenderProxyBox
   RRect? _clipRR, _rimRR;
   SpecularMetrics? _metrics;
   Color? _peakC, _midC, _clearC, _washC;
-  ui.Shader? _restSh, _rimSh, _topHLSh, _bgSh;
+  ui.Shader? _restSh, _rimSh, _topHLSh, _inlineHLSh, _bgSh;
   Gradient? _bgShGrad;
   (double, int, int, int)? _rimKey;
-  (double, double, double, int, int)? _topHLKey;
+  (double, double, double, int, int, double)? _topHLKey;
+  (double, double, int, int, double)? _inlineHLKey;
 
   Gradient? get targetGradient => _targetGrad;
   bool get _trackHover => _style != null && _w.enabled && _sync == null;
@@ -433,13 +430,15 @@ class RenderOpticalBox extends RenderProxyBox
     _disposeShader(_restSh);
     _disposeShader(_rimSh);
     _disposeShader(_topHLSh);
+    _disposeShader(_inlineHLSh);
     _disposeShader(_bgSh);
-    _restSh = _rimSh = _topHLSh = _bgSh = null;
+    _restSh = _rimSh = _topHLSh = _inlineHLSh = _bgSh = null;
     _restSz = _bgShSz = null;
     _bgShGrad = null;
     _restOp = -1;
     _rimKey = null;
     _topHLKey = null;
+    _inlineHLKey = null;
   }
 
   @override
@@ -589,7 +588,8 @@ class RenderOpticalBox extends RenderProxyBox
         p.staticRimTopColor != w.staticRimTopColor ||
         p.staticRimBottomColor != w.staticRimBottomColor ||
         !_sameShadows(p.outsetShadows, w.outsetShadows);
-    if (styleChanged) {
+    if (styleChanged || _dpr != dpr) {
+      _geomSz = null;
       _specSz = null;
       _clearCachedShaders();
     }
@@ -1048,8 +1048,9 @@ class RenderOpticalBox extends RenderProxyBox
       _clipRR = _rimRR = null;
     }
     final rect = Offset.zero & sz;
+    final sw = _style?.rimStrokeWidthFor(_dpr) ?? 1.0;
     return rim
-        ? (_rimRR ??= _rrectFor(rect, _w.borderRadius, _w.shape, 1))
+        ? (_rimRR ??= _rrectFor(rect, _w.borderRadius, _w.shape, sw))
         : (_clipRR ??= _rrectFor(rect, _w.borderRadius, _w.shape, 0));
   }
 
@@ -1130,6 +1131,8 @@ class RenderOpticalBox extends RenderProxyBox
   void _paintFg(Canvas c, Size sz, ThemeSurfaceStyle s, double op) {
     final w = _w, br = w.borderRadius, bits = w._bits;
     final circle = w.shape == BoxShape.circle;
+    final rimStroke = s.rimStrokeWidthFor(_dpr);
+    final rimHalf = rimStroke * 0.5;
     var clippedGap = false;
     if (w.topBorderGap?.value case final gap?
         when !circle &&
@@ -1168,14 +1171,48 @@ class RenderOpticalBox extends RenderProxyBox
           custom ? null : const [0.0, 0.38, 1.0],
         );
       }
-      _strokeCached(c, _geom(sz, true), _rimSh!);
+      _strokeCached(c, _geom(sz, true), _rimSh!, rimStroke);
     }
-    if ((bits & 4) != 0 && !circle && sz.width > 12) {
-      final l = math.max(br.topLeft.x * 0.7, 3.0);
-      final r = math.max(br.topRight.x * 0.7, 3.0);
-      if (sz.width - l - r > 4) {
-        _lineP.color = w.innerTopHighlightColor ?? s.innerTopHighlightColor;
-        c.drawLine(Offset(l, 1.25), Offset(sz.width - r, 1.25), _lineP);
+    if ((bits & 4) != 0 && (bits & 2) == 0 && !circle && sz.width > 12) {
+      final core = w.innerTopHighlightColor ?? s.innerTopHighlightColor;
+      if (core.a > 0.001) {
+        final l = math.max(br.topLeft.x * 0.85, 4.0);
+        final r = math.max(br.topRight.x * 0.85, 4.0);
+        if (sz.width - l - r > 6) {
+          final flank = s.topHighlightFlankColor.a > 0.001
+              ? _a(
+                  s.topHighlightFlankColor,
+                  (s.topHighlightFlankColor.a * 0.85).clamp(0.0, 1.0),
+                )
+              : _a(core, core.a * 0.55);
+          final p1 = Offset(l, rimHalf), p2 = Offset(sz.width - r, rimHalf);
+          final key = (
+            l,
+            sz.width - r,
+            core.toARGB32(),
+            flank.toARGB32(),
+            rimHalf,
+          );
+          if (_inlineHLSh == null || _inlineHLKey != key) {
+            _disposeShader(_inlineHLSh);
+            _inlineHLKey = key;
+            final cl = _a(flank, 0);
+            _inlineHLSh = ui.Gradient.linear(
+              p1,
+              p2,
+              [cl, flank, core, flank, cl],
+              const [0.0, 0.24, 0.50, 0.76, 1.0],
+            );
+          }
+          _strokeP
+            ..strokeWidth = rimStroke
+            ..shader = _inlineHLSh;
+          try {
+            c.drawLine(p1, p2, _strokeP);
+          } finally {
+            _strokeP.shader = null;
+          }
+        }
       }
     }
     if ((bits & 2) != 0 && !circle && sz.width > 48) {
@@ -1183,8 +1220,15 @@ class RenderOpticalBox extends RenderProxyBox
       final r = math.max(br.topRight.x, sz.width * 0.05);
       if (sz.width - l - r > 16) {
         final f = s.topHighlightFlankColor, tc = s.topHighlightColor;
-        final p1 = Offset(l, 0.5), p2 = Offset(sz.width - r, 0.5);
-        final key = (l, sz.width - r, sz.width, f.toARGB32(), tc.toARGB32());
+        final p1 = Offset(l, rimHalf), p2 = Offset(sz.width - r, rimHalf);
+        final key = (
+          l,
+          sz.width - r,
+          sz.width,
+          f.toARGB32(),
+          tc.toARGB32(),
+          rimHalf,
+        );
         if (_topHLSh == null || _topHLKey != key) {
           _disposeShader(_topHLSh);
           _topHLKey = key;
@@ -1197,7 +1241,7 @@ class RenderOpticalBox extends RenderProxyBox
           );
         }
         _strokeP
-          ..strokeWidth = 1
+          ..strokeWidth = rimStroke
           ..shader = _topHLSh;
         try {
           c.drawLine(p1, p2, _strokeP);
@@ -1211,6 +1255,7 @@ class RenderOpticalBox extends RenderProxyBox
         c,
         _geom(sz, true),
         _vSh(sz.height, [s.selectedOutlineTop, s.selectedOutlineBottom]),
+        rimStroke,
       );
       final cy = sz.height * 0.5, sy = math.max(sz.height * 0.92, 18.0) / 28.0;
       _arcMat[5] = sy;
@@ -1314,9 +1359,11 @@ class RenderOpticalBox extends RenderProxyBox
         () => canvas.drawRRect(_geom(sz, false), _fillP),
       );
     }
-    final brr = m.strokeWidth == 1
+    final rimStroke = s.rimStrokeWidthFor(_dpr);
+    final specStroke = math.min(m.strokeWidth, rimStroke);
+    final brr = specStroke == rimStroke
         ? _geom(sz, true)
-        : _rrectFor(Offset.zero & sz, _w.borderRadius, _w.shape, m.strokeWidth);
+        : _rrectFor(Offset.zero & sz, _w.borderRadius, _w.shape, specStroke);
     if (m.restRimAlpha > 0) {
       if (_restSh == null || _restSz != sz || _restOp != op) {
         _disposeShader(_restSh);
@@ -1326,7 +1373,7 @@ class RenderOpticalBox extends RenderProxyBox
         _restCols[1] = _a(const Color(0xFFFFFFFF), m.restRimAlpha * 0.35 * op);
         _restSh = _vSh(sz.height, _restCols);
       }
-      _strokeCached(canvas, brr, _restSh!, m.strokeWidth);
+      _strokeCached(canvas, brr, _restSh!, specStroke);
     }
     _specCols[0] = _a(_peakC!, m.peakAlpha * op);
     _specCols[1] = _a(_midC!, m.midAlpha * op);
@@ -1335,7 +1382,7 @@ class RenderOpticalBox extends RenderProxyBox
       canvas,
       brr,
       _rSh(cur, m.radius, _specCols, const [0.0, 0.42, 0.74, 1.0]),
-      m.strokeWidth,
+      specStroke,
     );
   }
 }

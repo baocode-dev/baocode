@@ -206,6 +206,7 @@ class IdeListRow extends StatefulWidget {
     this.focused = false,
     this.keepSelectionActive = false,
     this.paintSelection = true,
+    this.enableHoverRim = true,
     this.height = IdeListColors.rowHeight,
     this.tooltip,
   });
@@ -230,6 +231,9 @@ class IdeListRow extends StatefulWidget {
   /// Whether this row paints its own selection fill and outline; false while
   /// a list's sliding selection highlight stands in for them.
   final bool paintSelection;
+
+  /// Whether this row tracks cursor specular refraction under optical themes.
+  final bool enableHoverRim;
   final double height;
   final String? tooltip;
 
@@ -326,13 +330,22 @@ class _IdeListRowState extends State<IdeListRow> {
       final paintSel = selected && widget.paintSelection;
       final activeSel =
           paintSel && (widget.focused || widget.keepSelectionActive);
+      final showHoverRim =
+          !widget.enableHoverRim &&
+          !paintSel &&
+          _hover &&
+          style.rowHoverRimTop != null;
       final opticalRow = OpticalHoverRim(
         borderRadius: radius,
         selected: paintSel,
+        enabled: widget.enableHoverRim && !themeColors.highContrast,
+        showStaticRim: showHoverRim,
+        staticRimTopColor: showHoverRim ? style.rowHoverRimTop : null,
+        staticRimBottomColor: showHoverRim ? style.rowHoverRimBottom : null,
         showLeftSelectionArc: paintSel,
         showLeftSelectionGlow: paintSel,
         leftSelectionGlowAlphaScale: activeSel ? 1.0 : 0.72,
-        showInnerTopHighlight: !paintSel && _hover,
+        showInnerTopHighlight: false,
         backgroundDuration: const Duration(milliseconds: 150),
         backgroundGradient: paintSel
             ? LinearGradient(

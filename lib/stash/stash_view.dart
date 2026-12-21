@@ -1281,7 +1281,6 @@ class StashViewState extends State<StashView> with _StashActions {
     return OpticalDialogSurface.wrap(
       padding: const EdgeInsets.fromLTRB(14, 5, 6, 5),
       borderRadius: radius,
-      blurSigma: 18,
       showTopHighlight: false,
       showTopAura: false,
       withMaterial: true,
@@ -2824,7 +2823,6 @@ class _DragFeedback extends StatelessWidget {
       constraints: const BoxConstraints(maxWidth: 260),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       borderRadius: radius,
-      blurSigma: 0,
       showTopHighlight: false,
       showTopAura: false,
       enableHoverRim: false,

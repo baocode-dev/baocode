@@ -1142,7 +1142,6 @@ class ComposerPickerState extends State<ComposerPicker> {
       height: height,
       padding: padding,
       borderRadius: const BorderRadius.all(Radius.circular(8)),
-      blurSigma: 18,
       showTopHighlight: false,
       showTopAura: false,
       shadows: secondary ? style?.elev2Shadows : style?.menuShadows,
@@ -2261,6 +2260,7 @@ class _PickerRow extends StatelessWidget {
           index: index,
           highlight: highlight,
           height: height,
+          selected: selected,
           child: Row(
             children: [
               option.iconBuilder?.call(
@@ -2323,14 +2323,14 @@ class _Highlighted extends StatelessWidget {
     required this.index,
     required this.highlight,
     required this.height,
-    this.enableHoverRim = true,
+    this.selected = false,
     required this.child,
   });
 
   final int index;
   final ValueListenable<int?> highlight;
   final double height;
-  final bool enableHoverRim;
+  final bool selected;
   final Widget child;
 
   @override
@@ -2343,7 +2343,8 @@ class _Highlighted extends StatelessWidget {
       final row = OpticalControlSurface(
         tier: OpticalControlTier.row,
         hovered: on,
-        enableHoverRim: enableHoverRim,
+        selected: selected,
+        enableHoverRim: false,
         height: height,
         padding: const EdgeInsets.symmetric(horizontal: 8),
         fallbackDecoration: BoxDecoration(
@@ -2420,7 +2421,7 @@ class _SettingRow extends StatelessWidget {
             index: index,
             highlight: highlight,
             height: height,
-            enableHoverRim: false,
+            selected: selected && !toggle,
             child: Row(
               children: [
                 if (full) ...[

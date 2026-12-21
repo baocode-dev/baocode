@@ -152,13 +152,8 @@ final class _MotionHub with WidgetsBindingObserver {
 }
 
 final class _Cache {
-  static final _blur = <double, ui.ImageFilter>{};
   static final _frostedDecs = <(int, int), BoxDecoration>{};
-
-  static ui.ImageFilter blur(double s) => _blur.putIfAbsent(
-    s,
-    () => ui.ImageFilter.blur(sigmaX: s, sigmaY: s, tileMode: TileMode.clamp),
-  );
+  static final _blurFilters = <double, ui.ImageFilter>{};
 
   static BoxDecoration frostedDecoration(Color top, Color bot) {
     final key = (top.toARGB32(), bot.toARGB32());
@@ -168,7 +163,17 @@ final class _Cache {
     })();
   }
 
-  static void clear() => _frostedDecs.clear();
+  static ui.ImageFilter blurFilter(double sigma) =>
+      _blurFilters[sigma] ??= ui.ImageFilter.blur(
+        sigmaX: sigma,
+        sigmaY: sigma,
+        tileMode: ui.TileMode.clamp,
+      );
+
+  static void clear() {
+    _frostedDecs.clear();
+    _blurFilters.clear();
+  }
 }
 
 bool _sameShadows(List<BoxShadow>? a, List<BoxShadow>? b) {

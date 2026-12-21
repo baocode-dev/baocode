@@ -461,7 +461,6 @@ class _UserMessageViewerState extends State<UserMessageViewer> {
         borderRadius: BorderRadius.circular(10),
         topColor: style?.composerFrostedTop,
         bottomColor: style?.composerFrostedBottom,
-        blurSigma: 18,
         showTopHighlight: false,
         showTopAura: false,
         shadows: style?.elev2Shadows,
@@ -953,7 +952,9 @@ class _OpticalBubbleBoxPainter extends BoxPainter {
   static final _rimP = Paint()
     ..style = PaintingStyle.stroke
     ..strokeWidth = 1.0;
-  static final _lineP = Paint()..strokeWidth = 1.0;
+  static final _lineP = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.0;
 
   static Path _outerPathFor(Rect rect) => _MessageShape._path(rect);
 
@@ -984,11 +985,14 @@ class _OpticalBubbleBoxPainter extends BoxPainter {
   );
 
   Size? _cachedSize;
+  double? _cachedRimStroke;
   double? _shaderHeight;
   Path? _outerPath;
   Path? _rimPath;
   Shader? _fillShader;
   Shader? _rimShader;
+  Shader? _topGlowShader;
+  (double, double, int, int, double)? _topGlowKey;
 
   static Shader _vShader(double height, Color top, Color bottom) =>
       LinearGradient(
@@ -1000,8 +1004,10 @@ class _OpticalBubbleBoxPainter extends BoxPainter {
   void _disposeShaders() {
     _fillShader?.dispose();
     _rimShader?.dispose();
-    _fillShader = _rimShader = null;
+    _topGlowShader?.dispose();
+    _fillShader = _rimShader = _topGlowShader = null;
     _shaderHeight = null;
+    _topGlowKey = null;
   }
 
   @override
@@ -1016,6 +1022,8 @@ class _OpticalBubbleBoxPainter extends BoxPainter {
     if (size == null || size.isEmpty) return;
     final rect = Offset.zero & size;
     final dpr = configuration.devicePixelRatio;
+    final rimStroke = style.rimStrokeWidthFor(dpr ?? 2.0);
+    final rimHalf = rimStroke * 0.5;
     if (_fillShader == null ||
         _rimShader == null ||
         _shaderHeight != size.height) {
@@ -1033,7 +1041,9 @@ class _OpticalBubbleBoxPainter extends BoxPainter {
       );
     }
     _fillP.shader = _fillShader;
-    _rimP.shader = _rimShader;
+    _rimP
+      ..strokeWidth = rimStroke
+      ..shader = _rimShader;
     try {
       canvas
         ..save()
@@ -1043,10 +1053,14 @@ class _OpticalBubbleBoxPainter extends BoxPainter {
           ? _MessageShape.radius * 0.85
           : math.max(UserMessageBubble.radius * 0.7, 3.0);
       if (fitted) {
-        if (_cachedSize != size || _outerPath == null || _rimPath == null) {
+        if (_cachedSize != size ||
+            _cachedRimStroke != rimStroke ||
+            _outerPath == null ||
+            _rimPath == null) {
           _cachedSize = size;
+          _cachedRimStroke = rimStroke;
           _outerPath = _MessageShape._path(rect);
-          _rimPath = _MessageShape._path(rect.deflate(0.5));
+          _rimPath = _MessageShape._path(rect.deflate(rimHalf));
         }
         final outerPath = _outerPath!;
         paintOpticalOutsetPathShadows(
@@ -1072,15 +1086,35 @@ class _OpticalBubbleBoxPainter extends BoxPainter {
         final rr = r.toRRect(rect);
         canvas
           ..drawRRect(rr, _fillP)
-          ..drawRRect(rr.deflate(0.5), _rimP);
+          ..drawRRect(rr.deflate(rimHalf), _rimP);
       }
-      if (right - inset * 2 > 4) {
-        _lineP.color = style.innerTopHighlightColor;
-        canvas.drawLine(
-          Offset(inset, 1.25),
-          Offset(right - inset, 1.25),
-          _lineP,
-        );
+      if (right - inset * 2 > 6 && style.innerTopHighlightColor.a > 0.001) {
+        final core = style.innerTopHighlightColor;
+        final flank = style.topHighlightFlankColor.a > 0.001
+            ? style.topHighlightFlankColor.withValues(
+                alpha: (style.topHighlightFlankColor.a * 0.85).clamp(0.0, 1.0),
+              )
+            : core.withValues(alpha: core.a * 0.55);
+        final clear = flank.withValues(alpha: 0);
+        final x1 = inset;
+        final x2 = right - inset;
+        final key = (x1, x2, core.toARGB32(), flank.toARGB32(), rimHalf);
+        if (_topGlowShader == null || _topGlowKey != key) {
+          _topGlowShader?.dispose();
+          _topGlowKey = key;
+          _topGlowShader = LinearGradient(
+            colors: [clear, flank, core, flank, clear],
+            stops: const [0.0, 0.24, 0.50, 0.76, 1.0],
+          ).createShader(Rect.fromLTRB(x1, 0, x2, 1));
+        }
+        _lineP
+          ..strokeWidth = rimStroke
+          ..shader = _topGlowShader;
+        try {
+          canvas.drawLine(Offset(x1, rimHalf), Offset(x2, rimHalf), _lineP);
+        } finally {
+          _lineP.shader = null;
+        }
       }
       canvas.restore();
     } finally {

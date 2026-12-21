@@ -1020,8 +1020,8 @@ void main() {
         dragSurface.shadows,
         ThemeSurfaceStyle.obsidianIndigo.elev2Shadows,
       );
-      expect(dragSurface.blurSigma, 0);
       expect(dragSurface.enableHoverRim, isFalse);
+      expect(find.byType(BackdropFilter), findsNothing);
       await drag.up();
       await tester.pump();
 
@@ -1044,7 +1044,7 @@ void main() {
         batchSurface.shadows,
         ThemeSurfaceStyle.obsidianIndigo.elev2Shadows,
       );
-      expect(batchSurface.blurSigma, 18);
+      expect(find.byType(BackdropFilter), findsNothing);
 
       // Switching back to Bao Dark short-circuits both to non-optical fallbacks.
       await tester.runAsync(

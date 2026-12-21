@@ -9,7 +9,6 @@ import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
-import '../../theme/workbench_theme.dart' show themeColors;
 import '../todo_board.dart';
 import '../widgets/hover_builder.dart';
 import '../widgets/shimmer_text.dart';
@@ -358,12 +357,12 @@ class _TodoBoardCardState extends State<_TodoBoardCard>
             child: OpticalHoverRim(
               scale: SpecularScale.surface,
               borderRadius: radius,
-              enabled: !themeColors.highContrast,
+              enabled: false,
               showStaticRim: true,
               staticRimTopColor: style.bubbleRimTop,
               staticRimBottomColor: style.bubbleRimBottom,
               showInnerTopHighlight: true,
-              outsetShadows: style.elev1Shadows,
+              outsetShadows: null,
               child: Container(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(

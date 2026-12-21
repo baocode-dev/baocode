@@ -71,6 +71,7 @@ class IdeSwitch extends StatelessWidget {
                   ? OpticalControlTier.primary
                   : OpticalControlTier.glass,
               scale: SpecularScale.micro,
+              enableHoverRim: false,
               selected: value,
               enabled: enabled,
               borderRadius: BorderRadius.circular(height / 2),
@@ -95,13 +96,8 @@ class IdeSwitch extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: knob,
                     shape: BoxShape.circle,
-                    boxShadow: [
-                      const BoxShadow(color: Color(0x33000000), blurRadius: 2),
-                      if (style != null && value)
-                        BoxShadow(
-                          color: style.specularPeakColor.withValues(alpha: 0.3),
-                          blurRadius: 4,
-                        ),
+                    boxShadow: const [
+                      BoxShadow(color: Color(0x33000000), blurRadius: 1.5),
                     ],
                   ),
                 ),

@@ -444,7 +444,7 @@ class ExtensionCheckbox extends StatelessWidget {
             ? OpticalHoverRim(
                 scale: SpecularScale.micro,
                 borderRadius: radius,
-                enabled: enabled && !colors.highContrast,
+                enabled: false,
                 semanticTint: checked ? AppColors.accent : null,
                 child: box,
               )

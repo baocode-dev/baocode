@@ -222,6 +222,7 @@ class _IdeGitRemotesDialogState extends State<IdeGitRemotesDialog> {
                                     IdeListRow(
                                       key: ValueKey('remote:$name'),
                                       selected: name == selected,
+                                      enableHoverRim: false,
                                       onTap: () =>
                                           setState(() => _selected = name),
                                       onDoubleTap: () =>

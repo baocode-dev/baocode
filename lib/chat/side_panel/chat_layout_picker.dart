@@ -8,7 +8,6 @@ import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
-import '../../theme/workbench_theme.dart' show themeColors;
 import '../../workspace/islands.dart';
 import 'side_panel_controller.dart';
 
@@ -165,7 +164,6 @@ class ChatLayoutPicker extends StatelessWidget {
       child: OpticalDialogSurface.wrap(
         padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
         borderRadius: BorderRadius.circular(Islands.controlRadius + 2),
-        blurSigma: 18,
         showTopAura: false,
         shadows: ThemeSurfaceStyle.current?.menuShadows,
         fallbackDecoration: BoxDecoration(
@@ -289,24 +287,22 @@ class _LayoutTileState extends State<_LayoutTile> {
       scale: SpecularScale.compact,
       borderRadius: BorderRadius.circular(Islands.controlRadius),
       selected: selected,
-      enabled: !themeColors.highContrast,
+      enabled: false,
       showStaticRim: true,
       staticRimTopColor: selected
-          ? style.selectedOutlineTop
-          : const Color(0x14FFFFFF),
+          ? style.menuSelectedRimTop
+          : (_hover ? style.rowHoverRimTop : null) ?? const Color(0x14FFFFFF),
       staticRimBottomColor: selected
-          ? style.selectedOutlineBottom
-          : const Color(0x08FFFFFF),
-      showInnerTopHighlight: selected || _hover,
-      innerTopHighlightColor: selected
-          ? style.composerFocusedInnerHighlight
-          : style.innerTopHighlightColor,
+          ? style.menuSelectedRimBottom
+          : (_hover ? style.rowHoverRimBottom : null) ??
+                const Color(0x08FFFFFF),
+      showInnerTopHighlight: false,
       backgroundGradient: selected || _hover
           ? LinearGradient(
               begin: selected ? Alignment.centerLeft : Alignment.topCenter,
               end: selected ? Alignment.centerRight : Alignment.bottomCenter,
               colors: selected
-                  ? [style.selectedFillStart, style.selectedFillEnd]
+                  ? [style.menuSelectedFillStart, style.menuSelectedFillEnd]
                   : [style.rowHoverTop, style.rowHoverBottom],
             )
           : null,

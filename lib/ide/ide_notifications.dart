@@ -465,7 +465,6 @@ class _Toast extends StatelessWidget {
       child: OpticalDialogSurface.wrap(
         width: width,
         borderRadius: BorderRadius.circular(10),
-        blurSigma: 18,
         showTopHighlight: false,
         showTopAura: false,
         shadows: ThemeSurfaceStyle.current?.elev2Shadows,
@@ -564,7 +563,6 @@ class _IdeNotificationsCenterState extends State<IdeNotificationsCenter> {
                 maxHeight: math.max(120, constraints.maxHeight),
               ),
               borderRadius: BorderRadius.circular(10),
-              blurSigma: 18,
               showTopAura: false,
               shadows: ThemeSurfaceStyle.current?.menuShadows,
               fallbackDecoration: BoxDecoration(

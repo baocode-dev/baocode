@@ -780,7 +780,6 @@ class _MenuPanel extends StatelessWidget {
     return OpticalDialogSurface.wrap(
       constraints: const BoxConstraints(minWidth: 160),
       borderRadius: BorderRadius.circular(8),
-      blurSigma: 18,
       showTopHighlight: false,
       showTopAura: false,
       shadows: secondary ? style?.elev2Shadows : style?.menuShadows,
@@ -828,7 +827,6 @@ class _MenuPanel extends StatelessWidget {
                         matched: matches[entry] ?? const [],
                         focused: menu.focused == index,
                         keyboard: menu.keyboard,
-                        enableHoverRim: !secondary,
                         onHover: () => onHover(index),
                         onTap: () => onTap(index),
                       ),
@@ -869,7 +867,6 @@ class _MenuItem extends StatelessWidget {
     required this.onHover,
     required this.onTap,
     this.matched = const [],
-    this.enableHoverRim = true,
   });
 
   final IdeMenuAction action;
@@ -880,7 +877,6 @@ class _MenuItem extends StatelessWidget {
 
   /// [focused] by the keyboard: it shows the selection border.
   final bool keyboard;
-  final bool enableHoverRim;
   final VoidCallback onHover;
   final VoidCallback onTap;
 
@@ -937,8 +933,8 @@ class _MenuItem extends StatelessWidget {
             hovered: selected,
             selected: checked && enabled,
             enabled: enabled,
-            enableHoverRim: enableHoverRim,
-            showSelectedOutline: false,
+            enableHoverRim: false,
+            showSelectedOutline: true,
             height: 24,
             margin: const EdgeInsets.symmetric(horizontal: 4),
             fallbackDecoration: BoxDecoration(
@@ -999,7 +995,7 @@ class _MenuItem extends StatelessWidget {
                       softWrap: false,
                       style: TextStyle(
                         color: style != null && enabled && (selected || checked)
-                            ? const Color(0xFFE6EAF4)
+                            ? const Color(0xFFD6DCEB)
                             : color,
                         fontWeight: style != null && checked
                             ? FontWeight.w500

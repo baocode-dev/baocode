@@ -296,7 +296,7 @@ class _StatusItemState extends State<_StatusItem> {
       child = OpticalHoverRim(
         scale: SpecularScale.micro,
         borderRadius: radius,
-        enabled: !colors.highContrast,
+        enabled: false,
         semanticTint: item.background,
         child: child,
       );

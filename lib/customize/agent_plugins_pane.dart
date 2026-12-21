@@ -1671,7 +1671,6 @@ class _PluginToastPill extends StatelessWidget {
       constraints: const BoxConstraints(maxWidth: 440),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
       borderRadius: BorderRadius.circular(999),
-      blurSigma: 18,
       showTopHighlight: false,
       showTopAura: false,
       fallbackDecoration: BoxDecoration(

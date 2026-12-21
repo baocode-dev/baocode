@@ -4912,12 +4912,12 @@ class _JumpToBottomButton extends StatelessWidget {
                   final style? => OpticalHoverRim(
                     scale: SpecularScale.micro,
                     borderRadius: BorderRadius.circular(14),
+                    enabled: false,
                     showStaticRim: true,
-                    showInnerTopHighlight: true,
+                    showInnerTopHighlight: false,
                     outsetShadows: style.elev2Shadows,
                     child: OpticalFrostedSurface(
                       borderRadius: BorderRadius.circular(14),
-                      blurSigma: 14,
                       topColor: style.composerFrostedTop,
                       bottomColor: style.composerFrostedBottom,
                       child: SizedBox.square(

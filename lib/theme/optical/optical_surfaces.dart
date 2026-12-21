@@ -575,17 +575,15 @@ class OpticalFrostedSurface extends StatelessWidget {
     required this.topColor,
     required this.bottomColor,
     required this.child,
-    this.blurSigma = 18.0,
-    this.enableBlur = true,
     this.shadows,
     this.auraStyle,
+    this.blurSigma = 0.0,
   });
   final BorderRadius borderRadius;
   final Color topColor, bottomColor;
-  final double blurSigma;
-  final bool enableBlur;
   final List<BoxShadow>? shadows;
   final ThemeSurfaceStyle? auraStyle;
+  final double blurSigma;
   final Widget child;
 
   @override
@@ -604,13 +602,10 @@ class OpticalFrostedSurface extends StatelessWidget {
             decoration: _Cache.frostedDecoration(topColor, bottomColor),
             child: child,
           );
-    final blur = enableBlur && blurSigma > 0 && !themeColors.highContrast;
-    final clip = ClipRRect(
-      borderRadius: borderRadius,
-      child: blur
-          ? BackdropFilter(filter: _Cache.blur(blurSigma), child: fill)
-          : fill,
-    );
+    final surface = blurSigma > 0
+        ? BackdropFilter(filter: _Cache.blurFilter(blurSigma), child: fill)
+        : fill;
+    final clip = ClipRRect(borderRadius: borderRadius, child: surface);
     final sw = shadows;
     return sw == null || sw.isEmpty
         ? clip
@@ -654,12 +649,12 @@ class OpticalDialogSurface extends StatelessWidget {
     this.constraints,
     this.padding,
     this.borderRadius = const BorderRadius.all(Radius.circular(12)),
-    this.blurSigma = 20.0,
     this.showTopHighlight = true,
     this.showTopAura = true,
     this.highlighted = false,
     this.withMaterial = false,
-    this.enableHoverRim = true,
+    this.enableHoverRim = false,
+    this.allowBackdropBlur = true,
     this.topColor,
     this.bottomColor,
     this.shadows,
@@ -673,12 +668,12 @@ class OpticalDialogSurface extends StatelessWidget {
   }) : width = null,
        height = null,
        constraints = null,
-       blurSigma = 18.0,
        showTopHighlight = false,
        showTopAura = false,
        highlighted = false,
        withMaterial = false,
-       enableHoverRim = true,
+       enableHoverRim = false,
+       allowBackdropBlur = true,
        topColor = null,
        bottomColor = null,
        shadows = null,
@@ -690,9 +685,8 @@ class OpticalDialogSurface extends StatelessWidget {
   final BoxConstraints? constraints;
   final EdgeInsetsGeometry? padding;
   final BorderRadius borderRadius;
-  final double blurSigma;
   final bool showTopHighlight, showTopAura, highlighted, withMaterial;
-  final bool enableHoverRim, _popup;
+  final bool enableHoverRim, allowBackdropBlur, _popup;
   final Color? topColor, bottomColor;
   final List<BoxShadow>? shadows;
 
@@ -706,12 +700,12 @@ class OpticalDialogSurface extends StatelessWidget {
     BoxConstraints? constraints,
     EdgeInsetsGeometry? padding,
     BorderRadius borderRadius = const BorderRadius.all(Radius.circular(12)),
-    double blurSigma = 20.0,
     bool showTopHighlight = true,
     bool showTopAura = true,
     bool highlighted = false,
     bool withMaterial = false,
-    bool enableHoverRim = true,
+    bool enableHoverRim = false,
+    bool allowBackdropBlur = true,
     Color? topColor,
     Color? bottomColor,
     List<BoxShadow>? shadows,
@@ -738,12 +732,12 @@ class OpticalDialogSurface extends StatelessWidget {
       constraints: constraints,
       padding: padding,
       borderRadius: borderRadius,
-      blurSigma: blurSigma,
       showTopHighlight: showTopHighlight,
       showTopAura: showTopAura,
       highlighted: highlighted,
       withMaterial: withMaterial,
       enableHoverRim: enableHoverRim,
+      allowBackdropBlur: allowBackdropBlur,
       topColor: topColor,
       bottomColor: bottomColor,
       shadows: shadows,
@@ -751,8 +745,7 @@ class OpticalDialogSurface extends StatelessWidget {
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _buildSurface(BuildContext context, bool blurred) {
     final s = style, hc = themeColors.highContrast;
     final base = shadows ?? (_popup ? s.elev2Shadows : s.elev3Shadows);
     var body = padding == null
@@ -761,6 +754,7 @@ class OpticalDialogSurface extends StatelessWidget {
     if (withMaterial) {
       body = Material(type: MaterialType.transparency, child: body);
     }
+    final useBlur = blurred && !hc && s.popoverBlurSigma > 0;
     return OpticalHoverRim(
       scale: _popup ? SpecularScale.compact : SpecularScale.surface,
       borderRadius: borderRadius,
@@ -773,12 +767,7 @@ class OpticalDialogSurface extends StatelessWidget {
           ? null
           : (highlighted ? s.focusedRingBottomColor : s.composerRimBottom),
       showTopHighlight: !_popup && showTopHighlight && !highlighted,
-      showInnerTopHighlight: true,
-      innerTopHighlightColor: _popup
-          ? null
-          : (highlighted
-                ? s.composerFocusedInnerHighlight
-                : s.innerTopHighlightColor),
+      showInnerTopHighlight: false,
       outsetShadows: hc
           ? null
           : (highlighted ? s.highlightedShadowsFor(base) : base),
@@ -787,12 +776,30 @@ class OpticalDialogSurface extends StatelessWidget {
       constraints: constraints,
       child: OpticalFrostedSurface(
         borderRadius: borderRadius,
-        topColor: topColor ?? s.popoverSurfaceTop,
-        bottomColor: bottomColor ?? s.popoverSurfaceBottom,
-        blurSigma: blurSigma,
+        topColor:
+            topColor ??
+            (useBlur ? s.popoverBlurredSurfaceTop : s.popoverSurfaceTop),
+        bottomColor:
+            bottomColor ??
+            (useBlur ? s.popoverBlurredSurfaceBottom : s.popoverSurfaceBottom),
         auraStyle: !_popup && showTopAura && !hc ? s : null,
+        blurSigma: useBlur ? s.popoverBlurSigma : 0.0,
         child: body,
       ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final canBlur =
+        allowBackdropBlur &&
+        !themeColors.highContrast &&
+        topColor == null &&
+        bottomColor == null;
+    if (!canBlur) return _buildSurface(context, false);
+    return ValueListenableBuilder<bool>(
+      valueListenable: WindowBlur.enabled,
+      builder: (context, blurred, _) => _buildSurface(context, blurred),
     );
   }
 }
@@ -924,8 +931,7 @@ class OpticalInputSurface extends StatelessWidget {
       staticRimBottomColor: err != null
           ? _a(err, focused ? 0.40 : 0.26)
           : (focused ? s.focusedRingBottomColor : const Color(0x12FFFFFF)),
-      showInnerTopHighlight: focused && err == null,
-      innerTopHighlightColor: s.composerFocusedInnerHighlight,
+      showInnerTopHighlight: false,
       semanticTint: err,
       outsetShadows: hc
           ? null
@@ -998,13 +1004,13 @@ final class _TierCache {
     }
     if (tier == OpticalControlTier.chip && sel && tint != null) {
       return _Tier(
-        _vg(_a(tint, lit ? 0.28 : 0.22), _a(tint, lit ? 0.12 : 0.08)),
+        _vg(_a(tint, lit ? 0.24 : 0.18), _a(tint, lit ? 0.10 : 0.06)),
         true,
-        true,
-        _a(tint, 0.56),
-        _a(tint, 0.22),
+        false,
+        _a(tint, 0.44),
+        _a(tint, 0.18),
         null,
-        s.elev1Shadows,
+        null,
         tint,
       );
     }
@@ -1036,16 +1042,18 @@ final class _TierCache {
             ? _vg(_mix(sb, Colors.white, 0.18), _mix(sbb, Colors.white, 0.12))
             : _vg(sb, sbb),
         false,
-        true,
+        !micro,
         null,
         null,
-        s.sendButtonInnerHighlight,
-        lit
-            ? [
-                _bs(const Color(0x47000000), 3, 0, 1),
-                _bs(_a(sb, 0.56), 14, -2, 3),
-              ]
-            : s.sendButtonShadows,
+        micro ? null : s.sendButtonInnerHighlight,
+        micro
+            ? null
+            : (lit
+                  ? [
+                      _bs(const Color(0x42000000), 2, 0, 1),
+                      _bs(_a(sb, 0.30), 6, -1, 1.5),
+                    ]
+                  : s.sendButtonShadows),
         sb,
       ),
       OpticalControlTier.destructive => _Tier(
@@ -1054,14 +1062,16 @@ final class _TierCache {
           _mix(d, Colors.black, lit ? 0.06 : 0.22),
         ),
         false,
-        true,
+        !micro,
         null,
         null,
-        const Color(0x38FFFFFF),
-        [
-          _bs(_a(d, lit ? 0.44 : 0.10), lit ? 16 : 6, lit ? -1 : -2),
-          _bs(const Color(0x52000000), 6, -1, 2),
-        ],
+        micro ? null : const Color(0x38FFFFFF),
+        micro
+            ? null
+            : [
+                _bs(_a(d, lit ? 0.44 : 0.10), lit ? 16 : 6, lit ? -1 : -2),
+                _bs(const Color(0x52000000), 6, -1, 2),
+              ],
         d,
       ),
       OpticalControlTier.glass => _Tier(
@@ -1069,20 +1079,20 @@ final class _TierCache {
             ? _vg(s.glassButtonHoverTop, s.glassButtonHoverBottom)
             : _vg(s.glassButtonTop, s.glassButtonBottom),
         true,
-        true,
+        false,
         sel ? ot : null,
         sel ? ob : null,
         null,
-        s.elev1Shadows,
+        null,
       ),
       OpticalControlTier.menuTrigger =>
         sel
-            ? _Tier(_hg(_a(sf, 0.16), _a(se, 0.04)), true, true, ot, ob)
+            ? _Tier(_hg(_a(sf, 0.14), _a(se, 0.03)), true, false, ot, ob)
             : (lit ? _Tier(rh) : _Tier.empty),
       OpticalControlTier.ghost =>
         sel
             ? _Tier(
-                _vg(_a(sf, 0.18), _a(se, 0.06)),
+                _vg(_a(sf, 0.16), _a(se, 0.05)),
                 true,
                 false,
                 ot,
@@ -1104,28 +1114,38 @@ final class _TierCache {
                 lit ? rh : null,
                 true,
                 false,
-                const Color(0x1CFFFFFF),
-                const Color(0x09FFFFFF),
+                const Color(0x18FFFFFF),
+                const Color(0x08FFFFFF),
               )
             : _Tier(
-                _vg(_a(sf, lit ? 0.28 : 0.22), _a(sf, lit ? 0.12 : 0.08)),
+                _vg(_a(sf, lit ? 0.24 : 0.18), _a(sf, lit ? 0.10 : 0.06)),
                 true,
-                true,
+                false,
                 ot,
                 ob,
                 null,
-                s.elev1Shadows,
+                null,
                 sb,
               ),
       OpticalControlTier.row =>
         !sel
-            ? (lit ? _Tier(rh, false, true) : _Tier.empty)
+            ? (lit
+                  ? _Tier(
+                      rh,
+                      s.rowHoverRimTop != null,
+                      false,
+                      s.rowHoverRimTop,
+                      s.rowHoverRimBottom,
+                    )
+                  : _Tier.empty)
             : _Tier(
-                arc ? _hg(sf, se) : _hg(_a(sf, 0.11), _a(se, 0.025)),
+                arc
+                    ? _hg(sf, se)
+                    : _hg(s.menuSelectedFillStart, s.menuSelectedFillEnd),
                 !arc,
-                lit,
-                arc ? null : _a(ot, 0.55),
-                arc ? null : _a(ob, 0.35),
+                false,
+                arc ? null : s.menuSelectedRimTop,
+                arc ? null : s.menuSelectedRimBottom,
               ),
     };
   }
@@ -1140,8 +1160,9 @@ class OpticalControlSurface extends StatelessWidget {
     this.pressed = false,
     this.selected = false,
     this.enabled = true,
-    this.enableHoverRim = true,
+    this.enableHoverRim,
     this.showSelectedOutline = true,
+    this.showHoverOutline = true,
     this.borderRadius = const BorderRadius.all(Radius.circular(6)),
     this.scale,
     this.padding,
@@ -1159,7 +1180,8 @@ class OpticalControlSurface extends StatelessWidget {
   final OpticalControlTier tier;
   final Widget child;
   final bool hovered, pressed, selected, enabled, showLeftSelectionArc;
-  final bool enableHoverRim, showSelectedOutline;
+  final bool? enableHoverRim;
+  final bool showSelectedOutline, showHoverOutline;
   final BorderRadius borderRadius;
   final SpecularScale? scale;
   final EdgeInsetsGeometry? padding, margin;
@@ -1196,19 +1218,19 @@ class OpticalControlSurface extends StatelessWidget {
         dec: fallbackDecoration,
       );
     }
-    final hc = themeColors.highContrast, lit = selected || (hovered && enabled);
+    final lit = selected || (hovered && enabled);
     final rim = OpticalHoverRim(
       scale: scale,
       borderRadius: borderRadius,
       selected: selected,
-      enabled: enabled && !hc,
+      enabled: false,
       showStaticRim: selected,
-      showInnerTopHighlight: lit,
-      outsetShadows: selected && !hc ? s.elev1Shadows : null,
+      showInnerTopHighlight: false,
+      outsetShadows: null,
       backgroundGradient: lit
           ? _vg(
-              selected ? s.activeTabTop : s.iconButtonHoverTop,
-              selected ? s.activeTabBottom : s.iconButtonHoverBottom,
+              selected ? s.activeTabTop : s.rowHoverTop,
+              selected ? s.activeTabBottom : s.rowHoverBottom,
             )
           : null,
       height: height,
@@ -1254,19 +1276,26 @@ class OpticalControlSurface extends StatelessWidget {
     final strong =
         tier == OpticalControlTier.primary ||
         tier == OpticalControlTier.destructive;
+    final allowRim =
+        enableHoverRim ??
+        (sc != SpecularScale.micro &&
+            (strong || tier == OpticalControlTier.glass));
     final hideSelRim =
         !showSelectedOutline &&
         tier == OpticalControlTier.row &&
         selected &&
         !showLeftSelectionArc;
+    final hideHoverRim =
+        !showHoverOutline && tier == OpticalControlTier.row && !selected;
+    final hideRim = hideSelRim || hideHoverRim;
     Widget w = OpticalHoverRim(
       scale: sc,
       borderRadius: borderRadius,
       selected: selected,
-      enabled: enabled && enableHoverRim && !hc,
-      showStaticRim: hideSelRim ? false : ts.rim,
-      staticRimTopColor: hideSelRim ? null : ts.rT,
-      staticRimBottomColor: hideSelRim ? null : ts.rB,
+      enabled: enabled && allowRim && !hc,
+      showStaticRim: hideRim ? false : ts.rim,
+      staticRimTopColor: hideRim ? null : ts.rT,
+      staticRimBottomColor: hideRim ? null : ts.rB,
       showInnerTopHighlight: ts.iTop,
       innerTopHighlightColor: ts.iCol,
       showLeftSelectionArc: showLeftSelectionArc,

@@ -3481,9 +3481,7 @@ class _NewAgentButtonState extends State<_NewAgentButton> {
                       showInnerTopHighlight: true,
                       outsetShadows: hc
                           ? null
-                          : (hovered
-                                ? _NewAgentButton._hoverShadows
-                                : style.elev1Shadows),
+                          : (hovered ? _NewAgentButton._hoverShadows : null),
                       height: 30,
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                       backgroundDuration: const Duration(milliseconds: 120),

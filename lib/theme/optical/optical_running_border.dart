@@ -134,6 +134,7 @@ class _OpticalRunningBorderState extends State<OpticalRunningBorder> {
     }
     final active = widget.running || widget.focused;
     final animated = widget.running && !_still;
+    final dpr = _contextDpr(context);
     _RunningBorderPainter? p;
     if (!active) {
       _clearPainter();
@@ -144,7 +145,8 @@ class _OpticalRunningBorderState extends State<OpticalRunningBorder> {
           p.running != widget.running ||
           p.focused != widget.focused ||
           p.still != _still ||
-          p.br != widget.borderRadius) {
+          p.br != widget.borderRadius ||
+          p.dpr != dpr) {
         _clearPainter();
         p = _painter = _RunningBorderPainter(
           s,
@@ -153,6 +155,7 @@ class _OpticalRunningBorderState extends State<OpticalRunningBorder> {
           widget.focused,
           _still,
           widget.borderRadius,
+          dpr,
         );
       }
     }
@@ -193,12 +196,14 @@ class _RunningBorderPainter extends CustomPainter {
     this.focused,
     this.still,
     this.br,
+    this.dpr,
   ) : super(repaint: running && !still ? loop : null);
 
   final ThemeSurfaceStyle style;
   final StepLoop loop;
   final bool running, focused, still;
   final BorderRadius br;
+  final double dpr;
 
   static final _lutCache = <(Size, BorderRadius), _RRectAngleLut>{};
   static void clearStaticCaches() => _lutCache.clear();
@@ -369,14 +374,16 @@ class _RunningBorderPainter extends CustomPainter {
     }
 
     if (running || focused) {
-      final rr = br.toRRect(Offset.zero & size).deflate(0.6);
+      final rimStroke = style.rimStrokeWidthFor(dpr);
+      final sw = running ? math.max(rimStroke, 1.0) : rimStroke;
+      final rr = br.toRRect(Offset.zero & size).deflate(sw * 0.5);
       final top = running
           ? _a(style.focusedRingTopColor, 0.42)
           : style.focusedRingTopColor;
       final bot = running
           ? _a(style.focusedRingBottomColor, 0.18)
           : style.focusedRingBottomColor;
-      _drawBaseRim(canvas, rr, size.height, top, bot, running ? 1.25 : 1);
+      _drawBaseRim(canvas, rr, size.height, top, bot, sw);
     }
   }
 
@@ -386,5 +393,6 @@ class _RunningBorderPainter extends CustomPainter {
       o.running != running ||
       o.focused != focused ||
       o.still != still ||
-      o.br != br;
+      o.br != br ||
+      o.dpr != dpr;
 }

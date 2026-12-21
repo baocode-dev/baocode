@@ -338,7 +338,6 @@ class _SuggestionMenuState extends State<SuggestionMenu> {
       child: OpticalDialogSurface.wrap(
         width: menuWidth,
         borderRadius: BorderRadius.circular(10),
-        blurSigma: 18,
         showTopAura: false,
         shadows: ThemeSurfaceStyle.current?.menuShadows,
         fallbackDecoration: BoxDecoration(

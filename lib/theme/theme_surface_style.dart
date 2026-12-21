@@ -34,24 +34,24 @@ class SpecularMetrics {
       SpecularScale.micro => SpecularMetrics(
         radius: (s * 0.78).clamp(12.0, 22.0),
         strokeWidth: 0.85,
-        peakAlpha: selected ? 0.28 : 0.24,
-        midAlpha: selected ? 0.14 : 0.11,
+        peakAlpha: selected ? 0.22 : 0.18,
+        midAlpha: selected ? 0.11 : 0.09,
         restRimAlpha: 0.0,
-        surfaceGlowAlpha: 0.045,
+        surfaceGlowAlpha: 0.035,
       ),
       SpecularScale.compact => SpecularMetrics(
         radius: (l * 0.56).clamp(84.0, 148.0),
         strokeWidth: 1.0,
-        peakAlpha: selected ? 0.52 : 0.38,
-        midAlpha: selected ? 0.28 : 0.22,
-        restRimAlpha: selected ? 0.0 : 0.09,
-        surfaceGlowAlpha: selected ? 0.088 : 0.075,
+        peakAlpha: selected ? 0.28 : 0.25,
+        midAlpha: selected ? 0.15 : 0.13,
+        restRimAlpha: 0.0,
+        surfaceGlowAlpha: selected ? 0.055 : 0.048,
       ),
       SpecularScale.surface => SpecularMetrics(
         radius: (s * 0.48).clamp(165.0, 215.0),
         strokeWidth: 1.0,
-        peakAlpha: 0.40,
-        midAlpha: 0.24,
+        peakAlpha: 0.34,
+        midAlpha: 0.19,
         restRimAlpha: 0.0,
         surfaceGlowAlpha: 0.0,
       ),
@@ -75,20 +75,27 @@ class ThemeSurfaceStyle {
   ThemeSurfaceStyle._();
 
   static const _indigo = Color(0xFF808FFF);
-  static const _w12 = Color(0x12FFFFFF);
   static const _w14 = Color(0x14FFFFFF);
 
   final String themeId = ThemeSettingDefaults.colorThemeObsidianIndigo;
 
   // Rim, specular, and card surfaces.
+  final double rimStrokeWidth = 0.5;
+  double rimStrokeWidthFor(double devicePixelRatio) => rimStrokeWidth < 0.99
+      ? (1.0 / (devicePixelRatio > 0 ? devicePixelRatio : 1.0)).clamp(
+          rimStrokeWidth,
+          1.0,
+        )
+      : rimStrokeWidth;
+
   final rimColors = const [
-    Color(0x18FFFFFF),
-    Color(0x0BFFFFFF),
-    Color(0x05FFFFFF),
+    Color(0x24FFFFFF),
+    Color(0x11FFFFFF),
+    Color(0x07FFFFFF),
   ];
-  final topHighlightColor = const Color(0x26E1E6FF);
-  final topHighlightFlankColor = const Color(0x1C808FFF);
-  final innerTopHighlightColor = _w12;
+  final topHighlightColor = const Color(0x3CE1E6FF);
+  final topHighlightFlankColor = const Color(0x2B808FFF);
+  final innerTopHighlightColor = const Color(0x34E1E6FF);
   final specularPeakColor = const Color(0xFFF0F4FF);
   final surfaceGlowColor = const Color(0xFFA7B2FF);
   final cardSurfaceColors = const [
@@ -112,25 +119,28 @@ class ThemeSurfaceStyle {
   // Tabs, composer, popovers, and bubbles.
   final tabTopGlowCore = const Color(0x6BD7DEFF);
   final tabTopGlowFlank = const Color(0x36808FFF);
-  final tabActiveRimTop = const Color(0x1FFFFFFF);
-  final tabActiveRimBottom = _w12;
+  final tabActiveRimTop = const Color(0x30FFFFFF);
+  final tabActiveRimBottom = const Color(0x24FFFFFF);
   final composerSurfaceTop = const Color(0xFF1B1F2A);
   final composerSurfaceBottom = const Color(0xFF151822);
-  final composerFrostedTop = const Color(0xB8191F2E);
-  final composerFrostedBottom = const Color(0xC7121521);
-  final composerRimTop = const Color(0x1EFFFFFF);
-  final composerRimBottom = const Color(0x0AFFFFFF);
+  final composerFrostedTop = const Color(0xEB191F2E);
+  final composerFrostedBottom = const Color(0xF2121521);
+  final composerRimTop = const Color(0x2BFFFFFF);
+  final composerRimBottom = const Color(0x10FFFFFF);
   final composerFocusedInnerHighlight = const Color(0x17FFFFFF);
   final focusedRingTopColor = const Color(0x59A7B2FF);
   final focusedRingBottomColor = const Color(0x26808FFF);
   final BoxShadow focusedGlowShadow = _sh(0x3D808FFF, 24, -6);
   final BoxShadow runningBeamHaloShadow = _sh(0x2B808FFF, 24, -8);
-  final popoverSurfaceTop = const Color(0xD9181C28);
-  final popoverSurfaceBottom = const Color(0xE611141E);
+  final popoverSurfaceTop = const Color(0xFF181C28);
+  final popoverSurfaceBottom = const Color(0xFF11141E);
+  final popoverBlurredSurfaceTop = const Color(0xD1181C28);
+  final popoverBlurredSurfaceBottom = const Color(0xDB11141E);
+  final double popoverBlurSigma = 16.0;
   final bubbleSurfaceTop = const Color(0xEB1C212E);
   final bubbleSurfaceBottom = const Color(0xF0161A25);
-  final bubbleRimTop = const Color(0x1AFFFFFF);
-  final bubbleRimBottom = const Color(0x09FFFFFF);
+  final bubbleRimTop = const Color(0x26FFFFFF);
+  final bubbleRimBottom = const Color(0x0EFFFFFF);
 
   // Interactive controls, selection, and accents.
   final glassButtonTop = _w14;
@@ -141,8 +151,10 @@ class ThemeSurfaceStyle {
   final iconButtonHoverBottom = const Color(0x0BFFFFFF);
   final activeTabTop = const Color(0x16FFFFFF);
   final activeTabBottom = const Color(0x0EFFFFFF);
-  final rowHoverTop = _w12;
-  final rowHoverBottom = const Color(0x09FFFFFF);
+  final rowHoverTop = const Color(0x0CE0E6FF);
+  final rowHoverBottom = const Color(0x06C8D2FF);
+  final Color? rowHoverRimTop = null;
+  final Color? rowHoverRimBottom = null;
   final selectedArcColors = const [
     Color(0xF5F4F7FF),
     Color(0xC7B0BCFF),
@@ -155,12 +167,16 @@ class ThemeSurfaceStyle {
   final selectedFillEnd = const Color(0x08FFFFFF);
   final selectedOutlineTop = const Color(0x2BA7B2FF);
   final selectedOutlineBottom = const Color(0x12808FFF);
+  final menuSelectedFillStart = const Color(0x14808FFF);
+  final menuSelectedFillEnd = const Color(0x04FFFFFF);
+  final menuSelectedRimTop = const Color(0x24A7B2FF);
+  final menuSelectedRimBottom = const Color(0x0D808FFF);
   final sendButtonTop = const Color(0xFF6E7AE2);
   final sendButtonBottom = const Color(0xFF5E6AD2);
   final sendButtonInnerHighlight = const Color(0x38FFFFFF);
   final List<BoxShadow> sendButtonShadows = List.unmodifiable([
-    _sh(0x3D000000, 2, 0, 1),
-    _sh(0x6B808FFF, 10, -2, 3),
+    _sh(0x38000000, 1.5, 0, 1),
+    _sh(0x33808FFF, 4.0, -1, 1.5),
   ]);
   final stopButtonFill = const Color(0x26F2727D);
   final stopButtonBorder = const Color(0x61F2727D);
@@ -188,19 +204,18 @@ class ThemeSurfaceStyle {
     Color(0x215698E8),
     Color(0x1A705CD2),
   ];
-  // Translucent obsidian top scrim over the full-bleed backdrop: anchors the
-  // title bar with subtle darkening (#9406070A across 84px) while letting the
-  // ambient glow softly bleed through, cosine-easing to transparent with zero
-  // seam.
-  double get backdropTopScrimHeight => 84.0;
+  // Light translucent top scrim over the full-bleed backdrop: anchors the
+  // title bar with subtle darkening (#3D06070A across 64px) while letting the
+  // ambient glow naturally bleed through, easing to transparent with zero seam.
+  double get backdropTopScrimHeight => 64.0;
   List<Color> get backdropTopScrimColors => const [
-    Color(0x9406070A),
-    Color(0x8B06070A),
-    Color(0x7B06070A),
-    Color(0x5F06070A),
     Color(0x3D06070A),
-    Color(0x1A06070A),
-    Color(0x0506070A),
+    Color(0x3906070A),
+    Color(0x3206070A),
+    Color(0x2706070A),
+    Color(0x1906070A),
+    Color(0x0B06070A),
+    Color(0x0206070A),
     Color(0x0006070A),
   ];
   List<double> get backdropTopScrimStops => const [

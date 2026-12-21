@@ -393,7 +393,10 @@ class _IdeGitRebaseDialogState extends State<IdeGitRebaseDialog> {
             Expanded(
               child: Text(
                 problem ?? '',
-                style: TextStyle(fontSize: 12, color: colors['errorForeground']),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: colors['errorForeground'],
+                ),
               ),
             ),
             IdeButton(
@@ -513,6 +516,7 @@ class _IdeGitRebaseDialogState extends State<IdeGitRebaseDialog> {
       height: IdeGitRebaseDialog.rowHeight,
       selected: _selection.contains(entry),
       focused: _listFocus.hasFocus,
+      enableHoverRim: false,
       onTap: () {
         _listFocus.requestFocus();
         final keys = HardwareKeyboard.instance;
