@@ -36,6 +36,30 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v2.0.15">
+    <h2 class="plain"><a href="#v2.0.15">2.0.15</a></h2>
+    <p>This release introduces the multi-kernel agent plugin system with signed hot updates (shipping Antigravity and Codex as official plugins), redesigns the dual-pane model picker alongside the Plugins, Skills, and Stash views, adds zero-permission multi-profile browser routing, and includes reliability and UI fixes across Codex, Antigravity, Claude Code, and chat rendering.</p>
+    <p>New</p>
+    <ul>
+    <li>Agent plugins &amp; hot updates: introduces the multi-kernel agent plugin system with Antigravity and Codex as official bundled plugins, bridging MCP servers, skills, rules, and usage tracking across plugins, with signed background hot updates and a refreshed Plugins manager.</li>
+    <li>Remote plugin execution: runs non-Claude Code plugins locally over an internal remote MCP bridge when working on SSH hosts.</li>
+    <li>Model picker: reworks the model picker into a fixed-height dual-pane layout with top search, clickable source rails, drag-to-reorder source tabs, and cleaner model labels.</li>
+    <li>Workspace views: redesigns the Skills and Stash views and adds a unified search header spanning both panes across Customize, Stash, and Plugins while keeping consistent list widths.</li>
+    <li>Browser multi-profile routing: identifies Chrome profiles without extra permissions and routes browser tool calls across multiple browser profiles and tabs in parallel.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Chat responsiveness: caches model options, plugin icons, and brand icon lookups, and throttles idle step timers to reduce unnecessary rebuilds.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Antigravity &amp; Codex: stops redirecting HOME on macOS and prevents unwanted browser popups while polling Antigravity quota; translates Persistent mode for ChatGPT requests, drops redundant persistent instructions, and supports ultra effort in Codex.</li>
+    <li>Plugins &amp; MCP: notifies active sessions when a plugin is intentionally stopped, and exposes enabled user MCP tools in the built-in agent core.</li>
+    <li>Claude Code &amp; chat: syncs the model cache with ~/.claude/settings.json and detects OS environment overrides, keeps long replies sharp when copied as images, and saves only active composer images.</li>
+    <li>Browser &amp; UI: hardens multi-profile probing, deduplication, and fallback switching; preserves existing alpha on translucent theme tokens; and stabilizes search field geometry, chat width, and picker/stash styling.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.0.14">
     <h2 class="plain"><a href="#v2.0.14">2.0.14</a></h2>
     <p>This release fixes the blank/erroring browser sign-in page introduced in Antigravity CLI 1.5.32+, adds the Obsidian Indigo theme and optical surfaces, switches Stash and Customize to persistent split-pane views with floating Quick Open, introduces complete Vietnamese localization, brings Antigravity ACP quota and Claude Plan reset times into view, and includes a wide round of chat, editor, Windows, and SSH fixes.</p>
