@@ -134,10 +134,12 @@ class _ChatGridViewState extends State<ChatGridView> {
     final rects = _layout(grid, size);
     if (rects.isEmpty) return null;
     final rearrange = widget.drag.rearranging;
+    final detach = widget.drag.detaching;
     if (rearrange && !grid.contains(thread)) return null;
+    if (detach && !grid.canDetach(thread)) return null;
     // A sidebar row shown already only focuses its pane. A title bar's
-    // drag can move it elsewhere in the grid instead.
-    if (!rearrange && rects[thread] != null) {
+    // drag moves the pane elsewhere; a tab's drag pulls that tab out.
+    if (!rearrange && !detach && rects[thread] != null) {
       final rect = rects[thread]!;
       return ChatDrop(
         thread: thread,
@@ -151,6 +153,10 @@ class _ChatGridViewState extends State<ChatGridView> {
       (a, b) => _distance(a.value, at) <= _distance(b.value, at) ? a : b,
     );
     if (rearrange && identical(thread, target)) return null;
+    final ownSlot = detach && identical(grid.ownerOf(thread), target);
+    // Still inside its own tab strip: a slight slip on a tab never splits
+    // the pane top/bottom until the pointer leaves the header.
+    if (ownSlot && at.dy < rect.top + AppMetrics.titleBarHeight) return null;
     // Removing the moved pane frees its cells before splitting the target.
     final splitGrid = rearrange ? (grid.copy()..remove(thread)) : grid;
     PaneSide? side;
@@ -169,17 +175,25 @@ class _ChatGridViewState extends State<ChatGridView> {
       }
     }
     if (side == null) {
+      if (ownSlot) return null;
       return ChatDrop(
         thread: thread,
         target: target,
         side: null,
         preview: rect,
         rearrange: rearrange,
+        detach: detach,
         // Of several, over the pane (a title bar's swaps them).
         covers: !rearrange && grid.length > 1,
       );
     }
-    final next = splitGrid.copy()..split(target, side, thread);
+    final ChatGrid<AgentThread> next;
+    if (detach) {
+      next = grid.copy();
+      if (!next.detach(thread, target, side: side)) return null;
+    } else {
+      next = splitGrid.copy()..split(target, side, thread);
+    }
     // Room for each pane at its least, where the grid needs more than it did.
     final before = grid.least(_min, _gap);
     final after = next.least(_min, _gap);
@@ -197,6 +211,7 @@ class _ChatGridViewState extends State<ChatGridView> {
       preview: _layout(next, size)[thread]!,
       growth: growth,
       rearrange: rearrange,
+      detach: detach,
       // Less than a pixel short is room enough.
       fits:
           windowRoom == null ||

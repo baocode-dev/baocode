@@ -5403,6 +5403,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     }
     if (drop.rearrange) {
       _workspace.rearrangePane(drop.thread, drop.target, side: drop.side);
+    } else if (drop.detach) {
+      _workspace.detachTab(drop.thread, drop.target, side: drop.side);
     } else if (drop.side case final side?) {
       _workspace.openBeside(drop.thread, drop.target, side);
     } else {
@@ -5413,13 +5415,18 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// [pane] and the conversations under it, as tabs in the order they came
   /// to it (see [PaneTabs]): a click shows one in the pane, its close
   /// button closes it; its menu closes others too.
-  Widget _paneTabStrip(AgentThread pane, List<AgentThread> tabs) {
+  Widget _paneTabStrip(
+    AgentThread pane,
+    List<AgentThread> tabs, {
+    ChatDrag? drag,
+  }) {
     final l10n = context.l10n;
     void close(AgentThread tab) => identical(tab, pane)
         ? _workspace.closePane(pane)
         : _workspace.closeCovered(pane, tab);
     return KeepPaneFocus(
       child: PaneTabs(
+        drag: drag,
         tabs: tabs,
         shown: pane,
         onSelect: (tab) => _selectPaneTab(pane, tab),
@@ -5653,7 +5660,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         onSummarizeTitle: () => _workspace.summarizeTitle(thread),
         // Those under it as tabs in place of its title, where they show so.
         titleTabs: !embedded && _workspace.paneTabs && under.isNotEmpty
-            ? _paneTabStrip(thread, tabs)
+            ? _paneTabStrip(thread, tabs, drag: draggable ? _drag : null)
             : null,
         // Side by side, which project each is, and which computer.
         subtitle: place.alone ? null : _paneSubtitle(thread),

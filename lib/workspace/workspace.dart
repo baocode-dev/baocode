@@ -4408,6 +4408,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (_grid.rearrange(thread, target, side: side)) select(thread);
   }
 
+  /// Pulls [thread] out of its pane's tabs: beside [target] on [side], or
+  /// over [target] (when [side] is null). Whatever was under it stays in
+  /// its old pane; the moved agent is focused.
+  void detachTab(AgentThread thread, AgentThread target, {PaneSide? side}) {
+    if (_grid.detach(thread, target, side: side)) select(thread);
+  }
+
   /// Shows [covered], under [pane] (see [ChatGrid.cover]), in [pane]'s
   /// place, [pane] going under it; focused.
   void raiseCovered(AgentThread pane, AgentThread covered) {
