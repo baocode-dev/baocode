@@ -1418,10 +1418,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
           _queueOrder.remove(replaceVisualId);
         }
       } else if (visualIndex != null) {
-        _queueOrder.insert(
-          visualIndex.clamp(0, _queueOrder.length),
-          turn.id,
-        );
+        _queueOrder.insert(visualIndex.clamp(0, _queueOrder.length), turn.id);
       } else {
         _queueOrder.add(turn.id);
       }
@@ -1714,10 +1711,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         return;
       }
       final liveIds = {for (final (liveId, _) in _transcript.queued) liveId};
-      final kernelIndex = _queueOrder
-          .take(to)
-          .where(liveIds.contains)
-          .length;
+      final kernelIndex = _queueOrder.take(to).where(liveIds.contains).length;
       if (_kernel case final QueuesMessages kernel) {
         kernel.moveQueued(id, kernelIndex);
       }
