@@ -126,12 +126,53 @@ Map<String, String> codexHeaders(
   if (session != null && session.isNotEmpty) 'session-id': session,
 };
 
+/// Normalizes Codex catalog UI aliases (`persistent`, `ultra`) to the effort
+/// value the Responses backend accepts (`ModelInfo::resolve_reasoning_effort`
+/// in codex-rs).
+String _resolveCodexEffort(
+  String rawEffort, {
+  Iterable<String>? supportedEfforts,
+}) {
+  final normalized = rawEffort.trim().toLowerCase();
+  if (normalized == 'persistent') return 'disabled';
+  if (normalized == 'ultra') {
+    if (supportedEfforts != null) {
+      final candidates = [
+        for (final effort in supportedEfforts)
+          if (effort.trim().toLowerCase() case final level
+              when level.isNotEmpty &&
+                  level != 'ultra' &&
+                  level != 'persistent')
+            level,
+      ];
+      if (candidates.contains('max')) return 'max';
+      if (candidates.isNotEmpty) return candidates.last;
+    }
+    return 'medium';
+  }
+  return rawEffort;
+}
+
 /// [request] (a Responses request) as the backend takes it: instructions
 /// set, even empty (the system prompt is a developer message), streamed,
 /// nothing stored, the reasoning encrypted to be replayed; without the
 /// fields it refuses.
-Map<String, Object?> prepareCodexRequest(Map<String, Object?> request) {
+Map<String, Object?> prepareCodexRequest(
+  Map<String, Object?> request, {
+  Iterable<String>? supportedEfforts,
+}) {
   request['instructions'] ??= '';
+  if (request['reasoning'] case final Map<String, Object?> reasoning) {
+    if (reasoning['effort'] case final String rawEffort) {
+      final resolved = _resolveCodexEffort(
+        rawEffort,
+        supportedEfforts: supportedEfforts,
+      );
+      if (resolved != rawEffort) {
+        request['reasoning'] = {...reasoning, 'effort': resolved};
+      }
+    }
+  }
   request['stream'] = true;
   request['store'] = false;
   final webSearch = switch (request['tools']) {
@@ -265,7 +306,9 @@ List<RemoteModel> parseCodexModels(Object? json) {
                 final String effort => effort,
                 _ => null,
               }
-              case final effort? when effort.trim().isNotEmpty)
+              case final effort?
+              when effort.trim().isNotEmpty &&
+                  effort.trim().toLowerCase() != 'ultra')
             effort.trim(),
       ],
       _ => null,
