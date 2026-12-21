@@ -3556,6 +3556,40 @@ class AppLocalizationsVi extends AppLocalizations {
   }
 
   @override
+  String queuedAllHeld(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count đang giữ',
+      one: '1 đang giữ',
+    );
+    return '$_temp0 · không tự động gửi';
+  }
+
+  @override
+  String queuedMixed(int active, int held) {
+    String _temp0 = intl.Intl.pluralLogic(
+      active,
+      locale: localeName,
+      other: '$active tin nhắn chờ',
+      one: '1 tin nhắn chờ',
+    );
+    return '$_temp0 · $held đang giữ';
+  }
+
+  @override
+  String get queuedHeldBadge => 'Đang giữ';
+
+  @override
+  String get queuedHold => 'Giữ lại (không tự động gửi khi xong)';
+
+  @override
+  String get queuedUnhold => 'Khôi phục tự động gửi';
+
+  @override
+  String get queuedSend => 'Gửi ngay';
+
+  @override
   String queuedImages(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,

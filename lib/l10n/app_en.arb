@@ -2287,6 +2287,29 @@
       }
     }
   },
+  "queuedAllHeld": "{count, plural, =1{1 on hold} other{{count} on hold}} · won't auto-send",
+  "@queuedAllHeld": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "queuedMixed": "{active, plural, =1{1 queued} other{{active} queued}} · {held, plural, =1{1 on hold} other{{held} on hold}}",
+  "@queuedMixed": {
+    "placeholders": {
+      "active": {
+        "type": "int"
+      },
+      "held": {
+        "type": "int"
+      }
+    }
+  },
+  "queuedHeldBadge": "Hold",
+  "queuedHold": "Hold (don't auto-send when done)",
+  "queuedUnhold": "Resume auto-send",
+  "queuedSend": "Send now",
   "queuedImages": "{count, plural, =1{1 image} other{{count} images}}",
   "@queuedImages": {
     "placeholders": {

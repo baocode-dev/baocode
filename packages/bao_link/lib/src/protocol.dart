@@ -94,6 +94,12 @@ abstract final class LinkMethods {
   /// sync.
   static const moveQueued = 'moveQueued';
 
+  /// `{"session", "id", "held": bool}`: marks the queued message `id` as held
+  /// (待定, will not auto-send when the turn ends) or restores it to auto-send.
+  /// Answered with `{"changed": bool, "id"?: String}`. `unknown` from a desktop
+  /// before held-queue support.
+  static const setQueuedHeld = 'setQueuedHeld';
+
   /// `{"session", "request", "answer"}`: answers what the agent asked (see
   /// [LinkSessionUpdate.interaction]).
   static const answer = 'answer';

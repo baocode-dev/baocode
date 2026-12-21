@@ -716,6 +716,14 @@ class WorkspaceBridge {
         }
         session.moveQueued(id, index);
         return null;
+      case LinkMethods.setQueuedHeld:
+        final session = _thread(params['session']).session;
+        final id = params['id'];
+        final held = params['held'];
+        if (id is! String || held is! bool) {
+          throw const LinkRemoteException('bad', 'Bad queued hold');
+        }
+        return {'changed': await session.setQueuedHeld(id, held: held)};
       case LinkMethods.answer:
         final session = _thread(params['session']).session;
         final pending = session.pendingInteraction;
@@ -2301,7 +2309,7 @@ class _Follow {
     final queued = session.canQueue
         ? [
             for (final (id, item) in session.queued)
-              {'id': id, 'item': _encode(item)},
+              {'id': id, 'item': _encode(item), if (item.held) 'held': true},
           ]
         : null;
     final rest = <Object?>[
