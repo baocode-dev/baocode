@@ -61,6 +61,105 @@ export interface AgyModelsCache {
   account: string | null;
 }
 
+const AGY_EFFORT_ID_SUFFIX = new RegExp(`-(${AGY_EFFORTS.join("|")})$`);
+const AGY_EFFORT_LABEL_SUFFIX =
+  /\s*\((Minimal|Extra Low|Low|Medium|High|Extra High|XHigh)\)$/i;
+
+function sortAgyEfforts(efforts: Iterable<string>): string[] {
+  const seen = new Set<string>();
+  const extras: string[] = [];
+  for (const effort of efforts) {
+    if (!effort || seen.has(effort)) continue;
+    seen.add(effort);
+    if (!(AGY_EFFORTS as readonly string[]).includes(effort)) {
+      extras.push(effort);
+    }
+  }
+  return [
+    ...AGY_EFFORTS.filter((level) => seen.has(level)),
+    ...extras,
+  ];
+}
+
+/**
+ * Collapses thinking-level variants (`-minimal`, `-low`, `-medium`, `-high`,
+ * `-xhigh`) into their base model entry. Handles both raw `agy models` entries
+ * and legacy `account_cache.json` files where newer levels (such as `-xhigh`)
+ * were cached separately from an already-collapsed base model.
+ */
+export function normalizeAgyModels(models: readonly AgyModel[]): AgyModel[] {
+  const baseModels = new Map<string, AgyModel>();
+  const variantsByBase = new Map<string, Array<{ model: AgyModel; level: string }>>();
+
+  for (const model of models) {
+    const match = AGY_EFFORT_ID_SUFFIX.exec(model.id);
+    if (match?.[1]) {
+      const base = model.id.slice(0, match.index);
+      const list = variantsByBase.get(base) ?? [];
+      list.push({ model, level: match[1] });
+      variantsByBase.set(base, list);
+    } else if (!baseModels.has(model.id)) {
+      baseModels.set(model.id, model);
+    }
+  }
+
+  const out: AgyModel[] = [];
+  const done = new Set<string>();
+
+  const emitFamily = (base: string, fallbackLabel: string): void => {
+    if (done.has(base)) return;
+    done.add(base);
+    const primary = baseModels.get(base);
+    const variants = variantsByBase.get(base) ?? [];
+    const efforts = sortAgyEfforts([
+      ...(primary?.efforts ?? []),
+      ...variants.flatMap((v) => [v.level, ...v.model.efforts]),
+    ]);
+    const rawLabel = primary?.label || fallbackLabel;
+    out.push({
+      id: base,
+      label: rawLabel.replace(AGY_EFFORT_LABEL_SUFFIX, ""),
+      efforts,
+    });
+  };
+
+  for (const model of models) {
+    const match = AGY_EFFORT_ID_SUFFIX.exec(model.id);
+    if (match?.[1]) {
+      const base = model.id.slice(0, match.index);
+      const variants = variantsByBase.get(base) ?? [];
+      if (baseModels.has(base) || variants.length > 1) {
+        emitFamily(base, model.label);
+        continue;
+      }
+      if (!done.has(model.id)) {
+        done.add(model.id);
+        out.push({
+          id: model.id,
+          label: model.label,
+          efforts: sortAgyEfforts(model.efforts),
+        });
+      }
+      continue;
+    }
+
+    if ((variantsByBase.get(model.id)?.length ?? 0) > 0) {
+      emitFamily(model.id, model.label);
+      continue;
+    }
+    if (!done.has(model.id)) {
+      done.add(model.id);
+      out.push({
+        id: model.id,
+        label: model.label,
+        efforts: sortAgyEfforts(model.efforts),
+      });
+    }
+  }
+
+  return out;
+}
+
 export function agyModelsCacheFromJson(
   json: Record<string, unknown>,
 ): AgyModelsCache {
@@ -76,7 +175,7 @@ export function agyModelsCacheFromJson(
     typeof rawAccount === "string" && rawAccount.trim().length > 0
       ? rawAccount.trim()
       : null;
-  return { models, account };
+  return { models: normalizeAgyModels(models), account };
 }
 
 export function agyModelsCacheToJson(
@@ -93,51 +192,23 @@ export function agyModelsCacheToJson(
 
 /**
  * Parses `agy models` lines (`<id>\t<label>`), collapsing models that differ
- * only by a thinking-level suffix (`-low`, `-medium`, `-high`) into one entry.
+ * only by a thinking-level suffix (`-minimal`, `-low`, `-medium`, `-high`,
+ * `-xhigh`) into one entry.
  */
 export function parseAgyModels(output: string): AgyModel[] {
-  const rows: Array<[string, string]> = [];
+  const rows: AgyModel[] = [];
   for (const line of output.split("\n")) {
     const parts = line.split("\t");
     if (parts.length < 2) continue;
     const id = parts[0]!.trim();
     if (!id || id.includes(" ")) continue;
-    rows.push([id, parts.slice(1).join("\t").trim()]);
+    rows.push({
+      id,
+      label: parts.slice(1).join("\t").trim(),
+      efforts: [],
+    });
   }
-  const levels = new RegExp(`-(${AGY_EFFORTS.join("|")})$`);
-  const byBase = new Map<string, Array<[string, string, string]>>();
-  for (const [id, label] of rows) {
-    const match = levels.exec(id);
-    if (!match || !match[1]) continue;
-    const base = id.slice(0, match.index);
-    const list = byBase.get(base) ?? [];
-    list.push([id, label, match[1]]);
-    byBase.set(base, list);
-  }
-  const models: AgyModel[] = [];
-  const done = new Set<string>();
-  for (const [id, label] of rows) {
-    const match = levels.exec(id);
-    const base = match ? id.slice(0, match.index) : null;
-    if (base !== null && (byBase.get(base)?.length ?? 0) > 1) {
-      if (done.has(base)) continue;
-      done.add(base);
-      const variants = byBase.get(base)!;
-      models.push({
-        id: base,
-        label: label.replace(/\s*\((Low|Medium|High)\)$/, ""),
-        efforts: AGY_EFFORTS.filter((level) =>
-          variants.some((v) => v[2] === level),
-        ),
-      });
-      continue;
-    }
-    if (!done.has(id)) {
-      done.add(id);
-      models.push({ id, label, efforts: [] });
-    }
-  }
-  return models;
+  return normalizeAgyModels(rows);
 }
 
 const APPLY_AUTH_EMAIL_PATTERN = /applyAuthResult:\s*email=([^,\s]+)/g;

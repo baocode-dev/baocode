@@ -60,9 +60,10 @@ function t(en: string, zh: string, vi: string): Record<string, string> {
   return { en, zh, vi };
 }
 
-function capitalize(word: string): string {
-  if (!word) return word;
-  return word[0]!.toUpperCase() + word.slice(1);
+function formatEffortLabel(effort: string): string {
+  if (!effort) return effort;
+  if (effort.toLowerCase() === "xhigh") return "XHigh";
+  return effort[0]!.toUpperCase() + effort.slice(1);
 }
 
 /** Converts Antigravity models into the Wire Protocol v2 `ModelListResult`. */
@@ -77,7 +78,7 @@ export function toModelListResult(
     if (model.efforts.length > 0) {
       effortsByModel[model.id] = model.efforts.map((effort) => ({
         id: effort,
-        label: capitalize(effort),
+        label: formatEffortLabel(effort),
       }));
     }
   }

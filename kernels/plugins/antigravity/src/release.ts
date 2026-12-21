@@ -55,7 +55,7 @@ export const AGY_HELLO = {
 } as const;
 
 /** Thinking levels `agy` names its models with, least first. */
-export const AGY_EFFORTS = ["low", "medium", "high"] as const;
+export const AGY_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"] as const;
 
 /** Matches CLI / ACP error text saying Antigravity is not signed in. */
 export const AGY_SIGN_IN_HINT_PATTERN =

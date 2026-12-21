@@ -754,14 +754,37 @@ describe("cli", () => {
     const out = [
       "gemini-3-flash-high\tGemini 3 Flash (High)",
       "gemini-3-flash-low\tGemini 3 Flash (Low)",
+      "gemini-4-neon-xhigh\tGemini Neon (XHigh)",
+      "gemini-4-neon-high\tGemini Neon (High)",
+      "gemini-4-neon-medium\tGemini Neon (Medium)",
+      "gemini-4-neon-low\tGemini Neon (Low)",
+      "gemini-pro-orchestrator-neon\tOrchestrator (Neon)",
+      "gemini-pro-orchestrator\tOrchestrator (Carbon)",
       "claude-sonnet-4\tClaude Sonnet 4",
       "solo-high\tSolo High",
+      "lone-xhigh\tLone XHigh",
     ].join("\n");
     const models = parseAgyModels(out);
     expect(models).toEqual([
       { id: "gemini-3-flash", label: "Gemini 3 Flash", efforts: ["low", "high"] },
+      {
+        id: "gemini-4-neon",
+        label: "Gemini Neon",
+        efforts: ["low", "medium", "high", "xhigh"],
+      },
+      {
+        id: "gemini-pro-orchestrator-neon",
+        label: "Orchestrator (Neon)",
+        efforts: [],
+      },
+      {
+        id: "gemini-pro-orchestrator",
+        label: "Orchestrator (Carbon)",
+        efforts: [],
+      },
       { id: "claude-sonnet-4", label: "Claude Sonnet 4", efforts: [] },
       { id: "solo-high", label: "Solo High", efforts: [] },
+      { id: "lone-xhigh", label: "Lone XHigh", efforts: [] },
     ]);
 
     expect(
@@ -782,11 +805,45 @@ describe("cli", () => {
     const raw = JSON.parse(readFileSync(cache.filePath, "utf8")) as Record<string, unknown>;
     expect(raw.version).toBe(1);
     expect(raw.account).toBe("last@example.com");
-    expect((raw.models as Array<Record<string, unknown>>)[1]).toEqual({
+    expect((raw.models as Array<Record<string, unknown>>)[4]).toEqual({
       id: "claude-sonnet-4",
       label: "Claude Sonnet 4",
     });
     expect(cache.readSync()).toEqual({ models, account: "last@example.com" });
+
+    // Legacy cache written before xhigh was collapsed should merge on read.
+    writeFileSync(
+      cache.filePath,
+      JSON.stringify({
+        version: 1,
+        models: [
+          {
+            id: "gemini-4-neon",
+            label: "Gemini Neon",
+            efforts: ["low", "medium", "high"],
+          },
+          { id: "gemini-4-neon-xhigh", label: "Gemini Neon (XHigh)" },
+          { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)" },
+        ],
+        account: "last@example.com",
+      }),
+      "utf8",
+    );
+    expect(cache.readSync()).toEqual({
+      models: [
+        {
+          id: "gemini-4-neon",
+          label: "Gemini Neon",
+          efforts: ["low", "medium", "high", "xhigh"],
+        },
+        {
+          id: "gemini-pro-orchestrator-neon",
+          label: "Orchestrator (Neon)",
+          efforts: [],
+        },
+      ],
+      account: "last@example.com",
+    });
     await cache.clear();
     expect(cache.readSync()).toBeNull();
   });
@@ -2041,10 +2098,14 @@ describe("status panel", () => {
     expect(snap.updatedAt).toBe(quota.fetchedAt.getTime());
 
     const list = toModelListResult(
-      [{ id: "m1", label: "M1", efforts: ["low", "high"] }],
+      [{ id: "m1", label: "M1", efforts: ["low", "high", "xhigh"] }],
       "alice@example.com",
     );
-    expect(list.effortsByModel?.m1?.map((e) => e.id)).toEqual(["low", "high"]);
+    expect(list.effortsByModel?.m1).toEqual([
+      { id: "low", label: "Low" },
+      { id: "high", label: "High" },
+      { id: "xhigh", label: "XHigh" },
+    ]);
 
     // Verify zero forbidden strings across all rendered panels & locales
     const panels = [
