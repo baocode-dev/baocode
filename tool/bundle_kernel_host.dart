@@ -7,6 +7,10 @@ import 'package:baocode/kernel/plugins/plugin_registry.dart'
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:path/path.dart' as p;
 
+/// Pinned Bun version that matches `BunRuntime.pinnedVersion` and
+/// `.github/workflows/checks.yml`.
+const expectedBunVersion = '1.4.2';
+
 /// Builds `assets/kernel_host/` from `kernels/`:
 /// - `runner.js` (`kernels/host/src/runner.ts`)
 /// - `sdk.js` (`kernels/sdk/src/index.ts`, for user/third-party plugins)
@@ -18,9 +22,10 @@ import 'package:path/path.dart' as p;
 /// - `VERSION` (first 16 hex chars of SHA-256 over the five outputs above)
 ///
 /// Usage:
-///   dart run tool/bundle_kernel_host.dart [--check] [--bun /path/to/bun]
+///   dart run tool/bundle_kernel_host.dart [--check] [--bun /path/to/bun] [--allow-bun-mismatch]
 Future<void> main(List<String> args) async {
   var checkOnly = false;
+  var allowBunMismatch = false;
   String? bunOverride;
   String? rootOverride;
 
@@ -29,6 +34,8 @@ Future<void> main(List<String> args) async {
     switch (arg) {
       case '--check':
         checkOnly = true;
+      case '--allow-bun-mismatch':
+        allowBunMismatch = true;
       case '--bun':
         if (i + 1 >= args.length) {
           stderr.writeln('Missing value for --bun.');
@@ -46,7 +53,8 @@ Future<void> main(List<String> args) async {
       case '--help' || '-h':
         stdout.writeln(
           'Usage: dart run tool/bundle_kernel_host.dart '
-          '[--check] [--bun /path/to/bun] [--root /path/to/repo]',
+          '[--check] [--bun /path/to/bun] [--root /path/to/repo] '
+          '[--allow-bun-mismatch]',
         );
         return;
       default:
@@ -78,6 +86,29 @@ Future<void> main(List<String> args) async {
   if (bun == null) {
     stderr.writeln(
       'Could not find bun executable. Pass --bun /path/to/bun or install Bun.',
+    );
+    exitCode = 1;
+    return;
+  }
+
+  final bunVersion = _readBunVersion(bun);
+  if (bunVersion == null) {
+    stderr.writeln('Failed to determine Bun version from $bun.');
+    exitCode = 1;
+    return;
+  }
+  if (!allowBunMismatch && bunVersion != expectedBunVersion) {
+    stderr.writeln(
+      'Bun version mismatch: found $bunVersion at $bun, '
+      'expected $expectedBunVersion.',
+    );
+    stderr.writeln(
+      'assets/kernel_host/ must be built with Bun $expectedBunVersion '
+      'to match CI (.github/workflows/checks.yml).',
+    );
+    stderr.writeln(
+      'Install Bun $expectedBunVersion, pass --bun /path/to/bun-$expectedBunVersion, '
+      'or pass --allow-bun-mismatch to bypass.',
     );
     exitCode = 1;
     return;
@@ -605,6 +636,13 @@ String findRepoRoot() {
     dir = parent;
   }
   return Directory.current.path;
+}
+
+String? _readBunVersion(String bun) {
+  final result = Process.runSync(bun, const ['--version']);
+  if (result.exitCode != 0) return null;
+  final out = '${result.stdout}'.trim();
+  return out.isEmpty ? null : out;
 }
 
 String? findBun(String? override) {

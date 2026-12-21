@@ -695,20 +695,20 @@ function computeLineDiff(oldText, newText) {
   const newLines = newText.length === 0 ? [] : newText.split(`
 `);
   if (oldLines.length === 0) {
-    const lines2 = newLines.map((text, idx) => ({
+    const lines = newLines.map((text, idx) => ({
       type: "added",
       lineNumber: idx + 1,
       text
     }));
-    return { lines: lines2, added: lines2.length, removed: 0 };
+    return { lines, added: lines.length, removed: 0 };
   }
   if (newLines.length === 0) {
-    const lines2 = oldLines.map((text, idx) => ({
+    const lines = oldLines.map((text, idx) => ({
       type: "removed",
       lineNumber: idx + 1,
       text
     }));
-    return { lines: lines2, added: 0, removed: lines2.length };
+    return { lines, added: 0, removed: lines.length };
   }
   let prefix = 0;
   while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) {
@@ -749,14 +749,14 @@ function computeLineDiff(oldText, newText) {
   } else {
     const dp = new Uint32Array((n + 1) * (m + 1));
     const width = m + 1;
-    for (let i2 = n - 1;i2 >= 0; i2--) {
-      for (let j2 = m - 1;j2 >= 0; j2--) {
-        if (oldMid[i2] === newMid[j2]) {
-          dp[i2 * width + j2] = dp[(i2 + 1) * width + (j2 + 1)] + 1;
+    for (let i = n - 1;i >= 0; i--) {
+      for (let j = m - 1;j >= 0; j--) {
+        if (oldMid[i] === newMid[j]) {
+          dp[i * width + j] = dp[(i + 1) * width + (j + 1)] + 1;
         } else {
-          const down = dp[(i2 + 1) * width + j2];
-          const right = dp[i2 * width + (j2 + 1)];
-          dp[i2 * width + j2] = down >= right ? down : right;
+          const down = dp[(i + 1) * width + j];
+          const right = dp[i * width + (j + 1)];
+          dp[i * width + j] = down >= right ? down : right;
         }
       }
     }
@@ -1090,10 +1090,10 @@ ${stderr}`;
 function buildDiffFromBlock(block, fallbackPath) {
   const path = normalizeAcpPath(asString(block.path) ?? fallbackPath);
   if (typeof block.diff === "string") {
-    const parsed2 = parseUnifiedDiff(block.diff);
+    const parsed = parseUnifiedDiff(block.diff);
     return {
       path,
-      ...parsed2,
+      ...parsed,
       isNew: block.oldText === null,
       unifiedDiff: block.diff
     };
@@ -2307,10 +2307,10 @@ function createAcpKernel(opts) {
               flushStreaming();
               acpSessionId = asString(loadRes.sessionId) ?? resumeId;
               briefInjectedSessions.add(acpSessionId);
-              const patch2 = parseSessionMetadata(loadRes, configOptionIds, opts.parseConfigOptions);
-              patch2.sessionId = acpSessionId;
-              patch2.loadingHistory = false;
-              applyStatePatch(patch2);
+              const patch = parseSessionMetadata(loadRes, configOptionIds, opts.parseConfigOptions);
+              patch.sessionId = acpSessionId;
+              patch.loadingHistory = false;
+              applyStatePatch(patch);
               return;
             } catch (err) {
               flushStreaming();
@@ -2451,12 +2451,12 @@ function createAcpKernel(opts) {
             flushStreaming();
             clearActivity();
             cancelAllApprovals();
-            const finishedAt2 = Date.now();
+            const finishedAt = Date.now();
             if (!disposed) {
               emit.turnEnded(turn.id, {
                 interrupted: true,
-                workedMs: finishedAt2 - startedAt,
-                finishedAt: finishedAt2
+                workedMs: finishedAt - startedAt,
+                finishedAt
               });
             }
             return;
@@ -2611,14 +2611,14 @@ function createAcpKernel(opts) {
   };
 }
 export {
-  formatForeignBriefReminder2 as formatForeignBriefReminder,
-  formatAcpMcpServers,
-  createAcpKernel,
-  AcpError,
-  AcpClient,
-  ACP_TIMEOUT_CODE,
-  ACP_METHOD_NOT_FOUND,
-  ACP_INVALID_PARAMS,
+  ACP_CLOSED_CODE,
   ACP_INTERNAL_ERROR,
-  ACP_CLOSED_CODE
+  ACP_INVALID_PARAMS,
+  ACP_METHOD_NOT_FOUND,
+  ACP_TIMEOUT_CODE,
+  AcpClient,
+  AcpError,
+  createAcpKernel,
+  formatAcpMcpServers,
+  formatForeignBriefReminder2 as formatForeignBriefReminder
 };

@@ -45,6 +45,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -59,8 +61,13 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          git fetch --no-tags --depth=1 origin "$BASE"
-          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$BASE" HEAD -- '*.dart')
+          if git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
+            REF="HEAD^1"
+          else
+            REF="$BASE"
+            git fetch --no-tags --depth=1 origin "$REF"
+          fi
+          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$REF" HEAD -- '*.dart')
           if [ ${#files[@]} -eq 0 ]; then
             echo "No Dart file changed"
             exit 0
@@ -77,6 +84,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
       - id: changes
         name: Check whether kernel files changed
         env:
@@ -88,13 +97,17 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          REF="$BASE"
-          if [ "$EVENT" = "push" ]; then
-            REF="$BEFORE"
-          fi
-          if [ -z "$REF" ] || [ "$REF" = "0000000000000000000000000000000000000000" ] || ! git fetch --no-tags --depth=1 origin "$REF"; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
+          if [ "$EVENT" = "pull_request" ] && git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
+            REF="HEAD^1"
+          else
+            REF="$BASE"
+            if [ "$EVENT" = "push" ]; then
+              REF="$BEFORE"
+            fi
+            if [ -z "$REF" ] || [ "$REF" = "0000000000000000000000000000000000000000" ] || ! git fetch --no-tags --depth=1 origin "$REF"; then
+              echo "run=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
           if [ -n "$(git diff --name-only "$REF" HEAD -- kernels assets/kernel_host tool/bundle_kernel_host.dart tool/publish_plugins.dart lib/kernel/plugins/plugin_registry.dart)" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
