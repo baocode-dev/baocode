@@ -49,6 +49,7 @@ Future<ClaudeCodeTransport> startPluginTransport(
   if (manager is! IoKernelPluginManager) {
     throw const ClaudeUnavailable('Plugins are only available on desktop.');
   }
+  await manager.ready;
   final record = manager.findByKernelId(pluginId);
   if (record == null) {
     throw ClaudeUnavailable(

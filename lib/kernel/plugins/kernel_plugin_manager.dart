@@ -85,6 +85,12 @@ abstract class KernelPluginManager extends ChangeNotifier {
   List<CatalogEntry> get catalog;
   Map<String, PluginCliProbe> get cliProbes;
   bool get initialized;
+
+  /// Completes once any in-flight startup [initialize] (including bundled
+  /// plugin synchronization) has finished. Resolves immediately if [initialize]
+  /// has not been started or has already completed.
+  Future<void> get ready => Future.value();
+
   BunRuntime get bun;
 
   /// Finds an installed plugin matching [id] directly or via any of its

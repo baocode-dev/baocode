@@ -230,6 +230,13 @@ class IoKernelPluginManager extends KernelPluginManager {
   bool get initialized => _initialized;
 
   @override
+  Future<void> get ready {
+    final init = _initializing;
+    if (init == null || _initialized) return Future.value();
+    return init.catchError((Object _) {});
+  }
+
+  @override
   List<KernelOption> cachedModelsOf(String pluginId, {String? host}) =>
       _cachedModels[_scopeKey(_canonicalId(pluginId), host)] ?? const [];
 
@@ -371,8 +378,8 @@ class IoKernelPluginManager extends KernelPluginManager {
   }
 
   /// Silently aligns installed official bundled plugins with the running app's
-  /// `hostApi` and extracted `bundled.tar.gz` without spawning any plugin
-  /// process.
+  /// `hostApi` and extracted `bundled.tar.gz`, stopping any already-running
+  /// process for a synced plugin before replacing its package directory.
   ///
   /// Also migrates legacy unpinned `github:baocode-dev/baocode/kernels/plugins/<id>`
   /// records (created by older builds' `update()`) back to `bundled:<id>`.
@@ -405,6 +412,8 @@ class IoKernelPluginManager extends KernelPluginManager {
         final result = await _installer.install(
           BundledPluginSource(record.id),
           enabled: record.enabled,
+          beforeReplace: (id) =>
+              _stopAndDropProcess(id, reason: 'Plugin "$id" was updated.'),
         );
         final current = _find(record.id);
         if (current == null || current.isLinked) continue;
@@ -731,8 +740,14 @@ class IoKernelPluginManager extends KernelPluginManager {
 
   @override
   Future<void> refreshPluginModels(String pluginId, {String? cwd}) {
-    final canonicalId = _canonicalId(pluginId);
     final (host, _) = _resolveScope(cwd);
+    if (host == null && !_initialized && _initializing != null) {
+      return ready.then<void>((_) {
+        if (_disposed) return Future<void>.value();
+        return refreshPluginModels(pluginId, cwd: cwd);
+      });
+    }
+    final canonicalId = _canonicalId(pluginId);
     final key = _scopeKey(canonicalId, host);
     final existing = _modelRefreshes[key];
     if (existing != null) return existing;
@@ -768,14 +783,16 @@ class IoKernelPluginManager extends KernelPluginManager {
         if (_disposed) return;
       }
 
-      final process = _processForScope(record, host);
+      final current = _find(canonicalId);
+      if (current == null) return;
+      final process = _processForScope(current, host);
       if (process == null) return;
       await process.ensureStarted();
       if (_disposed) return;
 
       final shouldTryRpc =
           process.negotiatedProtocolVersion >= 2 ||
-          record.manifest.capabilities.contains(KernelCapability.auth);
+          current.manifest.capabilities.contains(KernelCapability.auth);
       if (shouldTryRpc) {
         try {
           final rpcResult = await process.getModels(
@@ -797,7 +814,7 @@ class IoKernelPluginManager extends KernelPluginManager {
             }
             return;
           }
-          if (record.manifest.protocolMode ==
+          if (current.manifest.protocolMode ==
               KernelPluginManifest.claudeStreamProtocolMode) {
             _loadedModels.add(key);
             return;
@@ -809,7 +826,7 @@ class IoKernelPluginManager extends KernelPluginManager {
         }
       }
 
-      if (record.manifest.protocolMode ==
+      if (current.manifest.protocolMode ==
           KernelPluginManifest.claudeStreamProtocolMode) {
         _loadedModels.add(key);
         return;
@@ -1220,6 +1237,13 @@ class IoKernelPluginManager extends KernelPluginManager {
 
   @override
   Future<PluginHealthCheck> checkHealth(String id) async {
+    await ready;
+    if (_disposed) {
+      return PluginHealthCheck(
+        status: KernelHealthStatus.failed,
+        message: 'Plugin "$id" is not installed.',
+      );
+    }
     final record = _find(id);
     if (record == null) {
       return PluginHealthCheck(
@@ -1227,9 +1251,25 @@ class IoKernelPluginManager extends KernelPluginManager {
         message: 'Plugin "$id" is not installed.',
       );
     }
-    final process = _processFor(record);
+    var activeRecord = record;
+    PluginProcess? process;
     try {
       await _ensureLocalRuntimeIfNeeded(record.id);
+      if (_disposed) {
+        return PluginHealthCheck(
+          status: KernelHealthStatus.failed,
+          message: 'Plugin "$id" is not installed.',
+        );
+      }
+      final current = _find(record.id);
+      if (current == null) {
+        return PluginHealthCheck(
+          status: KernelHealthStatus.failed,
+          message: 'Plugin "$id" is not installed.',
+        );
+      }
+      activeRecord = current;
+      process = _processFor(current);
       final result = await process.request(
         'plugin/checkHealth',
         null,
@@ -1237,7 +1277,7 @@ class IoKernelPluginManager extends KernelPluginManager {
       );
       return PluginEventCodec.decodeHealthCheck(result);
     } on PluginInstallException catch (error) {
-      final tail = process.stderrTail(20);
+      final tail = process?.stderrTail(20) ?? '';
       final rawDetail = error.detail?.trim();
       final detail = rawDetail != null && rawDetail.isNotEmpty
           ? _sanitizeMessage(rawDetail)
@@ -1246,17 +1286,17 @@ class IoKernelPluginManager extends KernelPluginManager {
         status: KernelHealthStatus.failed,
         message: _sanitizeMessage(error.message),
         detail: detail,
-        installCommand: record.manifest.cli?.installCommand,
-        loginHint: record.manifest.cli?.loginHint,
+        installCommand: activeRecord.manifest.cli?.installCommand,
+        loginHint: activeRecord.manifest.cli?.loginHint,
       );
     } on Object catch (error) {
-      final tail = process.stderrTail(20);
+      final tail = process?.stderrTail(20) ?? '';
       return PluginHealthCheck(
         status: KernelHealthStatus.failed,
         message: _sanitizeMessage('$error'),
         detail: tail.isEmpty ? null : tail,
-        installCommand: record.manifest.cli?.installCommand,
-        loginHint: record.manifest.cli?.loginHint,
+        installCommand: activeRecord.manifest.cli?.installCommand,
+        loginHint: activeRecord.manifest.cli?.loginHint,
       );
     }
   }
@@ -1321,6 +1361,14 @@ class IoKernelPluginManager extends KernelPluginManager {
     bool force = false,
     String? host,
   }) {
+    if ((host == null || host.isEmpty) &&
+        !_initialized &&
+        _initializing != null) {
+      return ready.then((_) {
+        if (_disposed) return null;
+        return refreshPluginQuota(id, force: force, host: host);
+      });
+    }
     final record = _find(id);
     if (record == null || _disposed) return Future.value(null);
     final canonicalId = record.id;
@@ -1353,7 +1401,9 @@ class IoKernelPluginManager extends KernelPluginManager {
     _notifyQuota();
     try {
       if (!isRemote) await _ensureLocalRuntimeIfNeeded(canonicalId);
-      final process = _processForScope(record, host);
+      final current = _find(canonicalId);
+      if (current == null || _disposed) return _quotas[key];
+      final process = _processForScope(current, host);
       if (process == null) return _quotas[key];
       final snapshot = await process.getQuota(refresh: force);
       if (_disposed) return snapshot;
@@ -1381,6 +1431,14 @@ class IoKernelPluginManager extends KernelPluginManager {
     bool refresh = false,
     String? host,
   }) {
+    if ((host == null || host.isEmpty) &&
+        !_initialized &&
+        _initializing != null) {
+      return ready.then((_) {
+        if (_disposed) return null;
+        return refreshPluginStatus(id, refresh: refresh, host: host);
+      });
+    }
     final record = _find(id);
     if (record == null || _disposed) return Future.value(null);
     final key = _scopeKey(record.id, host);
@@ -1410,7 +1468,9 @@ class IoKernelPluginManager extends KernelPluginManager {
     _notify();
     try {
       if (!isRemote) await _ensureLocalRuntimeIfNeeded(record.id);
-      final process = _processForScope(record, host);
+      final current = _find(record.id);
+      if (current == null || _disposed) return _statuses[key];
+      final process = _processForScope(current, host);
       if (process == null) return _statuses[key];
       final panel = await process.getStatus(refresh: refresh);
       if (_disposed) return panel;
@@ -1437,6 +1497,14 @@ class IoKernelPluginManager extends KernelPluginManager {
     String? host,
     Future<void>? cancel,
   }) async {
+    final isRemote = host != null && host.isNotEmpty;
+    if (!isRemote) await ready;
+    if (_disposed) {
+      return const PluginActionResult(
+        ok: false,
+        message: LocalizedText.plain('Cancelled.'),
+      );
+    }
     final record = _find(id);
     if (record == null) {
       return PluginActionResult(
@@ -1446,10 +1514,22 @@ class IoKernelPluginManager extends KernelPluginManager {
     }
     final canonicalId = record.id;
     final key = _scopeKey(canonicalId, host);
-    final isRemote = host != null && host.isNotEmpty;
     try {
       if (!isRemote) await _ensureLocalRuntimeIfNeeded(canonicalId);
-      final process = _processForScope(record, host);
+      if (_disposed) {
+        return const PluginActionResult(
+          ok: false,
+          message: LocalizedText.plain('Cancelled.'),
+        );
+      }
+      final current = _find(canonicalId);
+      if (current == null) {
+        return PluginActionResult(
+          ok: false,
+          message: LocalizedText.plain('Plugin "$id" is not installed.'),
+        );
+      }
+      final process = _processForScope(current, host);
       if (process == null) {
         return const PluginActionResult(
           ok: false,
@@ -1480,7 +1560,7 @@ class IoKernelPluginManager extends KernelPluginManager {
           ).then((_) {}, onError: (Object _) {}),
         if (result.refreshModels)
           (host != null && host.isNotEmpty
-                  ? _refreshRemotePluginModels(record, host)
+                  ? _refreshRemotePluginModels(current, host)
                   : refreshPluginModels(canonicalId))
               .catchError((Object _) {}),
         if (result.refreshQuota)
@@ -1539,12 +1619,17 @@ class IoKernelPluginManager extends KernelPluginManager {
     String? cwd,
     Future<void>? cancel,
   }) async {
+    final (host, scopedCwd) = _resolveScope(cwd);
+    if (host == null) await ready;
+    if (_disposed) return null;
     final record = _find(id);
     if (record == null || !record.enabled) return null;
-    final (host, scopedCwd) = _resolveScope(cwd);
     try {
       if (host == null) await _ensureLocalRuntimeIfNeeded(record.id);
-      final process = _processForScope(record, host);
+      if (_disposed) return null;
+      final current = _find(record.id);
+      if (current == null || !current.enabled) return null;
+      final process = _processForScope(current, host);
       if (process == null) return null;
       final res = await process.auxiliaryPrompt(
         prompt: prompt,
@@ -1571,12 +1656,17 @@ class IoKernelPluginManager extends KernelPluginManager {
     String? remoteSessionId,
     String? cwd,
   }) async {
+    final (host, scopedCwd) = _resolveScope(cwd);
+    if (host == null) await ready;
+    if (_disposed) return;
     final record = _find(id);
     if (record == null) return;
-    final (host, scopedCwd) = _resolveScope(cwd);
     try {
       if (host == null) await _ensureLocalRuntimeIfNeeded(record.id);
-      final process = _processForScope(record, host);
+      if (_disposed) return;
+      final current = _find(record.id);
+      if (current == null) return;
+      final process = _processForScope(current, host);
       if (process == null) return;
       await process.forgetSession(
         sessionId: sessionId,
@@ -1595,12 +1685,17 @@ class IoKernelPluginManager extends KernelPluginManager {
     String? remoteSessionId,
     String? cwd,
   }) async {
+    final (host, scopedCwd) = _resolveScope(cwd);
+    if (host == null) await ready;
+    if (_disposed) return null;
     final record = _find(id);
     if (record == null) return null;
-    final (host, scopedCwd) = _resolveScope(cwd);
     try {
       if (host == null) await _ensureLocalRuntimeIfNeeded(record.id);
-      final process = _processForScope(record, host);
+      if (_disposed) return null;
+      final current = _find(record.id);
+      if (current == null) return null;
+      final process = _processForScope(current, host);
       if (process == null) return null;
       return await process.restoreSwarm(
         sessionId: sessionId,
@@ -1618,12 +1713,17 @@ class IoKernelPluginManager extends KernelPluginManager {
     required String conversationId,
     String? cwd,
   }) async {
+    final (host, scopedCwd) = _resolveScope(cwd);
+    if (host == null) await ready;
+    if (_disposed) return const [];
     final record = _find(id);
     if (record == null) return const [];
-    final (host, scopedCwd) = _resolveScope(cwd);
     try {
       if (host == null) await _ensureLocalRuntimeIfNeeded(record.id);
-      final process = _processForScope(record, host);
+      if (_disposed) return const [];
+      final current = _find(record.id);
+      if (current == null) return const [];
+      final process = _processForScope(current, host);
       if (process == null) return const [];
       return await process.readSwarmTranscript(
         conversationId: conversationId,
@@ -1636,12 +1736,17 @@ class IoKernelPluginManager extends KernelPluginManager {
 
   @override
   Future<void> warmPlugin(String id, {String? cwd}) async {
+    final (host, scopedCwd) = _resolveScope(cwd);
+    if (host == null) await ready;
+    if (_disposed) return;
     final record = _find(id);
     if (record == null || !record.enabled) return;
-    final (host, scopedCwd) = _resolveScope(cwd);
     try {
       if (host == null) await _ensureLocalRuntimeIfNeeded(record.id);
-      final process = _processForScope(record, host);
+      if (_disposed) return;
+      final current = _find(record.id);
+      if (current == null || !current.enabled) return;
+      final process = _processForScope(current, host);
       if (process == null) return;
       await process.warm(cwd: scopedCwd);
     } on Object {
@@ -1651,11 +1756,16 @@ class IoKernelPluginManager extends KernelPluginManager {
 
   @override
   Future<Map<String, Object?>?> exportLocalCredentials(String id) async {
+    await ready;
+    if (_disposed) return null;
     final record = _find(id);
     if (record == null) return null;
     try {
       await _ensureLocalRuntimeIfNeeded(record.id);
-      return await _processFor(record).exportLocalCredentials();
+      if (_disposed) return null;
+      final current = _find(record.id);
+      if (current == null) return null;
+      return await _processFor(current).exportLocalCredentials();
     } on Object {
       return null;
     }
@@ -1712,6 +1822,7 @@ class IoKernelPluginManager extends KernelPluginManager {
   }
 
   Future<void> _ensureLocalRuntimeIfNeeded(String pluginId) async {
+    await ready;
     if (_channelFactoryFor?.call(pluginId) != null) return;
     await _ensureRuntime();
   }
