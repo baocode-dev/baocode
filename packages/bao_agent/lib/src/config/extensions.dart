@@ -140,6 +140,7 @@ class PromptCommand {
     this.userInvocable = true,
     this.whenToUse,
     this.plugin,
+    this.pluginRoot,
     this.origin,
     this.aliases = const [],
   });
@@ -171,6 +172,10 @@ class PromptCommand {
   final String? whenToUse;
   final Plugin? plugin;
 
+  /// Root directory of the owning plugin when reconstructed without a live
+  /// [Plugin] instance (e.g. over remote RPC).
+  final String? pluginRoot;
+
   /// Where it comes from, as the user is shown it (`project`, `user`, a
   /// plugin's name); null for the agent's own.
   final String? origin;
@@ -178,8 +183,23 @@ class PromptCommand {
   /// Other names it runs by.
   final List<String> aliases;
 
-  /// The folder it is in (a skill's own).
-  String get baseDir => p.dirname(path);
+  /// Effective owning plugin root, if any.
+  String? get effectivePluginRoot => plugin?.root ?? pluginRoot;
+
+  /// The folder it is in (a skill's own). Handles both POSIX and Windows
+  /// separators so remote Windows skill paths resolve accurately on macOS/Linux.
+  String get baseDir {
+    final normalized = path.replaceAll(RegExp(r'[\\/]+$'), '');
+    final slash = normalized.lastIndexOf('/');
+    final backslash = normalized.lastIndexOf(r'\');
+    final sep = slash > backslash ? slash : backslash;
+    if (sep < 0) return '.';
+    if (sep == 0) return normalized[0];
+    if (sep == 2 && RegExp(r'^[A-Za-z]:').hasMatch(normalized)) {
+      return normalized.substring(0, 3);
+    }
+    return normalized.substring(0, sep);
+  }
 
   /// [body] as the model is given it: a skill on disk says where it is.
   String withBaseDir(String body) => isSkill && source != 'bundled'
@@ -188,28 +208,94 @@ class PromptCommand {
 
   /// [body] with [arguments] put in: `$ARGUMENTS` for all of them, `$1`…
   /// for each; at the end when it names none.
-  String expand(String arguments) {
+  String expand(String arguments, {String sessionId = ''}) {
     var text = body;
-    if (plugin case final plugin?) text = plugin.expand(text);
+    if (plugin case final plugin?) {
+      text = plugin.expand(text);
+    } else if (pluginRoot case final root? when root.isNotEmpty) {
+      text = text.replaceAll(r'${CLAUDE_PLUGIN_ROOT}', root);
+    }
     text = text
         .replaceAll(r'${CLAUDE_SKILL_DIR}', baseDir)
-        .replaceAll(r'${CLAUDE_SESSION_ID}', '');
+        .replaceAll(r'${CLAUDE_SESSION_ID}', sessionId);
     final words = _splitArguments(arguments);
-    final hadPlaceholder =
-        text.contains(r'$ARGUMENTS') || RegExp(r'\$\d').hasMatch(text);
-    text = text.replaceAllMapped(RegExp(r'\$ARGUMENTS\[(\d+)\]'), (m) {
-      final i = int.parse(m[1]!);
-      return i < words.length ? words[i] : '';
-    });
-    text = text.replaceAll(r'$ARGUMENTS', arguments);
-    text = text.replaceAllMapped(RegExp(r'\$(\d+)'), (m) {
-      final i = int.parse(m[1]!) - 1;
-      return i >= 0 && i < words.length ? words[i] : '';
+    final placeholder = RegExp(r'\$ARGUMENTS\[(\d+)\]|\$ARGUMENTS|\$(\d+)');
+    var hadPlaceholder = false;
+    text = text.replaceAllMapped(placeholder, (m) {
+      hadPlaceholder = true;
+      if (m[1] case final indexed?) {
+        final i = int.parse(indexed);
+        return i < words.length ? words[i] : '';
+      }
+      if (m[2] case final positional?) {
+        final i = int.parse(positional) - 1;
+        return i >= 0 && i < words.length ? words[i] : '';
+      }
+      return arguments;
     });
     if (!hadPlaceholder && arguments.trim().isNotEmpty) {
       text = '$text\n\nARGUMENTS: $arguments';
     }
     return text;
+  }
+
+  /// Serializes the fields needed to list and expand this command across host
+  /// or remote plugin bridges (Wire Protocol v2 `ForeignBrief.commands`).
+  Map<String, Object?> toBriefJson() => {
+    'name': name,
+    'description': description,
+    'body': body,
+    'path': path,
+    'source': source,
+    'isSkill': isSkill,
+    if (argumentHint != null && argumentHint!.isNotEmpty)
+      'argumentHint': argumentHint,
+    if (origin != null && origin!.isNotEmpty) 'origin': origin,
+    if (aliases.isNotEmpty) 'aliases': aliases,
+    if (effectivePluginRoot case final root? when root.isNotEmpty)
+      'pluginRoot': root,
+  };
+
+  /// Reconstructs a [PromptCommand] from [toBriefJson], or null if malformed.
+  static PromptCommand? fromBriefJson(Map<Object?, Object?> raw) {
+    final name = raw['name'];
+    final body = raw['body'];
+    final path = raw['path'];
+    if (name is! String || name.isEmpty || body is! String || path is! String) {
+      return null;
+    }
+    final description = raw['description'] is String
+        ? raw['description']! as String
+        : '';
+    final source =
+        raw['source'] is String && (raw['source']! as String).isNotEmpty
+        ? raw['source']! as String
+        : 'user';
+    final argumentHint = raw['argumentHint'] is String
+        ? raw['argumentHint']! as String
+        : null;
+    final origin = raw['origin'] is String ? raw['origin']! as String : null;
+    final pluginRoot = raw['pluginRoot'] is String
+        ? raw['pluginRoot']! as String
+        : null;
+    final aliases = raw['aliases'] is List
+        ? [
+            for (final a in raw['aliases']! as List<Object?>)
+              if (a is String && a.isNotEmpty) a,
+          ]
+        : const <String>[];
+    return PromptCommand(
+      name: name,
+      description: description,
+      body: body,
+      path: path,
+      source: source,
+      isSkill: raw['isSkill'] == true,
+      argumentHint: argumentHint,
+      origin: origin,
+      aliases: aliases,
+      pluginRoot: pluginRoot,
+    );
   }
 
   static List<String> _splitArguments(String text) {
@@ -346,6 +432,7 @@ List<PromptCommand> _commands(String folder, String source, Plugin? plugin) {
         // A command is the user's to run: taken up by the model, its body
         // reads as the user's asking. Only one whose file says so.
         modelInvocable: front.flag('disable-model-invocation') == false,
+        userInvocable: front.flag('user-invocable') ?? true,
         plugin: plugin,
       ),
     );
@@ -393,42 +480,52 @@ String _realPath(String path) {
   }
 }
 
+PromptCommand? _readSkillDir(
+  Directory skillDir,
+  String source,
+  Plugin? plugin,
+) {
+  final file = File(p.join(skillDir.path, 'SKILL.md'));
+  if (!file.existsSync()) return null;
+  final String text;
+  try {
+    text = file.readAsStringSync();
+  } on FileSystemException {
+    return null;
+  }
+  final front = Frontmatter.parse(text);
+  final base = front.string('name') ?? p.basename(skillDir.path);
+  final name = plugin == null ? base : '${plugin.name}:$base';
+  return PromptCommand(
+    name: name,
+    description: front.string('description') ?? _firstLine(front.body) ?? name,
+    body: front.body,
+    path: file.path,
+    source: source,
+    isSkill: true,
+    origin: plugin?.name ?? source,
+    argumentHint: front.string('argument-hint'),
+    allowedTools: front.list('allowed-tools') ?? const [],
+    model: front.string('model'),
+    modelInvocable: !(front.flag('disable-model-invocation') ?? false),
+    userInvocable: front.flag('user-invocable') ?? true,
+    whenToUse: front.string('when_to_use') ?? front.string('when-to-use'),
+    plugin: plugin,
+  );
+}
+
 List<PromptCommand> _skills(String folder, String source, Plugin? plugin) {
   final dir = Directory(folder);
   if (!dir.existsSync()) return const [];
+  if (_readSkillDir(dir, source, plugin) case final direct?) {
+    return [direct];
+  }
   final out = <PromptCommand>[];
   final entries = _childDirs(dir);
   for (final skillDir in entries) {
-    final file = File(p.join(skillDir.path, 'SKILL.md'));
-    if (!file.existsSync()) continue;
-    final String text;
-    try {
-      text = file.readAsStringSync();
-    } on FileSystemException {
-      continue;
+    if (_readSkillDir(skillDir, source, plugin) case final skill?) {
+      out.add(skill);
     }
-    final front = Frontmatter.parse(text);
-    final base = front.string('name') ?? p.basename(skillDir.path);
-    final name = plugin == null ? base : '${plugin.name}:$base';
-    out.add(
-      PromptCommand(
-        name: name,
-        description:
-            front.string('description') ?? _firstLine(front.body) ?? name,
-        body: front.body,
-        path: file.path,
-        source: source,
-        isSkill: true,
-        origin: plugin?.name ?? source,
-        argumentHint: front.string('argument-hint'),
-        allowedTools: front.list('allowed-tools') ?? const [],
-        model: front.string('model'),
-        modelInvocable: !(front.flag('disable-model-invocation') ?? false),
-        userInvocable: front.flag('user-invocable') ?? true,
-        whenToUse: front.string('when_to_use') ?? front.string('when-to-use'),
-        plugin: plugin,
-      ),
-    );
   }
   return out;
 }

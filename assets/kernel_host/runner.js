@@ -200,6 +200,30 @@ function parseForeignBrief(raw) {
       }
     }
   }
+  const commands = [];
+  const hasCommands = Array.isArray(rec.commands);
+  if (hasCommands) {
+    for (const entry of rec.commands) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry))
+        continue;
+      const c = entry;
+      if (typeof c.name === "string" && c.name.length > 0 && typeof c.body === "string" && typeof c.path === "string") {
+        const aliases = Array.isArray(c.aliases) ? asStringArray(c.aliases) : undefined;
+        commands.push({
+          name: c.name,
+          body: c.body,
+          path: c.path,
+          ...typeof c.description === "string" ? { description: c.description } : {},
+          ...typeof c.source === "string" ? { source: c.source } : {},
+          ...typeof c.isSkill === "boolean" ? { isSkill: c.isSkill } : {},
+          ...typeof c.argumentHint === "string" ? { argumentHint: c.argumentHint } : {},
+          ...typeof c.origin === "string" ? { origin: c.origin } : {},
+          ...aliases && aliases.length > 0 ? { aliases } : {},
+          ...typeof c.pluginRoot === "string" ? { pluginRoot: c.pluginRoot } : {}
+        });
+      }
+    }
+  }
   return {
     ...typeof rec.systemPrompt === "string" ? { systemPrompt: rec.systemPrompt } : {},
     ...typeof rec.instructions === "string" ? { instructions: rec.instructions } : {},
@@ -209,6 +233,7 @@ function parseForeignBrief(raw) {
     ...typeof rec.autoMemoryDir === "string" ? { autoMemoryDir: rec.autoMemoryDir } : {},
     files,
     skills,
+    ...hasCommands ? { commands } : {},
     ...typeof rec.skillsDirectory === "string" ? { skillsDirectory: rec.skillsDirectory } : {},
     ...Array.isArray(rec.directories) ? { directories: asStringArray(rec.directories) } : {},
     ...Array.isArray(rec.readable) ? { readable: asStringArray(rec.readable) } : {},

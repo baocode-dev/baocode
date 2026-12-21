@@ -1140,6 +1140,226 @@ exec "${process.execPath}" run "${fakeScript}" "$@"
     expect(ownAppend).not.toContain("SECRET");
   });
 
+  test("expands brief.commands for disable-model-invocation skills while preserving built-ins, replay, and live updates", async () => {
+    const cwd = join(root, "proj-cmds");
+    mkdirSync(cwd, { recursive: true });
+    let turnCount = 0;
+    const runtime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport((agent, method) => {
+          if (method === "initialize") return { protocolVersion: 1 };
+          if (method === "session/new") {
+            return {
+              sessionId: "agy-cmd-1",
+              availableCommands: [
+                { name: "compact", description: "Built-in compact" },
+                { name: "grill-me", description: "Built-in grill" },
+              ],
+            };
+          }
+          if (method === "session/prompt") {
+            turnCount++;
+            agent.say("agy-cmd-1", {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "ok" },
+            });
+            return { stopReason: "end_turn" };
+          }
+          return {};
+        }),
+    );
+
+    const { ctx, stream, onStream } = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "cmd-sess-1",
+      brief: {
+        files: [],
+        skills: [
+          {
+            name: "shadcn-vue",
+            text: "- shadcn-vue: Model-only (/skills/shadcn-vue/SKILL.md)",
+          },
+        ],
+        commands: [
+          {
+            name: "implement",
+            description: "Implement from spec",
+            body: "Run on $ARGUMENTS in ${CLAUDE_SKILL_DIR} (${CLAUDE_SESSION_ID}).",
+            path: "/skills/implement/SKILL.md",
+            source: "user",
+            isSkill: true,
+            argumentHint: "<ticket>",
+            origin: "user",
+          },
+          {
+            name: "grill-me",
+            description: "User grill-me",
+            body: "Should not override built-in grill-me.",
+            path: "/skills/grill-me/SKILL.md",
+            source: "user",
+            isSkill: true,
+            origin: "user",
+          },
+        ],
+      },
+    });
+    const transport = new AgyTransport(ctx, { runtime, timings: FAST_TIMINGS });
+    const kernel = new KernelHarness(transport, stream, onStream);
+
+    const init = (await kernel.control("initialize")).response as {
+      commands: Array<{
+        name: string;
+        builtin: boolean;
+        description: string;
+        argumentHint: string;
+      }>;
+    };
+    const implCmd = init.commands.find((c) => c.name === "implement");
+    expect(implCmd).toEqual({
+      name: "implement",
+      builtin: false,
+      description: "Implement from spec (user)",
+      argumentHint: "<ticket>",
+    });
+    // user-invocable: false skill (only in brief.skills, not brief.commands) is omitted.
+    expect(init.commands.some((c) => c.name === "shadcn-vue")).toBe(false);
+    // Built-in grill-me keeps precedence.
+    const grillCmd = init.commands.find((c) => c.name === "grill-me");
+    expect(grillCmd?.builtin).toBe(true);
+
+    // Sending /implement expands SKILL.md in ACP prompt while preserving raw text in replay chain.
+    await kernel.send("/implement fix $100 bug");
+    const prompts = runtime.started[0].requests.filter(
+      (r) => r.method === "session/prompt",
+    );
+    const p1Text = (prompts[0].params.prompt as Array<{ text: string }>)
+      .map((b) => b.text)
+      .join("\n");
+    expect(p1Text).toContain("Base directory for this skill: /skills/implement");
+    expect(p1Text).toContain("Run on fix $100 bug in /skills/implement (cmd-sess-1).");
+    expect(
+      (transport as unknown as { chain: Array<Record<string, unknown>> }).chain.some(
+        (entry) => JSON.stringify(entry).includes("/implement fix $100 bug"),
+      ),
+    ).toBe(true);
+
+    // Built-in /grill-me is forwarded verbatim, not expanded as user skill.
+    await kernel.send("/grill-me my plan");
+    const p2Text = (
+      runtime.started[0].requests.filter((r) => r.method === "session/prompt")[1]
+        .params.prompt as Array<{ text: string }>
+    )
+      .map((b) => b.text)
+      .join("\n");
+    expect(p2Text).toContain("/grill-me my plan");
+    expect(p2Text).not.toContain("Should not override built-in grill-me.");
+
+    // apply_flag_settings with updated _brief immediately emits commands_changed.
+    const beforeChanges = stream.filter(
+      (m) => m.type === "system" && m.subtype === "commands_changed",
+    ).length;
+    await kernel.control("apply_flag_settings", {
+      settings: { skillOverrides: { implement: "off" } },
+      _brief: {
+        files: [],
+        skills: [
+          {
+            name: "shadcn-vue",
+            text: "- shadcn-vue: Model-only (/skills/shadcn-vue/SKILL.md)",
+          },
+        ],
+        commands: [],
+      },
+    });
+    const changes = stream.filter(
+      (m) => m.type === "system" && m.subtype === "commands_changed",
+    );
+    expect(changes.length).toBeGreaterThan(beforeChanges);
+    const latest = changes[changes.length - 1]!.commands as Array<{
+      name: string;
+    }>;
+    expect(latest.some((c) => c.name === "implement")).toBe(false);
+    expect(turnCount).toBe(2);
+
+    // _emitCommands: true forces commands_changed even when brief matches currentBrief
+    // (e.g. after crash-recovery rebuild with refreshed ctx.brief).
+    const beforeForced = stream.filter(
+      (m) => m.type === "system" && m.subtype === "commands_changed",
+    ).length;
+    await kernel.control("apply_flag_settings", {
+      settings: {},
+      _emitCommands: true,
+      _brief: {
+        files: [],
+        skills: [],
+        commands: [
+          {
+            name: "next.js",
+            description: "Next.js guide",
+            body: "/not-a-slash-command\nFollow Next.js rules for $ARGUMENTS",
+            path: "/skills/next.js/SKILL.md",
+            source: "user",
+            isSkill: false,
+            origin: "user",
+          },
+          {
+            name: "_helper",
+            description: "Underscore command",
+            body: "Helper body $1",
+            path: "/skills/_helper/SKILL.md",
+            source: "user",
+            isSkill: true,
+            origin: "user",
+          },
+          {
+            name: "Mixed",
+            description: "Exact-case command",
+            body: "Exact Mixed",
+            path: "/skills/Mixed/SKILL.md",
+            source: "user",
+            isSkill: false,
+          },
+          {
+            name: "mixed",
+            description: "Lowercase command",
+            body: "Lower mixed",
+            path: "/skills/mixed/SKILL.md",
+            source: "user",
+            isSkill: false,
+          },
+        ],
+      },
+    });
+    const afterForced = stream.filter(
+      (m) => m.type === "system" && m.subtype === "commands_changed",
+    ).length;
+    expect(afterForced).toBeGreaterThan(beforeForced);
+
+    // Dotted and leading-underscore slash commands expand, and an expanded
+    // body starting with `/...` is not re-parsed as an ACP slash command.
+    await kernel.send("/next.js app-router");
+    await kernel.send("/_helper arg1");
+    await kernel.send("/Mixed");
+    const allPrompts = runtime.started[0].requests.filter(
+      (r) => r.method === "session/prompt",
+    );
+    const p3Blocks = allPrompts[2]!.params.prompt as Array<{ text: string }>;
+    expect(p3Blocks.map((b) => b.text).join("\n")).toContain(
+      "/not-a-slash-command\nFollow Next.js rules for app-router",
+    );
+    expect(
+      (allPrompts[3]!.params.prompt as Array<{ text: string }>)
+        .map((b) => b.text)
+        .join("\n"),
+    ).toContain("Helper body arg1");
+    expect(
+      (allPrompts[4]!.params.prompt as Array<{ text: string }>)
+        .map((b) => b.text)
+        .join("\n"),
+    ).toContain("Exact Mixed");
+  });
+
   test("appends skillsDirectory to appendedPrompt when not already present in brief text", async () => {
     const stagedDir = join(root, "staged-skills");
     mkdirSync(stagedDir, { recursive: true });

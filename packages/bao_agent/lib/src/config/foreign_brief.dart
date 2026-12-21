@@ -42,6 +42,8 @@ class ForeignBrief {
     this.text,
     this.files = const [],
     this.skills = const [],
+    this.commands = const [],
+    this.commandsKnown = true,
     this.autoMemoryDir,
   });
 
@@ -96,20 +98,28 @@ class ForeignBrief {
       }
     }
     final overrides = settings.skillOverrides;
+    final loaded = loadPromptCommands(
+      paths: paths,
+      cwd: cwd,
+      plugins: loadPlugins(paths, settings),
+      additional: additional,
+      extraSkillDirs: extraSkillDirs,
+      includeSyncedSkills: includeSyncedSkills,
+    );
     final skills = [
-      for (final command in loadPromptCommands(
-        paths: paths,
-        cwd: cwd,
-        plugins: loadPlugins(paths, settings),
-        additional: additional,
-        extraSkillDirs: extraSkillDirs,
-        includeSyncedSkills: includeSyncedSkills,
-      ))
+      for (final command in loaded)
         if (command.isSkill &&
             command.modelInvocable &&
             command.source != 'bundled' &&
             overrides[command.name] != 'off' &&
             overrides[command.name] != 'user-invocable-only')
+          command,
+    ];
+    final commands = [
+      for (final command in loaded)
+        if (command.userInvocable &&
+            command.source != 'bundled' &&
+            overrides[command.name] != 'off')
           command,
     ];
     final files = [
@@ -157,7 +167,9 @@ class ForeignBrief {
           'Skills are instructions for kinds of tasks, each in a SKILL.md '
               'file. Before taking on a task, see whether one fits it: if one '
               'does, read its file first and follow it. A "/<name>" the user '
-              'writes is the skill of that name.',
+              'writes is the skill of that name. If a skill asks to call the '
+              "Skill tool with another skill, read that skill's SKILL.md file "
+              'from the list below and follow it instead.',
           for (final skill in listed) skill.text,
         ].join('\n'),
     ];
@@ -165,9 +177,43 @@ class ForeignBrief {
       text: parts.isEmpty ? null : parts.join('\n\n'),
       files: files,
       skills: listed,
+      commands: commands,
       autoMemoryDir: autoMemoryDir,
     );
   }
+
+  /// Looks up a user-invocable command or skill in [commands] by [name] (or
+  /// alias), matching exact case first and falling back to case-insensitive
+  /// matching.
+  static PromptCommand? findCommandIn(
+    Iterable<PromptCommand> commands,
+    String name,
+  ) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return null;
+    final wanted = trimmed.startsWith('/') ? trimmed.substring(1) : trimmed;
+    final lower = wanted.toLowerCase();
+    PromptCommand? folded;
+    for (final command in commands) {
+      if (command.name == wanted) return command;
+      if (folded == null && command.name.toLowerCase() == lower) {
+        folded = command;
+      }
+    }
+    if (folded != null) return folded;
+    for (final command in commands) {
+      for (final alias in command.aliases) {
+        if (alias == wanted) return command;
+        if (folded == null && alias.toLowerCase() == lower) {
+          folded = command;
+        }
+      }
+    }
+    return folded;
+  }
+
+  /// Looks up a user-invocable command or skill by [name] (or alias).
+  PromptCommand? findCommand(String name) => findCommandIn(commands, name);
 
   /// The whole of it; null when there is nothing to tell.
   final String? text;
@@ -176,8 +222,18 @@ class ForeignBrief {
   /// name), and its heading and content as told.
   final List<({String path, String type, String text})> files;
 
-  /// Each skill's line.
+  /// Each model-invocable skill's line told in `# Skills`.
   final List<({String name, String text})> skills;
+
+  /// All user-invocable skills and commands (including
+  /// `disable-model-invocation: true`, excluding `user-invocable: false` and
+  /// `off` overrides), for slash completion and `/<name>` expansion.
+  final List<PromptCommand> commands;
+
+  /// Whether [commands] was explicitly populated by the brief producer (false
+  /// when decoded from an older remote server that only sent [skills], so
+  /// downstream plugins keep falling back to [skills]).
+  final bool commandsKnown;
 
   /// The folder the agent's own memory of this project is kept in; null when
   /// auto memory is turned off.

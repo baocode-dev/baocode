@@ -5,7 +5,8 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:bao_agent/bao_agent.dart' show ForeignBrief, McpBridge;
+import 'package:bao_agent/bao_agent.dart'
+    show ForeignBrief, McpBridge, PromptCommand;
 import 'package:bao_remote/client.dart'
     show RemoteClient, RemoteException, RemotePluginProcess, RpcError;
 import 'package:bao_remote/files.dart' show IdeFileExistsException;
@@ -137,8 +138,7 @@ class RemotePluginHost implements RemotePluginBridge {
     loopbackStarter,
     @visibleForTesting
     Future<List<InternetAddress>> Function(String host)? lookupHost,
-    @visibleForTesting
-    this._sessionFactory,
+    @visibleForTesting this._sessionFactory,
     @visibleForTesting this._allowInsecureHttp = false,
   }) : _hostsOverride = hosts,
        _manager = manager ?? _defaultManager,
@@ -848,8 +848,9 @@ class RemotePluginHost implements RemotePluginBridge {
       ...remoteLaunch.switches.disabledServers,
     };
     var disabledTools = <String, Set<String>>{
-      for (final entry
-          in McpBridge.disabledToolsFromSettings(currentFlagSettings).entries)
+      for (final entry in McpBridge.disabledToolsFromSettings(
+        currentFlagSettings,
+      ).entries)
         entry.key: Set<String>.of(entry.value),
     };
     for (final entry in remoteLaunch.switches.disabledTools.entries) {
@@ -920,8 +921,8 @@ class RemotePluginHost implements RemotePluginBridge {
           if (existing != null && _loopbacks.containsKey(existing.id)) {
             forward = existing;
           } else {
-            forward =
-                await (openingForwards[remotePort] ??= () async {
+            forward = await (openingForwards[remotePort] ??=
+                () async {
                   final created = await forwardLoopbackForHost(
                     sshHost,
                     remotePort,
@@ -971,9 +972,7 @@ class RemotePluginHost implements RemotePluginBridge {
       mcpSessionId = null;
       await Future.wait([
         closeMcpForwards(),
-        if (client != null &&
-            activeSessionId != null &&
-            !client.peer.isClosed)
+        if (client != null && activeSessionId != null && !client.peer.isClosed)
           client.pluginMcpClose(activeSessionId).catchError((Object _) {}),
       ]);
     }
@@ -1427,11 +1426,23 @@ class RemotePluginHost implements RemotePluginBridge {
         }
       }
     }
+    final hasCommands = raw['commands'] is List;
+    final commands = <PromptCommand>[];
+    if (raw['commands'] case final List rawCommands) {
+      for (final item in rawCommands) {
+        if (item is! Map) continue;
+        if (PromptCommand.fromBriefJson(item) case final cmd?) {
+          commands.add(cmd);
+        }
+      }
+    }
     return ForeignBrief(
       text: raw['text'] as String?,
       autoMemoryDir: raw['autoMemoryDir'] as String?,
       files: files,
       skills: skills,
+      commands: commands,
+      commandsKnown: hasCommands,
     );
   }
 

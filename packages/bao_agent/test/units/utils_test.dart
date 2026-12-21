@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_agent/src/config/extensions.dart';
 import 'package:bao_agent/src/config/foreign_brief.dart';
 import 'package:bao_agent/src/config/frontmatter.dart';
 import 'package:bao_agent/src/config/memory.dart';
@@ -245,76 +246,278 @@ void main() {
       expect(MemoryLoader(paths).nested(p.join(cwd, 'lib'), {}), isEmpty);
     });
 
-    test('ForeignBrief includes auto memory index, instructions, and toggles', () {
-      final cwd = p.join(root.path, 'work', 'app');
-      Directory(cwd).createSync(recursive: true);
-      final env = {
-        'HOME': paths.home,
-        'CLAUDE_CONFIG_DIR': paths.configDir,
-      };
-      final realCwd = Directory(cwd).resolveSymbolicLinksSync();
-      final expectedDir = p.join(paths.projectDir(realCwd), 'memory');
+    test(
+      'ForeignBrief includes auto memory index, instructions, and toggles',
+      () {
+        final cwd = p.join(root.path, 'work', 'app');
+        Directory(cwd).createSync(recursive: true);
+        final env = {'HOME': paths.home, 'CLAUDE_CONFIG_DIR': paths.configDir};
+        final realCwd = Directory(cwd).resolveSymbolicLinksSync();
+        final expectedDir = p.join(paths.projectDir(realCwd), 'memory');
 
-      // prepareAutoMemory: false does not create the folder yet.
-      final dry = ForeignBrief.of(
+        // prepareAutoMemory: false does not create the folder yet.
+        final dry = ForeignBrief.of(
+          environment: env,
+          cwd: cwd,
+          prepareAutoMemory: false,
+        );
+        expect(dry.autoMemoryDir, expectedDir);
+        expect(Directory(expectedDir).existsSync(), isFalse);
+        expect(dry.text, allOf(contains('# Memory'), contains(expectedDir)));
+
+        // Default prepares the folder and includes # Memory instructions.
+        final fresh = ForeignBrief.of(environment: env, cwd: cwd);
+        expect(Directory(expectedDir).existsSync(), isTrue);
+        expect(fresh.text, allOf(contains('# Memory'), contains(expectedDir)));
+        expect(fresh.files, isEmpty);
+
+        // Existing MEMORY.md is loaded as an auto memory file.
+        final indexFile = File(p.join(expectedDir, 'MEMORY.md'));
+        indexFile.writeAsStringSync('- [Prefs](prefs.md) — speak Chinese\n');
+        final loaded = ForeignBrief.of(environment: env, cwd: cwd);
+        expect(
+          loaded.files.any((f) => f.type == 'auto' && f.path == indexFile.path),
+          isTrue,
+        );
+        expect(
+          loaded.text,
+          allOf(contains('speak Chinese'), contains('# Memory')),
+        );
+
+        // Disabled via flagSettings.autoMemoryEnabled = false.
+        final offBySetting = ForeignBrief.of(
+          environment: env,
+          cwd: cwd,
+          flagSettings: const {'autoMemoryEnabled': false},
+        );
+        expect(offBySetting.autoMemoryDir, isNull);
+        expect(offBySetting.files, isEmpty);
+        expect(offBySetting.text, isNull);
+
+        // Disabled via CLAUDE_CODE_DISABLE_AUTO_MEMORY env var.
+        final offByEnv = ForeignBrief.of(
+          environment: {...env, 'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'},
+          cwd: cwd,
+        );
+        expect(offByEnv.autoMemoryDir, isNull);
+        expect(offByEnv.text, isNull);
+
+        // Custom autoMemoryDirectory setting.
+        final customDir = p.join(root.path, 'custom-mem');
+        Directory(customDir).createSync(recursive: true);
+        File(p.join(customDir, 'MEMORY.md')).writeAsStringSync('- [X](x.md)\n');
+        final custom = ForeignBrief.of(
+          environment: env,
+          cwd: cwd,
+          flagSettings: {'autoMemoryDirectory': customDir},
+        );
+        expect(custom.autoMemoryDir, p.normalize(customDir));
+        expect(
+          custom.text,
+          allOf(contains('- [X](x.md)'), contains(customDir)),
+        );
+      },
+    );
+
+    test('ForeignBrief separates model-invocable skills from user-invocable commands and loads direct plugin skill dirs', () {
+      final cwd = p.join(root.path, 'work', 'skills-app');
+      Directory(cwd).createSync(recursive: true);
+      final env = {'HOME': paths.home, 'CLAUDE_CONFIG_DIR': paths.configDir};
+
+      // Symlinked user-invoked skill (disable-model-invocation: true).
+      final linkedTarget = Directory(
+        p.join(root.path, 'lib-skills', 'implement'),
+      )..createSync(recursive: true);
+      File(p.join(linkedTarget.path, 'SKILL.md')).writeAsStringSync('''
+---
+name: implement
+description: Implement from spec
+argument-hint: <ticket>
+disable-model-invocation: true
+---
+Work on \$ARGUMENTS in \${CLAUDE_SKILL_DIR} (\${CLAUDE_SESSION_ID}).
+''');
+      Directory(p.join(paths.configDir, 'skills')).createSync(recursive: true);
+      Link(p.join(paths.configDir, 'skills', 'implement'))
+          .createSync(linkedTarget.path);
+
+      // Model-only skill (user-invocable: false).
+      final modelOnlyDir = Directory(
+        p.join(paths.configDir, 'skills', 'shadcn-vue'),
+      )..createSync(recursive: true);
+      File(p.join(modelOnlyDir.path, 'SKILL.md')).writeAsStringSync('''
+---
+name: shadcn-vue
+description: Component helper
+user-invocable: false
+---
+Use components.
+''');
+
+      // Normal skill (both model and user invocable).
+      final bothDir = Directory(p.join(paths.configDir, 'skills', 'tdd'))
+        ..createSync(recursive: true);
+      File(p.join(bothDir.path, 'SKILL.md')).writeAsStringSync('''
+---
+name: tdd
+description: Test first
+---
+Red green refactor.
+''');
+
+      // Custom .claude/commands/*.md (modelInvocable: false, userInvocable: true).
+      File(p.join(cwd, '.claude', 'commands', 'release.md'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('''
+---
+description: Cut release
+argument-hint: <version>
+---
+Release \$1 with \$ARGUMENTS.
+''');
+
+      // Claude Code plugin whose plugin.json lists direct skill directories.
+      final pluginRoot = p.join(
+        paths.pluginsDir,
+        'cache',
+        'official',
+        'mp',
+        '1.0.0',
+      );
+      File(p.join(pluginRoot, '.claude-plugin', 'plugin.json'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          jsonEncode({
+            'name': 'mp',
+            'skills': [
+              './skills/engineering/to-spec',
+              './skills/engineering/review',
+            ],
+          }),
+        );
+      File(p.join(pluginRoot, 'skills', 'engineering', 'to-spec', 'SKILL.md'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('''
+---
+name: to-spec
+description: Write spec
+disable-model-invocation: true
+---
+Root: \${CLAUDE_PLUGIN_ROOT}
+''');
+      File(p.join(pluginRoot, 'skills', 'engineering', 'review', 'SKILL.md'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('''
+---
+name: review
+description: Review code
+---
+Review everything.
+''');
+      File(p.join(paths.pluginsDir, 'installed_plugins.json'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          jsonEncode({
+            'version': 2,
+            'plugins': {
+              'mp@official': [
+                {'installPath': pluginRoot},
+              ],
+            },
+          }),
+        );
+      File(p.join(paths.configDir, 'settings.json'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          jsonEncode({
+            'enabledPlugins': {'mp@official': true},
+          }),
+        );
+
+      final brief = ForeignBrief.of(
         environment: env,
         cwd: cwd,
         prepareAutoMemory: false,
       );
-      expect(dry.autoMemoryDir, expectedDir);
-      expect(Directory(expectedDir).existsSync(), isFalse);
-      expect(dry.text, allOf(contains('# Memory'), contains(expectedDir)));
 
-      // Default prepares the folder and includes # Memory instructions.
-      final fresh = ForeignBrief.of(environment: env, cwd: cwd);
-      expect(Directory(expectedDir).existsSync(), isTrue);
-      expect(fresh.text, allOf(contains('# Memory'), contains(expectedDir)));
-      expect(fresh.files, isEmpty);
-
-      // Existing MEMORY.md is loaded as an auto memory file.
-      final indexFile = File(p.join(expectedDir, 'MEMORY.md'));
-      indexFile.writeAsStringSync('- [Prefs](prefs.md) — speak Chinese\n');
-      final loaded = ForeignBrief.of(environment: env, cwd: cwd);
+      // # Skills / brief.skills contains only model-invocable skills.
       expect(
-        loaded.files.any(
-          (f) => f.type == 'auto' && f.path == indexFile.path,
-        ),
-        isTrue,
+        brief.skills.map((s) => s.name),
+        unorderedEquals(['shadcn-vue', 'tdd', 'mp:review']),
       );
+      expect(brief.text, isNot(contains('implement')));
+      expect(brief.text, isNot(contains('mp:to-spec')));
+
+      // brief.commands includes disable-model-invocation skills, .claude/commands,
+      // and direct plugin skill dirs, while excluding user-invocable: false.
       expect(
-        loaded.text,
-        allOf(contains('speak Chinese'), contains('# Memory')),
+        brief.commands.map((c) => c.name),
+        unorderedEquals([
+          'release',
+          'implement',
+          'tdd',
+          'mp:to-spec',
+          'mp:review',
+        ]),
       );
 
-      // Disabled via flagSettings.autoMemoryEnabled = false.
-      final offBySetting = ForeignBrief.of(
+      // Single-pass expansion preserves `$100` in user arguments and sessionId.
+      final impl = brief.findCommand('IMPLEMENT')!;
+      expect(impl.argumentHint, '<ticket>');
+      final expanded = impl.withBaseDir(
+        impl.expand('fix \$100 bug', sessionId: 'sess-42'),
+      );
+      expect(expanded, contains('Base directory for this skill:'));
+      expect(expanded, contains('Work on fix \$100 bug in '));
+      expect(expanded, contains('(sess-42)'));
+
+      // Plugin command round-trips through toBriefJson / fromBriefJson with pluginRoot.
+      final toSpec = brief.findCommand('mp:to-spec')!;
+      final restored = PromptCommand.fromBriefJson(toSpec.toBriefJson())!;
+      expect(restored.expand(''), contains('Root: $pluginRoot'));
+
+      // skillOverrides: off removes from both; user-invocable-only keeps in commands.
+      final overridden = ForeignBrief.of(
         environment: env,
         cwd: cwd,
-        flagSettings: const {'autoMemoryEnabled': false},
+        prepareAutoMemory: false,
+        flagSettings: const {
+          'skillOverrides': {'implement': 'off', 'tdd': 'user-invocable-only'},
+        },
       );
-      expect(offBySetting.autoMemoryDir, isNull);
-      expect(offBySetting.files, isEmpty);
-      expect(offBySetting.text, isNull);
+      expect(
+        overridden.skills.map((s) => s.name),
+        unorderedEquals(['shadcn-vue', 'mp:review']),
+      );
+      expect(overridden.findCommand('implement'), isNull);
+      expect(overridden.findCommand('tdd'), isNotNull);
 
-      // Disabled via CLAUDE_CODE_DISABLE_AUTO_MEMORY env var.
-      final offByEnv = ForeignBrief.of(
-        environment: {...env, 'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'},
-        cwd: cwd,
+      // Windows remote paths resolve baseDir accurately on POSIX hosts.
+      const winSkill = PromptCommand(
+        name: 'win-skill',
+        description: 'Windows remote skill',
+        body: r'Dir=${CLAUDE_SKILL_DIR}',
+        path: r'C:\Users\bob\.claude\skills\win-skill\SKILL.md',
+        source: 'user',
+        isSkill: true,
       );
-      expect(offByEnv.autoMemoryDir, isNull);
-      expect(offByEnv.text, isNull);
-
-      // Custom autoMemoryDirectory setting.
-      final customDir = p.join(root.path, 'custom-mem');
-      Directory(customDir).createSync(recursive: true);
-      File(p.join(customDir, 'MEMORY.md')).writeAsStringSync('- [X](x.md)\n');
-      final custom = ForeignBrief.of(
-        environment: env,
-        cwd: cwd,
-        flagSettings: {'autoMemoryDirectory': customDir},
+      expect(winSkill.baseDir, r'C:\Users\bob\.claude\skills\win-skill');
+      expect(
+        winSkill.withBaseDir(winSkill.expand('')),
+        'Base directory for this skill: '
+        r'C:\Users\bob\.claude\skills\win-skill'
+        '\n\n'
+        r'Dir=C:\Users\bob\.claude\skills\win-skill',
       );
-      expect(custom.autoMemoryDir, p.normalize(customDir));
-      expect(custom.text, allOf(contains('- [X](x.md)'), contains(customDir)));
+      const winRootSkill = PromptCommand(
+        name: 'win-root',
+        description: 'Windows drive root',
+        body: 'ok',
+        path: r'C:\SKILL.md',
+        source: 'user',
+        isSkill: true,
+      );
+      expect(winRootSkill.baseDir, r'C:\');
     });
   });
 

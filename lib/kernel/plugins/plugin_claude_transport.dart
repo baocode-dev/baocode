@@ -5,7 +5,13 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart'
-    show AgentPaths, ForeignBrief, McpBridge, SessionStore, newUuid;
+    show
+        AgentPaths,
+        ForeignBrief,
+        McpBridge,
+        PromptCommand,
+        SessionStore,
+        newUuid;
 import 'package:bao_remote/acp.dart'
     show
         ControlChannel,
@@ -477,6 +483,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   Map<String, Set<String>> _disabledTools;
   Set<String> _deniedRules;
   Map<String, Object?>? _cachedBriefPayload;
+  List<PromptCommand> _cachedBriefCommands = const [];
+  String? _lastEmittedCommandsJson;
   Map<String, Object?>? _lastSentBriefPayload;
   String? _lastSentBriefJson;
   bool _briefSent = false;
@@ -645,9 +653,13 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         ];
       }
     }
+    var briefTouched = false;
+    var appliedBriefGen = _briefGeneration;
     if (subtype == 'apply_flag_settings') {
       final rawSettings = request['settings'] as Map? ?? const {};
-      await _applyFlagSettings(rawSettings.cast<Object?, Object?>());
+      (briefTouched, appliedBriefGen) = await _applyFlagSettings(
+        rawSettings.cast<Object?, Object?>(),
+      );
       if (_closed) return;
     }
     if (subtype == 'set_permission_mode') {
@@ -665,13 +677,35 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       if (subtype == 'interrupt') {
         _cancelRemoteWorkspace();
       }
-      await _handleRawControl(id, subtype is String ? subtype : '', request);
+      var rawRequest = request;
+      if (subtype == 'apply_flag_settings' &&
+          briefTouched &&
+          !launch.ownPrompt &&
+          appliedBriefGen == _briefGeneration) {
+        final hadPlugin = _plugin != null;
+        final refreshed = await _ensureBriefPayload();
+        if (_closed) return;
+        if (appliedBriefGen == _briefGeneration && refreshed != null) {
+          rawRequest = {
+            ...request,
+            '_brief': refreshed,
+            if (!hadPlugin) '_emitCommands': true,
+          };
+        }
+      }
+      await _handleRawControl(id, subtype is String ? subtype : '', rawRequest);
       return;
     }
     switch (subtype) {
       case 'initialize':
+        if (!launch.ownPrompt) {
+          await _ensureBriefPayload();
+          if (_closed) return;
+        }
+        final commands = _serializedCommands();
+        _lastEmittedCommandsJson = jsonEncode(commands);
         _respond(id, {
-          'commands': _serializedCommands(),
+          'commands': commands,
           'models': const <Object?>[],
           'current_permission_mode': _mode,
         });
@@ -701,6 +735,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             when effort.isNotEmpty) {
           _effort = effort;
           _syncEffort();
+        }
+        if (briefTouched && !launch.ownPrompt) {
+          await _ensureBriefPayload();
+          if (_closed) return;
+          _emitCommandsIfChanged();
         }
         _respond(id);
       case 'get_settings':
@@ -778,20 +817,70 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
   }
 
-  List<Map<String, Object?>> _serializedCommands() {
+  Set<String> _pluginBuiltinCommandNames() {
     final plugin = _plugin;
     if (plugin is! ProvidesCommands ||
         !_hasCapability(plugin, KernelCapability.commands)) {
-      return const [];
+      return const {};
     }
-    return [
-      for (final cmd in (plugin as ProvidesCommands).commands)
-        {
-          'name': cmd.name,
+    final names = <String>{};
+    for (final cmd in (plugin as ProvidesCommands).commands) {
+      final raw = cmd.name.trim();
+      final name = raw.startsWith('/') ? raw.substring(1) : raw;
+      if (name.isNotEmpty) names.add(name.toLowerCase());
+    }
+    return names;
+  }
+
+  List<Map<String, Object?>> _serializedCommands() {
+    final out = <Map<String, Object?>>[];
+    final seen = <String>{};
+    final plugin = _plugin;
+    if (plugin is ProvidesCommands &&
+        _hasCapability(plugin, KernelCapability.commands)) {
+      for (final cmd in (plugin as ProvidesCommands).commands) {
+        final raw = cmd.name.trim();
+        final name = raw.startsWith('/') ? raw.substring(1) : raw;
+        if (name.isEmpty) continue;
+        if (!seen.add(name.toLowerCase())) continue;
+        out.add({
+          'name': name,
           'description': cmd.description,
+          'builtin': true,
           if (cmd.argumentHint.isNotEmpty) 'argumentHint': cmd.argumentHint,
-        },
-    ];
+        });
+      }
+    }
+    if (!launch.ownPrompt) {
+      for (final cmd in _cachedBriefCommands) {
+        final name = cmd.name.trim();
+        if (name.isEmpty) continue;
+        if (!seen.add(name.toLowerCase())) continue;
+        out.add({
+          'name': name,
+          'description': cmd.origin == null
+              ? cmd.description
+              : '${cmd.description} (${cmd.origin})',
+          'builtin': false,
+          'argumentHint': cmd.argumentHint ?? '',
+          if (cmd.aliases.isNotEmpty) 'aliases': cmd.aliases,
+        });
+      }
+    }
+    return out;
+  }
+
+  void _emitCommandsIfChanged() {
+    if (_closed || _isClaudeStream) return;
+    final commands = _serializedCommands();
+    final encoded = jsonEncode(commands);
+    if (encoded == _lastEmittedCommandsJson) return;
+    _lastEmittedCommandsJson = encoded;
+    _emit({
+      'type': 'system',
+      'subtype': 'commands_changed',
+      'commands': commands,
+    });
   }
 
   List<Map<String, Object?>> _serializedMcpServers() {
@@ -956,21 +1045,43 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       if (refreshed != null && jsonEncode(refreshed) != prevJson) {
         briefNote = _formatBriefUpdateNote(prev, refreshed);
       }
+    } else if (!launch.ownPrompt && _cachedBriefPayload == null) {
+      await _ensureBriefPayload();
+      if (_closed) {
+        _turn = null;
+        return;
+      }
     }
 
     TurnEnded? ended;
     if (!turn.cancelled) {
       try {
         final plugin = _ensurePlugin();
-        final kernelTurn = _buildKernelTurn(
-          uuid,
-          content,
-          plugin: plugin,
-          handoff: handoff,
-          briefNote: briefNote,
-        );
-        plugin.send(kernelTurn);
-        ended = await turn.done.future;
+        var readyToSend = true;
+        if (plugin is PluginKernel) {
+          // Ensure `session/create` has populated plugin built-in commands
+          // before expanding Turn 1 slash commands so built-ins take precedence.
+          final created = await plugin.ensureCreated();
+          if (_closed || turn.cancelled) {
+            readyToSend = false;
+          } else if (!created) {
+            turn.error ??= _sanitizeErrorText(
+              plugin.health.message ?? 'Plugin session failed to start.',
+            );
+            readyToSend = false;
+          }
+        }
+        if (readyToSend) {
+          final kernelTurn = _buildKernelTurn(
+            uuid,
+            content,
+            plugin: plugin,
+            handoff: handoff,
+            briefNote: briefNote,
+          );
+          plugin.send(kernelTurn);
+          ended = await turn.done.future;
+        }
       } on Object catch (error) {
         turn.error ??= _cleanError(error);
       }
@@ -1148,21 +1259,27 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     final images = <ImageAttachment>[];
     int? pendingImageNumber;
 
-    for (final block in content) {
+    final (effectiveContent, expandedIndex) = _expandSlashCommandInContent(
+      content,
+    );
+    for (var i = 0; i < effectiveContent.length; i++) {
+      final block = effectiveContent[i];
       switch (block['type']) {
         case 'text':
           final text = block['text'];
           if (text is! String || text.isEmpty) continue;
-          final trimmed = text.trimLeft();
-          if (trimmed.startsWith('<system-reminder>')) {
-            notes.add(text);
-            continue;
-          }
-          final imageRef = _imageRefPattern.firstMatch(text.trim());
-          if (imageRef != null) {
-            pendingImageNumber = int.tryParse(imageRef.group(1)!);
-            if (!supportsImages) texts.add(text);
-            continue;
+          if (i != expandedIndex) {
+            final trimmed = text.trimLeft();
+            if (trimmed.startsWith('<system-reminder>')) {
+              notes.add(text);
+              continue;
+            }
+            final imageRef = _imageRefPattern.firstMatch(text.trim());
+            if (imageRef != null) {
+              pendingImageNumber = int.tryParse(imageRef.group(1)!);
+              if (!supportsImages) texts.add(text);
+              continue;
+            }
           }
           texts.add(text);
         case 'image':
@@ -1197,6 +1314,59 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   }
 
   static final _imageRefPattern = RegExp(r'^\[Image #(\d+)\]$');
+  static final _slashCommandPattern = RegExp(
+    r'^/([A-Za-z0-9_][A-Za-z0-9_:.\-]*)(?:\s+([\s\S]*))?$',
+  );
+
+  (List<Map<String, Object?>>, int?) _expandSlashCommandInContent(
+    List<Map<String, Object?>> content,
+  ) {
+    if (launch.ownPrompt || _cachedBriefCommands.isEmpty) {
+      return (content, null);
+    }
+    var slashIndex = -1;
+    String? slashName;
+    var slashArgs = '';
+    for (var i = content.length - 1; i >= 0; i--) {
+      final block = content[i];
+      if (block['type'] != 'text') continue;
+      final text = block['text'];
+      if (text is! String) continue;
+      final trimmed = text.trim();
+      if (trimmed.isEmpty) continue;
+      if (trimmed.startsWith('<system-reminder>') &&
+          trimmed.endsWith('</system-reminder>')) {
+        continue;
+      }
+      final match = _slashCommandPattern.firstMatch(trimmed);
+      if (match == null) return (content, null);
+      slashIndex = i;
+      slashName = match.group(1);
+      slashArgs = (match.group(2) ?? '').trim();
+      break;
+    }
+    if (slashIndex < 0 || slashName == null || slashName.isEmpty) {
+      return (content, null);
+    }
+    if (_pluginBuiltinCommandNames().contains(slashName.toLowerCase())) {
+      return (content, null);
+    }
+    final command = ForeignBrief.findCommandIn(_cachedBriefCommands, slashName);
+    if (command == null) return (content, null);
+    final expanded = command.withBaseDir(
+      command.expand(slashArgs, sessionId: _store.sessionId),
+    );
+    return (
+      [
+        for (var i = 0; i < content.length; i++)
+          if (i == slashIndex)
+            {...content[i], 'text': expanded}
+          else
+            content[i],
+      ],
+      slashIndex,
+    );
+  }
 
   // --- Plugin lifecycle & option syncing -------------------------------------
 
@@ -1321,6 +1491,9 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       }
     }
     _syncPermissionMode();
+    if (!_isClaudeStream && _lastEmittedCommandsJson != null) {
+      _emitCommandsIfChanged();
+    }
     if (plugin.health.status == KernelHealthStatus.failed) {
       final msg = plugin.health.message;
       if (_turn case final turn?) {
@@ -2580,12 +2753,12 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     'useAutoModeDuringPlan',
   };
 
-  Future<void> _applyFlagSettings(Map<Object?, Object?> raw) async {
+  Future<(bool, int)> _applyFlagSettings(Map<Object?, Object?> raw) async {
     final settings = <String, Object?>{
       for (final MapEntry(:key, :value) in raw.entries)
         if (key is String) key: value,
     };
-    if (settings.isEmpty) return;
+    if (settings.isEmpty) return (false, _briefGeneration);
     _flagSettings = {..._flagSettings, ...settings};
     final hasPerms = settings.containsKey('permissions');
     final hasServers = settings.containsKey(ExtensionSwitches.serversKey);
@@ -2622,6 +2795,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       _cachedBriefPayload = null;
       if (_briefSent) _briefDirty = true;
     }
+    final generation = _briefGeneration;
     if (_onFlagSettingsChanged case final cb?) {
       try {
         await cb(Map<String, Object?>.unmodifiable(_flagSettings));
@@ -2629,6 +2803,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         // Never block control responses on remote settings-hook failures.
       }
     }
+    return (touchesBrief, generation);
   }
 
   Future<McpBridge?> _ensureMcpBridge() {
@@ -2941,6 +3116,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
     if (generation == _briefGeneration) {
       _cachedBriefPayload = payload;
+      _cachedBriefCommands = _commandsFromPayload(payload);
       if (markSent) _recordBriefSent(payload, generation);
     } else if (markSent) {
       _briefSent = true;
@@ -2949,6 +3125,17 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       _lastSentBriefJson = jsonEncode(payload);
     }
     return payload;
+  }
+
+  static List<PromptCommand> _commandsFromPayload(
+    Map<String, Object?>? payload,
+  ) {
+    final raw = payload?['commands'];
+    if (raw is! List) return const [];
+    return [
+      for (final item in raw)
+        if (item is Map) ?PromptCommand.fromBriefJson(item),
+    ];
   }
 
   void _recordBriefSent(Map<String, Object?>? payload, int generation) {
@@ -3027,7 +3214,9 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
     if (lines.isEmpty) {
       final nextText = next['text'];
-      if (nextText is String && nextText.isNotEmpty) {
+      if (nextText is String &&
+          nextText.isNotEmpty &&
+          nextText != prev?['text']) {
         lines.add(nextText);
       } else {
         return null;
@@ -3057,6 +3246,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         {'path': file.path, 'type': file.type, 'text': file.text},
     ],
     'skills': [for (final skill in brief.skills) _encodeBriefSkill(skill)],
+    if (brief.commandsKnown)
+      'commands': [for (final command in brief.commands) command.toBriefJson()],
     if (!launch.ownPrompt) 'skillsDirectory': ?launch.skillsDirectory,
     'directories': launch.directories,
     'readable': launch.readable,

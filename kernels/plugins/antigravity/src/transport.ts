@@ -32,6 +32,7 @@ import type {
   AuxiliaryPromptParams,
   CredentialSyncResult,
   ForeignBrief,
+  ForeignBriefCommand,
   KernelHostContext,
   KernelSession,
   KernelSessionContext,
@@ -204,7 +205,7 @@ const DEFAULT_BUILTIN_COMMANDS: ReadonlyArray<Record<string, unknown>> = [
 ];
 
 const SLASH_COMMAND_PATTERN =
-  /^\/([A-Za-z0-9][A-Za-z0-9:_-]*)(?:\s+([\s\S]*))?$/;
+  /^\/([A-Za-z0-9_][A-Za-z0-9_:.-]*)(?:\s+([\s\S]*))?$/;
 
 const BRAIN_ARTIFACT_PATTERN =
   /[/\\]antigravity-cli[/\\]brain[/\\]([^/\\]+)[/\\](.+)$/;
@@ -1195,6 +1196,64 @@ function mentionsDirectoryPath(text: string, dir: string): boolean {
   return false;
 }
 
+function commandBaseDir(filePath: string): string {
+  const lastSlash = Math.max(
+    filePath.lastIndexOf("/"),
+    filePath.lastIndexOf("\\"),
+  );
+  if (lastSlash < 0) return ".";
+  if (lastSlash === 0) return filePath[0]!;
+  return filePath.slice(0, lastSlash);
+}
+
+function splitCommandArgs(text: string): string[] {
+  const out: string[] = [];
+  const pattern = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  for (const match of text.matchAll(pattern)) {
+    out.push(match[1] ?? match[2] ?? match[3] ?? "");
+  }
+  return out;
+}
+
+function expandForeignCommand(
+  cmd: ForeignBriefCommand,
+  args: string,
+  sessionId: string,
+): string {
+  let text = cmd.body;
+  if (cmd.pluginRoot && cmd.pluginRoot.length > 0) {
+    text = text.replaceAll("${CLAUDE_PLUGIN_ROOT}", cmd.pluginRoot);
+  }
+  const baseDir = commandBaseDir(cmd.path);
+  text = text
+    .replaceAll("${CLAUDE_SKILL_DIR}", baseDir)
+    .replaceAll("${CLAUDE_SESSION_ID}", sessionId);
+  const words = splitCommandArgs(args);
+  let hadPlaceholder = false;
+  text = text.replace(
+    /\$ARGUMENTS\[(\d+)\]|\$ARGUMENTS|\$(\d+)/g,
+    (_match, indexed?: string, positional?: string) => {
+      hadPlaceholder = true;
+      if (indexed !== undefined) {
+        const i = Number.parseInt(indexed, 10);
+        return i < words.length ? words[i]! : "";
+      }
+      if (positional !== undefined) {
+        const i = Number.parseInt(positional, 10) - 1;
+        return i >= 0 && i < words.length ? words[i]! : "";
+      }
+      return args;
+    },
+  );
+  if (!hadPlaceholder && args.trim().length > 0) {
+    text = `${text}\n\nARGUMENTS: ${args}`;
+  }
+  if (cmd.isSkill && cmd.source !== "bundled") {
+    return `Base directory for this skill: ${baseDir}\n\n${text}`;
+  }
+  return text;
+}
+
 function formatForeignBriefText(brief: ExtendedForeignBrief | undefined): string | null {
   if (!brief) return null;
   const skillsDir = trimmedString(brief.skillsDirectory);
@@ -1226,7 +1285,7 @@ function formatForeignBriefText(brief: ExtendedForeignBrief | undefined): string
     parts.push(
       [
         "# Skills",
-        "Skills are instructions for kinds of tasks, each in a SKILL.md file. Before taking on a task, see whether one fits it: if one does, read its file first and follow it. A \"/<name>\" the user writes is the skill of that name.",
+        "Skills are instructions for kinds of tasks, each in a SKILL.md file. Before taking on a task, see whether one fits it: if one does, read its file first and follow it. A \"/<name>\" the user writes is the skill of that name. If a skill asks to call the Skill tool with another skill, read that skill's SKILL.md file from the list below and follow it instead.",
         ...(skillsDir ? [`Skills directory: ${skillsDir}`] : []),
         ...skills.map((s) => s.text),
       ].join("\n"),
@@ -1779,7 +1838,7 @@ export class AgyTransport implements KernelSession {
   write(message: Record<string, unknown>): void {
     if (this.closed) return;
     if (isRecord(message._brief)) {
-      this.currentBrief = message._brief as unknown as ExtendedForeignBrief;
+      this.applyBriefUpdate(message._brief as unknown as ExtendedForeignBrief);
     }
     switch (message.type) {
       case "control_request": {
@@ -2101,6 +2160,12 @@ export class AgyTransport implements KernelSession {
           this.effort = settings.effortLevel;
           void this.applyOption("thought_level", this.effort);
         }
+        if (isRecord(request._brief)) {
+          this.applyBriefUpdate(
+            request._brief as unknown as ExtendedForeignBrief,
+            { forceEmit: request._emitCommands === true },
+          );
+        }
         return ok();
       }
       case "set_max_thinking_tokens":
@@ -2285,12 +2350,15 @@ export class AgyTransport implements KernelSession {
       this.queuedTurnDone.delete(uuid);
       void turn.done.promise.then(() => steeredDone.resolve());
     }
+    const expandedTurn = this.expandSlashCommandInContent(content);
     turn.begun = new Date();
     turn.prompt = connection.request(
       "session/prompt",
       {
         sessionId: session,
-        prompt: AgyTransport.acpPrompt(content),
+        prompt: AgyTransport.acpPrompt(expandedTurn.content, undefined, {
+          skipSlashReorder: expandedTurn.expanded,
+        }),
       },
       { timeoutMs: 0 },
     );
@@ -2516,11 +2584,14 @@ export class AgyTransport implements KernelSession {
         this.handedOff += agyTokens(handoff);
       }
 
+      const expandedTurn = this.expandSlashCommandInContent(content);
       turn.prompt = this.connection.request(
         "session/prompt",
         {
           sessionId: session,
-          prompt: AgyTransport.acpPrompt(content, handoff),
+          prompt: AgyTransport.acpPrompt(expandedTurn.content, handoff, {
+            skipSlashReorder: expandedTurn.expanded,
+          }),
         },
         { timeoutMs: 0 },
       );
@@ -2671,20 +2742,27 @@ export class AgyTransport implements KernelSession {
 
   static parseSlashCommand(
     text: string,
-  ): { name: string; args: string } | null {
+  ): { name: string; rawName: string; args: string } | null {
     const trimmed = text.trimStart();
     if (!trimmed.startsWith("/")) return null;
     const match = SLASH_COMMAND_PATTERN.exec(trimmed);
     if (!match) return null;
     return {
       name: match[1].toLowerCase(),
+      rawName: match[1],
       args: (match[2] ?? "").trim(),
     };
   }
 
   static slashCommandIn(
     content: ReadonlyArray<Record<string, unknown>>,
-  ): { index: number; name: string; args: string; text: string } | null {
+  ): {
+    index: number;
+    name: string;
+    rawName: string;
+    args: string;
+    text: string;
+  } | null {
     for (let i = content.length - 1; i >= 0; i--) {
       const block = content[i];
       if (block.type !== "text") continue;
@@ -2694,7 +2772,13 @@ export class AgyTransport implements KernelSession {
       if (AgyTransport.isSystemReminderText(trimmed)) continue;
       const parsed = AgyTransport.parseSlashCommand(trimmed);
       if (!parsed) return null;
-      return { index: i, name: parsed.name, args: parsed.args, text: trimmed };
+      return {
+        index: i,
+        name: parsed.name,
+        rawName: parsed.rawName,
+        args: parsed.args,
+        text: trimmed,
+      };
     }
     return null;
   }
@@ -2722,8 +2806,11 @@ export class AgyTransport implements KernelSession {
   static acpPrompt(
     content: ReadonlyArray<Record<string, unknown>>,
     handoff?: string | null,
+    options?: { skipSlashReorder?: boolean },
   ): Record<string, unknown>[] {
-    const slash = AgyTransport.slashCommandIn(content);
+    const slash = options?.skipSlashReorder
+      ? null
+      : AgyTransport.slashCommandIn(content);
     if (!slash) {
       const out: Record<string, unknown>[] = [];
       if (handoff) out.push({ type: "text", text: handoff });
@@ -4825,20 +4912,96 @@ export class AgyTransport implements KernelSession {
     if (thought !== null) turn.thought += thought;
   }
 
+  private applyBriefUpdate(
+    next: ExtendedForeignBrief,
+    options?: { forceEmit?: boolean },
+  ): void {
+    const before = JSON.stringify(this.commandList);
+    this.currentBrief = next;
+    const after = this.commandList;
+    if (options?.forceEmit || JSON.stringify(after) !== before) {
+      this.emitStream({
+        type: "system",
+        subtype: "commands_changed",
+        commands: after,
+      });
+    }
+  }
+
+  private builtinCommandBase(): ReadonlyArray<Record<string, unknown>> {
+    return this.commands.length > 0
+      ? this.commands
+      : AgyTransport.cachedCommands.length > 0
+        ? AgyTransport.cachedCommands
+        : DEFAULT_BUILTIN_COMMANDS;
+  }
+
+  private builtinCommandNames(): Set<string> {
+    const names = new Set<string>(["compact", "plan", "swarm"]);
+    for (const command of this.builtinCommandBase()) {
+      const rawName = String(command.name ?? "").trim();
+      const name = rawName.startsWith("/") ? rawName.slice(1) : rawName;
+      if (name) names.add(name.toLowerCase());
+    }
+    return names;
+  }
+
+  private findBriefCommand(name: string): ForeignBriefCommand | null {
+    if (this.ownPrompt) return null;
+    const brief = this.currentBrief ?? this.toldBrief;
+    const commands = brief?.commands;
+    if (!Array.isArray(commands) || commands.length === 0) return null;
+    const trimmed = name.trim();
+    const wanted = trimmed.startsWith("/") ? trimmed.slice(1) : trimmed;
+    if (!wanted) return null;
+    const lower = wanted.toLowerCase();
+    if (this.builtinCommandNames().has(lower)) return null;
+    let folded: ForeignBriefCommand | null = null;
+    for (const cmd of commands) {
+      if (cmd.name === wanted) return cmd;
+      if (folded === null && cmd.name.toLowerCase() === lower) {
+        folded = cmd;
+      }
+    }
+    if (folded !== null) return folded;
+    for (const cmd of commands) {
+      for (const alias of cmd.aliases ?? []) {
+        if (alias === wanted) return cmd;
+        if (folded === null && alias.toLowerCase() === lower) {
+          folded = cmd;
+        }
+      }
+    }
+    return folded;
+  }
+
+  private expandSlashCommandInContent(
+    content: ReadonlyArray<Record<string, unknown>>,
+  ): { content: ReadonlyArray<Record<string, unknown>>; expanded: boolean } {
+    const slash = AgyTransport.slashCommandIn(content);
+    if (!slash) return { content, expanded: false };
+    const cmd = this.findBriefCommand(slash.rawName);
+    if (!cmd) return { content, expanded: false };
+    const expanded = expandForeignCommand(cmd, slash.args, this.sessionId);
+    return {
+      content: content.map((block, index) =>
+        index === slash.index ? { ...block, text: expanded } : block,
+      ),
+      expanded: true,
+    };
+  }
+
   private get commandList(): Record<string, unknown>[] {
-    const base =
-      this.commands.length > 0
-        ? this.commands
-        : AgyTransport.cachedCommands.length > 0
-          ? AgyTransport.cachedCommands
-          : DEFAULT_BUILTIN_COMMANDS;
+    const base = this.builtinCommandBase();
     const seen = new Set<string>();
     const out: Record<string, unknown>[] = [];
     for (const command of base) {
       const rawName = String(command.name ?? "").trim();
       const name = rawName.startsWith("/") ? rawName.slice(1) : rawName;
-      if (!name || seen.has(name)) continue;
-      seen.add(name);
+      if (!name) continue;
+      const lower = name.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
       const hint =
         isRecord(command.input) && typeof command.input.hint === "string"
           ? command.input.hint
@@ -4850,20 +5013,48 @@ export class AgyTransport implements KernelSession {
         argumentHint: hint,
       });
     }
-    const brief = this.toldBrief ?? this.currentBrief;
+    const brief = this.currentBrief ?? this.toldBrief;
     if (brief && !this.ownPrompt) {
-      for (const skill of brief.skills ?? []) {
-        const name = skill.name.trim();
-        if (!name || seen.has(name)) continue;
-        seen.add(name);
-        out.push({
-          name,
-          description:
-            trimmedString(skill.description) ??
-            AgyTransport.skillDescription(skill.name, skill.text),
-          builtin: false,
-          argumentHint: "",
-        });
+      if (Array.isArray(brief.commands)) {
+        for (const cmd of brief.commands) {
+          const name = cmd.name.trim();
+          if (!name) continue;
+          const lower = name.toLowerCase();
+          if (seen.has(lower)) continue;
+          seen.add(lower);
+          const rawDesc = trimmedString(cmd.description) ?? "";
+          const origin = trimmedString(cmd.origin);
+          const description = origin
+            ? rawDesc
+              ? `${rawDesc} (${origin})`
+              : `(${origin})`
+            : rawDesc;
+          out.push({
+            name,
+            description,
+            builtin: false,
+            argumentHint: trimmedString(cmd.argumentHint) ?? "",
+            ...(Array.isArray(cmd.aliases) && cmd.aliases.length > 0
+              ? { aliases: cmd.aliases }
+              : {}),
+          });
+        }
+      } else {
+        for (const skill of brief.skills ?? []) {
+          const name = skill.name.trim();
+          if (!name) continue;
+          const lower = name.toLowerCase();
+          if (seen.has(lower)) continue;
+          seen.add(lower);
+          out.push({
+            name,
+            description:
+              trimmedString(skill.description) ??
+              AgyTransport.skillDescription(skill.name, skill.text),
+            builtin: false,
+            argumentHint: "",
+          });
+        }
       }
     }
     return out;
