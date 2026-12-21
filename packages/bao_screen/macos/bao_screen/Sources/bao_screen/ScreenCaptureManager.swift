@@ -456,6 +456,7 @@ final class ScreenCaptureManager {
     private static let displaySecondWakeDelaySec: Double = 1.0
     private static let scContentRetryTimeoutSec: Double = 3.5
     private static let recoveryRetryDelaysSec: [Double] = [0.4, 0.8, 1.5, 2.5]
+    private static let inputWakeCheckIntervalNs: UInt64 = 1_000_000_000
 
     private let stateLock = NSLock()
     private let captureQueue = DispatchQueue(label: "dev.baocode.bao_screen.capture", qos: .userInteractive)
@@ -468,6 +469,8 @@ final class ScreenCaptureManager {
     private var needsRecovery: Bool = false
     private var recoveryInFlight: Bool = false
     private var recoveryAttempt: Int = 0
+    private var pendingWakeRecovery: Bool = false
+    private var lastInputWakeCheckUptimeNs: UInt64 = 0
     private var workspaceObservers: [NSObjectProtocol] = []
     private var distributedObservers: [NSObjectProtocol] = []
 
@@ -481,13 +484,28 @@ final class ScreenCaptureManager {
     }
 
     func wakeDisplayIfCapturingAndAsleep() {
+        let now = DispatchTime.now().uptimeNanoseconds
         stateLock.lock()
         let active = (config != nil || onEncodedFrame != nil)
+        guard active else {
+            stateLock.unlock()
+            return
+        }
+        if lastInputWakeCheckUptimeNs != 0 && now &- lastInputWakeCheckUptimeNs < Self.inputWakeCheckIntervalNs {
+            stateLock.unlock()
+            return
+        }
+        lastInputWakeCheckUptimeNs = now
+        let activeGen = generation
         stateLock.unlock()
-        guard active else { return }
 
-        if DisplayCatalog.rawActiveCGDisplayIDs().isEmpty {
-            powerController.wakeDisplay(minIntervalSec: 1.0)
+        captureQueue.async { [weak self] in
+            guard let self = self, self.isGenerationActive(activeGen) else { return }
+            if DisplayCatalog.rawActiveCGDisplayIDs().isEmpty {
+                self.powerController.wakeDisplay(minIntervalSec: 1.0)
+            } else {
+                self.triggerRecoveryIfNeeded(generation: activeGen)
+            }
         }
     }
 
@@ -511,7 +529,6 @@ final class ScreenCaptureManager {
         let clampedBitrate = max(100, bitrateKbps)
 
         let activeGen = beginSessionGeneration(onEncodedFrame: onEncodedFrame)
-        powerController.setPreventDisplaySleep(true)
 
         let launch: () -> Void = { [weak self] in
             self?.launchBackendCapture(
@@ -649,9 +666,11 @@ final class ScreenCaptureManager {
         needsRecovery = false
         recoveryInFlight = false
         recoveryAttempt = 0
+        pendingWakeRecovery = false
+        lastInputWakeCheckUptimeNs = 0
+        powerController.setPreventDisplaySleep(false)
         stateLock.unlock()
 
-        powerController.setPreventDisplaySleep(false)
         oldBackend?.stop()
         oldEncoder?.invalidate()
     }
@@ -669,6 +688,9 @@ final class ScreenCaptureManager {
         needsRecovery = false
         recoveryInFlight = false
         recoveryAttempt = 0
+        pendingWakeRecovery = false
+        lastInputWakeCheckUptimeNs = 0
+        powerController.setPreventDisplaySleep(true)
         stateLock.unlock()
 
         oldBackend?.stop()
@@ -826,6 +848,7 @@ final class ScreenCaptureManager {
                 return
             }
 
+            var pendingUpdate: (cgID: CGDirectDisplayID, maxW: Int, maxH: Int, fps: Int)? = nil
             self.stateLock.lock()
             let stillActive = (self.generation == activeGen && self.backend === createdBackend)
             if stillActive, var cfg = self.config {
@@ -833,6 +856,9 @@ final class ScreenCaptureManager {
                 cfg.targetWidth = actualWidth
                 cfg.targetHeight = actualHeight
                 self.config = cfg
+                if cfg.maxWidth != maxWidth || cfg.maxHeight != maxHeight || cfg.fps != fps {
+                    pendingUpdate = (resolvedCGID, cfg.maxWidth, cfg.maxHeight, cfg.fps)
+                }
             }
             self.stateLock.unlock()
 
@@ -841,7 +867,18 @@ final class ScreenCaptureManager {
                 completion(false, 0, 0, "cancelled")
                 return
             }
-            completion(true, actualWidth, actualHeight, nil)
+            var finalWidth = actualWidth
+            var finalHeight = actualHeight
+            if let upd = pendingUpdate,
+               let applied = self.applyPendingBackendUpdate(
+                   upd,
+                   generation: activeGen,
+                   backend: createdBackend
+               ) {
+                finalWidth = applied.width
+                finalHeight = applied.height
+            }
+            completion(true, finalWidth, finalHeight, nil)
         }
     }
 
@@ -887,9 +924,11 @@ final class ScreenCaptureManager {
         needsRecovery = false
         recoveryInFlight = false
         recoveryAttempt = 0
+        pendingWakeRecovery = false
+        lastInputWakeCheckUptimeNs = 0
+        powerController.setPreventDisplaySleep(false)
         stateLock.unlock()
 
-        powerController.setPreventDisplaySleep(false)
         oldBackend?.stop()
         oldEncoder?.invalidate()
     }
@@ -945,15 +984,25 @@ final class ScreenCaptureManager {
         }
         guard CGPreflightScreenCaptureAccess() else { return }
 
-        var scheduleDelay: Double? = nil
         stateLock.lock()
         guard self.generation == activeGen, let currentConfig = self.config, self.onEncodedFrame != nil else {
             stateLock.unlock()
             return
         }
         self.needsRecovery = true
-        if !self.recoveryInFlight &&
-            !DisplayCatalog.needsWake(for: currentConfig.displayId) &&
+        let displayId = currentConfig.displayId
+        let canSchedule = !self.recoveryInFlight && self.recoveryAttempt < Self.recoveryRetryDelaysSec.count
+        stateLock.unlock()
+
+        guard canSchedule, !DisplayCatalog.needsWake(for: displayId) else { return }
+
+        var scheduleDelay: Double? = nil
+        stateLock.lock()
+        if self.generation == activeGen &&
+            self.needsRecovery &&
+            !self.recoveryInFlight &&
+            self.config != nil &&
+            self.onEncodedFrame != nil &&
             self.recoveryAttempt < Self.recoveryRetryDelaysSec.count {
             scheduleDelay = Self.recoveryRetryDelaysSec[self.recoveryAttempt]
             self.recoveryAttempt += 1
@@ -970,12 +1019,18 @@ final class ScreenCaptureManager {
 
     private func handleSystemScreenAvailable() {
         stateLock.lock()
-        guard self.needsRecovery, !self.recoveryInFlight, self.config != nil, self.onEncodedFrame != nil else {
+        guard self.needsRecovery, self.config != nil, self.onEncodedFrame != nil else {
+            stateLock.unlock()
+            return
+        }
+        self.recoveryAttempt = 0
+        if self.recoveryInFlight {
+            self.pendingWakeRecovery = true
             stateLock.unlock()
             return
         }
         let activeGen = self.generation
-        self.recoveryAttempt = 0
+        self.pendingWakeRecovery = false
         self.recoveryInFlight = true
         stateLock.unlock()
 
@@ -984,11 +1039,30 @@ final class ScreenCaptureManager {
         }
     }
 
+    private func triggerRecoveryIfNeeded(generation activeGen: UInt64) {
+        stateLock.lock()
+        guard self.generation == activeGen,
+              self.needsRecovery,
+              !self.recoveryInFlight,
+              self.config != nil,
+              self.onEncodedFrame != nil else {
+            stateLock.unlock()
+            return
+        }
+        self.recoveryAttempt = 0
+        self.pendingWakeRecovery = false
+        self.recoveryInFlight = true
+        stateLock.unlock()
+
+        performRecovery(generation: activeGen)
+    }
+
     private func performRecovery(generation activeGen: UInt64) {
         guard CGPreflightScreenCaptureAccess() else {
             stateLock.lock()
             if self.generation == activeGen {
                 self.recoveryInFlight = false
+                self.pendingWakeRecovery = false
             }
             stateLock.unlock()
             return
@@ -997,26 +1071,42 @@ final class ScreenCaptureManager {
         stateLock.lock()
         guard self.generation == activeGen,
               self.needsRecovery,
-              let currentConfig = self.config,
+              let startConfig = self.config,
               self.onEncodedFrame != nil else {
             if self.generation == activeGen {
                 self.recoveryInFlight = false
+                self.pendingWakeRecovery = false
             }
             stateLock.unlock()
             return
         }
-        let oldBackend = self.backend
-        let resolvedCGID = DisplayCatalog.resolveCGDisplayID(currentConfig.displayId)
+        stateLock.unlock()
+
+        let resolvedCGID = DisplayCatalog.resolveCGDisplayID(startConfig.displayId)
         let target = DisplayCatalog.computeTargetDimensions(
             cgDisplayID: resolvedCGID,
-            maxWidth: currentConfig.maxWidth,
-            maxHeight: currentConfig.maxHeight
+            maxWidth: startConfig.maxWidth,
+            maxHeight: startConfig.maxHeight
         )
         let newBackend = makeBackend(
             generation: activeGen,
             allowWakeOnRetry: false,
             contentRetryTimeout: 2.5
         )
+
+        stateLock.lock()
+        guard self.generation == activeGen,
+              self.needsRecovery,
+              self.config != nil,
+              self.onEncodedFrame != nil else {
+            if self.generation == activeGen {
+                self.recoveryInFlight = false
+                self.pendingWakeRecovery = false
+            }
+            stateLock.unlock()
+            return
+        }
+        let oldBackend = self.backend
         self.backend = newBackend
         stateLock.unlock()
 
@@ -1024,11 +1114,11 @@ final class ScreenCaptureManager {
 
         newBackend.start(
             cgDisplayID: resolvedCGID,
-            maxWidth: currentConfig.maxWidth,
-            maxHeight: currentConfig.maxHeight,
+            maxWidth: startConfig.maxWidth,
+            maxHeight: startConfig.maxHeight,
             width: target.width,
             height: target.height,
-            fps: currentConfig.fps
+            fps: startConfig.fps
         ) { [weak self] finalCGID, actualWidth, actualHeight, error in
             guard let self = self else {
                 newBackend.stop()
@@ -1036,8 +1126,11 @@ final class ScreenCaptureManager {
             }
 
             var retryDelay: Double? = nil
+            var pendingWakeRetry = false
+            var displayIdToCheck: Int? = nil
             var encoderToKeyFrame: H264Encoder? = nil
             var shouldStopNewBackend = false
+            var pendingUpdate: (cgID: CGDirectDisplayID, maxW: Int, maxH: Int, fps: Int)? = nil
 
             self.stateLock.lock()
             if self.generation != activeGen || self.backend !== newBackend {
@@ -1046,22 +1139,28 @@ final class ScreenCaptureManager {
                 self.needsRecovery = false
                 self.recoveryInFlight = false
                 self.recoveryAttempt = 0
+                self.pendingWakeRecovery = false
                 if var cfg = self.config {
                     cfg.cgDisplayID = finalCGID
                     cfg.targetWidth = actualWidth
                     cfg.targetHeight = actualHeight
                     self.config = cfg
+                    if cfg.maxWidth != startConfig.maxWidth ||
+                        cfg.maxHeight != startConfig.maxHeight ||
+                        cfg.fps != startConfig.fps {
+                        pendingUpdate = (finalCGID, cfg.maxWidth, cfg.maxHeight, cfg.fps)
+                    }
                 }
                 encoderToKeyFrame = self.encoder
+            } else if self.needsRecovery && self.pendingWakeRecovery {
+                self.pendingWakeRecovery = false
+                pendingWakeRetry = true
             } else {
                 self.recoveryInFlight = false
                 if self.needsRecovery,
                    let cfg = self.config,
-                   !DisplayCatalog.needsWake(for: cfg.displayId),
                    self.recoveryAttempt < Self.recoveryRetryDelaysSec.count {
-                    retryDelay = Self.recoveryRetryDelaysSec[self.recoveryAttempt]
-                    self.recoveryAttempt += 1
-                    self.recoveryInFlight = true
+                    displayIdToCheck = cfg.displayId
                 }
             }
             self.stateLock.unlock()
@@ -1070,13 +1169,68 @@ final class ScreenCaptureManager {
                 newBackend.stop()
                 return
             }
+            if let upd = pendingUpdate {
+                _ = self.applyPendingBackendUpdate(
+                    upd,
+                    generation: activeGen,
+                    backend: newBackend
+                )
+            }
             encoderToKeyFrame?.requestKeyFrame()
+            if pendingWakeRetry {
+                self.captureQueue.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                    self?.performRecovery(generation: activeGen)
+                }
+                return
+            }
+            if let displayId = displayIdToCheck, !DisplayCatalog.needsWake(for: displayId) {
+                self.stateLock.lock()
+                if self.generation == activeGen &&
+                    self.needsRecovery &&
+                    !self.recoveryInFlight &&
+                    self.config != nil &&
+                    self.onEncodedFrame != nil &&
+                    self.recoveryAttempt < Self.recoveryRetryDelaysSec.count {
+                    retryDelay = Self.recoveryRetryDelaysSec[self.recoveryAttempt]
+                    self.recoveryAttempt += 1
+                    self.recoveryInFlight = true
+                }
+                self.stateLock.unlock()
+            }
             if let delay = retryDelay {
                 self.captureQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
                     self?.performRecovery(generation: activeGen)
                 }
             }
         }
+    }
+
+    private func applyPendingBackendUpdate(
+        _ upd: (cgID: CGDirectDisplayID, maxW: Int, maxH: Int, fps: Int),
+        generation activeGen: UInt64,
+        backend targetBackend: CaptureBackend
+    ) -> (width: Int, height: Int)? {
+        let updatedTarget = DisplayCatalog.computeTargetDimensions(
+            cgDisplayID: upd.cgID,
+            maxWidth: upd.maxW,
+            maxHeight: upd.maxH
+        )
+        stateLock.lock()
+        let stillSame = (self.generation == activeGen && self.backend === targetBackend)
+        if stillSame, var cfg = self.config {
+            cfg.targetWidth = updatedTarget.width
+            cfg.targetHeight = updatedTarget.height
+            self.config = cfg
+        }
+        stateLock.unlock()
+        guard stillSame else { return nil }
+        targetBackend.update(
+            cgDisplayID: upd.cgID,
+            width: updatedTarget.width,
+            height: updatedTarget.height,
+            fps: upd.fps
+        )
+        return updatedTarget
     }
 
     private func handleCapturedPixelBuffer(_ pixelBuffer: CVPixelBuffer, pts: CMTime, generation activeGen: UInt64) {
@@ -1141,6 +1295,7 @@ private final class SCKitCaptureBackend: NSObject, CaptureBackend, SCStreamOutpu
     private let onPixelBuffer: (CVPixelBuffer, CMTime) -> Void
     private let lock = NSLock()
     private var stream: SCStream?
+    private var started: Bool = false
     private var stopped: Bool = false
 
     init(
@@ -1302,10 +1457,14 @@ private final class SCKitCaptureBackend: NSObject, CaptureBackend, SCStreamOutpu
                 return
             }
             self.stream = newStream
+            self.started = false
             self.lock.unlock()
 
             newStream.startCapture { [weak self] startError in
                 guard let self = self else {
+                    if startError == nil {
+                        newStream.stopCapture { _ in }
+                    }
                     completeOnce(scDisplay.displayID, resolvedTarget.width, resolvedTarget.height, "cancelled")
                     return
                 }
@@ -1314,6 +1473,7 @@ private final class SCKitCaptureBackend: NSObject, CaptureBackend, SCStreamOutpu
                     let wasStopped = self.stopped
                     if self.stream === newStream {
                         self.stream = nil
+                        self.started = false
                     }
                     self.lock.unlock()
 
@@ -1344,6 +1504,18 @@ private final class SCKitCaptureBackend: NSObject, CaptureBackend, SCStreamOutpu
                     }
                     completeOnce(scDisplay.displayID, resolvedTarget.width, resolvedTarget.height, "sckit_start_failed: \(startError.localizedDescription)")
                 } else {
+                    self.lock.lock()
+                    let stillActive = !self.stopped && self.stream === newStream
+                    if stillActive {
+                        self.started = true
+                    }
+                    self.lock.unlock()
+
+                    if !stillActive {
+                        newStream.stopCapture { _ in }
+                        completeOnce(scDisplay.displayID, resolvedTarget.width, resolvedTarget.height, "cancelled")
+                        return
+                    }
                     completeOnce(scDisplay.displayID, resolvedTarget.width, resolvedTarget.height, nil)
                 }
             }
@@ -1381,9 +1553,10 @@ private final class SCKitCaptureBackend: NSObject, CaptureBackend, SCStreamOutpu
     func update(cgDisplayID: CGDirectDisplayID, width: Int, height: Int, fps: Int) {
         lock.lock()
         let activeStream = stream
+        let wasStarted = started
         let wasStopped = stopped
         lock.unlock()
-        guard !wasStopped, let activeStream = activeStream else { return }
+        guard !wasStopped, wasStarted, let activeStream = activeStream else { return }
 
         let newConfig = makeStreamConfiguration(width: width, height: height, fps: fps)
         activeStream.updateConfiguration(newConfig) { _ in }
@@ -1396,6 +1569,7 @@ private final class SCKitCaptureBackend: NSObject, CaptureBackend, SCStreamOutpu
             return
         }
         stopped = true
+        started = false
         let activeStream = stream
         stream = nil
         lock.unlock()
@@ -1441,7 +1615,8 @@ private final class SCKitCaptureBackend: NSObject, CaptureBackend, SCStreamOutpu
         lock.lock()
         if self.stream === stream {
             self.stream = nil
-            shouldNotify = !self.stopped
+            shouldNotify = !self.stopped && self.started
+            self.started = false
         }
         lock.unlock()
 
