@@ -921,18 +921,18 @@ function defineKernel(def) {
   return def;
 }
 export {
-  startLocalMcpEndpoint,
-  splitPath,
-  resolveSessionMcpServers,
-  resolveLocalized,
-  parseUnifiedDiff,
-  parseCliArgs,
-  formatForeignBriefReminder,
-  formatForeignBriefBody,
-  findExecutable,
-  extractBearerToken,
-  defineKernel,
-  createSessionEmitter,
+  PROTOCOL_VERSION,
   buildMcpEnvBindings,
-  PROTOCOL_VERSION
+  createSessionEmitter,
+  defineKernel,
+  extractBearerToken,
+  findExecutable,
+  formatForeignBriefBody,
+  formatForeignBriefReminder,
+  parseCliArgs,
+  parseUnifiedDiff,
+  resolveLocalized,
+  resolveSessionMcpServers,
+  splitPath,
+  startLocalMcpEndpoint
 };
