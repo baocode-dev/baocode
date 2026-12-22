@@ -933,7 +933,6 @@ class _MenuItem extends StatelessWidget {
             hovered: selected,
             selected: checked && enabled,
             enabled: enabled,
-            enableHoverRim: false,
             showSelectedOutline: true,
             height: 24,
             margin: const EdgeInsets.symmetric(horizontal: 4),

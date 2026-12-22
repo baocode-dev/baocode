@@ -2213,8 +2213,12 @@ class ChatComposerState extends State<ChatComposer>
       KernelChoiceKind.permission,
       option,
     );
+    final optical = ThemeSurfaceStyle.current != null;
+    final actionGap = optical ? 6.0 : 2.0;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
+      padding: optical
+          ? const EdgeInsets.fromLTRB(6, 4, 8, 8)
+          : const EdgeInsets.fromLTRB(6, 4, 6, 6),
       child: LayoutBuilder(
         builder: (layoutContext, toolbarConstraints) {
           final slotMaxWidth = toolbarConstraints.hasBoundedWidth
@@ -2314,7 +2318,7 @@ class ChatComposerState extends State<ChatComposer>
                       ? _cancelPolish
                       : () => unawaited(_polish()),
                 ),
-                const SizedBox(width: 2),
+                SizedBox(width: actionGap),
               ],
               if ((widget.onToggleContextPanel, context) case (
                 final onToggle?,
@@ -2327,9 +2331,9 @@ class ChatComposerState extends State<ChatComposer>
                   tooltip: _hovers.ring,
                   onTap: onToggle,
                 ),
-                const SizedBox(width: 2),
+                SizedBox(width: actionGap),
               ],
-              const SizedBox(width: 2),
+              if (!optical) const SizedBox(width: 2),
               _SendButton(
                 streaming: _showsStop,
                 enabled: _canSend,
@@ -2362,6 +2366,7 @@ class _PolishButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final colors = themeColors;
+    final optical = ThemeSurfaceStyle.current != null;
     final active = busy || enabled;
     return IdeHover(
       message: busy ? l10n.composerCancelPolish : l10n.composerPolishHint,
@@ -2376,10 +2381,10 @@ class _PolishButton extends StatelessWidget {
             tier: OpticalControlTier.ghost,
             hovered: hovered,
             enabled: active,
-            width: 23,
-            height: 22,
+            width: optical ? 24 : 23,
+            height: optical ? 24 : 22,
             alignment: Alignment.center,
-            borderRadius: BorderRadius.circular(5),
+            borderRadius: BorderRadius.circular(optical ? 12 : 5),
             fallbackDecoration: BoxDecoration(
               color: active && hovered
                   ? colors['toolbar.hoverBackground']
@@ -2398,7 +2403,7 @@ class _PolishButton extends StatelessWidget {
                     size: 14,
                     color: !enabled
                         ? AppColors.textFaint
-                        : ThemeSurfaceStyle.current != null && active && hovered
+                        : optical && active && hovered
                         ? AppColors.textPrimary
                         : colors['icon.foreground'],
                   ),

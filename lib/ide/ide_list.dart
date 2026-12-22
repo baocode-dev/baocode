@@ -323,7 +323,11 @@ class _IdeListRowState extends State<IdeListRow> {
         ? null
         : BoxDecoration(
             borderRadius: radius,
-            border: Border.all(color: outline),
+            border: ThemeSurfaceStyle.focusOutlineBorder(
+              context,
+              fallback: outline,
+              selected: selected && widget.paintSelection,
+            ),
           );
     final Widget rowSurface;
     if (style != null) {
@@ -334,7 +338,9 @@ class _IdeListRowState extends State<IdeListRow> {
         borderRadius: radius,
         selected: paintSel,
         enabled: widget.enableHoverRim && !themeColors.highContrast,
-        showStaticRim: false,
+        showStaticRim: !paintSel && _hover,
+        staticRimTopColor: !paintSel && _hover ? style.hoverRimTop : null,
+        staticRimBottomColor: !paintSel && _hover ? style.hoverRimBottom : null,
         showLeftSelectionArc: paintSel,
         showLeftSelectionGlow: paintSel,
         leftSelectionGlowAlphaScale: activeSel ? 1.0 : 0.72,
@@ -350,11 +356,7 @@ class _IdeListRowState extends State<IdeListRow> {
                 ],
               )
             : _hover
-            ? LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [style.rowHoverTop, style.rowHoverBottom],
-              )
+            ? LinearGradient(colors: [style.hoverFillStart, style.hoverFillEnd])
             : null,
         outsetShadows: null,
         child: widget.builder(context, _hover),

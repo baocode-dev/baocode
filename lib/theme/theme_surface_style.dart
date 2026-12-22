@@ -81,12 +81,60 @@ class ThemeSurfaceStyle {
 
   // Rim, specular, and card surfaces.
   final double rimStrokeWidth = 0.5;
+  final double selectedArcStrokeWidth = 1.2;
   double rimStrokeWidthFor(double devicePixelRatio) => rimStrokeWidth < 0.99
       ? (1.0 / (devicePixelRatio > 0 ? devicePixelRatio : 1.0)).clamp(
           rimStrokeWidth,
           1.0,
         )
       : rimStrokeWidth;
+
+  final listFocusSelectedOutlineColor = const Color(0x6BA7B2FF);
+  final listFocusOutlineColor = const Color(0x78A7B2FF);
+  final subtleStrokeColor = const Color(0x1EFFFFFF);
+  final segmentedTrackTop = const Color(0x52080A10);
+  final segmentedTrackBottom = const Color(0x660B0E16);
+  final segmentedTrackRimTop = const Color(0x1CFFFFFF);
+  final segmentedTrackRimBottom = const Color(0x0AFFFFFF);
+  final compactPillHoverRimTop = const Color(0x0FA7B2FF);
+  final compactPillHoverRimBottom = const Color(0x05808FFF);
+  final compactPillSpecularPeakColor = const Color(0xFFC8D0FF);
+
+  /// Focus outline border for list/completion rows: switches to a refined
+  /// hairline on optical non-high-contrast themes while preserving [fallback]
+  /// elsewhere.
+  static Border focusOutlineBorder(
+    BuildContext context, {
+    required Color fallback,
+    required bool selected,
+  }) {
+    final s = current;
+    if (s == null || themeColors.highContrast) {
+      return Border.all(color: fallback);
+    }
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
+    return Border.all(
+      color: selected ? s.listFocusSelectedOutlineColor : s.listFocusOutlineColor,
+      width: s.rimStrokeWidthFor(dpr),
+    );
+  }
+
+  /// Subtle hairline border for secondary tags, code wells, and preview boxes
+  /// on optical non-high-contrast themes, preserving [fallback] elsewhere.
+  static Border subtleOutlineBorder(
+    BuildContext context, {
+    required Color fallback,
+  }) {
+    final s = current;
+    if (s == null || themeColors.highContrast) {
+      return Border.all(color: fallback);
+    }
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
+    return Border.all(
+      color: s.subtleStrokeColor,
+      width: s.rimStrokeWidthFor(dpr),
+    );
+  }
 
   final rimColors = const [
     Color(0x24FFFFFF),
@@ -151,8 +199,16 @@ class ThemeSurfaceStyle {
   final iconButtonHoverBottom = const Color(0x0BFFFFFF);
   final activeTabTop = const Color(0x16FFFFFF);
   final activeTabBottom = const Color(0x0EFFFFFF);
+  final tabHoverTop = const Color(0x0CFFFFFF);
+  final tabHoverBottom = const Color(0x06FFFFFF);
+  final tabHoverRimTop = const Color(0x18FFFFFF);
+  final tabHoverRimBottom = const Color(0x0DFFFFFF);
   final rowHoverTop = const Color(0x0CE0E6FF);
   final rowHoverBottom = const Color(0x06C8D2FF);
+  final hoverFillStart = const Color(0x0B808FFF);
+  final hoverFillEnd = const Color(0x03D8E0FF);
+  final hoverRimTop = const Color(0x14A7B2FF);
+  final hoverRimBottom = const Color(0x07808FFF);
   final selectedArcColors = const [
     Color(0xF5F4F7FF),
     Color(0xC7B0BCFF),

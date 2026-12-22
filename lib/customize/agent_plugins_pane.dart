@@ -55,6 +55,7 @@ import '../sidebar/sidebar_menu.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart' show SpecularScale, ThemeSurfaceStyle;
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart' show openExternal;
 import '../workspace/window_controls.dart';
@@ -1300,7 +1301,9 @@ class _PluginGridCardState extends State<PluginGridCard> {
 
   @override
   Widget build(BuildContext context) {
-    final bg = _pressed || _hovered
+    final optical = ThemeSurfaceStyle.current != null;
+    final active = _pressed || _hovered;
+    final bg = active
         ? Color.alphaBlend(SettingsColors.hover, SettingsColors.card)
         : SettingsColors.card;
     final card = Semantics(
@@ -1326,14 +1329,16 @@ class _PluginGridCardState extends State<PluginGridCard> {
             curve: Curves.easeOut,
             height: 68,
             padding: const EdgeInsets.fromLTRB(16, 0, 14, 0),
-            decoration: BoxDecoration(
-              color: bg,
-              borderRadius: BorderRadius.circular(12),
-              border: switch (themeColors.get('contrastBorder')) {
-                final border? => Border.all(color: border),
-                null => null,
-              },
-            ),
+            decoration: optical
+                ? null
+                : BoxDecoration(
+                    color: bg,
+                    borderRadius: BorderRadius.circular(12),
+                    border: switch (themeColors.get('contrastBorder')) {
+                      final border? => Border.all(color: border),
+                      null => null,
+                    },
+                  ),
             child: Row(
               children: [
                 Opacity(
@@ -1398,7 +1403,12 @@ class _PluginGridCardState extends State<PluginGridCard> {
       ),
     );
     return OpticalHoverRim.card(
+      scale: SpecularScale.compact,
       borderRadius: BorderRadius.circular(12),
+      frosted: true,
+      showInnerTopHighlight: true,
+      enabled: true,
+      hovered: active,
       child: card,
     );
   }

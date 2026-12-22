@@ -1169,10 +1169,13 @@ class _RenderTerminalGrid extends RenderBox {
   void paint(PaintingContext context, Offset offset) {
     final canvas = context.canvas;
     final bounds = offset & size;
+    final bg = _renderer.backgroundColor;
     canvas
       ..save()
-      ..clipRect(bounds)
-      ..drawRect(bounds, Paint()..color = _renderer.backgroundColor);
+      ..clipRect(bounds);
+    if (bg.a > 0) {
+      canvas.drawRect(bounds, Paint()..color = bg);
+    }
     // Cells on whole device pixels in the window, where the widget is not.
     final dpr = _renderer.devicePixelRatio;
     final global = localToGlobal(_origin) * dpr;

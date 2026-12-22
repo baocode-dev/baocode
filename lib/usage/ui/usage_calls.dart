@@ -10,6 +10,7 @@ import '../../l10n/l10n.dart';
 import '../../models/model_icons.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart';
 import '../usage_ledger.dart';
 import '../usage_prices.dart';
 import '../usage_record.dart';
@@ -472,10 +473,14 @@ class _CallRow extends StatelessWidget {
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
     );
-    return Container(
+    return OpticalControlSurface(
+      tier: OpticalControlTier.row,
+      hovered: hovered,
+      selected: open,
+      enabled: !underway,
       height: 28,
       padding: const EdgeInsets.symmetric(horizontal: 8),
-      decoration: BoxDecoration(
+      fallbackDecoration: BoxDecoration(
         color: open || hovered ? AppColors.hover : Colors.transparent,
         borderRadius: BorderRadius.circular(6),
       ),
@@ -618,9 +623,13 @@ class _CallRow extends StatelessWidget {
           builder: (context, hovered) => GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: onTap,
-            child: Container(
+            child: OpticalControlSurface(
+              tier: OpticalControlTier.row,
+              hovered: hovered,
+              selected: open,
+              enabled: !underway,
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-              decoration: BoxDecoration(
+              fallbackDecoration: BoxDecoration(
                 color: open || hovered ? AppColors.hover : Colors.transparent,
                 borderRadius: BorderRadius.circular(6),
               ),

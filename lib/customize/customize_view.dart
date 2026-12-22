@@ -1463,7 +1463,10 @@ class _CustomizationDetailState extends State<_CustomizationDetail> {
       decoration: BoxDecoration(
         color: AppColors.code,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: SettingsColors.divider),
+        border: ThemeSurfaceStyle.subtleOutlineBorder(
+          context,
+          fallback: SettingsColors.divider,
+        ),
       ),
       child: editor,
     );
@@ -1702,7 +1705,10 @@ class _CustomizationDetailState extends State<_CustomizationDetail> {
                     decoration: BoxDecoration(
                       color: AppColors.code,
                       borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: SettingsColors.divider),
+                      border: ThemeSurfaceStyle.subtleOutlineBorder(
+                        context,
+                        fallback: SettingsColors.divider,
+                      ),
                     ),
                     child: SingleChildScrollView(
                       reverse: true,
@@ -1771,7 +1777,10 @@ class _CustomizationDetailState extends State<_CustomizationDetail> {
                         decoration: BoxDecoration(
                           color: AppColors.code,
                           borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: SettingsColors.divider),
+                          border: ThemeSurfaceStyle.subtleOutlineBorder(
+                            context,
+                            fallback: SettingsColors.divider,
+                          ),
                         ),
                         child: SelectableText(
                           configText,

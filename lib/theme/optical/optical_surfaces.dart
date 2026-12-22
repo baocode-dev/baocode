@@ -303,6 +303,15 @@ final class _GlowAtlas {
 void debugClearOpticalGlowCache({bool flush = false}) =>
     _GlowAtlas.clear(flush: flush);
 
+/// Horizontal ambient-glow layout of [OpticalAmbientBackdrop] matching the
+/// main window's sidebar / conversation / side-panel order.
+enum OpticalBackdropArrangement {
+  sidebarChatPanel,
+  sidebarPanelChat,
+  panelChatSidebar,
+  chatPanelSidebar,
+}
+
 class _GlowPainter extends CustomPainter {
   const _GlowPainter(
     this.style,
@@ -310,21 +319,52 @@ class _GlowPainter extends CustomPainter {
     this.fillTop,
     this.fillBottom,
     this.borderRadius,
+    this.arrangement = OpticalBackdropArrangement.sidebarChatPanel,
   });
   final ThemeSurfaceStyle style;
   final _GlowKind kind;
   final Color? fillTop, fillBottom;
   final BorderRadius? borderRadius;
+  final OpticalBackdropArrangement arrangement;
 
   static final _shaderP = Paint();
   static final _blitP = Paint()..filterQuality = FilterQuality.medium;
   static final _blitShaderP = Paint()..filterQuality = FilterQuality.medium;
-  static const _bg = [
+  // (fx, fy, rxF, minRx, ryF, minRy, stop) for the 4 ambient blobs:
+  // [0] conversation top accent, [1] sidebar indigo-violet glow,
+  // [2] side-panel cool-blue glow, [3] conversation bottom violet glow.
+  static const _bgSidebarChatPanel = [
     (0.50, -48.0, 0.56, 460.0, 0.44, 320.0, 0.74),
     (0.14, 0.08, 0.42, 460.0, 0.48, 320.0, 0.72),
     (0.84, 0.12, 0.44, 480.0, 0.50, 340.0, 0.74),
     (0.52, 0.96, 0.36, 400.0, 0.42, 280.0, 0.74),
   ];
+  static const _bgSidebarPanelChat = [
+    (0.76, -48.0, 0.48, 420.0, 0.44, 320.0, 0.74),
+    (0.14, 0.08, 0.35, 400.0, 0.48, 320.0, 0.72),
+    (0.42, 0.14, 0.28, 340.0, 0.46, 310.0, 0.74),
+    (0.76, 0.96, 0.36, 400.0, 0.42, 280.0, 0.74),
+  ];
+  static const _bgPanelChatSidebar = [
+    (0.50, -48.0, 0.56, 460.0, 0.44, 320.0, 0.74),
+    (0.86, 0.08, 0.42, 460.0, 0.48, 320.0, 0.72),
+    (0.16, 0.12, 0.44, 480.0, 0.50, 340.0, 0.74),
+    (0.48, 0.96, 0.36, 400.0, 0.42, 280.0, 0.74),
+  ];
+  static const _bgChatPanelSidebar = [
+    (0.24, -48.0, 0.48, 420.0, 0.44, 320.0, 0.74),
+    (0.86, 0.08, 0.35, 400.0, 0.48, 320.0, 0.72),
+    (0.58, 0.14, 0.28, 340.0, 0.46, 310.0, 0.74),
+    (0.24, 0.96, 0.36, 400.0, 0.42, 280.0, 0.74),
+  ];
+
+  List<(double, double, double, double, double, double, double)> get _bg =>
+      switch (arrangement) {
+        OpticalBackdropArrangement.sidebarChatPanel => _bgSidebarChatPanel,
+        OpticalBackdropArrangement.sidebarPanelChat => _bgSidebarPanelChat,
+        OpticalBackdropArrangement.panelChatSidebar => _bgPanelChatSidebar,
+        OpticalBackdropArrangement.chatPanelSidebar => _bgChatPanelSidebar,
+      };
 
   void _fillShape(Canvas c, Rect rect, RRect? rr, ui.Shader sh) =>
       _withShader(_shaderP, sh, () {
@@ -417,7 +457,7 @@ class _GlowPainter extends CustomPainter {
       if (useAtlas) {
         final wQ = (w / 32.0).round().clamp(5, 256);
         final hQ = (h / 32.0).round().clamp(4, 256);
-        final key = (0, style, wQ, hQ);
+        final key = (0, style, arrangement.index, wQ, hQ);
         final longSide = math.max(w, h);
         final scale = 256.0 / longSide;
         final texW = (w * scale).round().clamp(64, 256);
@@ -505,11 +545,17 @@ class _GlowPainter extends CustomPainter {
       o.kind != kind ||
       o.fillTop != fillTop ||
       o.fillBottom != fillBottom ||
-      o.borderRadius != borderRadius;
+      o.borderRadius != borderRadius ||
+      o.arrangement != arrangement;
 }
 
 class OpticalAmbientBackdrop extends StatelessWidget {
-  const OpticalAmbientBackdrop({super.key, required this.child});
+  const OpticalAmbientBackdrop({
+    super.key,
+    this.arrangement = OpticalBackdropArrangement.sidebarChatPanel,
+    required this.child,
+  });
+  final OpticalBackdropArrangement arrangement;
   final Widget child;
   @override
   Widget build(BuildContext context) {
@@ -520,7 +566,13 @@ class OpticalAmbientBackdrop extends StatelessWidget {
       children: [
         Positioned.fill(
           child: IgnorePointer(
-            child: CustomPaint(painter: _GlowPainter(s, _GlowKind.backdrop)),
+            child: CustomPaint(
+              painter: _GlowPainter(
+                s,
+                _GlowKind.backdrop,
+                arrangement: arrangement,
+              ),
+            ),
           ),
         ),
         child,
@@ -1032,7 +1084,13 @@ final class _TierCache {
     bool micro,
     Color? d,
   ) {
-    final rh = _vg(s.rowHoverTop, s.rowHoverBottom);
+    final hv = _Tier(
+      _hg(s.hoverFillStart, s.hoverFillEnd),
+      true,
+      false,
+      s.hoverRimTop,
+      s.hoverRimBottom,
+    );
     final sf = s.selectedFillStart, se = s.selectedFillEnd;
     final ot = s.selectedOutlineTop, ob = s.selectedOutlineBottom;
     final sb = s.sendButtonTop, sbb = s.sendButtonBottom;
@@ -1088,7 +1146,7 @@ final class _TierCache {
       OpticalControlTier.menuTrigger =>
         sel
             ? _Tier(_hg(_a(sf, 0.14), _a(se, 0.03)), true, false, ot, ob)
-            : (lit ? _Tier(rh) : _Tier.empty),
+            : (lit ? hv : _Tier.empty),
       OpticalControlTier.ghost =>
         sel
             ? _Tier(
@@ -1103,20 +1161,20 @@ final class _TierCache {
               )
             : (!lit
                   ? _Tier.empty
-                  : _Tier(
-                      micro
-                          ? _vg(s.iconButtonHoverTop, s.iconButtonHoverBottom)
-                          : rh,
-                    )),
+                  : micro
+                  ? _Tier(_vg(s.iconButtonHoverTop, s.iconButtonHoverBottom))
+                  : hv),
       OpticalControlTier.chip =>
         !sel
-            ? _Tier(
-                lit ? rh : null,
-                true,
-                false,
-                const Color(0x18FFFFFF),
-                const Color(0x08FFFFFF),
-              )
+            ? (lit
+                  ? hv
+                  : const _Tier(
+                      null,
+                      true,
+                      false,
+                      Color(0x18FFFFFF),
+                      Color(0x08FFFFFF),
+                    ))
             : _Tier(
                 _vg(_a(sf, lit ? 0.24 : 0.18), _a(sf, lit ? 0.10 : 0.06)),
                 true,
@@ -1129,7 +1187,7 @@ final class _TierCache {
               ),
       OpticalControlTier.row =>
         !sel
-            ? (lit ? _Tier(rh) : _Tier.empty)
+            ? (lit ? hv : _Tier.empty)
             : _Tier(
                 arc
                     ? _hg(sf, se)
@@ -1153,6 +1211,7 @@ class OpticalControlSurface extends StatelessWidget {
     this.selected = false,
     this.enabled = true,
     this.enableHoverRim,
+    this.softPillHover = false,
     this.showSelectedOutline = true,
     this.borderRadius = const BorderRadius.all(Radius.circular(6)),
     this.scale,
@@ -1171,6 +1230,7 @@ class OpticalControlSurface extends StatelessWidget {
   final Widget child;
   final bool hovered, pressed, selected, enabled, showLeftSelectionArc;
   final bool? enableHoverRim;
+  final bool softPillHover;
   final bool showSelectedOutline;
   final BorderRadius borderRadius;
   final SpecularScale? scale;
@@ -1180,6 +1240,87 @@ class OpticalControlSurface extends StatelessWidget {
   final AlignmentGeometry? alignment;
   final Color? semanticTint;
   final Decoration? fallbackDecoration;
+
+  /// Theme-scoped pill track for segmented controls with zero-overhead fallback.
+  static Widget segmentedTrack({
+    required Widget child,
+    BorderRadius borderRadius = const BorderRadius.all(Radius.circular(999)),
+    double? height,
+    EdgeInsetsGeometry? padding,
+    EdgeInsetsGeometry? fallbackPadding,
+    required Decoration fallbackDecoration,
+  }) {
+    final s = ThemeSurfaceStyle.current;
+    if (s == null || themeColors.highContrast) {
+      return _fallback(
+        child,
+        h: height,
+        pad: fallbackPadding ?? padding,
+        dec: fallbackDecoration,
+      );
+    }
+    return OpticalHoverRim(
+      scale: SpecularScale.compact,
+      borderRadius: borderRadius,
+      enabled: false,
+      showStaticRim: true,
+      staticRimTopColor: s.segmentedTrackRimTop,
+      staticRimBottomColor: s.segmentedTrackRimBottom,
+      showInnerTopHighlight: false,
+      backgroundGradient: _vg(s.segmentedTrackTop, s.segmentedTrackBottom),
+      height: height,
+      padding: padding,
+      child: child,
+    );
+  }
+
+  /// Theme-scoped segment pill inside [segmentedTrack], using a soft compact
+  /// hover rim and specular so hovered inactive pills stay lighter than the
+  /// selected pill.
+  static Widget segmentedItem({
+    required Widget child,
+    required bool selected,
+    required bool hovered,
+    BorderRadius borderRadius = const BorderRadius.all(Radius.circular(999)),
+    EdgeInsetsGeometry? padding,
+    EdgeInsetsGeometry? fallbackPadding,
+    AlignmentGeometry? alignment,
+    required Decoration fallbackDecoration,
+  }) {
+    final s = ThemeSurfaceStyle.current;
+    if (s == null || themeColors.highContrast) {
+      return AnimatedContainer(
+        duration: const Duration(milliseconds: 120),
+        padding: fallbackPadding ?? padding,
+        alignment: alignment,
+        decoration: fallbackDecoration,
+        child: child,
+      );
+    }
+    final sf = s.selectedFillStart;
+    return OpticalHoverRim(
+      scale: SpecularScale.compact,
+      borderRadius: borderRadius,
+      selected: selected,
+      softPillSpecular: true,
+      enabled: true,
+      showStaticRim: selected || hovered,
+      staticRimTopColor: selected
+          ? s.selectedOutlineTop
+          : (hovered ? s.compactPillHoverRimTop : null),
+      staticRimBottomColor: selected
+          ? s.selectedOutlineBottom
+          : (hovered ? s.compactPillHoverRimBottom : null),
+      showInnerTopHighlight: false,
+      backgroundDuration: const Duration(milliseconds: 120),
+      backgroundGradient: selected
+          ? _vg(_a(sf, hovered ? 0.24 : 0.18), _a(sf, hovered ? 0.10 : 0.06))
+          : (hovered ? _hg(s.hoverFillStart, s.hoverFillEnd) : null),
+      padding: padding,
+      alignment: alignment,
+      child: child,
+    );
+  }
 
   /// Theme-scoped tab/toggle pill surface with zero-overhead fallback.
   static Widget tab({
@@ -1209,20 +1350,26 @@ class OpticalControlSurface extends StatelessWidget {
       );
     }
     final lit = selected || (hovered && enabled);
+    final hov = !selected && hovered && enabled;
+    final hc = themeColors.highContrast;
     final rim = OpticalHoverRim(
       scale: scale,
       borderRadius: borderRadius,
       selected: selected,
-      enabled: false,
-      showStaticRim: selected,
-      staticRimTopColor: selected ? s.tabActiveRimTop : null,
-      staticRimBottomColor: selected ? s.tabActiveRimBottom : null,
+      enabled: enabled && !hc,
+      showStaticRim: lit,
+      staticRimTopColor: selected
+          ? s.tabActiveRimTop
+          : (hov ? s.tabHoverRimTop : null),
+      staticRimBottomColor: selected
+          ? s.tabActiveRimBottom
+          : (hov ? s.tabHoverRimBottom : null),
       showInnerTopHighlight: selected,
       outsetShadows: null,
       backgroundGradient: lit
           ? _vg(
-              selected ? s.activeTabTop : s.rowHoverTop,
-              selected ? s.activeTabBottom : s.rowHoverBottom,
+              selected ? s.activeTabTop : s.tabHoverTop,
+              selected ? s.activeTabBottom : s.tabHoverBottom,
             )
           : null,
       height: height,
@@ -1267,23 +1414,27 @@ class OpticalControlSurface extends StatelessWidget {
     final strong =
         tier == OpticalControlTier.primary ||
         tier == OpticalControlTier.destructive;
-    final allowRim =
-        enableHoverRim ??
-        (sc != SpecularScale.micro &&
-            (strong || tier == OpticalControlTier.glass));
+    final allowRim = enableHoverRim ?? (sc != SpecularScale.micro);
     final hideRim =
         !showSelectedOutline &&
         tier == OpticalControlTier.row &&
         selected &&
         !showLeftSelectionArc;
+    final softHover =
+        softPillHover && !selected && hovered && enabled && !hideRim;
     Widget w = OpticalHoverRim(
       scale: sc,
       borderRadius: borderRadius,
       selected: selected,
+      softPillSpecular: softPillHover,
       enabled: enabled && allowRim && !hc,
       showStaticRim: hideRim ? false : ts.rim,
-      staticRimTopColor: hideRim ? null : ts.rT,
-      staticRimBottomColor: hideRim ? null : ts.rB,
+      staticRimTopColor: hideRim
+          ? null
+          : (softHover ? s.compactPillHoverRimTop : ts.rT),
+      staticRimBottomColor: hideRim
+          ? null
+          : (softHover ? s.compactPillHoverRimBottom : ts.rB),
       showInnerTopHighlight: ts.iTop,
       innerTopHighlightColor: ts.iCol,
       showLeftSelectionArc: showLeftSelectionArc,

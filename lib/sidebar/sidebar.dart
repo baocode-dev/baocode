@@ -2151,7 +2151,11 @@ class _SidebarState extends State<Sidebar>
             decoration: foreground
                 ? BoxDecoration(
                     borderRadius: radius,
-                    border: Border.all(color: outline!),
+                    border: ThemeSurfaceStyle.focusOutlineBorder(
+                      context,
+                      fallback: outline!,
+                      selected: true,
+                    ),
                   )
                 : BoxDecoration(
                     borderRadius: radius,

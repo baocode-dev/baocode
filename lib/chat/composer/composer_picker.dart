@@ -2061,8 +2061,6 @@ class _RailRow extends StatelessWidget {
           tier: OpticalControlTier.row,
           hovered: hovered || viewed,
           selected: viewed,
-          enableHoverRim: false,
-          showSelectedOutline: false,
           height: height,
           padding: const EdgeInsets.symmetric(horizontal: 8),
           fallbackDecoration: BoxDecoration(
@@ -2344,7 +2342,6 @@ class _Highlighted extends StatelessWidget {
         tier: OpticalControlTier.row,
         hovered: on,
         selected: selected,
-        enableHoverRim: false,
         height: height,
         padding: const EdgeInsets.symmetric(horizontal: 8),
         fallbackDecoration: BoxDecoration(

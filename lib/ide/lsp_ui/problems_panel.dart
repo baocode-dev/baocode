@@ -26,6 +26,7 @@ import '../../l10n/l10n.dart';
 import '../../theme/codicons.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/material_file_icons.dart';
+import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart';
 import '../../workspace/islands.dart';
 
@@ -921,7 +922,13 @@ class _RowFrameState extends State<_RowFrame> {
               : null,
           foregroundDecoration: outline == null
               ? null
-              : BoxDecoration(border: Border.all(color: outline)),
+              : BoxDecoration(
+                  border: ThemeSurfaceStyle.focusOutlineBorder(
+                    context,
+                    fallback: outline,
+                    selected: selected,
+                  ),
+                ),
           padding: widget.padding,
           child: widget.child,
         ),

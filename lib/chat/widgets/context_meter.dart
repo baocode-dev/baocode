@@ -59,6 +59,8 @@ class ContextMeter extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = themeColors;
+    final optical = ThemeSurfaceStyle.current != null;
+    final circularOptical = !labeled && optical;
     final fraction = usage.fraction;
     final warn = labeled && fraction >= warnAt;
     final ring = SizedBox.square(
@@ -86,14 +88,14 @@ class ContextMeter extends StatelessWidget {
             scale: labeled ? SpecularScale.compact : SpecularScale.micro,
             hovered: hovered,
             selected: active,
-            width: labeled ? null : 23,
-            height: 22,
+            width: labeled ? null : (circularOptical ? 24 : 23),
+            height: circularOptical ? 24 : 22,
             padding: labeled
                 ? const EdgeInsets.symmetric(horizontal: 6)
                 : EdgeInsets.zero,
             // The ring keeps its square: the box is taller than it.
             alignment: Alignment.center,
-            borderRadius: BorderRadius.circular(5),
+            borderRadius: BorderRadius.circular(circularOptical ? 12 : 5),
             fallbackDecoration: BoxDecoration(
               color: active
                   ? colors['toolbar.activeBackground']
@@ -116,8 +118,7 @@ class ContextMeter extends StatelessWidget {
                         style: TextStyle(
                           color: warn
                               ? AppColors.caution
-                              : ThemeSurfaceStyle.current != null &&
-                                    (active || hovered)
+                              : optical && (active || hovered)
                               ? AppColors.textPrimary
                               : AppColors.textFaint,
                           fontSize: 12,

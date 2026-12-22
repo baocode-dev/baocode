@@ -8,6 +8,7 @@ import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
+import '../../theme/workbench_theme.dart' show themeColors;
 import '../../workspace/islands.dart';
 import 'side_panel_controller.dart';
 
@@ -287,22 +288,24 @@ class _LayoutTileState extends State<_LayoutTile> {
       scale: SpecularScale.compact,
       borderRadius: BorderRadius.circular(Islands.controlRadius),
       selected: selected,
-      enabled: false,
+      enabled: !themeColors.highContrast,
       showStaticRim: true,
       staticRimTopColor: selected
           ? style.menuSelectedRimTop
+          : _hover
+          ? style.hoverRimTop
           : const Color(0x14FFFFFF),
       staticRimBottomColor: selected
           ? style.menuSelectedRimBottom
+          : _hover
+          ? style.hoverRimBottom
           : const Color(0x08FFFFFF),
       showInnerTopHighlight: false,
       backgroundGradient: selected || _hover
           ? LinearGradient(
-              begin: selected ? Alignment.centerLeft : Alignment.topCenter,
-              end: selected ? Alignment.centerRight : Alignment.bottomCenter,
               colors: selected
                   ? [style.menuSelectedFillStart, style.menuSelectedFillEnd]
-                  : [style.rowHoverTop, style.rowHoverBottom],
+                  : [style.hoverFillStart, style.hoverFillEnd],
             )
           : null,
       child: tile,

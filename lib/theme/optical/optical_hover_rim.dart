@@ -179,6 +179,7 @@ class OpticalHoverRim extends SingleChildRenderObjectWidget {
     this.staticRimBottomColor,
     this.outsetShadows,
     this.enabled = true,
+    this.softPillSpecular = false,
     this.syncWithScope = false,
     this.topBorderGap,
     this.semanticTint,
@@ -208,7 +209,7 @@ class OpticalHoverRim extends SingleChildRenderObjectWidget {
   final BoxShape shape;
   final bool selected, showStaticRim, showTopHighlight, showInnerTopHighlight;
   final bool showLeftSelectionArc, showLeftSelectionGlow, enabled;
-  final bool syncWithScope, pressed, supportsPressScale;
+  final bool softPillSpecular, syncWithScope, pressed, supportsPressScale;
   final ValueListenable<({double left, double right})?>? topBorderGap;
   final int _bits;
   final double leftSelectionGlowAlphaScale;
@@ -272,16 +273,10 @@ class OpticalHoverRim extends SingleChildRenderObjectWidget {
         child: body,
       );
     }
-    final top = frosted
-        ? s.cardFrostedTop
-        : (hovered
-              ? Color.alphaBlend(s.rowHoverTop, s.bubbleSurfaceTop)
-              : s.bubbleSurfaceTop);
-    final bot = frosted
-        ? s.cardFrostedBottom
-        : (hovered
-              ? Color.alphaBlend(s.rowHoverBottom, s.bubbleSurfaceBottom)
-              : s.bubbleSurfaceBottom);
+    final baseTop = frosted ? s.cardFrostedTop : s.bubbleSurfaceTop;
+    final baseBot = frosted ? s.cardFrostedBottom : s.bubbleSurfaceBottom;
+    final top = hovered ? Color.alphaBlend(s.rowHoverTop, baseTop) : baseTop;
+    final bot = hovered ? Color.alphaBlend(s.rowHoverBottom, baseBot) : baseBot;
     final rim = OpticalHoverRim(
       key: key,
       scale: scale,
@@ -389,7 +384,7 @@ class RenderOpticalBox extends RenderProxyBox
   ui.Shader? _restSh, _rimSh, _topHLSh, _inlineHLSh, _bgSh;
   Gradient? _bgShGrad;
   (double, int, int, int)? _rimKey;
-  (double, double, double, int, int, double)? _topHLKey;
+  (double, double, double, int, int, double, double, double)? _topHLKey;
   (double, double, int, int, double)? _inlineHLKey;
 
   Gradient? get targetGradient => _targetGrad;
@@ -504,11 +499,22 @@ class RenderOpticalBox extends RenderProxyBox
   SpecularMetrics _ensureSpecMetrics(Size sz, ThemeSurfaceStyle s) {
     if (_specSz != sz || _metrics == null) {
       _specSz = sz;
-      _metrics = SpecularMetrics.resolve(_w.scale, sz, selected: _w.selected);
+      final softPill = _w.softPillSpecular;
+      _metrics = softPill
+          ? SpecularMetrics(
+              radius: (math.max(1.0, sz.shortestSide) * 1.15).clamp(24.0, 36.0),
+              strokeWidth: 1.0,
+              peakAlpha: 0.09,
+              midAlpha: 0.045,
+              restRimAlpha: 0.0,
+              surfaceGlowAlpha: 0.025,
+            )
+          : SpecularMetrics.resolve(_w.scale, sz, selected: _w.selected);
       final tint = _w.semanticTint;
-      _peakC = tint != null
-          ? _mix(s.specularPeakColor, tint, 0.35)
+      final basePeak = softPill
+          ? s.compactPillSpecularPeakColor
           : s.specularPeakColor;
+      _peakC = tint != null ? _mix(basePeak, tint, 0.35) : basePeak;
       _midC = tint ?? s.specularMidColor;
       _clearC = _a(_midC!, 0);
       _washC = tint ?? s.surfaceGlowColor;
@@ -616,6 +622,7 @@ class RenderOpticalBox extends RenderProxyBox
     }
     if (p.scale != w.scale ||
         p.selected != w.selected ||
+        p.softPillSpecular != w.softPillSpecular ||
         p.semanticTint != w.semanticTint) {
       _specSz = null;
       dirty = true;
@@ -1134,6 +1141,8 @@ class RenderOpticalBox extends RenderProxyBox
     final rimStroke = s.rimStrokeWidthFor(_dpr);
     final rimHalf = rimStroke * 0.5;
     var clippedGap = false;
+    double? gapLeft;
+    double? gapRight;
     if (w.topBorderGap?.value case final gap?
         when !circle &&
             sz.width > 0 &&
@@ -1142,11 +1151,14 @@ class RenderOpticalBox extends RenderProxyBox
       final gL = gap.left.clamp(0.0, sz.width);
       final gR = gap.right.clamp(gL, sz.width);
       if (gR > gL) {
+        gapLeft = gL;
+        gapRight = gR;
         c
           ..save()
           ..clipRect(
             Rect.fromLTRB(gL, -2, gR, 2.0),
             clipOp: ui.ClipOp.difference,
+            doAntiAlias: false,
           );
         clippedGap = true;
       }
@@ -1228,17 +1240,68 @@ class RenderOpticalBox extends RenderProxyBox
           f.toARGB32(),
           tc.toARGB32(),
           rimHalf,
+          gapLeft ?? -1.0,
+          gapRight ?? -1.0,
         );
         if (_topHLSh == null || _topHLKey != key) {
           _disposeShader(_topHLSh);
           _topHLKey = key;
           final cl = _a(f, 0);
-          _topHLSh = ui.Gradient.linear(
-            p1,
-            p2,
-            [cl, f, tc, f, cl],
-            const [0.0, 0.24, 0.50, 0.76, 1.0],
-          );
+          if (gapLeft == null || gapRight == null) {
+            _topHLSh = ui.Gradient.linear(
+              p1,
+              p2,
+              [cl, f, tc, f, cl],
+              const [0.0, 0.24, 0.50, 0.76, 1.0],
+            );
+          } else {
+            const fadeW = 28.0;
+            final span = (sz.width - r) - l;
+            final gL = gapLeft;
+            final gR = gapRight;
+            Color sampleBase(double t) {
+              if (t <= 0.24) return Color.lerp(cl, f, t / 0.24)!;
+              if (t <= 0.50) return Color.lerp(f, tc, (t - 0.24) / 0.26)!;
+              if (t <= 0.76) return Color.lerp(tc, f, (t - 0.50) / 0.26)!;
+              return Color.lerp(f, cl, (t - 0.76) / 0.24)!;
+            }
+
+            double gapMask(double x) {
+              if (x >= gL && x <= gR) return 0.0;
+              if (x < gL && x > gL - fadeW) {
+                final u = (gL - x) / fadeW;
+                return u * u * (3.0 - 2.0 * u);
+              }
+              if (x > gR && x < gR + fadeW) {
+                final u = (x - gR) / fadeW;
+                return u * u * (3.0 - 2.0 * u);
+              }
+              return 1.0;
+            }
+
+            final rawTs = <double>[0.0, 0.24, 0.50, 0.76, 1.0];
+            for (var i = 0; i <= 6; i++) {
+              final k = i / 6.0;
+              rawTs
+                ..add(((gL - fadeW * (1.0 - k) - l) / span).clamp(0.0, 1.0))
+                ..add(((gR + fadeW * k - l) / span).clamp(0.0, 1.0));
+            }
+            rawTs.sort();
+            final stops = <double>[];
+            for (final t in rawTs) {
+              if (stops.isEmpty || (t - stops.last) > 1e-4) stops.add(t);
+            }
+            if (stops.last < 1.0) stops.add(1.0);
+            final colors = [
+              for (final t in stops)
+                (() {
+                  final base = sampleBase(t);
+                  final m = gapMask(l + t * span);
+                  return _a(base, base.a * m);
+                })(),
+            ];
+            _topHLSh = ui.Gradient.linear(p1, p2, colors, stops);
+          }
         }
         _strokeP
           ..strokeWidth = rimStroke
@@ -1258,11 +1321,12 @@ class RenderOpticalBox extends RenderProxyBox
         rimStroke,
       );
       final cy = sz.height * 0.5, sy = math.max(sz.height * 0.92, 18.0) / 28.0;
+      final arcW = s.selectedArcStrokeWidth;
       _arcMat[5] = sy;
       _arcMat[13] = cy * (1 - sy);
       _strokeTemp(
         c,
-        _rrectFor(Offset.zero & sz, br, w.shape, 1.6),
+        _rrectFor(Offset.zero & sz, br, w.shape, arcW),
         _rSh(Offset(0, cy), 28, s.selectedArcColors, const [
           0.0,
           0.28,
@@ -1270,7 +1334,7 @@ class RenderOpticalBox extends RenderProxyBox
           0.86,
           1.0,
         ], _arcMat),
-        1.6,
+        arcW,
       );
     }
     if (op > 0.001) _paintSpecular(c, sz, s, op);

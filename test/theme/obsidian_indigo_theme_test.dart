@@ -19,7 +19,10 @@ import 'package:baocode/chat/panels/interaction_panel.dart';
 import 'package:baocode/chat/panels/panel_card.dart';
 import 'package:baocode/chat/panels/queue_panel.dart';
 import 'package:baocode/chat/panels/reply_suggestion_bar.dart';
+import 'package:baocode/chat/side_panel/side_panel_controller.dart'
+    show ChatLayout;
 import 'package:baocode/chat/widgets/activity_row.dart';
+import 'package:baocode/chat/widgets/context_meter.dart';
 import 'package:baocode/chat/widgets/fade_curve.dart';
 import 'package:baocode/chat/widgets/inline_code.dart';
 import 'package:baocode/chat/widgets/pixel_loader.dart';
@@ -28,6 +31,7 @@ import 'package:baocode/chat/widgets/step_header.dart';
 import 'package:baocode/chat/widgets/thinking_spark.dart';
 import 'package:baocode/chat/widgets/user_message_bubble.dart'
     show debugTailedBubblePath, debugTailedBubbleShadowShape;
+import 'package:baocode/customize/agent_plugins_pane.dart' show PluginGridCard;
 import 'package:baocode/ide/ide_back_button.dart';
 import 'package:baocode/ide/ide_breadcrumbs.dart';
 import 'package:baocode/ide/ide_button.dart';
@@ -72,6 +76,8 @@ import 'package:baocode/theme/theme_optical_widgets.dart';
 import 'package:baocode/theme/theme_surface_style.dart';
 import 'package:baocode/theme/window_blur.dart';
 import 'package:baocode/theme/workbench_theme.dart';
+import 'package:baocode/usage/ui/usage_filters.dart';
+import 'package:baocode/workbench.dart' show Workbench;
 import 'package:baocode/workspace/islands.dart';
 import 'package:baocode/workspace/thread_status_mark.dart';
 import 'package:baocode/workspace/window_header/header_menu.dart';
@@ -213,33 +219,66 @@ void main() {
     });
     await tester.runAsync(themes.initialize);
 
-    Future<void> pumpRow({required bool focused}) => tester.pumpWidget(
-      MaterialApp(
-        home: IdeListRow(
-          selected: false,
-          focusedItem: true,
-          focused: focused,
-          builder: (_, _) => const Text('File'),
-        ),
-      ),
-    );
+    Future<void> pumpRow({required bool focused, bool selected = false}) =>
+        tester.pumpWidget(
+          MediaQuery(
+            data: const MediaQueryData(devicePixelRatio: 2.0),
+            child: MaterialApp(
+              home: IdeListRow(
+                selected: selected,
+                focusedItem: true,
+                focused: focused,
+                builder: (_, _) => const Text('File'),
+              ),
+            ),
+          ),
+        );
+    final style = ThemeSurfaceStyle.current!;
     final focusColor = themes.colors.get('list.focusOutline');
     expect(focusColor, isNotNull);
-    final outline = find.descendant(
+    Finder outlineFor(Border expected) => find.descendant(
       of: find.byType(IdeListRow),
       matching: find.byWidgetPredicate(
         (widget) =>
             widget is DecoratedBox &&
             widget.position == DecorationPosition.foreground &&
             widget.decoration is BoxDecoration &&
-            (widget.decoration as BoxDecoration).border ==
-                Border.all(color: focusColor!),
+            (widget.decoration as BoxDecoration).border == expected,
       ),
     );
     await pumpRow(focused: true);
-    expect(outline, findsOneWidget);
+    expect(
+      outlineFor(Border.all(color: style.listFocusOutlineColor, width: 0.5)),
+      findsOneWidget,
+    );
+    await pumpRow(focused: true, selected: true);
+    expect(
+      outlineFor(
+        Border.all(color: style.listFocusSelectedOutlineColor, width: 0.5),
+      ),
+      findsOneWidget,
+    );
     await pumpRow(focused: false);
-    expect(outline, findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(IdeListRow),
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is DecoratedBox &&
+              widget.position == DecorationPosition.foreground &&
+              widget.decoration is BoxDecoration &&
+              (widget.decoration as BoxDecoration).border != null,
+        ),
+      ),
+      findsNothing,
+    );
+
+    await tester.runAsync(
+      () => themes.setColorTheme(ThemeSettingDefaults.colorThemeDark),
+    );
+    final darkFocusColor = themes.colors.get('list.focusOutline')!;
+    await pumpRow(focused: true);
+    expect(outlineFor(Border.all(color: darkFocusColor)), findsOneWidget);
   });
 
   testWidgets(
@@ -1244,15 +1283,14 @@ void main() {
     await tester.pumpWidget(buildHierarchySuite());
     await tester.pumpAndSettle();
 
-    // SettingsDropdown stays flat at rest and keeps hover rim disabled
-    // (secondary menu triggers use quiet static borders instead of specular).
+    // SettingsDropdown stays flat at rest and enables subtle hover rim.
     final dropdownRim = tester.widget<OpticalHoverRim>(
       find.descendant(
         of: find.byType(SettingsDropdown),
         matching: find.byType(OpticalHoverRim),
       ),
     );
-    expect(dropdownRim.enabled, isFalse);
+    expect(dropdownRim.enabled, isTrue);
     expect(dropdownRim.showStaticRim, isFalse);
     expect(dropdownRim.showInnerTopHighlight, isFalse);
     expect(dropdownRim.outsetShadows, isNull);
@@ -1863,7 +1901,7 @@ void main() {
       final nestedMenuRow = tester.widget<OpticalControlSurface>(
         find.byType(OpticalControlSurface).first,
       );
-      expect(nestedMenuRow.enableHoverRim, isFalse);
+      expect(nestedMenuRow.enableHoverRim, isNull);
       expect(nestedMenuRow.showSelectedOutline, isTrue);
 
       // Dismiss menu before switching theme.
@@ -2574,7 +2612,7 @@ void main() {
           matching: find.byType(OpticalControlSurface),
         ),
       );
-      expect(settingRowControl.enableHoverRim, isFalse);
+      expect(settingRowControl.enableHoverRim, isNull);
       await pickerMouse.removePointer();
       await tester.tapAt(const Offset(750, 550));
       await tester.pumpAndSettle();
@@ -2634,14 +2672,14 @@ void main() {
           matching: find.byType(OpticalControlSurface),
         ),
       );
-      expect(leafRow.enableHoverRim, isFalse);
+      expect(leafRow.enableHoverRim, isNull);
       expect(leafRow.showSelectedOutline, isTrue);
       await menuMouse.removePointer();
       await tester.tapAt(const Offset(750, 550));
       await tester.pumpAndSettle();
 
       // 3. HeaderMenuBar compact secondary submenu downgrades to elev2Shadows,
-      // disables row hover rim, and keeps crisp static selection outline.
+      // inherits row hover rim, and keeps crisp static selection outline.
       await tester.pumpWidget(
         MaterialApp(
           localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -2680,7 +2718,7 @@ void main() {
           matching: find.byType(OpticalControlSurface),
         ),
       );
-      expect(cmdRow.enableHoverRim, isFalse);
+      expect(cmdRow.enableHoverRim, isNull);
       expect(cmdRow.showSelectedOutline, isTrue);
       await barMouse.removePointer();
       await tester.tapAt(const Offset(750, 550));
@@ -2688,7 +2726,7 @@ void main() {
 
       // 4. Dropdown menus opened inside SettingsDialog (which uses a PopupRoute
       // without an OpticalDialogSurface ancestor) and via SettingsDropdown must
-      // downgrade to elev2Shadows, disable row hover rim, and keep static
+      // downgrade to elev2Shadows, inherit row hover rim, and keep static
       // selection outline.
       await tester.pumpWidget(
         MaterialApp(
@@ -2737,7 +2775,7 @@ void main() {
           matching: find.byType(OpticalControlSurface),
         ),
       );
-      expect(settingsMenuRow.enableHoverRim, isFalse);
+      expect(settingsMenuRow.enableHoverRim, isNull);
       expect(settingsMenuRow.showSelectedOutline, isTrue);
     },
   );
@@ -4505,13 +4543,13 @@ void main() {
       expect(compactPrimary.outsetShadows, isNotNull);
       expect(microPrimary.enabled, isFalse);
       expect(microPrimary.outsetShadows, isNull);
-      expect(menuSelected.enabled, isFalse);
+      expect(menuSelected.enabled, isTrue);
       expect(menuSelected.showStaticRim, isTrue);
       expect(menuSelected.staticRimTopColor, style.menuSelectedRimTop);
       expect(menuSelected.staticRimBottomColor, style.menuSelectedRimBottom);
       expect(switchRim.enabled, isFalse);
       expect(switchRim.outsetShadows, isNull);
-      expect(compactTabRim.enabled, isFalse);
+      expect(compactTabRim.enabled, isTrue);
       expect(compactTabRim.showStaticRim, isTrue);
       expect(compactTabRim.staticRimTopColor, style.tabActiveRimTop);
       expect(compactTabRim.staticRimBottomColor, style.tabActiveRimBottom);
@@ -4671,6 +4709,813 @@ void main() {
       expect(onFrosted[0].blurSigma, style.popoverBlurSigma);
       expect(onFrosted[1].topColor, style.popoverSurfaceTop);
       expect(onFrosted[1].blurSigma, 0.0);
+    },
+  );
+
+  testWidgets(
+    'Unified light indigo hover rims, silver tab hover, and checked sidebar menu preservation',
+    (tester) async {
+      await _mountObsidianTheme(tester);
+      final style = ThemeSurfaceStyle.current!;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                OpticalControlSurface(
+                  key: const ValueKey('row-hover'),
+                  tier: OpticalControlTier.row,
+                  hovered: true,
+                  child: const Text('Hovered row'),
+                ),
+                OpticalControlSurface(
+                  key: const ValueKey('chip-hover'),
+                  tier: OpticalControlTier.chip,
+                  hovered: true,
+                  child: const Text('Hovered chip'),
+                ),
+                OpticalControlSurface(
+                  key: const ValueKey('trigger-idle'),
+                  tier: OpticalControlTier.menuTrigger,
+                  child: const Text('Idle trigger'),
+                ),
+                OpticalControlSurface(
+                  key: const ValueKey('trigger-hover'),
+                  tier: OpticalControlTier.menuTrigger,
+                  hovered: true,
+                  child: const Text('Hovered trigger'),
+                ),
+                OpticalControlSurface.tab(
+                  hovered: true,
+                  child: const Text('Hovered tab'),
+                ),
+                IslandSegment(
+                  selected: false,
+                  onTap: () {},
+                  child: const Text('Terminal'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      OpticalHoverRim rimOf(Finder parent) => tester.widget<OpticalHoverRim>(
+        find.descendant(of: parent, matching: find.byType(OpticalHoverRim)),
+      );
+
+      final rowHover = rimOf(find.byKey(const ValueKey('row-hover')));
+      expect(rowHover.enabled, isTrue);
+      expect(rowHover.showStaticRim, isTrue);
+      expect(rowHover.staticRimTopColor, style.hoverRimTop);
+      expect(rowHover.staticRimBottomColor, style.hoverRimBottom);
+
+      final chipHover = rimOf(find.byKey(const ValueKey('chip-hover')));
+      expect(chipHover.enabled, isTrue);
+      expect(chipHover.showStaticRim, isTrue);
+      expect(chipHover.staticRimTopColor, style.hoverRimTop);
+      expect(chipHover.staticRimBottomColor, style.hoverRimBottom);
+
+      final triggerIdle = rimOf(find.byKey(const ValueKey('trigger-idle')));
+      expect(triggerIdle.showStaticRim, isFalse);
+
+      final triggerHover = rimOf(find.byKey(const ValueKey('trigger-hover')));
+      expect(triggerHover.enabled, isTrue);
+      expect(triggerHover.showStaticRim, isTrue);
+      expect(triggerHover.staticRimTopColor, style.hoverRimTop);
+      expect(triggerHover.staticRimBottomColor, style.hoverRimBottom);
+
+      final tabHover = tester.widget<OpticalHoverRim>(
+        find.ancestor(
+          of: find.text('Hovered tab'),
+          matching: find.byType(OpticalHoverRim),
+        ),
+      );
+      expect(tabHover.enabled, isTrue);
+      expect(tabHover.showStaticRim, isTrue);
+      expect(tabHover.staticRimTopColor, style.tabHoverRimTop);
+      expect(tabHover.staticRimBottomColor, style.tabHoverRimBottom);
+
+      // Hovering an IslandSegment activates light silver hover rim + specular.
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(tester.getCenter(find.text('Terminal')));
+      await tester.pumpAndSettle();
+      final segRim = rimOf(find.byType(IslandSegment));
+      expect(segRim.enabled, isTrue);
+      expect(segRim.showStaticRim, isTrue);
+      expect(segRim.staticRimTopColor, style.tabHoverRimTop);
+      expect(segRim.staticRimBottomColor, style.tabHoverRimBottom);
+      await mouse.removePointer();
+
+      // SidebarMenu keeps checked selection fill & static rim when hovered.
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: Center(
+              child: SidebarMenu(
+                items: () => [
+                  SidebarMenuItem('Pinned', checked: true, onSelected: () {}),
+                ],
+                builder: (context, menu) => GestureDetector(
+                  onTap: menu.open,
+                  child: const Text('Open Sidebar Menu'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open Sidebar Menu'));
+      await tester.pumpAndSettle();
+      final menuMouse = await tester.createGesture(
+        kind: PointerDeviceKind.mouse,
+      );
+      await menuMouse.addPointer(location: Offset.zero);
+      await menuMouse.moveTo(tester.getCenter(find.text('Pinned')));
+      await tester.pumpAndSettle();
+      final pinnedRim = tester.widget<OpticalHoverRim>(
+        find.ancestor(
+          of: find.text('Pinned'),
+          matching: find.byType(OpticalHoverRim),
+        ).first,
+      );
+      expect(pinnedRim.enabled, isTrue);
+      expect(pinnedRim.showStaticRim, isTrue);
+      expect(pinnedRim.staticRimTopColor, style.menuSelectedRimTop);
+      expect(pinnedRim.staticRimBottomColor, style.menuSelectedRimBottom);
+      final bg = pinnedRim.backgroundGradient! as LinearGradient;
+      expect(bg.colors, [
+        style.menuSelectedFillStart,
+        style.menuSelectedFillEnd,
+      ]);
+      await menuMouse.removePointer();
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'Refined 0.5px focus/subtle borders, slimmer 1.2px selection arc, '
+    'soft compact pill hover, and segmented controls preserve layout and '
+    'short-circuit cleanly on Bao Dark',
+    (tester) async {
+      final themes = await _mountObsidianTheme(tester);
+      final style = ThemeSurfaceStyle.current!;
+
+      expect(SpecularScale.values, const [
+        SpecularScale.micro,
+        SpecularScale.compact,
+        SpecularScale.surface,
+      ]);
+      expect(style.selectedArcStrokeWidth, 1.2);
+      expect(style.listFocusSelectedOutlineColor, const Color(0x6BA7B2FF));
+      expect(style.listFocusOutlineColor, const Color(0x78A7B2FF));
+      expect(style.subtleStrokeColor, const Color(0x1EFFFFFF));
+
+      late Border focusSelected;
+      late Border focusUnselected;
+      late Border subtleBorder;
+      const fallbackColor = Color(0xFF123456);
+
+      Widget buildSuite() => MediaQuery(
+        data: const MediaQueryData(devicePixelRatio: 2.0),
+        child: MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) {
+                focusSelected = ThemeSurfaceStyle.focusOutlineBorder(
+                  context,
+                  fallback: fallbackColor,
+                  selected: true,
+                );
+                focusUnselected = ThemeSurfaceStyle.focusOutlineBorder(
+                  context,
+                  fallback: fallbackColor,
+                  selected: false,
+                );
+                subtleBorder = ThemeSurfaceStyle.subtleOutlineBorder(
+                  context,
+                  fallback: fallbackColor,
+                );
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SettingsSegmented<String>(
+                      value: 'memory',
+                      options: const [
+                        (value: 'memory', label: 'Memory'),
+                        (value: 'rules', label: 'Rules'),
+                      ],
+                      onChanged: (_) {},
+                    ),
+                    const SizedBox(height: 8),
+                    UsageSegmented<String>(
+                      value: 'cost',
+                      segments: const [
+                        (value: 'cost', label: 'Cost'),
+                        (value: 'tokens', label: 'Tokens'),
+                      ],
+                      onChanged: (_) {},
+                    ),
+                    const SizedBox(height: 8),
+                    UsageFilterChip(
+                      icon: Codicons.filter,
+                      label: 'Models',
+                      onTap: (_) {},
+                    ),
+                    const SizedBox(height: 8),
+                    UsageTabs<String>(
+                      value: 'all',
+                      tabs: const [
+                        (value: 'all', label: 'All', count: null, color: null),
+                        (
+                          value: 'agents',
+                          label: 'Agents',
+                          count: null,
+                          color: null,
+                        ),
+                      ],
+                      onChanged: (_) {},
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(buildSuite());
+      await tester.pumpAndSettle();
+
+      expect(
+        focusSelected,
+        Border.all(color: style.listFocusSelectedOutlineColor, width: 0.5),
+      );
+      expect(
+        focusUnselected,
+        Border.all(color: style.listFocusOutlineColor, width: 0.5),
+      );
+      expect(
+        subtleBorder,
+        Border.all(color: style.subtleStrokeColor, width: 0.5),
+      );
+
+      final obsidianSegSize = tester.getSize(
+        find.byType(SettingsSegmented<String>),
+      );
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+
+      // Hover inactive SettingsSegmented option: soft compact rim + specular.
+      await mouse.moveTo(tester.getCenter(find.text('Rules')));
+      await tester.pumpAndSettle();
+      final rulesRim = tester.widget<OpticalHoverRim>(
+        find
+            .ancestor(
+              of: find.text('Rules'),
+              matching: find.byType(OpticalHoverRim),
+            )
+            .first,
+      );
+      expect(rulesRim.softPillSpecular, isTrue);
+      expect(rulesRim.showStaticRim, isTrue);
+      expect(rulesRim.staticRimTopColor, style.compactPillHoverRimTop);
+      expect(rulesRim.staticRimBottomColor, style.compactPillHoverRimBottom);
+
+      // Hover inactive UsageSegmented option.
+      await mouse.moveTo(tester.getCenter(find.text('Tokens')));
+      await tester.pumpAndSettle();
+      final tokensRim = tester.widget<OpticalHoverRim>(
+        find
+            .ancestor(
+              of: find.text('Tokens'),
+              matching: find.byType(OpticalHoverRim),
+            )
+            .first,
+      );
+      expect(tokensRim.softPillSpecular, isTrue);
+      expect(tokensRim.staticRimTopColor, style.compactPillHoverRimTop);
+      expect(tokensRim.staticRimBottomColor, style.compactPillHoverRimBottom);
+
+      // Hover inactive UsageFilterChip & UsageTabs chip: soft compact rim + specular.
+      await mouse.moveTo(tester.getCenter(find.text('Models')));
+      await tester.pumpAndSettle();
+      final filterRim = tester.widget<OpticalHoverRim>(
+        find
+            .ancestor(
+              of: find.text('Models'),
+              matching: find.byType(OpticalHoverRim),
+            )
+            .first,
+      );
+      expect(filterRim.softPillSpecular, isTrue);
+      expect(filterRim.staticRimTopColor, style.compactPillHoverRimTop);
+      expect(filterRim.staticRimBottomColor, style.compactPillHoverRimBottom);
+
+      await mouse.moveTo(tester.getCenter(find.text('Agents')));
+      await tester.pumpAndSettle();
+      final tabRim = tester.widget<OpticalHoverRim>(
+        find
+            .ancestor(
+              of: find.text('Agents'),
+              matching: find.byType(OpticalHoverRim),
+            )
+            .first,
+      );
+      expect(tabRim.softPillSpecular, isTrue);
+      expect(tabRim.staticRimTopColor, style.compactPillHoverRimTop);
+      expect(tabRim.staticRimBottomColor, style.compactPillHoverRimBottom);
+
+      await mouse.removePointer();
+      await tester.pumpAndSettle();
+
+      // Switch to Bao Dark: zero OpticalHoverRim, exact fallback borders, and
+      // identical SettingsSegmented layout geometry (zero 1px shift).
+      await tester.runAsync(
+        () => themes.setColorTheme(ThemeSettingDefaults.colorThemeDark),
+      );
+      await tester.pumpWidget(buildSuite());
+      await tester.pumpAndSettle();
+      expect(find.byType(OpticalHoverRim), findsNothing);
+      expect(focusSelected, Border.all(color: fallbackColor));
+      expect(focusUnselected, Border.all(color: fallbackColor));
+      expect(subtleBorder, Border.all(color: fallbackColor));
+      expect(
+        tester.getSize(find.byType(SettingsSegmented<String>)),
+        obsidianSegSize,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'SettingsCard and PluginGridCard use frosted surface with top highlight '
+    'and hover tint under Obsidian Indigo',
+    (tester) async {
+      final themes = await _mountObsidianTheme(tester);
+      final style = ThemeSurfaceStyle.current!;
+
+      Widget buildCards() => MaterialApp(
+        home: Scaffold(
+          body: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SettingsCard(
+                  key: UniqueKey(),
+                  children: const [SettingsRow(label: 'Appearance')],
+                ),
+                const SizedBox(height: 12),
+                PluginGridCard(
+                  title: 'baocode-usage',
+                  description: 'Usage metrics',
+                  onTap: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(buildCards());
+      await tester.pumpAndSettle();
+
+      final settingsRim = tester.widget<OpticalHoverRim>(
+        find.descendant(
+          of: find.byType(SettingsCard),
+          matching: find.byType(OpticalHoverRim),
+        ),
+      );
+      expect(settingsRim.showInnerTopHighlight, isTrue);
+      expect(
+        (settingsRim.backgroundGradient! as LinearGradient).colors,
+        [style.cardFrostedTop, style.cardFrostedBottom],
+      );
+
+      final pluginRimFinder = find.descendant(
+        of: find.byType(PluginGridCard),
+        matching: find.byType(OpticalHoverRim),
+      );
+      final pluginRimRest = tester.widget<OpticalHoverRim>(pluginRimFinder);
+      expect(pluginRimRest.showInnerTopHighlight, isTrue);
+      expect(pluginRimRest.enabled, isTrue);
+      expect(
+        (pluginRimRest.backgroundGradient! as LinearGradient).colors,
+        [style.cardFrostedTop, style.cardFrostedBottom],
+      );
+      final pluginInner = tester.widget<AnimatedContainer>(
+        find.descendant(
+          of: find.byType(PluginGridCard),
+          matching: find.byType(AnimatedContainer),
+        ),
+      );
+      expect(pluginInner.decoration, isNull);
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(tester.getCenter(find.byType(PluginGridCard)));
+      await tester.pumpAndSettle();
+      final pluginRimHovered = tester.widget<OpticalHoverRim>(pluginRimFinder);
+      expect(
+        (pluginRimHovered.backgroundGradient! as LinearGradient).colors,
+        [
+          Color.alphaBlend(style.rowHoverTop, style.cardFrostedTop),
+          Color.alphaBlend(style.rowHoverBottom, style.cardFrostedBottom),
+        ],
+      );
+      await mouse.removePointer();
+      await tester.pumpAndSettle();
+
+      await tester.runAsync(
+        () => themes.setColorTheme(ThemeSettingDefaults.colorThemeDark),
+      );
+      await tester.pumpWidget(buildCards());
+      await tester.pumpAndSettle();
+      expect(find.byType(OpticalHoverRim), findsNothing);
+      final fallbackInner = tester.widget<AnimatedContainer>(
+        find.descendant(
+          of: find.byType(PluginGridCard),
+          matching: find.byType(AnimatedContainer),
+        ),
+      );
+      expect(
+        (fallbackInner.decoration! as BoxDecoration).color,
+        SettingsColors.card,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  test(
+    'Workbench.resolveBackdropArrangement maps all four layouts when shared '
+    'side panel is visible and falls back cleanly otherwise',
+    () {
+      expect(
+        Workbench.resolveBackdropArrangement(
+          layout: ChatLayout.sidebarChatPanel,
+          sharedSidePanelVisible: true,
+        ),
+        OpticalBackdropArrangement.sidebarChatPanel,
+      );
+      expect(
+        Workbench.resolveBackdropArrangement(
+          layout: ChatLayout.sidebarPanelChat,
+          sharedSidePanelVisible: true,
+        ),
+        OpticalBackdropArrangement.sidebarPanelChat,
+      );
+      expect(
+        Workbench.resolveBackdropArrangement(
+          layout: ChatLayout.panelChatSidebar,
+          sharedSidePanelVisible: true,
+        ),
+        OpticalBackdropArrangement.panelChatSidebar,
+      );
+      expect(
+        Workbench.resolveBackdropArrangement(
+          layout: ChatLayout.chatPanelSidebar,
+          sharedSidePanelVisible: true,
+        ),
+        OpticalBackdropArrangement.chatPanelSidebar,
+      );
+
+      for (final layout in [
+        ChatLayout.sidebarChatPanel,
+        ChatLayout.sidebarPanelChat,
+      ]) {
+        expect(
+          Workbench.resolveBackdropArrangement(
+            layout: layout,
+            sharedSidePanelVisible: false,
+          ),
+          OpticalBackdropArrangement.sidebarChatPanel,
+        );
+      }
+      for (final layout in [
+        ChatLayout.panelChatSidebar,
+        ChatLayout.chatPanelSidebar,
+      ]) {
+        expect(
+          Workbench.resolveBackdropArrangement(
+            layout: layout,
+            sharedSidePanelVisible: false,
+          ),
+          OpticalBackdropArrangement.panelChatSidebar,
+        );
+      }
+
+      for (final layout in ChatLayout.values) {
+        expect(
+          Workbench.resolveBackdropArrangement(
+            layout: layout,
+            sharedSidePanelVisible: true,
+            showsIde: true,
+          ),
+          OpticalBackdropArrangement.sidebarChatPanel,
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'OpticalAmbientBackdrop follows all four arrangements with mirrored glow, '
+    'per-arrangement atlas caching, and zero fallback overhead',
+    (tester) async {
+      final themes = await _mountObsidianTheme(tester);
+      const w = 800;
+      const h = 600;
+      final key = GlobalKey();
+
+      Future<Uint8List> renderArrangement(
+        OpticalBackdropArrangement arrangement,
+      ) async {
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: RepaintBoundary(
+              key: key,
+              child: SizedBox(
+                width: w.toDouble(),
+                height: h.toDouble(),
+                child: ColoredBox(
+                  color: const Color(0xFF06070A),
+                  child: OpticalAmbientBackdrop(
+                    arrangement: arrangement,
+                    child: const SizedBox.expand(),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final rb =
+            key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+        final img = await tester.runAsync(() => rb.toImage(pixelRatio: 1.0));
+        final bd = await tester.runAsync(
+          () => img!.toByteData(format: ImageByteFormat.rawRgba),
+        );
+        img!.dispose();
+        return bd!.buffer.asUint8List();
+      }
+
+      final captures = <OpticalBackdropArrangement, Uint8List>{};
+      var expectedEntries = 0;
+      for (final arrangement in OpticalBackdropArrangement.values) {
+        captures[arrangement] = await renderArrangement(arrangement);
+        expectedEntries++;
+        expect(debugOpticalGlowCacheStats().entries, expectedEntries);
+      }
+
+      (int r, int g, int b) rgbAt(Uint8List px, int x, int y) {
+        final i = (y * w + x) * 4;
+        return (px[i], px[i + 1], px[i + 2]);
+      }
+
+      int lumaAt(Uint8List px, int x, int y) {
+        final (r, g, b) = rgbAt(px, x, y);
+        return r + g + b;
+      }
+
+      void expectMirrored(
+        Uint8List leftPx,
+        Uint8List rightPx,
+        List<(int x, int y)> points,
+      ) {
+        for (final (x, y) in points) {
+          final a = rgbAt(leftPx, x, y);
+          final b = rgbAt(rightPx, w - 1 - x, y);
+          expect((a.$1 - b.$1).abs(), lessThanOrEqualTo(2));
+          expect((a.$2 - b.$2).abs(), lessThanOrEqualTo(2));
+          expect((a.$3 - b.$3).abs(), lessThanOrEqualTo(2));
+        }
+      }
+
+      final scp = captures[OpticalBackdropArrangement.sidebarChatPanel]!;
+      final spc = captures[OpticalBackdropArrangement.sidebarPanelChat]!;
+      final pcs = captures[OpticalBackdropArrangement.panelChatSidebar]!;
+      final cps = captures[OpticalBackdropArrangement.chatPanelSidebar]!;
+
+      expectMirrored(scp, pcs, const [(112, 80), (128, 120), (384, 560)]);
+      expectMirrored(spc, cps, const [(112, 80), (336, 100), (608, 560)]);
+
+      // Sidebar indigo-violet glow sits on the left in sidebarChatPanel and
+      // moves to the right in chatPanelSidebar.
+      final scpLeft = rgbAt(scp, 112, 90);
+      final scpRight = rgbAt(scp, 687, 90);
+      expect(scpLeft.$3 - scpLeft.$2, greaterThan(scpRight.$3 - scpRight.$2));
+
+      final cpsLeft = rgbAt(cps, 112, 90);
+      final cpsRight = rgbAt(cps, 687, 90);
+      expect(cpsRight.$3 - cpsRight.$2, greaterThan(cpsLeft.$3 - cpsLeft.$2));
+
+      // Conversation bottom violet glow tracks the conversation column side.
+      expect(lumaAt(cps, 191, 560), greaterThan(lumaAt(cps, 608, 560)));
+      expect(lumaAt(spc, 608, 560), greaterThan(lumaAt(spc, 191, 560)));
+
+      // Non-optical theme remains zero-overhead even with a custom arrangement.
+      await tester.runAsync(
+        () => themes.setColorTheme(ThemeSettingDefaults.colorThemeDark),
+      );
+      await tester.pumpWidget(
+        const Directionality(
+          textDirection: TextDirection.ltr,
+          child: OpticalAmbientBackdrop(
+            arrangement: OpticalBackdropArrangement.chatPanelSidebar,
+            child: SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.descendant(
+          of: find.byType(OpticalAmbientBackdrop),
+          matching: find.byType(CustomPaint),
+        ),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'ChatComposer balances bottom-right insets, action spacing, and circular companion actions in Obsidian Indigo',
+    (tester) async {
+      final themes = await _mountObsidianTheme(tester);
+      final session = ChatSession(
+        historyCount: 0,
+        usage: const ContextUsage(window: 200000, used: 32000),
+      );
+      addTearDown(session.dispose);
+
+      Widget host({VoidCallback? onToggleContextPanel}) => MaterialApp(
+        theme: buildAppTheme(),
+        localizationsDelegates: const [AppLocalizations.delegate],
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: SizedBox(
+              width: 520,
+              child: ChatComposer(
+                session: session,
+                draft: session.draft,
+                onToggleContextPanel: onToggleContextPanel,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      Finder boxFinder() => find
+          .ancestor(
+            of: find.byType(ComposerImages),
+            matching: find.byType(AnimatedContainer),
+          )
+          .first;
+      Finder polishFinder() => find
+          .ancestor(
+            of: find.byIcon(Codicons.sparkle),
+            matching: find.byType(OpticalControlSurface),
+          )
+          .first;
+      Finder sendFinder() => find
+          .ancestor(
+            of: find.byKey(const ValueKey('send')),
+            matching: find.byType(AnimatedContainer),
+          )
+          .first;
+
+      // Obsidian Indigo without context meter: 8px right/bottom insets, 6px
+      // polish-to-send gap, and polish button matches the 24x24 circular send
+      // button.
+      await tester.pumpWidget(host());
+      await tester.pump();
+      final boxRect = tester.getRect(boxFinder());
+      final polishRect = tester.getRect(polishFinder());
+      final sendRect = tester.getRect(sendFinder());
+      final polishSurface = tester.widget<OpticalControlSurface>(
+        polishFinder(),
+      );
+
+      expect(boxRect.right - sendRect.right, closeTo(8.0, 0.01));
+      expect(boxRect.bottom - sendRect.bottom, closeTo(8.0, 0.01));
+      expect(sendRect.left - polishRect.right, closeTo(6.0, 0.01));
+      expect(polishSurface.width, 24);
+      expect(polishSurface.height, 24);
+      expect(polishSurface.borderRadius, BorderRadius.circular(12));
+      expect(polishRect.width, closeTo(24.0, 0.01));
+      expect(polishRect.height, closeTo(24.0, 0.01));
+
+      // With ContextMeter present: both trailing action gaps stay symmetric at
+      // 6px and icon-only ContextMeter matches the same 24x24 circular shape.
+      await tester.pumpWidget(host(onToggleContextPanel: () {}));
+      await tester.pump();
+      final polishWithMeterRect = tester.getRect(polishFinder());
+      final meterSurfaceFinder = find.descendant(
+        of: find.byType(ContextMeter),
+        matching: find.byType(OpticalControlSurface),
+      );
+      final meterRect = tester.getRect(meterSurfaceFinder);
+      final sendWithMeterRect = tester.getRect(sendFinder());
+      final meterSurface = tester.widget<OpticalControlSurface>(
+        meterSurfaceFinder,
+      );
+
+      expect(meterRect.left - polishWithMeterRect.right, closeTo(6.0, 0.01));
+      expect(sendWithMeterRect.left - meterRect.right, closeTo(6.0, 0.01));
+      expect(meterSurface.width, 24);
+      expect(meterSurface.height, 24);
+      expect(meterSurface.borderRadius, BorderRadius.circular(12));
+      expect(meterRect.width, closeTo(24.0, 0.01));
+      expect(meterRect.height, closeTo(24.0, 0.01));
+
+      // Labeled ContextMeter (status-bar readout) keeps compact 22px r=5 shape.
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          localizationsDelegates: const [AppLocalizations.delegate],
+          home: Scaffold(
+            body: Center(
+              child: ContextMeter(
+                usage: const ContextUsage(window: 200000, used: 32000),
+                active: false,
+                labeled: true,
+                tooltip: 'Context',
+                onTap: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final labeledSurface = tester.widget<OpticalControlSurface>(
+        find.descendant(
+          of: find.byType(ContextMeter),
+          matching: find.byType(OpticalControlSurface),
+        ),
+      );
+      expect(labeledSurface.width, isNull);
+      expect(labeledSurface.height, 22);
+      expect(labeledSurface.borderRadius, BorderRadius.circular(5));
+
+      // Non-optical theme retains upstream 6px toolbar padding (+ 1px
+      // ThicknessBorderDecoration inset = 7px from outer box), 4px/2px gaps,
+      // and original 23x22 r=5 icon surfaces.
+      await tester.runAsync(
+        () => themes.setColorTheme(ThemeSettingDefaults.colorThemeDark),
+      );
+      await tester.pumpWidget(host());
+      await tester.pump();
+      final darkBoxRect = tester.getRect(boxFinder());
+      final darkPolishRect = tester.getRect(polishFinder());
+      final darkSendRect = tester.getRect(sendFinder());
+      final darkPolishSurface = tester.widget<OpticalControlSurface>(
+        polishFinder(),
+      );
+      expect(darkBoxRect.right - darkSendRect.right, closeTo(7.0, 0.01));
+      expect(darkBoxRect.bottom - darkSendRect.bottom, closeTo(7.0, 0.01));
+      expect(darkSendRect.left - darkPolishRect.right, closeTo(4.0, 0.01));
+      expect(darkPolishSurface.width, 23);
+      expect(darkPolishSurface.height, 22);
+      expect(darkPolishSurface.borderRadius, BorderRadius.circular(5));
+
+      await tester.pumpWidget(host(onToggleContextPanel: () {}));
+      await tester.pump();
+      final darkPolishWithMeterRect = tester.getRect(polishFinder());
+      final darkMeterSurfaceFinder = find.descendant(
+        of: find.byType(ContextMeter),
+        matching: find.byType(OpticalControlSurface),
+      );
+      final darkMeterRect = tester.getRect(darkMeterSurfaceFinder);
+      final darkMeterSurface = tester.widget<OpticalControlSurface>(
+        darkMeterSurfaceFinder,
+      );
+      final darkSendWithMeterRect = tester.getRect(sendFinder());
+      expect(
+        darkMeterRect.left - darkPolishWithMeterRect.right,
+        closeTo(2.0, 0.01),
+      );
+      expect(
+        darkSendWithMeterRect.left - darkMeterRect.right,
+        closeTo(4.0, 0.01),
+      );
+      expect(darkMeterSurface.width, 23);
+      expect(darkMeterSurface.height, 22);
+      expect(darkMeterSurface.borderRadius, BorderRadius.circular(5));
+      expect(tester.takeException(), isNull);
     },
   );
 }

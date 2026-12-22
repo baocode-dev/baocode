@@ -621,10 +621,12 @@ class _SearchPaletteState extends State<SearchPalette> {
             // Below the header Windows draws, zoomed in on a short window
             // too (see WindowControls.headerInset).
             padding: EdgeInsets.only(
-              top: math.max(
-                WindowControls.headerInset + 8,
-                math.min(72, constraints.maxHeight * 0.08),
-              ),
+              top: math
+                  .max(
+                    WindowControls.headerInset + 8,
+                    math.min(72, constraints.maxHeight * 0.08),
+                  )
+                  .roundToDouble(),
             ),
             child: Focus(
               onKeyEvent: _onKey,
@@ -824,10 +826,14 @@ class _FilterChip extends StatelessWidget {
     builder: (context, hovered) => GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: OpticalControlSurface.tab(
+      child: OpticalControlSurface(
+        tier: selected
+            ? OpticalControlTier.chip
+            : OpticalControlTier.menuTrigger,
         borderRadius: BorderRadius.circular(6),
         hovered: hovered,
         selected: selected,
+        softPillHover: true,
         height: 24,
         padding: const EdgeInsets.symmetric(horizontal: 9),
         alignment: Alignment.center,

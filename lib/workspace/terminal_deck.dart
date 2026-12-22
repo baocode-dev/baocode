@@ -29,7 +29,7 @@ import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/theme_surface_style.dart';
-import 'islands.dart' show IslandSurface, Islands;
+import 'islands.dart' show Islands;
 import '../theme/codicons.dart';
 
 /// A chat's background commands, as a [TerminalDeck] (and the IDE's
@@ -201,7 +201,7 @@ class _TerminalDeckState extends State<TerminalDeck> {
       widget.hosts.release(widget.place, except: shell);
       final here = shell != null && widget.hosts.take(shell, widget.place);
       final style = ThemeSurfaceStyle.current;
-      final transparentInIsland = style != null && IslandSurface.on(context);
+      final transparentInIsland = style != null && Islands.on(context);
       return ColoredBox(
         color: transparentInIsland
             ? Colors.transparent
@@ -467,8 +467,7 @@ class _TerminalDeckState extends State<TerminalDeck> {
   ) {
     final l10n = context.l10n;
     final terminals = widget.terminals;
-    final termBg =
-        ThemeSurfaceStyle.current != null && IslandSurface.on(context)
+    final termBg = ThemeSurfaceStyle.current != null && Islands.on(context)
         ? Colors.transparent
         : TerminalDeck.background;
     switch (current) {

@@ -9,6 +9,8 @@ import '../../ide/ide_button.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/theme_surface_style.dart';
+import '../../workspace/islands.dart' show Islands;
 import '../usage_ledger.dart';
 import '../usage_prices.dart';
 import '../usage_query.dart';
@@ -367,7 +369,9 @@ class _ConversationUsageViewState extends State<ConversationUsageView> {
     final hasCalls = all != null && all.calls.isNotEmpty && summary != null;
     // Its filters stay at the top, what scrolls fading out under them.
     return ColoredBox(
-      color: AppColors.code,
+      color: ThemeSurfaceStyle.current != null && Islands.on(context)
+          ? Colors.transparent
+          : AppColors.code,
       child: SmoothScrolling(
         builder: (context, controller) => Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

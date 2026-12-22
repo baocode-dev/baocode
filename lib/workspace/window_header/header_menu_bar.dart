@@ -316,7 +316,6 @@ class _MenuRow extends StatelessWidget {
             tier: OpticalControlTier.row,
             hovered: hovered,
             selected: item.checked,
-            enableHoverRim: false,
             height: 28,
             padding: const EdgeInsets.symmetric(horizontal: 8),
             borderRadius: BorderRadius.circular(6),

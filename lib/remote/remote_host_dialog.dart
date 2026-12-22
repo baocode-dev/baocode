@@ -24,6 +24,8 @@ import '../platform/app_platform.dart';
 import '../settings/pages/settings_widgets.dart' show SettingsColors;
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
 import 'remote_files.dart';
@@ -1580,11 +1582,17 @@ class _FilterChip extends StatelessWidget {
     builder: (context, hovered) => GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Container(
+      child: OpticalControlSurface(
+        tier: selected
+            ? OpticalControlTier.chip
+            : OpticalControlTier.menuTrigger,
+        borderRadius: BorderRadius.circular(6),
+        hovered: hovered,
+        selected: selected,
         height: 24,
         padding: const EdgeInsets.symmetric(horizontal: 8),
         alignment: Alignment.center,
-        decoration: BoxDecoration(
+        fallbackDecoration: BoxDecoration(
           color: selected
               ? themeColors['toolbar.activeBackground']
               : hovered
@@ -1596,7 +1604,9 @@ class _FilterChip extends StatelessWidget {
           label,
           style: TextStyle(
             fontSize: 12,
-            color: selected ? AppColors.textPrimary : AppColors.textMuted,
+            color: selected || (ThemeSurfaceStyle.current != null && hovered)
+                ? AppColors.textPrimary
+                : AppColors.textMuted,
           ),
         ),
       ),

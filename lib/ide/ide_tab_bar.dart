@@ -884,8 +884,8 @@ class _IdeEditorTabState extends State<IdeEditorTab> {
                                   begin: Alignment.topCenter,
                                   end: Alignment.bottomCenter,
                                   colors: [
-                                    style.rowHoverTop,
-                                    style.rowHoverBottom,
+                                    style.tabHoverTop,
+                                    style.tabHoverBottom,
                                   ],
                                 )
                               : null,
@@ -1025,10 +1025,14 @@ class _IdeEditorTabState extends State<IdeEditorTab> {
         scale: SpecularScale.compact,
         borderRadius: BorderRadius.circular(Islands.controlRadius),
         selected: active,
-        enabled: false,
-        showStaticRim: active,
-        staticRimTopColor: active ? style.tabActiveRimTop : null,
-        staticRimBottomColor: active ? style.tabActiveRimBottom : null,
+        enabled: !themeColors.highContrast,
+        showStaticRim: active || hovered,
+        staticRimTopColor: active
+            ? style.tabActiveRimTop
+            : (hovered ? style.tabHoverRimTop : null),
+        staticRimBottomColor: active
+            ? style.tabActiveRimBottom
+            : (hovered ? style.tabHoverRimBottom : null),
         showInnerTopHighlight: active,
         outsetShadows: null,
         child: tab,

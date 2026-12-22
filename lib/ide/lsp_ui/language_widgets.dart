@@ -721,7 +721,13 @@ class _SuggestRow extends StatelessWidget {
               : null,
           foregroundDecoration: focusOutline == null
               ? null
-              : BoxDecoration(border: Border.all(color: focusOutline)),
+              : BoxDecoration(
+                  border: ThemeSurfaceStyle.focusOutlineBorder(
+                    context,
+                    fallback: focusOutline,
+                    selected: selected,
+                  ),
+                ),
           padding: const EdgeInsets.symmetric(horizontal: 6),
           child: Row(
             children: [

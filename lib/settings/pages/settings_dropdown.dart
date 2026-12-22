@@ -100,18 +100,12 @@ class _SettingsDropdownState extends State<SettingsDropdown> {
                   : (_hover ? AppColors.hover : Colors.transparent),
               gradient: style != null && lit
                   ? LinearGradient(
-                      begin: _openMenu
-                          ? Alignment.centerLeft
-                          : Alignment.topCenter,
-                      end: _openMenu
-                          ? Alignment.centerRight
-                          : Alignment.bottomCenter,
                       colors: _openMenu
                           ? [
                               style.menuSelectedFillStart,
                               style.menuSelectedFillEnd,
                             ]
-                          : [style.rowHoverTop, style.rowHoverBottom],
+                          : [style.hoverFillStart, style.hoverFillEnd],
                     )
                   : null,
               borderRadius: BorderRadius.circular(6),
@@ -144,10 +138,14 @@ class _SettingsDropdownState extends State<SettingsDropdown> {
       scale: SpecularScale.compact,
       borderRadius: BorderRadius.circular(6),
       selected: _openMenu,
-      enabled: false,
-      showStaticRim: _openMenu,
-      staticRimTopColor: _openMenu ? style.menuSelectedRimTop : null,
-      staticRimBottomColor: _openMenu ? style.menuSelectedRimBottom : null,
+      enabled: !themeColors.highContrast,
+      showStaticRim: _openMenu || _hover,
+      staticRimTopColor: _openMenu
+          ? style.menuSelectedRimTop
+          : (_hover ? style.hoverRimTop : null),
+      staticRimBottomColor: _openMenu
+          ? style.menuSelectedRimBottom
+          : (_hover ? style.hoverRimBottom : null),
       child: dropdown,
     );
   }

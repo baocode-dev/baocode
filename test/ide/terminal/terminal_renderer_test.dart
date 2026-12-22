@@ -759,6 +759,22 @@ void main() {
       expect(h.renderer.debugCellColors(0, 0)!.fg, const Color(0xFF00FF00));
     });
 
+    test(
+      'preserves transparent backgroundColor while keeping opaque inverse fg',
+      () {
+        final h = _Harness();
+        addTearDown(h.dispose);
+        h.renderer.background = const Color(0x00000000);
+        expect(h.renderer.backgroundColor.a, 0.0);
+        h.write('\x1b[7mX\x1b[0m');
+        h.paintOnly();
+        final cell = h.renderer.debugCellColors(0, 0)!;
+        expect(cell.bg, _fg);
+        expect(cell.fg, _bg);
+        expect(cell.fg!.a, 1.0);
+      },
+    );
+
     test('benchmark: 200 x 120 SGR-heavy screen', () {
       final h = _Harness(cols: 120, rows: 200);
       addTearDown(h.dispose);
