@@ -1,6 +1,6 @@
 {
   "name": "@baocode/kernel-antigravity",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "BaoCode kernel plugin for Google Antigravity CLI (ACP)",
   "type": "module",
   "license": "GPL-3.0-only",
@@ -81,6 +81,88 @@
       "supportsConcurrent": false
     },
     "configSchema": {
+      "authMode": {
+        "type": "enum",
+        "enum": [
+          "oauth",
+          "apiKey"
+        ],
+        "default": "oauth",
+        "group": {
+          "en": "Authentication",
+          "zh": "认证设置",
+          "vi": "Xác thực"
+        },
+        "title": {
+          "en": "Authentication mode",
+          "zh": "认证方式",
+          "vi": "Phương thức xác thực"
+        },
+        "description": {
+          "en": "Switch between your Google account (OAuth) and a Gemini API Key / custom gateway without signing out. ACP mode supports built-in Gemini models.",
+          "zh": "在 Google 账号（OAuth）与 Gemini API Key / 自定义网关之间切换，不会清除已登录的 Google 账号。ACP 模式下支持内置 Gemini 系列模型。",
+          "vi": "Chuyển giữa tài khoản Google (OAuth) và Gemini API Key / cổng tùy chỉnh mà không đăng xuất. Chế độ ACP hỗ trợ các mô hình Gemini tích hợp."
+        },
+        "enumLabels": {
+          "oauth": {
+            "en": "Google Account (OAuth)",
+            "zh": "Google 账号（OAuth）",
+            "vi": "Tài khoản Google (OAuth)"
+          },
+          "apiKey": {
+            "en": "Gemini API Key / Custom Gateway",
+            "zh": "Gemini API Key / 自定义网关",
+            "vi": "Gemini API Key / Cổng tùy chỉnh"
+          }
+        }
+      },
+      "apiKey": {
+        "type": "string",
+        "secret": true,
+        "group": {
+          "en": "Authentication",
+          "zh": "认证设置",
+          "vi": "Xác thực"
+        },
+        "title": {
+          "en": "Gemini API Key",
+          "zh": "Gemini API Key",
+          "vi": "Gemini API Key"
+        },
+        "description": {
+          "en": "API key used when Authentication mode is set to Gemini API Key / Custom Gateway. Stored securely in the OS keychain.",
+          "zh": "认证方式为「Gemini API Key / 自定义网关」时使用的密钥，加密保存在系统密钥链中。",
+          "vi": "Khóa API dùng khi chọn chế độ Gemini API Key / Cổng tùy chỉnh. Được lưu an toàn trong keychain hệ thống."
+        },
+        "placeholder": {
+          "en": "AIza... or custom gateway key",
+          "zh": "AIza... 或自定义网关密钥",
+          "vi": "AIza... hoặc khóa cổng tùy chỉnh"
+        }
+      },
+      "apiBaseUrl": {
+        "type": "string",
+        "group": {
+          "en": "Authentication",
+          "zh": "认证设置",
+          "vi": "Xác thực"
+        },
+        "title": {
+          "en": "API Base URL",
+          "zh": "自定义网关地址 (Base URL)",
+          "vi": "URL cơ sở API (Base URL)"
+        },
+        "description": {
+          "en": "Optional custom Gemini API gateway URL (GOOGLE_GEMINI_BASE_URL). Leave blank to use Google's default Gemini API endpoint.",
+          "zh": "可选的自定义网关地址（对应 GOOGLE_GEMINI_BASE_URL）。留空则直连 Google 官方 Gemini API。",
+          "vi": "URL cổng Gemini API tùy chỉnh (GOOGLE_GEMINI_BASE_URL). Để trống để dùng máy chủ Gemini API mặc định của Google."
+        },
+        "placeholder": {
+          "en": "https://api.example.com",
+          "zh": "https://api.example.com",
+          "vi": "https://api.example.com"
+        }
+      },
       "binaryPath": {
         "type": "string",
         "title": {

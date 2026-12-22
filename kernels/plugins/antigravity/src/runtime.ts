@@ -1,5 +1,15 @@
+import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, unlink } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -629,12 +639,100 @@ export class AgyAcpConnection {
 
 // --- Runtime Manager ---------------------------------------------------------
 
+export type AgyAuthMode = "oauth" | "apiKey";
+
 export type RunModelsFn = typeof runAgyModels;
 export type RunQuotaFn = typeof runAgyQuota;
 export type ProbeCredentialFn = (opts: {
   environment: Record<string, string>;
   geminiDir: string;
 }) => Promise<LocalAgyCredential | null>;
+export type FetchGatewayModelsFn = (opts: {
+  apiBaseUrl: string;
+  apiKey: string;
+  proxyUrl?: string;
+  timeoutMs?: number;
+}) => Promise<string[]>;
+
+const GATEWAY_MODEL_NAME_PATTERN = /^models\/([^\s\x00-\x1f?#]+)$/;
+
+/**
+ * Fetches available model IDs from a Gemini-compatible gateway's `/v1beta/models`
+ * endpoint using `x-goog-api-key`. Never logs or includes the API key in errors.
+ */
+export async function fetchGeminiGatewayModels(opts: {
+  apiBaseUrl: string;
+  apiKey: string;
+  proxyUrl?: string;
+  timeoutMs?: number;
+}): Promise<string[]> {
+  const base = opts.apiBaseUrl.trim().replace(/\/+$/, "");
+  const url = `${base}/v1beta/models`;
+  const timeoutMs = opts.timeoutMs ?? 15_000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+  try {
+    const init: RequestInit & { proxy?: string } = {
+      method: "GET",
+      headers: {
+        "x-goog-api-key": opts.apiKey,
+        Accept: "application/json",
+      },
+      signal: controller.signal,
+    };
+    if (opts.proxyUrl) {
+      init.proxy = opts.proxyUrl;
+    }
+    const response = await fetch(url, init);
+    if (response.status === 401 || response.status === 403) {
+      throw new AgyUnavailable(
+        "API Key is invalid or unauthorized by the gateway.",
+      );
+    }
+    if (!response.ok) {
+      throw new AgyUnavailable(
+        `Failed to fetch models from gateway (HTTP ${response.status}).`,
+      );
+    }
+    const body = (await response.json()) as unknown;
+    const rows =
+      body &&
+      typeof body === "object" &&
+      !Array.isArray(body) &&
+      Array.isArray((body as Record<string, unknown>).models)
+        ? ((body as Record<string, unknown>).models as unknown[])
+        : null;
+    if (!rows) {
+      throw new AgyUnavailable("Gateway returned an invalid model catalog.");
+    }
+    const seen = new Set<string>();
+    const ids: string[] = [];
+    for (const row of rows) {
+      if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+      const name = (row as Record<string, unknown>).name;
+      if (typeof name !== "string") continue;
+      const match = GATEWAY_MODEL_NAME_PATTERN.exec(name);
+      if (!match?.[1]) continue;
+      const id = match[1];
+      if (seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+    }
+    return ids;
+  } catch (error) {
+    if (error instanceof AgyUnavailable) throw error;
+    if (controller.signal.aborted) {
+      throw new AgyUnavailable("Timed out connecting to the API gateway.");
+    }
+    throw new AgyUnavailable("Could not reach the API gateway.", {
+      detail: error instanceof Error ? error.message : String(error),
+      cause: error,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export interface AgyRuntimeOptions {
   /** Override `<dataDir>/antigravity` root (primarily for tests). */
@@ -676,6 +774,10 @@ export interface AgyRuntimeOptions {
   now?: () => Date;
   binaryPath?: string;
   autoWarm?: boolean;
+  authMode?: AgyAuthMode;
+  apiKey?: string;
+  apiBaseUrl?: string;
+  fetchGatewayModels?: FetchGatewayModelsFn;
   /** Force isolated file-based token storage across all platforms (default true). */
   forceFileTokenStorage?: boolean;
   /** Override declared multi-account manifest options (primarily for tests). */
@@ -890,6 +992,144 @@ export class AgyRuntimeManager {
     return trimmed.length > 0 ? trimmed : null;
   }
 
+  get authMode(): AgyAuthMode {
+    const raw = this.options.authMode ?? this.ctx.config.authMode;
+    return raw === "apiKey" ? "apiKey" : "oauth";
+  }
+
+  get isApiKeyMode(): boolean {
+    return this.authMode === "apiKey";
+  }
+
+  get apiKey(): string | null {
+    const raw = this.options.apiKey ?? this.ctx.secrets?.apiKey;
+    if (typeof raw !== "string") return null;
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+
+  get apiBaseUrl(): string | null {
+    const raw = this.options.apiBaseUrl ?? this.ctx.config.apiBaseUrl;
+    if (typeof raw !== "string") return null;
+    const trimmed = raw.trim().replace(/\/+$/, "");
+    return trimmed.length > 0 ? trimmed : null;
+  }
+
+  private apiKeyAccountLabel(): string | null {
+    if (!this.apiKey) return null;
+    const base = this.apiBaseUrl;
+    if (base) {
+      try {
+        const host = new URL(base).host;
+        if (host) return `API Key (${host})`;
+      } catch {
+        // Fall through to generic label for non-URL strings.
+      }
+    }
+    return "Gemini API Key";
+  }
+
+  private apiKeyFingerprint(): string {
+    const key = this.apiKey;
+    if (!key) return "apikey:missing";
+    const digest = createHash("sha256")
+      .update(`${this.apiBaseUrl ?? ""}\0${key}`)
+      .digest("hex")
+      .slice(0, 16);
+    return `apikey:${digest}`;
+  }
+
+  /**
+   * Synchronizes `<geminiDir>/antigravity-cli/settings.json` so `agy acp` and
+   * `agy models` select `gemini-api` mode when `authMode === "apiKey"` and
+   * revert to Google OAuth (`ccpa`) when switched back to `"oauth"`.
+   */
+  private async syncProviderSettings(geminiDir: string): Promise<void> {
+    const settingsDir = path.join(geminiDir, "antigravity-cli");
+    const settingsPath = path.join(settingsDir, "settings.json");
+    let existing: Record<string, unknown> | null = null;
+    if (existsSync(settingsPath)) {
+      try {
+        const parsed = JSON.parse(await readFile(settingsPath, "utf8")) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return;
+        }
+        existing = parsed as Record<string, unknown>;
+      } catch {
+        return;
+      }
+    }
+
+    if (this.isApiKeyMode) {
+      if (existing?.modelProvider === "gemini") return;
+      const next: Record<string, unknown> = {
+        ...(existing ?? {}),
+        modelProvider: "gemini",
+      };
+      await mkdir(settingsDir, { recursive: true });
+      const tmp = `${settingsPath}.tmp.${process.pid}.${Date.now()}`;
+      await writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+      if (!this.isWindows) {
+        await chmod(tmp, 0o600).catch(() => {});
+      }
+      await rename(tmp, settingsPath);
+      return;
+    }
+
+    if (!existing || existing.modelProvider !== "gemini") return;
+    const next: Record<string, unknown> = { ...existing };
+    delete next.modelProvider;
+    const tmp = `${settingsPath}.tmp.${process.pid}.${Date.now()}`;
+    await writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+    if (!this.isWindows) {
+      await chmod(tmp, 0o600).catch(() => {});
+    }
+    await rename(tmp, settingsPath);
+  }
+
+  /**
+   * Called when `authMode`, `apiKey`, or `apiBaseUrl` changes in plugin config.
+   * Drops pre-warmed processes, updates provider settings, and refreshes state.
+   */
+  handleAuthConfigChanged(): void {
+    this.dropSpare();
+    void this.syncProviderSettings(this.home).catch(() => {});
+    if (this.isApiKeyMode) {
+      this.cacheLoaded = true;
+      this.modelsCache = null;
+      this.quotaCache = null;
+      this._signedIn = Boolean(this.apiKey);
+      this._error = null;
+      this._quotaError = null;
+      this.ctx.reportQuotaUpdated?.(null);
+      this.emitStatus();
+      if (this.apiKey) {
+        void this.models({ refresh: true }).catch(() => {});
+      }
+      return;
+    }
+
+    this.cacheLoaded = false;
+    this.lastCredentialFingerprint = null;
+    this._signedIn = null;
+    this._error = null;
+    this._quotaError = null;
+    this.ensureCacheLoaded();
+    if (this.modelsCache && this.modelsCache.models.length > 0) {
+      this.ctx.reportModelsUpdated?.(
+        toModelListResult(this.modelsCache.models, this.signedInAccount),
+      );
+    }
+    if (this.quotaCache && !isAgyQuotaEmpty(this.quotaCache)) {
+      this.ctx.reportQuotaUpdated?.(
+        buildAgyQuotaSnapshot(this.quotaCache, this.signedInAccount),
+      );
+    } else {
+      this.ctx.reportQuotaUpdated?.(null);
+    }
+    this.emitStatus();
+  }
+
   get acpArguments(): string[] {
     return this.acpArgumentsFor(this.home);
   }
@@ -947,10 +1187,23 @@ export class AgyRuntimeManager {
     const base = this.options.environment
       ? await this.options.environment()
       : this.ctx.env;
-    return buildProcessEnvironment(toRecordEnv(base), this.ctx.proxyEnv, {
+    const env = buildProcessEnvironment(toRecordEnv(base), this.ctx.proxyEnv, {
       isLinux: this.isLinux,
       forceFileTokenStorage: this.options.forceFileTokenStorage ?? true,
     });
+    if (this.isApiKeyMode) {
+      delete env.GEMINI_API_KEY;
+      delete env.GOOGLE_GEMINI_BASE_URL;
+      const key = this.apiKey;
+      if (key) {
+        env.GEMINI_API_KEY = key;
+        const baseUrl = this.apiBaseUrl;
+        if (baseUrl) {
+          env.GOOGLE_GEMINI_BASE_URL = baseUrl;
+        }
+      }
+    }
+    return env;
   }
 
   private resolveConfiguredBinary(env: Record<string, string>): string | null {
@@ -1280,6 +1533,11 @@ export class AgyRuntimeManager {
     if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
       throw new AgyUnavailable(`The folder ${cwd} is gone`);
     }
+    if (this.isApiKeyMode && !this.apiKey) {
+      throw new AgyUnavailable(
+        "Configure your Gemini API Key in Plugins → Antigravity.",
+      );
+    }
     const env = await this.runEnvironment();
     await this.syncCredentials(env);
     this.evictIfNeeded();
@@ -1327,9 +1585,15 @@ export class AgyRuntimeManager {
   ): Promise<AgyProcessTransport> {
     const resolvedEnv = opts?.env ?? (await this.runEnvironment());
     if (opts?.sync) await this.syncCredentials(resolvedEnv);
+    if (this.isApiKeyMode && !this.apiKey) {
+      throw new AgyUnavailable(
+        "Configure your Gemini API Key in Plugins → Antigravity.",
+      );
+    }
     const executable = await this.resolveExecutable(resolvedEnv);
     const geminiDir = opts?.geminiDir ?? this.home;
     await mkdir(geminiDir, { recursive: true });
+    await this.syncProviderSettings(geminiDir);
     let proc: ReturnType<typeof Bun.spawn>;
     try {
       proc = Bun.spawn(
@@ -1409,6 +1673,7 @@ export class AgyRuntimeManager {
     const generation = this.spareGeneration;
     this.warmInFlight = (async () => {
       try {
+        if (this.isApiKeyMode && !this.apiKey) return;
         if ((await this.version()) === null) return;
         if (generation !== this.spareGeneration) return;
         await mkdir(this.home, { recursive: true });
@@ -1485,6 +1750,10 @@ export class AgyRuntimeManager {
   private ensureCacheLoaded(): void {
     if (this.cacheLoaded) return;
     this.cacheLoaded = true;
+    if (this.isApiKeyMode) {
+      this._signedIn = Boolean(this.apiKey);
+      return;
+    }
     this.accountStore.adoptExistingHomeIfNeeded(this.home);
     const active = this.accountStore.activeAccount();
     this.modelsCache =
@@ -1509,11 +1778,13 @@ export class AgyRuntimeManager {
 
   get signedInAccount(): string | null {
     this.ensureCacheLoaded();
+    if (this.isApiKeyMode) return this.apiKeyAccountLabel();
     return this.modelsCache?.account ?? this.lastCredentialAccount;
   }
 
   get cachedQuota(): AgyQuota | null {
     this.ensureCacheLoaded();
+    if (this.isApiKeyMode) return null;
     const quota = this.quotaCache;
     return quota && !isAgyQuotaEmpty(quota) ? quota : null;
   }
@@ -1545,6 +1816,12 @@ export class AgyRuntimeManager {
     this._syncingCredentials = true;
     const env = resolvedEnv ?? (await this.runEnvironment());
     try {
+      if (this.isApiKeyMode) {
+        return this.syncApiKeyCredentials();
+      }
+      if (this.effectiveFingerprint?.startsWith("apikey:")) {
+        this.lastCredentialFingerprint = null;
+      }
       if (this.isRemote) {
         return await this.syncRemoteCredentials(env);
       }
@@ -1552,6 +1829,28 @@ export class AgyRuntimeManager {
     } finally {
       this._syncingCredentials = false;
     }
+  }
+
+  private syncApiKeyCredentials(): AgyCredentialSyncResult {
+    const fingerprint = this.apiKeyFingerprint();
+    const account = this.apiKeyAccountLabel();
+    const prev = this.effectiveFingerprint;
+    this._signedIn = Boolean(this.apiKey);
+    if (prev === null) {
+      this.effectiveFingerprint = fingerprint;
+      return { changed: false, switched: false, account, fingerprint };
+    }
+    if (prev === fingerprint) {
+      return { changed: false, switched: false, account, fingerprint };
+    }
+    this.dropSpare();
+    this.cacheLoaded = true;
+    this.modelsCache = null;
+    this.quotaCache = null;
+    this.effectiveFingerprint = fingerprint;
+    this.ctx.reportQuotaUpdated?.(null);
+    this.emitStatus();
+    return { changed: true, switched: true, account, fingerprint };
   }
 
   private async syncRemoteCredentials(
@@ -1749,6 +2048,10 @@ export class AgyRuntimeManager {
     preResolvedEnv?: Record<string, string>,
   ): Promise<AgyModel[]> {
     const env = preResolvedEnv ?? (await this.runEnvironment());
+    if (this.isApiKeyMode) {
+      return this.fetchApiKeyModels(env);
+    }
+    await this.syncProviderSettings(this.home);
     const executable = await this.resolveExecutable(env);
     this._refreshingModels = true;
     this._error = null;
@@ -1806,8 +2109,83 @@ export class AgyRuntimeManager {
     }
   }
 
+  private async fetchApiKeyModels(
+    env: Record<string, string>,
+  ): Promise<AgyModel[]> {
+    const key = this.apiKey;
+    if (!key) {
+      this.cacheLoaded = true;
+      this.modelsCache = null;
+      this._signedIn = false;
+      this._error = null;
+      this.emitStatus();
+      throw new AgyUnavailable(
+        "Configure your Gemini API Key in Plugins → Antigravity.",
+      );
+    }
+    const executable = await this.resolveExecutable(env);
+    this._refreshingModels = true;
+    this._error = null;
+    this.emitStatus();
+    try {
+      await this.syncProviderSettings(this.home);
+      let gatewayModelSet: Set<string> | null = null;
+      const baseUrl = this.apiBaseUrl;
+      if (baseUrl) {
+        const gatewayFetcher =
+          this.options.fetchGatewayModels ?? fetchGeminiGatewayModels;
+        const gatewayIds = await gatewayFetcher({
+          apiBaseUrl: baseUrl,
+          apiKey: key,
+          proxyUrl: resolveProxyUrl(this.ctx.proxyEnv),
+          timeoutMs: Math.min(this.waitMs, 20_000),
+        });
+        if (gatewayIds.length > 0) {
+          gatewayModelSet = new Set(gatewayIds);
+        }
+      }
+
+      const runner = this.options.runModels ?? runAgyModels;
+      const result = await runner({
+        executable,
+        environment: env,
+        geminiDir: this.home,
+        timeoutMs: this.waitMs,
+        isWindows: this.isWindows,
+      });
+      let models = result.models;
+      if (gatewayModelSet) {
+        const filtered = models.filter((m) => gatewayModelSet!.has(m.id));
+        if (filtered.length > 0) {
+          models = filtered;
+        }
+      }
+      const account = this.apiKeyAccountLabel();
+      this.cacheLoaded = true;
+      this.modelsCache = { models, account };
+      this._signedIn = true;
+      this._error = null;
+      this.ctx.reportModelsUpdated?.(toModelListResult(models, account));
+      this.emitStatus();
+      return models;
+    } catch (error) {
+      this.cacheLoaded = true;
+      this.modelsCache = null;
+      this._signedIn = false;
+      this._error = error instanceof Error ? error.message : String(error);
+      this.emitStatus();
+      throw error;
+    } finally {
+      this._refreshingModels = false;
+      this.emitStatus();
+    }
+  }
+
   async quota(opts?: { refresh?: boolean }): Promise<AgyQuota> {
     this.ensureCacheLoaded();
+    if (this.isApiKeyMode) {
+      return { groups: [], fetchedAt: this.now() };
+    }
     const env = await this.runEnvironment();
     const synced = (await this.syncCredentials(env)).changed;
     if (!opts?.refresh && !synced) {
@@ -2001,6 +2379,11 @@ export class AgyRuntimeManager {
   }
 
   async signIn(signal?: AbortSignal): Promise<void> {
+    if (this.isApiKeyMode) {
+      throw new AgyUnavailable(
+        "Currently using Gemini API Key authentication. Switch Authentication mode to Google Account (OAuth) to sign in.",
+      );
+    }
     if (signal?.aborted) {
       throw new AgyUnavailable("Signing in to Antigravity was cancelled", {
         cancelled: true,
@@ -2392,6 +2775,11 @@ export class AgyRuntimeManager {
   }
 
   async signOut(): Promise<void> {
+    if (this.isApiKeyMode) {
+      throw new AgyUnavailable(
+        "Currently using Gemini API Key authentication. Clear the API Key field or switch Authentication mode instead.",
+      );
+    }
     const env = await this.runEnvironment();
     await this.withSession(
       async (connection) => {
@@ -2488,7 +2876,7 @@ export class AgyRuntimeManager {
       installing: this._installing,
       installProgress: this._installProgress,
       installMessage: this._installMessage,
-      signedIn: this._signedIn,
+      signedIn: this.isApiKeyMode ? Boolean(this.apiKey) : this._signedIn,
       signingIn: this._signingIn,
       account: this.signedInAccount,
       modelsCount: this.modelsCache?.models.length ?? 0,
@@ -2503,6 +2891,9 @@ export class AgyRuntimeManager {
       isRemote: this.isRemote,
       hostName: this.hostName,
       binaryPathOverride: this.binaryPathOverride,
+      authMode: this.authMode,
+      apiKeyConfigured: Boolean(this.apiKey),
+      apiBaseUrl: this.apiBaseUrl,
       now: this.now(),
     };
   }
@@ -2516,14 +2907,18 @@ export class AgyRuntimeManager {
     if (!this._checked || opts?.refresh) {
       const ver = await this.version();
       if (ver !== null) {
-        try {
-          await this.syncCredentials();
-        } catch {
-          // Best-effort sync before inspecting cached models.
-        }
-        const cached = this.cachedModels;
-        if (cached && cached.length > 0) {
-          this._signedIn = true;
+        if (this.isApiKeyMode) {
+          this._signedIn = Boolean(this.apiKey);
+        } else {
+          try {
+            await this.syncCredentials();
+          } catch {
+            // Best-effort sync before inspecting cached models.
+          }
+          const cached = this.cachedModels;
+          if (cached && cached.length > 0) {
+            this._signedIn = true;
+          }
         }
       }
       if (opts?.refresh) {

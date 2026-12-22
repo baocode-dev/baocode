@@ -15,6 +15,9 @@ BaoCode agent plugin for **Google Antigravity CLI** (`antigravity` / `agy`), com
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
+| `authMode` | enum (`oauth` \| `apiKey`) | `oauth` | Switch between Google Account (OAuth) and Gemini API Key / custom gateway authentication without signing out of saved Google accounts. |
+| `apiKey` | string (secret) | *(empty)* | Gemini API Key stored in the OS keychain and injected as `GEMINI_API_KEY` when `authMode` is `apiKey`. |
+| `apiBaseUrl` | string | *(empty)* | Optional custom Gemini-compatible gateway URL injected as `GOOGLE_GEMINI_BASE_URL` when `authMode` is `apiKey`. |
 | `binaryPath` | string | *(empty)* | Optional override path to a custom Antigravity CLI executable. |
 | `autoWarm` | boolean | `true` | Keep one idle pre-warmed process ready for faster conversation startup. |
 

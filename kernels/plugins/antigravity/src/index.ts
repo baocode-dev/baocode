@@ -102,6 +102,8 @@ export type AntigravityRuntimeLike = Pick<
   | "brainDir"
   | "home"
   | "root"
+  | "isApiKeyMode"
+  | "handleAuthConfigChanged"
   | "version"
   | "latestVersion"
   | "install"
@@ -157,6 +159,18 @@ export function createAntigravityKernel(
   let unsubConfig: (() => void) | null = null;
   let lastBinaryPath: string | null = null;
   let lastProxyKey = "";
+  let lastAuthKey = "";
+
+  const authConfigKey = (
+    config: Record<string, unknown>,
+    secrets: Record<string, string>,
+  ): string =>
+    JSON.stringify({
+      authMode: config.authMode === "apiKey" ? "apiKey" : "oauth",
+      apiBaseUrl:
+        typeof config.apiBaseUrl === "string" ? config.apiBaseUrl.trim() : "",
+      apiKey: typeof secrets.apiKey === "string" ? secrets.apiKey.trim() : "",
+    });
 
   const ensureRuntime = (ctx: KernelHostContext): AntigravityRuntimeLike => {
     if (runtime) return runtime;
@@ -167,6 +181,7 @@ export function createAntigravityKernel(
     lastBinaryPath =
       typeof ctx.config.binaryPath === "string" ? ctx.config.binaryPath : null;
     lastProxyKey = JSON.stringify(ctx.proxyEnv ?? {});
+    lastAuthKey = authConfigKey(ctx.config ?? {}, ctx.secrets ?? {});
     if (typeof ctx.onConfigUpdated === "function") {
       unsubConfig = ctx.onConfigUpdated((update) => {
         const nextBinary =
@@ -174,10 +189,24 @@ export function createAntigravityKernel(
             ? update.config.binaryPath
             : null;
         const nextProxyKey = JSON.stringify(update.proxyEnv ?? {});
-        if (nextBinary !== lastBinaryPath || nextProxyKey !== lastProxyKey) {
+        const nextAuthKey = authConfigKey(
+          update.config ?? {},
+          update.secrets ?? {},
+        );
+        const authChanged = nextAuthKey !== lastAuthKey;
+        if (
+          nextBinary !== lastBinaryPath ||
+          nextProxyKey !== lastProxyKey ||
+          authChanged
+        ) {
           lastBinaryPath = nextBinary;
           lastProxyKey = nextProxyKey;
-          runtime?.dropSpare();
+          lastAuthKey = nextAuthKey;
+          if (authChanged && typeof runtime?.handleAuthConfigChanged === "function") {
+            runtime.handleAuthConfigChanged();
+          } else {
+            runtime?.dropSpare();
+          }
         }
       });
     }
@@ -721,7 +750,11 @@ export function createAntigravityKernel(
           "Antigravity is not installed. Install it in Plugins → Antigravity.",
         );
       }
-      if (ctx.accountId && typeof rt.prepareSessionAccount === "function") {
+      if (
+        !rt.isApiKeyMode &&
+        ctx.accountId &&
+        typeof rt.prepareSessionAccount === "function"
+      ) {
         const switched = await rt.prepareSessionAccount(ctx.accountId);
         if (switched.switched && switched.toAccount) {
           ctx.emit.accountSwitched({
