@@ -10826,6 +10826,24 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sshSettingsDisconnectDetail => '这台主机上正在运行的对话和终端会结束。';
 
   @override
+  String get sshCliAutoChannel => '自动更新渠道';
+
+  @override
+  String get sshCliUpdates => 'CLI 更新';
+
+  @override
+  String get sshCliOnlyStable => '仅跟随稳定版';
+
+  @override
+  String get sshCliAlwaysLatest => '始终跟随最新版';
+
+  @override
+  String get sshCliCurrent => '已是最新版本';
+
+  @override
+  String get sshCliUnmanaged => 'CLI 版本不可用或已指定固定路径';
+
+  @override
   String sshSettingsCore(String core) {
     return '内核：$core';
   }

@@ -177,8 +177,8 @@ List<FileSystemEntity> _uploadPartFiles(Directory dataDir) {
 }
 
 void main() {
-  test('RemoteProtocol.version is 15', () {
-    expect(RemoteProtocol.version, 15);
+  test('RemoteProtocol.version is 16', () {
+    expect(RemoteProtocol.version, 16);
   });
 
   test('pluginStatus reports empty initial state', () async {

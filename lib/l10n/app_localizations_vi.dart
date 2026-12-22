@@ -11488,6 +11488,25 @@ class AppLocalizationsVi extends AppLocalizations {
       'Các cuộc hội thoại và Terminal đang chạy ở đó kết thúc.';
 
   @override
+  String get sshCliAutoChannel => 'Kênh cập nhật tự động';
+
+  @override
+  String get sshCliUpdates => 'Cập nhật CLI';
+
+  @override
+  String get sshCliOnlyStable => 'Chỉ dùng bản ổn định';
+
+  @override
+  String get sshCliAlwaysLatest => 'Luôn theo bản mới nhất';
+
+  @override
+  String get sshCliCurrent => 'Đã cập nhật';
+
+  @override
+  String get sshCliUnmanaged =>
+      'CLI không khả dụng hoặc đường dẫn đã được cố định';
+
+  @override
   String sshSettingsCore(String core) {
     return 'Cốt lõi: $core';
   }

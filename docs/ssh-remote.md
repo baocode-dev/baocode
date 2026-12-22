@@ -341,7 +341,9 @@ Haiku（起标题、提交信息）走同一套，只是不触发安装。改了
 
 **在远程终端里用 `claude`**（例如登录：`claude` 然后 `/login`）：安装时还会写一个 `~/.baocode-server/data/claude/bin/claude`（sh 脚本，设置 `DISABLE_AUTOUPDATER=1` 后执行 `CURRENT` 指向的那份；之前装的、还没有这个脚本的，开终端时补上）。服务端用的是这份 claude 时（用户自己没装），BaoCode 打开的远程终端会把这个 `bin` 目录加到 PATH 末尾，并设置 `VSCODE_PATH_PREFIX`，让 shell integration 在 login shell 读完 `/etc/profile` 重设 PATH 后再加回来（VS Code 往终端里放 `code` 也是这样）。用户自己装了 claude 就什么都不加，终端里的 `claude` 和对话用的始终是同一份。用户自己 `ssh` 上去的终端里没有它，要用完整路径。
 
-**更新**：每次启动这份 claude 时，服务端在后台检查是否有新版（每天最多一次，用 `.checked` 文件的修改时间记录），有就下载安装，下次启动时生效。出错就静默放弃，第二天再试。
+**更新**：启动 BaoCode 管理的 Claude Code CLI 时，服务端按所选渠道在后台检查更新，每天最多一次（以 `.checked` 的修改时间为准）。后台检查失败会在下次到期时重试。
+
+连接服务器并选用 Claude Code CLI 后，在 SSH 设置的内核选择器左侧选择更新渠道，或手动检查更新。渠道保存在该服务器的托管安装目录，默认 Stable，首次主动检查或切换渠道时写入 `.channel`。切换渠道和手动检查都会立即查询所选渠道，只有目标版本更高时才下载安装，新会话使用新版。切回 Stable 会保留已经安装的较新版本。自行安装的 CLI 在首次主动检查或切换渠道后参与比较。新版单独安装在 BaoCode 目录，保留用户自己的可执行文件和软链接。
 
 **装不上时**：报“无法在 xxx 上安装 Claude Code”，详情里写原因和手动安装命令 `curl -fsSL https://claude.ai/install.sh | bash`。
 
@@ -395,7 +397,7 @@ Haiku 起标题和提交信息**不会**触发自动安装：内核是“自动�
 ## 8. 协议
 
 - **传输**：ssh 的 stdin/stdout（桥接到会话守护进程），外面一层可续传通道（`ResumableChannel`，`resumable_channel.dart`），里面一行一条 JSON-RPC 2.0 消息（`RpcPeer`）。通道的每一行：`H<n>` 握手（我已收到你 n 条），`:<消息>` 一条消息，`A<n>` 确认兼心跳。一条连接开始时两边先互发 `H`，再补发对方没收到的；`A` 每 5 秒（`--heartbeat`）和每收到 64 条发一次，确认过的消息才从缓存里删掉。没连着时缓存超过 128MB，会话结束（`overflow`）。stderr 只用于日志。不带 `--session` 直接运行时，服务端还是旧的方式：stdin/stdout 直接是 JSON-RPC，连接断了就结束。
-- **版本**：`RemoteProtocol.version`（目前是 14），握手时检查。因为每个应用构建在远端都有自己的服务端目录，正常情况下版本不会对不上。
+- **版本**：`RemoteProtocol.version`（目前是 16），握手时检查。因为每个应用构建在远端都有自己的服务端目录，正常情况下版本不会对不上。
 - **异常跨端传递**：服务端抛出的异常转成带 `data.type` 的错误（`RpcError.from`），应用侧再还原成同一种异常（`toException`）。例如 `IdeFileNotFoundException`、`IdeGitException`、`IdeGitUnavailableException`（携带 `notInstalled`）、`ClaudeUnavailable`、`ClaudeNotInstalled`、`ClaudeDownloadFailed`、`LspInstallException`。其他异常变成 `RemoteException`，只保留消息文本。
 - **流**（监听、搜索、安装进度）：请求返回流 id，数据用 `stream/data` 通知发送，结束是 `stream/done` 或 `stream/error`，应用可以用 `stream/cancel` 提前结束。
 - **进程**（Claude、语言服务器、命令）：`process/start` 返回 id 和 pid，输出用 `process/output`，退出用 `process/exit`。会话失效时（不是一次断线），应用这边所有进程按退出码 `-1`（`RemoteProcess.lostExitCode`）处理。

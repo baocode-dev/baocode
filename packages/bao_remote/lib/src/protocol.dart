@@ -15,7 +15,7 @@ import 'search/text_query.dart';
 abstract final class RemoteProtocol {
   /// Raise it whenever a method or a shape changes: an app and a server of
   /// another version do not talk, and the app puts its own server in place.
-  static const version = 15;
+  static const version = 16;
 
   static const initialize = 'initialize';
   static const shutdown = 'shutdown';
@@ -87,6 +87,7 @@ abstract final class RemoteProtocol {
   static const claudeDelete = 'claude/delete';
   static const claudeFork = 'claude/fork';
   static const claudeUsageOffBy = 'claude/usageOffBy';
+  static const claudeUpdate = 'claude/update';
   static const claudeInstall = 'claude/install';
   static const claudeUpload = 'claude/upload';
   static const claudeStageSkills = 'claude/stageSkills';

@@ -905,6 +905,24 @@ class RemoteClient {
     );
   }
 
+  /// Null for a pinned executable or when the CLI version is unavailable.
+  Future<({bool latest, String version})?> claudeUpdate({
+    bool check = false,
+    bool? latest,
+  }) async {
+    final result = _map(
+      await peer.request(RemoteProtocol.claudeUpdate, {
+        'check': check,
+        'latest': ?latest,
+      }),
+    );
+    if (result['version'] == null) return null;
+    return (
+      latest: result['latest'] as bool,
+      version: result['version'] as String,
+    );
+  }
+
   /// Has the server download and install Claude Code where the user has
   /// none ([RemoteProtocol.claudeInstall]); [onProgress] is told the bytes
   /// so far of how many.

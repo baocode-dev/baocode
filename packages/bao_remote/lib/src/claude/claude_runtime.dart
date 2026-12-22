@@ -65,7 +65,10 @@ class ClaudeRuntime {
   /// and the installed one. With none, [onDownload] given,
   /// the current one is installed (its progress told to it); else this
   /// throws ClaudeNotInstalled.
-  Future<ClaudeCli> locate({ClaudeDownloadProgress? onDownload}) async {
+  Future<ClaudeCli> locate({
+    ClaudeDownloadProgress? onDownload,
+    bool checkUpdates = true,
+  }) async {
     var environment = await ClaudeEnvironment.of();
     if (named(environment) case (:final path, :final undo)?) {
       return CliLocator.named(path, environment, undo: undo);
@@ -118,7 +121,9 @@ class ClaudeRuntime {
       }
       chosen = best;
     }
-    if (chosen == own) unawaited(_updateNowAndThen());
+    if (checkUpdates && (chosen == own || _channel.existsSync())) {
+      unawaited(_updateNowAndThen(chosen));
+    }
     return chosen;
   }
 
@@ -165,20 +170,55 @@ class ClaudeRuntime {
     return version != null && floor != null && _compare(version, floor) <= 0;
   }
 
-  /// Installs the current build of the release (or [version]), unless it
-  /// is the one installed: one at a time, however often asked.
-  Future<void> fetch({String? version, ClaudeDownloadProgress? onProgress}) =>
-      _installing ??= _fetch(version, onProgress).whenComplete(() {
-        _installing = null;
-      });
+  // This preference belongs to the managed installation on this machine.
+  File get _channel => File(p.join(managed.directory, '.channel'));
+  bool get useLatest =>
+      _channel.existsSync() && _channel.readAsStringSync().trim() == 'latest';
+  File get _checked => File(p.join(managed.directory, '.checked'));
+
+  /// A manual check ignores the daily timer. Serialize channel changes with
+  /// an existing download so it cannot satisfy a check for another channel.
+  Future<void> checkUpdate({bool? latest, String? activeVersion}) async {
+    while (_installing != null) {
+      try {
+        await _installing;
+      } on Object {
+        // The requested channel may still be reachable.
+      }
+    }
+    // Only explicit action opts an external installation into side-by-side updates.
+    _channel.parent.createSync(recursive: true);
+    _channel.writeAsStringSync((latest ?? useLatest) ? 'latest' : 'stable');
+    await fetch(activeVersion: activeVersion);
+    _checked.writeAsStringSync('');
+  }
+
+  /// Installs newer builds only, with one download in flight.
+  Future<void> fetch({
+    String? version,
+    String? activeVersion,
+    ClaudeDownloadProgress? onProgress,
+  }) => _installing ??= _fetch(version, onProgress, activeVersion).whenComplete(
+    () {
+      _installing = null;
+    },
+  );
 
   Future<void> _fetch(
     String? version,
     ClaudeDownloadProgress? onProgress,
+    String? activeVersion,
   ) async {
     final release = ClaudeRelease();
-    version ??= await release.version();
-    if (managed.version == version) return;
+    version ??= await release.version(useLatest ? 'latest' : 'stable');
+    final active = _parse(activeVersion);
+    final current = _parse(managed.version);
+    final target = _parse(version);
+    if (target == null ||
+        (active != null && _compare(target, active) <= 0) ||
+        (current != null && _compare(target, current) <= 0)) {
+      return;
+    }
     final build = await release.build(version, platform);
     final part = managed.partOf(build);
     onProgress?.call(0, build.size);
@@ -194,8 +234,8 @@ class ClaudeRuntime {
 
   /// Installs a newer build, if there is one, at most once per
   /// [updateEvery]; quietly, whatever goes wrong.
-  Future<void> _updateNowAndThen() async {
-    final checked = File(p.join(managed.directory, '.checked'));
+  Future<void> _updateNowAndThen(ClaudeCli chosen) async {
+    final checked = _checked;
     try {
       if (checked.existsSync() &&
           DateTime.now().difference(checked.lastModifiedSync()) < updateEvery) {
@@ -204,7 +244,8 @@ class ClaudeRuntime {
       checked.writeAsStringSync('');
       // Those that were running at the last update are not now.
       managed.prune();
-      await fetch();
+      final active = await versionOf(chosen);
+      if (active != null) await fetch(activeVersion: active);
     } on Object {
       // Tried again tomorrow.
     }

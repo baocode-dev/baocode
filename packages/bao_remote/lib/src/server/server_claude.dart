@@ -27,6 +27,8 @@ class ServerClaude {
          platform: platform,
          named: _named,
        ) {
+    peer.handlers[RemoteProtocol.claudeUpdate] = (params, _) =>
+        _update(paramsOf(params));
     peer.handlers[RemoteProtocol.claudeInstall] = (_, _) => _install();
     peer.handlers[RemoteProtocol.claudeUpload] = (params, _) =>
         _upload(paramsOf(params));
@@ -170,6 +172,31 @@ class ServerClaude {
       return uid?.group(1) == '0';
     } on FileSystemException {
       return false;
+    }
+  }
+
+  // Reading the settings must not trigger a download or change a user's CLI.
+  Future<Map<String, Object?>> _update(Map<String, Object?> args) async {
+    if (_named(await ClaudeEnvironment.of()) != null) return {};
+    try {
+      final cli = await _runtime.locate(checkUpdates: false);
+      final active = await _runtime.versionOf(cli);
+      if (active == null) return {};
+      if (args['check'] == true) {
+        await _runtime.checkUpdate(
+          latest: args['latest'] as bool?,
+          activeVersion: active,
+        );
+      }
+      final selected = args['check'] == true
+          ? await _runtime.locate(checkUpdates: false)
+          : cli;
+      return {
+        'latest': _runtime.useLatest,
+        'version': await _runtime.versionOf(selected),
+      };
+    } on ClaudeNotInstalled {
+      return {};
     }
   }
 
