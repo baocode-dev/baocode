@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { findExecutable } from "@baocode/kernel-sdk";
 import {
   CodexClient,
   CodexRpcError,
@@ -215,6 +216,7 @@ describe("Codex app-server transport", () => {
         "codex.exe",
       );
       const nodeExe = join(binDir, "node.exe");
+      const posixShim = join(binDir, "codex");
       const cmdShim = join(binDir, "codex.cmd");
 
       mkdirSync(join(codexPkg, "bin"), { recursive: true });
@@ -223,10 +225,12 @@ describe("Codex app-server transport", () => {
       });
       writeFileSync(codexJs, "// codex launcher\n");
       writeFileSync(nodeExe, "");
+      writeFileSync(posixShim, "#!/bin/sh\n");
       writeFileSync(
         cmdShim,
         '@ECHO off\r\n"%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n',
       );
+      writeFileSync(join(binDir, "codex.ps1"), "# ps1\r\n");
 
       const args = [
         "app-server",
@@ -235,8 +239,17 @@ describe("Codex app-server transport", () => {
         'mcp_servers.baocode={url = "http://127.0.0.1:54354/mcp/0/baocode", enabled = true, required = false, bearer_token_env_var = "BAOCODE_MCP_TOKEN_BAOCODE"}',
       ];
 
+      // Global npm installs place an extensionless `codex` POSIX shim beside `codex.cmd`.
+      // Lookup must pick `codex.cmd` rather than the extensionless shim.
+      const discovered = findExecutable("codex", {
+        platform: "win32",
+        env: { PATH: binDir, PATHEXT: ".COM;.EXE;.BAT;.CMD" },
+        homeDir: dir,
+      });
+      expect(discovered).toBe(cmdShim);
+
       // Without native codex.exe present, falls back to [node.exe, codex.js, ...args].
-      const viaNode = resolveCodexSpawnCommand(cmdShim, args, {
+      const viaNode = resolveCodexSpawnCommand(discovered!, args, {
         platform: "win32",
         arch: "x64",
         env: { PATH: "" },
@@ -244,16 +257,19 @@ describe("Codex app-server transport", () => {
       expect(viaNode.command).toBe(nodeExe);
       expect(viaNode.args).toEqual([codexJs, ...args]);
 
-      // With packaged native codex.exe present, bypasses both cmd.exe and node.exe.
+      // With packaged native codex.exe present, bypasses both cmd.exe and node.exe—
+      // even if a caller passes the extensionless shim path directly.
       writeFileSync(nativeExe, "");
-      const viaNative = resolveCodexSpawnCommand(cmdShim, args, {
-        platform: "win32",
-        arch: "x64",
-        env: { PATH: "" },
-      });
-      expect(viaNative.command).toBe(nativeExe);
-      expect(viaNative.args).toEqual(args);
-      expect(viaNative.env).toEqual({ CODEX_MANAGED_PACKAGE_ROOT: codexPkg });
+      for (const entry of [discovered!, posixShim]) {
+        const viaNative = resolveCodexSpawnCommand(entry, args, {
+          platform: "win32",
+          arch: "x64",
+          env: { PATH: "" },
+        });
+        expect(viaNative.command).toBe(nativeExe);
+        expect(viaNative.args).toEqual(args);
+        expect(viaNative.env).toEqual({ CODEX_MANAGED_PACKAGE_ROOT: codexPkg });
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

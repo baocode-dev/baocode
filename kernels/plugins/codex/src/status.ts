@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs"
 import { join, relative, resolve } from "node:path";
 import {
   findExecutable,
+  resolveSpawnCommand,
   type KernelDefinition,
   type KernelHostContext,
   type LocalizedText,
@@ -383,7 +384,12 @@ async function npm(ctx: KernelHostContext, args: string[], signal: AbortSignal):
   mkdirSync(ctx.pluginDataDir, { recursive: true });
   // Run inside isolated pluginDataDir so project .npmrc cannot hijack the package,
   // while preserving the user's own global ~/.npmrc and proxy/mirror settings.
-  const proc = Bun.spawn([executable, ...args, "--ignore-scripts", "--fetch-retries=1"], {
+  const spawnSpec = resolveSpawnCommand(
+    executable,
+    [...args, "--ignore-scripts", "--fetch-retries=1"],
+    { env: ctx.env },
+  );
+  const proc = Bun.spawn([spawnSpec.command, ...spawnSpec.args], {
     cwd: ctx.pluginDataDir, env: ctx.env, stdin: "ignore", stdout: "pipe", stderr: "pipe",
   });
   const abort = () => { try { proc.kill("SIGKILL"); } catch { /* already exited */ } };

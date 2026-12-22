@@ -236,19 +236,51 @@ describe("findExecutable", () => {
     ).toBeNull();
   });
 
-  test("resolves Windows extensions (.exe, .cmd, .bat)", () => {
+  test("resolves Windows extensions (.exe, .cmd, .bat) and skips extensionless POSIX shims", () => {
     const root = makeTempDir();
-    const binDir = join(root, "bin");
-    mkdirSync(binDir);
-    const cmdFile = join(binDir, "agent.cmd");
-    writeFileSync(cmdFile, "@echo off\r\n");
+    const posixOnlyDir = join(root, "git-bash");
+    const npmDir = join(root, "npm");
+    mkdirSync(posixOnlyDir);
+    mkdirSync(npmDir);
 
-    const found = findExecutable("agent", {
-      platform: "win32",
-      env: { PATH: binDir, PATHEXT: ".EXE;.CMD;.BAT" },
-      homeDir: root,
-    });
-    expect(found).toBe(cmdFile);
+    // Earlier PATH entry has only an extensionless POSIX shim; Windows must skip it.
+    writeFileSync(join(posixOnlyDir, "codex"), "#!/bin/sh\n");
+    // Standard global npm layout: extensionless POSIX shim + .cmd + .ps1.
+    const posixShim = join(npmDir, "codex");
+    const cmdFile = join(npmDir, "codex.cmd");
+    writeFileSync(posixShim, "#!/bin/sh\n");
+    writeFileSync(cmdFile, "@echo off\r\n");
+    writeFileSync(join(npmDir, "codex.ps1"), "# ps1\r\n");
+
+    expect(
+      findExecutable("codex", {
+        platform: "win32",
+        env: { PATH: `${posixOnlyDir};${npmDir}`, PATHEXT: ".COM;.EXE;.BAT;.CMD" },
+        homeDir: root,
+      }),
+    ).toBe(cmdFile);
+
+    // Explicit configuredPath without extension resolves via PATHEXT rather than
+    // matching the extensionless POSIX shim.
+    expect(
+      findExecutable("codex", {
+        platform: "win32",
+        configuredPath: posixShim,
+        env: { PATH: "", PATHEXT: ".COM;.EXE;.BAT;.CMD" },
+        homeDir: root,
+      }),
+    ).toBe(cmdFile);
+
+    // Native .exe wins over .cmd when both exist in the same directory.
+    const exeFile = join(npmDir, "codex.exe");
+    writeFileSync(exeFile, "");
+    expect(
+      findExecutable("codex", {
+        platform: "win32",
+        env: { PATH: npmDir, PATHEXT: ".COM;.EXE;.BAT;.CMD" },
+        homeDir: root,
+      }),
+    ).toBe(exeFile);
   });
 });
 
@@ -320,6 +352,66 @@ describe("resolveSpawnCommand", () => {
     expect(
       resolveSpawnCommand(siblingCmd, ["-v"], { platform: "win32" }),
     ).toEqual({ command: siblingExe, args: ["-v"] });
+  });
+
+  test("unwraps extensionless Windows shim paths, single-line IF EXIST, and npm.cmd SET vars", () => {
+    const root = makeTempDir();
+    const npmDir = join(root, "nodejs");
+    const codexDir = join(npmDir, "node_modules", "@openai", "codex", "bin");
+    const npmCliDir = join(npmDir, "node_modules", "npm", "bin");
+    mkdirSync(codexDir, { recursive: true });
+    mkdirSync(npmCliDir, { recursive: true });
+
+    const nodeExe = join(npmDir, "node.exe");
+    const codexJs = join(codexDir, "codex.js");
+    const npmCliJs = join(npmCliDir, "npm-cli.js");
+    const codexPosix = join(npmDir, "codex");
+    const codexCmd = join(npmDir, "codex.cmd");
+    const npmCmd = join(npmDir, "npm.cmd");
+
+    writeFileSync(nodeExe, "");
+    writeFileSync(codexJs, "// codex\n");
+    writeFileSync(npmCliJs, "// npm\n");
+    writeFileSync(codexPosix, "#!/bin/sh\n");
+    writeFileSync(
+      codexCmd,
+      'IF EXIST "%~dp0\\node.exe" ("%~dp0\\node.exe" "%~dp0\\node_modules\\@openai\\codex\\bin\\codex.js" %*) ELSE (node "%~dp0\\node_modules\\@openai\\codex\\bin\\codex.js" %*)\r\n',
+    );
+    writeFileSync(
+      npmCmd,
+      [
+        "@ECHO OFF",
+        "SETLOCAL",
+        'SET "NODE_EXE=%~dp0\\node.exe"',
+        'SET "NPM_CLI_JS=%~dp0\\node_modules\\npm\\bin\\npm-cli.js"',
+        'IF EXIST "%NPM_PREFIX_NPM_CLI_JS%" (',
+        '  SET "NPM_CLI_JS=%NPM_PREFIX_NPM_CLI_JS%"',
+        ")",
+        '"%NODE_EXE%" "%NPM_CLI_JS%" %*',
+      ].join("\r\n"),
+    );
+
+    // Passing the extensionless path still resolves to codex.cmd and unwraps single-line IF EXIST.
+    const unwrappedCodex = resolveSpawnCommand(codexPosix, ["app-server", "--stdio"], {
+      platform: "win32",
+      env: { PATH: "" },
+    });
+    expect(unwrappedCodex).toEqual({
+      command: nodeExe,
+      args: [codexJs, "app-server", "--stdio"],
+      scriptPath: codexJs,
+    });
+
+    // Real Windows npm.cmd assigns NPM_CLI_JS via SET and invokes "%NODE_EXE%" "%NPM_CLI_JS%" %*.
+    const unwrappedNpm = resolveSpawnCommand(npmCmd, ["install", "@openai/codex"], {
+      platform: "win32",
+      env: { PATH: "" },
+    });
+    expect(unwrappedNpm).toEqual({
+      command: nodeExe,
+      args: [npmCliJs, "install", "@openai/codex"],
+      scriptPath: npmCliJs,
+    });
   });
 });
 

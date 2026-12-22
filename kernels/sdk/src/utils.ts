@@ -15,6 +15,21 @@ export interface FindExecutableOptions {
 }
 
 const DEFAULT_WINDOWS_EXTS = [".exe", ".cmd", ".bat", ".com"];
+const WINDOWS_SCRIPT_EXTS = new Set([".js", ".mjs", ".cjs"]);
+
+function readEnvCaseInsensitive(
+  env: Record<string, string | undefined>,
+  name: string,
+): string | undefined {
+  if (env[name] !== undefined) return env[name];
+  const upper = name.toUpperCase();
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toUpperCase() === upper && value !== undefined) {
+      return value;
+    }
+  }
+  return undefined;
+}
 
 function hasPathSeparator(value: string): boolean {
   return value.includes("/") || value.includes("\\");
@@ -43,23 +58,22 @@ function isExecutableFile(filePath: string, isWindows: boolean): boolean {
 function windowsExtensions(
   env: Record<string, string | undefined>,
 ): string[] {
-  const raw = env.PATHEXT ?? env.Pathext;
+  const raw = readEnvCaseInsensitive(env, "PATHEXT");
   if (!raw) return DEFAULT_WINDOWS_EXTS;
   const seen = new Set<string>();
   const exts: string[] = [];
   for (const part of raw.split(";")) {
     const trimmed = part.trim();
     if (!trimmed) continue;
-    const lower = trimmed.startsWith(".")
-      ? trimmed.toLowerCase()
-      : `.${trimmed.toLowerCase()}`;
+    const withDot = trimmed.startsWith(".") ? trimmed : `.${trimmed}`;
+    const lower = withDot.toLowerCase();
     if (!seen.has(lower)) {
       seen.add(lower);
       exts.push(lower);
     }
-    if (trimmed !== lower && !seen.has(trimmed)) {
-      seen.add(trimmed);
-      exts.push(trimmed);
+    if (withDot !== lower && !seen.has(withDot)) {
+      seen.add(withDot);
+      exts.push(withDot);
     }
   }
   return exts.length > 0 ? exts : DEFAULT_WINDOWS_EXTS;
@@ -70,17 +84,33 @@ function probeCandidatePath(
   isWindows: boolean,
   winExts: string[],
 ): string | null {
-  if (isExecutableFile(candidate, isWindows)) {
-    return resolve(candidate);
+  if (!isWindows) {
+    return isExecutableFile(candidate, false) ? resolve(candidate) : null;
   }
-  if (isWindows && !extname(candidate)) {
-    for (const ext of winExts) {
-      const withExt = `${candidate}${ext}`;
-      if (isExecutableFile(withExt, true)) {
-        return resolve(withExt);
-      }
+
+  const ext = extname(candidate).toLowerCase();
+  const winExtSet = new Set(winExts.map((item) => item.toLowerCase()));
+  if (ext && winExtSet.has(ext)) {
+    return isExecutableFile(candidate, true) ? resolve(candidate) : null;
+  }
+
+  // On Windows, resolve via PATHEXT (.exe before .cmd/.bat) and never match
+  // an extensionless POSIX shell shim (such as npm/pnpm's `codex` beside
+  // `codex.cmd`), which Windows cannot execute directly and which would bypass
+  // `.cmd` unwrapping in `resolveSpawnCommand`.
+  for (const winExt of winExts) {
+    const withExt = `${candidate}${winExt}`;
+    if (isExecutableFile(withExt, true)) {
+      return resolve(withExt);
     }
   }
+
+  // Allow explicit `.js`/`.mjs`/`.cjs` script paths even when PATHEXT omits
+  // them; `resolveSpawnCommand` runs them via Node.
+  if (ext && WINDOWS_SCRIPT_EXTS.has(ext) && isExecutableFile(candidate, true)) {
+    return resolve(candidate);
+  }
+
   return null;
 }
 
@@ -95,9 +125,9 @@ function fallbackDirs(
       join(home, ".local", "bin"),
       join(home, ".cargo", "bin"),
     ];
-    const appData = env.APPDATA;
+    const appData = readEnvCaseInsensitive(env, "APPDATA");
     if (appData) dirs.push(join(appData, "npm"));
-    const localAppData = env.LOCALAPPDATA;
+    const localAppData = readEnvCaseInsensitive(env, "LOCALAPPDATA");
     if (localAppData) {
       dirs.push(join(localAppData, "Microsoft", "WinGet", "Links"));
       dirs.push(join(localAppData, "Programs"));
@@ -155,7 +185,9 @@ export function findExecutable(
 
   if (candidates.length === 0) return null;
 
-  const rawPath = env.PATH ?? env.Path ?? "";
+  const rawPath = isWindows
+    ? (readEnvCaseInsensitive(env, "PATH") ?? "")
+    : (env.PATH ?? env.Path ?? "");
   const pathDirs = rawPath
     .split(pathSep)
     .map((dir) => dir.trim().replace(/^"(.*)"$/, "$1"))
@@ -218,18 +250,66 @@ const WINDOWS_SHIM_RUNTIME_EXES = new Set([
   "powershell.exe",
 ]);
 
-function resolveShimRelativePath(shimDir: string, rawPath: string): string {
+function expandShimPath(
+  shimDir: string,
+  rawPath: string,
+  vars: ReadonlyMap<string, string>,
+  env?: Record<string, string | undefined>,
+): string | null {
   const cleaned = rawPath.replace(/^"+|"+$/g, "").trim();
-  const normalized = cleaned
-    .replace(/^(?:%~dp0|%dp0%|%!dp0!|!dp0!)[\\/]?/i, "")
-    .replaceAll("\\", "/");
+  if (!cleaned) return null;
+
   if (/^(?:%~dp0|%dp0%|%!dp0!|!dp0!)/i.test(cleaned)) {
+    const normalized = cleaned
+      .replace(/^(?:%~dp0|%dp0%|%!dp0!|!dp0!)[\\/]?/i, "")
+      .replaceAll("\\", "/");
     return resolve(shimDir, normalized);
   }
-  return cleaned.replaceAll("\\", "/");
+
+  const expanded = cleaned.replace(
+    /%([A-Za-z_][A-Za-z0-9_]*)%/g,
+    (full, name: string) => {
+      const local = vars.get(name.toLowerCase());
+      if (local !== undefined) return local;
+      const fromEnv = env ? readEnvCaseInsensitive(env, name) : undefined;
+      return fromEnv ?? full;
+    },
+  );
+  if (expanded.includes("%")) return null;
+
+  const normalized =
+    process.platform === "win32" ? expanded : expanded.replaceAll("\\", "/");
+  return resolve(shimDir, normalized);
 }
 
-function extractShimTargets(content: string, shimDir: string): {
+function collectShimVars(
+  lines: readonly string[],
+  shimDir: string,
+  env?: Record<string, string | undefined>,
+): Map<string, string> {
+  const vars = new Map<string, string>([["dp0", shimDir]]);
+  const setPattern =
+    /^@?set\s+(?:"([A-Za-z_][A-Za-z0-9_]*)=([^"\r\n]+)"|([A-Za-z_][A-Za-z0-9_]*)=(.+))$/i;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    const match = setPattern.exec(trimmed);
+    if (!match) continue;
+    const name = (match[1] ?? match[3] ?? "").toLowerCase();
+    const rawValue = (match[2] ?? match[4] ?? "").trim();
+    if (!name || !rawValue || name === "pathext" || name === "path") continue;
+    const resolved = expandShimPath(shimDir, rawValue, vars, env);
+    if (resolved) {
+      vars.set(name, resolved);
+    }
+  }
+  return vars;
+}
+
+function extractShimTargets(
+  content: string,
+  shimDir: string,
+  env?: Record<string, string | undefined>,
+): {
   exes: string[];
   scripts: string[];
 } {
@@ -237,6 +317,7 @@ function extractShimTargets(content: string, shimDir: string): {
   const scripts: string[] = [];
   const seen = new Set<string>();
   const lines = content.split(/\r?\n/);
+  const vars = collectShimVars(lines, shimDir, env);
 
   // Prioritize command lines forwarding `%*` (npm/pnpm/yarn/bun shims), then fall
   // back to remaining non-conditional lines.
@@ -248,28 +329,29 @@ function extractShimTargets(content: string, shimDir: string): {
   const tokenPattern = /"([^"\r\n]+)"|([^\s"\r\n]+)/g;
   for (const rawLine of ordered) {
     const trimmed = rawLine.trim();
+    const forwardsArgs = trimmed.includes("%*");
     if (
       !trimmed ||
       trimmed.startsWith("::") ||
       /^rem\b/i.test(trimmed) ||
       /^@?echo\b/i.test(trimmed) ||
-      /^if\s+(?:not\s+)?exist\b/i.test(trimmed) ||
-      /^set\s+/i.test(trimmed)
+      (!forwardsArgs && /^@?if\s+(?:not\s+)?exist\b/i.test(trimmed)) ||
+      /^@?set\s+/i.test(trimmed)
     ) {
       continue;
     }
     for (const match of trimmed.matchAll(tokenPattern)) {
       const token = (match[1] ?? match[2] ?? "").trim();
       if (!token) continue;
-      const lower = token.toLowerCase();
+      const candidate = expandShimPath(shimDir, token, vars, env);
+      if (!candidate) continue;
+      const lower = candidate.toLowerCase();
       if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) {
-        const candidate = resolveShimRelativePath(shimDir, token);
         if (!seen.has(candidate)) {
           seen.add(candidate);
           scripts.push(candidate);
         }
       } else if (lower.endsWith(".exe")) {
-        const candidate = resolveShimRelativePath(shimDir, token);
         const name = basename(candidate).toLowerCase();
         if (!WINDOWS_SHIM_RUNTIME_EXES.has(name) && !seen.has(candidate)) {
           seen.add(candidate);
@@ -279,6 +361,20 @@ function extractShimTargets(content: string, shimDir: string): {
     }
   }
   return { exes, scripts };
+}
+
+function resolveWindowsNodeRuntime(
+  shimDir: string,
+  opts?: ResolveSpawnCommandOptions,
+): string | undefined {
+  const platform = opts?.platform ?? process.platform;
+  const localNode = join(shimDir, "node.exe");
+  return (
+    (isExecutableFile(localNode, true) ? localNode : null) ??
+    findExecutable("node", { env: opts?.env, platform }) ??
+    opts?.runtimeFallback ??
+    process.execPath
+  );
 }
 
 /**
@@ -297,28 +393,63 @@ export function resolveSpawnCommand(
   opts?: ResolveSpawnCommandOptions,
 ): ResolvedSpawnCommand {
   const platform = opts?.platform ?? process.platform;
-  if (platform !== "win32" || !WINDOWS_CMD_EXT.test(executable)) {
+  if (platform !== "win32") {
     return { command: executable, args: [...args] };
   }
 
-  const shimDir = dirname(executable);
-  const siblingExe = executable.replace(WINDOWS_CMD_EXT, ".exe");
+  let target = executable;
+  const initialExt = extname(target).toLowerCase();
+  if (
+    !WINDOWS_CMD_EXT.test(target) &&
+    !WINDOWS_SCRIPT_EXTS.has(initialExt) &&
+    initialExt !== ".exe" &&
+    initialExt !== ".com"
+  ) {
+    // Resolve bare command names and extensionless paths (e.g. a user-entered
+    // `...\npm\codex` pointing at an extensionless POSIX shim beside `codex.cmd`)
+    // via PATHEXT before checking whether a `.cmd`/`.bat` needs unwrapping.
+    const resolved = findExecutable(target, {
+      configuredPath: target,
+      env: opts?.env,
+      platform,
+    });
+    if (resolved) target = resolved;
+  }
+
+  const targetExt = extname(target).toLowerCase();
+  if (WINDOWS_SCRIPT_EXTS.has(targetExt) && isExecutableFile(target, true)) {
+    const runtime = resolveWindowsNodeRuntime(dirname(target), opts);
+    if (runtime) {
+      return {
+        command: runtime,
+        args: [target, ...args],
+        scriptPath: target,
+      };
+    }
+  }
+
+  if (!WINDOWS_CMD_EXT.test(target)) {
+    return { command: target, args: [...args] };
+  }
+
+  const shimDir = dirname(target);
+  const siblingExe = target.replace(WINDOWS_CMD_EXT, ".exe");
   if (isExecutableFile(siblingExe, true)) {
     return { command: siblingExe, args: [...args] };
   }
 
   let content: string;
   try {
-    const stats = statSync(executable);
+    const stats = statSync(target);
     if (!stats.isFile() || stats.size > WINDOWS_SHIM_MAX_BYTES) {
-      return { command: executable, args: [...args] };
+      return { command: target, args: [...args] };
     }
-    content = readFileSync(executable, "utf8");
+    content = readFileSync(target, "utf8");
   } catch {
-    return { command: executable, args: [...args] };
+    return { command: target, args: [...args] };
   }
 
-  const { exes, scripts } = extractShimTargets(content, shimDir);
+  const { exes, scripts } = extractShimTargets(content, shimDir, opts?.env);
   for (const exePath of exes) {
     if (isExecutableFile(exePath, true)) {
       return { command: exePath, args: [...args] };
@@ -327,12 +458,7 @@ export function resolveSpawnCommand(
 
   for (const scriptPath of scripts) {
     if (!isExecutableFile(scriptPath, true)) continue;
-    const localNode = join(shimDir, "node.exe");
-    const runtime =
-      (isExecutableFile(localNode, true) ? localNode : null) ??
-      findExecutable("node", { env: opts?.env, platform }) ??
-      opts?.runtimeFallback ??
-      process.execPath;
+    const runtime = resolveWindowsNodeRuntime(shimDir, opts);
     if (runtime) {
       return {
         command: runtime,
@@ -342,7 +468,7 @@ export function resolveSpawnCommand(
     }
   }
 
-  return { command: executable, args: [...args] };
+  return { command: target, args: [...args] };
 }
 
 const HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
