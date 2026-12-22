@@ -11451,9 +11451,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sshCliCurrent => 'Up to date';
 
   @override
-  String get sshCliUnmanaged => 'CLI unavailable or path pinned';
-
-  @override
   String sshSettingsCore(String core) {
     return 'Core: $core';
   }

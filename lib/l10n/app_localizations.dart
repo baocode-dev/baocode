@@ -18666,12 +18666,6 @@ abstract class AppLocalizations {
   /// **'Up to date'**
   String get sshCliCurrent;
 
-  /// No description provided for @sshCliUnmanaged.
-  ///
-  /// In en, this message translates to:
-  /// **'CLI unavailable or path pinned'**
-  String get sshCliUnmanaged;
-
   /// No description provided for @sshSettingsCore.
   ///
   /// In en, this message translates to:

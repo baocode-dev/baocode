@@ -10841,9 +10841,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sshCliCurrent => '已是最新版本';
 
   @override
-  String get sshCliUnmanaged => 'CLI 版本不可用或已指定固定路径';
-
-  @override
   String sshSettingsCore(String core) {
     return '内核：$core';
   }

@@ -3047,7 +3047,6 @@
   "sshCliOnlyStable": "Chỉ dùng bản ổn định",
   "sshCliAlwaysLatest": "Luôn theo bản mới nhất",
   "sshCliCurrent": "Đã cập nhật",
-  "sshCliUnmanaged": "CLI không khả dụng hoặc đường dẫn đã được cố định",
   "sshSettingsCore": "Cốt lõi: {core}",
   "sshSettingsVia": "thông qua {host}",
   "sshSettingsTyped": "Như đã gõ",

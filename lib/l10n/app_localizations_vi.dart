@@ -11503,10 +11503,6 @@ class AppLocalizationsVi extends AppLocalizations {
   String get sshCliCurrent => 'Đã cập nhật';
 
   @override
-  String get sshCliUnmanaged =>
-      'CLI không khả dụng hoặc đường dẫn đã được cố định';
-
-  @override
   String sshSettingsCore(String core) {
     return 'Cốt lõi: $core';
   }

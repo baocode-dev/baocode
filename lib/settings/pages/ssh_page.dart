@@ -505,14 +505,15 @@ class _CliUpdatesState extends State<_CliUpdates> {
   Widget build(BuildContext context) {
     final t = context.l10n;
     final status = _status;
+    if (!_busy && status == null && _error == null) {
+      return widget.row(null, const []);
+    }
     final info = [
       if (status != null) status.version,
       if (_busy)
         t.updateChecking
       else if (_error != null)
         t.updateCheckFailed(_error!)
-      else if (status == null)
-        t.sshCliUnmanaged
       else if (_checked)
         t.sshCliCurrent,
     ].join(' · ');

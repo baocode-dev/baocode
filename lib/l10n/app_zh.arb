@@ -3100,7 +3100,6 @@
   "sshCliOnlyStable": "仅跟随稳定版",
   "sshCliAlwaysLatest": "始终跟随最新版",
   "sshCliCurrent": "已是最新版本",
-  "sshCliUnmanaged": "CLI 版本不可用或已指定固定路径",
   "sshSettingsCore": "内核：{core}",
   "sshSettingsVia": "经 {host}",
   "sshSettingsTyped": "按输入的地址",

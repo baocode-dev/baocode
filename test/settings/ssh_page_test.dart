@@ -137,6 +137,37 @@ void main() {
     expect(find.bySemanticsLabel('bastion, Core: Automatic'), findsOneWidget);
   });
 
+  testWidgets(
+    'older V15 server without claude/update keeps SSH and Core available',
+    (tester) async {
+      final connector = MemoryConnector(dir.path);
+      final hosts = SshHosts.instance = SshHosts(connect: connector.call);
+      settings.setCore('gpu', SshCore.cli);
+      final gpu = hosts['gpu'];
+      await tester.runAsync(() async {
+        final client = await gpu.ready;
+        expect(client.hello!.protocol, 15);
+        connector.links.single.server.peer.handlers.remove(
+          RemoteProtocol.claudeUpdate,
+        );
+        expect(await client.claudeUpdate(), isNull);
+        expect(await client.claudeUpdate(check: true), isNull);
+      });
+      await pumpPage(tester);
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+      expect(gpu.state, SshHostState.connected);
+      expect(find.text('Connected'), findsOneWidget);
+      expect(find.text('CLI Updates'), findsNothing);
+      await tester.tap(find.bySemanticsLabel('gpu, Core: Claude Code CLI'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Built-in'));
+      await tester.pumpAndSettle();
+      expect(settings.core('gpu'), SshCore.builtin);
+      await tester.runAsync(gpu.close);
+    },
+  );
+
   testWidgets('only a connected CLI has channel and manual checks', (
     tester,
   ) async {

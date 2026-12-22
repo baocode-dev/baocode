@@ -7967,7 +7967,6 @@
   "sshCliOnlyStable": "Only Stable",
   "sshCliAlwaysLatest": "Always Latest",
   "sshCliCurrent": "Up to date",
-  "sshCliUnmanaged": "CLI unavailable or path pinned",
   "sshSettingsCore": "Core: {core}",
   "@sshSettingsCore": {"placeholders": {"core": {"type": "String"}}},
   "sshSettingsVia": "through {host}",
