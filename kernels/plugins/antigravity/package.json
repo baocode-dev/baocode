@@ -1,6 +1,6 @@
 {
   "name": "@baocode/kernel-antigravity",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "BaoCode kernel plugin for Google Antigravity CLI (ACP)",
   "type": "module",
   "license": "GPL-3.0-only",
@@ -73,7 +73,7 @@
         "round-robin",
         "most-remaining"
       ],
-      "defaultStrategy": "manual",
+      "defaultStrategy": "fill-first",
       "canToggle": true,
       "canActivate": true,
       "canRename": true,

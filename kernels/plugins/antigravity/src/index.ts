@@ -133,6 +133,8 @@ export type AntigravityRuntimeLike = Pick<
   | "refreshAccountQuota"
   | "selectAccount"
   | "prepareSessionAccount"
+  | "ensureTurnAccount"
+  | "failoverAccount"
 >;
 
 export interface CreateAntigravityKernelOptions {

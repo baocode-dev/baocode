@@ -34,6 +34,8 @@ import type {
 } from "@baocode/kernel-sdk";
 import {
   AgyAccountStore,
+  type AgyFailoverErrorKind,
+  DEFAULT_QUOTA_COOLDOWN_MS,
   type StoredAgyAccount,
   readGeminiDirTokenIdentity,
 } from "./accounts.ts";
@@ -122,6 +124,25 @@ export {
 } from "./credentials.ts";
 export type { AgyModel, AgyQuota } from "./cli.ts";
 export type { AgyBuild } from "./release.ts";
+export type {
+  AgyFailoverClassification,
+  AgyFailoverErrorKind,
+} from "./accounts.ts";
+
+export interface AgyAccountFailoverResult {
+  readonly switched: boolean;
+  readonly fromAccountId: string | null;
+  readonly fromAccount: string | null;
+  readonly toAccountId: string | null;
+  readonly toAccount: string | null;
+  readonly toFingerprint: string | null;
+  readonly reason?:
+    | "manual"
+    | "api_key_mode"
+    | "no_available_account"
+    | "already_healthy";
+  readonly nextRecoveryMs?: number | null;
+}
 
 // --- Detachable ACP Process Transport & Connection ---------------------------
 
@@ -845,6 +866,8 @@ export class AgyRuntimeManager {
   private lastCredentialAccount: string | null = null;
   private effectiveFingerprint: string | null = null;
   private lastTokenHash: string | null = null;
+  private failoverQueue: Promise<void> = Promise.resolve();
+  private readonly backgroundQuotaControllers = new Set<AbortController>();
 
   // Status tracking for `buildAgyStatusPanel`.
   private _version: string | null = null;
@@ -2799,6 +2822,8 @@ export class AgyRuntimeManager {
       this.quotaCache = null;
       this.lastCredentialAccount = null;
       this.lastTokenHash = null;
+      this.lastCredentialFingerprint = null;
+      this.effectiveFingerprint = null;
       this._signedIn = false;
       this._quotaError = null;
       await new AgyAccountCache(this.root).clear();
@@ -2808,6 +2833,8 @@ export class AgyRuntimeManager {
     }
     this.lastCredentialAccount = active.email;
     this.lastTokenHash = active.fingerprint;
+    this.lastCredentialFingerprint = active.fingerprint;
+    this.effectiveFingerprint = active.fingerprint;
     this._signedIn = active.status !== "signedOut";
     this._quotaError = active.error;
     const slotModels = this.accountStore.readSlotModels(active.id);
@@ -3121,6 +3148,274 @@ export class AgyRuntimeManager {
     };
   }
 
+  private runSerializedFailover<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.failoverQueue;
+    let release!: () => void;
+    this.failoverQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return prev.then(fn).finally(() => release());
+  }
+
+  private scheduleBackgroundQuotaRefresh(accountId: string): void {
+    const controller = new AbortController();
+    this.backgroundQuotaControllers.add(controller);
+    void this.refreshAccountQuota(accountId, controller.signal)
+      .catch(() => {})
+      .finally(() => {
+        this.backgroundQuotaControllers.delete(controller);
+      });
+  }
+
+  /**
+   * Pre-turn check: if automatic balancing is active (non-`manual`) and the
+   * currently active account is already known to be limited, disabled, or
+   * signed out for `model`, proactively switches to the next healthy account
+   * before sending the turn.
+   */
+  ensureTurnAccount(opts: {
+    sessionId?: string;
+    model?: string | null;
+  } = {}): Promise<AgyAccountFailoverResult> {
+    return this.runSerializedFailover(async () => {
+      if (this.isApiKeyMode) {
+        return {
+          switched: false,
+          fromAccountId: null,
+          fromAccount: this.signedInAccount,
+          toAccountId: null,
+          toAccount: this.signedInAccount,
+          toFingerprint: this.effectiveFingerprint,
+          reason: "api_key_mode",
+        };
+      }
+      await this.ensureAccountsMigrated();
+      const active = this.accountStore.activeAccount();
+      if (this.accountStore.balanceStrategy === "manual") {
+        return {
+          switched: false,
+          fromAccountId: active?.id ?? null,
+          fromAccount: active?.email ?? this.signedInAccount,
+          toAccountId: active?.id ?? null,
+          toAccount: active?.email ?? this.signedInAccount,
+          toFingerprint: active?.fingerprint ?? this.effectiveFingerprint,
+          reason: "manual",
+        };
+      }
+      if (this.accountStore.accounts.length < 2) {
+        return {
+          switched: false,
+          fromAccountId: active?.id ?? null,
+          fromAccount: active?.email ?? this.signedInAccount,
+          toAccountId: active?.id ?? null,
+          toAccount: active?.email ?? this.signedInAccount,
+          toFingerprint: active?.fingerprint ?? this.effectiveFingerprint,
+          reason: "already_healthy",
+        };
+      }
+      if (
+        active &&
+        this.accountStore.isAccountModelAvailable(active.id, opts.model)
+      ) {
+        return {
+          switched: false,
+          fromAccountId: active.id,
+          fromAccount: active.email,
+          toAccountId: active.id,
+          toAccount: active.email,
+          toFingerprint: active.fingerprint ?? this.effectiveFingerprint,
+          reason: "already_healthy",
+        };
+      }
+
+      const exclude = active ? [active.id] : [];
+      const picked = this.accountStore.selectAccount({
+        sessionId: opts.sessionId,
+        model: opts.model ?? undefined,
+        exclude,
+      });
+      if (!picked.accountId || picked.accountId === active?.id) {
+        return {
+          switched: false,
+          fromAccountId: active?.id ?? null,
+          fromAccount: active?.email ?? this.signedInAccount,
+          toAccountId: null,
+          toAccount: null,
+          toFingerprint: null,
+          reason: "no_available_account",
+          nextRecoveryMs: this.accountStore.nextRecoveryForModel(opts.model),
+        };
+      }
+
+      const fromAccount = active?.email ?? this.signedInAccount;
+      await this.activateAccount(picked.accountId);
+      const next = this.accountStore.activeAccount();
+      return {
+        switched: true,
+        fromAccountId: active?.id ?? null,
+        fromAccount,
+        toAccountId: next?.id ?? picked.accountId,
+        toAccount: next?.email ?? this.signedInAccount,
+        toFingerprint: next?.fingerprint ?? this.effectiveFingerprint,
+      };
+    });
+  }
+
+  /**
+   * Handles a runtime quota/rate-limit or auth failure on the active account:
+   * marks the failing slot limited/signedOut, triggers a background quota
+   * refresh for accurate reset timing, and (unless strategy is `manual`)
+   * selects and activates the next available Google account so the turn can
+   * retry seamlessly without interrupting the conversation.
+   */
+  failoverAccount(opts: {
+    sessionId?: string;
+    model?: string | null;
+    reason: AgyFailoverErrorKind;
+    error: string;
+    resetUntilMs?: number;
+    failedFingerprint?: string | null;
+    exclude?: ReadonlyArray<string>;
+    refreshExhausted?: boolean;
+  }): Promise<AgyAccountFailoverResult> {
+    return this.runSerializedFailover(async () => {
+      if (this.isApiKeyMode) {
+        return {
+          switched: false,
+          fromAccountId: null,
+          fromAccount: this.signedInAccount,
+          toAccountId: null,
+          toAccount: this.signedInAccount,
+          toFingerprint: this.effectiveFingerprint,
+          reason: "api_key_mode",
+        };
+      }
+      await this.ensureAccountsMigrated();
+
+      const active = this.accountStore.activeAccount();
+      const failedSlot =
+        (opts.failedFingerprint
+          ? this.accountStore.accounts.find(
+              (a) => a.fingerprint === opts.failedFingerprint,
+            )
+          : undefined) ?? active;
+
+      if (failedSlot) {
+        if (opts.reason === "quota") {
+          const untilMs =
+            opts.resetUntilMs ??
+            this.now().getTime() + DEFAULT_QUOTA_COOLDOWN_MS;
+          this.accountStore.markModelLimited(
+            failedSlot.id,
+            opts.model,
+            untilMs,
+          );
+          this.emitAccounts();
+          this.emitStatus();
+          this.scheduleBackgroundQuotaRefresh(failedSlot.id);
+        } else {
+          this.accountStore.markSlotError(failedSlot.id, opts.error, {
+            signedOut: true,
+          });
+          this.emitAccounts();
+          this.emitStatus();
+        }
+      }
+
+      if (this.accountStore.balanceStrategy === "manual") {
+        return {
+          switched: false,
+          fromAccountId: failedSlot?.id ?? null,
+          fromAccount: failedSlot?.email ?? this.signedInAccount,
+          toAccountId: null,
+          toAccount: null,
+          toFingerprint: null,
+          reason: "manual",
+          nextRecoveryMs: this.accountStore.nextRecoveryForModel(opts.model),
+        };
+      }
+
+      const excluded = new Set(opts.exclude ?? []);
+      if (failedSlot) excluded.add(failedSlot.id);
+
+      // If another concurrent session already failed over to a different
+      // healthy account while we were queued, adopt it directly without
+      // thrashing `this.home` again.
+      if (
+        active &&
+        failedSlot &&
+        active.id !== failedSlot.id &&
+        !excluded.has(active.id) &&
+        this.accountStore.isAccountModelAvailable(active.id, opts.model)
+      ) {
+        return {
+          switched: true,
+          fromAccountId: failedSlot.id,
+          fromAccount: failedSlot.email,
+          toAccountId: active.id,
+          toAccount: active.email,
+          toFingerprint: active.fingerprint ?? this.effectiveFingerprint,
+        };
+      }
+
+      let picked = this.accountStore.selectAccount({
+        sessionId: opts.sessionId,
+        model: opts.model ?? undefined,
+        exclude: [...excluded],
+      });
+
+      // All remaining enabled accounts look limited in local cache: refresh
+      // those candidate slots once in case a quota window has already reset.
+      if (!picked.accountId && opts.refreshExhausted !== false) {
+        const candidates = this.accountStore.accounts.filter(
+          (a) =>
+            a.enabled &&
+            a.status !== "signedOut" &&
+            !excluded.has(a.id),
+        );
+        if (candidates.length > 0) {
+          for (const candidate of candidates) {
+            try {
+              await this.refreshAccountQuota(candidate.id);
+            } catch {
+              // Best-effort refresh.
+            }
+          }
+          picked = this.accountStore.selectAccount({
+            sessionId: opts.sessionId,
+            model: opts.model ?? undefined,
+            exclude: [...excluded],
+          });
+        }
+      }
+
+      if (!picked.accountId || picked.accountId === failedSlot?.id) {
+        return {
+          switched: false,
+          fromAccountId: failedSlot?.id ?? null,
+          fromAccount: failedSlot?.email ?? this.signedInAccount,
+          toAccountId: null,
+          toAccount: null,
+          toFingerprint: null,
+          reason: "no_available_account",
+          nextRecoveryMs: this.accountStore.nextRecoveryForModel(opts.model),
+        };
+      }
+
+      const fromAccount = failedSlot?.email ?? this.signedInAccount;
+      await this.activateAccount(picked.accountId);
+      const next = this.accountStore.activeAccount();
+      return {
+        switched: true,
+        fromAccountId: failedSlot?.id ?? null,
+        fromAccount,
+        toAccountId: next?.id ?? picked.accountId,
+        toAccount: next?.email ?? this.signedInAccount,
+        toFingerprint: next?.fingerprint ?? this.effectiveFingerprint,
+      };
+    });
+  }
+
   private async refreshModelsAfterSignIn(signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) return;
     try {
@@ -3284,6 +3579,10 @@ export class AgyRuntimeManager {
       this.spareTimer = null;
     }
     this.spare = null;
+    for (const controller of this.backgroundQuotaControllers) {
+      controller.abort();
+    }
+    this.backgroundQuotaControllers.clear();
     if (this.activeRemoteSignInProc) {
       killProcessBestEffort(this.activeRemoteSignInProc);
       this.activeRemoteSignInProc = null;

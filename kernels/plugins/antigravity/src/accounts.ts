@@ -31,6 +31,7 @@ import {
   type AgyQuota,
   groupsForModel,
   isAgyQuotaEmpty,
+  splitAntigravityId,
 } from "./cli.ts";
 import {
   COMPANION_TOKEN_RELATIVE,
@@ -41,6 +42,7 @@ import {
   parseAgyCredentialJson,
   writePrivateFile,
 } from "./credentials.ts";
+import { isAgySignInRequired } from "./release.ts";
 import { buildAgyQuotaSnapshot } from "./status.ts";
 
 /** Built-in declarative balance strategies supported by Antigravity. */
@@ -51,7 +53,7 @@ export const AGY_ACCOUNTS_MANIFEST: PluginAccountsManifest = Object.freeze({
     "round-robin",
     "most-remaining",
   ] satisfies BuiltinAccountBalanceStrategy[],
-  defaultStrategy: "manual",
+  defaultStrategy: "fill-first",
   canToggle: true,
   canActivate: true,
   canRename: true,
@@ -69,6 +71,223 @@ export const ACCOUNT_TOKEN_RELATIVES = [
 
 const SAFE_ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
+/** Default cooldown applied when a quota error gives no explicit reset delay. */
+export const DEFAULT_QUOTA_COOLDOWN_MS = 5 * 60_000;
+/** Minimum cooldown applied so failover does not immediately bounce back. */
+export const MIN_QUOTA_COOLDOWN_MS = 30_000;
+
+export type AgyFailoverErrorKind = "quota" | "auth";
+
+export interface AgyFailoverClassification {
+  readonly kind: AgyFailoverErrorKind;
+  readonly resetUntilMs?: number;
+}
+
+const GO_DURATION_PART = /([0-9]+(?:\.[0-9]+)?)(ms|h|m|s)/gi;
+const RESET_AFTER_PATTERN =
+  /(?:reset(?:s)?\s+(?:after|in)|try\s+again\s+in|retry\s+(?:after|in))\s+([0-9hms.\s]+?)(?=[.,;)\]\n]|$)/i;
+const ISO_RESET_TIME_PATTERN =
+  /(?:reset(?:s|\s+time)?(?:\s+at)?|until)\s*[:=]?\s*"?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))"?/i;
+
+/** Parses Go/protobuf duration strings such as `1h43m56s`, `3600s`, `479.4ms`. */
+export function parseGoDurationMs(raw: unknown): number | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.trim().replace(/\.$/, "").replace(/\s+/g, "");
+  if (!cleaned) return null;
+  GO_DURATION_PART.lastIndex = 0;
+  let matchedLen = 0;
+  let totalMs = 0;
+  let match: RegExpExecArray | null;
+  while ((match = GO_DURATION_PART.exec(cleaned)) !== null) {
+    if (match.index !== matchedLen) return null;
+    matchedLen += match[0].length;
+    const value = Number.parseFloat(match[1]!);
+    if (!Number.isFinite(value) || value < 0) return null;
+    const unit = match[2]!.toLowerCase();
+    totalMs +=
+      unit === "h"
+        ? value * 3_600_000
+        : unit === "m"
+          ? value * 60_000
+          : unit === "s"
+            ? value * 1_000
+            : value;
+  }
+  if (matchedLen !== cleaned.length || matchedLen === 0) return null;
+  return Math.round(totalMs);
+}
+
+function extractDelayFromObject(value: unknown, depth = 0): number | null {
+  if (depth > 6 || !value || typeof value !== "object") return null;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const hit = extractDelayFromObject(item, depth + 1);
+      if (hit !== null) return hit;
+    }
+    return null;
+  }
+  const obj = value as Record<string, unknown>;
+  for (const key of ["quotaResetDelay", "retryDelay", "retryAfter"]) {
+    const raw = obj[key];
+    if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+      return Math.round(raw * 1_000);
+    }
+    const parsed = parseGoDurationMs(raw);
+    if (parsed !== null) return parsed;
+  }
+  for (const key of ["quotaResetTimeStamp", "resetTime", "reset_time"]) {
+    const raw = obj[key];
+    if (typeof raw === "string") {
+      const ts = Date.parse(raw);
+      if (Number.isFinite(ts)) {
+        const delta = ts - Date.now();
+        if (delta > 0) return delta;
+      }
+    }
+  }
+  for (const child of Object.values(obj)) {
+    if (child && typeof child === "object") {
+      const hit = extractDelayFromObject(child, depth + 1);
+      if (hit !== null) return hit;
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts a future quota reset timestamp (epoch ms) from an Antigravity error
+ * message or structured RPC error payload, or `null` when none is reported.
+ */
+export function parseQuotaResetUntilMs(
+  text: string,
+  opts?: { data?: unknown; nowMs?: number },
+): number | null {
+  const nowMs = opts?.nowMs ?? Date.now();
+
+  if (opts?.data !== undefined) {
+    const fromData = extractDelayFromObject(opts.data);
+    if (fromData !== null && fromData > 0) {
+      return nowMs + Math.max(MIN_QUOTA_COOLDOWN_MS, fromData);
+    }
+  }
+
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const decoded = JSON.parse(trimmed) as unknown;
+      const fromJson = extractDelayFromObject(decoded);
+      if (fromJson !== null && fromJson > 0) {
+        return nowMs + Math.max(MIN_QUOTA_COOLDOWN_MS, fromJson);
+      }
+    } catch {
+      // Not pure JSON; fall through to regex extraction.
+    }
+  }
+
+  // Embedded JSON fields such as `"quotaResetDelay": "1h43m56s"`.
+  const jsonField = /"(?:quotaResetDelay|retryDelay)"\s*:\s*"([^"]+)"/i.exec(text);
+  if (jsonField?.[1]) {
+    const ms = parseGoDurationMs(jsonField[1]);
+    if (ms !== null && ms > 0) {
+      return nowMs + Math.max(MIN_QUOTA_COOLDOWN_MS, ms);
+    }
+  }
+
+  const words = RESET_AFTER_PATTERN.exec(text);
+  if (words?.[1]) {
+    const ms = parseGoDurationMs(words[1]);
+    if (ms !== null && ms > 0) {
+      return nowMs + Math.max(MIN_QUOTA_COOLDOWN_MS, ms);
+    }
+  }
+
+  const iso = ISO_RESET_TIME_PATTERN.exec(text);
+  if (iso?.[1]) {
+    const ts = Date.parse(iso[1]);
+    if (Number.isFinite(ts) && ts > nowMs) {
+      return Math.max(nowMs + MIN_QUOTA_COOLDOWN_MS, ts);
+    }
+  }
+
+  return null;
+}
+
+function serializeErrorData(data: unknown): string {
+  if (data === undefined || data === null) return "";
+  if (typeof data === "string") return data;
+  try {
+    return JSON.stringify(data);
+  } catch {
+    return String(data);
+  }
+}
+
+/**
+ * Classifies an Antigravity turn/RPC error to decide whether the runtime
+ * should fail over to another enabled Google account.
+ */
+export function classifyAgyFailoverError(
+  errorText: string,
+  opts?: {
+    data?: unknown;
+    code?: number;
+    signInRequired?: boolean;
+    nowMs?: number;
+  },
+): AgyFailoverClassification | null {
+  const nowMs = opts?.nowMs ?? Date.now();
+  const dataText = serializeErrorData(opts?.data);
+  const combined = dataText ? `${errorText}\n${dataText}` : errorText;
+  const lower = combined.toLowerCase();
+
+  if (opts?.signInRequired || isAgySignInRequired(combined)) {
+    return { kind: "auth" };
+  }
+
+  const hasExplicitQuotaHint =
+    lower.includes("quota_exhausted") ||
+    lower.includes("exhausted your capacity") ||
+    lower.includes("quota will reset") ||
+    lower.includes("insufficient_g1_credits_balance") ||
+    lower.includes("out of quota") ||
+    lower.includes("quota exceeded") ||
+    lower.includes("quota limit") ||
+    lower.includes("usage limit") ||
+    lower.includes("model quota") ||
+    lower.includes("rate_limit_exceeded") ||
+    lower.includes("rate limit") ||
+    lower.includes("too many requests") ||
+    /\b429\b/.test(combined) ||
+    opts?.code === 429;
+
+  // Match `antigravityRefuses` in Dart: plain "resource has been exhausted"
+  // without quota/capacity/429 markers can indicate prompt refusal rather than
+  // an exhausted account quota.
+  const isBareRefusal =
+    lower.includes("resource has been exhausted") && !hasExplicitQuotaHint;
+  const hasResourceExhausted =
+    !isBareRefusal &&
+    (combined.includes("RESOURCE_EXHAUSTED") ||
+      lower.includes("resource_exhausted"));
+
+  if (!hasExplicitQuotaHint && !hasResourceExhausted) {
+    return null;
+  }
+
+  const resetUntilMs =
+    parseQuotaResetUntilMs(combined, { data: opts?.data, nowMs }) ??
+    nowMs + DEFAULT_QUOTA_COOLDOWN_MS;
+  return { kind: "quota", resetUntilMs };
+}
+
+export function normalizeModelLimitKey(
+  model: string | null | undefined,
+): string {
+  const trimmed = model?.trim();
+  if (!trimmed || trimmed === "default") return "*";
+  return splitAntigravityId(trimmed)[0].toLowerCase();
+}
+
 export interface StoredAgyAccount {
   id: string;
   label: string;
@@ -78,6 +297,7 @@ export interface StoredAgyAccount {
   enabled: boolean;
   error: string | null;
   limitedUntil: number | null;
+  modelLimitedUntil?: Record<string, number>;
   status: PluginAccountStatus;
   createdAt: number;
   updatedAt: number;
@@ -87,6 +307,7 @@ export interface StoredAgyAccountsState {
   version: 1;
   activeAccountId: string | null;
   balanceStrategy: string;
+  balanceStrategyExplicit?: boolean;
   accounts: StoredAgyAccount[];
 }
 
@@ -285,6 +506,129 @@ function modelLimitedUntil(
   return latest;
 }
 
+function slotRuntimeModelLimitedUntil(
+  slot: StoredAgyAccount,
+  quota: AgyQuota | null,
+  models: readonly AgyModel[],
+  model: string | undefined,
+  nowMs: number,
+): number | null {
+  let latest = modelLimitedUntil(quota, models, model, nowMs);
+  const bump = (ts: number | null | undefined) => {
+    if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= nowMs) return;
+    if (latest === null || ts > latest) latest = ts;
+  };
+
+  const map = slot.modelLimitedUntil;
+  if (map) {
+    bump(map["*"]);
+    if (model) {
+      const exactKey = model.trim().toLowerCase();
+      const baseKey = normalizeModelLimitKey(model);
+      bump(map[exactKey]);
+      bump(map[baseKey]);
+
+      // Propagate runtime limit across models sharing the same Antigravity quota pool.
+      if (quota && !isAgyQuotaEmpty(quota)) {
+        const targetGroups = groupsForModel(quota.groups, model, models);
+        if (targetGroups.length > 0) {
+          const targetNames = new Set(targetGroups.map((g) => g.name));
+          for (const [limitedKey, ts] of Object.entries(map)) {
+            if (limitedKey === "*" || !Number.isFinite(ts) || ts <= nowMs) continue;
+            const limitedGroups = groupsForModel(quota.groups, limitedKey, models);
+            if (limitedGroups.some((g) => targetNames.has(g.name))) {
+              bump(ts);
+            }
+          }
+        }
+      }
+    }
+  }
+  return latest;
+}
+
+function computeEffectiveSlotLimitedUntil(
+  slot: StoredAgyAccount,
+  quota: AgyQuota | null,
+  models: readonly AgyModel[],
+  nowMs: number,
+): number | null {
+  let computed = computeQuotaLimitedUntil(quota, nowMs);
+  const map = slot.modelLimitedUntil;
+  if (map) {
+    const wildcard = map["*"];
+    if (typeof wildcard === "number" && Number.isFinite(wildcard) && wildcard > nowMs) {
+      if (computed === null || wildcard > computed) computed = wildcard;
+    }
+    if (quota && !isAgyQuotaEmpty(quota)) {
+      const nonEmptyGroups = quota.groups.filter((g) => g.buckets.length > 0);
+      if (nonEmptyGroups.length > 0) {
+        let allGroupsCovered = true;
+        let earliestRecovery: number | null = null;
+        for (const group of nonEmptyGroups) {
+          let groupUntil: number | null = null;
+          for (const bucket of group.buckets) {
+            if (bucket.remainingFraction > 0) continue;
+            const resetMs = bucket.resetTime?.getTime() ?? null;
+            if (resetMs !== null && resetMs > nowMs) {
+              if (groupUntil === null || resetMs > groupUntil) {
+                groupUntil = resetMs;
+              }
+            }
+          }
+          for (const [limitedKey, ts] of Object.entries(map)) {
+            if (!Number.isFinite(ts) || ts <= nowMs) continue;
+            if (
+              limitedKey === "*" ||
+              groupsForModel(quota.groups, limitedKey, models).some(
+                (g) => g.name === group.name,
+              )
+            ) {
+              if (groupUntil === null || ts > groupUntil) groupUntil = ts;
+            }
+          }
+          if (groupUntil === null) {
+            allGroupsCovered = false;
+            break;
+          }
+          if (earliestRecovery === null || groupUntil < earliestRecovery) {
+            earliestRecovery = groupUntil;
+          }
+        }
+        if (
+          allGroupsCovered &&
+          earliestRecovery !== null &&
+          (computed === null || earliestRecovery > computed)
+        ) {
+          computed = earliestRecovery;
+        }
+      }
+    }
+  }
+  if (slot.limitedUntil !== null && slot.limitedUntil > nowMs) {
+    return computed !== null && computed > slot.limitedUntil
+      ? computed
+      : slot.limitedUntil;
+  }
+  return computed;
+}
+
+function pruneExpiredModelLimits(
+  map: Record<string, number> | undefined,
+  nowMs: number,
+): Record<string, number> | undefined {
+  if (!map) return undefined;
+  const next: Record<string, number> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(map)) {
+    if (typeof v === "number" && Number.isFinite(v) && v > nowMs) {
+      next[k] = v;
+      count++;
+    }
+  }
+  return count > 0 ? next : undefined;
+}
+
 function modelUsedFraction(
   quota: AgyQuota | null,
   models: readonly AgyModel[],
@@ -341,7 +685,7 @@ export class AgyAccountStore {
   private state: StoredAgyAccountsState = {
     version: 1,
     activeAccountId: null,
-    balanceStrategy: "manual",
+    balanceStrategy: "fill-first",
     accounts: [],
   };
 
@@ -351,7 +695,7 @@ export class AgyAccountStore {
     this.manifest = opts.manifest ?? AGY_ACCOUNTS_MANIFEST;
     this.nowFn = opts.now ?? (() => new Date());
     this.balancer = new AccountBalancer(opts.customBalanceResolvers);
-    this.state.balanceStrategy = this.manifest.defaultStrategy ?? "manual";
+    this.state.balanceStrategy = this.manifest.defaultStrategy ?? "fill-first";
   }
 
   get indexFile(): string {
@@ -405,6 +749,26 @@ export class AgyAccountStore {
             rec.status === "error"
               ? rec.status
               : "ready";
+          const rawModelLimits = rec.modelLimitedUntil;
+          let modelLimitedUntilMap: Record<string, number> | undefined;
+          if (
+            rawModelLimits &&
+            typeof rawModelLimits === "object" &&
+            !Array.isArray(rawModelLimits)
+          ) {
+            const parsed: Record<string, number> = {};
+            let count = 0;
+            for (const [k, v] of Object.entries(
+              rawModelLimits as Record<string, unknown>,
+            )) {
+              const key = k.trim().toLowerCase();
+              if (key && typeof v === "number" && Number.isFinite(v)) {
+                parsed[key] = v;
+                count++;
+              }
+            }
+            if (count > 0) modelLimitedUntilMap = parsed;
+          }
           accounts.push({
             id,
             label,
@@ -428,6 +792,9 @@ export class AgyAccountStore {
               Number.isFinite(rec.limitedUntil)
                 ? rec.limitedUntil
                 : null,
+            ...(modelLimitedUntilMap
+              ? { modelLimitedUntil: modelLimitedUntilMap }
+              : {}),
             status,
             createdAt:
               typeof rec.createdAt === "number" && Number.isFinite(rec.createdAt)
@@ -449,15 +816,28 @@ export class AgyAccountStore {
         rawActive && accounts.some((a) => a.id === rawActive)
           ? rawActive
           : (accounts[0]?.id ?? null);
-      const rawStrategy =
+      const defaultStrategy = this.manifest.defaultStrategy ?? "fill-first";
+      const balanceStrategyExplicit = obj.balanceStrategyExplicit === true;
+      let rawStrategy =
         typeof obj.balanceStrategy === "string" &&
         obj.balanceStrategy.trim().length > 0
           ? obj.balanceStrategy.trim()
-          : (this.manifest.defaultStrategy ?? "manual");
+          : defaultStrategy;
+      // Migrate pre-0.1.3 default `"manual"` files (where the user never
+      // explicitly picked manual mode) to the current default (`fill-first`)
+      // so quota failover works out of the box after upgrading.
+      if (
+        rawStrategy === "manual" &&
+        !balanceStrategyExplicit &&
+        defaultStrategy !== "manual"
+      ) {
+        rawStrategy = defaultStrategy;
+      }
       this.state = {
         version: 1,
         activeAccountId,
         balanceStrategy: rawStrategy,
+        ...(balanceStrategyExplicit ? { balanceStrategyExplicit: true } : {}),
         accounts,
       };
     } catch {
@@ -881,6 +1261,7 @@ export class AgyAccountStore {
       throw new Error(`Unsupported balance strategy: "${strategy}"`);
     }
     this.state.balanceStrategy = trimmed;
+    this.state.balanceStrategyExplicit = true;
     this.persist();
     return trimmed;
   }
@@ -917,12 +1298,151 @@ export class AgyAccountStore {
     if (!slot) return;
     await new AgyQuotaCache(this.slotDir(accountId)).write(quota);
     const nowMs = this.nowFn().getTime();
-    const limitedUntil = computeQuotaLimitedUntil(quota, nowMs);
+    const models = this.readSlotModels(slot.id)?.models ?? constEmptyModels;
+
+    // Reconcile runtime model-level limits with authoritative quota response:
+    // drop limits whose pool now reports remaining capacity, and tighten
+    // estimated cooldowns to the real reset time when the pool is exhausted.
+    const pruned = pruneExpiredModelLimits(slot.modelLimitedUntil, nowMs);
+    if (pruned && !isAgyQuotaEmpty(quota)) {
+      const reconciled: Record<string, number> = {};
+      for (const [key, ts] of Object.entries(pruned)) {
+        if (key === "*") {
+          const allUntil = computeQuotaLimitedUntil(quota, nowMs);
+          if (allUntil !== null) {
+            reconciled[key] = allUntil;
+          }
+          continue;
+        }
+        const matchedGroups = groupsForModel(quota.groups, key, models);
+        if (matchedGroups.length === 0) {
+          reconciled[key] = ts;
+          continue;
+        }
+        const realLimit = modelLimitedUntil(quota, models, key, nowMs);
+        if (realLimit !== null) {
+          reconciled[key] = realLimit;
+        }
+        // When matchedGroups all have remainingFraction > 0, the pool has reset;
+        // drop the stale runtime limit.
+      }
+      slot.modelLimitedUntil =
+        Object.keys(reconciled).length > 0 ? reconciled : undefined;
+    } else {
+      slot.modelLimitedUntil = pruned;
+    }
+
+    const limitedUntil = computeEffectiveSlotLimitedUntil(
+      { ...slot, limitedUntil: null },
+      quota,
+      models,
+      nowMs,
+    );
     slot.limitedUntil = limitedUntil;
     slot.error = null;
     slot.status = limitedUntil !== null ? "limited" : "ready";
     slot.updatedAt = nowMs;
     this.persist();
+  }
+
+  /**
+   * Records a runtime quota/rate-limit cooldown for `accountId` on `model`
+   * (or across all models when `model` is omitted), drops sticky bindings for
+   * that account, and updates `limitedUntil` when all known pools are covered.
+   */
+  markModelLimited(
+    accountId: string,
+    model: string | null | undefined,
+    untilMs: number,
+  ): void {
+    const slot = this.find(accountId);
+    if (!slot || !Number.isFinite(untilMs)) return;
+    const nowMs = this.nowFn().getTime();
+    if (untilMs <= nowMs) return;
+
+    const key = normalizeModelLimitKey(model);
+    const nextMap = pruneExpiredModelLimits(slot.modelLimitedUntil, nowMs) ?? {};
+    const prev = nextMap[key];
+    nextMap[key] = prev !== undefined && prev > untilMs ? prev : untilMs;
+    slot.modelLimitedUntil = nextMap;
+
+    const quota = this.readSlotQuota(slot.id);
+    const models = this.readSlotModels(slot.id)?.models ?? constEmptyModels;
+    const effectiveLimited = computeEffectiveSlotLimitedUntil(
+      slot,
+      quota,
+      models,
+      nowMs,
+    );
+    if (key === "*") {
+      slot.limitedUntil =
+        effectiveLimited !== null && effectiveLimited > untilMs
+          ? effectiveLimited
+          : untilMs;
+      slot.status = "limited";
+    } else if (effectiveLimited !== null) {
+      slot.limitedUntil = effectiveLimited;
+      slot.status = "limited";
+    }
+
+    slot.updatedAt = nowMs;
+    this.balancer.forgetAccount(accountId);
+    this.persist();
+  }
+
+  /** Whether `accountId` is currently eligible to serve requests for `model`. */
+  isAccountModelAvailable(
+    accountId: string,
+    model: string | null | undefined,
+    nowMs: number = this.nowFn().getTime(),
+  ): boolean {
+    const slot = this.find(accountId);
+    if (!slot || !slot.enabled || slot.status === "signedOut") return false;
+    const quota = this.readSlotQuota(slot.id);
+    const models = this.readSlotModels(slot.id)?.models ?? constEmptyModels;
+    const globalLimit = computeEffectiveSlotLimitedUntil(slot, quota, models, nowMs);
+    if (globalLimit !== null && globalLimit > nowMs) return false;
+    const mLimit = slotRuntimeModelLimitedUntil(
+      slot,
+      quota,
+      models,
+      model ?? undefined,
+      nowMs,
+    );
+    return mLimit === null || mLimit <= nowMs;
+  }
+
+  /**
+   * Returns the earliest recovery timestamp (epoch ms) when every enabled
+   * signed-in account is currently limited for `model`, or `null` when at
+   * least one account is available or no recovery time is known.
+   */
+  nextRecoveryForModel(
+    model: string | null | undefined,
+    nowMs: number = this.nowFn().getTime(),
+  ): number | null {
+    this.ensureLoaded();
+    let earliest: number | null = null;
+    for (const slot of this.state.accounts) {
+      if (!slot.enabled || slot.status === "signedOut") continue;
+      const quota = this.readSlotQuota(slot.id);
+      const models = this.readSlotModels(slot.id)?.models ?? constEmptyModels;
+      const globalLimit = computeEffectiveSlotLimitedUntil(slot, quota, models, nowMs);
+      const mLimit = slotRuntimeModelLimitedUntil(
+        slot,
+        quota,
+        models,
+        model ?? undefined,
+        nowMs,
+      );
+      const until =
+        globalLimit !== null && mLimit !== null
+          ? Math.max(globalLimit, mLimit)
+          : (globalLimit ?? mLimit);
+      if (until === null || until <= nowMs) return null;
+      if (earliest === null || until < earliest) earliest = until;
+    }
+    return earliest;
   }
 
   markSlotError(
@@ -935,6 +1455,7 @@ export class AgyAccountStore {
     slot.error = error;
     if (opts?.signedOut) {
       slot.status = "signedOut";
+      this.balancer.forgetAccount(accountId);
     } else if (error) {
       slot.status = "error";
     } else if (slot.status === "error" || slot.status === "signedOut") {
@@ -951,17 +1472,17 @@ export class AgyAccountStore {
     const activeId = this.state.activeAccountId;
     const infos: PluginAccountInfo[] = this.state.accounts.map((slot) => {
       const quota = this.readSlotQuota(slot.id);
+      const models = this.readSlotModels(slot.id)?.models ?? constEmptyModels;
       const quotaSnapshot =
         quota && !isAgyQuotaEmpty(quota)
           ? buildAgyQuotaSnapshot(quota, slot.email)
           : null;
-      const computedLimited = computeQuotaLimitedUntil(quota, nowMs);
-      const limitedUntil =
-        slot.limitedUntil !== null && slot.limitedUntil > nowMs
-          ? computedLimited !== null && computedLimited > slot.limitedUntil
-            ? computedLimited
-            : slot.limitedUntil
-          : computedLimited;
+      const limitedUntil = computeEffectiveSlotLimitedUntil(
+        slot,
+        quota,
+        models,
+        nowMs,
+      );
       const status: PluginAccountStatus =
         slot.status === "signedOut"
           ? "signedOut"
@@ -1011,11 +1532,18 @@ export class AgyAccountStore {
   ): PluginAccountSelectResult {
     const snapshot = this.toSnapshot();
     const nowMs = this.nowFn().getTime();
-    const strategy = (params.strategy || snapshot.balanceStrategy || "manual").trim();
+    const strategy = (
+      params.strategy ||
+      snapshot.balanceStrategy ||
+      this.manifest.defaultStrategy ||
+      "fill-first"
+    ).trim();
 
+    const slotById = new Map<string, StoredAgyAccount>();
     const slotQuotaById = new Map<string, AgyQuota | null>();
     const slotModelsById = new Map<string, readonly AgyModel[]>();
     for (const slot of this.state.accounts) {
+      slotById.set(slot.id, slot);
       slotQuotaById.set(slot.id, this.readSlotQuota(slot.id));
       slotModelsById.set(
         slot.id,
@@ -1037,9 +1565,12 @@ export class AgyAccountStore {
         now: number,
       ) => {
         if (!isAccountAvailable(account, now)) return false;
+        const slot = slotById.get(account.id);
         const quota = slotQuotaById.get(account.id) ?? null;
         const models = slotModelsById.get(account.id) ?? constEmptyModels;
-        const modelLimit = modelLimitedUntil(quota, models, model, now);
+        const modelLimit = slot
+          ? slotRuntimeModelLimitedUntil(slot, quota, models, model, now)
+          : modelLimitedUntil(quota, models, model, now);
         return modelLimit === null || modelLimit <= now;
       },
       usedFraction: (

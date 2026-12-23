@@ -41,11 +41,16 @@ import type {
   McpHttpServerConfig,
   SessionEmitter,
 } from "@baocode/kernel-sdk";
+import {
+  classifyAgyFailoverError,
+  type AgyFailoverErrorKind,
+} from "./accounts.ts";
 import { agyContextUsage, agyTokens } from "./context.ts";
 import { maskEmail } from "./credentials.ts";
 import {
   AgyUnavailable,
   isAgySignInRequired,
+  type AgyAccountFailoverResult,
   type AgyRuntimeManager,
 } from "./runtime.ts";
 import {
@@ -1158,6 +1163,21 @@ export interface AgyTransportRuntime {
   warm(): void | Promise<void>;
   deleteSession(sessionId: string): Promise<void>;
   syncCredentials?(): Promise<CredentialSyncResult>;
+  ensureTurnAccount?(opts?: {
+    sessionId?: string;
+    model?: string | null;
+  }): Promise<AgyAccountFailoverResult>;
+  failoverAccount?(opts: {
+    sessionId?: string;
+    model?: string | null;
+    reason: AgyFailoverErrorKind;
+    error: string;
+    resetUntilMs?: number;
+    failedFingerprint?: string | null;
+    exclude?: ReadonlyArray<string>;
+    refreshExhausted?: boolean;
+  }): Promise<AgyAccountFailoverResult>;
+  readonly isApiKeyMode?: boolean;
   readonly brainDir?: string | null;
 }
 
@@ -2456,6 +2476,7 @@ export class AgyTransport implements KernelSession {
     const syncedBeforeTurn = this.synced;
     if (!isBarePlan) {
       await this.syncCredentials({ hasHistory: before.length > 0 });
+      await this.ensureAvailableAccountForTurn({ hasHistory: before.length > 0 });
     }
     this.takeUp(uuid, content, { localOnly: isBarePlan });
 
@@ -2535,95 +2556,225 @@ export class AgyTransport implements KernelSession {
       this.dropConnection();
     }, this.timings.checkEveryMs);
 
+    const MAX_FAILOVER_ATTEMPTS = 16;
+    const triedAccounts = new Set<string>();
+    let refreshedExhausted = false;
+    let resumeMidTurn = false;
+
     try {
-      const session = await this.ensureSession();
-      await this.applyAcpMode();
-      preCheckpoints = (await this.readMainCheckpointsAsync()).length;
-      if (this.closed || this.connection === null) {
-        throw new AcpError(ACP_CLOSED_CODE, "Antigravity stopped");
-      }
+      for (let attempt = 0; ; attempt++) {
+        error = null;
+        stopReason = null;
+        try {
+          const session = await this.ensureSession();
+          await this.applyAcpMode();
+          preCheckpoints = (await this.readMainCheckpointsAsync()).length;
+          if (this.closed || this.connection === null) {
+            throw new AcpError(ACP_CLOSED_CODE, "Antigravity stopped");
+          }
 
-      // Compute brief-change notes if rules/skills changed on a running session.
-      let briefNotes: string | null = null;
-      if (!this.ownPrompt) {
-        const nextSig = briefSignature(this.currentBrief);
-        if (this.toldBrief !== null && this.toldBriefSig !== nextSig) {
-          briefNotes = diffForeignBriefNotes(this.toldBrief, this.currentBrief);
-          this.toldBrief = this.currentBrief ?? { files: [], skills: [] };
-          this.toldBriefSig = nextSig;
-        }
-      }
+          // Compute brief-change notes if rules/skills changed on a running session.
+          let briefNotes: string | null = null;
+          if (!this.ownPrompt) {
+            const nextSig = briefSignature(this.currentBrief);
+            if (this.toldBrief !== null && this.toldBriefSig !== nextSig) {
+              briefNotes = diffForeignBriefNotes(this.toldBrief, this.currentBrief);
+              this.toldBrief = this.currentBrief ?? { files: [], skills: [] };
+              this.toldBriefSig = nextSig;
+            }
+          }
 
-      // Use host-provided `_handoff` (object from `PluginClaudeTransport` or plain
-      // string) when sync point wasn't reset by account switch/failed resume and
-      // matches our current `synced` marker; otherwise build it locally.
-      const hostHandoffReminder = handoffObj
-        ? nonEmptyString(handoffObj.reminder)
-        : nonEmptyString(rawHandoff);
-      const hostHandoffSynced = handoffObj
-        ? (trimmedString(handoffObj.syncedUuid) ?? null)
-        : undefined;
-      const syncWasReset = this.synced === null && syncedBeforeTurn !== null;
-      const hostSyncedMatches =
-        hostHandoffSynced === undefined || hostHandoffSynced === this.synced;
-      let handoff: string | null = null;
-      if (hostHandoffReminder && !syncWasReset && hostSyncedMatches) {
-        handoff = briefNotes
-          ? `<system-reminder>\n${briefNotes}\n</system-reminder>\n${hostHandoffReminder}`
-          : hostHandoffReminder;
-      } else {
-        const transcriptFile = this.writeHandoffTranscript(session, before);
-        const sessionFile =
-          (this.storeFile && existsSync(this.storeFile) ? this.storeFile : null) ??
-          trimmedString(handoffObj?.sessionFile);
-        handoff = buildHandoffReminder(before, {
-          syncedUuid: this.synced,
-          notes: briefNotes,
-          transcriptFile,
-          sessionFile,
-        });
-      }
-      if (handoff !== null) {
-        this.handedOff += agyTokens(handoff);
-      }
+          let handoff: string | null = null;
+          let promptContent: ReadonlyArray<Record<string, unknown>> = content;
+          if (resumeMidTurn) {
+            const currentHistory = this.chain.filter(
+              (e) => e.agyLocalOnly !== true,
+            );
+            const transcriptFile = this.writeHandoffTranscript(
+              session,
+              currentHistory,
+            );
+            const sessionFile =
+              (this.storeFile && existsSync(this.storeFile)
+                ? this.storeFile
+                : null) ?? trimmedString(handoffObj?.sessionFile);
+            const resumeNote =
+              "The previous account hit its quota limit mid-turn after the progress recorded above. Continue seamlessly from where it stopped to complete the user's request without repeating already completed steps or mentioning the account switch.";
+            const combinedNotes = briefNotes
+              ? `${briefNotes}\n\n${resumeNote}`
+              : resumeNote;
+            handoff = buildHandoffReminder(currentHistory, {
+              syncedUuid: null,
+              notes: combinedNotes,
+              transcriptFile,
+              sessionFile,
+            });
+            promptContent = [{ type: "text", text: "Continue." }];
+          } else {
+            // Use host-provided `_handoff` (object from `PluginClaudeTransport` or plain
+            // string) when sync point wasn't reset by account switch/failed resume and
+            // matches our current `synced` marker; otherwise build it locally.
+            const hostHandoffReminder = handoffObj
+              ? nonEmptyString(handoffObj.reminder)
+              : nonEmptyString(rawHandoff);
+            const hostHandoffSynced = handoffObj
+              ? (trimmedString(handoffObj.syncedUuid) ?? null)
+              : undefined;
+            const syncWasReset =
+              this.synced === null && syncedBeforeTurn !== null;
+            const hostSyncedMatches =
+              hostHandoffSynced === undefined ||
+              hostHandoffSynced === this.synced;
+            if (
+              attempt === 0 &&
+              hostHandoffReminder &&
+              !syncWasReset &&
+              hostSyncedMatches
+            ) {
+              handoff = briefNotes
+                ? `<system-reminder>\n${briefNotes}\n</system-reminder>\n${hostHandoffReminder}`
+                : hostHandoffReminder;
+            } else {
+              const transcriptFile = this.writeHandoffTranscript(
+                session,
+                before,
+              );
+              const sessionFile =
+                (this.storeFile && existsSync(this.storeFile)
+                  ? this.storeFile
+                  : null) ?? trimmedString(handoffObj?.sessionFile);
+              handoff = buildHandoffReminder(before, {
+                syncedUuid: this.synced,
+                notes: briefNotes,
+                transcriptFile,
+                sessionFile,
+              });
+            }
+          }
+          if (handoff !== null) {
+            this.handedOff += agyTokens(handoff);
+          }
 
-      turn.prompt = this.connection.request(
-        "session/prompt",
-        {
-          sessionId: session,
-          prompt: this.buildAcpPrompt(content, handoff),
-        },
-        { timeoutMs: 0 },
-      );
+          turn.prompt = this.connection.request(
+            "session/prompt",
+            {
+              sessionId: session,
+              prompt: this.buildAcpPrompt(promptContent, handoff),
+            },
+            { timeoutMs: 0 },
+          );
 
-      // Steered prompts replace `turn.prompt`; wait until the final one completes.
-      while (true) {
-        const prompt = turn.prompt!;
-        const response = await prompt;
-        this.applyUsage(response.usage);
-        if (prompt !== turn.prompt) continue;
-        stopReason =
-          typeof response.stopReason === "string" ? response.stopReason : null;
-        break;
-      }
-    } catch (caught) {
-      if (caught instanceof AgyUnavailable) {
-        error = caught.signIn
-          ? "Sign in to Antigravity in Plugins → Antigravity."
-          : caught.toString();
-      } else if (caught instanceof AcpError) {
-        error = turn.stalled
-          ? "Antigravity stopped answering, and was restarted."
-          : caught.closed && turn.cancelled
-            ? null
-            : saidError(caught.message, caught.data);
-        if (caught.closed || (error !== null && isAgySignInRequired(error))) {
-          this.dropConnection();
-        }
-      } else {
-        error = caught instanceof Error ? caught.message : String(caught);
-        if (isAgySignInRequired(error)) {
-          this.dropConnection();
+          // Steered prompts replace `turn.prompt`; wait until the final one completes.
+          while (true) {
+            const prompt = turn.prompt!;
+            const response = await prompt;
+            this.applyUsage(response.usage);
+            if (prompt !== turn.prompt) continue;
+            stopReason =
+              typeof response.stopReason === "string"
+                ? response.stopReason
+                : null;
+            break;
+          }
+          break;
+        } catch (caught) {
+          if (caught instanceof AgyUnavailable) {
+            error = caught.signIn
+              ? "Sign in to Antigravity in Plugins → Antigravity."
+              : caught.toString();
+          } else if (caught instanceof AcpError) {
+            error = turn.stalled
+              ? "Antigravity stopped answering, and was restarted."
+              : caught.closed && turn.cancelled
+                ? null
+                : saidError(caught.message, caught.data);
+            if (
+              caught.closed ||
+              (error !== null && isAgySignInRequired(error))
+            ) {
+              this.dropConnection();
+            }
+          } else {
+            error = caught instanceof Error ? caught.message : String(caught);
+            if (isAgySignInRequired(error)) {
+              this.dropConnection();
+            }
+          }
+
+          const canFailover =
+            error !== null &&
+            !turn.cancelled &&
+            !this.closed &&
+            !turn.stalled &&
+            !this.runtime.isApiKeyMode &&
+            typeof this.runtime.failoverAccount === "function" &&
+            attempt < MAX_FAILOVER_ATTEMPTS;
+          const classified = canFailover
+            ? classifyAgyFailoverError(error!, {
+                data: caught instanceof AcpError ? caught.data : undefined,
+                code: caught instanceof AcpError ? caught.code : undefined,
+                signInRequired:
+                  caught instanceof AgyUnavailable ? caught.signIn : undefined,
+              })
+            : null;
+          if (!classified) break;
+
+          await this.drainNotifications();
+          if (this.closed || turn.cancelled) break;
+          this.closeOpen();
+          const hadPartialProgress = turn.emittedText || turn.calls.size > 0;
+          if (hadPartialProgress) {
+            this.settleCalls(
+              true,
+              "Account quota limit reached; switching account to continue.",
+            );
+          }
+
+          let failover: AgyAccountFailoverResult;
+          try {
+            failover = await this.runtime.failoverAccount!({
+              sessionId: this.sessionId,
+              model: this.model,
+              reason: classified.kind,
+              error: error!,
+              resetUntilMs: classified.resetUntilMs,
+              failedFingerprint: this.credentialFingerprint,
+              exclude: [...triedAccounts],
+              refreshExhausted: !refreshedExhausted,
+            });
+            if (failover.reason === "no_available_account") {
+              refreshedExhausted = true;
+            }
+          } catch {
+            break;
+          }
+          if (failover.fromAccountId) {
+            triedAccounts.add(failover.fromAccountId);
+          }
+          if (failover.switched) {
+            if (hadPartialProgress) resumeMidTurn = true;
+            this.applyAccountSwitch({
+              toAccount: failover.toAccount,
+              fromAccount: failover.fromAccount,
+              toFingerprint: failover.toFingerprint,
+              hasHistory: true,
+            });
+            turn.heard = new Date();
+            continue;
+          }
+
+          if (
+            failover.reason === "no_available_account" &&
+            triedAccounts.size > 1 &&
+            failover.nextRecoveryMs
+          ) {
+            const resetAt = new Date(failover.nextRecoveryMs).toLocaleTimeString(
+              [],
+              { hour: "2-digit", minute: "2-digit" },
+            );
+            error = `All enabled Antigravity accounts are out of quota (next reset around ${resetAt}): ${error}`;
+          }
+          break;
         }
       }
     } finally {
@@ -3851,6 +4002,73 @@ export class AgyTransport implements KernelSession {
 
   // --- Credential sync & account switch --------------------------------------
 
+  private applyAccountSwitch(opts: {
+    toAccount: string | null;
+    fromAccount?: string | null;
+    toFingerprint?: string | null;
+    hasHistory: boolean;
+  }): void {
+    if (opts.toFingerprint) {
+      this.credentialFingerprint = opts.toFingerprint;
+    }
+    if (this.hasActiveConnection) this.dropConnection();
+    this.agySession = null;
+    this.synced = null;
+    this.handedOff = 0;
+    this.used = null;
+    if (!opts.hasHistory) return;
+    const account = trimmedString(opts.toAccount);
+    const fromAccount = trimmedString(opts.fromAccount);
+    const masked = account ? maskEmail(account) : null;
+    const maskedFrom = fromAccount ? maskEmail(fromAccount) : null;
+    const entry = this.storeAppend({
+      type: "system",
+      subtype: "account_switch",
+      kernel: KERNEL_ID_LEGACY,
+      ...(masked !== null ? { account: masked } : {}),
+      ...(maskedFrom !== null ? { from_account: maskedFrom } : {}),
+    });
+    this.emitStream({
+      type: "system",
+      subtype: "account_switch",
+      kernel: KERNEL_ID_LEGACY,
+      ...(masked !== null ? { account: masked } : {}),
+      ...(maskedFrom !== null ? { from_account: maskedFrom } : {}),
+      uuid: typeof entry.uuid === "string" ? entry.uuid : randomUUID(),
+    });
+  }
+
+  private async ensureAvailableAccountForTurn(opts: {
+    hasHistory: boolean;
+  }): Promise<void> {
+    if (
+      this.runtime.isApiKeyMode ||
+      typeof this.runtime.ensureTurnAccount !== "function"
+    ) {
+      return;
+    }
+    let result: AgyAccountFailoverResult;
+    try {
+      result = await this.runtime.ensureTurnAccount({
+        sessionId: this.sessionId,
+        model: this.model,
+      });
+    } catch {
+      return;
+    }
+    if (result.toFingerprint && !result.switched) {
+      this.credentialFingerprint ??= result.toFingerprint;
+      return;
+    }
+    if (!result.switched) return;
+    this.applyAccountSwitch({
+      toAccount: result.toAccount,
+      fromAccount: result.fromAccount,
+      toFingerprint: result.toFingerprint,
+      hasHistory: opts.hasHistory,
+    });
+  }
+
   private async syncCredentials(opts: { hasHistory: boolean }): Promise<void> {
     if (typeof this.runtime.syncCredentials !== "function") return;
     let result: CredentialSyncResult;
@@ -3871,25 +4089,14 @@ export class AgyTransport implements KernelSession {
     const changed = Boolean(result.changed) || fingerprintSwitched;
     const switched = Boolean(result.switched) || fingerprintSwitched;
     if (!changed) return;
-    if (this.hasActiveConnection) this.dropConnection();
-    if (!switched) return;
-    this.agySession = null;
-    this.synced = null;
-    if (!opts.hasHistory) return;
-    const account = trimmedString(result.account);
-    const masked = account ? maskEmail(account) : null;
-    const entry = this.storeAppend({
-      type: "system",
-      subtype: "account_switch",
-      kernel: KERNEL_ID_LEGACY,
-      ...(masked !== null ? { account: masked } : {}),
-    });
-    this.emitStream({
-      type: "system",
-      subtype: "account_switch",
-      kernel: KERNEL_ID_LEGACY,
-      ...(masked !== null ? { account: masked } : {}),
-      uuid: typeof entry.uuid === "string" ? entry.uuid : randomUUID(),
+    if (!switched) {
+      if (this.hasActiveConnection) this.dropConnection();
+      return;
+    }
+    this.applyAccountSwitch({
+      toAccount: trimmedString(result.account),
+      toFingerprint: nextFingerprint,
+      hasHistory: opts.hasHistory,
     });
   }
 
@@ -4022,6 +4229,20 @@ export class AgyTransport implements KernelSession {
       AgyTransport.acpModeFromSession(sessionInfo) ??
       this.currentAcpMode ??
       "default";
+    if (sessionInfo && this.model === null) {
+      const options = Array.isArray(sessionInfo.configOptions)
+        ? sessionInfo.configOptions
+        : [];
+      for (const raw of options) {
+        if (!isRecord(raw)) continue;
+        if ((raw.id ?? raw.configId) !== "model") continue;
+        const val = trimmedString(raw.currentValue ?? raw.value);
+        if (val && val !== "default") {
+          this.model = val;
+          break;
+        }
+      }
+    }
     this.open = true;
     this.watchSwarm();
     await this.applyOption("model", this.model);
@@ -5604,13 +5825,13 @@ export class AgyTransport implements KernelSession {
     });
   }
 
-  private settleCalls(interrupted: boolean): void {
+  private settleCalls(interrupted: boolean, interruptMessage?: string): void {
     for (const call of this.calls.values()) {
       if (!call.told || call.done) continue;
       if (!interrupted && call.acp.running) continue;
       call.done = true;
       const content = interrupted
-        ? "The user interrupted this tool call."
+        ? (interruptMessage ?? "The user interrupted this tool call.")
         : (call.acp.output ?? "(no output)");
       const status = interrupted ? "stopped" : "completed";
       if (call.bgResultSent) {
@@ -5721,229 +5942,297 @@ export async function runAgyAuxiliaryPrompt(
   runtime: Pick<
     AgyTransportRuntime | AgyRuntimeManager,
     "version" | "start" | "deleteSession"
-  >,
+  > &
+    Partial<
+      Pick<
+        AgyTransportRuntime,
+        "ensureTurnAccount" | "failoverAccount" | "isApiKeyMode"
+      >
+    >,
   params: AuxiliaryPromptParams,
   signal: AbortSignal,
   opts: RunAuxiliaryPromptOptions = {},
 ): Promise<{ text: string; usage?: Record<string, unknown> }> {
   const setupTimeoutMs = opts.setupTimeoutMs ?? 60_000;
   const timeoutMs = opts.timeoutMs ?? 180_000;
-  let cancelled = signal.aborted;
-  let connection: AgyTransportConnection | null = null;
-  let sessionId: string | null = null;
+  const maxAttempts = 8;
+  const triedAccounts = new Set<string>();
+  let refreshedExhausted = false;
 
   const cancelledError = (): Error => {
     const err = new Error("Antigravity request was cancelled.");
     err.name = "AbortError";
     return err;
   };
-
-  const onAbort = () => {
-    cancelled = true;
-    if (sessionId) {
-      connection?.notify("session/cancel", { sessionId });
-    }
-    connection?.close();
-  };
   if (signal.aborted) throw cancelledError();
-  signal.addEventListener("abort", onAbort, { once: true });
+  if ((await runtime.version()) === null) {
+    throw new Error(
+      "Antigravity is not installed. Install it in Plugins → Antigravity.",
+    );
+  }
+  if (signal.aborted) throw cancelledError();
 
-  try {
-    if ((await runtime.version()) === null) {
-      throw new Error(
-        "Antigravity is not installed. Install it in Plugins → Antigravity.",
-      );
+  if (
+    !runtime.isApiKeyMode &&
+    typeof runtime.ensureTurnAccount === "function"
+  ) {
+    try {
+      await runtime.ensureTurnAccount({ model: params.model ?? null });
+    } catch {
+      // Best-effort proactive check.
     }
-    if (cancelled) throw cancelledError();
+  }
 
-    const workDir = params.cwd ?? safeRealPath(tmpdir());
-    const transport = (await runtime.start(workDir)) as AgyAcpTransport;
-    if (cancelled) {
-      void transport.close();
-      throw cancelledError();
-    }
-
+  for (let attempt = 0; ; attempt++) {
+    let cancelled = signal.aborted;
+    let connection: AgyTransportConnection | null = null;
+    let sessionId: string | null = null;
     let reply = "";
-    let startedAt = 0;
-    let firstTextMs: number | null = null;
-    let lastTextMs: number | null = null;
-    let streamedOutputTokens: number | null = null;
 
-    connection = new AgyTransportConnection(transport, {
-      onRequest: (method, reqParams) => {
-        if (method === "elicitation/create") {
-          return { action: "decline" };
-        }
-        if (method === "session/request_permission") {
-          const options = Array.isArray(reqParams.options)
-            ? reqParams.options.filter(isRecord)
-            : [];
-          const pick = (kind: string) => {
-            const o = options.find((x) => x.kind === kind);
-            return o && typeof o.optionId === "string" ? o.optionId : null;
-          };
-          const reject = pick("reject_once") ?? pick("reject_always");
-          return reject === null
-            ? { outcome: { outcome: "cancelled" } }
-            : { outcome: { outcome: "selected", optionId: reject } };
-        }
-        throw new AcpError(ACP_METHOD_NOT_FOUND, `Method not found: ${method}`);
-      },
-      onNotification: (method, notifParams) => {
-        if (method !== "session/update") return;
-        if (!sessionId || notifParams.sessionId !== sessionId) return;
-        const update = isRecord(notifParams.update) ? notifParams.update : null;
-        if (!update) return;
-        if (update.sessionUpdate === "agent_message_chunk") {
-          const content = update.content;
-          const text =
-            isRecord(content) &&
-            content.type === "text" &&
-            typeof content.text === "string"
-              ? content.text
-              : "";
-          if (text) {
-            const elapsed = startedAt > 0 ? Date.now() - startedAt : 0;
-            if (firstTextMs === null) firstTextMs = elapsed;
-            lastTextMs = elapsed;
-            reply += text;
-          }
-        } else if (update.sessionUpdate === "usage_update") {
-          const output = toIntOrNull(update.outputTokens);
-          if (output !== null && output > 0) {
-            streamedOutputTokens = (streamedOutputTokens ?? 0) + output;
-          }
-        }
-      },
-    });
-
-    await withTimeout(
-      connection.request("initialize", AGY_HELLO),
-      setupTimeoutMs,
-      () => new Error("Antigravity took too long to answer."),
-    );
-    if (cancelled) throw cancelledError();
-
-    const newParams: Record<string, unknown> = {
-      cwd: workDir,
-      mcpServers: [],
+    const onAbort = () => {
+      cancelled = true;
+      if (sessionId) {
+        connection?.notify("session/cancel", { sessionId });
+      }
+      connection?.close();
     };
-    if (params.systemPrompt) {
-      newParams._meta = {
-        antigravity: {
-          systemPrompt: { append: params.systemPrompt },
-        },
-      };
-    }
-    const started = await withTimeout(
-      connection.request("session/new", newParams),
-      setupTimeoutMs,
-      () => new Error("Antigravity took too long to answer."),
-    );
-    const id = nonEmptyString(started.sessionId);
-    if (!id) throw new Error("Antigravity started no session.");
-    sessionId = id;
-    if (cancelled) throw cancelledError();
+    if (signal.aborted) throw cancelledError();
+    signal.addEventListener("abort", onAbort, { once: true });
 
-    if (params.model) {
+    try {
+      const workDir = params.cwd ?? safeRealPath(tmpdir());
+      const transport = (await runtime.start(workDir)) as AgyAcpTransport;
+      if (cancelled) {
+        void transport.close();
+        throw cancelledError();
+      }
+
+      let startedAt = 0;
+      let firstTextMs: number | null = null;
+      let lastTextMs: number | null = null;
+      let streamedOutputTokens: number | null = null;
+
+      connection = new AgyTransportConnection(transport, {
+        onRequest: (method, reqParams) => {
+          if (method === "elicitation/create") {
+            return { action: "decline" };
+          }
+          if (method === "session/request_permission") {
+            const options = Array.isArray(reqParams.options)
+              ? reqParams.options.filter(isRecord)
+              : [];
+            const pick = (kind: string) => {
+              const o = options.find((x) => x.kind === kind);
+              return o && typeof o.optionId === "string" ? o.optionId : null;
+            };
+            const reject = pick("reject_once") ?? pick("reject_always");
+            return reject === null
+              ? { outcome: { outcome: "cancelled" } }
+              : { outcome: { outcome: "selected", optionId: reject } };
+          }
+          throw new AcpError(
+            ACP_METHOD_NOT_FOUND,
+            `Method not found: ${method}`,
+          );
+        },
+        onNotification: (method, notifParams) => {
+          if (method !== "session/update") return;
+          if (!sessionId || notifParams.sessionId !== sessionId) return;
+          const update = isRecord(notifParams.update)
+            ? notifParams.update
+            : null;
+          if (!update) return;
+          if (update.sessionUpdate === "agent_message_chunk") {
+            const content = update.content;
+            const text =
+              isRecord(content) &&
+              content.type === "text" &&
+              typeof content.text === "string"
+                ? content.text
+                : "";
+            if (text) {
+              const elapsed = startedAt > 0 ? Date.now() - startedAt : 0;
+              if (firstTextMs === null) firstTextMs = elapsed;
+              lastTextMs = elapsed;
+              reply += text;
+            }
+          } else if (update.sessionUpdate === "usage_update") {
+            const output = toIntOrNull(update.outputTokens);
+            if (output !== null && output > 0) {
+              streamedOutputTokens = (streamedOutputTokens ?? 0) + output;
+            }
+          }
+        },
+      });
+
       await withTimeout(
-        connection.request("session/set_config_option", {
-          sessionId,
-          configId: "model",
-          value: params.model,
-        }),
+        connection.request("initialize", AGY_HELLO),
         setupTimeoutMs,
         () => new Error("Antigravity took too long to answer."),
       );
-    }
-    if (params.effort) {
-      try {
+      if (cancelled) throw cancelledError();
+
+      const newParams: Record<string, unknown> = {
+        cwd: workDir,
+        mcpServers: [],
+      };
+      if (params.systemPrompt) {
+        newParams._meta = {
+          antigravity: {
+            systemPrompt: { append: params.systemPrompt },
+          },
+        };
+      }
+      const started = await withTimeout(
+        connection.request("session/new", newParams),
+        setupTimeoutMs,
+        () => new Error("Antigravity took too long to answer."),
+      );
+      const id = nonEmptyString(started.sessionId);
+      if (!id) throw new Error("Antigravity started no session.");
+      sessionId = id;
+      if (cancelled) throw cancelledError();
+
+      if (params.model) {
         await withTimeout(
           connection.request("session/set_config_option", {
             sessionId,
-            configId: "thought_level",
-            value: params.effort,
+            configId: "model",
+            value: params.model,
           }),
           setupTimeoutMs,
           () => new Error("Antigravity took too long to answer."),
         );
-      } catch {
-        // Unsupported thought_level on this model.
       }
-    }
-    if (cancelled) throw cancelledError();
-
-    startedAt = Date.now();
-    const response = await withTimeout(
-      connection.request("session/prompt", {
-        sessionId,
-        prompt: [{ type: "text", text: params.prompt }],
-      }),
-      timeoutMs,
-      () => new Error("Antigravity took too long to answer."),
-    );
-    if (cancelled) throw cancelledError();
-
-    if (!reply.trim()) {
-      throw new Error("Antigravity gave no answer.");
-    }
-    const respUsage = isRecord(response.usage) ? response.usage : null;
-    const responseOutputTokens = toIntOrNull(respUsage?.outputTokens);
-    const outputTokens =
-      (responseOutputTokens !== null && responseOutputTokens > 0
-        ? responseOutputTokens
-        : null) ?? streamedOutputTokens;
-    const first = firstTextMs ?? lastTextMs ?? Date.now() - startedAt;
-    const last = lastTextMs ?? first;
-    const usage: Record<string, unknown> = {
-      firstTextMs: first,
-      lastTextMs: last,
-      ...(outputTokens !== null ? { outputTokens, output_tokens: outputTokens } : {}),
-      ...(respUsage ? respUsage : {}),
-    };
-    return { text: reply, usage };
-  } catch (err) {
-    if (cancelled) throw cancelledError();
-    if (err instanceof AgyUnavailable) {
-      throw new Error(
-        err.signIn
-          ? "Sign in to Antigravity in Plugins → Antigravity."
-          : err.toString(),
-      );
-    }
-    if (err instanceof AcpError) {
-      let stderr: string | null = null;
-      if (err.closed && connection) {
+      if (params.effort) {
         try {
-          const exit = await withTimeout(
-            connection.exited,
-            1_000,
-            () => new Error("timeout"),
+          await withTimeout(
+            connection.request("session/set_config_option", {
+              sessionId,
+              configId: "thought_level",
+              value: params.effort,
+            }),
+            setupTimeoutMs,
+            () => new Error("Antigravity took too long to answer."),
           );
-          const trimmed = exit.stderr.trim();
-          if (trimmed) stderr = trimmed;
         } catch {
-          // Exit details unavailable.
+          // Unsupported thought_level on this model.
         }
       }
-      throw new Error(stderr ?? saidError(err.message, err.data));
-    }
-    throw err;
-  } finally {
-    signal.removeEventListener("abort", onAbort);
-    connection?.close();
-    if (connection) {
-      try {
-        await withTimeout(connection.exited, 5_000, () => new Error("timeout"));
-      } catch {
-        // Best-effort wait before removing session files.
+      if (cancelled) throw cancelledError();
+
+      startedAt = Date.now();
+      const response = await withTimeout(
+        connection.request("session/prompt", {
+          sessionId,
+          prompt: [{ type: "text", text: params.prompt }],
+        }),
+        timeoutMs,
+        () => new Error("Antigravity took too long to answer."),
+      );
+      if (cancelled) throw cancelledError();
+
+      if (!reply.trim()) {
+        throw new Error("Antigravity gave no answer.");
       }
-    }
-    if (sessionId) {
-      try {
-        await runtime.deleteSession(sessionId);
-      } catch {
-        // Best-effort cleanup of the temporary session.
+      const respUsage = isRecord(response.usage) ? response.usage : null;
+      const responseOutputTokens = toIntOrNull(respUsage?.outputTokens);
+      const outputTokens =
+        (responseOutputTokens !== null && responseOutputTokens > 0
+          ? responseOutputTokens
+          : null) ?? streamedOutputTokens;
+      const first = firstTextMs ?? lastTextMs ?? Date.now() - startedAt;
+      const last = lastTextMs ?? first;
+      const usage: Record<string, unknown> = {
+        firstTextMs: first,
+        lastTextMs: last,
+        ...(outputTokens !== null
+          ? { outputTokens, output_tokens: outputTokens }
+          : {}),
+        ...(respUsage ? respUsage : {}),
+      };
+      return { text: reply, usage };
+    } catch (err) {
+      if (cancelled) throw cancelledError();
+      let errorText: string;
+      if (err instanceof AgyUnavailable) {
+        errorText = err.signIn
+          ? "Sign in to Antigravity in Plugins → Antigravity."
+          : err.toString();
+      } else if (err instanceof AcpError) {
+        let stderr: string | null = null;
+        if (err.closed && connection) {
+          try {
+            const exit = await withTimeout(
+              connection.exited,
+              1_000,
+              () => new Error("timeout"),
+            );
+            const trimmed = exit.stderr.trim();
+            if (trimmed) stderr = trimmed;
+          } catch {
+            // Exit details unavailable.
+          }
+        }
+        errorText = stderr ?? saidError(err.message, err.data);
+      } else {
+        errorText = err instanceof Error ? err.message : String(err);
+      }
+
+      const canFailover =
+        !reply.trim() &&
+        !runtime.isApiKeyMode &&
+        typeof runtime.failoverAccount === "function" &&
+        attempt < maxAttempts;
+      const classified = canFailover
+        ? classifyAgyFailoverError(errorText, {
+            data: err instanceof AcpError ? err.data : undefined,
+            code: err instanceof AcpError ? err.code : undefined,
+            signInRequired: err instanceof AgyUnavailable ? err.signIn : undefined,
+          })
+        : null;
+      if (classified) {
+        const failover = await runtime
+          .failoverAccount!({
+            model: params.model ?? null,
+            reason: classified.kind,
+            error: errorText,
+            resetUntilMs: classified.resetUntilMs,
+            exclude: [...triedAccounts],
+            refreshExhausted: !refreshedExhausted,
+          })
+          .catch(() => null);
+        if (failover?.fromAccountId) {
+          triedAccounts.add(failover.fromAccountId);
+        }
+        if (failover?.reason === "no_available_account") {
+          refreshedExhausted = true;
+        }
+        if (failover?.switched) {
+          continue;
+        }
+      }
+
+      if (err instanceof AgyUnavailable || err instanceof AcpError) {
+        throw new Error(errorText);
+      }
+      throw err;
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+      connection?.close();
+      if (connection) {
+        try {
+          await withTimeout(connection.exited, 5_000, () => new Error("timeout"));
+        } catch {
+          // Best-effort wait before removing session files.
+        }
+      }
+      if (sessionId) {
+        try {
+          await runtime.deleteSession(sessionId);
+        } catch {
+          // Best-effort cleanup of the temporary session.
+        }
       }
     }
   }

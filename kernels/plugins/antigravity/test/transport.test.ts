@@ -3656,4 +3656,414 @@ exec "${process.execPath}" run "${fakeScript}" "$@"
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("auto-failover switches account seamlessly on quota/auth errors without interrupting session (initial, mid-turn, exhausted, manual, auxiliary)", async () => {
+    const root = mkdtempSync(join(tmpdir(), "baocode-agy-failover-"));
+    const cwd = join(root, "work");
+    const brainDir = join(root, "brain");
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(brainDir, { recursive: true });
+
+    try {
+      // --- 1. Immediate 429 on account A -> seamless failover to account B with full handoff ---
+      let activeEmail = "alpha@gmail.com";
+      let activeFp = "fp-alpha";
+      let activeId = "acc-alpha";
+      let failoverCalls = 0;
+      const promptsSeenByAccount: Array<{ email: string; text: string }> = [];
+
+      const bundle1 = createHostAndSessionCtx({
+        root,
+        cwd,
+        sessionId: "sess-fo-1",
+        model: "gemini-4-neon",
+      });
+      const rt1 = new FakeRuntime(() => {
+        const accountEmail = activeEmail;
+        return new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "initialize") return { protocolVersion: 1, agentCapabilities: {} };
+          if (method === "session/new") return { sessionId: `agy-${accountEmail}-1` };
+          if (method === "session/set_config_option") return {};
+          if (method === "session/prompt") {
+            const sid = String(params.sessionId);
+            const blocks = Array.isArray(params.prompt)
+              ? (params.prompt as Array<Record<string, unknown>>)
+              : [];
+            const joined = blocks.map((b) => String(b.text ?? "")).join("\n");
+            promptsSeenByAccount.push({ email: accountEmail, text: joined });
+
+            // Turn 1 succeeds on Alpha; Turn 2 hits quota on Alpha -> auto switches to Beta
+            if (accountEmail === "alpha@gmail.com" && joined.includes("second question")) {
+              throw new AcpError(
+                429,
+                "RESOURCE_EXHAUSTED: You have exhausted your capacity on this model. Your quota will reset after 2h.",
+              );
+            }
+            agent.say(sid, {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: `reply from ${accountEmail}` },
+            });
+            return { stopReason: "end_turn" };
+          }
+          return {};
+        });
+      });
+      rt1.onSync = () => ({
+        changed: false,
+        switched: false,
+        account: activeEmail,
+        fingerprint: activeFp,
+      });
+      (rt1 as AgyTransportRuntime).failoverAccount = async (opts) => {
+        failoverCalls++;
+        if (activeId === "acc-alpha" && !(opts.exclude ?? []).includes("acc-beta")) {
+          const from = activeEmail;
+          const fromId = activeId;
+          activeEmail = "beta@gmail.com";
+          activeFp = "fp-beta";
+          activeId = "acc-beta";
+          return {
+            switched: true,
+            fromAccountId: fromId,
+            fromAccount: from,
+            toAccountId: activeId,
+            toAccount: activeEmail,
+            toFingerprint: activeFp,
+          };
+        }
+        return {
+          switched: false,
+          fromAccountId: activeId,
+          fromAccount: activeEmail,
+          toAccountId: null,
+          toAccount: null,
+          toFingerprint: null,
+          reason: "no_available_account",
+          nextRecoveryMs: Date.now() + 60 * 60_000,
+        };
+      };
+
+      const t1 = new AgyTransport(bundle1.ctx, {
+        runtime: rt1,
+        brainDir,
+        timings: FAST_TIMINGS,
+      });
+      const h1 = new KernelHarness(t1, bundle1.stream, bundle1.onStream);
+
+      await h1.send("first question");
+      await h1.send("second question");
+      // Turn 3 stays cleanly on Beta without extra account_switch
+      await h1.send("third question");
+      await t1.end();
+
+      expect(failoverCalls).toBe(1);
+      const results1 = bundle1.stream.filter((m) => m.type === "result");
+      expect(results1.length).toBe(3);
+      expect(results1.every((r) => r.is_error === false)).toBe(true);
+
+      const switchEvents = bundle1.stream.filter(
+        (m) => m.type === "system" && m.subtype === "account_switch",
+      );
+      expect(switchEvents.length).toBe(1);
+      expect(switchEvents[0]?.account).toBe("a***@gmail.com" === switchEvents[0]?.account ? "unexpected" : "b***a@gmail.com");
+
+      // Beta received Turn 1 history via handoff reminder plus Turn 2's user prompt
+      const betaTurn2 = promptsSeenByAccount.find(
+        (p) => p.email === "beta@gmail.com" && p.text.includes("second question"),
+      );
+      expect(betaTurn2).toBeDefined();
+      expect(betaTurn2!.text).toContain("first question");
+      expect(betaTurn2!.text).toContain("reply from alpha@gmail.com");
+
+      // --- 2. Mid-turn 429 after partial tool execution -> continues with progress handoff ---
+      let midEmail = "alpha@gmail.com";
+      let midFp = "fp-mid-a";
+      let midId = "acc-mid-a";
+      const midPrompts: Array<{ email: string; text: string }> = [];
+      const bundle2 = createHostAndSessionCtx({
+        root,
+        cwd,
+        sessionId: "sess-fo-mid",
+        model: "gemini-4-neon",
+      });
+      const rt2 = new FakeRuntime(() => {
+        const email = midEmail;
+        return new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "initialize") return { protocolVersion: 1, agentCapabilities: {} };
+          if (method === "session/new") return { sessionId: `agy-mid-${email}` };
+          if (method === "session/set_config_option") return {};
+          if (method === "session/prompt") {
+            const sid = String(params.sessionId);
+            const blocks = Array.isArray(params.prompt)
+              ? (params.prompt as Array<Record<string, unknown>>)
+              : [];
+            const joined = blocks.map((b) => String(b.text ?? "")).join("\n");
+            midPrompts.push({ email, text: joined });
+            if (email === "alpha@gmail.com") {
+              agent.say(sid, {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Step 1 done." },
+              });
+              agent.say(sid, {
+                sessionUpdate: "tool_call",
+                toolCallId: "tc-mid-1",
+                name: "Read",
+                kind: "read",
+                status: "completed",
+                rawInput: { file_path: join(cwd, "a.ts") },
+                content: [{ type: "content", content: { text: "const x = 1;" } }],
+              });
+              throw new AcpError(429, "QUOTA_EXHAUSTED: quota will reset after 1h");
+            }
+            agent.say(sid, {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Step 2 finished on beta." },
+            });
+            return { stopReason: "end_turn" };
+          }
+          return {};
+        });
+      });
+      rt2.onSync = () => ({ changed: false, switched: false, account: midEmail, fingerprint: midFp });
+      (rt2 as AgyTransportRuntime).failoverAccount = async () => {
+        const from = midEmail;
+        const fromId = midId;
+        midEmail = "beta@gmail.com";
+        midFp = "fp-mid-b";
+        midId = "acc-mid-b";
+        return {
+          switched: true,
+          fromAccountId: fromId,
+          fromAccount: from,
+          toAccountId: midId,
+          toAccount: midEmail,
+          toFingerprint: midFp,
+        };
+      };
+
+      const t2 = new AgyTransport(bundle2.ctx, {
+        runtime: rt2,
+        brainDir,
+        timings: FAST_TIMINGS,
+      });
+      const h2 = new KernelHarness(t2, bundle2.stream, bundle2.onStream);
+      await h2.send("refactor a.ts");
+      await t2.end();
+
+      const midResults = bundle2.stream.filter((m) => m.type === "result");
+      expect(midResults.length).toBe(1);
+      expect(midResults[0]?.is_error).toBe(false);
+      const betaMid = midPrompts.find((p) => p.email === "beta@gmail.com");
+      expect(betaMid).toBeDefined();
+      expect(betaMid!.text).toContain("Step 1 done.");
+      expect(betaMid!.text).toContain("Continue.");
+
+      // --- 3. All accounts exhausted -> stops cleanly without infinite loop and reports recovery ---
+      const exhaustedSeen: string[] = [];
+      let exId = "acc-1";
+      let exEmail = "one@gmail.com";
+      const bundle3 = createHostAndSessionCtx({
+        root,
+        cwd,
+        sessionId: "sess-fo-all-out",
+        model: "gemini-4-neon",
+      });
+      const rt3 = new FakeRuntime(() => {
+        const email = exEmail;
+        return new FakeAcpTransport(async (_agent, method) => {
+          if (method === "initialize") return { protocolVersion: 1, agentCapabilities: {} };
+          if (method === "session/new") return { sessionId: `agy-ex-${email}` };
+          if (method === "session/set_config_option") return {};
+          if (method === "session/prompt") {
+            exhaustedSeen.push(email);
+            throw new AcpError(429, `RESOURCE_EXHAUSTED on ${email}`);
+          }
+          return {};
+        });
+      });
+      (rt3 as AgyTransportRuntime).failoverAccount = async (opts) => {
+        const excluded = new Set(opts.exclude ?? []);
+        excluded.add(exId);
+        if (!excluded.has("acc-2")) {
+          const fromId = exId;
+          const fromEmail = exEmail;
+          exId = "acc-2";
+          exEmail = "two@gmail.com";
+          return {
+            switched: true,
+            fromAccountId: fromId,
+            fromAccount: fromEmail,
+            toAccountId: exId,
+            toAccount: exEmail,
+            toFingerprint: "fp-2",
+          };
+        }
+        return {
+          switched: false,
+          fromAccountId: exId,
+          fromAccount: exEmail,
+          toAccountId: null,
+          toAccount: null,
+          toFingerprint: null,
+          reason: "no_available_account",
+          nextRecoveryMs: Date.now() + 30 * 60_000,
+        };
+      };
+
+      const t3 = new AgyTransport(bundle3.ctx, {
+        runtime: rt3,
+        brainDir,
+        timings: FAST_TIMINGS,
+      });
+      const h3 = new KernelHarness(t3, bundle3.stream, bundle3.onStream);
+      await h3.send("try all accounts");
+      await t3.end();
+
+      expect(exhaustedSeen).toEqual(["one@gmail.com", "two@gmail.com"]);
+      const exRes = bundle3.stream.filter((m) => m.type === "result");
+      expect(exRes.length).toBe(1);
+      expect(exRes[0]?.is_error).toBe(true);
+      expect(String(exRes[0]?.result ?? "")).toContain("All enabled Antigravity accounts are out of quota");
+
+      // --- 4. Auth failure (sign-in required) switches to healthy account seamlessly ---
+      let authEmail = "expired@gmail.com";
+      let authId = "acc-expired";
+      const bundle4 = createHostAndSessionCtx({
+        root,
+        cwd,
+        sessionId: "sess-fo-auth",
+        model: "gemini-4-neon",
+      });
+      const rt4 = new FakeRuntime(() => {
+        const who = authEmail;
+        return new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "initialize") return { protocolVersion: 1, agentCapabilities: {} };
+          if (method === "session/new") return { sessionId: `agy-auth-${who}` };
+          if (method === "session/set_config_option") return {};
+          if (method === "session/prompt") {
+            if (who === "expired@gmail.com") {
+              throw new AgyUnavailable("Sign in to Antigravity", { signIn: true });
+            }
+            agent.say(String(params.sessionId), {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "recovered on healthy account" },
+            });
+            return { stopReason: "end_turn" };
+          }
+          return {};
+        });
+      });
+      (rt4 as AgyTransportRuntime).failoverAccount = async (opts) => {
+        expect(opts.reason).toBe("auth");
+        const fromId = authId;
+        const from = authEmail;
+        authId = "acc-healthy";
+        authEmail = "healthy@gmail.com";
+        return {
+          switched: true,
+          fromAccountId: fromId,
+          fromAccount: from,
+          toAccountId: authId,
+          toAccount: authEmail,
+          toFingerprint: "fp-healthy",
+        };
+      };
+      const t4 = new AgyTransport(bundle4.ctx, {
+        runtime: rt4,
+        brainDir,
+        timings: FAST_TIMINGS,
+      });
+      const h4 = new KernelHarness(t4, bundle4.stream, bundle4.onStream);
+      await h4.send("auth failover check");
+      await t4.end();
+      const authRes = bundle4.stream.filter((m) => m.type === "result");
+      expect(authRes.length).toBe(1);
+      expect(authRes[0]?.is_error).toBe(false);
+
+      // --- 5. Explicit manual mode does NOT auto-switch ---
+      let manualAttempts = 0;
+      const bundle5 = createHostAndSessionCtx({
+        root,
+        cwd,
+        sessionId: "sess-fo-manual",
+        model: "gemini-4-neon",
+      });
+      const rt5 = new FakeRuntime(() =>
+        new FakeAcpTransport(async (_agent, method) => {
+          if (method === "initialize") return { protocolVersion: 1, agentCapabilities: {} };
+          if (method === "session/new") return { sessionId: "agy-manual-1" };
+          if (method === "session/set_config_option") return {};
+          if (method === "session/prompt") {
+            manualAttempts++;
+            throw new AcpError(429, "RESOURCE_EXHAUSTED: manual quota hit");
+          }
+          return {};
+        }),
+      );
+      (rt5 as AgyTransportRuntime).failoverAccount = async () => ({
+        switched: false,
+        fromAccountId: "acc-manual",
+        fromAccount: "manual@gmail.com",
+        toAccountId: null,
+        toAccount: null,
+        toFingerprint: null,
+        reason: "manual",
+      });
+      const t5 = new AgyTransport(bundle5.ctx, {
+        runtime: rt5,
+        brainDir,
+        timings: FAST_TIMINGS,
+      });
+      const h5 = new KernelHarness(t5, bundle5.stream, bundle5.onStream);
+      await h5.send("manual check");
+      await t5.end();
+      expect(manualAttempts).toBe(1);
+      const manualRes = bundle5.stream.filter((m) => m.type === "result");
+      expect(manualRes.length).toBe(1);
+      expect(manualRes[0]?.is_error).toBe(true);
+      expect(String(manualRes[0]?.result ?? "")).toContain("manual quota hit");
+
+      // --- 6. runAgyAuxiliaryPrompt retries on another account when first hits 429 ---
+      let auxAcc = "acc-a";
+      const auxRuntime = new FakeRuntime(() => {
+        const who = auxAcc;
+        return new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "initialize") return { protocolVersion: 1, agentCapabilities: {} };
+          if (method === "session/new") return { sessionId: `aux-${who}` };
+          if (method === "session/prompt") {
+            if (who === "acc-a") {
+              throw new AcpError(429, "QUOTA_EXHAUSTED");
+            }
+            agent.say(String(params.sessionId), {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Generated Title" },
+            });
+            return { stopReason: "end_turn" };
+          }
+          return {};
+        });
+      });
+      (auxRuntime as AgyTransportRuntime).failoverAccount = async () => {
+        const fromId = auxAcc;
+        auxAcc = "acc-b";
+        return {
+          switched: true,
+          fromAccountId: fromId,
+          fromAccount: "a@gmail.com",
+          toAccountId: "acc-b",
+          toAccount: "b@gmail.com",
+          toFingerprint: "fp-b",
+        };
+      };
+      const auxOut = await runAgyAuxiliaryPrompt(
+        auxRuntime,
+        { prompt: "Generate title", cwd },
+        new AbortController().signal,
+      );
+      expect(auxOut.text).toBe("Generated Title");
+      expect(auxAcc).toBe("acc-b");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
