@@ -130,6 +130,21 @@ class EditorSurfaceController extends ValueNotifier<TextEditingValue> {
 
   ResolvedLanguageConfiguration? _resolvedLanguage;
 
+  /// Optional per-position comment token resolver for embedded languages
+  /// (for example `<script>` / `<style>` / `<template>` inside `.vue` or
+  /// `.html` files). When null or returning null, falls back to
+  /// [languageConfiguration]'s comments.
+  CommentsConfiguration? Function(int lineNumber, int column)? commentsAt;
+
+  CommentsConfiguration? _commentsAt(int lineNumber, int column) =>
+      commentsAt?.call(lineNumber, column) ?? _resolvedLanguage?.comments;
+
+  static bool _hasCommentTokens(CommentsConfiguration? comments) =>
+      comments != null &&
+      ((comments.lineCommentToken?.isNotEmpty ?? false) ||
+          ((comments.blockCommentStartToken?.isNotEmpty ?? false) &&
+              (comments.blockCommentEndToken?.isNotEmpty ?? false)));
+
   int get tabSize => _tabSize;
   int _tabSize = 4;
   set tabSize(int value) {
@@ -1235,10 +1250,20 @@ class EditorSurfaceController extends ValueNotifier<TextEditingValue> {
   /// editor.action.commentLine (Cmd+/). Falls back to block comments for
   /// languages without a line comment token.
   bool toggleLineComment() {
-    final comments = _resolvedLanguage?.comments;
-    if (_disposed || comments == null) return false;
+    if (_disposed) return false;
+    final defaultComments = _resolvedLanguage?.comments;
+    if (defaultComments == null && commentsAt == null) return false;
     final snapshot = document.snapshot;
     final sels = _cursorSelections(snapshot);
+    final hasComments =
+        _hasCommentTokens(defaultComments) ||
+        sels.any((s) {
+          for (var line = s.startLineNumber; line <= s.endLineNumber; line++) {
+            if (_hasCommentTokens(_commentsAt(line, 1))) return true;
+          }
+          return false;
+        });
+    if (!hasComments) return false;
     // Remove selections that would result in commenting the same line twice
     final order = List<int>.generate(sels.length, (i) => i)
       ..sort((a, b) => Range.compareRangesUsingStarts(sels[a], sels[b]));
@@ -1258,13 +1283,14 @@ class EditorSurfaceController extends ValueNotifier<TextEditingValue> {
       [
         for (var i = 0; i < sels.length; i++)
           LineCommentCommand(
-            comments,
+            defaultComments,
             sels[i],
             cursorConfig.indentSize,
             LineCommentType.toggle,
             true,
             true,
             ignoreFirstLine: ignoreFirstLine[i],
+            commentsAt: commentsAt,
           ),
       ],
       type: EditOperationType.other,
@@ -1276,17 +1302,22 @@ class EditorSurfaceController extends ValueNotifier<TextEditingValue> {
 
   /// editor.action.blockComment (Shift+Alt+A).
   bool toggleBlockComment() {
-    final comments = _resolvedLanguage?.comments;
-    if (_disposed ||
-        comments?.blockCommentStartToken == null ||
-        comments?.blockCommentEndToken == null) {
-      return false;
-    }
+    if (_disposed) return false;
     final snapshot = document.snapshot;
+    final sels = _cursorSelections(snapshot);
+    final resolved = [
+      for (final s in sels) _commentsAt(s.startLineNumber, s.startColumn),
+    ];
+    final hasBlock = resolved.any(
+      (c) =>
+          (c?.blockCommentStartToken?.isNotEmpty ?? false) &&
+          (c?.blockCommentEndToken?.isNotEmpty ?? false),
+    );
+    if (!hasBlock) return false;
     _executeCommands(
       [
-        for (final s in _cursorSelections(snapshot))
-          BlockCommentCommand(s, true, comments),
+        for (var i = 0; i < sels.length; i++)
+          BlockCommentCommand(sels[i], true, resolved[i]),
       ],
       type: EditOperationType.other,
       pushBefore: true,
@@ -2908,7 +2939,7 @@ class EditorSurfaceController extends ValueNotifier<TextEditingValue> {
   /// quoted string or after the line comment token on the same line.
   int? _tokenTypeAt(ICursorSimpleModel model, int lineNumber, int column) {
     final line = model.getLineContent(lineNumber);
-    final lineComment = _resolvedLanguage?.comments?.lineCommentToken;
+    final lineComment = _commentsAt(lineNumber, 1)?.lineCommentToken;
     final end = column - 1 < line.length ? column - 1 : line.length;
     int? quote;
     for (var i = 0; i < end; i++) {

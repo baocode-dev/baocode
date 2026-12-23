@@ -492,6 +492,8 @@ class IdeEditorState extends State<IdeEditor> {
       }
       controller.onPaste = () async =>
           await widget.onPaste?.call(doc, controller) ?? false;
+      controller.commentsAt = (line, column) =>
+          _textMateDocuments[doc]?.$2.commentsAt(line, column);
       unawaited(_loadLanguageConfiguration(doc, controller));
       var previousText = controller.value.text;
       controller.addListener(() {

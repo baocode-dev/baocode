@@ -254,4 +254,112 @@ void main() {
     expect(_colorOf(spans, 'class'), const Color(0xff569cd6));
     expect(_surface(tester).backgroundColor, AppColors.code);
   });
+
+  testWidgets('Vue SFC comments match template, script, css and scss blocks', (
+    tester,
+  ) async {
+    const vue = '''
+<template>
+  <p :class="{ active: count > 0 }">{{ count * 2 }}</p>
+</template>
+
+<script setup lang="ts">
+const count = 1;
+const doubled = count * 2;
+</script>
+
+<style scoped>
+.active {
+  color: red;
+}
+</style>
+
+<style scoped lang="scss">
+.active {
+  margin: 8px;
+}
+</style>
+''';
+    await _open(tester, 'App.vue', vue);
+    // Wait for TextMate to tokenize all blocks of the Vue SFC.
+    await _line(tester, 19);
+    final controller = _surface(tester).controller;
+
+    String lineText(int line) {
+      final snap = controller.document.snapshot;
+      return snap.text.substring(snap.lineStarts[line - 1], snap.contentEnds[line - 1]);
+    }
+
+    int offsetOf(String snippet) {
+      final idx = controller.value.text.indexOf(snippet);
+      expect(idx, isNonNegative, reason: 'missing $snippet');
+      return idx;
+    }
+
+    // <template>: cursor inside `{{ count * 2 }}` still toggles HTML `<!-- -->`.
+    final interp = offsetOf('count * 2');
+    controller.select(interp, interp);
+    expect(controller.toggleLineComment(), isTrue);
+    expect(
+      lineText(2),
+      '  <!-- <p :class="{ active: count > 0 }">{{ count * 2 }}</p> -->',
+    );
+    expect(controller.toggleLineComment(), isTrue);
+    expect(lineText(2), '  <p :class="{ active: count > 0 }">{{ count * 2 }}</p>');
+
+    // <script setup lang="ts">: multi-line toggle uses `//`.
+    final scriptStart = offsetOf('const count = 1;');
+    final scriptEnd = offsetOf('const doubled = count * 2;') + 5;
+    controller.select(scriptStart, scriptEnd);
+    expect(controller.toggleLineComment(), isTrue);
+    expect(lineText(6), '// const count = 1;');
+    expect(lineText(7), '// const doubled = count * 2;');
+    expect(controller.toggleLineComment(), isTrue);
+    expect(lineText(6), 'const count = 1;');
+    expect(lineText(7), 'const doubled = count * 2;');
+
+    // <script setup lang="ts">: block comment uses `/* */`.
+    final countStart = offsetOf('count = 1');
+    controller.select(countStart, countStart + 5);
+    expect(controller.toggleBlockComment(), isTrue);
+    expect(lineText(6), 'const /* count */ = 1;');
+    expect(controller.toggleBlockComment(), isTrue);
+    expect(lineText(6), 'const count = 1;');
+
+    // <style scoped> (CSS): line comment falls back to `/* */`.
+    final cssPos = offsetOf('color: red;');
+    controller.select(cssPos, cssPos);
+    expect(controller.toggleLineComment(), isTrue);
+    expect(lineText(12), '  /* color: red; */');
+    expect(controller.toggleLineComment(), isTrue);
+    expect(lineText(12), '  color: red;');
+
+    // <style scoped lang="scss">: line comment uses `//`.
+    final scssPos = offsetOf('margin: 8px;');
+    controller.select(scssPos, scssPos);
+    expect(controller.toggleLineComment(), isTrue);
+    expect(lineText(18), '  // margin: 8px;');
+    expect(controller.toggleLineComment(), isTrue);
+    expect(lineText(18), '  margin: 8px;');
+  });
+
+  testWidgets('Vue file still comments when TextMate worker is unavailable', (
+    tester,
+  ) async {
+    final launcher = textMateWorkerLauncher;
+    textMateWorkerLauncher = () async => null;
+    addTearDown(() => textMateWorkerLauncher = launcher);
+    await _open(tester, 'Fallback.vue', '<template>\n  <div>hi</div>\n</template>\n');
+    // Allow _loadLanguageConfiguration async load to finish.
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    final controller = _surface(tester).controller;
+    final div = controller.value.text.indexOf('<div>');
+    controller.select(div, div);
+    expect(controller.toggleLineComment(), isTrue);
+    expect(controller.value.text, '<template>\n  <!-- <div>hi</div> -->\n</template>\n');
+    expect(controller.toggleLineComment(), isTrue);
+    expect(controller.value.text, '<template>\n  <div>hi</div>\n</template>\n');
+  });
 }

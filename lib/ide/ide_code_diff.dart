@@ -357,7 +357,8 @@ class IdeCodeDiffState extends State<IdeCodeDiff> {
     _change = -1;
     final document = EditorDocumentModel(text);
     _modified = EditorSurfaceController(document: document)
-      ..onCopy = widget.onCopy;
+      ..onCopy = widget.onCopy
+      ..commentsAt = (line, column) => _highlight?.commentsAt(line, column);
     _original = IdeDiffOriginal(() async => widget.original)
       ..text.value = widget.original;
     _diff = IdeOriginalDiff(

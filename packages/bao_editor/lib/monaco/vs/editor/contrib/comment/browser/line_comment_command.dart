@@ -4,8 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 // Ported from VS Code src/vs/editor/contrib/comment/browser/lineCommentCommand.ts
 // at 6a598d4a13031703d483d103c1d934a36ad27971. Implements the local
-// CursorCommand contract; comment tokens come from one resolved language
-// configuration (no embedded-language lookup per line).
+// CursorCommand contract; comment tokens come from optional per-position
+// [commentsAt] lookup (for embedded languages such as `.vue`/`.html`) with
+// fallback to the document's resolved language configuration.
 
 import '../../../common/commands/cursor_command.dart';
 import '../../../common/core/position.dart';
@@ -42,9 +43,11 @@ class LineCommentCommand extends CursorCommand {
     this._insertSpace,
     this._ignoreEmptyLines, {
     this.ignoreFirstLine = false,
+    this.commentsAt,
   });
 
   final CommentsConfiguration? _comments;
+  final CommentsConfiguration? Function(int lineNumber, int column)? commentsAt;
   final Selection _selection;
   final int _indentSize;
   final LineCommentType _type;
@@ -54,6 +57,9 @@ class LineCommentCommand extends CursorCommand {
   Selection? _trackedSelection;
   int _deltaColumn = 0;
   bool _moveEndPositionDown = false;
+
+  CommentsConfiguration? _commentsAt(int lineNumber, int column) =>
+      commentsAt?.call(lineNumber, column) ?? _comments;
 
   /// Analyze lines and decide which lines are relevant and what the toggle
   /// should do. Also builds up offsets and lengths for the edits.
@@ -130,15 +136,22 @@ class LineCommentCommand extends CursorCommand {
     int startLineNumber,
     int endLineNumber,
   ) {
-    final commentStr = _comments?.lineCommentToken;
-    if (commentStr == null || commentStr.isEmpty) {
-      // Mode does not support line comments
-      return null;
+    final lines = <LinePreflightData>[];
+    bool? lineCommentNoIndent;
+    for (
+      var lineNumber = startLineNumber;
+      lineNumber <= endLineNumber;
+      lineNumber++
+    ) {
+      final comments = _commentsAt(lineNumber, 1);
+      final commentStr = comments?.lineCommentToken;
+      if (commentStr == null || commentStr.isEmpty) {
+        // Mode does not support line comments
+        return null;
+      }
+      lineCommentNoIndent ??= comments?.lineCommentNoIndent;
+      lines.add(LinePreflightData(commentStr, commentStr.length));
     }
-    final lines = [
-      for (var i = 0; i < endLineNumber - startLineNumber + 1; i++)
-        LinePreflightData(commentStr, commentStr.length),
-    ];
     return analyzeLines(
       _type,
       _insertSpace,
@@ -147,7 +160,7 @@ class LineCommentCommand extends CursorCommand {
       startLineNumber,
       _ignoreEmptyLines,
       ignoreFirstLine,
-      _comments?.lineCommentNoIndent ?? false,
+      lineCommentNoIndent ?? false,
     );
   }
 
@@ -272,8 +285,9 @@ class LineCommentCommand extends CursorCommand {
     ICursorSimpleModel model,
     Selection s,
   ) {
-    final startToken = _comments?.blockCommentStartToken;
-    final endToken = _comments?.blockCommentEndToken;
+    final comments = _commentsAt(s.startLineNumber, 1);
+    final startToken = comments?.blockCommentStartToken;
+    final endToken = comments?.blockCommentEndToken;
     if (startToken == null ||
         endToken == null ||
         startToken.isEmpty ||
