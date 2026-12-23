@@ -74,10 +74,11 @@ void retireShader(ui.Shader? shader) {
       shader.dispose();
       return;
     }
+    if (!_retiredShaderFlushScheduled) {
+      sb.addPostFrameCallback((_) => _flushRetiredShaders());
+      _retiredShaderFlushScheduled = true;
+    }
     _pendingRetiredShaders.add(shader);
-    if (_retiredShaderFlushScheduled) return;
-    _retiredShaderFlushScheduled = true;
-    sb.addPostFrameCallback((_) => _flushRetiredShaders());
   } catch (_) {
     try {
       shader.dispose();
@@ -171,8 +172,8 @@ class RenderOpticalShimmerMask extends RenderProxyBox {
     _maskLayer.layer = null;
     retireShader(_shader);
     _shader = null;
-    markNeedsPaint();
     super.detach();
+    markNeedsPaint();
   }
 
   @override

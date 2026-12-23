@@ -383,6 +383,7 @@ class _RunningBorderPainter extends CustomPainter {
     if (running || focused) {
       final rimStroke = style.rimStrokeWidthFor(dpr);
       final sw = running ? math.max(rimStroke, 1.0) : rimStroke;
+      if (size.width <= sw || size.height <= sw) return;
       final rr = br.toRRect(Offset.zero & size).deflate(sw * 0.5);
       final top = running
           ? _a(style.focusedRingTopColor, 0.42)

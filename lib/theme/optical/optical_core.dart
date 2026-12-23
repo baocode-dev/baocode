@@ -60,10 +60,11 @@ final class _RetireQueue<T> {
         _dispose(resource);
         return;
       }
+      if (!_scheduled) {
+        sb.addPostFrameCallback((_) => flush());
+        _scheduled = true;
+      }
       _pending.add(resource);
-      if (_scheduled) return;
-      _scheduled = true;
-      sb.addPostFrameCallback((_) => flush());
     } catch (_) {
       try {
         _dispose(resource);

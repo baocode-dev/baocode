@@ -158,7 +158,7 @@ final class _GlowAtlas {
   static var _totalBytes = 0;
 
   static bool get hasCachedTextures =>
-      _entries.isNotEmpty || _shaders.isNotEmpty;
+      _entries.isNotEmpty || _shaders.isNotEmpty || _scrimShader != null;
 
   static ({int entries, int shaders, int totalBytes}) stats() => (
     entries: _entries.length,
@@ -267,29 +267,43 @@ final class _GlowAtlas {
     final h = style.backdropTopScrimHeight;
     final cols = style.backdropTopScrimColors;
     if (h <= 0 || cols.length < 2) return null;
+    _ShadowAtlas._ensureThemeHook();
     final key = (style, h);
     if (_scrimShader != null && _scrimKey == key) return _scrimShader;
     if (_scrimShader case final prev?) _retireShader(prev);
     _scrimKey = key;
-    return _scrimShader = _vSh(h, cols, style.backdropTopScrimStops);
+    final sh = _scrimShader = _vSh(h, cols, style.backdropTopScrimStops);
+    _MotionHub.syncObserver();
+    return sh;
   }
 
   static void clear({bool flush = false}) {
     if (_scrimShader case final scrim?) {
-      flush ? scrim.dispose() : _retireShader(scrim);
       _scrimShader = null;
       _scrimKey = null;
+      _retireShader(scrim);
     }
-    for (final sh in _shaders.values) {
-      flush ? sh.dispose() : _retireShader(sh);
+    if (_shaders.isNotEmpty) {
+      final shaders = _shaders.values.toList(growable: false);
+      _shaders.clear();
+      for (final sh in shaders) {
+        _retireShader(sh);
+      }
     }
-    _shaders.clear();
-    if (flush) _flushShaders();
-    for (final e in _entries.values) {
-      flush ? e.image.dispose() : _ShadowAtlas._retire(e.image);
+    if (_entries.isNotEmpty) {
+      final entries = _entries.values.toList(growable: false);
+      _entries.clear();
+      _totalBytes = 0;
+      for (final e in entries) {
+        _ShadowAtlas._retire(e.image);
+      }
+    } else {
+      _totalBytes = 0;
     }
-    _entries.clear();
-    _totalBytes = 0;
+    if (flush) {
+      _flushShaders();
+      _ShadowAtlas._flushDisposals();
+    }
     _MotionHub.syncObserver();
   }
 }

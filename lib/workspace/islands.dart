@@ -734,6 +734,9 @@ class _IslandActiveTabPaintState extends State<IslandActiveTabPaint> {
   void didUpdateWidget(IslandActiveTabPaint oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!widget.active && oldWidget.active) _releaseFoot();
+    if (!widget.active || widget.topAuraColor == null) {
+      _staticCache.dispose();
+    }
     if (widget.active != oldWidget.active ||
         widget.topAuraColor != oldWidget.topAuraColor) {
       _bindSync(
@@ -871,8 +874,16 @@ class IslandTabStaticCache {
   void draw(Canvas canvas, Object key, void Function(Canvas) record) {
     if (_picture == null || _key != key) {
       final rec = ui.PictureRecorder();
-      record(Canvas(rec));
-      final next = rec.endRecording();
+      final ui.Picture next;
+      try {
+        record(Canvas(rec));
+        next = rec.endRecording();
+      } catch (_) {
+        try {
+          rec.endRecording().dispose();
+        } catch (_) {}
+        rethrow;
+      }
       _picture?.dispose();
       _picture = next;
       _key = key;
@@ -1362,6 +1373,7 @@ class IslandTabShape extends CustomPainter {
         seamClipL,
         seamClipR,
         fill.toARGB32(),
+        seamCover?.toARGB32(),
         line.toARGB32(),
         lineBottom?.toARGB32(),
         topAuraColor?.toARGB32(),

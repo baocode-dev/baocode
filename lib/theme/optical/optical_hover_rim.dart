@@ -659,6 +659,7 @@ class RenderOpticalBox extends RenderProxyBox
       if (styleCleared) {
         _MotionHub.remove(this);
         _down = false;
+        _press = 1.0;
         _fromGrad = null;
         _gradT = 1;
         _dispGrad = _targetGrad = w.backgroundGradient;
@@ -674,17 +675,18 @@ class RenderOpticalBox extends RenderProxyBox
     _dpr = dpr;
     if (!w.supportsPressScale) _down = false;
 
+    final immediate = still || style == null;
     final nextPress = targetPressScale;
-    if (prevPress != nextPress || (still && _press != nextPress)) {
-      still ? _press = nextPress : _schedule();
+    if (prevPress != nextPress || (immediate && _press != nextPress)) {
+      immediate ? _press = nextPress : _schedule();
       dirty = true;
     }
     if (!identical(_targetGrad, w.backgroundGradient) &&
         _targetGrad != w.backgroundGradient) {
-      _fromGrad = still ? null : _dispGrad;
+      _fromGrad = immediate ? null : _dispGrad;
       _targetGrad = w.backgroundGradient;
-      _gradT = still ? 1 : 0;
-      still ? _dispGrad = w.backgroundGradient : _schedule();
+      _gradT = immediate ? 1 : 0;
+      immediate ? _dispGrad = w.backgroundGradient : _schedule();
       dirty = true;
     }
     layoutDirty ? markNeedsLayout() : (dirty ? markNeedsPaint() : null);

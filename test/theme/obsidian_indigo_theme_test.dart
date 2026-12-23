@@ -5705,6 +5705,43 @@ void main() {
         child: const SizedBox(width: 40, height: 20),
       ) as OpticalHoverRim;
       expect(identical(a.backgroundGradient, b.backgroundGradient), isTrue);
+
+      // 3. Switching off Obsidian Indigo while pressed resets press scale
+      //    immediately without scheduling idle animation frames.
+      final pressKey = GlobalKey();
+      Widget buildPressed(bool optical) => Directionality(
+        textDirection: TextDirection.ltr,
+        child: Center(
+          child: SizedBox(
+            width: 80,
+            height: 30,
+            child: OpticalHoverRim(
+              key: pressKey,
+              pressed: true,
+              supportsPressScale: true,
+              backgroundGradient: optical
+                  ? const LinearGradient(
+                      colors: [Color(0xFF151822), Color(0xFF10131C)],
+                    )
+                  : const LinearGradient(
+                      colors: [Color(0xFF1E1E1E), Color(0xFF1A1A1A)],
+                    ),
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpWidget(buildPressed(true));
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.runAsync(
+        () => WorkbenchThemeService.instance.setColorTheme(
+          ThemeSettingDefaults.colorThemeDark,
+        ),
+      );
+      await tester.pumpWidget(buildPressed(false));
+      expect(tester.binding.hasScheduledFrame, isFalse);
+      final pressRo = pressKey.currentContext!.findRenderObject()!;
+      expect(pressRo.paintBounds.isFinite, isTrue);
     },
   );
 }

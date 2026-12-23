@@ -563,7 +563,22 @@ class _AccountSummaryLine extends StatelessWidget {
         Text(trailing, style: UsageText.tabular),
       ],
     );
-    if (onTap == null) return row;
+    final isOptical = ThemeSurfaceStyle.current != null;
+    if (!isOptical) {
+      if (onTap == null) return row;
+      return MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: row,
+        ),
+      );
+    }
+    const rowPadding = EdgeInsets.symmetric(horizontal: 6, vertical: 3);
+    if (onTap == null) {
+      return Padding(padding: rowPadding, child: row);
+    }
     final radius = BorderRadius.circular(5);
     return Semantics(
       button: true,
@@ -580,14 +595,8 @@ class _AccountSummaryLine extends StatelessWidget {
             selected: isActive,
             enableHoverRim: false,
             showSelectedOutline: false,
-            padding: ThemeSurfaceStyle.current != null
-                ? const EdgeInsets.symmetric(horizontal: 6, vertical: 3)
-                : const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            padding: rowPadding,
             borderRadius: radius,
-            fallbackDecoration: BoxDecoration(
-              color: hovered ? AppColors.hover : Colors.transparent,
-              borderRadius: radius,
-            ),
             child: row,
           ),
         ),

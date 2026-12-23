@@ -4906,13 +4906,13 @@ class _JumpToBottomButton extends StatelessWidget {
             child: Semantics(
               button: true,
               label: context.l10n.cmdTerminalScrollToBottom,
-              child: HoverBuilder(
-                cursor: SystemMouseCursors.click,
-                builder: (context, hovered) => GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: onTap,
-                  child: switch (ThemeSurfaceStyle.current) {
-                    final style? => OpticalHoverRim(
+              child: switch (ThemeSurfaceStyle.current) {
+                final style? => HoverBuilder(
+                  cursor: SystemMouseCursors.click,
+                  builder: (context, hovered) => GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onTap,
+                    child: OpticalHoverRim(
                       scale: SpecularScale.micro,
                       borderRadius: BorderRadius.circular(14),
                       enabled: !themeColors.highContrast,
@@ -4951,7 +4951,14 @@ class _JumpToBottomButton extends StatelessWidget {
                         ),
                       ),
                     ),
-                    null => Container(
+                  ),
+                ),
+                null => MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onTap,
+                    child: Container(
                       width: 28,
                       height: 28,
                       decoration: BoxDecoration(
@@ -4971,9 +4978,9 @@ class _JumpToBottomButton extends StatelessWidget {
                         color: AppColors.text,
                       ),
                     ),
-                  },
+                  ),
                 ),
-              ),
+              },
             ),
           ),
         ),
