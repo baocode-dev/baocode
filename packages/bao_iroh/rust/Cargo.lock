@@ -130,6 +130,7 @@ dependencies = [
  "futures-util",
  "iroh",
  "libc",
+ "noq-proto",
  "serde",
  "serde_json",
  "tokio",

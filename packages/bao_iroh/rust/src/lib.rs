@@ -37,6 +37,7 @@ use iroh::{
         ReadExactError, RecvStream, SendStream, VarInt, presets,
     },
 };
+use noq_proto::congestion::Bbr3Config;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
@@ -393,7 +394,14 @@ async fn bind(secret: &[u8; 32], config: &BindConfig, port: u16) -> Result<Endpo
         RelayMode::Custom(relays)
     };
     let idle = IdleTimeout::try_from(Duration::from_millis(config.idle_timeout_ms)).map_err(err)?;
+    // Not the default, CUBIC: it takes each packet lost for congestion, and on
+    // Wi-Fi or cellular, which lose some anyway, falls to a few Mbit/s. The
+    // window to start with is Chromium's, 32 packets: a session's first screen
+    // in fewer round trips.
+    let mut congestion = Bbr3Config::default();
+    congestion.initial_window(32 * 1200);
     let transport = QuicTransportConfig::builder()
+        .congestion_controller_factory(Arc::new(congestion))
         .keep_alive_interval(Duration::from_millis(config.keep_alive_ms))
         .max_idle_timeout(Some(idle))
         .build();
