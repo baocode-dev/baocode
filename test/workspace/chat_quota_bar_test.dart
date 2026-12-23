@@ -503,6 +503,76 @@ void main() {
       await _unmount(tester);
     },
   );
+
+  testWidgets('panel widens for named pools and separates label from bar', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      session: session,
+      providers: providers,
+      codex: codex,
+      locale: const Locale('zh'),
+    );
+    await tester.tap(find.byIcon(Codicons.dashboard));
+    await tester.pumpAndSettle();
+    final unnamedLabel = tester.getRect(find.text('5 小时').first);
+    final unnamedBar = tester.getRect(find.byType(FractionallySizedBox).first);
+    final unnamedDetail = tester.getRect(find.textContaining('剩余 90%').first);
+    expect(unnamedLabel.width, 56);
+    expect(unnamedBar.left - unnamedLabel.right, 8);
+    expect(unnamedDetail.left - unnamedBar.left, greaterThanOrEqualTo(72));
+    await tester.tapAt(Offset.zero);
+    await tester.pumpAndSettle();
+
+    const ag = ModelProvider(
+      id: 'ag',
+      name: 'Antigravity',
+      protocol: ProviderProtocol.antigravity,
+      accounts: [_alice],
+    );
+    await providers.save(ag);
+    final models = parseAntigravityModels({
+      'models': {
+        'claude-opus-5-5-high': {'displayName': 'Claude Opus 5.5 (High)'},
+      },
+    });
+    codex
+      ..current = _alice
+      ..usages['a'] = antigravityUsage(
+        models: models,
+        now: DateTime.now(),
+        summary: {
+          'groups': [
+            {
+              'displayName': 'Claude and GPT models',
+              'buckets': [
+                {
+                  'window': 'weekly',
+                  'remainingFraction': 0.83,
+                  'resetTime': DateTime.now()
+                      .add(const Duration(days: 6))
+                      .toUtc()
+                      .toIso8601String(),
+                },
+              ],
+            },
+          ],
+        },
+      );
+    session.select(modelRef('ag', 'claude-opus-5-5'));
+    await tester.pump();
+    await tester.tap(find.byIcon(Codicons.dashboard));
+    await tester.pumpAndSettle();
+
+    final namedLabel = tester.getRect(find.text('每周 Claude & GPT'));
+    final namedBar = tester.getRect(find.byType(FractionallySizedBox));
+    final namedScroll = tester.getRect(find.byType(SingleChildScrollView));
+    expect(namedScroll.width, closeTo(422, 2));
+    expect(namedLabel.width, 128);
+    expect(namedBar.left - namedLabel.right, 8);
+    await _unmount(tester);
+  });
 }
 
 InstalledPluginRecord _quotaPluginRecord(String id, String label) =>
