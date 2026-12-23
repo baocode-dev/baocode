@@ -1,11 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:bao_remote/local.dart' show ClaudeSessions;
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/composer/composer_embeds.dart';
 import 'package:baocode/chat/composer/composer_mock_data.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
+import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
@@ -14,6 +18,7 @@ import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/swarm/swarm_model.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 import '../kernel/fake_antigravity_plugin_manager.dart';
 
@@ -951,4 +956,530 @@ void main() {
     ]);
     expect(transcript.swarm?.title, 'Restored Swarm');
   });
+
+  test('resumed session without restored swarm treats first live swarm_update '
+      'as history and only emits subsequent posts', () async {
+    final previous = KernelPluginManager.current;
+    KernelPluginManager.current = FakeAntigravityPluginManager(
+      onRestoreSwarm: (_, {required sessionId, remoteSessionId, cwd}) async =>
+          null,
+    );
+    addTearDown(() => KernelPluginManager.current = previous);
+
+    final membersJson = jsonEncode({
+      'title': 'Resumed Swarm',
+      'members': {
+        'coordinator': {
+          'conversation_id': 'agy-swarm-2',
+          'role': 'coordinator',
+          'phase': 'RUNNING',
+          'wake_mode': 'waiting',
+          'killed': false,
+        },
+        'worker-a': {
+          'conversation_id': '22222222-2222-2222-2222-222222222222',
+          'role': 'worker',
+          'phase': 'RUNNING',
+          'wake_mode': 'waiting',
+          'killed': false,
+        },
+      },
+    });
+    final brief = jsonEncode({
+      'seq': 1,
+      'agent': 'coordinator',
+      'kind': 'brief',
+      'text': '@worker-a ship it',
+    });
+    final oldPost = jsonEncode({
+      'seq': 2,
+      'agent': 'worker-a',
+      'text': '@coordinator Historical reply',
+    });
+    final newPost = jsonEncode({
+      'seq': 3,
+      'agent': 'worker-a',
+      'text': '@coordinator New live reply',
+    });
+    final initial = buildSwarmSnapshot(
+      swarmId: 'agy-swarm-2',
+      membersJson: membersJson,
+      boardJsonl: '$brief\n$oldPost',
+    )!;
+    final updated = buildSwarmSnapshot(
+      swarmId: 'agy-swarm-2',
+      membersJson: membersJson,
+      boardJsonl: '$brief\n$oldPost\n$newPost',
+    )!;
+
+    final transport = _SwarmUpdateTransport();
+    final session = SessionRecord(
+      id: 'claude-sess-2',
+      title: 'Swarm',
+      updatedAt: DateTime.utc(2026),
+      cwd: '/tmp/app',
+      path: '/tmp/app/claude-sess-2.jsonl',
+    );
+    final kernel = ClaudeCodeKernel(
+      MockKernels.claudeCode,
+      KernelContext(cwd: '/tmp/app', resume: session),
+      providers: ModelProviders.memory(),
+      start: (_) async => transport,
+      readHistory: (_) async => const [],
+    );
+    addTearDown(kernel.dispose);
+    final transcript = Transcript();
+    kernel.events.listen(transcript.apply);
+    kernel.prepare();
+    await pumpEventQueue();
+
+    transport.push({
+      'type': 'system',
+      'subtype': 'swarm_update',
+      'swarm': initial.toJson(),
+    });
+    await pumpEventQueue();
+
+    List<UserMessageItem> agentBubbles() => [
+      for (var i = 0; i < transcript.length; i++)
+        if (transcript.itemAt(i) case final UserMessageItem msg
+            when msg.fromAgent != null)
+          msg,
+    ];
+    expect(agentBubbles(), isEmpty);
+    expect(transcript.swarm?.title, 'Resumed Swarm');
+
+    transport.push({
+      'type': 'system',
+      'subtype': 'swarm_update',
+      'swarm': updated.toJson(),
+    });
+    await pumpEventQueue();
+
+    expect(agentBubbles().map((m) => m.text).toList(), [
+      '@coordinator New live reply',
+    ]);
+  });
+
+  test('ClaudeCodeKernel restores swarm through real ClaudeSessions.readPage '
+      'even when antigravity-session marker sits on an earlier page', () async {
+    final temp = Directory.systemTemp.createTempSync('swarm_paged_resume_');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    final indexDir = p.join(temp.path, 'idx');
+
+    // Write 14 turns (> _firstTurns = 10) with the antigravity-session marker
+    // on turn 1 so it falls outside the latest page window.
+    final lines = <Map<String, Object?>>[
+      {
+        'type': 'user',
+        'uuid': 'u1',
+        'parentUuid': null,
+        'timestamp': '2026-11-29T05:00:00.000Z',
+        'message': {'role': 'user', 'content': '/swarm build feature'},
+      },
+      {
+        'type': 'assistant',
+        'uuid': 'a1',
+        'parentUuid': 'u1',
+        'timestamp': '2026-11-29T05:01:00.000Z',
+        'message': {
+          'id': 'msg_agy_1',
+          'role': 'assistant',
+          'content': [
+            {'type': 'text', 'text': 'Started swarm.'},
+          ],
+        },
+      },
+      {'type': 'antigravity-session', 'agySessionId': 'agy-paged-1'},
+    ];
+    var parent = 'a1';
+    for (var n = 2; n <= 14; n++) {
+      final min = n.toString().padLeft(2, '0');
+      lines.add({
+        'type': 'user',
+        'uuid': 'u$n',
+        'parentUuid': parent,
+        'timestamp': '2026-11-29T06:$min:00.000Z',
+        'message': {'role': 'user', 'content': 'Follow-up $n'},
+      });
+      lines.add({
+        'type': 'assistant',
+        'uuid': 'a$n',
+        'parentUuid': 'u$n',
+        'timestamp': '2026-11-29T06:$min:30.000Z',
+        'message': {
+          'id': 'msg_agy_$n',
+          'role': 'assistant',
+          'content': [
+            {'type': 'text', 'text': 'Reply $n'},
+          ],
+        },
+      });
+      parent = 'a$n';
+    }
+    final sessionFile = File(p.join(temp.path, 'claude-paged-1.jsonl'))
+      ..writeAsStringSync('${lines.map(jsonEncode).join('\n')}\n');
+
+    final restoredSnapshot = SwarmSnapshot(
+      swarmId: 'agy-paged-1',
+      title: 'Paged Swarm',
+      members: const [
+        SwarmMember(
+          name: 'coordinator',
+          conversationId: 'agy-paged-1',
+          role: SwarmMemberRole.coordinator,
+          status: SwarmMemberStatus.waiting,
+        ),
+        SwarmMember(
+          name: 'worker-a',
+          conversationId: '33333333-3333-3333-3333-333333333333',
+          role: SwarmMemberRole.worker,
+          status: SwarmMemberStatus.waiting,
+        ),
+      ],
+      messages: [
+        SwarmMessage(
+          seq: 1,
+          agent: 'coordinator',
+          kind: 'brief',
+          text: '@worker-a build it',
+          timestamp: DateTime.utc(2026, 11, 29, 5, 0, 30),
+          mentions: const ['worker-a'],
+        ),
+        // Earlier-page post (05:05) must not appear on the latest page.
+        SwarmMessage(
+          seq: 2,
+          agent: 'worker-a',
+          text: '@coordinator Earlier-page reply',
+          timestamp: DateTime.utc(2026, 11, 29, 5, 5, 0),
+          mentions: const ['coordinator'],
+        ),
+        // Latest-page post (06:10:15, between u10 and a10) MUST interleave in place.
+        SwarmMessage(
+          seq: 3,
+          agent: 'worker-a',
+          text: '@coordinator Latest-page reply',
+          timestamp: DateTime.utc(2026, 11, 29, 6, 10, 15),
+          mentions: const ['coordinator'],
+        ),
+      ],
+    );
+
+    final restoreCalls = <String?>[];
+    final previous = KernelPluginManager.current;
+    KernelPluginManager.current = FakeAntigravityPluginManager(
+      onRestoreSwarm: (_, {required sessionId, remoteSessionId, cwd}) async {
+        restoreCalls.add(remoteSessionId);
+        return restoredSnapshot.toJson();
+      },
+    );
+    addTearDown(() => KernelPluginManager.current = previous);
+
+    final transport = _SwarmUpdateTransport();
+    final session = SessionRecord(
+      id: 'claude-paged-1',
+      title: 'Paged Swarm',
+      updatedAt: DateTime.utc(2026, 11, 29, 6, 15),
+      cwd: temp.path,
+      path: sessionFile.path,
+    );
+    final kernel = ClaudeCodeKernel(
+      MockKernels.claudeCode,
+      KernelContext(cwd: temp.path, resume: session),
+      providers: ModelProviders.memory(),
+      start: (_) async => transport,
+      readHistoryPage: (s, {required turns, before}) => ClaudeSessions.readPage(
+        s.path!,
+        turns: turns,
+        before: before,
+        indexDir: indexDir,
+      ),
+    );
+    addTearDown(kernel.dispose);
+    final transcript = Transcript();
+    kernel.events.listen(transcript.apply);
+    kernel.prepare();
+    await pumpEventQueue();
+    // Wait for Isolate.run inside ClaudeSessions.readPage to finish.
+    for (var i = 0; i < 40 && restoreCalls.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    await pumpEventQueue();
+
+    expect(restoreCalls, ['agy-paged-1']);
+    expect(transcript.swarm?.title, 'Paged Swarm');
+
+    List<UserMessageItem> agentBubbles() => [
+      for (var i = 0; i < transcript.length; i++)
+        if (transcript.itemAt(i) case final UserMessageItem msg
+            when msg.fromAgent != null)
+          msg,
+    ];
+    // Only the latest-page post interleaved during replay; earlier-page #2 did not.
+    expect(agentBubbles().map((m) => m.text).toList(), [
+      '@coordinator Latest-page reply',
+    ]);
+
+    // Subsequent initial live swarm_update must not duplicate historical posts.
+    transport.push({
+      'type': 'system',
+      'subtype': 'swarm_update',
+      'swarm': restoredSnapshot.toJson(),
+    });
+    await pumpEventQueue();
+    expect(agentBubbles().map((m) => m.text).toList(), [
+      '@coordinator Latest-page reply',
+    ]);
+  });
+
+  test('resumed plain session starting a brand-new swarm renders first live '
+      'swarm_update posts and completed helper workers', () async {
+    final previous = KernelPluginManager.current;
+    KernelPluginManager.current = FakeAntigravityPluginManager(
+      onRestoreSwarm: (_, {required sessionId, remoteSessionId, cwd}) async =>
+          null,
+    );
+    addTearDown(() => KernelPluginManager.current = previous);
+
+    final transport = _SwarmUpdateTransport();
+    final session = SessionRecord(
+      id: 'claude-plain-resume',
+      title: 'Plain Chat',
+      updatedAt: DateTime.utc(2026, 11, 29),
+      cwd: '/tmp/app',
+      path: '/tmp/app/claude-plain-resume.jsonl',
+    );
+    final kernel = ClaudeCodeKernel(
+      MockKernels.claudeCode,
+      KernelContext(cwd: '/tmp/app', resume: session),
+      providers: ModelProviders.memory(),
+      start: (_) async => transport,
+      readHistory: (_) async => [
+        {
+          'type': 'user',
+          'uuid': 'u1',
+          'message': {'role': 'user', 'content': 'earlier question'},
+        },
+      ],
+    );
+    addTearDown(kernel.dispose);
+    final transcript = Transcript();
+    kernel.events.listen(transcript.apply);
+    kernel.prepare();
+    await pumpEventQueue();
+
+    // User starts a new /swarm in this resumed plain conversation.
+    kernel.send(const KernelTurn(id: 'turn-swarm', text: '/swarm audit repo'));
+    await pumpEventQueue();
+
+    final now = DateTime.now().toUtc();
+    final freshSwarm = SwarmSnapshot(
+      swarmId: 'agy-new-swarm',
+      title: 'Fresh Swarm',
+      members: const [
+        SwarmMember(
+          name: 'coordinator',
+          conversationId: 'agy-new-swarm',
+          role: SwarmMemberRole.coordinator,
+          status: SwarmMemberStatus.working,
+        ),
+        SwarmMember(
+          name: 'helper-fast',
+          conversationId: '44444444-4444-4444-4444-444444444444',
+          role: SwarmMemberRole.worker,
+          status: SwarmMemberStatus.waiting,
+          brief: 'Quick check',
+        ),
+      ],
+      messages: [
+        SwarmMessage(
+          seq: 1,
+          agent: 'coordinator',
+          kind: 'brief',
+          text: '@helper-fast Quick check',
+          timestamp: now,
+          mentions: const ['helper-fast'],
+        ),
+        SwarmMessage(
+          seq: 2,
+          agent: 'helper-fast',
+          text: '@coordinator Quick check done!',
+          timestamp: now.add(const Duration(seconds: 1)),
+          mentions: const ['coordinator'],
+        ),
+      ],
+    );
+
+    transport.push({
+      'type': 'system',
+      'subtype': 'swarm_update',
+      'swarm': freshSwarm.toJson(),
+    });
+    await pumpEventQueue();
+
+    final bubbles = [
+      for (var i = 0; i < transcript.length; i++)
+        if (transcript.itemAt(i) case final UserMessageItem msg
+            when msg.fromAgent != null)
+          msg.text,
+    ];
+    final cards = [
+      for (var i = 0; i < transcript.length; i++)
+        if (transcript.itemAt(i) case final AgentItem card) card.description,
+    ];
+    expect(bubbles, ['@coordinator Quick check done!']);
+    expect(cards, ['@helper-fast']);
+  });
+
+  test(
+    'resumed session where restoreSwarm failed and user sent a turn before '
+    'first swarm_update suppresses old posts but emits fresh posts',
+    () async {
+      final previous = KernelPluginManager.current;
+      KernelPluginManager.current = FakeAntigravityPluginManager(
+        onRestoreSwarm: (_, {required sessionId, remoteSessionId, cwd}) async =>
+            null,
+      );
+      addTearDown(() => KernelPluginManager.current = previous);
+
+      final transport = _SwarmUpdateTransport();
+      final session = SessionRecord(
+        id: 'claude-mixed-resume',
+        title: 'Mixed Swarm',
+        updatedAt: DateTime.utc(2026, 11, 29),
+        cwd: '/tmp/app',
+        path: '/tmp/app/claude-mixed-resume.jsonl',
+      );
+      final kernel = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        KernelContext(cwd: '/tmp/app', resume: session),
+        providers: ModelProviders.memory(),
+        start: (_) async => transport,
+        readHistory: (_) async => const [],
+      );
+      addTearDown(kernel.dispose);
+      final transcript = Transcript();
+      kernel.events.listen(transcript.apply);
+
+      // User sends a new message before the first live swarm_update arrives.
+      kernel.send(const KernelTurn(id: 'turn-resume', text: 'continue'));
+      await pumpEventQueue();
+
+      final now = DateTime.now().toUtc();
+      final yesterday = now.subtract(const Duration(hours: 12));
+      final mixedSnapshot = SwarmSnapshot(
+        swarmId: 'agy-mixed-1',
+        title: 'Mixed Swarm',
+        members: const [
+          SwarmMember(
+            name: 'coordinator',
+            conversationId: 'agy-mixed-1',
+            role: SwarmMemberRole.coordinator,
+            status: SwarmMemberStatus.working,
+          ),
+          SwarmMember(
+            name: 'old-idle',
+            conversationId: '55555555-5555-5555-5555-555555555555',
+            role: SwarmMemberRole.worker,
+            status: SwarmMemberStatus.waiting,
+          ),
+          SwarmMember(
+            name: 'active-worker',
+            conversationId: '66666666-6666-6666-6666-666666666666',
+            role: SwarmMemberRole.worker,
+            status: SwarmMemberStatus.waiting,
+          ),
+        ],
+        messages: [
+          SwarmMessage(
+            seq: 1,
+            agent: 'coordinator',
+            kind: 'brief',
+            text: '@old-idle Yesterday task',
+            timestamp: yesterday,
+            mentions: const ['old-idle'],
+          ),
+          SwarmMessage(
+            seq: 2,
+            agent: 'old-idle',
+            text: '@coordinator Yesterday report',
+            timestamp: yesterday.add(const Duration(minutes: 5)),
+            mentions: const ['coordinator'],
+          ),
+          SwarmMessage(
+            seq: 3,
+            agent: 'active-worker',
+            text: '@coordinator Fresh report after resume',
+            timestamp: now.add(const Duration(seconds: 1)),
+            mentions: const ['coordinator'],
+          ),
+        ],
+      );
+
+      transport.push({
+        'type': 'system',
+        'subtype': 'swarm_update',
+        'swarm': mixedSnapshot.toJson(),
+      });
+      await pumpEventQueue();
+
+      final bubbles = [
+        for (var i = 0; i < transcript.length; i++)
+          if (transcript.itemAt(i) case final UserMessageItem msg
+              when msg.fromAgent != null)
+            msg.text,
+      ];
+      final cards = [
+        for (var i = 0; i < transcript.length; i++)
+          if (transcript.itemAt(i) case final AgentItem card) card.description,
+      ];
+      expect(bubbles, ['@coordinator Fresh report after resume']);
+      expect(cards, ['@active-worker']);
+    },
+  );
+}
+
+class _SwarmUpdateTransport implements ClaudeCodeTransport {
+  final StreamController<Map<String, Object?>> _out =
+      StreamController.broadcast();
+
+  @override
+  Stream<Map<String, Object?>> get messages => _out.stream;
+
+  void push(Map<String, Object?> message) => _out.add(message);
+
+  @override
+  void write(Map<String, Object?> message) {
+    if (message['type'] != 'control_request') return;
+    final request = (message['request'] as Map).cast<String, Object?>();
+    final payload = request['subtype'] == 'initialize'
+        ? <String, Object?>{
+            'commands': const <Object?>[],
+            'models': const [
+              {
+                'value': 'sonnet',
+                'displayName': 'Sonnet',
+                'description': 'Claude Sonnet',
+              },
+            ],
+            'current_permission_mode': 'default',
+          }
+        : const <String, Object?>{};
+    push({
+      'type': 'control_response',
+      'response': {
+        'subtype': 'success',
+        'request_id': message['request_id'],
+        'response': payload,
+      },
+    });
+  }
+
+  @override
+  void close() {
+    if (!_out.isClosed) _out.close();
+  }
+
+  @override
+  Future<void> get exited async {}
 }

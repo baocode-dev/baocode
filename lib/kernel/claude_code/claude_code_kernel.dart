@@ -356,6 +356,16 @@ class ClaudeCodeKernel
   /// and populates earlier worker cards in place.
   SwarmSnapshot? _restoredSwarm;
 
+  /// Whether at least one live `swarm_update` has already arrived in this
+  /// kernel instance, so the resumed-session fallback only evaluates the first
+  /// live snapshot.
+  bool _liveSwarmSeen = false;
+
+  /// UTC timestamp of the first user turn sent in this kernel instance, used
+  /// to distinguish pre-existing swarm history from a swarm newly started
+  /// after resuming a conversation.
+  DateTime? _firstSentAt;
+
   /// Earliest entry UTC timestamp loaded so far, used as the upper bound when
   /// interleaving swarm board posts into an earlier page.
   DateTime? _replayedEarliestUtc;
@@ -1418,6 +1428,7 @@ class ClaudeCodeKernel
       }
     }
     _sent[turn.id] = turn;
+    _firstSentAt ??= DateTime.now().toUtc();
     if (_turn != null && _running && _providerKey != _launchedProvider) {
       // Another upstream picked while a turn runs (one retrying a provider
       // out of its usage, say): the message is for it, not for the process
@@ -2579,6 +2590,20 @@ class ClaudeCodeKernel
       case 'system' when message['subtype'] == 'swarm_update':
         if (message['swarm'] case final Map<Object?, Object?> raw) {
           final snapshot = SwarmSnapshot.fromJson(raw.cast<String, Object?>());
+          if (!_liveSwarmSeen &&
+              _context.resume != null &&
+              _restoredSwarm == null) {
+            if (_firstSentAt case final firstSentAt?) {
+              final cutoff = firstSentAt.subtract(const Duration(seconds: 5));
+              if (_translator.recordSwarmHistoryBefore(snapshot, cutoff)) {
+                _restoredSwarm = snapshot;
+              }
+            } else {
+              _restoredSwarm = snapshot;
+              _translator.recordSwarmHistory(snapshot);
+            }
+          }
+          _liveSwarmSeen = true;
           _translator.applySwarm(snapshot);
           emit(SwarmReported(nextSeq, snapshot));
         }

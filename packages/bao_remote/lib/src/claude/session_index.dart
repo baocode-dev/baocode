@@ -31,15 +31,17 @@ class SessionIndex {
     List<String?>? ids,
     List<String?>? parents,
     Map<int, String>? texts,
+    Map<String, int>? syncMarkers,
   }) : mark = mark ?? Uint8List(0),
        starts = starts ?? <int>[],
        ends = ends ?? <int>[],
        kinds = kinds ?? <int>[],
        ids = ids ?? <String?>[],
        parents = parents ?? <String?>[],
-       texts = texts ?? <int, String>{};
+       texts = texts ?? <int, String>{},
+       syncMarkers = syncMarkers ?? <String, int>{};
 
-  static const int formatVersion = 1;
+  static const int formatVersion = 2;
   static const int _markLength = 32;
   static const int _chunkBytes = 4 << 20;
 
@@ -64,6 +66,10 @@ class SessionIndex {
   /// Sparse searchable text (user prompts + assistant text blocks only,
   /// excluding tool I/O, thinking, and CLI wrappers), keyed by row index.
   final Map<int, String> texts;
+
+  /// Latest active plugin session sync marker row (`antigravity-session` /
+  /// `kernel-session`), keyed by canonical plugin/kernel id.
+  final Map<String, int> syncMarkers;
 
   static final _json = utf8.decoder.fuse(json.decoder);
 
@@ -210,8 +216,33 @@ class SessionIndex {
     if (text != null && text.isNotEmpty) {
       index.texts[row] = text;
     }
+    _trackSyncMarker(index, entry, row);
     return true;
   }
+
+  static void _trackSyncMarker(
+    SessionIndex index,
+    Map<String, Object?> entry,
+    int row,
+  ) {
+    switch (entry) {
+      case {'type': 'antigravity-session', 'agySessionId': final String id}
+          when id.isNotEmpty:
+        index.syncMarkers['antigravity'] = row;
+      case {'type': 'kernel-session', 'kernelId': final String kernelId}
+          when kernelId.isNotEmpty:
+        final key = kernelId == 'antigravity-acp' ? 'antigravity' : kernelId;
+        final remoteId = entry['remoteSessionId'];
+        if (remoteId is String && remoteId.isNotEmpty) {
+          index.syncMarkers[key] = row;
+        } else {
+          index.syncMarkers.remove(key);
+        }
+    }
+  }
+
+  /// Active plugin session sync marker rows in file order.
+  List<int> syncMarkerRows() => syncMarkers.values.toList()..sort();
 
   /// Decodes a single JSONL line into a map, or null if malformed/not a map.
   static Map<String, Object?>? decodeBytes(Uint8List bytes) {
@@ -349,7 +380,10 @@ class SessionIndex {
     'kinds': kinds,
     'ids': ids,
     'parents': parents,
-    'texts': {for (final MapEntry(:key, :value) in texts.entries) '$key': value},
+    'texts': {
+      for (final MapEntry(:key, :value) in texts.entries) '$key': value,
+    },
+    'syncMarkers': syncMarkers,
   };
 
   static SessionIndex? fromJson(Map<Object?, Object?> json) {
@@ -366,6 +400,7 @@ class SessionIndex {
       'ids': final List<Object?> ids,
       'parents': final List<Object?> parents,
       'texts': final Map<Object?, Object?> texts,
+      'syncMarkers': final Map<Object?, Object?> rawSyncMarkers,
     }) {
       final n = starts.length;
       if (ends.length != n ||
@@ -375,6 +410,13 @@ class SessionIndex {
         return null;
       }
       try {
+        final syncMarkers = <String, int>{};
+        for (final MapEntry(:key, :value) in rawSyncMarkers.entries) {
+          final k = key! as String;
+          final row = value! as int;
+          if (row < 0 || row >= n) return null;
+          syncMarkers[k] = row;
+        }
         return SessionIndex(
           path: path,
           size: size,
@@ -390,6 +432,7 @@ class SessionIndex {
             for (final MapEntry(:key, :value) in texts.entries)
               int.parse(key! as String): value! as String,
           },
+          syncMarkers: syncMarkers,
         );
       } on Object {
         return null;
@@ -537,8 +580,12 @@ class SessionIndex {
     r'^<agent-message\b[^>]*>([\s\S]*)</agent-message>(?:\s*([\s\S]*))?$',
   );
   static final _agentMessageOpen = RegExp(r'^<agent-message\b[^>]*>([\s\S]*)$');
-  static final _commandName = RegExp(r'<command-name>([\s\S]*?)</command-name>');
-  static final _commandArgs = RegExp(r'<command-args>([\s\S]*?)</command-args>');
+  static final _commandName = RegExp(
+    r'<command-name>([\s\S]*?)</command-name>',
+  );
+  static final _commandArgs = RegExp(
+    r'<command-args>([\s\S]*?)</command-args>',
+  );
 }
 
 /// Manages gzip-compressed [SessionIndex] sidecar files on disk under
@@ -554,10 +601,10 @@ class SessionIndexStore {
   String? indexFilePath(String sessionPath) {
     final dir = cacheDir;
     if (dir == null || dir.isEmpty) return null;
-    final key = sha256.convert(utf8.encode(sessionPath)).toString().substring(
-      0,
-      24,
-    );
+    final key = sha256
+        .convert(utf8.encode(sessionPath))
+        .toString()
+        .substring(0, 24);
     return p.join(dir, '$key.idx.gz');
   }
 

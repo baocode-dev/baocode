@@ -1411,6 +1411,7 @@ ClaudeHistoryPage _page(
     }
   }
   return ClaudeHistoryPage([
+    if (before == null) ...branch.syncMarkerEntries(),
     if (before == null)
       for (var i = 0; i < start; i++)
         if (branch.isGoalAt(i)) branch[i],
@@ -1442,6 +1443,13 @@ class _Branch extends ListBase<Map<String, Object?>> {
   @override
   void operator []=(int index, Map<String, Object?> entry) =>
       _read[index] = entry;
+
+  /// Latest active plugin session sync markers recorded anywhere in the file,
+  /// oldest first, so the initial page can restore linked plugin state (e.g.
+  /// swarms) without scanning earlier pages.
+  List<Map<String, Object?>> syncMarkerEntries() => [
+    for (final row in _index.syncMarkerRows()) _index.entry(_file, row),
+  ];
 
   String? idAt(int index) => _index.ids[_rows[index]];
 
