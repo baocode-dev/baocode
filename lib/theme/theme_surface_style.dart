@@ -1,3 +1,29 @@
+// 曜石靛光（Obsidian Indigo）表面样式维护约定与修改风险提示：
+// 改动本文件的颜色、边框、阴影或卡片渐变区间前，请先核对以下联动影响并确认改动风险：
+// 1. 视觉联动平衡：前景色阶、0.5px 物理像素细边、分组磨砂卡片顶部 72px 定高柔光
+//    （`frostedCardGradient`）、悬停微光透明度与两层阴影深度是整体配套调校的；单独修改
+//    其中一项可能导致高矮卡片明暗跳变、边框叠粗或暗底对比度退化，请结合真实桌面渲染复核。
+// 2. 作用域与退化兼容：保持 `ThemeSurfaceStyle.current == null` 严格短路，确保
+//    Bao Dark / Bao Light 与第三方扩展主题不受影响，并保留减弱动态
+//    （`MediaQuery.disableAnimations`）和高对比度模式退化。
+// 3. 回归验证：任何修改后请运行 `flutter test test/theme/obsidian_indigo_theme_test.dart`
+//    并在桌面端复核实际渲染效果。
+//
+// Maintenance invariants for the Obsidian Indigo surface style:
+// Before modifying colors, rims, shadows, or gradient spans here, verify the
+// cross-cutting trade-offs below and double-check visual/memory impact:
+// 1. Visual balance: foreground contrast, 0.5px physical hairlines, the fixed
+//    72px frosted-card top highlight (`frostedCardGradient`), specular alphas,
+//    and two-layer shadow tiers are tuned together. Adjusting one token in
+//    isolation can cause brightness jumps between short/tall cards, doubled
+//    strokes, or contrast regressions—review real desktop captures first.
+// 2. Scope & fallback: keep `ThemeSurfaceStyle.current == null` strictly
+//    short-circuited so Bao Dark, Bao Light, and extension themes remain
+//    unaffected, and preserve `MediaQuery.disableAnimations` and high-contrast
+//    fallbacks.
+// 3. Verification: run `flutter test test/theme/obsidian_indigo_theme_test.dart`
+//    and verify real desktop rendering after any change.
+
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 

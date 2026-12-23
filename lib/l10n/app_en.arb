@@ -2908,7 +2908,7 @@
   "themeAuto": "Auto",
   "themeFollowSystem": "Follow system",
   "themeSelectPlaceholder": "Select Color Theme",
-  "themeObsidianIndigo": "Obsidian Indigo (Alpha)",
+  "themeObsidianIndigo": "Obsidian Indigo (Beta)",
   "@themeObsidianIndigo": {
     "description": "Display name of the built-in Obsidian Indigo dark theme."
   },

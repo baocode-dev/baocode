@@ -123,11 +123,11 @@ void main() {
       );
       expect(
         localizedColorThemeLabel(entry, AppLocalizationsZh()),
-        '曜石靛光 (Alpha)',
+        '曜石靛光 (Beta)',
       );
       expect(
         localizedColorThemeLabel(entry, AppLocalizationsEn()),
-        'Obsidian Indigo (Alpha)',
+        'Obsidian Indigo (Beta)',
       );
 
       // Switching away immediately short-circuits optional surface style.
@@ -496,7 +496,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('曜石靛光 (Alpha)'), findsOneWidget);
+      expect(find.text('曜石靛光 (Beta)'), findsOneWidget);
       expect(themes.colorTheme.settingsId, 'Obsidian Indigo');
     },
   );

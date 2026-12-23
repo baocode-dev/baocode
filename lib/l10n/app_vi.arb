@@ -4037,7 +4037,7 @@
   "noticeAccountSwitchUnknown": "Đã chuyển tài khoản {target}",
   "stripAlwaysAccept": "Luôn chấp nhận",
   "usageCompactContext": "Rút gọn ngữ cảnh",
-  "themeObsidianIndigo": "Obsidian Indigo (Alpha)",
+  "themeObsidianIndigo": "Obsidian Indigo (Beta)",
   "scmRefusedOwnership": "Git từ chối đọc kho trong thư mục đang mở vì thư mục .git thuộc về người dùng khác. Điều này có thể xảy ra sau khi cài lại hệ thống, đổi tài khoản hoặc khôi phục bản sao lưu. Git từ chối truy cập vì lý do bảo mật (CVE-2022-24765).",
   "scmMarkSafe": "Đánh dấu kho là an toàn",
   "scmMarkSafeConfirmTitle": "Đánh dấu kho này là an toàn?",
