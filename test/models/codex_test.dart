@@ -615,6 +615,25 @@ void main() {
       expect(model.efforts, ['low', 'high', 'persistent']);
       expect(model.images, isTrue);
     });
+
+    test('parses alternate reasoning effort keys and resolves persistent', () {
+      final models = parseCodexModels({
+        'models': [
+          {
+            'slug': 'gpt-6-priority',
+            'visibility': 'list',
+            'supported_reasoning_levels': [
+              {'reasoning_effort': 'low'},
+              {'reasoningEffort': 'high'},
+              {'id': 'persistent'},
+              {'effort': 'ultra'},
+            ],
+          },
+        ],
+      });
+      expect(models.single.efforts, ['low', 'high', 'persistent']);
+      expect(resolveCodexEffort('persistent'), 'disabled');
+    });
   });
 
   group('accounts', () {

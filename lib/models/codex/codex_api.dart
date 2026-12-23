@@ -129,7 +129,7 @@ Map<String, String> codexHeaders(
 /// Normalizes Codex catalog UI aliases (`persistent`, `ultra`) to the effort
 /// value the Responses backend accepts (`ModelInfo::resolve_reasoning_effort`
 /// in codex-rs).
-String _resolveCodexEffort(
+String resolveCodexEffort(
   String rawEffort, {
   Iterable<String>? supportedEfforts,
 }) {
@@ -164,7 +164,7 @@ Map<String, Object?> prepareCodexRequest(
   request['instructions'] ??= '';
   if (request['reasoning'] case final Map<String, Object?> reasoning) {
     if (reasoning['effort'] case final String rawEffort) {
-      final resolved = _resolveCodexEffort(
+      final resolved = resolveCodexEffort(
         rawEffort,
         supportedEfforts: supportedEfforts,
       );
@@ -303,6 +303,9 @@ List<RemoteModel> parseCodexModels(Object? json) {
         for (final level in levels)
           if (switch (level) {
                 {'effort': final String effort} => effort,
+                {'reasoningEffort': final String effort} => effort,
+                {'reasoning_effort': final String effort} => effort,
+                {'id': final String effort} => effort,
                 final String effort => effort,
                 _ => null,
               }

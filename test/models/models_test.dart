@@ -312,6 +312,7 @@ void main() {
       expect(effortLabel('none'), 'Disable');
       expect(effortLabel('xhigh'), 'X-High');
       expect(effortLabel('minimal'), 'Minimal');
+      expect(effortLabel('persistent'), 'Persistent');
     });
 
     test('a model is picked by reference', () {

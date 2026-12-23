@@ -5379,6 +5379,7 @@ class ClaudeCodeKernel
               'high' => 'Thinks more',
               'xhigh' => 'Thinks a lot more',
               'max' => 'Most thinking, this session only',
+              'persistent' => 'Keeps working until the task is done',
               _ => '',
             },
           ),
