@@ -290,14 +290,81 @@ export async function readWindowsAgyCredential(
   return parseAgyCredentialJson(bytes);
 }
 
+function readDirTokenFile(
+  dir: string,
+): { file: string; bytes: Buffer; modifiedMs: number; isUnified: boolean } | null {
+  const trimmed = dir.trim();
+  if (!trimmed) return null;
+  const unifiedSession = path.join(trimmed, ...UNIFIED_SESSION_RELATIVE.split("/"));
+  const unifiedToken = path.join(trimmed, ...UNIFIED_TOKEN_RELATIVE.split("/"));
+  if (existsSync(unifiedSession) && existsSync(unifiedToken)) {
+    try {
+      const st = statSync(unifiedToken);
+      if (st.isFile() && st.size > 0) {
+        const bytes = readFileSync(unifiedToken);
+        if (bytes.byteLength > 0) {
+          return {
+            file: unifiedToken,
+            bytes,
+            modifiedMs: st.mtimeMs,
+            isUnified: true,
+          };
+        }
+      }
+    } catch {
+      // Fall through to legacy token.
+    }
+  }
+  const primary = path.join(trimmed, ...PRIMARY_TOKEN_RELATIVE.split("/"));
+  if (existsSync(primary)) {
+    try {
+      const st = statSync(primary);
+      if (st.isFile() && st.size > 0) {
+        const bytes = readFileSync(primary);
+        if (bytes.byteLength > 0) {
+          return {
+            file: primary,
+            bytes,
+            modifiedMs: st.mtimeMs,
+            isUnified: false,
+          };
+        }
+      }
+    } catch {
+      // Fall through to companion token.
+    }
+  }
+  const companion = path.join(trimmed, COMPANION_TOKEN_RELATIVE);
+  if (existsSync(companion)) {
+    try {
+      const st = statSync(companion);
+      if (st.isFile() && st.size > 0) {
+        const bytes = readFileSync(companion);
+        if (bytes.byteLength > 0) {
+          return {
+            file: companion,
+            bytes,
+            modifiedMs: st.mtimeMs,
+            isUnified: false,
+          };
+        }
+      }
+    } catch {
+      // Ignore unreadable companion.
+    }
+  }
+  return null;
+}
+
 /**
- * Reads the newest non-empty `antigravity-oauth-token` file between
- * `geminiDir` and `<HOME>/.gemini`.
+ * Reads the newest non-empty Antigravity OAuth token file between `geminiDir`
+ * and `<HOME>/.gemini` (or only `geminiDir` when `includeUserHome === false`).
  */
 export function readFileAgyCredential(opts: {
   environment: Record<string, string | undefined>;
   geminiDir: string;
   isWindows?: boolean;
+  includeUserHome?: boolean;
 }): LocalAgyCredential | null {
   const hit = readNewestPrimaryTokenFile(opts);
   if (!hit) return null;
@@ -308,47 +375,134 @@ function readNewestPrimaryTokenFile(opts: {
   environment: Record<string, string | undefined>;
   geminiDir: string;
   isWindows?: boolean;
+  includeUserHome?: boolean;
 }): { file: string; bytes: Buffer; modifiedMs: number } | null {
   const win = opts.isWindows ?? isWindowsPlatform();
-  const userHome = appHome(opts.environment, win).trim();
-  const relParts = PRIMARY_TOKEN_RELATIVE.split("/");
-  const candidates: string[] = [];
+  const userHome =
+    opts.includeUserHome === false ? "" : appHome(opts.environment, win).trim();
+  const dirs: string[] = [];
   if (opts.geminiDir.trim()) {
-    candidates.push(path.join(opts.geminiDir, ...relParts));
+    dirs.push(opts.geminiDir);
   }
   if (userHome) {
-    candidates.push(path.join(userHome, ".gemini", ...relParts));
+    dirs.push(path.join(userHome, ".gemini"));
   }
 
-  let newest: string | null = null;
-  let newestModifiedMs = -Infinity;
-  for (const file of candidates) {
-    try {
-      if (!existsSync(file)) continue;
-      const st = statSync(file);
-      if (!st.isFile() || st.size <= 0) continue;
-      if (newest === null || st.mtimeMs > newestModifiedMs) {
-        newest = file;
-        newestModifiedMs = st.mtimeMs;
-      }
-    } catch {
-      // Ignore transient filesystem errors.
+  let newest: { file: string; bytes: Buffer; modifiedMs: number } | null = null;
+  for (const dir of dirs) {
+    const hit = readDirTokenFile(dir);
+    if (!hit) continue;
+    if (newest === null || hit.modifiedMs > newest.modifiedMs) {
+      newest = { file: hit.file, bytes: hit.bytes, modifiedMs: hit.modifiedMs };
     }
   }
-  if (!newest) return null;
-  try {
-    const bytes = readFileSync(newest);
-    if (bytes.byteLength === 0) return null;
-    return { file: newest, bytes, modifiedMs: newestModifiedMs };
-  } catch {
+  return newest;
+}
+
+export interface LocalCliCredentialSnapshot {
+  source: "windows-keyring" | "user-gemini-dir";
+  /** Present when `source === "user-gemini-dir"` (`<HOME>/.gemini`). */
+  sourceDir?: string;
+  /** Present when `source === "windows-keyring"` (raw OAuth token JSON bytes). */
+  tokenBytes?: Uint8Array;
+  /** Optional companion token bytes when present alongside `tokenBytes`. */
+  companionBytes?: Uint8Array;
+  email: string | null;
+  fingerprint: string;
+  /** `null` when the source has no filesystem mtime (e.g. Windows Credential Manager). */
+  modifiedMs: number | null;
+}
+
+/**
+ * Reads the user's local terminal `agy` OAuth credentials without prompting or
+ * mutating any terminal state. Excludes `geminiDir` itself so BaoCode never
+ * re-imports its own isolated directory.
+ */
+export async function readLocalCliAgyCredential(opts: {
+  environment: Record<string, string | undefined>;
+  geminiDir: string;
+  platform?: string;
+  readWindowsBytes?: () => Promise<Uint8Array | null>;
+}): Promise<LocalCliCredentialSnapshot | null> {
+  const platform = opts.platform ?? process.platform;
+  const win = isWindowsPlatform(platform);
+  const userHome = appHome(opts.environment, win).trim();
+  const userGeminiDir = userHome ? path.join(userHome, ".gemini") : "";
+  const normalizedGemini = opts.geminiDir.trim()
+    ? path.normalize(opts.geminiDir)
+    : "";
+  const canReadUserGemini =
+    userGeminiDir.length > 0 &&
+    (!normalizedGemini || path.normalize(userGeminiDir) !== normalizedGemini);
+
+  const readUserGeminiSnapshot = (): LocalCliCredentialSnapshot | null => {
+    if (!canReadUserGemini) return null;
+    const hit = readDirTokenFile(userGeminiDir);
+    if (!hit) return null;
+    const meta = parseAgyCredentialJson(hit.bytes);
+    return {
+      source: "user-gemini-dir",
+      sourceDir: userGeminiDir,
+      email: meta.email,
+      fingerprint: meta.fingerprint,
+      modifiedMs: hit.modifiedMs,
+    };
+  };
+
+  if (win) {
+    // Respect explicit file-storage override in the user's environment first,
+    // otherwise prefer Windows Credential Manager and fall back to ~/.gemini.
+    const preferFile = usesFileTokenStorage(opts.environment, true);
+    if (preferFile) {
+      const fileSnap = readUserGeminiSnapshot();
+      if (fileSnap) return fileSnap;
+    }
+
+    const winBytes = await (opts.readWindowsBytes
+      ? opts.readWindowsBytes()
+      : readWindowsAgyCredentialBytes("gemini:antigravity", platform));
+    if (winBytes && winBytes.byteLength > 0) {
+      const meta = parseAgyCredentialJson(winBytes);
+      let companionBytes: Uint8Array | undefined;
+      if (canReadUserGemini) {
+        const compPath = path.join(userGeminiDir, COMPANION_TOKEN_RELATIVE);
+        try {
+          if (existsSync(compPath)) {
+            const comp = readFileSync(compPath);
+            if (comp.byteLength > 0) companionBytes = new Uint8Array(comp);
+          }
+        } catch {
+          // Optional companion.
+        }
+      }
+      return {
+        source: "windows-keyring",
+        tokenBytes: winBytes,
+        ...(companionBytes ? { companionBytes } : {}),
+        email: meta.email,
+        fingerprint: meta.fingerprint,
+        modifiedMs: null,
+      };
+    }
+
+    if (!preferFile) {
+      return readUserGeminiSnapshot();
+    }
     return null;
   }
+
+  return readUserGeminiSnapshot();
 }
 
 export interface ProbeLocalCredentialOptions {
   environment: Record<string, string | undefined>;
   geminiDir: string;
   platform?: string;
+  /**
+   * When `true`, probes only BaoCode's isolated `geminiDir` and never reads the
+   * OS keyring or `<HOME>/.gemini`.
+   */
+  isolatedVault?: boolean;
   readWindows?: () => Promise<LocalAgyCredential | null>;
   readMacOsKeychain?: () => Promise<LocalAgyCredential | null>;
 }
@@ -362,6 +516,14 @@ export async function probeLocalAgyCredential(
 ): Promise<LocalAgyCredential | null> {
   const platform = opts.platform ?? process.platform;
   const win = isWindowsPlatform(platform);
+  if (opts.isolatedVault) {
+    return readFileAgyCredential({
+      environment: opts.environment,
+      geminiDir: opts.geminiDir,
+      isWindows: win,
+      includeUserHome: false,
+    });
+  }
   if (win) {
     const winCred = await (opts.readWindows
       ? opts.readWindows()
@@ -419,31 +581,101 @@ export function accountFingerprint(email: string | null | undefined): string | n
   return sha256Hex(normalized);
 }
 
-function readSignedOutAccount(markerPath: string): string | null {
+interface SignedOutMarkerData {
+  account: string | null;
+  keychainFingerprint: string | null;
+  modifiedMs: number;
+}
+
+function readSignedOutMarkerData(markerPath: string): SignedOutMarkerData | null {
   try {
+    if (!existsSync(markerPath)) return null;
+    const modifiedMs = statSync(markerPath).mtimeMs;
     const decoded = JSON.parse(readFileSync(markerPath, "utf8")) as unknown;
     if (decoded && typeof decoded === "object" && !Array.isArray(decoded)) {
-      const account = (decoded as Record<string, unknown>).account;
-      if (typeof account === "string" && SHA256_HEX_PATTERN.test(account)) {
-        return account;
-      }
+      const obj = decoded as Record<string, unknown>;
+      const account =
+        typeof obj.account === "string" && SHA256_HEX_PATTERN.test(obj.account)
+          ? obj.account
+          : null;
+      const keychainFingerprint =
+        typeof obj.keychainFingerprint === "string" &&
+        obj.keychainFingerprint.trim().length > 0
+          ? obj.keychainFingerprint.trim()
+          : null;
+      return { account, keychainFingerprint, modifiedMs };
     }
+    return { account: null, keychainFingerprint: null, modifiedMs };
   } catch {
-    // Older or unreadable markers require explicit sign-in.
+    // Older or unreadable markers still block silent auto-login.
+    try {
+      return {
+        account: null,
+        keychainFingerprint: null,
+        modifiedMs: statSync(markerPath).mtimeMs,
+      };
+    } catch {
+      return null;
+    }
   }
-  return null;
+}
+
+export function hasSignedOutMarker(root: string): boolean {
+  try {
+    return existsSync(path.join(root, SIGNED_OUT_MARKER_NAME));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns `true` when an explicit `.signed-out` marker should suppress silent
+ * auto-importing of a local CLI credential (same account or older mtime).
+ */
+export function isLocalCredentialBlockedBySignedOut(opts: {
+  root: string;
+  email: string | null;
+  modifiedMs: number | null;
+}): boolean {
+  const marker = readSignedOutMarkerData(
+    path.join(opts.root, SIGNED_OUT_MARKER_NAME),
+  );
+  if (!marker) return false;
+  const incoming = accountFingerprint(opts.email);
+  if (marker.account === null || incoming === null) return true;
+  if (marker.account === incoming) {
+    return opts.modifiedMs === null || opts.modifiedMs <= marker.modifiedMs;
+  }
+  return false;
+}
+
+/**
+ * Returns `true` when a macOS Keychain sign-out marker still matches the
+ * current Keychain metadata (`mdat`), meaning the user has not re-signed in
+ * through the terminal since signing out of BaoCode.
+ */
+export function isKeychainSignedOutBlocked(
+  root: string,
+  currentKeychainFingerprint: string | null,
+): boolean {
+  const marker = readSignedOutMarkerData(
+    path.join(root, SIGNED_OUT_MARKER_NAME),
+  );
+  if (!marker) return false;
+  if (
+    marker.keychainFingerprint &&
+    currentKeychainFingerprint &&
+    marker.keychainFingerprint !== currentKeychainFingerprint
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function readTargetTokenMeta(geminiDir: string): LocalAgyCredential | null {
-  try {
-    const file = path.join(geminiDir, ...PRIMARY_TOKEN_RELATIVE.split("/"));
-    if (!existsSync(file)) return null;
-    const bytes = readFileSync(file);
-    if (bytes.byteLength === 0) return null;
-    return parseAgyCredentialJson(bytes);
-  } catch {
-    return null;
-  }
+  const hit = readDirTokenFile(geminiDir);
+  if (!hit) return null;
+  return parseAgyCredentialJson(hit.bytes);
 }
 
 function defaultRestrictFile(filePath: string): boolean {
@@ -590,9 +822,10 @@ export function syncUserFileTokens(opts: {
     const marker = path.join(opts.root, SIGNED_OUT_MARKER_NAME);
     const signedOut = existsSync(marker);
     if (signedOut) {
-      const previous = readSignedOutAccount(marker);
+      const markerData = readSignedOutMarkerData(marker);
+      const previous = markerData?.account ?? null;
       const incoming = accountFingerprint(sourceMeta.email);
-      const markerModifiedMs = statSync(marker).mtimeMs;
+      const markerModifiedMs = markerData?.modifiedMs ?? statSync(marker).mtimeMs;
       if (
         previous === null ||
         incoming === null ||
@@ -680,15 +913,24 @@ export function markSignedOut(opts: {
   environment: Record<string, string | undefined>;
   root: string;
   geminiDir: string;
+  email?: string | null;
+  keychainFingerprint?: string | null;
   isWindows?: boolean;
 }): void {
   const win = opts.isWindows ?? isWindowsPlatform();
-  const account = usesFileTokenStorage(opts.environment, win)
-    ? accountFingerprint(readTargetTokenMeta(opts.geminiDir)?.email)
-    : null;
+  const resolvedEmail =
+    opts.email ??
+    (usesFileTokenStorage(opts.environment, win)
+      ? readTargetTokenMeta(opts.geminiDir)?.email ?? null
+      : null);
+  const account = accountFingerprint(resolvedEmail);
+  const payload: Record<string, unknown> = { account };
+  if (opts.keychainFingerprint?.trim()) {
+    payload.keychainFingerprint = opts.keychainFingerprint.trim();
+  }
   writePrivateFile(
     path.join(opts.root, SIGNED_OUT_MARKER_NAME),
-    Buffer.from(JSON.stringify({ account }), "utf8"),
+    Buffer.from(JSON.stringify(payload), "utf8"),
     { isWindows: win },
   );
 }
@@ -871,9 +1113,10 @@ export function applyRemoteLocalCredentials(opts: {
   const marker = path.join(opts.root, SIGNED_OUT_MARKER_NAME);
   const signedOut = existsSync(marker);
   if (signedOut) {
-    const previous = readSignedOutAccount(marker);
+    const markerData = readSignedOutMarkerData(marker);
+    const previous = markerData?.account ?? null;
     const incoming = accountFingerprint(meta.email);
-    const markerModifiedMs = statSync(marker).mtimeMs;
+    const markerModifiedMs = markerData?.modifiedMs ?? statSync(marker).mtimeMs;
     if (
       previous === null ||
       incoming === null ||

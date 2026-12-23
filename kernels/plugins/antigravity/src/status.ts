@@ -625,9 +625,9 @@ export function buildAgyStatusPanel(state: AgyStatusState): PluginStatusPanel {
       id: "account",
       title: t("Google Account", "Google 账号", "Tài khoản Google"),
       subtitle: t(
-        "Signing in opens the browser. Credentials are stored isolated from your terminal Antigravity CLI.",
-        "登录会打开浏览器。凭据独立保存，与终端里的 Antigravity CLI 互不影响。",
-        "Đăng nhập sẽ mở trình duyệt. Thông tin đăng nhập được lưu riêng, tách biệt với Antigravity CLI trong terminal.",
+        "Reuses your terminal Antigravity CLI login when available. Signing in or adding accounts here stores credentials separately so your terminal login stays untouched.",
+        "优先复用本机终端的 Antigravity CLI 登录状态；在此登录或添加账号会将凭据独立保存，不影响终端里的登录。",
+        "Tự động dùng lại phiên đăng nhập Antigravity CLI trên máy khi có sẵn. Đăng nhập hoặc thêm tài khoản tại đây sẽ lưu thông tin riêng, không ảnh hưởng đến terminal.",
       ),
       badge: accountBadge,
       rows: accountRows,

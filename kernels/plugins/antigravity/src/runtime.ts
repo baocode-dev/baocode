@@ -55,16 +55,22 @@ import {
 import {
   type AgyCredentialSyncResult,
   type LocalAgyCredential,
+  type LocalCliCredentialSnapshot,
   UNCHANGED_CREDENTIAL_SYNC,
   applyRemoteLocalCredentials,
   buildProcessEnvironment,
   clearSignedOut,
   exportLocalCredentials,
+  hasSignedOutMarker,
+  isKeychainSignedOutBlocked,
+  isLocalCredentialBlockedBySignedOut,
   markSignedOut,
   probeLocalAgyCredential,
+  readLocalCliAgyCredential,
+  readMacOsKeychainAgyMetadata,
   readTargetTokenMeta,
-  readWindowsAgyCredentialBytes,
   syncUserFileTokens,
+  usesFileTokenStorage,
 } from "./credentials.ts";
 import {
   AGY_HELLO,
@@ -80,6 +86,7 @@ import {
   expandLeadingTilde,
   isAllowedDownloadUrl,
   isLinuxPlatform,
+  isMacPlatform,
   isRunnableFile,
   isTarGzPath,
   isWindowsPlatform,
@@ -761,6 +768,11 @@ export interface AgyRuntimeOptions {
   runModels?: RunModelsFn;
   runQuota?: RunQuotaFn;
   probeCredential?: ProbeCredentialFn;
+  /** Override reading local terminal `agy` credentials (primarily for tests). */
+  readLocalCliCredential?: (opts: {
+    environment: Record<string, string>;
+    geminiDir: string;
+  }) => Promise<LocalCliCredentialSnapshot | null>;
   openUrl?: (url: string) => Promise<boolean | void>;
   promptInput?: (opts: PromptInputOptions) => Promise<string | null>;
   forwardLoopback?: (
@@ -778,7 +790,11 @@ export interface AgyRuntimeOptions {
   apiKey?: string;
   apiBaseUrl?: string;
   fetchGatewayModels?: FetchGatewayModelsFn;
-  /** Force isolated file-based token storage across all platforms (default true). */
+  /**
+   * Override on-demand isolated file-based token storage (`undefined` enables
+   * isolation automatically once >=2 accounts exist, any isolated vault token
+   * is stored, or the user explicitly signed out of BaoCode).
+   */
   forceFileTokenStorage?: boolean;
   /** Override declared multi-account manifest options (primarily for tests). */
   accountsManifest?: PluginAccountsManifest;
@@ -822,6 +838,7 @@ export class AgyRuntimeManager {
   private modelsInFlight: Promise<AgyModel[]> | null = null;
   private quotaInFlight: Promise<AgyQuota> | null = null;
   private syncInFlight: Promise<AgyCredentialSyncResult> | null = null;
+  private syncInFlightExplicit = false;
   private installInFlight: Promise<AgyBuild> | null = null;
 
   private lastCredentialFingerprint: string | null = null;
@@ -1183,13 +1200,50 @@ export class AgyRuntimeManager {
     });
   }
 
-  async runEnvironment(): Promise<Record<string, string>> {
+  /**
+   * Whether `agy` runs with forced file-based OAuth storage isolated under
+   * `<root>/home` rather than reading the OS native keyring.
+   *
+   * Isolation activates on demand:
+   * - explicit `options.forceFileTokenStorage` always wins;
+   * - remote hosts and API Key mode keep their existing storage semantics;
+   * - local OAuth enables isolation once >=2 accounts exist, any isolated vault
+   *   token has been stored (plugin sign-in / addAccount / local CLI import),
+   *   or the user explicitly signed out of BaoCode without touching the
+   *   terminal keyring.
+   */
+  get usesIsolatedFileStorage(): boolean {
+    if (this.options.forceFileTokenStorage !== undefined) {
+      return this.options.forceFileTokenStorage;
+    }
+    if (this.isRemote || this.isApiKeyMode) {
+      return false;
+    }
+    this.ensureCacheLoaded();
+    if (this.accountStore.accounts.length >= 2) {
+      return true;
+    }
+    if (this.accountStore.hasAnyStoredTokens(this.home)) {
+      return true;
+    }
+    return hasSignedOutMarker(this.root);
+  }
+
+  private async rawBaseEnvironment(): Promise<Record<string, string>> {
     const base = this.options.environment
       ? await this.options.environment()
       : this.ctx.env;
-    const env = buildProcessEnvironment(toRecordEnv(base), this.ctx.proxyEnv, {
+    return toRecordEnv(base);
+  }
+
+  async runEnvironment(opts?: {
+    forceFileTokenStorage?: boolean;
+  }): Promise<Record<string, string>> {
+    const base = await this.rawBaseEnvironment();
+    const env = buildProcessEnvironment(base, this.ctx.proxyEnv, {
       isLinux: this.isLinux,
-      forceFileTokenStorage: this.options.forceFileTokenStorage ?? true,
+      forceFileTokenStorage:
+        opts?.forceFileTokenStorage ?? this.usesIsolatedFileStorage,
     });
     if (this.isApiKeyMode) {
       delete env.GEMINI_API_KEY;
@@ -1538,8 +1592,11 @@ export class AgyRuntimeManager {
         "Configure your Gemini API Key in Plugins → Antigravity.",
       );
     }
-    const env = await this.runEnvironment();
-    await this.syncCredentials(env);
+    let env = await this.runEnvironment();
+    const syncRes = await this.syncCredentials(env);
+    if (syncRes.changed) {
+      env = await this.runEnvironment();
+    }
     this.evictIfNeeded();
     const spare = this.takeSpare();
     if (spare) {
@@ -1801,16 +1858,28 @@ export class AgyRuntimeManager {
 
   syncCredentials(
     resolvedEnv?: Record<string, string>,
+    opts?: { explicit?: boolean },
   ): Promise<AgyCredentialSyncResult> {
-    if (this.syncInFlight) return this.syncInFlight;
-    this.syncInFlight = this.doSyncCredentials(resolvedEnv).finally(() => {
-      this.syncInFlight = null;
-    });
+    const explicit = opts?.explicit === true;
+    if (this.syncInFlight) {
+      if (!explicit || this.syncInFlightExplicit) return this.syncInFlight;
+      return this.syncInFlight.then(() =>
+        this.syncCredentials(resolvedEnv, opts),
+      );
+    }
+    this.syncInFlightExplicit = explicit;
+    this.syncInFlight = this.doSyncCredentials(resolvedEnv, explicit).finally(
+      () => {
+        this.syncInFlight = null;
+        this.syncInFlightExplicit = false;
+      },
+    );
     return this.syncInFlight;
   }
 
   private async doSyncCredentials(
     resolvedEnv?: Record<string, string>,
+    explicit = false,
   ): Promise<AgyCredentialSyncResult> {
     this.ensureCacheLoaded();
     this._syncingCredentials = true;
@@ -1825,7 +1894,7 @@ export class AgyRuntimeManager {
       if (this.isRemote) {
         return await this.syncRemoteCredentials(env);
       }
-      return await this.syncLocalCredentials(env);
+      return await this.syncLocalCredentials(env, explicit);
     } finally {
       this._syncingCredentials = false;
     }
@@ -1920,21 +1989,292 @@ export class AgyRuntimeManager {
     return result;
   }
 
+  /**
+   * Imports or refreshes local terminal `agy` credentials (Windows Credential
+   * Manager or `<HOME>/.gemini`) into `accountStore` and `<root>/home` without
+   * mutating terminal data or clobbering unrelated vault slots.
+   *
+   * - `explicit: false` (background auto-recovery): only acts when the vault is
+   *   empty, the active slot is missing tokens / `signedOut`, or the single
+   *   vault slot matches the local account email and refreshed its token.
+   * - `explicit: true` (user clicked Sync): preserves existing accounts, adds a
+   *   new slot when the local email differs, or refreshes/recovers the matching
+   *   slot, then activates and applies it to `this.home`.
+   */
+  private async importLocalCliCredential(
+    rawEnv: Record<string, string>,
+    opts: { explicit: boolean },
+  ): Promise<AgyCredentialSyncResult | null> {
+    if (this.isRemote || this.isApiKeyMode) return null;
+    // When tests inject a mock `probeCredential` without `readLocalCliCredential`,
+    // never read real host credentials from the developer's OS keyring.
+    if (!this.options.readLocalCliCredential && this.options.probeCredential) {
+      return null;
+    }
+
+    let local: LocalCliCredentialSnapshot | null;
+    try {
+      local = this.options.readLocalCliCredential
+        ? await this.options.readLocalCliCredential({
+            environment: rawEnv,
+            geminiDir: this.home,
+          })
+        : await readLocalCliAgyCredential({
+            environment: rawEnv,
+            geminiDir: this.home,
+            platform: this.platform,
+          });
+    } catch {
+      return null;
+    }
+    if (!local) return null;
+
+    if (
+      !opts.explicit &&
+      isLocalCredentialBlockedBySignedOut({
+        root: this.root,
+        email: local.email,
+        modifiedMs: local.modifiedMs,
+      })
+    ) {
+      return null;
+    }
+
+    const accounts = this.accountStore.accounts;
+    const active = this.accountStore.activeAccount();
+    const activeHasTokens = active
+      ? this.accountStore.hasSlotTokens(active.id)
+      : false;
+    const homeIdentity = readGeminiDirTokenIdentity(this.home);
+
+    const localEmailNorm = local.email?.trim().toLowerCase() ?? null;
+    const activeEmailNorm = active?.email?.trim().toLowerCase() ?? null;
+    const sameEmailAsActive =
+      active !== undefined &&
+      localEmailNorm !== null &&
+      activeEmailNorm !== null &&
+      localEmailNorm === activeEmailNorm;
+    const sameFingerprintAsActive =
+      active !== undefined &&
+      active.fingerprint !== null &&
+      active.fingerprint === local.fingerprint;
+    const matchesActive = sameEmailAsActive || sameFingerprintAsActive;
+
+    const activeHealthyWithSameCred =
+      active !== undefined &&
+      active.status !== "signedOut" &&
+      activeHasTokens &&
+      homeIdentity !== null &&
+      homeIdentity.fingerprint === local.fingerprint;
+
+    if (activeHealthyWithSameCred) {
+      return {
+        changed: false,
+        switched: false,
+        account: local.email ?? active.email,
+        fingerprint: local.fingerprint,
+      };
+    }
+
+    const activeMissingOrSignedOut =
+      active !== undefined &&
+      (!activeHasTokens ||
+        active.status === "signedOut" ||
+        homeIdentity === null);
+
+    if (!opts.explicit) {
+      const allowAuto =
+        accounts.length === 0 ||
+        (activeMissingOrSignedOut &&
+          (matchesActive ||
+            activeEmailNorm === null ||
+            (accounts.length === 1 &&
+              !activeHasTokens &&
+              homeIdentity === null))) ||
+        (accounts.length === 1 && matchesActive);
+      if (!allowAuto) return null;
+    }
+
+    // Preserve any refreshed token in `this.home` for the previously active
+    // account before upserting/activating the imported account.
+    if (active && homeIdentity !== null) {
+      this.accountStore.syncActiveToVault(this.home);
+    }
+
+    const prevActiveId = active?.id ?? null;
+    const prevActiveWasMissingOrSignedOut = activeMissingOrSignedOut;
+
+    let slot: StoredAgyAccount | null = null;
+    if (local.source === "user-gemini-dir" && local.sourceDir) {
+      slot = this.accountStore.upsertFromGeminiDir(local.sourceDir, {
+        email: local.email,
+        makeActive: true,
+      });
+    } else if (
+      local.source === "windows-keyring" &&
+      local.tokenBytes &&
+      local.tokenBytes.byteLength > 0
+    ) {
+      slot = this.accountStore.upsertFromTokenBytes(local.tokenBytes, {
+        companionBytes: local.companionBytes,
+        email: local.email,
+        makeActive: true,
+      });
+    }
+    if (!slot) return null;
+
+    this.accountStore.applySlotToHome(slot.id, this.home);
+    clearSignedOut(this.root);
+
+    const switched = prevActiveId !== null && prevActiveId !== slot.id;
+    const account = slot.email ?? local.email;
+    const cacheEmailMismatch =
+      account !== null &&
+      this.modelsCache?.account !== undefined &&
+      this.modelsCache.account !== null &&
+      this.modelsCache.account.trim().toLowerCase() !==
+        account.trim().toLowerCase();
+
+    this.dropSpare();
+    this.cacheLoaded = true;
+    this.lastCredentialFingerprint = local.fingerprint;
+    this.lastCredentialAccount = account ?? this.lastCredentialAccount;
+    this.effectiveFingerprint = local.fingerprint;
+    this.lastTokenHash = local.fingerprint;
+    this._error = null;
+    this._quotaError = null;
+
+    if (
+      switched ||
+      prevActiveWasMissingOrSignedOut ||
+      !this.modelsCache ||
+      cacheEmailMismatch
+    ) {
+      this.modelsCache = null;
+      this.quotaCache = null;
+      this._signedIn = null;
+      await new AgyAccountCache(this.root).clear();
+      await new AgyQuotaCache(this.root).clear();
+      this.ctx.reportQuotaUpdated?.(null);
+    }
+
+    this.emitAccounts();
+    this.emitStatus();
+    return {
+      changed: true,
+      switched,
+      account,
+      fingerprint: local.fingerprint,
+    };
+  }
+
   private async syncLocalCredentials(
     env: Record<string, string>,
+    explicit = false,
   ): Promise<AgyCredentialSyncResult> {
+    const rawEnv = await this.rawBaseEnvironment();
+    const imported = await this.importLocalCliCredential(rawEnv, { explicit });
+    if (imported !== null) {
+      if (imported.changed) return imported;
+      if (imported.fingerprint) {
+        this.lastCredentialFingerprint = imported.fingerprint;
+        this.effectiveFingerprint ??= imported.fingerprint;
+      }
+      if (imported.account) {
+        this.lastCredentialAccount = imported.account;
+      }
+      return imported;
+    }
+
+    // Handle explicit `.signed-out` marker when no isolated vault tokens exist
+    // (e.g. macOS Keychain fallback after the user signed out of BaoCode).
+    let clearedNativeSignOut = false;
+    if (
+      hasSignedOutMarker(this.root) &&
+      !this.accountStore.hasAnyStoredTokens(this.home) &&
+      this.accountStore.accounts.length < 2
+    ) {
+      if (explicit) {
+        clearSignedOut(this.root);
+        clearedNativeSignOut = true;
+        this.dropSpare();
+        this.cacheLoaded = true;
+        this.modelsCache = null;
+        this.quotaCache = null;
+        this._signedIn = null;
+        this._error = null;
+        this._quotaError = null;
+        await new AgyAccountCache(this.root).clear();
+        await new AgyQuotaCache(this.root).clear();
+        this.ctx.reportQuotaUpdated?.(null);
+      } else if (isMacPlatform(this.platform) && !this.options.probeCredential) {
+        const kc = await readMacOsKeychainAgyMetadata();
+        if (kc && !isKeychainSignedOutBlocked(this.root, kc.fingerprint)) {
+          clearSignedOut(this.root);
+          clearedNativeSignOut = true;
+          this.dropSpare();
+          this.cacheLoaded = true;
+          this.modelsCache = null;
+          this.quotaCache = null;
+          this._signedIn = null;
+          this._error = null;
+          this._quotaError = null;
+          await new AgyAccountCache(this.root).clear();
+          await new AgyQuotaCache(this.root).clear();
+          this.ctx.reportQuotaUpdated?.(null);
+        } else {
+          return UNCHANGED_CREDENTIAL_SYNC;
+        }
+      } else {
+        return UNCHANGED_CREDENTIAL_SYNC;
+      }
+    }
+
+    const isolated = this.usesIsolatedFileStorage;
+    const probeEnv =
+      isolated !== usesFileTokenStorage(env, this.isWindows) ||
+      clearedNativeSignOut
+        ? await this.runEnvironment()
+        : env;
+
     const probed = await (this.options.probeCredential
-      ? this.options.probeCredential({ environment: env, geminiDir: this.home })
+      ? this.options.probeCredential({
+          environment: probeEnv,
+          geminiDir: this.home,
+        })
       : probeLocalAgyCredential({
-          environment: env,
+          environment: probeEnv,
           geminiDir: this.home,
           platform: this.platform,
+          isolatedVault: isolated,
         }));
-    if (!probed) return UNCHANGED_CREDENTIAL_SYNC;
+    if (!probed) {
+      if (clearedNativeSignOut) {
+        this.emitStatus();
+      }
+      return UNCHANGED_CREDENTIAL_SYNC;
+    }
 
     const prevProbe = this.lastCredentialFingerprint;
     const prevAccount = this.lastCredentialAccount ?? this.signedInAccount;
     this.lastCredentialFingerprint = probed.fingerprint;
+
+    if (clearedNativeSignOut) {
+      const account = probed.email ?? prevAccount;
+      if (account) this.lastCredentialAccount = account;
+      this.effectiveFingerprint = probed.email
+        ? probed.fingerprint
+        : account
+          ? `account:${account}`
+          : probed.fingerprint;
+      this.emitStatus();
+      return {
+        changed: true,
+        switched: false,
+        account,
+        fingerprint: this.effectiveFingerprint,
+      };
+    }
 
     if (prevProbe === null) {
       const account = probed.email ?? prevAccount;
@@ -2025,8 +2365,11 @@ export class AgyRuntimeManager {
 
   async models(opts?: { refresh?: boolean }): Promise<AgyModel[]> {
     this.ensureCacheLoaded();
-    const env = await this.runEnvironment();
+    let env = await this.runEnvironment();
     const synced = (await this.syncCredentials(env)).changed;
+    if (synced) {
+      env = await this.runEnvironment();
+    }
     if (!opts?.refresh && !synced) {
       const cached = this.modelsCache?.models;
       if (cached && cached.length > 0) return cached;
@@ -2079,6 +2422,15 @@ export class AgyRuntimeManager {
         this.accountStore.activeAccount() ??
         this.accountStore.adoptExistingHomeIfNeeded(this.home);
       if (active) {
+        if (
+          active.status === "signedOut" &&
+          (!active.email ||
+            !result.account ||
+            active.email.trim().toLowerCase() ===
+              result.account.trim().toLowerCase())
+        ) {
+          this.accountStore.markSlotError(active.id, null);
+        }
         await this.accountStore.writeSlotModels(active.id, updated);
         this.emitAccounts();
       }
@@ -2186,8 +2538,11 @@ export class AgyRuntimeManager {
     if (this.isApiKeyMode) {
       return { groups: [], fetchedAt: this.now() };
     }
-    const env = await this.runEnvironment();
+    let env = await this.runEnvironment();
     const synced = (await this.syncCredentials(env)).changed;
+    if (synced) {
+      env = await this.runEnvironment();
+    }
     if (!opts?.refresh && !synced) {
       const cached = this.quotaCache;
       if (
@@ -2267,7 +2622,12 @@ export class AgyRuntimeManager {
         cancelled: true,
       });
     }
-    const baseEnv = await this.runEnvironment();
+    // Always write credentials obtained via BaoCode's sign-in / add-account
+    // flow into isolated file storage so the user's terminal keyring is never
+    // overwritten.
+    const baseEnv = await this.runEnvironment({
+      forceFileTokenStorage: this.options.forceFileTokenStorage ?? true,
+    });
     const openUrl =
       this.options.openUrl ?? ((url: string) => this.ctx.openUrl(url));
 
@@ -2426,19 +2786,9 @@ export class AgyRuntimeManager {
 
   private async ensureAccountsMigrated(): Promise<void> {
     this.ensureCacheLoaded();
-    if (this.accountStore.accounts.length === 0 && this.isWindows) {
-      try {
-        const bytes = await readWindowsAgyCredentialBytes(
-          "gemini:antigravity",
-          this.platform,
-        );
-        if (bytes && bytes.byteLength > 0) {
-          this.accountStore.adoptRawTokenBytesIfNeeded(bytes, this.home);
-        }
-      } catch {
-        // Best-effort Windows Credential Manager migration.
-      }
-    }
+    if (this.isRemote || this.isApiKeyMode) return;
+    const rawEnv = await this.rawBaseEnvironment();
+    await this.importLocalCliCredential(rawEnv, { explicit: false });
   }
 
   private async syncRuntimeCachesToActiveSlot(): Promise<void> {
@@ -2523,7 +2873,9 @@ export class AgyRuntimeManager {
       // Best-effort model + email probe on the newly signed-in dir when email
       // is not embedded inside the token file.
       let probedModels: AgyModelsCache | null = null;
-      const env = await this.runEnvironment();
+      const env = await this.runEnvironment({
+        forceFileTokenStorage: this.options.forceFileTokenStorage ?? true,
+      });
       if (!identity?.email || this.accountStore.accounts.length === 0) {
         try {
           const executable = await this.resolveExecutable(env);
@@ -2668,8 +3020,11 @@ export class AgyRuntimeManager {
   ): Promise<PluginAccountsSnapshot> {
     await this.ensureAccountsMigrated();
     this.accountStore.syncActiveToVault(this.home);
-    const env = await this.runEnvironment();
-    const executable = await this.resolveExecutable(env);
+    const defaultEnv = await this.runEnvironment();
+    const isolatedEnv = await this.runEnvironment({
+      forceFileTokenStorage: this.options.forceFileTokenStorage ?? true,
+    });
+    const executable = await this.resolveExecutable(defaultEnv);
     const runner = this.options.runQuota ?? runAgyQuota;
     const targets = accountId
       ? [this.accountStore.find(accountId)].filter(
@@ -2680,10 +3035,13 @@ export class AgyRuntimeManager {
     for (const slot of targets) {
       if (signal?.aborted) break;
       const slotGemini = this.accountStore.slotGeminiDir(slot.id);
+      const slotEnv = this.accountStore.hasSlotTokens(slot.id)
+        ? isolatedEnv
+        : defaultEnv;
       try {
         const fetched = await runner({
           executable,
-          environment: env,
+          environment: slotEnv,
           geminiDir: slotGemini,
           timeoutMs: this.waitMs,
           isWindows: this.isWindows,
@@ -2780,7 +3138,58 @@ export class AgyRuntimeManager {
         "Currently using Gemini API Key authentication. Clear the API Key field or switch Authentication mode instead.",
       );
     }
+    this.ensureCacheLoaded();
+    const prevEmail = this.signedInAccount;
+    const isolated = this.usesIsolatedFileStorage;
     const env = await this.runEnvironment();
+
+    // When reusing native OS keyring credentials (e.g. macOS Keychain without
+    // isolated vault tokens), do not invoke `agy logout` or the user's terminal
+    // CLI login would be wiped. Record `.signed-out` and clear BaoCode state.
+    if (!this.isRemote && !isolated) {
+      let keychainFingerprint: string | null = null;
+      if (isMacPlatform(this.platform) && !this.options.probeCredential) {
+        keychainFingerprint =
+          (await readMacOsKeychainAgyMetadata())?.fingerprint ?? null;
+      }
+      try {
+        markSignedOut({
+          environment: env,
+          root: this.root,
+          geminiDir: this.home,
+          email: prevEmail,
+          keychainFingerprint,
+          isWindows: this.isWindows,
+        });
+      } catch (error) {
+        throw new AgyUnavailable("Cannot save the Antigravity sign-out state", {
+          detail: error instanceof Error ? error.message : String(error),
+          cause: error,
+        });
+      }
+      this.dropSpare();
+      this.lastCredentialFingerprint = null;
+      this.lastCredentialAccount = null;
+      this.effectiveFingerprint = null;
+      this.lastTokenHash = null;
+      this.cacheLoaded = true;
+      this.modelsCache = null;
+      this.quotaCache = null;
+      this._signedIn = false;
+      this._error = null;
+      this._quotaError = null;
+      await new AgyAccountCache(this.root).clear();
+      await new AgyQuotaCache(this.root).clear();
+      const activeId = this.accountStore.activeAccountId;
+      if (activeId) {
+        this.accountStore.remove(activeId, this.home);
+      }
+      this.ctx.reportQuotaUpdated?.(null);
+      this.emitAccounts();
+      this.emitStatus();
+      return;
+    }
+
     await this.withSession(
       async (connection) => {
         if (this.isRemote) {
@@ -2789,6 +3198,7 @@ export class AgyRuntimeManager {
               environment: env,
               root: this.root,
               geminiDir: this.home,
+              email: prevEmail,
               isWindows: this.isWindows,
             });
           } catch (error) {
@@ -2812,23 +3222,41 @@ export class AgyRuntimeManager {
           }
           throw error;
         }
+        const activeId = this.accountStore.activeAccountId;
+        const removed = activeId
+          ? this.accountStore.remove(activeId, this.home)
+          : null;
+        const nextActive = removed?.nextActive ?? null;
+        if (!this.isRemote && !nextActive) {
+          try {
+            markSignedOut({
+              environment: env,
+              root: this.root,
+              geminiDir: this.home,
+              email: prevEmail,
+              isWindows: this.isWindows,
+            });
+          } catch {
+            // Best-effort local sign-out marker.
+          }
+        }
         this.lastCredentialFingerprint = null;
         this.lastCredentialAccount = null;
         this.effectiveFingerprint = null;
         this.lastTokenHash = null;
-        this.cacheLoaded = true;
-        this.modelsCache = null;
-        this.quotaCache = null;
-        this._signedIn = false;
-        this._error = null;
-        this._quotaError = null;
-        await new AgyAccountCache(this.root).clear();
-        await new AgyQuotaCache(this.root).clear();
-        const activeId = this.accountStore.activeAccountId;
-        if (activeId) {
-          this.accountStore.remove(activeId, this.home);
+        if (nextActive) {
+          await this.syncRuntimeCachesToActiveSlot();
+        } else {
+          this.cacheLoaded = true;
+          this.modelsCache = null;
+          this.quotaCache = null;
+          this._signedIn = false;
+          this._error = null;
+          this._quotaError = null;
+          await new AgyAccountCache(this.root).clear();
+          await new AgyQuotaCache(this.root).clear();
+          this.ctx.reportQuotaUpdated?.(null);
         }
-        this.ctx.reportQuotaUpdated?.(null);
         this.emitAccounts();
         this.emitStatus();
       },

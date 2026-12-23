@@ -401,7 +401,7 @@ export function createAntigravityKernel(
           }
 
           case "syncCredentials": {
-            const res = await rt.syncCredentials();
+            const res = await rt.syncCredentials(undefined, { explicit: true });
             const masked = res.account ? maskEmail(res.account) : null;
             return {
               ok: true,

@@ -503,6 +503,24 @@ export class AgyAccountStore {
     return this.find(this.state.activeAccountId);
   }
 
+  /** Whether `accountId`'s isolated slot directory currently contains token files. */
+  hasSlotTokens(accountId: string): boolean {
+    if (!isValidAccountId(accountId)) return false;
+    return hasGeminiDirTokens(this.slotGeminiDir(accountId));
+  }
+
+  /**
+   * Whether BaoCode's isolated vault currently holds at least one real token
+   * file (either in `homeDir` or inside any account slot directory).
+   */
+  hasAnyStoredTokens(homeDir?: string): boolean {
+    this.ensureLoaded();
+    if (homeDir && hasGeminiDirTokens(homeDir)) return true;
+    return this.state.accounts.some((account) =>
+      hasGeminiDirTokens(this.slotGeminiDir(account.id)),
+    );
+  }
+
   /**
    * One-time adoption of a legacy single-account `<root>/home` token (and its
    * cached models/quota) into slot #1 when `accounts.json` has no accounts yet.
@@ -538,33 +556,33 @@ export class AgyAccountStore {
   adoptRawTokenBytesIfNeeded(
     tokenBytes: Uint8Array,
     homeDir: string,
+    opts?: { companionBytes?: Uint8Array },
   ): StoredAgyAccount | null {
     this.ensureLoaded();
     if (this.state.accounts.length > 0 || tokenBytes.byteLength === 0) {
       return null;
     }
-    const primaryDst = path.join(homeDir, ...PRIMARY_TOKEN_RELATIVE.split("/"));
-    writePrivateFile(primaryDst, tokenBytes, { isWindows: this.isWindows });
-    return this.adoptExistingHomeIfNeeded(homeDir);
+    const slot = this.upsertFromTokenBytes(tokenBytes, {
+      companionBytes: opts?.companionBytes,
+      makeActive: true,
+    });
+    if (slot) {
+      this.applySlotToHome(slot.id, homeDir);
+    }
+    return slot;
   }
 
-  /**
-   * Saves or updates an account slot from `sourceGeminiDir`. Deduplicates by
-   * normalized email (or token fingerprint when email is unavailable).
-   */
-  upsertFromGeminiDir(
-    sourceGeminiDir: string,
+  private upsertAccountRecord(
+    identity: { fingerprint: string; email: string | null },
+    writeTokens: (targetGeminiDir: string) => void,
     opts?: {
       email?: string | null;
       label?: string | null;
       plan?: string | null;
       makeActive?: boolean;
     },
-  ): StoredAgyAccount | null {
+  ): StoredAgyAccount {
     this.ensureLoaded();
-    const identity = readGeminiDirTokenIdentity(sourceGeminiDir);
-    if (!identity) return null;
-
     const email = (opts?.email?.trim() || identity.email || "").trim() || null;
     const normalizedEmail = email?.toLowerCase() ?? null;
     const nowMs = this.nowFn().getTime();
@@ -583,9 +601,7 @@ export class AgyAccountStore {
     if (existing) {
       const targetGemini = this.slotGeminiDir(existing.id);
       mkdirSync(targetGemini, { recursive: true });
-      copyTokensBetweenDirs(sourceGeminiDir, targetGemini, {
-        isWindows: this.isWindows,
-      });
+      writeTokens(targetGemini);
       if (email) existing.email = email;
       if (opts?.label?.trim()) {
         existing.label = opts.label.trim();
@@ -614,9 +630,7 @@ export class AgyAccountStore {
 
     const targetGemini = this.slotGeminiDir(id);
     mkdirSync(targetGemini, { recursive: true });
-    copyTokensBetweenDirs(sourceGeminiDir, targetGemini, {
-      isWindows: this.isWindows,
-    });
+    writeTokens(targetGemini);
 
     const defaultLabel =
       opts?.label?.trim() ||
@@ -640,6 +654,72 @@ export class AgyAccountStore {
     }
     this.persist();
     return created;
+  }
+
+  /**
+   * Saves or updates an account slot from `sourceGeminiDir`. Deduplicates by
+   * normalized email (or token fingerprint when email is unavailable).
+   */
+  upsertFromGeminiDir(
+    sourceGeminiDir: string,
+    opts?: {
+      email?: string | null;
+      label?: string | null;
+      plan?: string | null;
+      makeActive?: boolean;
+    },
+  ): StoredAgyAccount | null {
+    this.ensureLoaded();
+    const identity = readGeminiDirTokenIdentity(sourceGeminiDir);
+    if (!identity) return null;
+    return this.upsertAccountRecord(
+      identity,
+      (targetGemini) => {
+        copyTokensBetweenDirs(sourceGeminiDir, targetGemini, {
+          isWindows: this.isWindows,
+        });
+      },
+      opts,
+    );
+  }
+
+  /**
+   * Saves or updates an account slot from raw primary OAuth JSON bytes (e.g.
+   * Windows Credential Manager). Deduplicates by normalized email (or token
+   * fingerprint when email is unavailable) without touching unrelated slots.
+   */
+  upsertFromTokenBytes(
+    tokenBytes: Uint8Array,
+    opts?: {
+      companionBytes?: Uint8Array;
+      email?: string | null;
+      label?: string | null;
+      plan?: string | null;
+      makeActive?: boolean;
+    },
+  ): StoredAgyAccount | null {
+    this.ensureLoaded();
+    if (tokenBytes.byteLength === 0) return null;
+    const identity = parseAgyCredentialJson(tokenBytes);
+    return this.upsertAccountRecord(
+      identity,
+      (targetGemini) => {
+        clearGeminiDirTokens(targetGemini);
+        writePrivateFile(
+          path.join(targetGemini, ...PRIMARY_TOKEN_RELATIVE.split("/")),
+          tokenBytes,
+          { isWindows: this.isWindows },
+        );
+        if (opts?.companionBytes && opts.companionBytes.byteLength > 0) {
+          writePrivateFile(
+            path.join(targetGemini, COMPANION_TOKEN_RELATIVE),
+            opts.companionBytes,
+            { isWindows: this.isWindows },
+          );
+        }
+      },
+      opts,
+    );
   }
 
   /**
